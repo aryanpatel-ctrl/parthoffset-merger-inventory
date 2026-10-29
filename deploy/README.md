@@ -10,7 +10,8 @@ The merged ParthOffset ERP (the team's main code + the inventory module) runs as
 | Database | `parthoffset_merged_test` (new test database on the same cluster; the API refuses any other) |
 
 Nothing else on the server is touched: the factory's apps, the current test app (`/root/new_parth_offset`) and their
-pm2 processes stay as they are. The team's inbox reader is off here (`DISABLE_EMAIL_POLLER`).
+pm2 processes stay as they are. The team's inbox reader is off here (`DISABLE_EMAIL_POLLER`), and so is WhatsApp
+(`WHATSAPP_ENABLED: 'false'` in `deploy/ecosystem.config.js`; set `'true'` and deploy to turn it on).
 
 Needs on this Mac: `~/.ssh/new_parth_deploy` (deploy key) and `~/.ssh/new_parth_env.key` (settings key).
 Deploys run from this Mac (GitHub Actions is not used for this app).

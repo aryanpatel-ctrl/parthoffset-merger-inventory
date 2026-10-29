@@ -21,6 +21,7 @@ import { getStepForStatus, reachedStepOf, displayStepsFor } from "../utils/stepV
 import { viewUrlOf } from "../utils/docLifecycle";
 import { priceTaxableLines, round2 } from "../utils/gstEngine";
 import useInventoryEnums from "../hooks/useInventoryEnums";
+import useWhatsAppOn, { WHATSAPP_OFF } from "../hooks/useWhatsAppOn";
 
 const BASE = "/admin/inventory/purchase-return";
 const money = formatMoney;
@@ -201,6 +202,7 @@ export default function PurchaseReturnDoc() {
   // ---------------------------------------------------------------- actions
   const act = useDocActions(qk.inventory.purchaseReturn, null, "purchaseReturn");
   const [busy, setBusy] = useState(null);
+  const whatsappOn = useWhatsAppOn();
   const [dialog, setDialog] = useState(null); // { kind: "send" | "decision" | "goods", ...fields, error }
   const [reasonDialog, setReasonDialog] = useState(null); // "cancel" | "switch" | "dispute"
   const [disposition, setDisposition] = useState("");
@@ -361,7 +363,7 @@ export default function PurchaseReturnDoc() {
     // Sharing the supplier's link: once sent, until the supplier has answered
     if (isSent && !decision && can.update) {
       menu.push({ label: busy === "copy" ? "Copying link…" : "Copy supplier link", onClick: copyLink });
-      if (whatsappNumber(supplier.concernPersonPhoneNo || supplier.phoneNo)) menu.push({ label: "Share on WhatsApp", onClick: shareWhatsApp });
+      if (whatsappNumber(supplier.concernPersonPhoneNo || supplier.phoneNo)) menu.push({ label: "Share on WhatsApp", onClick: shareWhatsApp, isDisabled: !whatsappOn, tooltip: WHATSAPP_OFF });
       if (canEmail) menu.push({ label: busy === "resend" ? "Sending email…" : "Email the supplier again", onClick: resend });
     }
   }

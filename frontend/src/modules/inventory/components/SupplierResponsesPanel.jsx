@@ -53,6 +53,7 @@ import {
 import { vendorRFQService } from "../../../api/services/inventoryModule.service";
 import AddRfqSupplierDialog from "./AddRfqSupplierDialog";
 import { whatsappReadiness } from "./sendChannels";
+import useWhatsAppOn, { WHATSAPP_OFF } from "../hooks/useWhatsAppOn";
 import { formatMoney, isLowestQuote, leadTimeLines, leadTimeText, lowestCompleteTotal, partyNameOf, responseOf } from "../utils/quoteCompare.js";
 
 const WA_REACHED = ["sent", "delivered", "read"];
@@ -149,6 +150,7 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
   const pendingEmailable = suppliers.filter((s) => responseOf(s) === "pending" && (s.emailStatus === "sent" || WA_REACHED.includes(s.waStatus))).length;
   const canEmail = !!emailStatus?.canEmail;
   const canRemind = canEmail || !!emailStatus?.canWhatsApp;
+  const whatsappOn = useWhatsAppOn();
 
   const run = async (key, fn) => {
     if (busy) return;
@@ -512,7 +514,11 @@ export default function SupplierResponsesPanel({ rfq, readOnly = false, onEnterQ
                           ) : (
                           <MenuList fontSize="sm" zIndex={20}>
                             <MenuItem icon={<FiCopy />} onClick={() => handleCopyLink(entry)}>Copy quotation link</MenuItem>
-                            <MenuItem icon={<FiMessageCircle />} onClick={() => handleWhatsApp(entry)} isDisabled={!isOpen}>Share link from my WhatsApp</MenuItem>
+                            <Tooltip hasArrow placement="left" isDisabled={whatsappOn} label={WHATSAPP_OFF}>
+                              <span>
+                                <MenuItem icon={<FiMessageCircle />} onClick={() => handleWhatsApp(entry)} isDisabled={!isOpen || !whatsappOn}>Share link from my WhatsApp</MenuItem>
+                              </span>
+                            </Tooltip>
                             <MenuItem icon={<FiExternalLink />} onClick={() => handleOpenLink(entry)}>Open supplier page</MenuItem>
                             {isOpen && !left?.over && response !== "quoted" && (
                               <>

@@ -642,6 +642,11 @@ export const vendorRFQService = {
  * selects (single or split), sends back or cancels, and sends the selection for PO (draft POs). The quotes are
  * frozen in the CS's snapshot when sent (point-in-time rule); the RFQ's quotes are locked while it is in review.
  */
+// Is WhatsApp switched on on this server (WHATSAPP_ENABLED)? Any signed-in user
+export const whatsappService = {
+  enabled: async (options) => apiClient.get('/inventory/whatsapp/enabled', options),
+};
+
 export const quotationReviewService = {
   // params: { status, search, page, limit }
   getAll: async (params = {}, options) => apiClient.get(`${ENDPOINTS.QUOTATION_REVIEW.LIST}${buildQueryParams(params)}`, options),

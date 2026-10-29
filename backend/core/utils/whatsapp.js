@@ -33,14 +33,23 @@ const settings = () => ({
   base: (process.env.WHATSAPP_API_BASE || 'https://graph.facebook.com').replace(/\/+$/, ''),
 });
 
+/**
+ * The switch: WHATSAPP_ENABLED=false turns WhatsApp off on this server (no message goes to Meta, the screens grey the
+ * WhatsApp buttons out); unset or anything else = on. Email and everything else keep working.
+ */
+const isWhatsAppEnabled = () => String(process.env.WHATSAPP_ENABLED ?? '').trim().toLowerCase() !== 'false';
+// Never "temporary" in this text: the send queue would read that as a passing failure and try again (sendQueue.js)
+const WHATSAPP_OFF = 'WhatsApp is turned off on this server for now (WHATSAPP_ENABLED=false). Send by email instead.';
+
 /** True when messages can be sent */
 const isWhatsAppConfigured = () => {
   const s = settings();
-  return Boolean(s.phoneNumberId && s.token);
+  return isWhatsAppEnabled() && Boolean(s.phoneNumberId && s.token);
 };
 
 /** Why WhatsApp cannot be used right now, or null */
 const whatsappBlocker = () => {
+  if (!isWhatsAppEnabled()) return WHATSAPP_OFF;
   const s = settings();
   if (!s.phoneNumberId || !s.token) return 'WhatsApp is not set up on the server yet (WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN are missing).';
   return null;
@@ -86,6 +95,8 @@ const describeError = (body, status) => {
 };
 
 const call = async (method, path, { json, form } = {}) => {
+  // Switched off: nothing reaches Meta, whatever asks (sends, uploads, the admin set-up tools)
+  if (!isWhatsAppEnabled()) return { ok: false, status: 0, body: null, error: { code: 0, message: WHATSAPP_OFF } };
   const s = settings();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -236,6 +247,8 @@ const isValidSignature = (rawBody, signatureHeader) => {
 
 module.exports = {
   settings,
+  isWhatsAppEnabled,
+  WHATSAPP_OFF,
   isWhatsAppConfigured,
   whatsappBlocker,
   monthlyLimit,

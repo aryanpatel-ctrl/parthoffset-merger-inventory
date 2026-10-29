@@ -76,6 +76,7 @@ const AUTHENTICATED_ONLY = new Set([
   'get /inventory/settings/approval-rules',
   'get /inventory/settings/enums',
   'get /inventory/locations/dropdown', // bin names for the forms
+  'get /inventory/whatsapp/enabled', // the WhatsApp switch (on / off only): the screens grey the buttons out
 ]);
 // POST routes that only read (allowed to a reader)
 const READ_ONLY_WRITES = new Set([

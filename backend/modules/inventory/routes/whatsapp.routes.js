@@ -12,6 +12,12 @@ const setup = require('../services/whatsappSetup.service');
  */
 const router = express.Router();
 
+// Is WhatsApp on? For every signed-in user: the screens grey out each WhatsApp button when it is off
+router.get('/enabled', checkPermission('authenticated'), (req, res) => {
+  const { isWhatsAppEnabled } = require('../../../core/utils/whatsapp');
+  res.json(ApiResponse.success('WhatsApp switch', { enabled: isWhatsAppEnabled() }));
+});
+
 router.get('/status', checkPermission('inventorySettings_read'), asyncHandler(async (req, res) => {
   res.json(ApiResponse.success('WhatsApp status', await setup.overview()));
 }));

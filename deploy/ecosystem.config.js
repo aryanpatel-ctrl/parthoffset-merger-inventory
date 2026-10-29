@@ -23,7 +23,9 @@ module.exports = {
       //                      activate.sh / restart.sh check the same name on /health: keep the three in step.
       //   DISABLE_EMAIL_POLLER  the team's inbox reader (vendor replies to process-approval mails) stays off on this
       //                      test system: it would read and act on the same mailbox as the factory's live app
-      env: { NODE_ENV: 'production', PORT: 4120, REQUIRED_DB_NAME: 'parthoffset_merged_test', DISABLE_EMAIL_POLLER: 'true' },
+      //   WHATSAPP_ENABLED   false: no WhatsApp message leaves this test system (owner decision 2026-10-29); the
+      //                      screens grey the WhatsApp buttons out ("temporarily unavailable"). 'true' turns it on.
+      env: { NODE_ENV: 'production', PORT: 4120, REQUIRED_DB_NAME: 'parthoffset_merged_test', DISABLE_EMAIL_POLLER: 'true', WHATSAPP_ENABLED: 'false' },
       max_memory_restart: '700M',
       ...logs('backend'),
     },

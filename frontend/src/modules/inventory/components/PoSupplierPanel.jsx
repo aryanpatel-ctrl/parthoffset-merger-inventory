@@ -33,6 +33,7 @@ import {
 import { FiCopy, FiDownload, FiEdit3, FiMail, FiMessageCircle, FiSend, FiXCircle } from "react-icons/fi";
 import { purchaseOrderService, vendorRFQService } from "../../../api/services/inventoryModule.service";
 import { whatsappReadiness } from "./sendChannels";
+import useWhatsAppOn, { WHATSAPP_OFF } from "../hooks/useWhatsAppOn";
 import EmailPoAgainDialog from "./EmailPoAgainDialog";
 import { supplierNameOf } from "../listConfigs";
 import { isApprovedPoEditable, poLabelOf } from "../utils/docLifecycle";
@@ -96,6 +97,7 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
   const [versionView, setVersionView] = useState(null);
   // Hooks before the early return below (React's rules of hooks)
   const [emailAgainOpen, setEmailAgainOpen] = useState(false);
+  const whatsappOn = useWhatsAppOn();
   useEffect(() => {
     vendorRFQService.getEmailStatus().then((res) => setChannelStatus(res?.data || null)).catch(() => setChannelStatus(null));
   }, []);
@@ -272,15 +274,15 @@ export default function PoSupplierPanel({ po, onChanged, showEdit = false, readO
               )}
               {canAct && linkOpen && <Button size="xs" variant="outline" leftIcon={<FiCopy />} onClick={handleCopy} isLoading={busy === "copy"}>Copy link</Button>}
               {canSend && (
-                <Tooltip hasArrow isDisabled={waReady.ok} label={waReady.reason}>
+                <Tooltip hasArrow isDisabled={waReady.ok} label={waReady.reason} shouldWrapChildren>
                   <Button size="xs" variant="outline" colorScheme="green" leftIcon={<FiMessageCircle />} onClick={handleWhatsAppAgain} isLoading={busy === "wa-again"} isDisabled={!waReady.ok || !["sent_to_vendor", "acknowledged"].includes(po.poStatus)}>
                     {po.waStatus && po.waStatus !== "not_sent" ? "WhatsApp PO again" : "Send on WhatsApp"}
                   </Button>
                 </Tooltip>
               )}
               {canAct && linkOpen && (
-                <Tooltip hasArrow label="Opens WhatsApp on this computer with the link typed in (from your own number)">
-                  <Button size="xs" variant="ghost" leftIcon={<FiMessageCircle />} onClick={handleWhatsApp} isLoading={busy === "wa"}>Share on my WhatsApp</Button>
+                <Tooltip hasArrow label={whatsappOn ? "Opens WhatsApp on this computer with the link typed in (from your own number)" : WHATSAPP_OFF} shouldWrapChildren>
+                  <Button size="xs" variant="ghost" leftIcon={<FiMessageCircle />} onClick={handleWhatsApp} isLoading={busy === "wa"} isDisabled={!whatsappOn}>Share on my WhatsApp</Button>
                 </Tooltip>
               )}
             </>

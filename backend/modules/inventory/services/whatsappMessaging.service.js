@@ -35,7 +35,7 @@ const usage = async () => {
  */
 const supplierReadiness = (supplier) => {
   const blocker = whatsapp.whatsappBlocker();
-  if (blocker) return { ok: false, number: '', reason: 'WhatsApp is not set up on the server' };
+  if (blocker) return { ok: false, number: '', reason: whatsapp.isWhatsAppEnabled() ? 'WhatsApp is not set up on the server' : 'WhatsApp is turned off for now' };
   const number = whatsapp.normalizePhone(supplier?.whatsappNumber);
   if (!number) return { ok: false, number: '', reason: 'No WhatsApp number in the supplier master' };
   if (!supplier?.whatsappConsent?.given) return { ok: false, number, reason: 'The supplier has not agreed to WhatsApp messages' };
@@ -46,6 +46,8 @@ const supplierReadiness = (supplier) => {
 const status = async () => {
   const blocker = whatsapp.whatsappBlocker() || (!process.env.PUBLIC_APP_URL ? 'The public address for supplier links (PUBLIC_APP_URL) is not set.' : null);
   return {
+    // false: switched off on purpose (WHATSAPP_ENABLED=false); the screens say "temporarily unavailable"
+    enabled: whatsapp.isWhatsAppEnabled(),
     configured: !blocker,
     blocker,
     ...(await usage()),

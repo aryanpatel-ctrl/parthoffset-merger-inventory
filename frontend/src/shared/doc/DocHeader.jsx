@@ -178,14 +178,19 @@ export default function DocHeader({
               {menuItems.map((item, i) => (
                 <Fragment key={item.label}>
                   {item.divider && i > 0 && <MenuDivider />}
-                  <MenuItem
-                    onClick={lock(`menu:${item.label}`, item.onClick)}
-                    command={shortcutLabel(item.shortcut)}
-                    color={item.danger ? "red.600" : undefined}
-                    isDisabled={busy && !item.alwaysEnabled}
-                  >
-                    {item.label}
-                  </MenuItem>
+                  {/* isDisabled + tooltip: greyed out, the reason on hover (span: a disabled item fires no hover) */}
+                  <Tooltip hasArrow placement="left" label={item.tooltip} isDisabled={!item.isDisabled || !item.tooltip}>
+                    <Box as="span" display="block">
+                      <MenuItem
+                        onClick={lock(`menu:${item.label}`, item.onClick)}
+                        command={shortcutLabel(item.shortcut)}
+                        color={item.danger ? "red.600" : undefined}
+                        isDisabled={(busy && !item.alwaysEnabled) || item.isDisabled}
+                      >
+                        {item.label}
+                      </MenuItem>
+                    </Box>
+                  </Tooltip>
                 </Fragment>
               ))}
             </MenuList>

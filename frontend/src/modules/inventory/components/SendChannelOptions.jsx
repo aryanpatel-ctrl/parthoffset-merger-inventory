@@ -30,7 +30,7 @@ export default function SendChannelOptions({ value, onChange, status, recipients
   const canEmail = !!status?.canEmail;
   const canWhatsApp = !!status?.canWhatsApp;
   const emailProblem = !status ? "Could not check the email settings." : !status.emailConfigured ? "Email is not set up on the server yet." : !status.publicUrlConfigured ? "The public address for supplier links (PUBLIC_APP_URL) is not set." : "";
-  const waProblem = !status ? "" : status.whatsapp?.limitReached ? `This month's WhatsApp limit (${status.whatsapp.monthlyLimit}) is reached.` : status.whatsapp?.blocker || "WhatsApp is not set up on the server yet.";
+  const waProblem = !status ? "" : status.whatsapp?.enabled === false ? "WhatsApp is temporarily unavailable." : status.whatsapp?.limitReached ? `This month's WhatsApp limit (${status.whatsapp.monthlyLimit}) is reached.` : status.whatsapp?.blocker || "WhatsApp is not set up on the server yet.";
   const link = what === "PO" ? "the PDF and a link to the order" : "a private link to submit the quotation";
   const usesEmail = value === "email" || value === "both";
   const usesWhatsApp = value === "whatsapp" || value === "both";
