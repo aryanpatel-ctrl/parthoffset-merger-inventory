@@ -56,7 +56,7 @@ Sheets and Job Cards directly, which caused order-flow problems 1 and 2.
 2. **Authorisation with organisation levels,** and the approval workflow. **Done.**
 3. **Masters:** items (one item master: paper, ink & chemical, films, packing, other), suppliers, units. **Done.**
    Clients, products, categories and paper types come with the order flow (step 5).
-4. **Inventory:** stock ledger with movement types, reservations, MR (**done**); then RFQ → quotation review → PO → GRN → QC → returns.
+4. **Inventory:** stock ledger with movement types, reservations, MR, RFQ and quotes (**done**); then quotation review → PO → GRN → QC → returns.
    The current app's 133 inventory test files and the parity scenarios are the specification.
 5. **Order flow and production,** fixing order-flow problems 5–8 on the way, each listed in
    `../parity/intended-changes.json`.

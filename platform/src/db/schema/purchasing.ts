@@ -1,7 +1,8 @@
-import { date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { boolean, date, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
-import { items } from './masters';
+import { items, suppliers } from './masters';
 import { companies, plants } from './org';
 
 /**
@@ -73,3 +74,125 @@ export const mrLines = pgTable('mr_lines', {
   foreignKey({ name: 'mr_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);
 
+
+/**
+ * Requests for quotation (SAP: RFQ; Dynamics 365: request for quotation). Lines come from MR lines the approver sent
+ * for RFQ, never more than they still need; one set of payment terms for every supplier (a fair comparison).
+ */
+export const rfqs = pgTable('rfqs', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  // One of the payment-term codes (net_30 …); required before sending, shown to suppliers read-only
+  paymentTerms: text('payment_terms'),
+  deliveryTerms: text('delivery_terms'),
+  quoteDeadline: date('quote_deadline'),
+  // Days a quote must stay valid
+  validityDays: integer('validity_days'),
+  remarks: text('remarks'),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  sentBy: uuid('sent_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('rfqs_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'rfqs_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'rfqs_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+export const rfqLines = pgTable('rfq_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rfqId: uuid('rfq_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  mrLineId: uuid('mr_line_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  specification: text('specification').notNull().default(''),
+  // In the item's stock unit
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+}, (t) => [
+  unique('rfq_lines_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('rfq_lines_no').on(t.rfqId, t.lineNo),
+  uniqueIndex('rfq_lines_mr_line').on(t.rfqId, t.mrLineId),
+  index('rfq_lines_mr').on(t.tenantId, t.mrLineId),
+  foreignKey({ name: 'rfq_lines_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
+  foreignKey({ name: 'rfq_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+  foreignKey({ name: 'rfq_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/** Suppliers asked: invited, or withdrawn (with the reason; may be added back); their answer */
+export const rfqSuppliers = pgTable('rfq_suppliers', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rfqId: uuid('rfq_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  // invited / withdrawn
+  status: text('status').notNull().default('invited'),
+  // pending / quoted / declined
+  response: text('response').notNull().default('pending'),
+  declineReason: text('decline_reason'),
+  withdrawnReason: text('withdrawn_reason'),
+  invitedAt: timestamp('invited_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.rfqId, t.supplierId] }),
+  foreignKey({ name: 'rfq_suppliers_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
+  foreignKey({ name: 'rfq_suppliers_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/**
+ * A supplier's quote for an RFQ, as received: its lines, the RFQ's terms copied in, and the money worked out by the
+ * GST engine when it was recorded (point-in-time). A revision supersedes the earlier quote, which is kept.
+ */
+export const quotes = pgTable('quotes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rfqId: uuid('rfq_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  revision: integer('revision').notNull().default(1),
+  // current / superseded / removed
+  status: text('status').notNull().default('current'),
+  validUntil: date('valid_until').notNull(),
+  paymentTerms: text('payment_terms').notNull(),
+  isInterState: boolean('is_inter_state').notNull(),
+  discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
+  freightCharges: numeric('freight_charges', { precision: 18, scale: 2 }).notNull().default('0'),
+  packingCharges: numeric('packing_charges', { precision: 18, scale: 2 }).notNull().default('0'),
+  otherCharges: numeric('other_charges', { precision: 18, scale: 2 }).notNull().default('0'),
+  taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
+  cgstAmount: numeric('cgst_amount', { precision: 18, scale: 2 }).notNull(),
+  sgstAmount: numeric('sgst_amount', { precision: 18, scale: 2 }).notNull(),
+  igstAmount: numeric('igst_amount', { precision: 18, scale: 2 }).notNull(),
+  totalAmount: numeric('total_amount', { precision: 18, scale: 2 }).notNull(),
+  // manual (recorded by the buyer) / portal (the supplier's own page)
+  receivedVia: text('received_via').notNull().default('manual'),
+  removedReason: text('removed_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('quotes_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('quotes_one_current').on(t.rfqId, t.supplierId).where(sql`${t.status} = 'current'`),
+  uniqueIndex('quotes_revision').on(t.rfqId, t.supplierId, t.revision),
+  foreignKey({ name: 'quotes_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
+  foreignKey({ name: 'quotes_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+export const quoteLines = pgTable('quote_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  quoteId: uuid('quote_id').notNull(),
+  rfqLineId: uuid('rfq_line_id').notNull(),
+  // Quoted in `uom`; never more than the RFQ line asks (less is fine)
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  uom: text('uom').notNull(),
+  rate: numeric('rate', { precision: 18, scale: 4 }).notNull(),
+  discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
+  gstPercent: numeric('gst_percent', { precision: 5, scale: 2 }).notNull(),
+  deliveryDays: integer('delivery_days'),
+  taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
+  gstAmount: numeric('gst_amount', { precision: 18, scale: 2 }).notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+}, (t) => [
+  uniqueIndex('quote_lines_line').on(t.quoteId, t.rfqLineId),
+  foreignKey({ name: 'quote_lines_quote_fk', columns: [t.tenantId, t.quoteId], foreignColumns: [quotes.tenantId, quotes.id] }).onDelete('cascade'),
+  foreignKey({ name: 'quote_lines_rfq_line_fk', columns: [t.tenantId, t.rfqLineId], foreignColumns: [rfqLines.tenantId, rfqLines.id] }),
+]);

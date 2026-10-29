@@ -5,15 +5,18 @@ import { MastersModule } from '../masters/masters.module';
 import { InventoryController } from './inventory.controller';
 import { MR, MrService } from './mr.service';
 import { MrController } from './mr.controller';
+import { ProcurementQuantitiesService } from './procurement-quantities.service';
+import { RFQ, RfqService } from './rfq.service';
+import { RfqController } from './rfq.controller';
 import { ReservationService } from './reservation.service';
 import { MATDOC, StockLedgerService } from './stock-ledger.service';
 
 /** Inventory: the stock ledger (material documents, balances, valuation), reservations and material requisitions */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, MrController],
-  providers: [StockLedgerService, ReservationService, MrService],
-  exports: [StockLedgerService, ReservationService, MrService],
+  controllers: [InventoryController, MrController, RfqController],
+  providers: [StockLedgerService, ReservationService, MrService, ProcurementQuantitiesService, RfqService],
+  exports: [StockLedgerService, ReservationService, MrService, RfqService],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry) {}
@@ -46,6 +49,24 @@ export class InventoryModule implements OnModuleInit {
         },
       }),
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] },
+    });
+    // RFQs: draft → sent (quotes come in) → sent for quotation review (the reviewer chooses) → closed; a draft or a
+    // sent RFQ may be cancelled. Back from review to sent when the reviewer sends it back
+    this.types.register({
+      type: RFQ,
+      label: 'RFQ',
+      numberPattern: 'RFQ-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['cancelled', 'closed'],
+        actions: {
+          send: { from: ['draft'], to: 'sent', label: 'send' },
+          send_for_review: { from: ['sent'], to: 'sent_for_review', label: 'send for quotation review' },
+          reopen: { from: ['sent_for_review'], to: 'sent', label: 'reopen', requiresReason: true },
+          close: { from: ['sent_for_review'], to: 'closed', label: 'close' },
+          cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+        },
+      }),
     });
   }
 }

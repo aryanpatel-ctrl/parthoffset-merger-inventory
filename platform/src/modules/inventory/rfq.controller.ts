@@ -1,0 +1,98 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { ok } from '../../common/http';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { Ctx, DbService } from '../../db/db.service';
+import { Auth, RequirePermission } from '../auth/auth.guard';
+import { QuoteInput, RfqInput, RfqService } from './rfq.service';
+
+/** RFQs: make from MR lines, send, suppliers, quotes, the comparison, send for quotation review, cancel */
+@Controller('admin/rfqs')
+export class RfqController {
+  constructor(
+    private readonly db: DbService,
+    private readonly rfqs: RfqService,
+  ) {}
+
+  private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
+    return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+  }
+
+  /** The RFQ's plant must be one the caller may do `permission` for */
+  private async owned(ctx: Ctx, who: Principal, id: string, permission: string) {
+    const rfq = await this.rfqs.get(ctx, id);
+    assertCan(who, permission, { companyId: rfq.companyId, plantId: rfq.plantId }, `work on ${rfq.number}`);
+    return rfq;
+  }
+
+  @Post()
+  @RequirePermission('rfq_create')
+  async create(@Auth() who: Principal, @Body() body: RfqInput) {
+    return ok('RFQ saved as draft', await this.run(who, (ctx) => this.rfqs.create(ctx, body || {}, who)));
+  }
+
+  @Get(':id')
+  @RequirePermission('rfq_read')
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('RFQ', await this.run(who, (ctx) => this.owned(ctx, who, id, 'rfq_read')));
+  }
+
+  @Get(':id/comparison')
+  @RequirePermission('rfq_read')
+  async comparison(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Quote comparison', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_read'); return this.rfqs.comparison(ctx, id); }));
+  }
+
+  @Patch(':id')
+  @RequirePermission('rfq_create')
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: RfqInput) {
+    return ok('RFQ saved', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_create'); return this.rfqs.update(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/send')
+  @RequirePermission('rfq_send')
+  async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('RFQ sent', await this.run(who, (ctx) => this.rfqs.send(ctx, id, who)));
+  }
+
+  @Post(':id/suppliers')
+  @RequirePermission('rfq_send')
+  async addSupplier(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { supplierId: string; newDeadline?: string }) {
+    return ok('Supplier added', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_send'); return this.rfqs.addSupplier(ctx, id, body?.supplierId, body?.newDeadline); }));
+  }
+
+  @Post(':id/suppliers/:supplierId/withdraw')
+  @RequirePermission('rfq_send')
+  async withdraw(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('supplierId', ParseUUIDPipe) supplierId: string, @Body() body: { reason?: string }) {
+    return ok('Supplier withdrawn', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_send'); return this.rfqs.withdrawSupplier(ctx, id, supplierId, body?.reason || ''); }));
+  }
+
+  @Post(':id/quotes')
+  @RequirePermission('rfq_quote')
+  async recordQuote(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: QuoteInput) {
+    return ok('Quote recorded', await this.run(who, (ctx) => this.rfqs.recordQuote(ctx, id, body, who)));
+  }
+
+  @Post(':id/suppliers/:supplierId/decline')
+  @RequirePermission('rfq_quote')
+  async decline(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('supplierId', ParseUUIDPipe) supplierId: string, @Body() body: { reason?: string }) {
+    return ok('Decline recorded', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_quote'); return this.rfqs.declineQuote(ctx, id, supplierId, body?.reason || ''); }));
+  }
+
+  @Post(':id/suppliers/:supplierId/remove-quote')
+  @RequirePermission('rfq_quote')
+  async removeQuote(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('supplierId', ParseUUIDPipe) supplierId: string, @Body() body: { reason?: string }) {
+    return ok('Quote removed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_quote'); return this.rfqs.removeQuote(ctx, id, supplierId, body?.reason || ''); }));
+  }
+
+  @Post(':id/send-for-review')
+  @RequirePermission('rfq_send')
+  async sendForReview(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Sent for quotation review', await this.run(who, (ctx) => this.rfqs.sendForReview(ctx, id, who)));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission('rfq_create')
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('RFQ cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_create'); return this.rfqs.cancel(ctx, id, body?.reason || ''); }));
+  }
+}

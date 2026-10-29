@@ -58,5 +58,13 @@ re-order; no item + specification twice; edited only as a draft or after a rejec
 reviewed line by line at the last approval step (approve, approve less with a reason, hold, reject with a reason;
 held lines decided later); the figures each decision was made on frozen with it; sent for RFQ line by line (nothing
 sent when stock covers it); issued against their reservations. Change history and business events keep the order
-they happened in. 99 tests.
-Next: RFQ → quotation review → PO → GRN → QC.
+they happened in.
+
+Money and RFQs built: the GST engine ported line for line from the current app and checked against it on 600 random
+documents (same rupees and paise). RFQs made from MR lines sent for RFQ (never more than still needed; the MR's "to
+RFQ" counts open RFQs, so a need is never asked twice); one set of payment terms per RFQ, copied into each quote;
+sent with suppliers, terms and a deadline; suppliers added (a new deadline when it passed), withdrawn, added back;
+quotes in any of the item's units (never more than asked), IGST for another state, CGST + SGST for ours, revisions
+kept, removed with a reason, declines; compared per stock unit, cheapest first; sent for quotation review (no more
+quotes after); cancelled RFQs give the need back. 111 tests.
+Next: quotation review (the reviewer chooses, single or split) → PO → GRN → QC.

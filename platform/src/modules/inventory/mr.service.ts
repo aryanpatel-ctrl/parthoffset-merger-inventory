@@ -13,6 +13,7 @@ import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import { checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, ReviewDecision, stillToIssue } from './domain/mr-rules';
 import { localToday } from './domain/posting-date';
+import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { ReservationService } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 
@@ -46,6 +47,7 @@ export class MrService {
     private readonly reservations: ReservationService,
     private readonly ledger: StockLedgerService,
     private readonly audit: AuditService,
+    private readonly procurement: ProcurementQuantitiesService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
@@ -262,16 +264,17 @@ export class MrService {
   }
 
   /** Each line's figures now (live; the ones a decision was made on are in atReview) */
-  async figures(ctx: Ctx, mrId: string) {
+  async figures(ctx: Ctx, mrId: string, options: { exceptRfqId?: string } = {}) {
     const mr = await this.get(ctx, mrId);
+    const inRfq = await this.procurement.inRfq(ctx, mr.lines.map((l) => l.id), options.exceptRfqId);
     const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
     const out = [];
     for (const l of mr.lines) {
       if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
       const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
       const state: LineState = { quantity: l.quantity, decision: l.decision as LineDecision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
-      // In RFQ / on order come with the RFQ and PO documents
-      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: 0, onOrder: 0 }) });
+      // On order comes with the PO documents
+      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: 0 }) });
     }
     return out;
   }
