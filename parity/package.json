@@ -1,0 +1,11 @@
+{
+  "name": "parthoffset-parity",
+  "private": true,
+  "description": "Parity tests: the same business scenarios run against the current app and the new platform, and their results are compared",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "old": "node run.js --target old",
+    "compare": "node compare.js results/old.json results/new.json"
+  }
+}
