@@ -43,7 +43,8 @@ export class TestModeController {
     await this.assertTestDatabase();
     // Every table of the app (a new table can't be forgotten here)
     const res = await this.db.pool.query<{ name: string }>(`select quote_ident(tablename) as name from pg_tables where schemaname = 'public'`);
-    await this.db.pool.query(`truncate table ${res.rows.map((r) => r.name).join(', ')} restart identity cascade`);
+    // (Sequences keep counting: restarting them needs the tables' owner, and nothing depends on their start)
+    await this.db.pool.query(`truncate table ${res.rows.map((r) => r.name).join(', ')} cascade`);
 
     const [tenant] = await this.db.db.insert(tenants).values({ code: 'test', name: 'Test Customer' }).returning();
     const passwordHash = await bcrypt.hash('x', 4);

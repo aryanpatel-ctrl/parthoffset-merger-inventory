@@ -1,0 +1,68 @@
+import { Injectable } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { allocate, stillToIssue } from './domain/mr-rules';
+import { roundTo } from './domain/movement-types';
+
+/** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */
+export const USABLE_KINDS = ['store', 'production'];
+/** MR statuses whose job lines hold a reservation (a held line keeps it; a rejected line drops it) */
+const RESERVING_STATUSES = ['pending_approval', 'under_review', 'approved'];
+
+/**
+ * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant goes
+ * to the open job MR lines oldest submission first; the rest is free. Anything that takes usable stock out (scrap,
+ * a transfer to quarantine, a count difference, an issue without an MR) may take only free stock; an issue for an MR
+ * line may also take that line's own reservation (as agreed for the current app on 2026-10-24).
+ */
+@Injectable()
+export class ReservationService {
+  async usableOnHand(ctx: Ctx, itemId: string, plantId: string): Promise<number> {
+    const res = await ctx.tx.execute<{ q: string }>(sql`
+      select coalesce(sum(b.quantity), 0) as q from stock_balances b join storage_locations l on l.id = b.storage_location_id
+      where b.item_id = ${itemId} and b.plant_id = ${plantId} and b.stock_type = 'unrestricted' and l.kind in ${USABLE_KINDS}`);
+    return Number(res.rows[0].q);
+  }
+
+  /** Open job MR lines of the item at the plant, oldest submission first, with what each still needs */
+  async demands(ctx: Ctx, itemId: string, plantId: string) {
+    const res = await ctx.tx.execute<{ line_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
+      select l.id as line_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, l.reordered_qty
+      from mr_lines l
+      join material_requisitions m on m.id = l.mr_id
+      join documents d on d.id = m.id
+      where l.item_id = ${itemId} and m.plant_id = ${plantId} and m.mr_type in ('job', 'supplementary')
+        and d.status in ${RESERVING_STATUSES} and l.decision <> 'rejected'
+      order by m.submitted_at, m.id, l.line_no`);
+    return res.rows.map((r) => ({
+      lineId: r.line_id,
+      number: r.number,
+      quantity: stillToIssue({ quantity: Number(r.quantity), decision: r.decision as never, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: Number(r.reordered_qty) }),
+    }));
+  }
+
+  async allocation(ctx: Ctx, itemId: string, plantId: string) {
+    const [onHand, demands] = await Promise.all([this.usableOnHand(ctx, itemId, plantId), this.demands(ctx, itemId, plantId)]);
+    const { reserved, free } = allocate(onHand, demands);
+    return { onHand, reserved, free, demands };
+  }
+
+  /**
+   * Refuse taking `quantity` of usable stock beyond what is free (plus the MR line's own reservation, for an issue to
+   * it). Serialised per item and plant, so two postings can't both take the same free stock.
+   */
+  async assertOutflow(ctx: Ctx, o: { itemId: string; plantId: string; quantity: number; forMrLineId?: string; itemName: string; uom: string }) {
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock:${ctx.tenantId}:${o.itemId}:${o.plantId}`}, 0))`);
+    const a = await this.allocation(ctx, o.itemId, o.plantId);
+    const own = o.forMrLineId ? (a.reserved.get(o.forMrLineId) ?? 0) : 0;
+    // Fits in what is free (or the stock is simply short, which the lot check refuses with its own message)
+    if (roundTo(o.quantity - a.free - own, 3) <= 0 || roundTo(o.quantity - a.onHand, 3) > 0) return;
+    const holders = a.demands.filter((d) => d.lineId !== o.forMrLineId && (a.reserved.get(d.lineId) ?? 0) > 0);
+    const names = [...new Set(holders.map((d) => d.number))];
+    throw new DomainError(
+      `Only ${roundTo(a.free + own, 3)} ${o.uom} of ${o.itemName} can be taken here${own ? ` (this MR's ${roundTo(own, 3)} reserved + ${roundTo(a.free, 3)} free)` : ''}: ${roundTo(a.onHand - a.free - own, 3)} ${o.uom} are reserved for ${names.join(', ')}`,
+      409,
+    );
+  }
+}

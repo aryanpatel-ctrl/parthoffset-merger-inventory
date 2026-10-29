@@ -68,8 +68,11 @@ export class WorkflowService {
     return { requestId: request.id, status: request.status, steps, rule: rule ? { id: rule.id } : null };
   }
 
-  async decide(ctx: Ctx, actor: Principal, { requestId, decision, comment }: { requestId: string; decision: 'approve' | 'reject'; comment?: string }) {
-    if (decision !== 'approve' && decision !== 'reject') throw new DomainError('The decision is approve or reject', 422);
+  /**
+   * Lock a pending approval and check this user may decide its current step: the step's right for the document's
+   * company / plant, the "_own" right for their own document, and not a second step of the same approval
+   */
+  async assertMayDecide(ctx: Ctx, actor: Principal, requestId: string) {
     const res = await ctx.tx.execute<{ doc_id: string; steps: ApprovalStep[]; current_step: number; status: string; submitted_by: string | null }>(sql`
       select doc_id, steps, current_step, status, submitted_by from approval_requests where id = ${requestId} for update`);
     const request = res.rows[0];
@@ -87,6 +90,12 @@ export class WorkflowService {
     const earlier = await ctx.tx.select({ step: approvalDecisions.step }).from(approvalDecisions)
       .where(and(eq(approvalDecisions.requestId, requestId), eq(approvalDecisions.userId, actor.userId))).limit(1);
     if (earlier.length) throw new DomainError(`You decided step ${earlier[0].step + 1} of ${doc.number}: "${step.label}" needs someone else`, 403);
+    return { request, doc, step, approval };
+  }
+
+  async decide(ctx: Ctx, actor: Principal, { requestId, decision, comment }: { requestId: string; decision: 'approve' | 'reject'; comment?: string }) {
+    if (decision !== 'approve' && decision !== 'reject') throw new DomainError('The decision is approve or reject', 422);
+    const { request, doc, step, approval } = await this.assertMayDecide(ctx, actor, requestId);
     if (decision === 'reject' && !comment?.trim()) throw new DomainError('A reason is required to reject', 422);
 
     await ctx.tx.insert(approvalDecisions).values({ tenantId: ctx.tenantId, requestId, step: request.current_step, decision, comment: comment?.trim() || null, userId: actor.userId });
@@ -113,7 +122,7 @@ export class WorkflowService {
       plantId: documents.plantId, createdBy: documents.createdBy, steps: approvalRequests.steps, currentStep: approvalRequests.currentStep,
       amount: approvalRequests.amount, submittedBy: approvalRequests.submittedBy, submittedAt: approvalRequests.createdAt,
     }).from(approvalRequests).innerJoin(documents, eq(documents.id, approvalRequests.docId))
-      .where(eq(approvalRequests.status, 'pending')).orderBy(asc(approvalRequests.createdAt));
+      .where(eq(approvalRequests.status, 'pending')).orderBy(asc(approvalRequests.createdAt), asc(documents.number));
     const decidedByMe = new Set((pending.length ? await ctx.tx.select({ requestId: approvalDecisions.requestId }).from(approvalDecisions)
       .where(and(eq(approvalDecisions.userId, actor.userId), inArray(approvalDecisions.requestId, pending.map((p) => p.requestId)))) : []).map((d) => d.requestId));
     return pending.filter((p) => {

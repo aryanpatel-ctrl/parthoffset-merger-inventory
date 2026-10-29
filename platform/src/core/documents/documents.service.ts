@@ -101,7 +101,7 @@ export class DocumentService {
         steps as (select * from down union all select * from up)
       select d.id, d.doc_type, d.number, d.status, s.relation, s.depth
       from steps s join documents d on d.id = s.id
-      order by s.depth, d.created_at`);
+      order by s.depth, d.created_at, d.number`);
     return res.rows.map((r) => ({ id: r.id, docType: r.doc_type, number: r.number, status: r.status, relation: r.relation, depth: Number(r.depth) }));
   }
 

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { companies, plants } from './org';
 
@@ -10,6 +10,8 @@ import { companies, plants } from './org';
  */
 export const outboxEvents = pgTable('outbox_events', {
   id: uuid('id').primaryKey().defaultRandom(),
+  // The order events happened in (several events of one transaction share its timestamp): handled in this order
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   type: text('type').notNull(),
   docType: text('doc_type'),

@@ -161,7 +161,7 @@ test('reject needs a reason, sends the MR back to draft, and it can be submitted
     ['approved', [['approve', null]]],
     ['rejected', [['reject', 'wrong paper size']]],
   ]);
-  const changes = (await owner.query(`select action, reason, changes->0->>'to' as to from change_log where doc_id = $1 order by at, id`, [mr.id])).rows;
+  const changes = (await owner.query(`select action, reason, changes->0->>'to' as to from change_log where doc_id = $1 order by seq`, [mr.id])).rows;
   expect(changes.map((c) => [c.action, c.to, c.reason])).toEqual([
     ['create', 'draft', null], ['transition', 'pending_approval', null], ['transition', 'draft', 'wrong paper size'],
     ['transition', 'pending_approval', null], ['transition', 'approved', null],

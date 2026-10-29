@@ -49,5 +49,14 @@ issue, return from production, return to supplier, scrap, count differences, tra
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
 moving-average value per lot; never below zero (also for a back-dated posting, at every later movement; and a
 database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
-overselling by two people at once); rights by plant; ledger lines append-only. 86 tests.
-Next: reservations for Job Card MRs, then MR → RFQ → quotation review → PO → GRN → QC.
+overselling by two people at once); rights by plant; ledger lines append-only.
+
+Reservations and MRs built: job MRs reserve usable stock oldest submission first (store and production locations,
+unrestricted stock only); scrap, transfers out of usable stock and count differences may take only free stock (the
+refusal names the MRs); an issue to an MR line may take its own reservation. MRs: job / advance / supplementary /
+re-order; no item + specification twice; edited only as a draft or after a rejection (lines keep their identity);
+reviewed line by line at the last approval step (approve, approve less with a reason, hold, reject with a reason;
+held lines decided later); the figures each decision was made on frozen with it; sent for RFQ line by line (nothing
+sent when stock covers it); issued against their reservations. Change history and business events keep the order
+they happened in. 99 tests.
+Next: RFQ → quotation review → PO → GRN → QC.

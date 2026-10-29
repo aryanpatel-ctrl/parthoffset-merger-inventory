@@ -78,7 +78,7 @@ export class EventDispatcher implements OnApplicationBootstrap, OnApplicationShu
         const res = await ctx.tx.execute<{ id: string; type: string; doc_type: string | null; doc_id: string | null; payload: Record<string, unknown>; attempts: number }>(sql`
           select id, type, doc_type, doc_id, payload, attempts from outbox_events
           where status = 'pending' and run_after <= now()
-          order by created_at, id
+          order by seq
           limit 1
           for update skip locked`);
         const row = res.rows[0];

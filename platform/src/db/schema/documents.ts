@@ -49,6 +49,8 @@ export const documentLinks = pgTable('document_links', {
  */
 export const changeLog = pgTable('change_log', {
   id: uuid('id').primaryKey().defaultRandom(),
+  // The order changes were made in: several changes in one transaction share its timestamp
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   docType: text('doc_type').notNull(),
   docId: uuid('doc_id').notNull(),

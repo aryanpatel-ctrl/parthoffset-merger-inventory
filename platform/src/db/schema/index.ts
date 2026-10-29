@@ -5,3 +5,4 @@ export * from './documents';
 export * from './integration';
 export * from './masters';
 export * from './stock';
+export * from './purchasing';

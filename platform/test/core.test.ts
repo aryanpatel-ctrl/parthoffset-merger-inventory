@@ -13,6 +13,7 @@ import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { EventDispatcher, MAX_ATTEMPTS } from '../src/core/events/event-dispatcher';
+import { OutboxService } from '../src/core/events/outbox.service';
 import { NumberingService } from '../src/core/numbering/numbering.service';
 import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
@@ -206,6 +207,21 @@ describe('documents: lifecycle, flow, change documents, events', () => {
   });
 });
 
+describe('business events: order', () => {
+  test('events saved in one transaction are handled in the order they were saved (they share its timestamp)', async () => {
+    const seen: string[] = [];
+    for (const type of ['ORDERTEST.a', 'ORDERTEST.b', 'ORDERTEST.c', 'ORDERTEST.d', 'ORDERTEST.e']) {
+      events.on(type, `test.${type}`, async () => { seen.push(type); });
+    }
+    const outbox = app.get(OutboxService);
+    await inTenant(async (ctx) => {
+      for (const type of ['ORDERTEST.e', 'ORDERTEST.a', 'ORDERTEST.d', 'ORDERTEST.b', 'ORDERTEST.c']) await outbox.publish(ctx, { type });
+    });
+    await events.drain();
+    expect(seen).toEqual(['ORDERTEST.e', 'ORDERTEST.a', 'ORDERTEST.d', 'ORDERTEST.b', 'ORDERTEST.c']);
+  });
+});
+
 describe('business events: retries', () => {
   test('a failing handler: its effects undone, retried with a wait, failed after the last attempt; a rolled-back change sends no event', async () => {
     let calls = 0;
@@ -249,7 +265,7 @@ describe('settings', () => {
     expect(await refusal(inTenant((ctx) => settings.set(ctx, 'reorder_auto_approve', 'yes')))).toMatch(/Approve re-order MRs at once: /);
     expect(await refusal(inTenant((ctx) => settings.set(ctx, 'company_only', 3)))).toBe("A company-only setting can't be set for a tenant (only: company)");
     expect(await refusal(inTenant((ctx) => settings.get(ctx, 'no_such_setting')))).toBe('Unknown setting no_such_setting');
-    const changes = (await owner.query(`select changes from change_log where doc_type = 'SETTING' order by at`)).rows.map((r) => r.changes[0].to);
+    const changes = (await owner.query(`select changes from change_log where doc_type = 'SETTING' order by seq`)).rows.map((r) => r.changes[0].to);
     expect(changes).toEqual([true, false, true]);
   });
 });

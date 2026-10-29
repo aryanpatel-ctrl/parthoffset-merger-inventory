@@ -71,6 +71,34 @@
       "when": 1793300236821,
       "tag": "0009_stock_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1793301153776,
+      "tag": "0010_material_requisitions",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793301154129,
+      "tag": "0011_mr_tenant_isolation",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1793301708872,
+      "tag": "0012_change_log_seq",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1793301782744,
+      "tag": "0013_outbox_seq",
+      "breakpoints": true
     }
   ]
 }
