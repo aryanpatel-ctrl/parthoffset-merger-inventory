@@ -377,6 +377,21 @@ const promiseDate = (value) => {
 };
 
 /**
+ * What a re-order MR line takes from the original MR line: only what describes the item (its master, name, unit,
+ * conversion, HSN, size / GSM / finish …). Never that line's own figures or history: its review, the figures frozen
+ * at its review (stockAtReview), its Send for RFQ (rfqSendPending / rfqSentAt), its rejections, its substitute
+ * sign-off. The re-order MR is reviewed and sent on its own (a copied stockAtReview showed the original's
+ * "To RFQ 1,000 at review" on a 350-sheet re-order, MR-2026-0011, 2026-10-29). A kept list, not a dropped one: a line
+ * field added later is never copied by accident.
+ */
+const REORDER_LINE_FIELDS = [
+  'itemType', 'item', 'itemModel', 'itemCode', 'itemName', 'conversionFactor', 'stockUom', 'hsnCode', 'specification',
+  'size', 'length', 'width', 'gsm', 'paperType', 'finish', 'color', 'colour', 'packing', 'plateType', 'filmType',
+  'description', 'noOfColours', 'unit',
+];
+const reorderLineCopy = (line) => Object.fromEntries(REORDER_LINE_FIELDS.filter((f) => line[f] !== undefined).map((f) => [f, line[f]]));
+
+/**
  * Urgent MR (already approved) for quantities that will not come from this supplier any more.
  * It is a re-order: the full quantity is bought again whatever is in stock (the goods in stock belong to the
  * original requisition), linked to that requisition and to the return.
@@ -405,7 +420,7 @@ const createUrgentRequisition = async (pr, po, lines, actorId, session) => {
     const linked = share ? mrLinks.lineForShare(poLine, share) : poLine;
     const parentIndex = parent && (linked.mrItemId || Number.isInteger(linked.mrItemIndex)) ? materialRequisitionService.matchMrLine(parent, linked) : -1;
     const parentLine = parentIndex !== -1 ? parent.items[parentIndex] : null;
-    const copy = parentLine ? (({ _id, issuedQty, poQty, pendingQty, reorderedQty, availableStock, review, ...rest }) => rest)(parentLine) : {};
+    const copy = parentLine ? reorderLineCopy(parentLine) : {};
     return {
       ...copy,
       itemType: item.itemType,
