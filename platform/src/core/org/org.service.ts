@@ -4,8 +4,8 @@ import { Ctx } from '../../db/db.service';
 import { companies, plants, storageLocations } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
 import { DomainError } from '../domain-error';
+import { normaliseGstin, stateCodeOf } from '../tax/gstin';
 
-const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const CODE = /^[A-Z0-9][A-Z0-9_-]{0,19}$/;
 
 const checkCode = (code: string, what: string) => {
@@ -32,8 +32,7 @@ export class OrgService {
 
   async createCompany(ctx: Ctx, input: { code: string; name: string; legalName?: string; gstin?: string; timeZone?: string; fyStartMonth?: number }) {
     checkCode(input.code, 'Company');
-    const gstin = input.gstin?.trim().toUpperCase() || null;
-    if (gstin && !GSTIN.test(gstin)) throw new DomainError(`Not a valid GSTIN: ${gstin}`, 422);
+    const gstin = input.gstin?.trim() ? normaliseGstin(input.gstin) : null;
     if (input.fyStartMonth !== undefined && !(Number.isInteger(input.fyStartMonth) && input.fyStartMonth >= 1 && input.fyStartMonth <= 12)) {
       throw new DomainError('The financial year start month is 1 to 12', 422);
     }
@@ -42,7 +41,7 @@ export class OrgService {
     }
     const [row] = await uniqueOr(ctx.tx.insert(companies).values({
       tenantId: ctx.tenantId, code: input.code, name: input.name.trim(), legalName: input.legalName?.trim() || null, gstin,
-      stateCode: gstin ? gstin.slice(0, 2) : null, ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+      stateCode: gstin ? stateCodeOf(gstin) : null, ...(input.timeZone ? { timeZone: input.timeZone } : {}),
       ...(input.fyStartMonth ? { fyStartMonth: input.fyStartMonth } : {}),
     }).returning(), `A company with code ${input.code} already exists`);
     await this.audit.record(ctx, { docType: 'COMPANY', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: row.code }, { field: 'name', from: null, to: row.name }] });

@@ -7,6 +7,7 @@ import { AuthController } from './modules/auth/auth.controller';
 import { AuthGuard } from './modules/auth/auth.guard';
 import { AuthService } from './modules/auth/auth.service';
 import { HealthController } from './modules/health/health.controller';
+import { MastersModule } from './modules/masters/masters.module';
 import { TestModeController } from './modules/test-mode/test-mode.controller';
 
 @Module({})
@@ -15,7 +16,7 @@ export class AppModule {
   static forRoot(env: Env): DynamicModule {
     return {
       module: AppModule,
-      imports: [CoreModule.forRoot(env), JwtModule.register({ secret: env.JWT_SECRET })],
+      imports: [CoreModule.forRoot(env), JwtModule.register({ secret: env.JWT_SECRET }), MastersModule],
       controllers: [HealthController, AuthController, ...(env.TEST_MODE === 'true' ? [TestModeController] : [])],
       providers: [
         AuthService,

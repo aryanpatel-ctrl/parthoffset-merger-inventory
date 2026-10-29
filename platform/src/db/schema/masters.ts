@@ -1,0 +1,94 @@
+import { sql } from 'drizzle-orm';
+import { bigint, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { tenants } from './core';
+
+/**
+ * One item master for everything the factory buys and stocks (SAP: material master with material types; Dynamics
+ * 365: released products). Common fields for every item, and the details of its type (paper: quality, GSM, size,
+ * mill …) in `attributes`, checked against the type's definition in code.
+ * Types as the current app's inventory: paper, ink (inks and chemicals), films, packing, other.
+ */
+export const items = pgTable('items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  itemType: text('item_type').notNull(),
+  name: text('name').notNull(),
+  description: text('description'),
+  // Stock is kept and counted in this unit (paper: Sheets)
+  stockUom: text('stock_uom').notNull(),
+  hsnCode: text('hsn_code'),
+  gstRate: numeric('gst_rate', { precision: 5, scale: 2 }),
+  // Standard purchase rate per rateUom (the last agreed rate lives on POs)
+  rate: numeric('rate', { precision: 18, scale: 4 }),
+  rateUom: text('rate_uom'),
+  minStock: numeric('min_stock', { precision: 18, scale: 3 }),
+  reorderQty: numeric('reorder_qty', { precision: 18, scale: 3 }),
+  attributes: jsonb('attributes').notNull().default(sql`'{}'::jsonb`),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('items_tenant_code').on(t.tenantId, t.code),
+  unique('items_tenant_id').on(t.tenantId, t.id),
+  index('items_tenant_type_status').on(t.tenantId, t.itemType, t.status),
+]);
+
+/** The units an item is bought in, besides its stock unit: 1 <uom> = factor × stock unit (1 Ream = 500 Sheets) */
+export const itemUoms = pgTable('item_uoms', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  itemId: uuid('item_id').notNull(),
+  uom: text('uom').notNull(),
+  factor: numeric('factor', { precision: 18, scale: 6 }).notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.itemId, t.uom] }),
+  foreignKey({ name: 'item_uoms_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }).onDelete('cascade'),
+]);
+
+/** Suppliers (SAP: business partner as supplier; Dynamics 365: vendors) */
+export const suppliers = pgTable('suppliers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  mailingName: text('mailing_name'),
+  // registered / composition / unregistered / sez / overseas
+  gstRegistrationType: text('gst_registration_type').notNull().default('registered'),
+  gstin: text('gstin'),
+  pan: text('pan'),
+  stateCode: text('state_code'),
+  country: text('country').notNull().default('India'),
+  state: text('state'),
+  city: text('city'),
+  pincode: text('pincode'),
+  address: text('address'),
+  factoryAddress: text('factory_address'),
+  phone: text('phone'),
+  email: text('email'),
+  website: text('website'),
+  contactName: text('contact_name'),
+  contactPhone: text('contact_phone'),
+  contactEmail: text('contact_email'),
+  paymentTerms: text('payment_terms'),
+  whatsappNumber: text('whatsapp_number'),
+  // { given, at, by }: messages on WhatsApp only with the supplier's consent
+  whatsappConsent: jsonb('whatsapp_consent'),
+  // What they supply (item types), for choosing whom to ask in an RFQ
+  itemTypes: text('item_types').array().notNull().default(sql`'{}'::text[]`),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('suppliers_tenant_code').on(t.tenantId, t.code),
+  unique('suppliers_tenant_id').on(t.tenantId, t.id),
+  index('suppliers_tenant_gstin').on(t.tenantId, t.gstin),
+]);
+
+/** Running numbers for master codes (items, suppliers …), per tenant and kind */
+export const masterCodeCounters = pgTable('master_code_counters', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  kind: text('kind').notNull(),
+  nextValue: bigint('next_value', { mode: 'number' }).notNull(),
+}, (t) => [primaryKey({ columns: [t.tenantId, t.kind] })]);

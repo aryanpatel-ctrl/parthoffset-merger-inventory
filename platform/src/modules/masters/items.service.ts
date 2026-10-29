@@ -1,0 +1,191 @@
+import { Injectable } from '@nestjs/common';
+import { and, asc, eq, ilike, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { items, itemUoms } from '../../db/schema';
+import { defaultPurchaseUoms, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes } from './domain/item-types';
+import { unitOf } from './domain/units';
+import { MasterCodesService } from './master-codes.service';
+
+export interface ItemInput {
+  code?: string;
+  itemType?: string;
+  name?: string;
+  description?: string | null;
+  stockUom?: string;
+  hsnCode?: string | null;
+  gstRate?: number | null;
+  rate?: number | null;
+  rateUom?: string | null;
+  minStock?: number | null;
+  reorderQty?: number | null;
+  attributes?: Record<string, unknown>;
+  purchaseUoms?: { uom: string; factor: number }[];
+}
+
+const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
+const HSN = /^\d{4}(\d{2}(\d{2})?)?$/;
+const n = (v: string | null) => (v === null ? null : Number(v));
+const s = (v: number | null | undefined) => (v === null || v === undefined ? null : String(v));
+
+const nonNegative = (value: number | null | undefined, what: string): number | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new DomainError(`${what} must be a number of 0 or more`, 422);
+  return value;
+};
+
+/** The item master: one table for every type, its purchase units, and its change documents */
+@Injectable()
+export class ItemsService {
+  constructor(
+    private readonly codes: MasterCodesService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** The checked, complete values of an item of this type (input over what it had) */
+  private values(type: ItemType, input: ItemInput, before?: { name: string; attributes: Record<string, unknown> }) {
+    const attributes = parseAttributes(type, input.attributes ?? before?.attributes ?? {});
+    const stockUom = unitOf(input.stockUom ?? ITEM_TYPES[type].stockUom);
+    // Paper names itself from its details, and follows them, unless someone gave it a name of its own
+    const derivedBefore = before && type === 'paper' ? paperName(before.attributes as PaperAttributes) : null;
+    const keepsDerived = type === 'paper' && input.name === undefined && (!before || before.name === derivedBefore);
+    const name = (keepsDerived ? paperName(attributes as PaperAttributes) : (input.name ?? before?.name ?? '')).trim();
+    if (!name) throw new DomainError('An item needs a name', 422);
+    const hsnCode = input.hsnCode?.trim() || null;
+    if (hsnCode && !HSN.test(hsnCode)) throw new DomainError(`HSN code is 4, 6 or 8 digits ("${hsnCode}")`, 422);
+    const gstRate = nonNegative(input.gstRate, 'GST rate');
+    if (gstRate !== null && gstRate > 100) throw new DomainError('GST rate is a percentage up to 100', 422);
+    const uoms = (input.purchaseUoms ?? defaultPurchaseUoms(type, stockUom, attributes)).map((u) => ({ uom: unitOf(u.uom), factor: Number(u.factor) }));
+    uoms.forEach((u) => {
+      if (u.uom === stockUom) throw new DomainError(`${u.uom} is the stock unit: it needs no conversion`, 422);
+      if (!Number.isFinite(u.factor) || u.factor <= 0) throw new DomainError(`1 ${u.uom} must be more than 0 ${stockUom}`, 422);
+    });
+    if (new Set(uoms.map((u) => u.uom)).size !== uoms.length) throw new DomainError('A purchase unit is listed twice', 422);
+    const rate = nonNegative(input.rate, 'Rate');
+    const rateUom = input.rateUom ? unitOf(input.rateUom) : (rate !== null ? stockUom : null);
+    if (rateUom && rateUom !== stockUom && !uoms.some((u) => u.uom === rateUom)) throw new DomainError(`The rate's unit ${rateUom} is not one of this item's units`, 422);
+    return {
+      name, description: input.description?.trim() || null, stockUom, hsnCode, gstRate, rate, rateUom,
+      minStock: nonNegative(input.minStock, 'Minimum stock'), reorderQty: nonNegative(input.reorderQty, 'Re-order quantity'), attributes, uoms,
+    };
+  }
+
+  private async taken(ctx: Ctx, code: string): Promise<boolean> {
+    return (await ctx.tx.select({ id: items.id }).from(items).where(eq(items.code, code)).limit(1)).length > 0;
+  }
+
+  /**
+   * The purchase units after the details change: a conversion that was the calculated one (paper by the Kg from its
+   * GSM and size) follows the new details; one set by hand is kept
+   */
+  private followDerived(type: ItemType, before: { stockUom: string; attributes: Record<string, unknown>; purchaseUoms: { uom: string; factor: number }[] }, attributes: Record<string, unknown>) {
+    const parsed = parseAttributes(type, attributes);
+    const was = defaultPurchaseUoms(type, before.stockUom, before.attributes);
+    const now = defaultPurchaseUoms(type, before.stockUom, parsed);
+    return before.purchaseUoms.map((u) => {
+      const derived = was.find((d) => d.uom === u.uom && Math.abs(d.factor - u.factor) < 1e-6);
+      const updated = now.find((d) => d.uom === u.uom);
+      return derived && updated ? updated : u;
+    });
+  }
+
+  async create(ctx: Ctx, input: ItemInput) {
+    const type = itemTypeOf(String(input.itemType || ''));
+    const v = this.values(type, input);
+    let code: string;
+    if (input.code) {
+      code = input.code.trim().toUpperCase();
+      if (!CODE.test(code)) throw new DomainError(`Item code: capital letters, digits, / _ or -, up to 30 characters ("${code}")`, 422);
+      if (await this.taken(ctx, code)) throw new DomainError(`Item code ${code} is already used`, 409);
+    } else {
+      code = await this.codes.next(ctx, `item.${type}`, (c) => this.taken(ctx, c));
+    }
+    const [row] = await ctx.tx.insert(items).values({
+      tenantId: ctx.tenantId, code, itemType: type, name: v.name, description: v.description, stockUom: v.stockUom, hsnCode: v.hsnCode,
+      gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom, minStock: s(v.minStock), reorderQty: s(v.reorderQty), attributes: v.attributes, createdBy: ctx.userId,
+    }).returning({ id: items.id });
+    if (v.uoms.length) await ctx.tx.insert(itemUoms).values(v.uoms.map((u) => ({ tenantId: ctx.tenantId, itemId: row.id, uom: u.uom, factor: String(u.factor) })));
+    await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'itemType', from: null, to: type }] });
+    return this.get(ctx, row.id);
+  }
+
+  async update(ctx: Ctx, id: string, input: ItemInput) {
+    const before = await this.get(ctx, id);
+    if (input.itemType && input.itemType !== before.itemType) throw new DomainError('An item\'s type can\'t change: make a new item', 422);
+    if (input.code && input.code.trim().toUpperCase() !== before.code) throw new DomainError('An item\'s code can\'t change', 422);
+    // The stored name is not passed as input: only a name sent now counts as one given by hand (paper names follow
+    // their details otherwise)
+    const { name: _storedName, ...stored } = before;
+    const type = before.itemType as ItemType;
+    const attributes = input.attributes ?? before.attributes;
+    const v = this.values(type, {
+      ...stored, ...input,
+      purchaseUoms: input.purchaseUoms ?? this.followDerived(type, before, attributes),
+      attributes,
+    }, before);
+    const after = { ...before, ...v, purchaseUoms: v.uoms };
+    const changes = diff(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>,
+      ['name', 'description', 'stockUom', 'hsnCode', 'gstRate', 'rate', 'rateUom', 'minStock', 'reorderQty', 'attributes', 'purchaseUoms']);
+    if (!changes.length) return before;
+    await ctx.tx.update(items).set({
+      name: v.name, description: v.description, stockUom: v.stockUom, hsnCode: v.hsnCode, gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom,
+      minStock: s(v.minStock), reorderQty: s(v.reorderQty), attributes: v.attributes, updatedAt: new Date(),
+    }).where(eq(items.id, id));
+    if (changes.some((c) => c.field === 'purchaseUoms')) {
+      await ctx.tx.delete(itemUoms).where(eq(itemUoms.itemId, id));
+      if (v.uoms.length) await ctx.tx.insert(itemUoms).values(v.uoms.map((u) => ({ tenantId: ctx.tenantId, itemId: id, uom: u.uom, factor: String(u.factor) })));
+    }
+    await this.audit.record(ctx, { docType: 'ITEM', docId: id, action: 'update', changes });
+    return this.get(ctx, id);
+  }
+
+  /** Active (1) or inactive (0): an inactive item stays on old documents but can't be chosen on new ones */
+  async setStatus(ctx: Ctx, id: string, status: number, reason?: string) {
+    if (status !== 0 && status !== 1) throw new DomainError('Status is 1 (active) or 0 (inactive)', 422);
+    const before = await this.get(ctx, id);
+    if (before.status === status) return before;
+    await ctx.tx.update(items).set({ status, updatedAt: new Date() }).where(eq(items.id, id));
+    await this.audit.record(ctx, { docType: 'ITEM', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to: status }], reason: reason ?? null });
+    return this.get(ctx, id);
+  }
+
+  async get(ctx: Ctx, id: string) {
+    const [row] = await ctx.tx.select().from(items).where(eq(items.id, id)).limit(1);
+    if (!row) throw new DomainError('Item not found', 404);
+    const uoms = await ctx.tx.select({ uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(eq(itemUoms.itemId, id)).orderBy(asc(itemUoms.uom));
+    return {
+      id: row.id, code: row.code, itemType: row.itemType, name: row.name, description: row.description, stockUom: row.stockUom,
+      hsnCode: row.hsnCode, gstRate: n(row.gstRate), rate: n(row.rate), rateUom: row.rateUom, minStock: n(row.minStock), reorderQty: n(row.reorderQty),
+      attributes: row.attributes as Record<string, unknown>, purchaseUoms: uoms.map((u) => ({ uom: u.uom, factor: Number(u.factor) })),
+      status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    };
+  }
+
+  async list(ctx: Ctx, query: { type?: string; q?: string; status?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const where = and(
+      query.type ? eq(items.itemType, itemTypeOf(query.type)) : undefined,
+      query.status === 'all' ? undefined : eq(items.status, query.status === '0' ? 0 : 1),
+      query.q?.trim() ? or(ilike(items.code, `%${query.q.trim()}%`), ilike(items.name, `%${query.q.trim()}%`)) : undefined,
+    );
+    const [rows, [{ total }]] = await Promise.all([
+      ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom, hsnCode: items.hsnCode, status: items.status })
+        .from(items).where(where).orderBy(asc(items.name), asc(items.code)).limit(paging.limit).offset(paging.offset),
+      ctx.tx.select({ total: sql<number>`count(*)::int` }).from(items).where(where),
+    ]);
+    return paged(rows, total, paging);
+  }
+
+  /** A quantity in one of the item's units, in its stock unit (5 Ream → 2500 Sheets) */
+  async toStockUnits(ctx: Ctx, itemId: string, quantity: number, uom: string): Promise<number> {
+    const item = await this.get(ctx, itemId);
+    const unit = unitOf(uom);
+    if (unit === item.stockUom) return quantity;
+    const conversion = item.purchaseUoms.find((u) => u.uom === unit);
+    if (!conversion) throw new DomainError(`${item.name} has no conversion from ${unit} to ${item.stockUom}`, 422);
+    return quantity * conversion.factor;
+  }
+}

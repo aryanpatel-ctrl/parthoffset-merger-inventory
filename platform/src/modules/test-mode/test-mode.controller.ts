@@ -54,7 +54,7 @@ export class TestModeController {
         { tenantId: tenant.id, userName: 'approver', name: 'E2E Approver', email: 'approver@test.local', passwordHash },
       ]).returning();
       await ctx.tx.insert(userRoles).values(made.map((u) => ({ tenantId: tenant.id, userId: u.id, roleId: role.id })));
-      const company = await this.org.createCompany(ctx, { code: 'TEST', name: 'Test Company Pvt Ltd', gstin: '24AAACT1234A1Z5' });
+      const company = await this.org.createCompany(ctx, { code: 'TEST', name: 'Test Company Pvt Ltd', gstin: '24AAACT1234A1Z7' });
       const plant = await this.org.createPlant(ctx, { companyId: company.id, code: 'MAIN', name: 'Main Plant' });
       const store = await this.org.createStorageLocation(ctx, { plantId: plant.id, code: 'STORE', name: 'Main Store' });
       return { users: made, org: { companyId: company.id, plantId: plant.id, storeId: store.id } };

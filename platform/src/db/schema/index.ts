@@ -3,3 +3,4 @@ export * from './org';
 export * from './access';
 export * from './documents';
 export * from './integration';
+export * from './masters';

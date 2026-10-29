@@ -78,7 +78,7 @@ beforeEach(async () => {
   await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
   [{ id: tenantId }, { id: otherTenantId }] = (await owner.query(`insert into tenants (code, name) values ('acme', 'Acme'), ('bravo', 'Bravo') returning id`)).rows;
   ({ companyId, plantId } = await inTenant(async (ctx) => {
-    const c = await org.createCompany(ctx, { code: 'ACME', name: 'Acme Cartons Pvt Ltd', gstin: '24AAACA1234A1Z5' });
+    const c = await org.createCompany(ctx, { code: 'ACME', name: 'Acme Cartons Pvt Ltd', gstin: '24AAACA1234A1ZQ' });
     const p = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad plant' });
     return { companyId: c.id, plantId: p.id };
   }));

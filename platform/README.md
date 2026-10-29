@@ -34,10 +34,14 @@ Test mode (`TEST_MODE=true`, database name ending in `_test` only) adds `GET /__
 
 ## Status
 
-Core built (55 tests): companies (tenants) kept apart by row-level security and composite keys; login; organisation
-levels (company → plant → storage location); number ranges (per company, calendar or financial year, taken in the
+Core built: companies (tenants) kept apart by row-level security and composite keys; login; organisation levels
+(company → plant → storage location); number ranges (per company, calendar or financial year, taken in the
 document's transaction: no duplicates, no gaps); the document registry, lifecycle and document flow; append-only
 change documents; business events through the outbox with retries; settings by tenant / company / plant; role
-assignments limited to a company or plant, checked against each document's own organisation; approval rules by
-document type, organisation and amount, steps frozen at submit, own-work and four-eyes rules.
-Next: masters, then inventory (ARCHITECTURE.md).
+assignments limited to a company or plant; approval rules by document type, organisation and amount.
+
+Masters built: one item master for every type (paper, ink & chemical, films, packing, other) with checked details
+per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the
+tenant's own pattern; suppliers with GSTIN (check character), PAN and state from it, one active supplier per GSTIN,
+WhatsApp consent. 70 tests.
+Next: inventory (ARCHITECTURE.md).

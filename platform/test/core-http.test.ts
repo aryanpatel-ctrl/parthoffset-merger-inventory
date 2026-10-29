@@ -39,7 +39,7 @@ test('organisation: a clerk without the right is refused; the admin builds compa
   expect(refused.status).toBe(403);
   expect(refused.body).toEqual({ status: false, message: 'You do not have the right to do this (org_manage)' });
 
-  const company = await http().post('/admin/org/companies').set('Authorization', `Bearer ${admin}`).send({ code: 'ACME', name: 'Acme Cartons', gstin: '24AAACA1234A1Z5' });
+  const company = await http().post('/admin/org/companies').set('Authorization', `Bearer ${admin}`).send({ code: 'ACME', name: 'Acme Cartons', gstin: '24AAACA1234A1ZQ' });
   expect(company.status).toBe(201);
   expect(company.body).toMatchObject({ status: true, message: 'Company created', data: { code: 'ACME', stateCode: '24' } });
   const plant = await http().post('/admin/org/plants').set('Authorization', `Bearer ${admin}`).send({ companyId: company.body.data.id, code: 'AHD', name: 'Ahmedabad' });
