@@ -1,0 +1,188 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { asc, eq } from 'drizzle-orm';
+import { AuditService } from '../../core/audit/audit.service';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { calculateDocument } from '../../core/money/gst-engine';
+import { Ctx } from '../../db/db.service';
+import { companies, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
+import { UNITS } from '../masters/domain/units';
+import { ItemsService } from '../masters/items.service';
+import { roundTo } from './domain/movement-types';
+import { localToday } from './domain/posting-date';
+
+export const PO = 'PO';
+/** Modes of transport, as the current app's PO */
+export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'];
+
+export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
+
+export interface PoUpdate {
+  deliveryDate?: string | null;
+  modeOfTransport?: string | null;
+  remarks?: string | null;
+  freightCharges?: number;
+  packingCharges?: number;
+  otherCharges?: number;
+  /** Lower a line (never above what it was made with) */
+  lines?: { lineId: string; quantity: number }[];
+}
+
+/**
+ * Purchase orders: made as drafts (from a quotation review: the quoted rates, units and the RFQ's terms are locked),
+ * completed by the buyer (delivery date, mode of transport, charges; a line lowered, never raised above its award),
+ * sent with the supplier's and our company's details frozen in it, held and resumed, cancelled before anything is
+ * received. No approval and no supplier confirmation (user decisions).
+ */
+@Injectable()
+export class PoService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly items: ItemsService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** A draft PO for one supplier from the reviewer's awards (called by the quotation review) */
+  async createFromReview(ctx: Ctx, input: {
+    reviewId: string; rfqId: string; companyId: string; plantId: string; supplierId: string; paymentTerms: string; isInterState: boolean;
+    discountPercent: number; freightCharges: number; packingCharges: number; otherCharges: number; lines: PoFromReviewLine[];
+  }) {
+    const lines = [];
+    for (const l of input.lines) {
+      const perUnit = await this.items.toStockUnits(ctx, l.itemId, 1, l.uom);
+      lines.push({ ...l, quantity: roundTo(l.quantityStock / perUnit, 3) });
+    }
+    const money = calculateDocument({ items: lines, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, from: { id: input.reviewId, relation: 'ordered_as' } });
+    await ctx.tx.insert(purchaseOrders).values({
+      id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: 'rfq', reviewId: input.reviewId, rfqId: input.rfqId,
+      paymentTerms: input.paymentTerms, termsLocked: true, isInterState: input.isInterState, ...this.moneyColumns(money), createdBy: ctx.userId,
+    });
+    await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
+      tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
+      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+    })));
+    return id;
+  }
+
+  private moneyColumns(m: ReturnType<typeof calculateDocument>) {
+    return {
+      discountPercent: String(m.discountPercent), freightCharges: String(m.freightCharges), packingCharges: String(m.packingCharges), otherCharges: String(m.otherCharges),
+      taxableAmount: String(m.taxableAmount), cgstAmount: String(m.cgstAmount), sgstAmount: String(m.sgstAmount), igstAmount: String(m.igstAmount), totalAmount: String(m.totalAmount),
+    };
+  }
+
+  async update(ctx: Ctx, poId: string, input: PoUpdate) {
+    const po = await this.get(ctx, poId);
+    if (po.status !== 'draft') throw new DomainError(`${po.number} is ${po.status.replace(/_/g, ' ')}: only a draft PO is edited`, 409);
+    if (input.modeOfTransport && !TRANSPORT_MODES.includes(input.modeOfTransport)) throw new DomainError(`Mode of transport is one of: ${TRANSPORT_MODES.join(', ')}`, 422);
+    const today = await this.today(ctx, po.companyId);
+    if (input.deliveryDate && input.deliveryDate < today) throw new DomainError(`The delivery date can't be in the past (${input.deliveryDate})`, 422);
+    const lines = po.lines.map((l) => ({ ...l }));
+    const changes = [];
+    for (const change of input.lines || []) {
+      const line = lines.find((l) => l.id === change.lineId);
+      if (!line) throw new DomainError('That line is not on this PO', 422);
+      if (!(typeof change.quantity === 'number' && change.quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0 (cancel the PO to buy none)`, 422);
+      const original = po.lines.find((l) => l.id === line.id) as (typeof po.lines)[number];
+      if (roundTo(change.quantity - original.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: can't order more than ${original.quantity} ${line.uom} (what it was made with)`, 422);
+      const perUnit = await this.items.toStockUnits(ctx, line.itemId, 1, line.uom);
+      line.quantity = change.quantity;
+      line.quantityStock = roundTo(change.quantity * perUnit, UNITS[line.stockUom].decimals);
+      changes.push({ field: `line ${line.lineNo} quantity`, from: original.quantity, to: change.quantity });
+    }
+    const charges = {
+      freightCharges: input.freightCharges ?? po.freightCharges, packingCharges: input.packingCharges ?? po.packingCharges, otherCharges: input.otherCharges ?? po.otherCharges,
+    };
+    const money = calculateDocument({ items: lines, discountPercent: po.discountPercent, ...charges, isInterState: po.isInterState });
+    for (const field of ['deliveryDate', 'modeOfTransport', 'remarks'] as const) {
+      if (input[field] !== undefined && (input[field] || null) !== po[field]) changes.push({ field, from: po[field], to: input[field] || null });
+    }
+    for (const field of ['freightCharges', 'packingCharges', 'otherCharges'] as const) {
+      if (money[field] !== po[field]) changes.push({ field, from: po[field], to: money[field] });
+    }
+    await ctx.tx.update(purchaseOrders).set({
+      ...(input.deliveryDate !== undefined ? { deliveryDate: input.deliveryDate || null } : {}),
+      ...(input.modeOfTransport !== undefined ? { modeOfTransport: input.modeOfTransport || null } : {}),
+      ...(input.remarks !== undefined ? { remarks: input.remarks?.trim() || null } : {}),
+      ...this.moneyColumns(money), updatedAt: new Date(),
+    }).where(eq(purchaseOrders.id, poId));
+    for (const m of money.items) {
+      await ctx.tx.update(poLines).set({
+        quantity: String(m.quantity), quantityStock: String(m.quantityStock), taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+      }).where(eq(poLines.id, m.id));
+    }
+    if (changes.length) await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes });
+    return this.get(ctx, poId);
+  }
+
+  /** Send to the supplier: needs its delivery date and mode of transport; the supplier's and our details are frozen now */
+  async send(ctx: Ctx, poId: string, via: string, actor?: Principal) {
+    const po = await this.get(ctx, poId);
+    if (actor) assertCan(actor, 'purchaseOrder_send', { companyId: po.companyId, plantId: po.plantId }, `send ${po.number}`);
+    if (!['manual', 'email', 'whatsapp'].includes(via)) throw new DomainError('Send by manual, email or whatsapp', 422);
+    const missing = [!po.deliveryDate && 'a delivery date', !po.modeOfTransport && 'a mode of transport'].filter(Boolean);
+    if (missing.length) throw new DomainError(`${po.number} needs ${missing.join(' and ')} before it is sent`, 422);
+    if ((po.deliveryDate as string) < (await this.today(ctx, po.companyId))) throw new DomainError(`The delivery date ${po.deliveryDate} has passed: set a new one`, 422);
+    const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, po.supplierId));
+    if (s.status !== 1) throw new DomainError(`${s.name} is inactive: a PO can't be sent to them`, 422);
+    const [c] = await ctx.tx.select().from(companies).where(eq(companies.id, po.companyId));
+    await this.docs.transition(ctx, { id: poId, action: 'send' });
+    await ctx.tx.update(purchaseOrders).set({
+      supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
+      companySnapshot: { name: c.name, legalName: c.legalName, gstin: c.gstin, stateCode: c.stateCode },
+      sentAt: new Date(), sentVia: via, updatedAt: new Date(),
+    }).where(eq(purchaseOrders.id, poId));
+    return this.get(ctx, poId);
+  }
+
+  async hold(ctx: Ctx, poId: string, reason: string) {
+    await this.docs.transition(ctx, { id: poId, action: 'hold', reason });
+    return this.get(ctx, poId);
+  }
+
+  async resume(ctx: Ctx, poId: string) {
+    await this.docs.transition(ctx, { id: poId, action: 'resume' });
+    return this.get(ctx, poId);
+  }
+
+  /** Only before anything is received: its quantities stop counting as on order, so the MR's need comes back */
+  async cancel(ctx: Ctx, poId: string, reason: string) {
+    const po = await this.get(ctx, poId);
+    if (po.lines.some((l) => l.receivedStock > 0)) throw new DomainError(`${po.number} has goods received: it can't be cancelled (close it short instead)`, 409);
+    await this.docs.transition(ctx, { id: poId, action: 'cancel', reason });
+    await ctx.tx.update(poLines).set({ status: 'cancelled' }).where(eq(poLines.poId, poId));
+    return this.get(ctx, poId);
+  }
+
+  private async today(ctx: Ctx, companyId: string) {
+    const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
+    return localToday(c.timeZone);
+  }
+
+  async get(ctx: Ctx, poId: string) {
+    const doc = await this.docs.get(ctx, poId);
+    const [h] = await ctx.tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, poId)).limit(1);
+    if (!h) throw new DomainError('PO not found', 404);
+    const [s] = await ctx.tx.select({ name: suppliers.name, code: suppliers.code }).from(suppliers).where(eq(suppliers.id, h.supplierId));
+    const lines = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom }).from(poLines)
+      .innerJoin(items, eq(items.id, poLines.itemId)).where(eq(poLines.poId, poId)).orderBy(asc(poLines.lineNo));
+    return {
+      id: h.id, number: doc.number, status: doc.status, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
+      source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
+      modeOfTransport: h.modeOfTransport, remarks: h.remarks, isInterState: h.isInterState, discountPercent: Number(h.discountPercent),
+      freightCharges: Number(h.freightCharges), packingCharges: Number(h.packingCharges), otherCharges: Number(h.otherCharges), taxableAmount: Number(h.taxableAmount),
+      cgstAmount: Number(h.cgstAmount), sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount), totalAmount: Number(h.totalAmount),
+      supplierSnapshot: h.supplierSnapshot as Record<string, unknown> | null, companySnapshot: h.companySnapshot as Record<string, unknown> | null, sentAt: h.sentAt, sentVia: h.sentVia,
+      lines: lines.map(({ l, itemName, stockUom }) => ({
+        id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
+        quantityStock: Number(l.quantityStock), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
+        taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), status: l.status,
+      })),
+    };
+  }
+}

@@ -66,5 +66,13 @@ RFQ" counts open RFQs, so a need is never asked twice); one set of payment terms
 sent with suppliers, terms and a deadline; suppliers added (a new deadline when it passed), withdrawn, added back;
 quotes in any of the item's units (never more than asked), IGST for another state, CGST + SGST for ours, revisions
 kept, removed with a reason, declines; compared per stock unit, cheapest first; sent for quotation review (no more
-quotes after); cancelled RFQs give the need back. 111 tests.
-Next: quotation review (the reviewer chooses, single or split) → PO → GRN → QC.
+quotes after); cancelled RFQs give the need back.
+
+Quotation review and POs built: the review (CS) opens with the RFQ's last step, its comparison frozen; only a
+reviewer chooses (the one who sent it needs the "_own" right), per line, one supplier or split, never beyond what
+was quoted or asked; Send for PO checks the quotes are still valid and makes one draft PO per supplier at the quoted
+units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review. POs: lowered
+(never raised above the award; the rest goes back to the MR), charges edited, sent only with a delivery date and mode
+of transport, the supplier's and our details frozen at send, hold / resume with a reason, cancelled before receipt
+(the need goes back). The MR's "on order" counts open PO lines less what was received. 116 tests.
+Next: GRN → QC → stock (quality inspection stock released / rejected) → purchase returns.

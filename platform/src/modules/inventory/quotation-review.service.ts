@@ -1,0 +1,142 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, eq } from 'drizzle-orm';
+import { AuditService } from '../../core/audit/audit.service';
+import { assertCan, can, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { companies, quotationReviews, quotes, reviewAwards, rfqLines } from '../../db/schema';
+import { ItemsService } from '../masters/items.service';
+import { roundTo } from './domain/movement-types';
+import { localToday } from './domain/posting-date';
+import { PoService } from './po.service';
+import { RfqService } from './rfq.service';
+
+export const QR = 'QR';
+const REVIEW = 'quotationReview_approve';
+
+type Comparison = Awaited<ReturnType<RfqService['comparison']>>;
+
+/**
+ * Quotation review (comparative statement), as agreed 2026-10-25: the buyer's last RFQ step sends the quotes here;
+ * the reviewer (a right of its own; not the person who sent it, unless they hold its "_own" right) chooses the
+ * supplier of each line, one or split by quantity, on the comparison as it was sent (frozen), then sends for PO: one
+ * draft PO per chosen supplier at the quoted rates. Or sends it back to the buyer with a remark (the RFQ reopens).
+ */
+@Injectable()
+export class QuotationReviewService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly rfqs: RfqService,
+    private readonly pos: PoService,
+    private readonly items: ItemsService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** The RFQ's last step and the review it opens, in one transaction */
+  async sendRfqForReview(ctx: Ctx, rfqId: string, actor?: Principal) {
+    const rfq = await this.rfqs.sendForReview(ctx, rfqId, actor);
+    const comparison = await this.rfqs.comparison(ctx, rfqId);
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: QR, companyId: rfq.companyId, plantId: rfq.plantId, from: { id: rfqId, relation: 'reviewed_in' } });
+    await ctx.tx.insert(quotationReviews).values({ id, tenantId: ctx.tenantId, rfqId, companyId: rfq.companyId, plantId: rfq.plantId, comparison, sentBy: ctx.userId });
+    return this.get(ctx, id);
+  }
+
+  private async pending(ctx: Ctx, actor: Principal, reviewId: string) {
+    const review = await this.get(ctx, reviewId);
+    if (review.status !== 'pending') throw new DomainError(`${review.number} is ${review.status.replace(/_/g, ' ')}`, 409);
+    const org = { companyId: review.companyId, plantId: review.plantId };
+    assertCan(actor, REVIEW, org, `review the quotes of ${review.number}`);
+    if (review.sentBy === actor.userId && !can(actor, `${REVIEW}_own`, org)) throw new DomainError(`You sent ${review.number} for review: choosing the supplier needs the right ${REVIEW}_own`, 403);
+    return review;
+  }
+
+  /**
+   * Choose the supplier(s) of one RFQ line: each from its offer in the comparison, never more than it quoted, and
+   * together never more than the line asks. Replaces the line's earlier choice
+   */
+  async award(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, choices: { supplierId: string; quantity?: number }[]) {
+    const review = await this.pending(ctx, actor, reviewId);
+    const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
+    if (!line) throw new DomainError('That line is not on this review', 422);
+    if (!Array.isArray(choices) || !choices.length) throw new DomainError('Choose at least one supplier (or undo the line)', 422);
+    const [rfqLine] = await ctx.tx.select({ itemId: rfqLines.itemId }).from(rfqLines).where(eq(rfqLines.id, rfqLineId));
+    const rows: (typeof reviewAwards.$inferInsert)[] = [];
+    for (const choice of choices) {
+      const offer = line.offers.find((o) => o.supplierId === choice.supplierId);
+      if (!offer) throw new DomainError(`Line ${line.lineNo}: that supplier has no quote for it`, 422);
+      if (rows.some((r) => r.supplierId === offer.supplierId)) throw new DomainError(`Line ${line.lineNo}: ${offer.supplierName} is chosen twice`, 422);
+      const quoted = await this.items.toStockUnits(ctx, rfqLine.itemId, offer.quantity, offer.uom);
+      const quantity = choice.quantity ?? quoted;
+      if (!(quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0`, 422);
+      if (roundTo(quantity - quoted, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${offer.supplierName} quoted only ${quoted} ${line.uom}`, 422);
+      rows.push({ tenantId: ctx.tenantId, reviewId, rfqLineId, quoteId: offer.quoteId, supplierId: offer.supplierId, quantity: String(quantity), awardedBy: actor.userId });
+    }
+    const total = rows.reduce((t, r) => t + Number(r.quantity), 0);
+    if (roundTo(total - line.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${total} ${line.uom} chosen, more than the ${line.quantity} asked`, 422);
+    await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
+    await ctx.tx.insert(reviewAwards).values(rows);
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: null, to: rows.map((r) => ({ supplierId: r.supplierId, quantity: Number(r.quantity) })) }] });
+    return this.get(ctx, reviewId);
+  }
+
+  async undo(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string) {
+    const review = await this.pending(ctx, actor, reviewId);
+    const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
+    if (!line || !review.awards.some((a) => a.rfqLineId === rfqLineId)) throw new DomainError('Nothing chosen on that line', 422);
+    await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: 'chosen', to: null }] });
+    return this.get(ctx, reviewId);
+  }
+
+  /** One draft PO per chosen supplier, at its quote; the quotes must still be valid. The RFQ is done */
+  async sendForPo(ctx: Ctx, actor: Principal, reviewId: string) {
+    const review = await this.pending(ctx, actor, reviewId);
+    if (!review.awards.length) throw new DomainError(`Choose a supplier on ${review.number} first`, 422);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, review.companyId));
+    const today = localToday(company.timeZone);
+    const rfq = await this.rfqs.get(ctx, review.rfqId);
+    const poIds = [];
+    for (const supplierId of [...new Set(review.awards.map((a) => a.supplierId))]) {
+      const awards = review.awards.filter((a) => a.supplierId === supplierId);
+      const quote = rfq.quotes.find((q) => q.id === awards[0].quoteId) as (typeof rfq.quotes)[number];
+      if ((quote.validUntil as string) < today) throw new DomainError(`The quote of ${quote.supplierName} was valid until ${quote.validUntil}: send it back to the buyer to have it extended`, 409);
+      const [q] = await ctx.tx.select().from(quotes).where(eq(quotes.id, quote.id));
+      const lines = awards.map((a) => {
+        const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId) as (typeof quote.lines)[number];
+        const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
+        return { itemId: rl.itemId, mrLineId: rl.mrLineId, rfqLineId: rl.id, quantityStock: a.quantity, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent };
+      });
+      poIds.push(await this.pos.createFromReview(ctx, {
+        reviewId, rfqId: rfq.id, companyId: review.companyId, plantId: review.plantId, supplierId, paymentTerms: q.paymentTerms, isInterState: q.isInterState,
+        discountPercent: Number(q.discountPercent), freightCharges: Number(q.freightCharges), packingCharges: Number(q.packingCharges), otherCharges: Number(q.otherCharges), lines,
+      }));
+    }
+    await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });
+    await ctx.tx.update(quotationReviews).set({ sentForPoAt: new Date(), sentForPoBy: actor.userId }).where(eq(quotationReviews.id, reviewId));
+    await this.docs.transition(ctx, { id: rfq.id, action: 'close' });
+    return { review: await this.get(ctx, reviewId), poIds };
+  }
+
+  /** Back to the buyer with the reviewer's remark: the RFQ takes quotes again; this review is done */
+  async sendBack(ctx: Ctx, actor: Principal, reviewId: string, remark: string) {
+    const review = await this.pending(ctx, actor, reviewId);
+    await this.docs.transition(ctx, { id: reviewId, action: 'send_back', reason: remark });
+    await this.docs.transition(ctx, { id: review.rfqId, action: 'reopen', reason: remark });
+    return this.get(ctx, reviewId);
+  }
+
+  async get(ctx: Ctx, reviewId: string) {
+    const doc = await this.docs.get(ctx, reviewId);
+    const [h] = await ctx.tx.select().from(quotationReviews).where(eq(quotationReviews.id, reviewId)).limit(1);
+    if (!h) throw new DomainError('Quotation review not found', 404);
+    const awards = await ctx.tx.select().from(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
+    return {
+      id: h.id, number: doc.number, status: doc.status, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentForPoAt: h.sentForPoAt,
+      comparison: h.comparison as Comparison,
+      awards: awards.map((a) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy })),
+    };
+  }
+}

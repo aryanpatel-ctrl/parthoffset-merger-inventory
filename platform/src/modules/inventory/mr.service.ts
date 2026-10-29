@@ -267,14 +267,14 @@ export class MrService {
   async figures(ctx: Ctx, mrId: string, options: { exceptRfqId?: string } = {}) {
     const mr = await this.get(ctx, mrId);
     const inRfq = await this.procurement.inRfq(ctx, mr.lines.map((l) => l.id), options.exceptRfqId);
+    const onOrder = await this.procurement.onOrder(ctx, mr.lines.map((l) => l.id));
     const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
     const out = [];
     for (const l of mr.lines) {
       if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
       const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
       const state: LineState = { quantity: l.quantity, decision: l.decision as LineDecision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
-      // On order comes with the PO documents
-      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: 0 }) });
+      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0 }) });
     }
     return out;
   }

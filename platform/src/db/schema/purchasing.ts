@@ -196,3 +196,122 @@ export const quoteLines = pgTable('quote_lines', {
   foreignKey({ name: 'quote_lines_quote_fk', columns: [t.tenantId, t.quoteId], foreignColumns: [quotes.tenantId, quotes.id] }).onDelete('cascade'),
   foreignKey({ name: 'quote_lines_rfq_line_fk', columns: [t.tenantId, t.rfqLineId], foreignColumns: [rfqLines.tenantId, rfqLines.id] }),
 ]);
+
+/**
+ * Quotation review (comparative statement, CS): the RFQ's comparison as the buyer sent it (frozen), and the
+ * reviewer's choice of supplier per line, one or split by quantity (SAP: price comparison + release; Indian CS
+ * practice). Send for PO makes one draft PO per chosen supplier at the quoted rates.
+ */
+export const quotationReviews = pgTable('quotation_reviews', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rfqId: uuid('rfq_id').notNull(),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  // The comparison the reviewer decides on, as it was sent (point-in-time)
+  comparison: jsonb('comparison').notNull(),
+  sentBy: uuid('sent_by'),
+  sentForPoAt: timestamp('sent_for_po_at', { withTimezone: true }),
+  sentForPoBy: uuid('sent_for_po_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('quotation_reviews_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'quotation_reviews_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'quotation_reviews_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }),
+]);
+
+/** The reviewer's choice: this much of the RFQ line from this supplier's quote (stock units) */
+export const reviewAwards = pgTable('review_awards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  reviewId: uuid('review_id').notNull(),
+  rfqLineId: uuid('rfq_line_id').notNull(),
+  quoteId: uuid('quote_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  awardedBy: uuid('awarded_by'),
+  awardedAt: timestamp('awarded_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('review_awards_line_supplier').on(t.reviewId, t.rfqLineId, t.supplierId),
+  foreignKey({ name: 'review_awards_review_fk', columns: [t.tenantId, t.reviewId], foreignColumns: [quotationReviews.tenantId, quotationReviews.id] }).onDelete('cascade'),
+  foreignKey({ name: 'review_awards_quote_fk', columns: [t.tenantId, t.quoteId], foreignColumns: [quotes.tenantId, quotes.id] }),
+]);
+
+/**
+ * Purchase orders. How each was made (source), the supplier's and our company's details frozen when it is sent
+ * (a PO printed later never changes when a master changes), money from the GST engine. No approval and no supplier
+ * confirmation (user decisions 2026-10-23 / 2026-10-28).
+ */
+export const purchaseOrders = pgTable('purchase_orders', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  // rfq / old_quote / rate_contract / last_purchase / supplier_master / manual
+  source: text('source').notNull(),
+  reviewId: uuid('review_id'),
+  rfqId: uuid('rfq_id'),
+  paymentTerms: text('payment_terms').notNull(),
+  // Terms (and line rates) come from the quote: they can't be edited on the PO
+  termsLocked: boolean('terms_locked').notNull().default(false),
+  deliveryDate: date('delivery_date'),
+  modeOfTransport: text('mode_of_transport'),
+  remarks: text('remarks'),
+  isInterState: boolean('is_inter_state').notNull(),
+  discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
+  freightCharges: numeric('freight_charges', { precision: 18, scale: 2 }).notNull().default('0'),
+  packingCharges: numeric('packing_charges', { precision: 18, scale: 2 }).notNull().default('0'),
+  otherCharges: numeric('other_charges', { precision: 18, scale: 2 }).notNull().default('0'),
+  taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
+  cgstAmount: numeric('cgst_amount', { precision: 18, scale: 2 }).notNull(),
+  sgstAmount: numeric('sgst_amount', { precision: 18, scale: 2 }).notNull(),
+  igstAmount: numeric('igst_amount', { precision: 18, scale: 2 }).notNull(),
+  totalAmount: numeric('total_amount', { precision: 18, scale: 2 }).notNull(),
+  // Frozen at send: { name, code, gstin, stateCode, address, email, phone } / { name, legalName, gstin }
+  supplierSnapshot: jsonb('supplier_snapshot'),
+  companySnapshot: jsonb('company_snapshot'),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  sentVia: text('sent_via'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('purchase_orders_tenant_id').on(t.tenantId, t.id),
+  index('purchase_orders_supplier').on(t.tenantId, t.supplierId),
+  foreignKey({ name: 'purchase_orders_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'purchase_orders_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'purchase_orders_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+export const poLines = pgTable('po_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  poId: uuid('po_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  itemId: uuid('item_id').notNull(),
+  mrLineId: uuid('mr_line_id'),
+  rfqLineId: uuid('rfq_line_id'),
+  // As ordered (the quote's unit and rate), and in the item's stock unit
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  uom: text('uom').notNull(),
+  quantityStock: numeric('quantity_stock', { precision: 18, scale: 3 }).notNull(),
+  rate: numeric('rate', { precision: 18, scale: 4 }).notNull(),
+  rateLocked: boolean('rate_locked').notNull().default(false),
+  discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
+  gstPercent: numeric('gst_percent', { precision: 5, scale: 2 }).notNull(),
+  taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
+  gstAmount: numeric('gst_amount', { precision: 18, scale: 2 }).notNull(),
+  amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  // Received (stock units), kept by the GRNs
+  receivedStock: numeric('received_stock', { precision: 18, scale: 3 }).notNull().default('0'),
+  // open / partially_received / received / closed_short / cancelled
+  status: text('status').notNull().default('open'),
+}, (t) => [
+  unique('po_lines_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('po_lines_no').on(t.poId, t.lineNo),
+  index('po_lines_mr_line').on(t.tenantId, t.mrLineId),
+  foreignKey({ name: 'po_lines_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }).onDelete('cascade'),
+  foreignKey({ name: 'po_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'po_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+]);

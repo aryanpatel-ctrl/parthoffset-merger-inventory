@@ -1,0 +1,95 @@
+/**
+ * A ready buying setup for tests: one company in Gujarat with plants Ahmedabad (store, quarantine) and Vapi; paper
+ * and ink items; suppliers in Maharashtra (IGST) and Gujarat (CGST + SGST); users with each buying role at Ahmedabad;
+ * and helpers that walk an MR to a sent RFQ with quotes.
+ */
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import type { Pool } from 'pg';
+import type supertest from 'supertest';
+import { AccessService } from '../../src/core/authz/access.service';
+import { DocumentTypeRegistry } from '../../src/core/documents/document-types';
+import { DocumentService } from '../../src/core/documents/documents.service';
+import { defineLifecycle } from '../../src/core/documents/lifecycle';
+import { DomainError } from '../../src/core/domain-error';
+import { OrgService } from '../../src/core/org/org.service';
+import { gstinCheckChar } from '../../src/core/tax/gstin';
+import { Ctx, DbService } from '../../src/db/db.service';
+import { AuthService } from '../../src/modules/auth/auth.service';
+import { MrService } from '../../src/modules/inventory/mr.service';
+import { QuoteInput, RfqService } from '../../src/modules/inventory/rfq.service';
+import { ItemsService } from '../../src/modules/masters/items.service';
+import { SuppliersService } from '../../src/modules/masters/suppliers.service';
+
+export const gstin = (first14: string) => first14 + gstinCheckChar(first14);
+export const inDays = (d: number) => new Date(Date.now() + d * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+export const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
+
+const ROLES: Record<string, string[]> = {
+  ravi: ['materialRequisition_create', 'materialRequisition_update', 'materialRequisition_read', 'stock_post', 'stock_read'],
+  meena: ['materialRequisition_approve', 'materialRequisition_read'],
+  nita: ['rfq_create', 'rfq_send', 'rfq_quote', 'rfq_read', 'purchaseOrder_read', 'purchaseOrder_update', 'purchaseOrder_send', 'quotationReview_read'],
+  kavya: ['quotationReview_approve', 'quotationReview_read', 'purchaseOrder_read'],
+};
+
+export const registerTestJob = (app: INestApplication) => {
+  const types = app.get(DocumentTypeRegistry);
+  if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
+};
+
+export const buyingSetup = async (app: INestApplication, owner: Pool, http: () => supertest.Agent) => {
+  await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
+  const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('acme', 'Acme') returning id`)).rows;
+  const db = app.get(DbService);
+  const made = await db.inContext({ tenantId }, async (ctx) => {
+    const org = app.get(OrgService);
+    const c = await org.createCompany(ctx, { code: 'ACME', name: 'Acme Cartons', legalName: 'Acme Cartons Pvt Ltd', gstin: gstin('24AAACA1234A1Z') });
+    const ahd = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad' });
+    const vapi = await org.createPlant(ctx, { companyId: c.id, code: 'VAPI', name: 'Vapi' });
+    const store = await org.createStorageLocation(ctx, { plantId: ahd.id, code: 'STORE', name: 'Main store' });
+    const qc = await org.createStorageLocation(ctx, { plantId: ahd.id, code: 'QC', name: 'QC area', kind: 'quarantine' });
+    const items = app.get(ItemsService);
+    const sup = app.get(SuppliersService);
+    return {
+      companyId: c.id, ahd: ahd.id, vapi: vapi.id, store: store.id, qc: qc.id,
+      paper: (await items.create(ctx, { itemType: 'paper', hsnCode: '4810', gstRate: 12, attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id,
+      ink: (await items.create(ctx, { itemType: 'ink', name: 'Process Cyan', hsnCode: '3215', gstRate: 18 })).id,
+      mumbai: (await sup.create(ctx, { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', city: 'Mumbai', itemTypes: ['paper'] })).id,
+      local: (await sup.create(ctx, { name: 'Gujarat Board House', gstin: gstin('24AABCG1234B1Z'), city: 'Ahmedabad', itemTypes: ['paper', 'ink'] })).id,
+    };
+  });
+  const hash = await bcrypt.hash('pw', 4);
+  const users: Record<string, { id: string; token: string }> = {};
+  for (const [name, perms] of Object.entries(ROLES)) {
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, `${name} role`, perms])).rows;
+    const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [tenantId, name, hash])).rows;
+    await db.inContext({ tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: id, roleId, plantId: made.ahd }));
+    users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw' })).body.accessToken };
+  }
+  const t = { tenantId, ...made, users };
+
+  const inT = <T>(work: (ctx: Ctx) => Promise<T>, name: string | null = null) => db.inContext({ tenantId, userId: name ? users[name].id : null }, work);
+  const who = (name: string) => app.get(AuthService).principal(users[name].token);
+  const mrs = app.get(MrService);
+  const rfqs = app.get(RfqService);
+
+  /** An approved MR sent for RFQ: 3000 sheets of paper + 5 kg of ink, nothing in stock */
+  const approvedMr = async () => {
+    const jobId = await inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: made.companyId, plantId: made.ahd }); return id; });
+    const mr = await inT((ctx) => mrs.create(ctx, { mrType: 'job', plantId: made.ahd, jobDocId: jobId, lines: [{ itemId: made.paper, quantity: 3000 }, { itemId: made.ink, quantity: 5 }] }), 'ravi');
+    await inT((ctx) => mrs.submit(ctx, mr.id), 'ravi');
+    await inT(async (ctx) => mrs.review(ctx, await who('meena'), mr.id, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))), 'meena');
+    await inT(async (ctx) => mrs.sendForRfq(ctx, await who('meena'), mr.id), 'meena');
+    return mr;
+  };
+  /** That MR's two lines on an RFQ sent to both suppliers (net 30, deadline in 5 days) */
+  const sentRfq = async () => {
+    const mr = await approvedMr();
+    const made2 = await inT(async (ctx) => rfqs.create(ctx, { plantId: made.ahd, lines: mr.lines.map((l) => ({ mrLineId: l.id })), suppliers: [made.mumbai, made.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await who('nita')), 'nita');
+    await inT(async (ctx) => rfqs.send(ctx, made2.id, await who('nita')), 'nita');
+    return { mr, rfq: await inT((ctx) => rfqs.get(ctx, made2.id)) };
+  };
+  const quote = (rfqId: string, input: QuoteInput) => inT(async (ctx) => rfqs.recordQuote(ctx, rfqId, input, await who('nita')), 'nita');
+  return { t, inT, who, approvedMr, sentRfq, quote };
+};

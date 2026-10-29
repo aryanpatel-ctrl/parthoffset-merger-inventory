@@ -3,6 +3,7 @@ import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { QuotationReviewService } from './quotation-review.service';
 import { QuoteInput, RfqInput, RfqService } from './rfq.service';
 
 /** RFQs: make from MR lines, send, suppliers, quotes, the comparison, send for quotation review, cancel */
@@ -11,6 +12,7 @@ export class RfqController {
   constructor(
     private readonly db: DbService,
     private readonly rfqs: RfqService,
+    private readonly reviews: QuotationReviewService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -87,7 +89,8 @@ export class RfqController {
   @Post(':id/send-for-review')
   @RequirePermission('rfq_send')
   async sendForReview(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Sent for quotation review', await this.run(who, (ctx) => this.rfqs.sendForReview(ctx, id, who)));
+    // The RFQ's last step and the review it opens, together
+    return ok('Sent for quotation review', await this.run(who, (ctx) => this.reviews.sendRfqForReview(ctx, id, who)));
   }
 
   @Post(':id/cancel')
