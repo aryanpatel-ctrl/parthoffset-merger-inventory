@@ -46,6 +46,10 @@ const sheetFields = (jc, jobSheetsDelta, paperDelta) => {
   };
 };
 const SHEET_FIELDS = 'jobSheetQuantity totalSheet wastage paperCut';
+// A Job Card the team's Cancel took out (status 3, hidden from the lists like deleted ones: base.service STATUS_REVOKED)
+// is not the SOB's Job Card: cancelled and made again, the SOB is on the new one only. It is never grown either; undo
+// still shrinks it (revertJobCardFor), so it is right again if it is revoked.
+const ACTIVE_JOB_CARD = { $nin: [STATUS.DELETED, 3] };
 const OPEN_MR = { status: { $ne: STATUS.DELETED }, mrStatus: { $ne: MR_STATUS.CANCELLED } };
 // An increase's MR can be taken back while it is not bought: a rejected one is deleted, the others cancelled
 const UNDOABLE = [MR_STATUS.DRAFT, MR_STATUS.PENDING_APPROVAL, MR_STATUS.UNDER_REVIEW, MR_STATUS.APPROVED, MR_STATUS.REJECTED];
@@ -59,7 +63,7 @@ const statusForSob = async (sobId, session = null) => {
   const sob = await Sob().findOne({ _id: sobId, status: { $ne: STATUS.DELETED } }).select('sobNo totalQuantity').session(session).lean();
   if (!sob) throw ApiError.notFound('Sales Order Booking not found');
   const base = { sobNo: sob.sobNo, to: Number(sob.totalQuantity) || 0, applies: false, canCreate: false, canUndo: false };
-  const jobCards = await JobCard().find({ status: { $ne: STATUS.DELETED }, 'artWorkDetails.sobNo': sob.sobNo })
+  const jobCards = await JobCard().find({ status: ACTIVE_JOB_CARD, 'artWorkDetails.sobNo': sob.sobNo })
     .select(`jobCardNo artWorkDetails ${SHEET_FIELDS}`)
     .populate('jobCardNo', 'jobCardNo')
     .session(session)
@@ -191,7 +195,7 @@ const applyIncrease = async (sobId, userId, expected = null) => {
       // are what was read): job sheets by extra ÷ UPS, paper sheets by what they need
       const grown = await JobCard().updateOne(
         {
-          _id: jobCard._id, status: { $ne: STATUS.DELETED }, artWorkDetails: { $elemMatch: { sobNo, orderQuantity: from } },
+          _id: jobCard._id, status: ACTIVE_JOB_CARD, artWorkDetails: { $elemMatch: { sobNo, orderQuantity: from } },
           jobSheetQuantity: jobCard.sheets.jobSheetQuantity, totalSheet: jobCard.sheets.totalSheet,
         },
         { $inc: { 'artWorkDetails.$.productionQty': extra, 'artWorkDetails.$.pendingQty': extra }, $set: { 'artWorkDetails.$.orderQuantity': to, ...sheetFields(jobCard.sheets, extraJobSheets, extraSheets) } },

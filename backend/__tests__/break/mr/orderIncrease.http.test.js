@@ -149,3 +149,31 @@ test('increase (order up) and undo (order back down) racing after quick order ed
   expect(statuses(res)).toContain(200);
   await h.check('increase vs undo');
 });
+
+test('a cancelled Job Card is not counted: Job Card cancelled and made again → the panel works on the new one (2026-10-29, SOB-62 said "on 2 Job Cards")', async () => {
+  const { sob, jobCard } = await jobCardFromOrder({ cartons: 10000, sheets: 1750 });
+  const sheetId = idOf((await models.JobCardGenerate.findById(idOf(jobCard)).lean()).jobCardNo);
+  // The team's Cancel (Job Card Scheduling → Cancel): status 3, hidden from the lists
+  await h.R.ok.put(`/job-card-generate/${idOf(jobCard)}`, { status: 3, editReasons: 'Order Hold', cancelReason: 'cancel JC-A' });
+  const made = await h.R.ok.post(`/job-sheet-preparation/create-job-card/${sheetId}`, {});
+  const jcB = made.jobCard || made;
+  expect(String(idOf(jcB))).not.toBe(String(idOf(jobCard)));
+  await approvedMain(jcB);
+  const start = await cardOf(jcB, sob);
+  await h.R.ok.put(`/sales-order-booking/${idOf(sob)}/update-quantity`, { newQuantity: 13000, batches: [], reason: 'Client Change Request', remark: 'test' });
+
+  const panel = await h.R.ok.get(`${MR}/order-increase/${idOf(sob)}`);
+  expect(panel.reason || '').not.toMatch(/Job Cards/);
+  expect(panel).toMatchObject({ applies: true, mode: 'increase', canCreate: true, from: 10000, to: 13000 });
+  expect(String(idOf(panel.jobCard))).toBe(String(idOf(jcB)));
+  expect((await grow(sob)).status).toBe(201);
+  // Only the active card grows; the cancelled one keeps its quantity
+  expect(await cardOf(jcB, sob)).toEqual({ qty: 13000, sheets: start.sheets + 500 });
+  expect((await cardOf(jobCard, sob)).qty).toBe(10000);
+
+  // Revoked (Reports → Cancelled Records → Revoke): two active cards again, and then the panel does refuse
+  await models.JobCardGenerate.updateOne({ _id: idOf(jobCard) }, { $set: { status: 1 } });
+  const two = await h.R.ok.get(`${MR}/order-increase/${idOf(sob)}`);
+  expect(two.reason).toMatch(/is on 2 Job Cards/);
+  await h.check('cancelled job card');
+});
