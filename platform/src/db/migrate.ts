@@ -1,0 +1,36 @@
+import path from 'node:path';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { Pool } from 'pg';
+
+/**
+ * Applies the migrations in drizzle/ as the database owner, then gives the app's own role (which row-level security
+ * applies to) the rights it needs on the tables.
+ *   MIGRATION_DATABASE_URL  the owner's connection
+ *   APP_DB_ROLE             the app's role (the user in DATABASE_URL)
+ */
+export const runMigrations = async ({ ownerUrl, appRole, extraGrants = [] }: { ownerUrl: string; appRole: string; extraGrants?: string[] }): Promise<void> => {
+  if (!/^[a-z_][a-z0-9_]*$/.test(appRole)) throw new Error(`Not a valid role name: ${appRole}`);
+  const pool = new Pool({ connectionString: ownerUrl, max: 1 });
+  try {
+    await migrate(drizzle(pool), { migrationsFolder: path.join(__dirname, '..', '..', 'drizzle') });
+    await pool.query(`grant usage on schema public to ${appRole}`);
+    await pool.query(`grant select, insert, update, delete on all tables in schema public to ${appRole}`);
+    for (const grant of extraGrants) await pool.query(`grant ${grant} on all tables in schema public to ${appRole}`);
+  } finally {
+    await pool.end();
+  }
+};
+
+// Run directly (node dist/…): not when loaded by the tests
+if (typeof require !== 'undefined' && require.main === module) {
+  const ownerUrl = process.env.MIGRATION_DATABASE_URL;
+  const appRole = process.env.APP_DB_ROLE;
+  if (!ownerUrl || !appRole) {
+    console.error('MIGRATION_DATABASE_URL and APP_DB_ROLE are required');
+    process.exit(2);
+  }
+  runMigrations({ ownerUrl, appRole })
+    .then(() => console.log('Migrations applied'))
+    .catch((e) => { console.error(e); process.exit(1); });
+}

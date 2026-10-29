@@ -1,0 +1,29 @@
+import { DynamicModule, Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { JwtModule } from '@nestjs/jwt';
+import { ENV, Env } from './config/env';
+import { DbService } from './db/db.service';
+import { AuthController } from './modules/auth/auth.controller';
+import { AuthGuard } from './modules/auth/auth.guard';
+import { AuthService } from './modules/auth/auth.service';
+import { HealthController } from './modules/health/health.controller';
+import { TestModeController } from './modules/test-mode/test-mode.controller';
+
+@Module({})
+export class AppModule {
+  /** The app for these settings (test mode adds the parity control endpoints) */
+  static forRoot(env: Env): DynamicModule {
+    return {
+      module: AppModule,
+      imports: [JwtModule.register({ secret: env.JWT_SECRET })],
+      controllers: [HealthController, AuthController, ...(env.TEST_MODE === 'true' ? [TestModeController] : [])],
+      providers: [
+        { provide: ENV, useValue: env },
+        DbService,
+        AuthService,
+        // Every route needs a signed-in user unless it is marked @Public()
+        { provide: APP_GUARD, useClass: AuthGuard },
+      ],
+    };
+  }
+}
