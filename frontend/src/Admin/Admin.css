@@ -1,0 +1,255 @@
+body {
+	margin: 0;
+	padding: 0;
+	width: 100% !important;
+	font-size: small;
+}
+
+* {
+	scrollbar-width: none !important;
+	/* Firefox */
+	-ms-overflow-style: none !important;
+	/* IE and Edge */
+}
+
+*::-webkit-scrollbar {
+	display: none !important;
+	/* Chrome, Safari, and Opera */
+	width: 0px !important;
+	height: 0px !important;
+}
+
+.show-scrollbar::-webkit-scrollbar {
+	display: block !important;
+	width: 12px !important;
+	height: 12px !important;
+}
+
+.show-scrollbar {
+	scrollbar-width: auto !important;
+	-ms-overflow-style: auto !important;
+	overflow-x: auto !important;
+}
+
+/* Slim, clean, minimal scrollbar for ERP listing tables */
+.erp-scrollbar {
+	scrollbar-width: thin !important;
+	scrollbar-color: #CBD5E1 transparent !important;
+	-ms-overflow-style: auto !important;
+}
+
+.erp-scrollbar::-webkit-scrollbar {
+	display: block !important;
+	width: 6px !important;
+	height: 6px !important;
+}
+
+.erp-scrollbar::-webkit-scrollbar-track {
+	background: transparent !important;
+}
+
+.erp-scrollbar::-webkit-scrollbar-thumb {
+	background: #CBD5E1 !important;
+	border-radius: 4px !important;
+	transition: background-color 0.2s ease;
+}
+
+.erp-scrollbar::-webkit-scrollbar-thumb:hover {
+	background: #94A3B8 !important;
+}
+
+.erp-scrollbar::-webkit-scrollbar-corner {
+	background: transparent !important;
+}
+
+/* Track */
+::-webkit-scrollbar-track {
+	background: #f1f1f1;
+	/* Color of the track */
+}
+
+/* Handle */
+::-webkit-scrollbar-thumb {
+	background: #888;
+	/* Color of the handle */
+}
+
+/* Handle on hover */
+::-webkit-scrollbar-thumb:hover {
+	background: #555;
+	/* Color of the handle on hover */
+}
+
+.nav-link {
+	font-family: "Roboto", system-ui, -apple-system, BlinkMacSystemFont,
+		"Segoe UI", Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue",
+		sans-serif;
+	font-size: 16px;
+	line-height: 20px;
+	font-weight: 400;
+}
+
+.active-link-outline {
+	border-bottom: 1px solid #D1D1D1 !important;
+}
+
+.active-sub-nav-link {
+	color: #F3F3F3 !important;
+	background-color: #275B9B !important;
+}
+
+.active-nav-link {
+	color: #F3F3F3 !important;
+	background-color: #275B9B !important;
+}
+
+.icon-only {
+	border: none !important;
+}
+
+.nav-icon {
+	color: #727272 !important;
+}
+
+.nav-brand-name {
+	font-family: "Roboto";
+	color: #ff0000;
+	/* font-weight: 700;
+  font-size: 30px !important; */
+	/* line-height: 50px; */
+}
+
+/* .fixme {
+	margin-bottom: 5px;
+} */
+
+@keyframes shake {
+
+	0%,
+	100% {
+		transform: translateX(0);
+	}
+
+	20%,
+	60% {
+		transform: translateX(-10px);
+	}
+
+	40%,
+	80% {
+		transform: translateX(10px);
+	}
+}
+
+.chakra-input[aria-invalid='true'],
+.chakra-textarea[aria-invalid='true'],
+.chakra-select[aria-invalid='true']
+
+/* .chakra-checkbox[data-invalid]  */
+	{
+	animation: shake 0.5s both;
+}
+
+/* RichTextEditor.css */
+.ql-container {
+	height: 300px !important;
+	/* Adjust the height as needed */
+}
+
+.ql-editor {
+	height: 250px !important;
+	/* Adjust the height as needed, keeping it slightly smaller than the container */
+}
+
+.chakra-form__error-message {
+	margin-top: 0 !important;
+}
+
+.css-5ery2i tr:nth-of-type(odd) td {
+	background: white !important;
+}
+
+/* .chakra-modal__content-container:where(*, *::before, *::after) {
+  box-sizing: content-box !important;
+} */
+
+/* fix for firefox black highlight */
+/* Plain selects and option lists stay white; Chakra selects follow the theme (filled grey like the other fields) */
+select:not(.chakra-select),
+option {
+	color-scheme: light !important;
+	background-color: white !important;
+	color: black !important;
+}
+
+select option:checked,
+select option:hover,
+select option:focus {
+	background-color: #275B9B !important;
+	color: white !important;
+}
+
+select:focus>option:checked {
+	background-color: #275B9B !important;
+	color: white !important;
+}
+
+/* Print Styles */
+@media print {
+	/* Hide everything except print content */
+	body * {
+		visibility: hidden;
+	}
+
+	/* Show only print content and its children */
+	.print-content,
+	.print-content * {
+		visibility: visible;
+	}
+
+	/* Position print content at top-left */
+	.print-content {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		padding: 20px;
+		background: white !important;
+	}
+
+	/* Hide non-printable elements */
+	.no-print,
+	.chakra-modal__header,
+	.chakra-modal__close-btn,
+	nav,
+	aside,
+	header,
+	footer,
+	.sidebar,
+	.navbar {
+		display: none !important;
+	}
+
+	/* Reset page margins */
+	@page {
+		margin: 10mm;
+		size: A4;
+	}
+
+	/* Ensure tables print properly */
+	table {
+		page-break-inside: auto;
+	}
+
+	tr {
+		page-break-inside: avoid;
+		page-break-after: auto;
+	}
+
+	/* Ensure colors print */
+	* {
+		-webkit-print-color-adjust: exact !important;
+		print-color-adjust: exact !important;
+		color-adjust: exact !important;
+	}
+}

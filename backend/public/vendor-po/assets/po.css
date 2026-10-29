@@ -1,0 +1,12 @@
+/* Purchase order page: extras on top of the quotation page styles (/vendor-quote/assets/app.css) */
+a.btn { text-decoration: none; }
+.fact { display: flex; flex-direction: column; min-width: 0; }
+.fact b { font-size: 11px; color: var(--label); font-weight: 500; }
+.fact span { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.deliver-to { font-size: 13px; }
+.deliver-to b { font-size: 11px; color: var(--label); font-weight: 500; display: block; }
+.note { font-size: 12px; margin-bottom: 10px; }
+.note b { display: block; font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.note p { margin: 0; color: var(--gray-600); white-space: pre-line; }
+.respond { border-top: 1px solid var(--gray-200); padding-top: 16px; }
+.item-spec { color: var(--gray-500); font-size: 11px; }

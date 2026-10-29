@@ -1,0 +1,197 @@
+/* Supplier quote page: a copy of the ERP's "Record Quote" form (Chakra UI + Poppins, same sizes and colours) */
+@font-face { font-family: "Poppins"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/poppins-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Poppins"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/poppins-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Poppins"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/poppins-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Poppins"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/poppins-latin-700-normal.woff2") format("woff2"); }
+
+:root {
+  --gray-50: #f7fafc;
+  --gray-100: #edf2f7;
+  --gray-200: #e2e8f0;
+  --gray-300: #cbd5e0;
+  --gray-400: #a0aec0;
+  --gray-500: #718096;
+  --gray-600: #4a5568;
+  --gray-800: #1a202c;
+  --label: #4c585b;
+  --focus: #275b9b;
+  --blue-100: #bee3f8;
+  --blue-500: #3182ce;
+  --blue-600: #2b6cb0;
+  --blue-800: #2a4365;
+  --purple-100: #e9d8fd;
+  --purple-800: #44337a;
+  --green-50: #f0fff4;
+  --green-600: #2f855a;
+  --red-50: #fff5f5;
+  --red-500: #e53e3e;
+  --orange-50: #fffaf0;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: "Poppins", Helvetica, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--gray-800);
+  background: var(--gray-100);
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+.page { max-width: 72rem; margin: 0 auto; padding: 0 16px; }
+.muted { color: var(--gray-500); }
+.muted-2 { color: var(--gray-600); }
+.small { font-size: 12px; }
+h2 { font-size: 16px; font-weight: 600; margin: 0 0 6px; }
+
+/* Thin top line with the company */
+.topline { background: #fff; border-bottom: 1px solid var(--gray-200); padding: 10px 0; font-size: 13px; }
+.brand-name { font-weight: 600; color: var(--gray-800); }
+.brand-sep { color: var(--gray-400); margin: 0 6px; }
+
+main.page { padding-top: 24px; padding-bottom: 24px; }
+
+/* Card = Chakra ModalContent (size 6xl) */
+.card { background: #fff; border-radius: 6px; box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -2px rgba(0,0,0,.05); }
+.card.state { padding: 40px 24px; text-align: center; }
+.card-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px 8px; }
+.title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-weight: 600; }
+.deadline { font-size: 12px; color: var(--gray-600); }
+.deadline b { color: var(--gray-800); font-weight: 600; }
+.deadline .over { color: var(--red-500); font-weight: 600; }
+.card-body { padding: 8px 24px; display: flex; flex-direction: column; gap: 16px; }
+.card-footer { display: flex; align-items: center; gap: 8px; padding: 8px 24px 12px; flex-wrap: wrap; }
+.spacer { flex: 1; }
+
+/* Chakra Badge */
+.badge { display: inline-block; padding: 0 4px; border-radius: 2px; font-size: 14px; font-weight: 700; text-transform: uppercase; line-height: 1.5; white-space: nowrap; }
+.badge.blue { background: var(--blue-100); color: var(--blue-800); }
+.badge.purple { background: var(--purple-100); color: var(--purple-800); font-size: 12px; }
+.badge.orange { background: #feebc8; color: #7b341e; font-size: 9px; }
+
+/* Layout grids (Chakra SimpleGrid) */
+.grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.fc { display: flex; flex-direction: column; min-width: 0; }
+.mt2 { margin-top: 8px; }
+
+/* CustomFormLabel */
+.label { font-size: 11px; color: var(--label); margin-bottom: 2px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.req { color: var(--red-500); }
+
+/* CustomInput / CustomSelect (Chakra Input size xs, outline) */
+.input {
+  font-family: inherit; color: #000; background: #fff; width: 100%; min-width: 0;
+  border: 1px solid var(--gray-200); border-radius: 6px; padding: 0 8px; outline: none;
+  transition: border-color .2s, box-shadow .2s;
+}
+.input.md { height: 1.75rem; font-size: 0.8rem; }
+.input.sm { height: 1.5rem; font-size: 0.75rem; }
+.input.area { font-size: 0.8rem; padding: 6px 8px; resize: vertical; }
+.input:hover { border-color: var(--gray-300); }
+.input:focus { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.input::placeholder { color: var(--gray-400); }
+.input:disabled { cursor: not-allowed; background: var(--gray-50); color: #000; opacity: 1; }
+.input.bad { border-color: var(--red-500); box-shadow: 0 0 0 1px var(--red-500); }
+select.input {
+  appearance: none; -webkit-appearance: none; padding-right: 22px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231A202C' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 6px center; background-size: 12px;
+}
+select.input:disabled { background-color: var(--gray-50); }
+.field-err { color: #ff0000; font-size: 12px; margin-top: 2px; }
+
+.divider { border: 0; border-top: 1px solid var(--gray-200); margin: 0; opacity: .6; }
+.divider.tight { margin: 4px 0; }
+.section-title { font-size: 14px; font-weight: 500; margin-bottom: 8px; }
+.items-error { color: var(--red-500); font-size: 12px; margin-bottom: 8px; }
+
+/* Items table (Chakra Table size sm, Thead gray.50) */
+.table-box { overflow-x: auto; border: 1px solid var(--gray-200); border-radius: 6px; }
+.qt { width: 100%; border-collapse: collapse; }
+.qt th {
+  background: var(--gray-50); color: var(--gray-600); font-size: 12px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .05em; text-align: left; padding: 4px 16px; white-space: nowrap; border-bottom: 1px solid var(--gray-100);
+}
+.qt td { padding: 4px 16px; border-bottom: 1px solid var(--gray-100); font-size: 12px; vertical-align: middle; }
+.qt tbody tr:last-child td { border-bottom: 0; }
+.qt .num { text-align: right; }
+.qt .w-item { min-width: 150px; }
+.qt .w-req, .qt .w-q, .qt .w-lead, .qt .w-av { min-width: 80px; }
+.qt .w-rate, .qt .w-amt { min-width: 100px; }
+.qt .w-gst { min-width: 70px; }
+.item-name { font-weight: 500; display: flex; align-items: center; gap: 4px; }
+.item-type { color: var(--gray-500); }
+.item-req { color: #2b6cb0; font-size: 9px; }
+.qt tr.alt-on td { background: var(--orange-50); }
+.qt tr.alt-row td { padding: 8px 16px 8px 24px; border-bottom: 2px solid var(--gray-200); }
+.qt tr.alt-row.on td { background: var(--orange-50); }
+.qt tr.has-alt td { border-bottom: 0; }
+.qt .in-qty { width: 70px; }
+.qt .in-rate { width: 90px; }
+.qt .in-gst, .qt .in-av { width: 65px; }
+.qt .in-lead { width: 50px; }
+.qt .amount { font-weight: 500; white-space: nowrap; }
+.lead { display: flex; align-items: center; gap: 4px; }
+.alt-line { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.alt-fields { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.alt-fields span { font-size: 9px; color: var(--gray-600); }
+.alt-fields .input { height: 1.25rem; font-size: 0.7rem; }
+.alt-fields .in-lead { width: 60px; }
+.alt-fields label:last-child { flex: 1; min-width: 180px; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 500; cursor: pointer; }
+.check input { width: 14px; height: 14px; accent-color: #dd6b20; margin: 0; }
+
+/* Summary box (gray.50) */
+.summary { background: var(--gray-50); padding: 12px; border-radius: 6px; }
+.sum-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
+.sum-row.grand { font-size: 14px; font-weight: 700; }
+.sum-row.grand span:last-child { color: var(--green-600); }
+
+/* CustomButton (Chakra Button: solid blue / outline gray) */
+.btn {
+  font-family: inherit; display: inline-flex; align-items: center; gap: 4px; height: 1.75rem; padding: 0 16px;
+  font-size: 0.8rem; font-weight: 600; border-radius: 6px; border: 1px solid transparent; cursor: pointer; transition: background .2s, border-color .2s;
+}
+.btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(66, 153, 225, .6); }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.btn.solid { background: var(--blue-500); color: #fff; }
+.btn.solid:hover:not(:disabled) { background: var(--blue-600); }
+.btn.outline { background: transparent; color: var(--gray-800); border-color: var(--gray-200); }
+.btn.outline:hover:not(:disabled) { background: var(--gray-100); }
+.btn.danger { background: var(--red-500); color: #fff; }
+.btn.sm { height: 1.5rem; font-size: 0.75rem; padding: 0 12px; }
+
+/* Banners inside the form */
+.banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border-radius: 6px; font-size: 13px; background: #ebf8ff; color: var(--blue-800); }
+.banner.ok { background: var(--green-50); color: #22543d; }
+.banner.warn { background: #fffaf0; color: #7b341e; }
+.banner.bad { background: var(--red-50); color: #742a2a; }
+.banner.error { display: block; background: var(--red-50); color: #742a2a; outline: none; }
+.banner ul { margin: 4px 0 0 18px; padding: 0; }
+.instructions { font-size: 12px; background: var(--gray-50); border-left: 3px solid var(--blue-500); padding: 6px 10px; border-radius: 4px; }
+
+.foot-note { text-align: center; font-size: 12px; color: var(--gray-600); margin: 12px 0 0; }
+
+/* Dialogs (Chakra Modal) */
+.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .48); display: grid; place-items: center; padding: 16px; z-index: 50; }
+.dialog { background: #fff; border-radius: 6px; width: min(460px, 100%); box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -2px rgba(0,0,0,.05); }
+.dialog-header { font-size: 16px; font-weight: 600; padding: 16px 24px 8px; }
+.dialog-body { padding: 8px 24px; font-size: 13px; }
+.dialog-body .sum-row { font-size: 13px; }
+.dialog-footer { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 24px 16px; }
+
+.spinner { width: 28px; height: 28px; margin: 0 auto 10px; border: 3px solid var(--gray-200); border-top-color: var(--blue-500); border-radius: 50%; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Chakra "base" breakpoint: single column header and charges (table scrolls sideways, as in the ERP) */
+@media (max-width: 767px) {
+  .grid4, .grid2 { grid-template-columns: 1fr; }
+  .card-header, .card-body, .card-footer { padding-left: 16px; padding-right: 16px; }
+  .card-footer .btn { flex: 1 1 auto; justify-content: center; }
+  .card-footer .spacer { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

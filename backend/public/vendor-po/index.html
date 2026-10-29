@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Purchase Order</title>
+    <link rel="stylesheet" href="/vendor-quote/assets/app.css?v=6" />
+    <link rel="stylesheet" href="/vendor-po/assets/po.css?v=1" />
+  </head>
+  <body>
+    <div class="topline">
+      <div class="page">
+        <span class="brand-name" id="companyName">Purchase Order</span>
+        <span class="brand-sep">·</span>
+        <span class="muted">Purchase Order</span>
+      </div>
+    </div>
+
+    <main class="page">
+      <div class="card state" id="loading">
+        <div class="spinner" aria-hidden="true"></div>
+        <p class="muted">Loading…</p>
+      </div>
+      <div class="card state" id="fatal" hidden>
+        <h2>This link is not available</h2>
+        <p class="muted" id="fatalMessage"></p>
+      </div>
+
+      <section class="card" id="content" hidden>
+        <div class="card-header">
+          <div class="title">
+            <span>Purchase Order</span>
+            <span class="badge purple" id="poNumber"></span>
+            <span class="muted small">for</span>
+            <span class="badge blue" id="supplierName"></span>
+          </div>
+          <a class="btn outline" id="pdfLink" href="#" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16" /></svg>
+            Download PDF
+          </a>
+        </div>
+
+        <div class="card-body">
+          <div class="banner" id="stateBanner" hidden><div id="stateText"></div></div>
+
+          <div class="grid4" id="facts"></div>
+          <div class="deliver-to" id="deliverTo" hidden></div>
+
+          <hr class="divider" />
+
+          <div>
+            <div class="section-title">Order Items</div>
+            <div class="table-box">
+              <table class="qt">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th>HSN</th>
+                    <th class="num">Qty</th>
+                    <th>Unit</th>
+                    <th class="num">Rate (₹)</th>
+                    <th class="num">GST %</th>
+                    <th class="num">Amount (₹)</th>
+                  </tr>
+                </thead>
+                <tbody id="items"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <hr class="divider" />
+
+          <div class="grid2">
+            <div id="notes"></div>
+            <div class="summary">
+              <div class="section-title">Order Summary</div>
+              <div id="summaryRows"></div>
+              <hr class="divider tight" />
+              <div class="sum-row grand"><span>Grand Total:</span><span id="grandTotal">₹0</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <p class="foot-note" id="buyerContact"></p>
+      <p class="foot-note" id="footerCompany"></p>
+      <p class="foot-note muted small">This page is private to your company. Please do not forward the link.</p>
+    </main>
+
+    <script src="/vendor-po/assets/po.js?v=4"></script>
+  </body>
+</html>

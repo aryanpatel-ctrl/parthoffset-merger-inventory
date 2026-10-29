@@ -1,0 +1,227 @@
+import { lazy } from "react";
+import { Center, Spinner } from "@chakra-ui/react";
+
+/**
+ * Every admin / auth page is code-split: a page's JS is downloaded the first time its route
+ * is opened (or earlier: the sidebar calls Page.preload() on hover). <Suspense> sits once around
+ * the routes (MasterLayout, App.jsx), so pages never need their own Suspense wrapper.
+ */
+
+// Spinner sized to the content area (not the whole screen), shown while a page chunk loads
+export const PageLoader = ({ minH = "200px" }) => (
+  <Center h="100%" w="100%" minH={minH}>
+    <Spinner size="lg" color="#275B9B" thickness="3px" />
+  </Center>
+);
+
+// Full-screen variant for pages that render outside the admin layout (sign-in, reset password)
+export const FullPageLoader = () => <PageLoader minH="100vh" />;
+
+const RELOAD_FLAG = "chunk_reload_attempted";
+
+/** A page chunk that could not be downloaded (offline, or an old file name after a deploy) */
+export const isChunkLoadError = (error) => {
+  const text = `${error?.name || ""} ${error?.message || ""}`;
+  return /ChunkLoadError|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(text);
+};
+
+// Pages whose chunk failed; ErrorBoundary's Retry calls retryFailedPages() to try them again
+const failedPages = new Set();
+export const retryFailedPages = () => {
+  failedPages.forEach((page) => page.reset());
+  failedPages.clear();
+};
+
+/**
+ * React.lazy plus:
+ * - preload(): start downloading the chunk early (sidebar hover); errors are ignored there.
+ * - one automatic page reload when the chunk fails while opening the page — after a new deploy the
+ *   old hashed chunk names no longer exist on the server. The flag makes sure we reload at most once,
+ *   so a real network failure still reaches the error boundary (which offers Reload / Retry).
+ * - retry: React.lazy remembers a failed import forever, so a failed page gets a fresh lazy component.
+ */
+const lazyPage = (factory) => {
+  let loading = null; // the import promise, shared by preload and render
+  const load = () => {
+    if (!loading) {
+      loading = factory().catch((error) => {
+        loading = null; // the next attempt downloads again
+        throw error;
+      });
+    }
+    return loading;
+  };
+
+  const loadForRender = () =>
+    load()
+      .then((module) => {
+        try { sessionStorage.removeItem(RELOAD_FLAG); } catch { /* storage unavailable */ }
+        return module;
+      })
+      .catch((error) => {
+        let alreadyReloaded = false;
+        try { alreadyReloaded = sessionStorage.getItem(RELOAD_FLAG) === "1"; } catch { /* ignore */ }
+        if (!alreadyReloaded && isChunkLoadError(error)) {
+          try { sessionStorage.setItem(RELOAD_FLAG, "1"); } catch { /* ignore */ }
+          window.location.reload();
+          return new Promise(() => {}); // keep the old page up while the browser reloads
+        }
+        failedPages.add(Page);
+        throw error;
+      });
+
+  let LazyComponent = lazy(loadForRender);
+  function Page(props) {
+    return <LazyComponent {...props} />;
+  }
+  Page.preload = () => load().catch(() => undefined);
+  Page.reset = () => {
+    LazyComponent = lazy(loadForRender);
+  };
+  return Page;
+};
+
+// ---------------- Auth (outside the admin layout) ----------------
+export const Signin = lazyPage(() => import("../../modules/auth/pages/Signin"));
+export const ForgotPassword = lazyPage(() => import("../../modules/auth/pages/ForgotPassword"));
+export const ResetPassword = lazyPage(() => import("../../modules/auth/pages/ResetPassword"));
+// Artwork approval page opened by the client from the emailed link (public) and the in-app preview
+export const ArtWorkApprovalPage = lazyPage(() => import("../../modules/production/pages/ArtWork/ArtWorkApprovalPage"));
+
+// ---------------- Admin pages ----------------
+// 404 / 403 screens (rarely needed: kept out of the app shell)
+export const NotFoundPage = lazyPage(() => import("../pages/StatusPages").then((m) => ({ default: m.NotFoundPage })));
+export const ForbiddenPage = lazyPage(() => import("../pages/StatusPages").then((m) => ({ default: m.ForbiddenPage })));
+export const Dashboard = lazyPage(() => import("../../modules/dashboard/pages/Dashboard"));
+export const Profile = lazyPage(() => import("../../modules/auth/pages/Profile"));
+export const Role = lazyPage(() => import("../../modules/auth/pages/Role/Role"));
+export const RoleUpdateForm = lazyPage(() => import("../../modules/auth/pages/Role/RoleUpdateForm"));
+export const Permission = lazyPage(() => import("../../modules/auth/pages/Permission/Permission"));
+export const PermissionUpdateForm = lazyPage(() => import("../../modules/auth/pages/Permission/PermissionUpdateForm"));
+export const User = lazyPage(() => import("../../modules/auth/pages/User/User"));
+export const UserUpdateForm = lazyPage(() => import("../../modules/auth/pages/User/UserUpdateForm"));
+export const Department = lazyPage(() => import("../../modules/master/pages/Department/Department"));
+export const DepartmentUpdateForm = lazyPage(() => import("../../modules/master/pages/Department/DepartmentUpdateForm"));
+export const Designation = lazyPage(() => import("../../modules/master/pages/Designation/Designation"));
+export const DesignationUpdateForm = lazyPage(() => import("../../modules/master/pages/Designation/DesignationUpdateForm"));
+export const Supplier = lazyPage(() => import("../../modules/master/pages/Supplier/Supplier"));
+export const SupplierUpdateForm = lazyPage(() => import("../../modules/master/pages/Supplier/SupplierUpdateForm"));
+export const Vendor = lazyPage(() => import("../../modules/master/pages/Vendor/Vendor"));
+export const VendorUpdateForm = lazyPage(() => import("../../modules/master/pages/Vendor/VendorUpdateForm"));
+export const Client = lazyPage(() => import("../../modules/master/pages/Client/Client"));
+export const ClientUpdateForm = lazyPage(() => import("../../modules/master/pages/Client/ClientUpdateForm"));
+export const Machine = lazyPage(() => import("../../modules/master/pages/Machine/Machine"));
+export const MachineUpdateForm = lazyPage(() => import("../../modules/master/pages/Machine/MachineUpdateForm"));
+export const Category = lazyPage(() => import("../../modules/master/pages/Category/Category"));
+export const CategoryUpdateForm = lazyPage(() => import("../../modules/master/pages/Category/CategoryUpdateForm"));
+export const PaperType = lazyPage(() => import("../../modules/master/pages/PaperType/PaperType"));
+export const PaperTypeUpdateForm = lazyPage(() => import("../../modules/master/pages/PaperType/PaperTypeUpdateForm"));
+export const Product = lazyPage(() => import("../../modules/master/pages/Product/Product"));
+export const ProductUpdateForm = lazyPage(() => import("../../modules/master/pages/Product/ProductUpdateForm"));
+export const ProductHistory = lazyPage(() => import("../../modules/master/pages/Product/ProductHistory"));
+export const Paper = lazyPage(() => import("../../modules/master/pages/Paper/Paper"));
+export const PaperUpdateForm = lazyPage(() => import("../../modules/master/pages/Paper/PaperUpdateForm"));
+export const InkAndChemical = lazyPage(() => import("../../modules/master/pages/InkAndChemical/InkAndChemical"));
+export const InkAndChemicalUpdateForm = lazyPage(() => import("../../modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm"));
+export const OffsetDie = lazyPage(() => import("../../modules/master/pages/OffsetDie/OffsetDie"));
+export const OffsetDieUpdateForm = lazyPage(() => import("../../modules/master/pages/OffsetDie/OffsetDieUpdateForm"));
+export const EmbossBlock = lazyPage(() => import("../../modules/master/pages/EmbossBlock/EmbossBlock"));
+export const EmbossBlockUpdateForm = lazyPage(() => import("../../modules/master/pages/EmbossBlock/EmbossBlockUpdateForm"));
+export const FoilsBlock = lazyPage(() => import("../../modules/master/pages/FoilsBlock/FoilsBlock"));
+export const FoilsBlockUpdateForm = lazyPage(() => import("../../modules/master/pages/FoilsBlock/FoilsBlockUpdateForm"));
+export const OrderReceived = lazyPage(() => import("../../modules/order/pages/OrderReceived/OrderReceived"));
+export const OrderReceivedForm = lazyPage(() => import("../../modules/order/pages/OrderReceived/OrderReceivedForm"));
+export const SalesOrderBooking = lazyPage(() => import("../../modules/order/pages/SalesOrderBooking/SalesOrderBooking"));
+export const SalesOrderBookingUpdateForm = lazyPage(() => import("../../modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm"));
+export const ArtWork = lazyPage(() => import("../../modules/production/pages/ArtWork/ArtWork"));
+export const ArtWorkUpdateForm = lazyPage(() => import("../../modules/production/pages/ArtWork/ArtWorkUpdateForm"));
+export const JobSheetPreparation = lazyPage(() => import("../../modules/production/pages/JobSheetPreparation/JobSheetPreparation"));
+export const JobSheetPreparationUpdateForm = lazyPage(() => import("../../modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm"));
+export const Emboss = lazyPage(() => import("../../modules/process_approval/pages/Emboss"));
+export const EmbossUpdateForm = lazyPage(() => import("../../modules/process_approval/pages/EmbossUpdateForm"));
+export const Foils = lazyPage(() => import("../../modules/process_approval/pages/Foils"));
+export const FoilsForm = lazyPage(() => import("../../modules/process_approval/pages/FoilsUpdateForm"));
+export const DieDrawing = lazyPage(() => import("../../modules/process_approval/pages/DieDrawing"));
+export const DieDrawingForm = lazyPage(() => import("../../modules/process_approval/pages/DieDrawingUpdateForm"));
+export const PrintingPlate = lazyPage(() => import("../../modules/process_approval/pages/PrintingPlate"));
+export const PrintingPlateForm = lazyPage(() => import("../../modules/process_approval/pages/PrintingPlateUpdateForm"));
+export const CoatingPlateForm = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlateUpdateForm"));
+export const CoatingPlate = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlate"));
+export const JobCardGenerate = lazyPage(() => import("../../modules/process_approval/pages/JobCardGenerate"));
+export const JobCardGenerateForm = lazyPage(() => import("../../modules/process_approval/pages/JobCardGenerateForm"));
+export const PendingListing = lazyPage(() => import("../../modules/audit/pages/PendingViews/PendingListing"));
+export const AuditLogs = lazyPage(() => import("../../modules/audit/pages/AuditLogs/AuditLogs"));
+export const Notifications = lazyPage(() => import("../../modules/notifications/pages/Notifications"));
+// Shipping Label + Dispatch modules
+export const ShippingLabelListing = lazyPage(() => import("../../modules/shippingLabel/pages/ShippingLabelListing"));
+export const ShippingLabelForm = lazyPage(() => import("../../modules/shippingLabel/pages/ShippingLabelForm"));
+export const DispatchListing = lazyPage(() => import("../../modules/dispatch/pages/DispatchListing"));
+export const DispatchForm = lazyPage(() => import("../../modules/dispatch/pages/DispatchForm"));
+export const InventoryDashboard = lazyPage(() => import("../components/topbar/InventoryDashboard"));
+
+// ---------------- Reports ----------------
+export const OrderReceivedreport = lazyPage(() => import("../../modules/reports/pages/OrderReceivedreport"));
+export const SalesOrderBookingreport = lazyPage(() => import("../../modules/reports/pages/SalesOrderBookingreport"));
+export const JobSheetPreparationreport = lazyPage(() => import("../../modules/reports/pages/JobSheetPreparationreport"));
+export const ArtWorkreport = lazyPage(() => import("../../modules/reports/pages/ArtWorkreport"));
+export const Foilsreport = lazyPage(() => import("../../modules/reports/pages/Foilsreport"));
+export const Embossreport = lazyPage(() => import("../../modules/reports/pages/Embossreport"));
+export const DieDrawingreport = lazyPage(() => import("../../modules/reports/pages/DieDrawingreport"));
+export const PrintingPlatereport = lazyPage(() => import("../../modules/reports/pages/PrintingPlatereport"));
+export const CoatingPlatereport = lazyPage(() => import("../../modules/reports/pages/CoatingPlatereport"));
+export const JobCardSchedullingreport = lazyPage(() => import("../../modules/reports/pages/JobCardSchedullingreport"));
+export const PendingQtyreport = lazyPage(() => import("../../modules/reports/pages/PendingQtyreport"));
+export const DetailedProductWiseProgressReport = lazyPage(() => import("../../modules/reports/pages/DetailedProductWiseProgressReport"));
+export const ProductDetailReport = lazyPage(() => import("../../modules/reports/pages/ProductDetailReport"));
+export const CancelledRecords = lazyPage(() => import("../../modules/reports/pages/CancelledRecords"));
+
+// ---------------- Inventory / Manufacturing ----------------
+export const MaterialRequisition = lazyPage(() => import("../../modules/inventory/pages/MaterialRequisition"));
+// One page per MR (create, view, edit): the document page of the UI standard
+export const MaterialRequisitionDoc = lazyPage(() => import("../../modules/inventory/pages/MaterialRequisitionDoc"));
+// New MR is created with the classic form (user decision 2026-10-16); existing MRs open in MaterialRequisitionDoc
+export const MaterialRequisitionForm = lazyPage(() => import("../../modules/inventory/pages/MaterialRequisitionForm"));
+export const VendorRFQPage = lazyPage(() => import("../../modules/inventory/pages/VendorRFQPage"));
+export const VendorRFQForm = lazyPage(() => import("../../modules/inventory/pages/VendorRFQForm"));
+export const VendorRFQDoc = lazyPage(() => import("../../modules/inventory/pages/VendorRFQDoc"));
+// Quotation Review (Comparative Statement): the reviewer selects a supplier and sends for PO
+export const QuotationReview = lazyPage(() => import("../../modules/inventory/pages/QuotationReview"));
+export const QuotationReviewDoc = lazyPage(() => import("../../modules/inventory/pages/QuotationReviewDoc"));
+export const PurchaseOrderPage = lazyPage(() => import("../../modules/inventory/pages/PurchaseOrderPage"));
+export const PurchaseOrderForm = lazyPage(() => import("../../modules/inventory/pages/PurchaseOrderForm"));
+export const PurchaseOrderDoc = lazyPage(() => import("../../modules/inventory/pages/PurchaseOrderDoc"));
+// Create PO on the RFQ list: the draft PO shown unsaved, created on Confirm
+export const PurchaseOrderPreview = lazyPage(() => import("../../modules/inventory/pages/PurchaseOrderPreview"));
+export const GoodsReceiptNote = lazyPage(() => import("../../modules/inventory/pages/GoodsReceiptNote"));
+export const GoodsReceiptNoteForm = lazyPage(() => import("../../modules/inventory/pages/GoodsReceiptNoteForm"));
+export const GoodsReceiptNoteDoc = lazyPage(() => import("../../modules/inventory/pages/GoodsReceiptNoteDoc"));
+export const MaterialIssue = lazyPage(() => import("../../modules/inventory/pages/MaterialIssue"));
+export const MaterialIssueForm = lazyPage(() => import("../../modules/inventory/pages/MaterialIssueForm"));
+export const MaterialIssueDoc = lazyPage(() => import("../../modules/inventory/pages/MaterialIssueDoc"));
+export const MaterialReview = lazyPage(() => import("../../modules/inventory/pages/MaterialReview"));
+export const MaterialReviewDetail = lazyPage(() => import("../../modules/inventory/pages/MaterialReviewDetail"));
+export const StockItemPage = lazyPage(() => import("../../modules/inventory/pages/StockItemPage"));
+export const StockLotRedirect = lazyPage(() => import("../../modules/inventory/pages/StockLotRedirect"));
+export const QualityCheck = lazyPage(() => import("../../modules/inventory/pages/QualityCheck"));
+export const QualityCheckDoc = lazyPage(() => import("../../modules/inventory/pages/QualityCheckDoc"));
+export const JobWorkOutward = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkOutward"));
+export const JobWorkInward = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkInward"));
+export const JobWorkChallanForm = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkChallanForm"));
+export const InventoryTracking = lazyPage(() => import("../../modules/manufacturing/pages/InventoryTracking"));
+export const StockAdjustment = lazyPage(() => import("../../modules/inventory/pages/StockAdjustment"));
+export const StockAdjustmentForm = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentForm"));
+export const StockAdjustmentDoc = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentDoc"));
+export const StockTransfer = lazyPage(() => import("../../modules/inventory/pages/StockTransfer"));
+export const StockTransferForm = lazyPage(() => import("../../modules/inventory/pages/StockTransferForm"));
+export const Quarantine = lazyPage(() => import("../../modules/inventory/pages/Quarantine"));
+// Stock › Low stock: items at or below their reorder level (projected stock), reorder levels, one draft MR
+export const LowStock = lazyPage(() => import("../../modules/inventory/pages/LowStock"));
+export const StockAging = lazyPage(() => import("../../modules/inventory/pages/StockAging"));
+export const SupplierTerms = lazyPage(() => import("../../modules/inventory/pages/SupplierTerms"));
+export const GateEntry = lazyPage(() => import("../../modules/inventory/pages/GateEntry"));
+export const GateEntryForm = lazyPage(() => import("../../modules/inventory/pages/GateEntryForm"));
+export const PurchaseReturn = lazyPage(() => import("../../modules/inventory/pages/PurchaseReturn"));
+export const PurchaseReturnDoc = lazyPage(() => import("../../modules/inventory/pages/PurchaseReturnDoc"));
+export const DebitNote = lazyPage(() => import("../../modules/inventory/pages/DebitNote"));
+export const DebitNoteDoc = lazyPage(() => import("../../modules/inventory/pages/DebitNoteDoc"));
+export const StockReconcile = lazyPage(() => import("../../modules/inventory/pages/StockReconcile"));

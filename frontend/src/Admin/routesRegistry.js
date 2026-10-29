@@ -1,0 +1,287 @@
+/**
+ * Route registry: one entry per admin page (paths are relative to /admin).
+ *
+ *   path        route pattern (React Router)
+ *   component   lazy page (has .preload(), see utils/lazyLoad.jsx)
+ *   permission  one permission, or a list (any of them); none = every signed-in user
+ *   permissionAll  the listed permissions are ALL needed (create / edit forms: read AND create / update), so a
+ *               read-only person gets the 403 page instead of a form with Save enabled
+ *   title       readable page name for the breadcrumb / tab title (inventory + manufacturing)
+ *   module      { name, path } breadcrumb parent module
+ *   parent      the list page a form belongs to (breadcrumb link)
+ *   list        INVENTORY_LISTS key: hovering the sidebar link prefetches the list + KPI stats, and
+ *               the list remembers its page / search / filters (restored when reopened)
+ *   doc         { key: (id) => queryKey, label: (doc) => "PO-0012" } — the breadcrumb shows the
+ *               document number once the page has loaded the document into the query cache
+ *   docPage     the route is a document page of the UI standard: the breadcrumb ends at the list (the
+ *               number is the page's own title) and the browser-tab title still carries the number
+ *
+ * Used by Admin.Routes (the <Route>s), the sidebar (prefetch on hover) and the breadcrumb (titles).
+ */
+
+import { matchPath } from "react-router-dom";
+import { qk } from "../api/query/keys";
+import * as P from "./utils/lazyLoad.jsx";
+import { redirectToDoc, redirectToDocEdit, redirectToNew } from "./navigation/DocRedirects";
+
+const I = qk.inventory;
+
+/** list / create / update routes of a master-style page */
+const crud = (base, List, Form, perm) => [
+  { path: `/${base}`, component: List, permission: `${perm}_read` },
+  { path: `/${base}/create`, component: Form, permission: [`${perm}_read`, `${perm}_create`] },
+  { path: `/${base}/update/:id`, component: Form, permission: [`${perm}_read`, `${perm}_update`] },
+];
+
+const INVENTORY = { name: "Inventory", path: "/inventory/dashboard" };
+// The Stores and Stock sections of the sidebar (inventoryMenu.js): the breadcrumb names the section a page is in
+const STORES = { name: "Stores", path: "/inventory/material-issue" };
+const STOCK = { name: "Stock", path: "/manufacturing/tracking" };
+const MANUFACTURING = { name: "Manufacturing", path: "/manufacturing/job-work-outward" };
+
+/**
+ * list + create + edit(/view) routes of an inventory document.
+ * docPage: the doctype has moved to the document page standard (one URL per document):
+ *   <base>/new (create), <base>/:id (view + edit), and the old <base>/create, <base>/edit/:id redirect there.
+ *   readPerms: who may open a document (any of them).
+ *   editInPlace: the page opens read-only and has its own Edit; <base>/edit/:id (the list's pencil) opens it in edit mode (?edit=1)
+ * The static paths come first: matchRoute takes the first match, React Router ranks static above :id anyway.
+ */
+const inventoryDoc = ({ base, list, title, singular, List, Form, CreateForm, perm, doc, docPage = false, readPerms, editInPlace = false, extra = [], module = INVENTORY }) => docPage ? [
+  { path: base, component: List, permission: `${perm}_read`, title, module, list },
+  // CreateForm: a doctype may keep its classic create form on <base>/new while existing documents use the document page
+  { path: `${base}/new`, component: CreateForm || Form, permission: [`${perm}_read`, `${perm}_create`], permissionAll: true, title: `New ${singular}`, module, parent: base, docPage: !CreateForm },
+  { path: `${base}/create`, component: redirectToNew(base), title: `New ${singular}`, module, parent: base },
+  { path: `${base}/edit/:id`, component: editInPlace ? redirectToDocEdit(base) : redirectToDoc(base), title: singular, module, parent: base },
+  ...extra.map((route) => ({ module, parent: base, doc, ...route })),
+  { path: `${base}/:id`, component: Form, permission: readPerms || `${perm}_read`, title: singular, module, parent: base, doc, docPage: true },
+] : [
+  { path: base, component: List, permission: `${perm}_read`, title, module, list },
+  { path: `${base}/create`, component: Form, permission: [`${perm}_read`, `${perm}_create`], permissionAll: true, title: `New ${singular}`, module, parent: base },
+  { path: `${base}/edit/:id`, component: Form, permission: [`${perm}_read`, `${perm}_update`], permissionAll: true, title: singular, module, parent: base, doc },
+  ...extra.map((route) => ({ module, parent: base, doc, ...route })),
+];
+
+/**
+ * A doctype on the document page standard whose classic form still creates (<base>/new) and edits drafts
+ * (<base>/edit/:id): the list, the form, the old <base>/create redirect, extra routes, then the page at <base>/:id.
+ */
+const inventoryDocWithForm = ({ base, list, title, singular, List, Form, Doc, perm, doc, extra = [], module = INVENTORY }) => [
+  { path: base, component: List, permission: `${perm}_read`, title, module, list },
+  { path: `${base}/new`, component: Form, permission: [`${perm}_read`, `${perm}_create`], permissionAll: true, title: `New ${singular}`, module, parent: base },
+  { path: `${base}/create`, component: redirectToNew(base), title: `New ${singular}`, module, parent: base },
+  { path: `${base}/edit/:id`, component: Form, permission: [`${perm}_read`, `${perm}_update`], permissionAll: true, title: `Edit ${singular}`, module, parent: base, doc },
+  ...extra.map((route) => ({ module, parent: base, doc, ...route })),
+  { path: `${base}/:id`, component: Doc, permission: `${perm}_read`, title: singular, module, parent: base, doc, docPage: true },
+];
+
+const docOf = (entity, field) => ({ key: (id) => entity.detail(id), label: (d) => d?.[field] });
+const MR_DOC = { key: (id) => I.mr.detail(id), label: (d) => d?.requisitionNo || d?.mrNumber };
+
+export const ROUTES = [
+  { path: "/dashboard", component: P.Dashboard, permission: "dashboard_read" },
+  { path: "/profile", component: P.Profile },
+
+  ...crud("permission", P.Permission, P.PermissionUpdateForm, "permission"),
+  ...crud("role", P.Role, P.RoleUpdateForm, "role"),
+  ...crud("user", P.User, P.UserUpdateForm, "user"),
+  ...crud("department", P.Department, P.DepartmentUpdateForm, "department"),
+  ...crud("designation", P.Designation, P.DesignationUpdateForm, "designation"),
+  ...crud("supplier", P.Supplier, P.SupplierUpdateForm, "supplier"),
+  ...crud("vendor", P.Vendor, P.VendorUpdateForm, "vendor"),
+  ...crud("client", P.Client, P.ClientUpdateForm, "client"),
+  ...crud("machine", P.Machine, P.MachineUpdateForm, "machine"),
+
+  { path: "/order-received", component: P.OrderReceived, permission: ["orderreceivedreport_read", "orderReceived_read"] },
+  { path: "/order-received/create", component: P.OrderReceivedForm, permission: ["orderreceivedreport_read", "orderReceived_read", "orderreceivedreport_create", "orderReceived_create"] },
+  { path: "/order-received/update/:id", component: P.OrderReceivedForm, permission: ["orderreceivedreport_read", "orderReceived_read", "orderreceivedreport_update", "orderReceived_update"] },
+
+  ...crud("product", P.Product, P.ProductUpdateForm, "product"),
+  ...crud("paper", P.Paper, P.PaperUpdateForm, "paper"),
+  ...crud("ink-and-chemical", P.InkAndChemical, P.InkAndChemicalUpdateForm, "inkAndChemical"),
+  ...crud("offset-die", P.OffsetDie, P.OffsetDieUpdateForm, "offsetDie"),
+  ...crud("emboss-block", P.EmbossBlock, P.EmbossBlockUpdateForm, "embossBlock"),
+  ...crud("foils-block", P.FoilsBlock, P.FoilsBlockUpdateForm, "foilsBlock"),
+  ...crud("sales-order-booking", P.SalesOrderBooking, P.SalesOrderBookingUpdateForm, "salesOrderBooking"),
+  ...crud("art-work", P.ArtWork, P.ArtWorkUpdateForm, "artWork"),
+  ...crud("job-sheet-preparation", P.JobSheetPreparation, P.JobSheetPreparationUpdateForm, "jobSheetPreparation"),
+  ...crud("emboss", P.Emboss, P.EmbossUpdateForm, "emboss"),
+  ...crud("foils", P.Foils, P.FoilsForm, "foils"),
+  ...crud("die-drawing", P.DieDrawing, P.DieDrawingForm, "dieDrawing"),
+  ...crud("printing-plate", P.PrintingPlate, P.PrintingPlateForm, "printingPlate"),
+  ...crud("coating-plate", P.CoatingPlate, P.CoatingPlateForm, "coatingPlate"),
+  ...crud("job-card-generate", P.JobCardGenerate, P.JobCardGenerateForm, "jobcardgenerate"),
+
+  { path: "/audit-logs", component: P.AuditLogs, permission: "deletelogs_read" },
+  { path: "/pending/:type", component: P.PendingListing },
+
+  // Reports
+  { path: "/orderReceivedreport", component: P.OrderReceivedreport, permission: "orderreceivedreport_read" },
+  { path: "/salesorderbookingreport", component: P.SalesOrderBookingreport, permission: "salesOrderBookingReport_read" },
+  { path: "/artworkreport", component: P.ArtWorkreport, permission: "artWorkReport_read" },
+  { path: "/jobSheetpreparationreport", component: P.JobSheetPreparationreport, permission: "jobSheetPreparationReport_read" },
+  { path: "/foilsreport", component: P.Foilsreport, permission: "foilsReport_read" },
+  { path: "/embossreport", component: P.Embossreport, permission: "embossReport_read" },
+  { path: "/diedrawingreport", component: P.DieDrawingreport, permission: "dieDrawingReport_read" },
+  { path: "/printingplatereport", component: P.PrintingPlatereport, permission: "printingPlateReport_read" },
+  { path: "/coatingplatereport", component: P.CoatingPlatereport, permission: "coatingPlateReport_read" },
+  { path: "/pendingqtyreport", component: P.PendingQtyreport, permission: "pendingQtyReportUpdated_read" },
+
+  // ---------------- Inventory ----------------
+  { path: "/inventory/dashboard", component: P.InventoryDashboard, permission: "inventoryDashboard_read", title: "Inventory Dashboard", module: INVENTORY },
+
+  ...inventoryDoc({
+    base: "/inventory/material-requisition", list: "mr", title: "Material Requisitions", singular: "Material Requisition",
+    List: P.MaterialRequisition, Form: P.MaterialRequisitionDoc, perm: "materialRequisition", doc: MR_DOC,
+    // New MR keeps the classic create form (user decision 2026-10-16); after saving it opens the document page
+    CreateForm: P.MaterialRequisitionForm,
+    // Document page; approvers open MRs too (the API allows read or approve)
+    docPage: true, readPerms: ["materialRequisition_read", "materialRequisition_approve"],
+    // Read-only first with its own Edit: the list's pencil opens the MR in edit mode
+    editInPlace: true,
+  }),
+
+  // Approver queue for Material Requisitions; a row opens the MR in review mode (/inventory/review/:id), the only
+  // place where an MR waiting for approval is approved or rejected
+  { path: "/inventory/review", component: P.MaterialReview, permission: "materialRequisition_approve", title: "Review", module: INVENTORY, list: "review" },
+  // The Review list's pencil: the MR in review mode, straight in edit mode (?edit=1)
+  { path: "/inventory/review/edit/:id", component: redirectToDocEdit("/inventory/review"), permission: "materialRequisition_approve", title: "Review", module: INVENTORY, parent: "/inventory/review" },
+  { path: "/inventory/review/:id", component: P.MaterialReviewDetail, permission: "materialRequisition_approve", title: "Review", module: INVENTORY, parent: "/inventory/review", doc: MR_DOC },
+
+  ...inventoryDocWithForm({
+    base: "/inventory/vendor-rfq", list: "rfq", title: "Vendor RFQs", singular: "Vendor RFQ",
+    List: P.VendorRFQPage, Form: P.VendorRFQForm, Doc: P.VendorRFQDoc, perm: "vendorRFQ", doc: docOf(I.rfq, "rfqNumber"),
+    // Quotes, comparison, selection and Create PO live on the RFQ page: the old Compare / Quotes URLs open it
+    extra: [
+      { path: "/inventory/vendor-rfq/compare/:id", component: redirectToDoc("/inventory/vendor-rfq"), title: "Vendor RFQ" },
+      { path: "/inventory/vendor-rfq/quotes/:id", component: redirectToDoc("/inventory/vendor-rfq"), title: "Vendor RFQ" },
+    ],
+  }),
+
+  // Quotation Review (Comparative Statement): the buyer sends an RFQ's quotes from its Compare step; the reviewer
+  // selects the supplier (single / split) and sends for PO here. Seeing needs quotationReview_read, acting _approve
+  { path: "/inventory/quotation-review", component: P.QuotationReview, permission: ["quotationReview_read", "quotationReview_approve"], title: "Quotation Review", module: INVENTORY, list: "quotationReview" },
+  { path: "/inventory/quotation-review/:id", component: P.QuotationReviewDoc, permission: ["quotationReview_read", "quotationReview_approve"], title: "Quotation Review", module: INVENTORY, parent: "/inventory/quotation-review", doc: { key: (id) => I.quotationReview.detail(id), label: (d) => d?.cs?.csNumber }, docPage: true },
+
+  // Purchase Order: document page for every PO (/:id); the classic form still creates (/new) and edits lines (/edit/:id)
+  { path: "/inventory/purchase-order", component: P.PurchaseOrderPage, permission: "purchaseOrder_read", title: "Purchase Orders", module: INVENTORY, list: "po" },
+  { path: "/inventory/purchase-order/new", component: P.PurchaseOrderForm, permission: ["purchaseOrder_read", "purchaseOrder_create"], permissionAll: true, title: "New Purchase Order", module: INVENTORY, parent: "/inventory/purchase-order" },
+  { path: "/inventory/purchase-order/create", component: redirectToNew("/inventory/purchase-order"), title: "New Purchase Order", module: INVENTORY, parent: "/inventory/purchase-order" },
+  // A PO is viewed and edited on its document page: the old edit link (list pencil, Amend) opens it in edit mode
+  { path: "/inventory/purchase-order/edit/:id", component: redirectToDocEdit("/inventory/purchase-order"), title: "Purchase Order", module: INVENTORY, parent: "/inventory/purchase-order" },
+  // Create PO on the RFQ list (user decision 2026-10-25): the draft shown unsaved (?mr=&itemType=), created on Confirm
+  { path: "/inventory/purchase-order/new-from-mr", component: P.PurchaseOrderPreview, permission: "purchaseOrder_create", title: "New draft PO", module: INVENTORY, parent: "/inventory/purchase-order" },
+  { path: "/inventory/purchase-order/:id", component: P.PurchaseOrderDoc, permission: "purchaseOrder_read", title: "Purchase Order", module: INVENTORY, parent: "/inventory/purchase-order", doc: { key: (id) => I.po.detail(id), label: (d) => (d ? d.poNumber || "Draft PO" : undefined) }, docPage: true },
+
+  // Quality Check: the GRNs sent for inspection (the GRN page records the receipt and sends it here); a row opens
+  // the GRN's QC page, where it is inspected, skipped / reset and posted to stock. Same GRN permissions as before
+  { path: "/inventory/quality-check", component: P.QualityCheck, permission: "grn_read", title: "Quality Check", module: INVENTORY, list: "qualityCheck" },
+  { path: "/inventory/quality-check/:id", component: P.QualityCheckDoc, permission: "grn_read", title: "Quality Check", module: INVENTORY, parent: "/inventory/quality-check", doc: docOf(I.grn, "grnNumber"), docPage: true },
+
+  ...inventoryDocWithForm({
+    base: "/inventory/grn", list: "grn", title: "Goods Receipt Notes", singular: "Goods Receipt Note",
+    List: P.GoodsReceiptNote, Form: P.GoodsReceiptNoteForm, Doc: P.GoodsReceiptNoteDoc, perm: "grn", doc: docOf(I.grn, "grnNumber"),
+  }),
+
+  ...inventoryDocWithForm({
+    base: "/inventory/material-issue", list: "issue", title: "Material Issues", singular: "Material Issue",
+    List: P.MaterialIssue, Form: P.MaterialIssueForm, Doc: P.MaterialIssueDoc, perm: "materialIssue", doc: docOf(I.issue, "issueNumber"), module: STORES,
+    extra: [
+      { path: "/inventory/material-issue/return/:id", component: P.MaterialIssueForm, permission: ["materialIssue_read", "materialIssue_update"], permissionAll: true, title: "Return Material" },
+    ],
+  }),
+
+  // One item's page (Stock Balance row): lots, reservations, coming in, movements, activity. The old per-lot
+  // address opens it with that lot highlighted
+  { path: "/inventory/stock/item/:itemType/:ref", component: P.StockItemPage, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking", docPage: true },
+  { path: "/inventory/stock/view/:id", component: P.StockLotRedirect, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking" },
+
+  // One ledger entry's page (read-only): balances before / after, lot, document, the reversal pair
+  // Stock rows against the stock ledger (Rebuild needs inventoryStock_adjust, checked on the page)
+  { path: "/inventory/stock-reconcile", component: P.StockReconcile, permission: "inventoryStock_read", title: "Ledger Check", module: STOCK },
+
+  ...inventoryDocWithForm({
+    base: "/inventory/stock-adjustment", list: "adjustment", title: "Stock Adjustments", singular: "Stock Adjustment",
+    List: P.StockAdjustment, Form: P.StockAdjustmentForm, Doc: P.StockAdjustmentDoc, perm: "stockAdjustment", doc: docOf(I.adjustment, "adjustmentNumber"), module: STORES,
+  }),
+
+  // Stock transfers (#58): putaway, bin transfer, release from quarantine, scrap; and the quarantine view (#48)
+  ...inventoryDoc({
+    base: "/inventory/stock-transfer", list: "stockTransfer", title: "Stock Transfers", singular: "Stock Transfer",
+    List: P.StockTransfer, Form: P.StockTransferForm, perm: "stockTransfer", doc: docOf(I.stockTransfer, "transferNumber"), module: STORES,
+  }),
+  { path: "/inventory/quarantine", component: P.Quarantine, permission: "inventoryStock_read", title: "Quarantine", module: STOCK },
+  // Items whose projected stock is at or below their reorder level; the reorder levels (changing one: inventoryStock_update)
+  { path: "/inventory/low-stock", component: P.LowStock, permission: "inventoryStock_read", title: "Low Stock", module: STOCK },
+  // Stock aging report (lot age buckets, locked value, expiry / re-test flags): the reports permission, like the API
+  { path: "/inventory/stock-aging", component: P.StockAging, permission: "inventoryReport_read", title: "Stock Aging", module: STOCK },
+
+  { path: "/inventory/supplier-terms", component: P.SupplierTerms, permission: "purchaseOrder_read", title: "Supplier Terms", module: INVENTORY },
+
+  // Deliveries at the gate (#29), unordered deliveries (#34)
+  ...inventoryDoc({
+    base: "/inventory/gate-entry", list: "gateEntry", title: "Gate Entries", singular: "Gate Entry",
+    List: P.GateEntry, Form: P.GateEntryForm, perm: "grn", doc: docOf(I.gateEntry, "gateEntryNumber"),
+  }),
+
+  // Purchase returns are created by the GRN quality check: one document page (read + the actions)
+  { path: "/inventory/purchase-return", component: P.PurchaseReturn, permission: "purchaseReturn_read", title: "Purchase Returns", module: INVENTORY, list: "purchaseReturn" },
+  { path: "/inventory/purchase-return/edit/:id", component: redirectToDoc("/inventory/purchase-return"), title: "Purchase Return", module: INVENTORY, parent: "/inventory/purchase-return" },
+  { path: "/inventory/purchase-return/view/:id", component: redirectToDoc("/inventory/purchase-return"), title: "Purchase Return", module: INVENTORY, parent: "/inventory/purchase-return" },
+  {
+    path: "/inventory/purchase-return/:id", component: P.PurchaseReturnDoc, permission: "purchaseReturn_read",
+    title: "Purchase Return", module: INVENTORY, parent: "/inventory/purchase-return", docPage: true,
+    doc: { key: (id) => I.purchaseReturn.extra("full", id), label: (d) => d?.returnNumber || d?.purchaseReturn?.returnNumber },
+  },
+
+  // Debit notes are raised from a purchase return; a draft is edited on the classic form, everything else on the page
+  { path: "/inventory/debit-note", component: P.DebitNote, permission: "debitNote_read", title: "Debit Notes", module: INVENTORY, list: "debitNote" },
+  // Old edit links: the debit note page holds every action (remarks: "Edit remarks…")
+  { path: "/inventory/debit-note/edit/:id", component: redirectToDoc("/inventory/debit-note"), title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note" },
+  { path: "/inventory/debit-note/view/:id", component: redirectToDoc("/inventory/debit-note"), title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note" },
+  { path: "/inventory/debit-note/:id", component: P.DebitNoteDoc, permission: "debitNote_read", title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note", doc: docOf(I.debitNote, "debitNoteNumber"), docPage: true },
+
+  // ---------------- Manufacturing ----------------
+  { path: "/manufacturing/job-work-outward", component: P.JobWorkOutward, permission: "jobWorkOutward_read", title: "Job Work Outward", module: MANUFACTURING },
+  { path: "/manufacturing/job-work-outward/create", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_create"], title: "New Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },
+  { path: "/manufacturing/job-work-outward/edit/:id", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_update"], title: "Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },
+  { path: "/manufacturing/job-work-inward", component: P.JobWorkInward, permission: "jobWorkInward_read", title: "Job Work Inward", module: MANUFACTURING },
+  { path: "/manufacturing/job-work-inward/create", component: P.JobWorkChallanForm, permission: ["jobWorkInward_read", "jobWorkInward_create"], title: "New Job Work Inward", module: MANUFACTURING, parent: "/manufacturing/job-work-inward" },
+  { path: "/manufacturing/job-work-inward/edit/:id", component: P.JobWorkChallanForm, permission: ["jobWorkInward_read", "jobWorkInward_update"], title: "Job Work Inward", module: MANUFACTURING, parent: "/manufacturing/job-work-inward" },
+  // The stock list lives in the Inventory menu ("Stock"); the path stays for old links and bookmarks
+  { path: "/manufacturing/tracking", component: P.InventoryTracking, permission: "inventoryStock_read", title: "Stock Balance", module: STOCK },
+];
+
+const ADMIN = "/admin";
+const byPath = new Map(ROUTES.map((route) => [route.path, route]));
+
+/** The registry entry of a page's own path ("/admin/inventory/grn" -> GRN list entry) */
+export const routeForLink = (fullPath) => {
+  const path = (fullPath || "").split(/[?#]/)[0].replace(/\/+$/, "");
+  return byPath.get(path.startsWith(`${ADMIN}/`) ? path.slice(ADMIN.length) : path) || null;
+};
+
+/** The registry entry matching a location ("/admin/inventory/grn/edit/123") + its params */
+export const matchRoute = (pathname) => {
+  const path = (pathname || "").startsWith(`${ADMIN}/`) ? pathname.slice(ADMIN.length) : pathname;
+  for (const route of ROUTES) {
+    const match = matchPath({ path: route.path, end: true }, path || "");
+    if (match) return { route, params: match.params };
+  }
+  return null;
+};
+
+/**
+ * Warm a sidebar target: download the page's code and, for an inventory list, its first page and
+ * KPI stats (the inventory prefetch module is loaded on demand, so the app shell stays small).
+ */
+export const prefetchRoute = (fullPath, queryClient) => {
+  const route = routeForLink(fullPath);
+  if (!route) return;
+  route.component?.preload?.();
+  if (route.list && queryClient) {
+    import("../modules/inventory/listConfigs.js")
+      .then((m) => m.prefetchInventoryList(queryClient, route.list))
+      .catch(() => undefined);
+  }
+};

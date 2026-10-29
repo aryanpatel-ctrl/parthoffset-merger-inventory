@@ -1,0 +1,89 @@
+/**
+ * Using stock through the screens: a Job Card's material requisition is approved, the stock it needs is reserved
+ * for it, the Material Issue form hands 30 of the 40 over, 5 come back on the return screen, and the issue page,
+ * the stock list and the ledger agree at every step.
+ */
+import { test, expect, pillOf, noticeOf } from "./fixtures";
+
+const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const idOf = (d) => d.data?._id || d._id;
+
+test("Job Card MR → reserved stock → Material Issue form → return screen → issue page", async ({ page, api, apiAs, seed }) => {
+  const notice = noticeOf(page); const pill = pillOf(page);
+  await seed.seedStock({ itemName: "Kraft paper", quantity: 60, rate: 10, unit: "Kg", batchNumber: "K1" });
+  const jc = await seed.seedJobCard();
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 40, unit: "Kg" }] });
+  const mrId = idOf(mr); const mrNumber = mr.data?.requisitionNo || mr.requisitionNo;
+  await api.post(`/inventory/material-requisition/${mrId}/submit`);
+  const approver = await apiAs(seed.approver.token);
+  await approver.post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
+  // Approved MRs reach the RFQ page once sent from Inventory › Review (nothing to buy: refused, harmless)
+  await approver.post(`/inventory/material-requisition/${mrId}/send-for-rfq`).catch(() => {});
+
+  // The MR page: approved, and its stock is reserved (40 of the 60; 20 free)
+  await page.goto(`/admin/inventory/material-requisition/${mrId}`);
+  await expect(page.getByRole("heading", { name: mrNumber })).toBeVisible();
+  // The MR page shows the outcome to the requester (user decision 2026-10-26; approval itself lives in Inventory › Review)
+  await expect(pill).toHaveText("Approved"); // the requester sees the outcome (user decision 2026-10-26)
+  expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 60, reservedQty: 40, availableQty: 20 });
+
+  // The Material Issue form: job card → its MR → who gets it → quantity
+  await page.goto("/admin/inventory/material-issue/new");
+  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
+  await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
+  // The job card's only MR is picked by the form itself
+  await expect(page.getByRole("button", { name: new RegExp(mrNumber) })).toBeVisible();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const row = page.getByRole("row", { name: /Kraft paper/ });
+  await expect(row).toContainText("40");                       // requested
+  // More than requested is refused on the form: the value stays as typed, the line says what was asked for,
+  // and Confirm is held until it is corrected
+  const qty = row.getByRole("spinbutton");
+  await qty.fill("45");
+  await qty.press("Tab");
+  await expect(qty).toHaveValue("45");
+  await expect(row.getByRole("alert")).toContainText("Only 40 Kg requested");
+  await expect(page.getByRole("button", { name: "Confirm Issue" })).toBeDisabled();
+  await qty.fill("30");
+  await qty.press("Tab");
+  await expect(row.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+
+  // The issue page: issued, 30 out, the stock row shows it
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/);
+  const issueId = page.url().split("/").pop();
+  await expect(pill).toHaveText("Issued");
+  await expect(notice).toContainText(/Issued/);
+  await expect(page.getByRole("row", { name: /Kraft paper/ })).toContainText("30 Kg");
+  expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 30, reservedQty: 10, availableQty: 20 });
+  expect((await api.get(`/inventory/material-issue/${issueId}`)).issueStatus).toBe("issued");
+
+  // 5 come back usable: the return screen, then the issue page shows the return and the stock the 35
+  await page.getByRole("button", { name: "Record return…" }).click();
+  await expect(page).toHaveURL(new RegExp(`/material-issue/return/${issueId}`));
+  await page.getByRole("row", { name: /Kraft paper/ }).getByRole("spinbutton").fill("5");
+  await page.getByRole("textbox", { name: "Return Reason" }).fill("left over after the run");
+  await page.getByRole("button", { name: "Record Return" }).click();
+  await expect(page).toHaveURL(new RegExp(`/inventory/material-issue/${issueId}$`));
+  await expect(pill).toHaveText("Partly returned");
+  await expect(page.getByRole("cell", { name: /left over after the run/i })).toBeVisible();
+  await expect(page.getByText("Back to stock (usable)").first()).toBeVisible();
+  expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 35, reservedQty: 15, availableQty: 20 });
+  const issue = await api.get(`/inventory/material-issue/${issueId}`);
+  expect(issue.items[0]).toMatchObject({ issuedQty: 30, returnedQty: 5 });
+  expect(issue.returns[0]).toMatchObject({ returnedQty: 5, returnTo: "stock" });
+
+  // Once something came back the issue cannot be cancelled: the page does not offer it
+  const actions = page.getByRole("button", { name: "Actions" });
+  if (await actions.count()) {
+    await actions.click();
+    await expect(page.getByRole("menuitem", { name: "Cancel…" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+  }
+
+  await page.goto("/admin/manufacturing/tracking");
+  await expect(page.getByRole("row", { name: /Kraft paper.*35 Kg/ })).toBeVisible();
+  const rec = await api.reconcile();
+  expect(rec.mismatches || rec.data?.mismatches || []).toEqual([]);
+});

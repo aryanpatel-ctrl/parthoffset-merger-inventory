@@ -1,0 +1,94 @@
+name: Deploy ERP Backend
+on:
+  push:
+    branches:
+      - development
+      - production
+jobs:
+  deploy-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      - name: Deploy Backend to UAT Server
+        if: github.ref == 'refs/heads/development'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.BETA_HOST }}
+          username: ${{ secrets.BETA_USER }}
+          key: ${{ secrets.BETA_DEPLOY_KEY }}
+          timeout: 60s
+          command_timeout: 10m
+          use_insecure_cipher: true
+          script: |
+            set -e
+            cd /var/www/parth-erp/erp-uat/backend
+            git fetch origin development
+            git reset --hard origin/development
+            npm install --production
+            pm2 restart partherp-uat-backend
+            echo "✅ UAT Backend deployed"
+      - name: Deploy Backend to Production Server
+        if: github.ref == 'refs/heads/production'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.PROD_HOST }}
+          username: ${{ secrets.PROD_USER }}
+          key: ${{ secrets.PROD_DEPLOY_KEY }}
+          timeout: 60s
+          command_timeout: 10m
+          use_insecure_cipher: true
+          script: |
+            set -e
+            cd /var/www/parth-erp/erp-software
+            git fetch origin production
+            git reset --hard origin/production
+            cd backend
+            npm install --production
+            pm2 restart partherp-backend
+            echo "✅ Production Backend deployed"
+  deploy-frontend:
+    runs-on: ubuntu-latest
+    needs: deploy-backend
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      - name: Deploy Frontend to UAT Server
+        if: github.ref == 'refs/heads/development'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.BETA_HOST }}
+          username: ${{ secrets.BETA_USER }}
+          key: ${{ secrets.BETA_DEPLOY_KEY }}
+          timeout: 60s
+          command_timeout: 30m
+          use_insecure_cipher: true
+          script: |
+            set -e
+            cd /var/www/parth-erp/erp-uat/frontend
+            git fetch origin development
+            git reset --hard origin/development
+            npm install
+            npm run build
+            pm2 restart partherp-uat-frontend
+            echo "✅ UAT Frontend deployed"
+      - name: Deploy Frontend to Production Server
+        if: github.ref == 'refs/heads/production'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.PROD_HOST }}
+          username: ${{ secrets.PROD_USER }}
+          key: ${{ secrets.PROD_DEPLOY_KEY }}
+          timeout: 60s
+          command_timeout: 30m
+          use_insecure_cipher: true
+          script: |
+            set -e
+            cd /var/www/parth-erp/erp-software
+            git fetch origin production
+            git reset --hard origin/production
+            cd frontend
+            npm install
+            npm run build
+            pm2 restart partherp-frontend
+            echo "✅ Production Frontend deployed"

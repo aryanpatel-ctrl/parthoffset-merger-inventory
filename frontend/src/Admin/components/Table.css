@@ -1,0 +1,47 @@
+.action-col {
+	text-align: center;
+	width: auto;
+	position: sticky;
+	right: 0;
+	color: black;
+	z-index: 1; /* Ensure the z-index is higher than other elements */
+	box-shadow: -8px 0px 10px 0px rgba(0, 0, 0, 0.2);
+	background-color: white !important ; /* Inherit the background color for the sticky element */
+	/* Optionally, you can set a specific background color instead of inherit */
+}
+
+.action-col::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 0;
+	width: 2px;
+	background: rgba(0, 0, 0, 0.2);
+	z-index: -1; /* Adjust as needed */
+}
+
+.action-col-left {
+	text-align: center;
+	width: auto;
+	position: sticky;
+	left: 0;
+	color: black;
+	z-index: 1; /* Ensure the z-index is higher than other elements */
+	box-shadow: -8px 0px 10px 0px rgba(0, 0, 0, 0.2);
+  opacity: 1;
+  background-color: white !important;
+	/* background-color: inherit !important ; Inherit the background color for the sticky element */
+	/* Optionally, you can set a specific background color instead of inherit */
+}
+
+.action-col-left::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	right: 0;
+	width: 2px;
+	background: rgba(0, 0, 0, 0.2);
+	z-index: -1; /* Adjust as needed */
+}
