@@ -44,4 +44,10 @@ Masters built: one item master for every type (paper, ink & chemical, films, pac
 per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the
 tenant's own pattern; suppliers with GSTIN (check character), PAN and state from it, one active supplier per GSTIN,
 WhatsApp consent. 70 tests.
-Next: inventory (ARCHITECTURE.md).
+Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
+issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock
+types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
+moving-average value per lot; never below zero (also for a back-dated posting, at every later movement; and a
+database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
+overselling by two people at once); rights by plant; ledger lines append-only. 86 tests.
+Next: reservations for Job Card MRs, then MR → RFQ → quotation review → PO → GRN → QC.

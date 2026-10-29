@@ -1,0 +1,195 @@
+/**
+ * The stock ledger on the database: postings, moving-average values, unit conversion, never below zero (also for a
+ * back-dated posting), transfers between locations and stock types, reversals, double posts, two people at once,
+ * rights by plant, and the balances always equal to their movements.
+ */
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { AccessService } from '../src/core/authz/access.service';
+import { DomainError } from '../src/core/domain-error';
+import { OrgService } from '../src/core/org/org.service';
+import { Ctx, DbService } from '../src/db/db.service';
+import { localToday } from '../src/modules/inventory/domain/posting-date';
+import { PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { ItemsService } from '../src/modules/masters/items.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let db: DbService;
+let ledger: StockLedgerService;
+let t: { tenantId: string; companyId: string; ahd: string; vapi: string; store: string; quarantine: string; vapiStore: string; paper: string; ink: string; tokens: Record<string, string> };
+
+const inT = <T>(work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: t.tenantId }, work);
+const post = (input: PostingInput, fromDocument = false) => inT((ctx) => ledger.post(ctx, input, { fromDocument }));
+const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
+const qtyOf = async (lot: { storageLocationId?: string; stockType?: string; batch?: string } = {}, itemId = t.paper) => {
+  const rows = await inT((ctx) => ledger.balances(ctx, { itemId }));
+  const row = rows.find((r) => r.storageLocationId === (lot.storageLocationId ?? t.store) && r.stockType === (lot.stockType ?? 'unrestricted') && r.batch === (lot.batch ?? ''));
+  return row ? { quantity: row.quantity, value: row.value, rate: row.rate } : { quantity: 0, value: 0, rate: 0 };
+};
+const daysAgo = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() - n * 864e5));
+
+beforeAll(async () => {
+  ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme' }));
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  db = app.get(DbService);
+  ledger = app.get(StockLedgerService);
+});
+
+afterAll(async () => {
+  await app.close();
+  await owner.end();
+});
+
+beforeEach(async () => {
+  await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
+  const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('acme', 'Acme') returning id`)).rows;
+  const org = app.get(OrgService);
+  const itemsService = app.get(ItemsService);
+  const made = await db.inContext({ tenantId }, async (ctx) => {
+    const c = await org.createCompany(ctx, { code: 'ACME', name: 'Acme' });
+    const ahd = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad' });
+    const vapi = await org.createPlant(ctx, { companyId: c.id, code: 'VAPI', name: 'Vapi' });
+    const store = await org.createStorageLocation(ctx, { plantId: ahd.id, code: 'STORE', name: 'Main store' });
+    const quarantine = await org.createStorageLocation(ctx, { plantId: ahd.id, code: 'QC', name: 'QC area', kind: 'quarantine' });
+    const vapiStore = await org.createStorageLocation(ctx, { plantId: vapi.id, code: 'STORE', name: 'Vapi store' });
+    const paper = await itemsService.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } });
+    const ink = await itemsService.create(ctx, { itemType: 'ink', name: 'Process Cyan' });
+    return { companyId: c.id, ahd: ahd.id, vapi: vapi.id, store: store.id, quarantine: quarantine.id, vapiStore: vapiStore.id, paper: paper.id, ink: ink.id };
+  });
+  // Ravi may post stock at Ahmedabad only
+  const hash = await bcrypt.hash('pw', 4);
+  const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Store', '{stock_post,stock_read}') returning id`, [tenantId])).rows;
+  const [{ id: ravi }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'ravi', 'Ravi', $2) returning id`, [tenantId, hash])).rows;
+  await db.inContext({ tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: ravi, roleId, plantId: made.ahd }));
+  const ravisToken = (await http().post('/admin/auth/login').send({ userName: 'ravi', password: 'pw' })).body.accessToken;
+  t = { tenantId, ...made, tokens: { ravi: ravisToken } };
+});
+
+const opening = (quantity: number, rate: number, extra: Partial<PostingInput['lines'][0]> = {}, postingDate?: string) => post({ postingDate, lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity, rate, ...extra }] });
+const issue = (quantity: number, extra: Partial<PostingInput['lines'][0]> = {}, postingDate?: string) => post({ postingDate, lines: [{ movementType: 'issue', itemId: t.paper, storageLocationId: t.store, quantity, ...extra }] });
+
+describe('postings and values', () => {
+  test('a posting is a numbered material document; balances follow; issues leave at the moving average', async () => {
+    const first = await opening(1000, 9);
+    expect(first).toMatchObject({ number: expect.stringMatching(/^MD-\d{4}-000001$/), status: 'posted', movements: [{ movementType: 'opening', quantity: 1000, value: 9000 }] });
+    await opening(1000, 12); // average now (9000 + 12000) / 2000 = 10.5
+    expect(await qtyOf()).toEqual({ quantity: 2000, value: 21000, rate: 10.5 });
+    const out = await issue(400);
+    expect(out.movements[0]).toMatchObject({ quantity: -400, value: -4200 });
+    // The last of a lot takes all its value: nothing is left over by rounding
+    await issue(1600);
+    expect(await qtyOf()).toEqual({ quantity: 0, value: 0, rate: 0 });
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+  });
+
+  test('units: 5 Ream in = 2,500 Sheets at the Ream\'s price; Kg rounds to whole sheets', async () => {
+    const res = await opening(5, 4500, { uom: 'Ream' });
+    expect(res.movements[0]).toMatchObject({ quantity: 2500, value: 22500, entryQuantity: 5, entryUom: 'Ream' });
+    const kg = await issue(10, { uom: 'kg' }); // 10 kg × 6.239948 sheets/kg = 62.4 → 62 sheets
+    expect(kg.movements[0].quantity).toBe(-62);
+    // 0.05 kg is 0.31 of a sheet: nothing to post
+    expect(await refusal(issue(0.05, { uom: 'Kg' }))).toBe('Line 1: 0.05 Kg is less than one Sheets');
+  });
+
+  test('never below zero: a clear refusal with what is there; the database itself also refuses', async () => {
+    await opening(100, 9);
+    expect(await refusal(issue(150))).toBe('Not enough stock of Art Card - 300 GSM - ITC in Main store: 100 Sheets there, 150 needed');
+    expect(await qtyOf()).toMatchObject({ quantity: 100 });
+    expect(await refusal(inT((ctx) => ctx.tx.execute(`update stock_balances set quantity = -1` as never)))).toMatch(/stock_balances_not_negative/);
+  });
+
+  test('receipts come from their documents; an opening needs its rate; a return from production takes the lot\'s rate', async () => {
+    expect(await refusal(post({ lines: [{ movementType: 'receipt', itemId: t.paper, storageLocationId: t.store, quantity: 10, rate: 9 }] }))).toBe('Line 1: a goods receipt is posted from its document, not directly');
+    expect(await refusal(opening(10, undefined as unknown as number))).toBe('Line 1: a opening stock needs its rate');
+    await opening(100, 9);
+    const back = await post({ lines: [{ movementType: 'issue_return', itemId: t.paper, storageLocationId: t.store, quantity: 10 }] });
+    expect(back.movements[0]).toMatchObject({ quantity: 10, value: 90 });
+  });
+});
+
+describe('back-dated postings', () => {
+  test('an issue dated 3 days ago is checked at that date and at every later movement', async () => {
+    await opening(100, 10, {}, daysAgo(5));
+    await issue(80, {}, daysAgo(1)); // stock: 5 days ago 100, yesterday 20
+    // 3 days ago there were 100, but taking 50 then leaves yesterday's issue of 80 without stock
+    expect(await refusal(issue(50, {}, daysAgo(3)))).toMatch(/for this date: later movements already used it/);
+    expect(await issue(20, {}, daysAgo(3))).toMatchObject({ postingDate: daysAgo(3) });
+    expect(await qtyOf()).toMatchObject({ quantity: 0 });
+    // The ledger is in date order with the lot's running balance
+    const rows = await inT((ctx) => ledger.ledger(ctx, { itemId: t.paper }));
+    expect(rows.map((r) => [r.postingDate, r.quantity, r.balance])).toEqual([[daysAgo(5), 100, 100], [daysAgo(3), -20, 80], [daysAgo(1), -80, 0]]);
+  });
+
+  test('an issue before any stock existed is refused, even though there is stock now', async () => {
+    await opening(100, 10);
+    expect(await refusal(issue(10, {}, daysAgo(2)))).toMatch(/Not enough stock of .* 0 Sheets there, 10 needed/);
+  });
+});
+
+describe('transfers, quality stock, reversals', () => {
+  test('quality inspection → unrestricted (QC release) and between plants, values travel with the stock', async () => {
+    await opening(500, 10, { stockType: 'quality', storageLocationId: t.quarantine, batch: 'QC-GRN-1' });
+    expect(await refusal(issue(10, { storageLocationId: t.quarantine, batch: 'QC-GRN-1' }))).toMatch(/0 Sheets there/); // not unrestricted
+    await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.quarantine, batch: 'QC-GRN-1', stockType: 'quality', quantity: 500, toStorageLocationId: t.store, toStockType: 'unrestricted', toBatch: 'GRN-1' }] });
+    expect(await qtyOf({ batch: 'GRN-1' })).toEqual({ quantity: 500, value: 5000, rate: 10 });
+    await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, batch: 'GRN-1', quantity: 200, toStorageLocationId: t.vapiStore }] });
+    expect(await qtyOf({ storageLocationId: t.vapiStore, batch: 'GRN-1' })).toEqual({ quantity: 200, value: 2000, rate: 10 });
+    expect(await refusal(post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, batch: 'GRN-1', quantity: 1 }] }))).toBe('Line 1: a transfer needs another storage location, stock type or batch');
+  });
+
+  test('a reversal books the exact opposite at the posted values, once; refused when the stock was used since', async () => {
+    const receipt = await opening(100, 9);
+    await opening(100, 15); // average 12
+    const used = await issue(150);
+    // Reversing the first opening would take 100 out of the 50 left
+    expect(await refusal(inT((ctx) => ledger.reverse(ctx, receipt.id, 'entered twice')))).toMatch(/50 Sheets there, 100 needed/);
+    const reversal = await inT((ctx) => ledger.reverse(ctx, used.id, 'issued to the wrong job'));
+    expect(reversal.movements[0]).toMatchObject({ quantity: 150, value: 1800 });
+    expect(reversal.reversalOf).toBe(used.id);
+    expect(await qtyOf()).toEqual({ quantity: 200, value: 2400, rate: 12 });
+    expect(await refusal(inT((ctx) => ledger.reverse(ctx, used.id, 'again')))).toMatch(/is already reversed/);
+    expect(await refusal(inT((ctx) => ledger.reverse(ctx, reversal.id, 'undo')))).toMatch(/is itself a reversal/);
+    expect(await refusal(inT((ctx) => ledger.reverse(ctx, receipt.id, '')))).toBe('A reason is required to reverse a stock posting');
+    // The ledger lines themselves can't be changed or deleted by the app
+    expect(await refusal(inT((ctx) => ctx.tx.execute(`delete from stock_movements` as never)))).toMatch(/permission denied/);
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+  });
+});
+
+describe('safety', () => {
+  test('the same posting sent twice (same key) is posted once', async () => {
+    const a = await post({ idempotencyKey: 'opening:paper:1', lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 100, rate: 9 }] });
+    const b = await post({ idempotencyKey: 'opening:paper:1', lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 100, rate: 9 }] });
+    expect(b.id).toBe(a.id);
+    expect(await qtyOf()).toMatchObject({ quantity: 100 });
+  });
+
+  test('ten people issuing at the same moment can never take more than there is', async () => {
+    await opening(100, 10);
+    const results = await Promise.allSettled(Array.from({ length: 10 }, () => issue(15)));
+    const done = results.filter((r) => r.status === 'fulfilled').length;
+    expect(done).toBe(6); // 6 × 15 = 90; the 7th would need 105
+    // The others were refused for lack of stock (not by a deadlock or a lost update)
+    const reasons = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected').map((r) => (r.reason as Error).message);
+    expect(reasons).toHaveLength(4);
+    reasons.forEach((m) => expect(m).toMatch(/^Not enough stock of Art Card - 300 GSM - ITC in Main store: 10 Sheets there, 15 needed$/));
+    expect(await qtyOf()).toMatchObject({ quantity: 10 });
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+  });
+
+  test('rights by plant through the API: Ravi posts at Ahmedabad, not at Vapi; he sees only Ahmedabad stock', async () => {
+    const asRavi = (path: string, body?: object) => (body ? http().post(`/admin/stock${path}`).send(body) : http().get(`/admin/stock${path}`)).set('Authorization', `Bearer ${t.tokens.ravi}`);
+    const ok = await asRavi('/postings', { lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 10, rate: 9 }] });
+    expect(ok.body).toMatchObject({ status: true, message: 'Stock posted' });
+    await post({ lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.vapiStore, quantity: 50, rate: 9 }] });
+    const refused = await asRavi('/postings', { lines: [{ movementType: 'issue', itemId: t.paper, storageLocationId: t.vapiStore, quantity: 5 }] });
+    expect([refused.status, refused.body.message]).toEqual([403, 'You do not have the right to post stock for this company / plant (stock_post)']);
+    const seen = (await asRavi(`/balances?itemId=${t.paper}`)).body.data;
+    expect(seen.map((r: { location: string; quantity: number }) => [r.location, r.quantity])).toEqual([['Main store', 10]]);
+  });
+});

@@ -4,3 +4,4 @@ export * from './access';
 export * from './documents';
 export * from './integration';
 export * from './masters';
+export * from './stock';

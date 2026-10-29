@@ -1,0 +1,306 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, eq, sql } from 'drizzle-orm';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { companies, items, materialDocuments, plants, stockBalances, stockMovements, storageLocations } from '../../db/schema';
+import { ItemsService } from '../masters/items.service';
+import { UNITS, unitOf } from '../masters/domain/units';
+import { movementTypeOf, roundTo, StockType, stockTypeOf } from './domain/movement-types';
+import { postingMoment } from './domain/posting-date';
+
+export const MATDOC = 'MATDOC';
+
+export interface PostingLine {
+  movementType: string;
+  itemId: string;
+  storageLocationId: string;
+  batch?: string;
+  stockType?: string;
+  /** In `uom` (the item's stock unit when none), always positive: the movement type gives the direction */
+  quantity: number;
+  uom?: string;
+  /** Per `uom`: what an in movement that brings its own value is worth (receipt, opening) */
+  rate?: number;
+  toStorageLocationId?: string;
+  toStockType?: string;
+  toBatch?: string;
+}
+
+export interface PostingInput {
+  lines: PostingLine[];
+  postingDate?: string;
+  /** The document this posting comes from (GRN, issue slip …): linked in the document flow */
+  reference?: { docId: string };
+  idempotencyKey?: string;
+  reason?: string;
+}
+
+interface Lot { storageLocationId: string; itemId: string; batch: string; stockType: StockType }
+interface Leg { lot: Lot; plantId: string; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string; reversalOf?: string; pairWith?: number; rateForEmptyLot?: number }
+
+const lotKey = (l: Lot) => `${l.storageLocationId}|${l.itemId}|${l.batch}|${l.stockType}`;
+const MONEY = 4;
+
+/**
+ * The stock ledger: the only way stock changes. One posting is one material document in one transaction: its lines
+ * are checked, the lots they touch are locked (in a fixed order, so two postings never deadlock), no lot may go
+ * below zero (for a back-dated posting: at its date and at every later movement), values follow the lot's moving
+ * average, and the balances change with the lines. Lines are never edited: a mistake is reversed, at the values it
+ * was posted at.
+ */
+@Injectable()
+export class StockLedgerService {
+  constructor(
+    private readonly items: ItemsService,
+    private readonly docs: DocumentService,
+  ) {}
+
+  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean } = {}) {
+    if (input.idempotencyKey) {
+      const [done] = await ctx.tx.select({ id: materialDocuments.id }).from(materialDocuments).where(eq(materialDocuments.idempotencyKey, input.idempotencyKey)).limit(1);
+      if (done) return this.get(ctx, done.id);
+    }
+    if (!Array.isArray(input.lines) || input.lines.length === 0) throw new DomainError('A stock posting needs at least one line', 422);
+    if (input.lines.length > 500) throw new DomainError('A stock posting has at most 500 lines', 422);
+
+    const legs: Leg[] = [];
+    let companyId: string | null = null;
+    const plantsUsed = new Set<string>();
+    for (const [i, line] of input.lines.entries()) {
+      const at = `Line ${i + 1}`;
+      const mt = movementTypeOf(line.movementType);
+      if (mt.fromDocument && !options.fromDocument) throw new DomainError(`${at}: a ${mt.label.toLowerCase()} is posted from its document, not directly`, 422);
+      if (!(typeof line.quantity === 'number' && Number.isFinite(line.quantity) && line.quantity > 0)) throw new DomainError(`${at}: the quantity must be more than 0`, 422);
+      const item = await this.items.get(ctx, line.itemId);
+      if (mt.direction === 'in' && mt.needsRate && item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive and can't be received`, 422);
+      const uom = unitOf(line.uom || item.stockUom);
+      const decimals = UNITS[item.stockUom].decimals;
+      const qty = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), decimals);
+      if (qty <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
+      const from = await this.location(ctx, line.storageLocationId, at);
+      companyId = companyId ?? from.companyId;
+      if (from.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
+      const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType) };
+      plantsUsed.add(from.plantId);
+      if (options.actor) assertCan(options.actor, 'stock_post', { companyId: from.companyId, plantId: from.plantId }, 'post stock');
+      const rate = line.rate === undefined || line.rate === null ? undefined : Number(line.rate);
+      if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError(`${at}: the rate must be 0 or more`, 422);
+      const base = { entryQuantity: line.quantity, entryUom: uom, movementType: line.movementType };
+
+      if (mt.direction === 'in') {
+        if (mt.needsRate && rate === undefined) throw new DomainError(`${at}: a ${mt.label.toLowerCase()} needs its rate`, 422);
+        legs.push({ ...base, lot, plantId: from.plantId, quantity: qty, value: mt.needsRate ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty });
+      } else if (mt.direction === 'out') {
+        legs.push({ ...base, lot, plantId: from.plantId, quantity: -qty, value: null, entryQuantity: -line.quantity });
+      } else {
+        const to = line.toStorageLocationId ? await this.location(ctx, line.toStorageLocationId, at) : from;
+        if (to.companyId !== companyId) throw new DomainError(`${at}: stock moves between companies by a sale and a purchase, not a transfer`, 422);
+        const target: Lot = { storageLocationId: to.id, itemId: item.id, batch: line.toBatch === undefined ? lot.batch : line.toBatch.trim(), stockType: stockTypeOf(line.toStockType ?? lot.stockType) };
+        if (lotKey(target) === lotKey(lot)) throw new DomainError(`${at}: a transfer needs another storage location, stock type or batch`, 422);
+        if (options.actor) assertCan(options.actor, 'stock_post', { companyId: to.companyId, plantId: to.plantId }, 'post stock');
+        plantsUsed.add(to.plantId);
+        legs.push({ ...base, lot, plantId: from.plantId, quantity: -qty, value: null, entryQuantity: -line.quantity });
+        legs.push({ ...base, lot: target, plantId: to.plantId, quantity: qty, value: null, pairWith: legs.length - 1 });
+      }
+    }
+
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId as string));
+    const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone);
+    return this.write(ctx, { legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, input });
+  }
+
+  /**
+   * Reverse a material document: the same lines with the opposite sign and the values they were posted at, dated
+   * today. Refused when the stock it brought in has since been used (a lot would go below zero).
+   */
+  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal } = {}) {
+    if (!reason?.trim()) throw new DomainError('A reason is required to reverse a stock posting', 422);
+    const doc = await this.get(ctx, materialDocId);
+    if (doc.reversalOf) throw new DomainError(`${doc.number} is itself a reversal: post the movement again instead`, 422);
+    if (doc.status === 'reversed') throw new DomainError(`${doc.number} is already reversed`, 409);
+    const legs: Leg[] = doc.movements.map((m) => {
+      if (options.actor) assertCan(options.actor, 'stock_post', { companyId: doc.companyId, plantId: m.plantId }, 'post stock');
+      return {
+        lot: { storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType as StockType },
+        plantId: m.plantId, quantity: -m.quantity, value: -m.value, entryQuantity: -m.entryQuantity, entryUom: m.entryUom, movementType: m.movementType, reversalOf: m.id,
+      };
+    });
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, doc.companyId));
+    const { postingDate, moment } = postingMoment(undefined, company.timeZone);
+    const reversal = await this.write(ctx, { legs, companyId: doc.companyId, plantId: doc.plantId, postingDate, moment, input: { lines: [], reason, reference: { docId: doc.id } }, reversalOf: doc.id });
+    await this.docs.transition(ctx, { id: doc.id, action: 'reverse', reason });
+    return reversal;
+  }
+
+  private async location(ctx: Ctx, id: string, at: string) {
+    const [loc] = await ctx.tx.select({ id: storageLocations.id, name: storageLocations.name, status: storageLocations.status, plantId: plants.id, companyId: plants.companyId })
+      .from(storageLocations).innerJoin(plants, eq(plants.id, storageLocations.plantId)).where(eq(storageLocations.id, id)).limit(1);
+    if (!loc) throw new DomainError(`${at}: storage location not found`, 404);
+    if (loc.status !== 1) throw new DomainError(`${at}: storage location ${loc.name} is not active`, 422);
+    return loc;
+  }
+
+  /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
+  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; input: PostingInput; reversalOf?: string }) {
+    const lots = new Map(w.legs.map((l) => [lotKey(l.lot), l]));
+    const balance = new Map<string, { quantity: number; value: number }>();
+    for (const key of [...lots.keys()].sort()) {
+      const { lot, plantId } = lots.get(key) as Leg;
+      await ctx.tx.execute(sql`
+        insert into stock_balances (tenant_id, storage_location_id, item_id, batch, stock_type, plant_id, company_id)
+        values (${ctx.tenantId}, ${lot.storageLocationId}, ${lot.itemId}, ${lot.batch}, ${lot.stockType}, ${plantId}, ${w.companyId})
+        on conflict do nothing`);
+      const res = await ctx.tx.execute<{ quantity: string; value: string }>(sql`
+        select quantity, value from stock_balances
+        where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
+        for update`);
+      balance.set(key, { quantity: Number(res.rows[0].quantity), value: Number(res.rows[0].value) });
+    }
+
+    const pending = new Map<string, number>();
+    for (const leg of w.legs) {
+      const key = lotKey(leg.lot);
+      const now = balance.get(key) as { quantity: number; value: number };
+      if (leg.quantity < 0) {
+        await this.assertEnough(ctx, leg, w.moment, pending.get(key) ?? 0);
+        // Out at the lot's moving average; the last of a lot takes all its value (no residue)
+        if (leg.value === null) leg.value = roundTo(now.quantity + leg.quantity, 3) === 0 ? -now.value : roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+      } else if (leg.value === null) {
+        if (leg.pairWith !== undefined) leg.value = -(w.legs[leg.pairWith].value as number);
+        else if (now.quantity > 0) leg.value = roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+        else if (leg.rateForEmptyLot !== undefined) leg.value = roundTo(leg.rateForEmptyLot * leg.quantity, MONEY);
+        else throw new DomainError('Give a rate: this lot has no stock to take its value from', 422);
+      }
+      now.quantity = roundTo(now.quantity + leg.quantity, 3);
+      now.value = now.quantity === 0 ? 0 : roundTo(now.value + (leg.value as number), MONEY);
+      pending.set(key, (pending.get(key) ?? 0) + leg.quantity);
+    }
+
+    const id = randomUUID();
+    const registered = await this.docs.register(ctx, { id, docType: MATDOC, companyId: w.companyId, plantId: w.plantId, at: w.moment, from: w.input.reference ? { id: w.input.reference.docId, relation: w.reversalOf ? 'reversed_by' : 'posted_as' } : undefined });
+    await ctx.tx.insert(materialDocuments).values({
+      id, tenantId: ctx.tenantId, companyId: w.companyId, postingDate: w.postingDate, moment: w.moment, referenceDocId: w.input.reference?.docId ?? null,
+      idempotencyKey: w.input.idempotencyKey ?? null, reversalOf: w.reversalOf ?? null, reason: w.input.reason?.trim() || null, userId: ctx.userId,
+    });
+    await ctx.tx.insert(stockMovements).values(w.legs.map((leg, i) => ({
+      tenantId: ctx.tenantId, materialDocId: id, lineNo: i + 1, movementType: leg.movementType, itemId: leg.lot.itemId, storageLocationId: leg.lot.storageLocationId,
+      plantId: leg.plantId, companyId: w.companyId, batch: leg.lot.batch, stockType: leg.lot.stockType, quantity: String(leg.quantity), value: String(leg.value),
+      entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null,
+    })));
+    for (const [key, b] of balance) {
+      const { lot } = lots.get(key) as Leg;
+      await ctx.tx.update(stockBalances).set({ quantity: String(b.quantity), value: String(b.value), updatedAt: new Date() }).where(and(
+        eq(stockBalances.storageLocationId, lot.storageLocationId), eq(stockBalances.itemId, lot.itemId), eq(stockBalances.batch, lot.batch), eq(stockBalances.stockType, lot.stockType),
+      ));
+    }
+    return { ...(await this.get(ctx, id)), number: registered.number };
+  }
+
+  /**
+   * Is there enough in the lot for this out leg, at its moment and at every later movement of the lot? (`pending`:
+   * what this same posting already moved in the lot, at the same moment)
+   */
+  private async assertEnough(ctx: Ctx, leg: Leg, moment: Date, pending: number) {
+    const { lot } = leg;
+    const res = await ctx.tx.execute<{ at_moment: string; min_later: string | null }>(sql`
+      select coalesce(sum(quantity) filter (where moment <= ${moment}), 0) as at_moment,
+             min(running) filter (where moment > ${moment}) as min_later
+      from (
+        select moment, quantity, sum(quantity) over (order by moment, created_at, id) as running
+        from stock_movements
+        where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
+      ) ledger`);
+    const atMoment = Number(res.rows[0].at_moment) + pending;
+    const minLater = res.rows[0].min_later === null ? null : Number(res.rows[0].min_later) + pending;
+    if (roundTo(atMoment + leg.quantity, 3) < 0 || (minLater !== null && roundTo(minLater + leg.quantity, 3) < 0)) {
+      const [item] = await ctx.tx.select({ name: items.name, uom: items.stockUom }).from(items).where(eq(items.id, lot.itemId));
+      const [loc] = await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, lot.storageLocationId));
+      const where = `${loc.name}${lot.batch ? `, batch ${lot.batch}` : ''}${lot.stockType !== 'unrestricted' ? ` (${lot.stockType})` : ''}`;
+      if (roundTo(atMoment + leg.quantity, 3) < 0) {
+        throw new DomainError(`Not enough stock of ${item.name} in ${where}: ${Math.max(0, roundTo(atMoment, 3))} ${item.uom} there, ${-leg.quantity} needed`, 409);
+      }
+      throw new DomainError(`Not enough stock of ${item.name} in ${where} for this date: later movements already used it (posting it would leave the stock below zero on a later date)`, 409);
+    }
+  }
+
+  async get(ctx: Ctx, materialDocId: string) {
+    const [head] = await ctx.tx.select().from(materialDocuments).where(eq(materialDocuments.id, materialDocId)).limit(1);
+    if (!head) throw new DomainError('Material document not found', 404);
+    const doc = await this.docs.get(ctx, materialDocId);
+    const lines = await ctx.tx.select().from(stockMovements).where(eq(stockMovements.materialDocId, materialDocId)).orderBy(asc(stockMovements.lineNo));
+    return {
+      id: head.id, number: doc.number, status: doc.status, companyId: head.companyId, plantId: doc.plantId, postingDate: head.postingDate, reason: head.reason,
+      reversalOf: head.reversalOf, referenceDocId: head.referenceDocId,
+      movements: lines.map((m) => ({
+        id: m.id, lineNo: m.lineNo, movementType: m.movementType, itemId: m.itemId, storageLocationId: m.storageLocationId, plantId: m.plantId,
+        batch: m.batch, stockType: m.stockType, quantity: Number(m.quantity), value: Number(m.value), entryQuantity: Number(m.entryQuantity), entryUom: m.entryUom,
+      })),
+    };
+  }
+
+  /** What is in stock: per lot, with item and location, its value and rate (filtered to what the caller may see) */
+  async balances(ctx: Ctx, filter: { itemId?: string; plantId?: string; storageLocationId?: string; stockType?: string; scopes?: 'all' | { companyIds: string[]; plantIds: string[] } } = {}) {
+    const scope = filter.scopes && filter.scopes !== 'all' ? filter.scopes : null;
+    if (scope && !scope.companyIds.length && !scope.plantIds.length) return [];
+    const rows = await ctx.tx.select({
+      itemId: stockBalances.itemId, itemCode: items.code, itemName: items.name, uom: items.stockUom, storageLocationId: stockBalances.storageLocationId,
+      location: storageLocations.name, plantId: stockBalances.plantId, companyId: stockBalances.companyId, batch: stockBalances.batch, stockType: stockBalances.stockType,
+      quantity: stockBalances.quantity, value: stockBalances.value,
+    }).from(stockBalances)
+      .innerJoin(items, eq(items.id, stockBalances.itemId))
+      .innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
+      .where(and(
+        sql`${stockBalances.quantity} > 0`,
+        filter.itemId ? eq(stockBalances.itemId, filter.itemId) : undefined,
+        filter.plantId ? eq(stockBalances.plantId, filter.plantId) : undefined,
+        filter.storageLocationId ? eq(stockBalances.storageLocationId, filter.storageLocationId) : undefined,
+        filter.stockType ? eq(stockBalances.stockType, stockTypeOf(filter.stockType)) : undefined,
+        scope ? sql`(${scope.companyIds.length ? sql`${stockBalances.companyId} in ${scope.companyIds}` : sql`false`} or ${scope.plantIds.length ? sql`${stockBalances.plantId} in ${scope.plantIds}` : sql`false`})` : undefined,
+      ))
+      .orderBy(asc(items.name), asc(storageLocations.name), asc(stockBalances.batch));
+    return rows.map((r) => {
+      const quantity = Number(r.quantity);
+      const value = Number(r.value);
+      return { ...r, quantity, value, rate: quantity ? roundTo(value / quantity, 6) : 0 };
+    });
+  }
+
+  /** An item's movements, oldest first, with the lot's running balance after each */
+  async ledger(ctx: Ctx, filter: { itemId: string; storageLocationId?: string }) {
+    const res = await ctx.tx.execute<{ number: string; posting_date: string; movement_type: string; storage_location_id: string; plant_id: string; company_id: string; batch: string; stock_type: string; quantity: string; value: string; balance: string }>(sql`
+      select d.number, md.posting_date, m.movement_type, m.storage_location_id, m.plant_id, m.company_id, m.batch, m.stock_type, m.quantity, m.value,
+             sum(m.quantity) over (partition by m.storage_location_id, m.batch, m.stock_type order by m.moment, m.created_at, m.id) as balance
+      from stock_movements m
+      join material_documents md on md.id = m.material_doc_id
+      join documents d on d.id = m.material_doc_id
+      where m.item_id = ${filter.itemId} ${filter.storageLocationId ? sql`and m.storage_location_id = ${filter.storageLocationId}` : sql``}
+      order by m.moment, m.created_at, m.id`);
+    return res.rows.map((r) => ({
+      number: r.number, postingDate: r.posting_date, movementType: r.movement_type, storageLocationId: r.storage_location_id, plantId: r.plant_id, companyId: r.company_id,
+      batch: r.batch, stockType: r.stock_type,
+      quantity: Number(r.quantity), value: Number(r.value), balance: Number(r.balance),
+    }));
+  }
+
+  /** Lots whose balance is not the sum of their movements (should always be none) */
+  async reconcile(ctx: Ctx) {
+    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; balance_qty: string; ledger_qty: string; balance_value: string; ledger_value: string }>(sql`
+      select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.quantity as balance_qty, coalesce(sum(m.quantity), 0) as ledger_qty,
+             b.value as balance_value, coalesce(sum(m.value), 0) as ledger_value
+      from stock_balances b
+      left join stock_movements m on m.storage_location_id = b.storage_location_id and m.item_id = b.item_id and m.batch = b.batch and m.stock_type = b.stock_type
+      group by b.storage_location_id, b.item_id, b.batch, b.stock_type, b.quantity, b.value
+      having b.quantity <> coalesce(sum(m.quantity), 0) or abs(b.value - coalesce(sum(m.value), 0)) > 0.0001`);
+    return res.rows;
+  }
+
+  /** Material documents of a reference (a GRN's postings) */
+  async ofReference(ctx: Ctx, referenceDocId: string) {
+    const rows = await ctx.tx.select({ id: materialDocuments.id }).from(materialDocuments).where(eq(materialDocuments.referenceDocId, referenceDocId));
+    return Promise.all(rows.map((r) => this.get(ctx, r.id)));
+  }
+}
+

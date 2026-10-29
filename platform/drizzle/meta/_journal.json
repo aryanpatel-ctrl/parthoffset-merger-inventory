@@ -57,6 +57,20 @@
       "when": 1793299601737,
       "tag": "0007_masters_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1793300236467,
+      "tag": "0008_stock_ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1793300236821,
+      "tag": "0009_stock_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }
