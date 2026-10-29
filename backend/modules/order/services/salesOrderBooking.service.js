@@ -11,6 +11,36 @@ const logger = require('../../../core/utils/logger');
 const { STATUS } = require('../../../core/config/constants');
 const { escapeRegex } = require('../../../core/utils/queryBuilder');
 const withTransaction = require('../../../core/utils/withTransaction');
+
+/**
+ * A Job Sheet / Job Card row belongs to this SOB when it carries its SOB number. The artwork number only for an old
+ * row with no SOB number: a repeat order shares the artwork number, so matching on it also changed the other order's
+ * rows (2026-10-29, problem 2: editing order Y's SOB changed order X's Job Sheet and Job Card).
+ */
+const rowOfSob = (detail, sob) => (detail.sobNo
+  ? detail.sobNo === sob.sobNo
+  : !!sob.artWorkNumber && detail.artWorkNo === sob.artWorkNumber);
+const rowsOfSobFilter = (sob) => ({
+  $or: [
+    { 'artWorkDetails.sobNo': sob.sobNo },
+    ...(sob.artWorkNumber ? [{ artWorkDetails: { $elemMatch: { artWorkNo: sob.artWorkNumber, sobNo: { $in: [null, ''] } } } }] : []),
+  ],
+});
+
+/** A Job Sheet's sheets, as the Job Sheet form works them out: total production (batches when there are) ÷ total UPS */
+const jobSheetSheets = (details = []) => {
+  let ups = 0;
+  let production = 0;
+  details.forEach((row) => {
+    ups += Number(row.ups || 0);
+    if (Array.isArray(row.artWorkBatches) && row.artWorkBatches.length > 0) {
+      row.artWorkBatches.forEach((b) => { production += Number(b.productionQty || 0); });
+    } else {
+      production += Number(row.productionQty || 0);
+    }
+  });
+  return ups > 0 && production > 0 ? Math.ceil(production / ups) : null;
+};
 // Note: createDeleteLog removed - audit logging now handled automatically by auditPlugin
  
 class SalesOrderBookingService extends BaseService {
@@ -494,14 +524,7 @@ class SalesOrderBookingService extends BaseService {
       const sob = await SalesOrderBooking.findById(sobId);
       if (!sob) return;
 
-      const jobSheets = await JobSheetPreparation.find({
-        $or: [
-          { 'artWorkDetails.sobNo': sob.sobNo },
-          { 'artWorkDetails.artWorkNo': sob.artWorkNumber },
-          { artWork: sob._id }
-        ],
-        status: { $ne: 2 }
-      });
+      const jobSheets = await JobSheetPreparation.find({ ...rowsOfSobFilter(sob), status: { $ne: 2 } });
 
       if (!jobSheets || jobSheets.length === 0) return;
 
@@ -509,11 +532,7 @@ class SalesOrderBookingService extends BaseService {
         let updated = false;
         if (Array.isArray(js.artWorkDetails)) {
           js.artWorkDetails = js.artWorkDetails.map((detail) => {
-            if (
-              (detail.sobNo && detail.sobNo === sob.sobNo) ||
-              (detail.artWorkNo && detail.artWorkNo === sob.artWorkNumber) ||
-              (detail.artWorkId && String(detail.artWorkId) === String(sob._id))
-            ) {
+            if (rowOfSob(detail, sob)) {
               updated = true;
               return {
                 ...detail.toObject(),
@@ -563,13 +582,7 @@ class SalesOrderBookingService extends BaseService {
       const sob = await SalesOrderBooking.findById(sobId);
       if (!sob) return;
 
-      const jobCards = await JobCardGenerate.find({
-        $or: [
-          { 'artWorkDetails.sobNo': sob.sobNo },
-          { 'artWorkDetails.artWorkNo': sob.artWorkNumber },
-        ],
-        status: { $ne: 2 }
-      });
+      const jobCards = await JobCardGenerate.find({ ...rowsOfSobFilter(sob), status: { $ne: 2 } });
 
       if (!jobCards || jobCards.length === 0) return;
 
@@ -577,11 +590,7 @@ class SalesOrderBookingService extends BaseService {
         let updated = false;
         if (Array.isArray(jc.artWorkDetails)) {
           jc.artWorkDetails = jc.artWorkDetails.map((detail) => {
-            if (
-              (detail.sobNo && detail.sobNo === sob.sobNo) ||
-              (detail.artWorkNo && detail.artWorkNo === sob.artWorkNumber) ||
-              (detail.artWorkId && String(detail.artWorkId) === String(sob._id))
-            ) {
+            if (rowOfSob(detail, sob)) {
               updated = true;
               return {
                 ...detail.toObject(),
@@ -1146,14 +1155,14 @@ class SalesOrderBookingService extends BaseService {
 
     // 3. Cascade update to ArtWork
     try {
-      const artworkDoc = await ArtWork.findOne({
-        $or: [
-          { salesOrderBookingId: sob._id },
-          { sobNo: sob.sobNo },
-          ...(sob.artWorkNumber ? [{ artWorkNumber: sob.artWorkNumber }] : [])
-        ],
-        status: { $ne: STATUS.DELETED }
-      });
+      // This SOB's own ArtWork: by the SOB's id, then its number; by artwork number only an old ArtWork linked to no
+      // SOB. One findOne over all three returned another order's ArtWork on a repeat order (same artwork number).
+      const notDeleted = { status: { $ne: STATUS.DELETED } };
+      const artworkDoc = await ArtWork.findOne({ salesOrderBookingId: sob._id, ...notDeleted })
+        || await ArtWork.findOne({ sobNo: sob.sobNo, ...notDeleted })
+        || (sob.artWorkNumber
+          ? await ArtWork.findOne({ artWorkNumber: sob.artWorkNumber, salesOrderBookingId: null, sobNo: { $in: [null, ''] }, ...notDeleted })
+          : null);
       if (artworkDoc) {
         artworkDoc.totalQuantity = parsedNewQty;
         if (updatedBatches.length > 0) {
@@ -1188,6 +1197,7 @@ class SalesOrderBookingService extends BaseService {
 
       for (const js of jobSheets) {
         let isModified = false;
+        const sheetsBefore = jobSheetSheets(js.artWorkDetails);
         if (js.artWorkDetails && Array.isArray(js.artWorkDetails)) {
           js.artWorkDetails.forEach(detail => {
             if (detail.sobNo === sob.sobNo) {
@@ -1246,16 +1256,13 @@ class SalesOrderBookingService extends BaseService {
             }
           });
         }
-        if (js.jobSheetQuantity) {
-          js.jobSheetQuantity = String(parsedNewQty);
-          isModified = true;
-        }
-
-        // Recalculate totalSheet if UPS is present
-        if (js.ups && Number(js.ups) > 0) {
-          const upsNum = Number(js.ups);
-          const wastage = Number(js.wastage || 0);
-          js.totalSheet = Math.ceil(parsedNewQty / upsNum) + wastage;
+        // The Job Sheet Quantity is a number of SHEETS (production ÷ UPS), never the carton count: it follows only when
+        // a row's production changed above. A planned sheet keeps its production, and its pendingQty shows what is
+        // still to plan. (2026-10-29, problem 1: the new carton count was written here, so a Job Card made from the
+        // sheet and its MR asked for 16,000 sheets of paper for 16,000 cartons at 6 UPS)
+        const sheetsAfter = jobSheetSheets(js.artWorkDetails);
+        if (js.jobSheetQuantity && sheetsAfter && sheetsAfter !== sheetsBefore) {
+          js.jobSheetQuantity = String(sheetsAfter);
           isModified = true;
         }
 
@@ -1265,7 +1272,7 @@ class SalesOrderBookingService extends BaseService {
           logger.info('JobSheetPreparation updated via SOB updateQuantity', {
             jobSheetId: js._id,
             newQuantity: parsedNewQty,
-            totalSheet: js.totalSheet
+            jobSheetQuantity: js.jobSheetQuantity
           });
         }
       }

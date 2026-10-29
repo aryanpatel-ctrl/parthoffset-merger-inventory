@@ -13,7 +13,10 @@ const Foils = require('../../process_approval/models').Foils;
 const Emboss = require('../../process_approval/models').Emboss;
 const Category = require('../../master/models').Category;
 const { STATUS } = require('../../../core/config/constants');
- 
+
+// Cancelled with a reason: the process-approval cancel (foils / emboss services "3 means cancelled")
+const CANCELLED = 3;
+
 class JobSheetPreparationService extends BaseService {
   constructor() {
     super(JobSheetPreparation, 'JobSheetPreparation', {
@@ -279,15 +282,21 @@ class JobSheetPreparationService extends BaseService {
       // 1. Sync added/updated artworks
       await this._sendFoilsOrEmboss(updatedJobSheet, 'foils', updatedJobSheet._id, userId);
  
-      // 2. Remove Foils records for artworks no longer in this Job Sheet
+      // 2. Cancel (with the reason, never delete) the Foils records of artworks no longer in this Job Sheet: they keep
+      // their history like every other record (2026-10-29, problem 3: they were hard-deleted)
       const currentArtWorkIds = getCurrentArtWorkIds(updatedJobSheet);
-      const existingFoils = await Foils.find({ jobCardNo: updatedJobSheet._id });
- 
+      const existingFoils = await Foils.find({ jobCardNo: updatedJobSheet._id, status: { $nin: [STATUS.DELETED, CANCELLED] } });
+
       for (const foil of existingFoils) {
         if (foil.artWorkId) {
           const foilArtId = typeof foil.artWorkId === 'object' && foil.artWorkId._id ? foil.artWorkId._id.toString() : foil.artWorkId.toString();
           if (!currentArtWorkIds.includes(foilArtId)) {
-            await Foils.findByIdAndDelete(foil._id);
+            const reason = `Artwork removed from Job Sheet ${updatedJobSheet.jobCardNo}`;
+            await Foils.findByIdAndUpdate(
+              foil._id,
+              { status: CANCELLED, foilsStatus: 'cancelled', cancelReason: reason, updatedBy: userId },
+              { context: { reason, userId, action: 'CANCEL', isCancel: true } }
+            );
           }
         }
       }
@@ -299,15 +308,20 @@ class JobSheetPreparationService extends BaseService {
       // 1. Sync added/updated artworks
       await this._sendFoilsOrEmboss(updatedJobSheet, 'emboss', updatedJobSheet._id, userId);
  
-      // 2. Remove Emboss records for artworks no longer in this Job Sheet
+      // 2. Cancel (with the reason, never delete) the Emboss records of artworks no longer in this Job Sheet (as Foils)
       const currentArtWorkIds = getCurrentArtWorkIds(updatedJobSheet);
-      const existingEmboss = await Emboss.find({ jobCardNo: updatedJobSheet._id });
- 
+      const existingEmboss = await Emboss.find({ jobCardNo: updatedJobSheet._id, status: { $nin: [STATUS.DELETED, CANCELLED] } });
+
       for (const embossRecord of existingEmboss) {
         if (embossRecord.artWorkId) {
           const embossArtId = typeof embossRecord.artWorkId === 'object' && embossRecord.artWorkId._id ? embossRecord.artWorkId._id.toString() : embossRecord.artWorkId.toString();
           if (!currentArtWorkIds.includes(embossArtId)) {
-            await Emboss.findByIdAndDelete(embossRecord._id);
+            const reason = `Artwork removed from Job Sheet ${updatedJobSheet.jobCardNo}`;
+            await Emboss.findByIdAndUpdate(
+              embossRecord._id,
+              { status: CANCELLED, embossStatus: 'cancelled', cancelReason: reason, updatedBy: userId },
+              { context: { reason, userId, action: 'CANCEL', isCancel: true } }
+            );
           }
         }
       }
@@ -963,14 +977,24 @@ class JobSheetPreparationService extends BaseService {
  
       if (hasFoils) {
         const doc = await Foils.findOneAndUpdate(
-          { artWorkId: freshArtWork._id, status: { $ne: STATUS.DELETED } },
+          { artWorkId: freshArtWork._id, status: { $nin: [STATUS.DELETED, CANCELLED] } },
           {
+            // What the Job Sheet and its SOB decide: on every save
             $set: {
               artWorkId: freshArtWork._id,
               jobCardNo: jobCardNo,
               productId: freshArtWork.product || freshArtWork.productId || sobData?.product || sobData?.productId,
               foilsFront: foilsFront,
               foilsBack: foilsBack,
+              updatedBy: userId,
+              foilsColorFront: Array.isArray(sobData?.foilsFrontSideDetails) ? sobData.foilsFrontSideDetails.join(', ') : (sobData?.foilsFrontSideDetails || ''),
+              foilsColorBack: Array.isArray(sobData?.foilsBackSideDetails) ? sobData.foilsBackSideDetails.join(', ') : (sobData?.foilsBackSideDetails || ''),
+              selectedFoilIds: [],
+              secondaryFoilIds: [],
+            },
+            // A new record starts clean; what the foils team entered later is never reset by a Job Sheet save
+            // (2026-10-29, problem 3: every save set it back to pending / mode new with empty descriptions)
+            $setOnInsert: {
               sendForBlockMaking: false,
               foilsStatus: 'pending',
               plateStatus: 'Not Sent',
@@ -978,10 +1002,6 @@ class JobSheetPreparationService extends BaseService {
               status: STATUS.ACTIVE,
               userId: userId,
               createdBy: userId,
-              updatedBy: userId,
-              foilsColorFront: Array.isArray(sobData?.foilsFrontSideDetails) ? sobData.foilsFrontSideDetails.join(', ') : (sobData?.foilsFrontSideDetails || ''),
-              foilsColorBack: Array.isArray(sobData?.foilsBackSideDetails) ? sobData.foilsBackSideDetails.join(', ') : (sobData?.foilsBackSideDetails || ''),
-              // Ensure clean fresh entry details only:
               reference: null,
               referenceId: null,
               referenceFront: null,
@@ -1006,8 +1026,6 @@ class JobSheetPreparationService extends BaseService {
               plateLogs: [],
               sendPlate: 'No',
               emailRecipients: {},
-              selectedFoilIds: [],
-              secondaryFoilIds: [],
               ups: null,
               upsFoilsFront: null,
               upsFoilsBack: null,
@@ -1025,12 +1043,19 @@ class JobSheetPreparationService extends BaseService {
  
       if (hasEmboss) {
         const doc = await Emboss.findOneAndUpdate(
-          { artWorkId: freshArtWork._id, status: { $ne: STATUS.DELETED } },
+          { artWorkId: freshArtWork._id, status: { $nin: [STATUS.DELETED, CANCELLED] } },
           {
+            // What the Job Sheet decides: on every save
             $set: {
               artWorkId: freshArtWork._id,
               jobCardNo: jobCardNo,
               productId: freshArtWork.product || freshArtWork.productId || sobData?.product || sobData?.productId,
+              updatedBy: userId,
+              selectedEmbossIds: [],
+              secondaryEmbossIds: [],
+            },
+            // A new record starts clean; what the emboss team entered later is never reset by a Job Sheet save (as Foils)
+            $setOnInsert: {
               sendForBlockMaking: false,
               embossStatus: 'pending',
               plateStatus: 'Not Sent',
@@ -1038,8 +1063,6 @@ class JobSheetPreparationService extends BaseService {
               status: STATUS.ACTIVE,
               userId: userId,
               createdBy: userId,
-              updatedBy: userId,
-              // Ensure clean fresh entry details only:
               reference: null,
               mode: 'new',
               embossImage: null,
@@ -1060,8 +1083,6 @@ class JobSheetPreparationService extends BaseService {
               plateLogs: [],
               sendPlate: 'No',
               emailRecipients: {},
-              selectedEmbossIds: [],
-              secondaryEmbossIds: [],
               ups: null,
               upsEmboss: null,
             },
@@ -1079,15 +1100,24 @@ class JobSheetPreparationService extends BaseService {
    */
   async delete(id, userId = null, reason = 'No reason provided') {
     const deletedJobSheet = await this.model.findById(id);
-    if (!deletedJobSheet) {
+    if (!deletedJobSheet || deletedJobSheet.status === STATUS.DELETED) {
       const error = new Error('Job Sheet not found.');
       error.statusCode = 404;
       throw error;
     }
- 
+
+    // Deleting the sheet deletes its Job Cards (below), so the Job Card's own rule applies first: not while one of
+    // them has an open MR (2026-10-29, problem 4: the sheet's delete skipped it, and that MR could still be submitted)
+    const jobCardService = require('../../process_approval/services/jobCardGenerate.service');
+    const cards = await JobCardGenerate.find({ jobCardNo: deletedJobSheet._id, status: { $ne: STATUS.DELETED } }).select('_id').lean();
+    for (const card of cards) {
+      // eslint-disable-next-line no-await-in-loop
+      await jobCardService._assertNoActiveMrs(card._id, 'delete', 'the Job Sheet');
+    }
+
     // Perform soft delete first (BaseService.delete() handles logging automatically)
     const result = await super.delete(id, userId, reason);
- 
+
     // Revert related entities (Artwork, JobCard, etc.)
     await this._revertRelatedEntities(deletedJobSheet, userId);
  

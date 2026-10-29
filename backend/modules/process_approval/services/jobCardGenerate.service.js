@@ -389,15 +389,16 @@ class JobCardGenerateService extends BaseService {
 
   /**
    * An open MR of this Job Card blocks deleting / cancelling it: cancel (or close) the MR first, so its
-   * purchasing and stock reservation are dealt with on purpose (the ERPNext linked-document rule)
+   * purchasing and stock reservation are dealt with on purpose (the ERPNext linked-document rule).
+   * `target` names what is being deleted when it is not the Job Card itself (its Job Sheet).
    */
-  async _assertNoActiveMrs(id, action) {
+  async _assertNoActiveMrs(id, action, target = 'the Job Card') {
     const activeMrs = await MaterialRequisition.find({ jobCard: id, status: { $ne: 2 }, mrStatus: { $nin: ['cancelled', 'closed', 'fulfilled'] } })
       .select('requisitionNo mrStatus').lean();
     if (activeMrs.length) {
       throw httpError(
         `This Job Card has ${activeMrs.map((m) => `${m.requisitionNo} (${String(m.mrStatus).replace(/_/g, ' ')})`).join(', ')}. ` +
-        `Cancel the MR first (or close it if material was already ordered), then ${action} the Job Card.`,
+        `Cancel the MR first (or close it if material was already ordered), then ${action} ${target}.`,
         400
       );
     }
