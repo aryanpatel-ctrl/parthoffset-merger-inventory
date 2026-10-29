@@ -29,15 +29,21 @@ const seedFixtures = async ({ password, openingStock = false } = {}) => {
 
   const role = await Role.create({ roleId: 1, roleName: 'Super Admin', permissions: [], status: 1 });
   const hash = await bcrypt.hash(password, 10);
-  const store = await User.create({ name: 'Ravi (Store & Buying)', email: 'store@demo.local', userName: 'store', password: hash, roles: [role._id], status: 1, tokenVersion: 1 });
-  await User.create({ name: 'Meena (Approver)', email: 'approver@demo.local', userName: 'approver', password: hash, roles: [role._id], status: 1, tokenVersion: 1 });
+  // isFirstLogin false: the demo logins work at once (users made on the Users page still change their password first)
+  const store = await User.create({ name: 'Ravi (Store & Buying)', email: 'store@demo.local', userName: 'store', password: hash, roles: [role._id], status: 1, tokenVersion: 1, isFirstLogin: false });
+  await User.create({ name: 'Meena (Approver)', email: 'approver@demo.local', userName: 'approver', password: hash, roles: [role._id], status: 1, tokenVersion: 1, isFirstLogin: false });
 
   // GST-registered, with the item types they sell (the RFQ form lists only suppliers of the MR's item types).
   // Gujarat = our state (CGST + SGST), Maharashtra = other state (IGST)
   const IN = { name: 'India', iso2: 'IN' };
   const GJ = { name: 'Gujarat', iso2: 'GJ' };
   const MH = { name: 'Maharashtra', iso2: 'MH' };
-  const supplier = (fields) => Supplier.create({ gstRegistrationType: 'registered', country: IN, paymentTerms: 'Net 30 days', status: 1, ...fields });
+  // Supplier ID is required (PARS0001 …, the team's format)
+  let supplierNo = 0;
+  const supplier = (fields) => {
+    supplierNo += 1;
+    return Supplier.create({ supplierCode: `PARS${String(supplierNo).padStart(4, '0')}`, gstRegistrationType: 'registered', country: IN, paymentTerms: 'Net 30 days', status: 1, ...fields });
+  };
   await supplier({ supplierName: 'Shree Paper Mart', email: 'patelaryan8044@gmail.com', concernPersonEmail: 'patelaryan8044@gmail.com', phoneNo: '9876543210', concernPersonName: 'Mahesh Shah', gstNo: '24AABCS1429B1ZB', state: GJ, itemTypes: ['paper', 'packing', 'other'] });
   await supplier({ supplierName: 'Om Inks & Chemicals', email: 'sales@ominks.example', phoneNo: '9822001100', concernPersonName: 'Sunil Patil', gstNo: '27AAACO5678K1Z3', state: MH, itemTypes: ['ink', 'films', 'other'] });
   await supplier({ supplierName: 'Aryan Test Supplier', email: 'patelaryan2707@gmail.com', concernPersonEmail: 'patelaryan2707@gmail.com', concernPersonName: 'Aryan Patel', phoneNo: '9800000001', gstNo: '27AABCA1234D1Z5', state: MH, itemTypes: ['paper', 'ink', 'films', 'packing', 'other'] });

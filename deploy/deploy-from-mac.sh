@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Deploy new_parth_offset from this Mac with exactly the pipeline's steps (.github/workflows/production.yml), for
-# when GitHub Actions cannot run. Deploys the committed HEAD of the branch "production" (a clean working tree only),
+# Deploy parthoffset_merged from this Mac with exactly the pipeline's steps (.github/workflows/production.yml), for
+# when GitHub Actions cannot run. Deploys the committed HEAD of the branch "main" (a clean working tree only),
 # built from a fresh clone of that commit with its own npm ci (never this folder's node_modules or .env files).
 #
 #   bash deploy/deploy-from-mac.sh            build + upload + put live (health check, rollback on failure)
 #   bash deploy/deploy-from-mac.sh restart    start the app again (e.g. after a server reboot)
 #   bash deploy/deploy-from-mac.sh verify     is the live code exactly what was built? + the change log
+#   bash deploy/deploy-from-mac.sh run scripts/<script>.js [arguments]
+#                                             a maintenance script on the server with the encrypted settings, e.g.
+#                                             run scripts/seed-live-test.js --db=parthoffset_merged_test   (dry run)
 #
-# Needs: ~/.ssh/new_parth_deploy (the deploy key) and ~/.ssh/new_parth_env.key (the settings key). Run the tests
-# first (cd backend && npx jest --forceExit): this script does not.
+# Needs: ~/.ssh/new_parth_deploy (the deploy key) and ~/.ssh/new_parth_env.key (the settings key; the same key as the
+# first test app on this server). Run the tests first (cd backend && npx jest --forceExit): this script does not.
+# One-time server setup (folders, settings, nginx, certificate): deploy/SETUP.md.
 set -euo pipefail
 SERVER=root@147.79.66.182
-APP=/root/new_parth_offset
-API_URL="${API_URL:-https://newerpapi.parthoffset.shridaay.com}"
+APP=/root/parthoffset_merged
+API_URL="${API_URL:-https://mergeerpapi.parthoffset.shridaay.com}"
 KEY_FILE="$HOME/.ssh/new_parth_env.key"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ssh_() { ssh -i "$HOME/.ssh/new_parth_deploy" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 "$SERVER" "$@"; }
@@ -21,12 +25,18 @@ key_() { tr -d '\n' < "$KEY_FILE"; echo; }
 case "${1:-deploy}" in
   restart) key_ | ssh_ "bash $APP/current/deploy/restart.sh"; exit ;;
   verify) ssh_ "bash $APP/current/deploy/verify.sh"; exit ;;
+  run)
+    shift
+    [ $# -ge 1 ] || { echo "Usage: $0 run scripts/<script>.js [arguments]"; exit 2; }
+    # The key goes over ssh on stdin, never on a command line; the settings are decrypted in memory on the server
+    key_ | ssh_ "read -r ENV_KEY && export ENV_KEY && cd $APP/current/backend && node scripts/run-encrypted.js $(printf '%q ' "$@")"
+    exit ;;
   deploy) ;;
-  *) echo "Usage: $0 [deploy|restart|verify]"; exit 2 ;;
+  *) echo "Usage: $0 [deploy|restart|verify|run]"; exit 2 ;;
 esac
 
 cd "$ROOT"
-[ "$(git branch --show-current)" = "production" ] || { echo "Deploy from the branch production"; exit 1; }
+[ "$(git branch --show-current)" = "main" ] || { echo "Deploy from the branch main"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "Commit first: the working tree is not clean (changed or untracked files)"; exit 1; }
 SHA="$(git rev-parse HEAD)"
 V="$(git rev-parse --short HEAD)"

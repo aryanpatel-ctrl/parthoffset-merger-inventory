@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Put a release of new_parth_offset live (run on the server by the pipeline):
-#   printf '%s\n' "$ENV_KEY" | bash /root/new_parth_offset/releases/<version>/deploy/activate.sh <version>
+# Put a release of parthoffset_merged live (run on the server by the pipeline):
+#   printf '%s\n' "$ENV_KEY" | bash /root/parthoffset_merged/releases/<version>/deploy/activate.sh <version>
 # 1. the release's files are checked against the fingerprint made by the pipeline (MANIFEST.sha256)
 # 2. backend packages installed (production only), shared settings / uploads / logs linked in
 # 3. "current" switched to it and our own pm2 restarted with the settings key read from stdin (never written)
 # 4. health check (the API must report the expected database); if it or any step after the switch fails, the
 #    previous release is switched back
 # 5. the last 3 releases put live are kept
-# Works only inside /root/new_parth_offset; nothing else on the server is touched.
+# Works only inside /root/parthoffset_merged; nothing else on the server is touched.
 set -euo pipefail
-R=/root/new_parth_offset
+R=/root/parthoffset_merged
 V="${1:?release version}"
 NEW="$R/releases/$V"
 [ -d "$NEW/backend" ] && [ -d "$NEW/web" ] || { echo "No release $V in $R/releases"; exit 1; }
@@ -35,25 +35,25 @@ ln -s "$R/shared/logs/core" core/logs
 
 export PM2_HOME="$R/.pm2"
 # The database this server must run on: the same name as REQUIRED_DB_NAME in deploy/ecosystem.config.js
-DB=parthoffset_live_test
+DB=parthoffset_merged_test
 # The API reloads in place (with the settings key); the website (pm2 serve, static files) is started fresh: a
-# reload can leave it running without listening on 3110 (seen 2026-10-27), and a fresh start takes about a second
+# reload can leave it running without listening on 3120 (seen 2026-10-27), and a fresh start takes about a second
 start_apps() {
-  pm2 startOrReload "$R/ecosystem.config.js" --only new-parth-backend --update-env >/dev/null || return 1
-  pm2 delete new-parth-web >/dev/null 2>&1 || true
-  pm2 start "$R/ecosystem.config.js" --only new-parth-web >/dev/null || return 1
+  pm2 startOrReload "$R/ecosystem.config.js" --only merged-parth-backend --update-env >/dev/null || return 1
+  pm2 delete merged-parth-web >/dev/null 2>&1 || true
+  pm2 start "$R/ecosystem.config.js" --only merged-parth-web >/dev/null || return 1
 }
-# The database the API on 4110 says it runs on (/health data.db.name): "-" no answer / not our API, "?" a release
-# that does not report it yet (before 2026-10-29). Any 2xx was not enough: a stray process on 4110 passed that.
+# The database the API on 4120 says it runs on (/health data.db.name): "-" no answer / not our API, "?" a release
+# that does not report it yet (before 2026-10-29). Any 2xx was not enough: a stray process on 4120 passed that.
 api_db() {
   local body
-  body="$(curl -fs --max-time 5 http://127.0.0.1:4110/health 2>/dev/null)" || { echo "-"; return 0; }
+  body="$(curl -fs --max-time 5 http://127.0.0.1:4120/health 2>/dev/null)" || { echo "-"; return 0; }
   printf '%s' "$body" | node -e 'let s = ""; process.stdin.on("data", (d) => { s += d; }).on("end", () => { let n = "-"; try { const b = JSON.parse(s); n = (b && b.data && b.data.db && b.data.db.name) || "?"; } catch (e) { /* not JSON: not our API */ } console.log(n); });'
 }
-# The release the API on 4110 says it is (/health data.release, from releases/<version>/VERSION; "?" before 2026-10-29)
+# The release the API on 4120 says it is (/health data.release, from releases/<version>/VERSION; "?" before 2026-10-29)
 api_release() {
   local body
-  body="$(curl -fs --max-time 5 http://127.0.0.1:4110/health 2>/dev/null)" || { echo "-"; return 0; }
+  body="$(curl -fs --max-time 5 http://127.0.0.1:4120/health 2>/dev/null)" || { echo "-"; return 0; }
   printf '%s' "$body" | node -e 'let s = ""; process.stdin.on("data", (d) => { s += d; }).on("end", () => { let n = "-"; try { const b = JSON.parse(s); n = (b && b.data && b.data.release) || "?"; } catch (e) { /* not JSON */ } console.log(n); });'
 }
 # healthy [any-db]: the API answers on the right database as the release being put live, and the website answers.
@@ -65,10 +65,10 @@ healthy() {
     db="$(api_db)"
     rel="$(api_release)"
     if [ "${1:-}" = any-db ]; then
-      if { [ "$db" = "$DB" ] || [ "$db" = "?" ]; } && curl -fs -o /dev/null http://127.0.0.1:3110/; then return 0; fi
-    elif [ "$db" = "$DB" ] && [ "$rel" = "$V" ] && curl -fs -o /dev/null http://127.0.0.1:3110/; then return 0; fi
+      if { [ "$db" = "$DB" ] || [ "$db" = "?" ]; } && curl -fs -o /dev/null http://127.0.0.1:3120/; then return 0; fi
+    elif [ "$db" = "$DB" ] && [ "$rel" = "$V" ] && curl -fs -o /dev/null http://127.0.0.1:3120/; then return 0; fi
   done
-  echo "Health: the API on 4110 reports database \"$db\" release \"$rel\" (expected \"$DB\" / \"$V\"; - = no answer) or the website on 3110 does not answer"
+  echo "Health: the API on 4120 reports database \"$db\" release \"$rel\" (expected \"$DB\" / \"$V\"; - = no answer) or the website on 3120 does not answer"
   return 1
 }
 
