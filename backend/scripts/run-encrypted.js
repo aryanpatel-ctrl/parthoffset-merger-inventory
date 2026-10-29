@@ -3,11 +3,12 @@
  * next to the app (ENV_FILE to point elsewhere), decrypts it in memory with ENV_KEY, puts the settings in process.env
  * and runs the script. Nothing is written in plain text; values already in the environment win, as with dotenv.
  *
- *   On the server, in /root/parthoffset_merged/current/backend (deploy/deploy-from-mac.sh seed does this):
+ *   On the server, in /root/parthoffset_merged/current/backend (deploy/deploy-from-mac.sh run does this):
  *     ENV_KEY=<key> node scripts/run-encrypted.js scripts/seed-live-test.js --db=parthoffset_merged_test
  */
 const fs = require('fs');
 const path = require('path');
+const { fork } = require('child_process');
 const dotenv = require('dotenv');
 const { keyOf, decrypt } = require('./env-crypt');
 
@@ -31,6 +32,8 @@ try {
 delete process.env.ENV_KEY;
 process.env.SEED_SKIP_DOTENV = '1';
 
+// Its own process, as `node scripts/<script>.js` would start it: most scripts run only when they are the main module
+// (require.main === module), which a require() from here is not (they then did nothing and printed nothing)
 const target = path.resolve(script);
-process.argv = [process.argv[0], target, ...args];
-require(target);
+const child = fork(target, args, { env: process.env, stdio: 'inherit' });
+child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
