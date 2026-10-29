@@ -20,6 +20,8 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { connectScriptDb, failScript } = require('./scriptDb');
 const MaterialRequisition = require('../modules/inventory/models/materialRequisition.model');
+// The MR's audit plugin records each change in the activity history (the model must be loaded for it)
+require('../core/models/auditLog.model');
 
 const fmt = (d) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 const older = (date, made) => date && made && new Date(date) < new Date(made);
