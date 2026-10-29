@@ -1,0 +1,64 @@
+# Platform architecture
+
+How the platform is layered and how its modules work together. The structure follows the global ERPs (SAP S/4HANA,
+Microsoft Dynamics 365), adapted to our size. The SAP / Dynamics names are given so the idea can be looked up;
+the screens use our own words.
+
+## Layers
+
+Each request passes down these layers; a layer only calls the one below it.
+
+| Layer | Holds | Never |
+|---|---|---|
+| **API** (`modules/*/…controller.ts`) | Routes, input checks, the answer envelope, who may call | Business rules, database access |
+| **Application / orchestration** (`modules/*/…service.ts`) | One use case per method ("submit MR", "create Job Card from sheet"): loads documents, calls the domain, saves, emits events, all in one `forTenant` transaction | Rules of another module's documents |
+| **Domain** (`modules/*/domain/`) | The documents and their rules: states and allowed transitions, quantities, totals, postings; plain TypeScript, no database | HTTP, SQL |
+| **Data** (`db/`) | Tables, migrations, `DbService.forTenant`; row-level security per company | Business decisions |
+| **Integration** (`integration/`) | Outbox, event handlers, email / WhatsApp / file adapters, public APIs | Writes to another module's tables |
+
+**One owner per record.** A module writes only its own tables. Another module that needs a change asks the owner
+(its service) or reacts to its event. This is the rule the current app breaks most often: the SOB writes into Job
+Sheets and Job Cards directly, which caused order-flow problems 1 and 2.
+
+## Orchestration between modules
+
+- **Business events through the outbox.** A document that changes state saves an event in the same transaction:
+  for example `order.completed`, `jobCard.released`, `mr.approved` or `grn.posted`. Handlers in the owning modules
+  react to them: `order.completed` → Sales creates the SOB, Production creates the ArtWork. Saving and announcing
+  can't drift apart, failed handlers are retried, and each handler runs only once per event (idempotency key).
+  SAP: business events / Event Mesh. Dynamics 365: business events.
+- **Document flow.** Every document records which document it came from and which came from it, for example
+  Order → SOB → ArtWork → Job Sheet → Job Card → MR → RFQ → PO → GRN → stock. This gives the "where did this come
+  from / what happened next" view on every page, and the checks such as "can't cancel while a later document is
+  active" (order-flow problem 7). SAP: document flow. Dynamics 365: related documents.
+- **Long processes are explicit steps,** not hidden side effects of a save. Order increase is one example: Job Card
+  grows, then a supplementary MR, then review.
+
+## Core concepts (built once, used by every module)
+
+| Concept | What it gives | SAP S/4HANA | Dynamics 365 |
+|---|---|---|---|
+| **Organisation levels** | tenant (customer) → **company** (legal entity, GSTIN) → **plant / site** → **storage location**. Every document and stock row knows its company and plant | Company code, plant, storage location | Legal entity, site, warehouse |
+| **Number ranges** | Numbers per document type, company (and plant / financial year when set), with a pattern like `MR-{YYYY}-{####}`; taken in the same transaction, never twice | Number range objects | Number sequences |
+| **Document lifecycle** | draft → submitted → (approved) → closed / cancelled, plus amendment; one state machine per document type, refused transitions explained | Document status / release | Document states / workflow states |
+| **Change documents** | Who changed which field, from what to what, when, why; per document, readable on its page | Change documents | Database log |
+| **Approval workflow** | Configurable approval steps per document type and condition (amount, plant); own-work rights | Flexible workflow | Workflow |
+| **Authorisation** | Permission plus organisation level (a role valid only for plant X) | Authorisation objects with org levels | Security roles, data security policies |
+| **Stock postings** | Every stock change is a posting with a movement type (receipt, issue to job, return, transfer, adjustment) into the stock ledger; balances are derived, never edited | Movement types, material documents | Inventory transactions |
+| **Settings** | Per company and plant, with defaults | Customizing | Parameters |
+| **Extensibility (clean core)** | Per-company custom fields and extension points; a customer's need never forks the core code | Key-user extensibility, clean core | Extensions (no overlayering) |
+| **Units of measure** | Units and conversions per item (sheet / ream / kg) | Alternative units | Unit conversions |
+
+## Build order
+
+1. **Core:** organisation levels, number ranges, document lifecycle + document flow, change documents, outbox,
+   settings. (Started: companies, users, roles, login, row-level security.)
+2. **Authorisation with organisation levels,** and the approval workflow.
+3. **Masters:** items (paper, ink, other), suppliers, clients, products, units.
+4. **Inventory:** stock ledger with movement types; then MR → RFQ → quotation review → PO → GRN → QC → returns.
+   The current app's 133 inventory test files and the parity scenarios are the specification.
+5. **Order flow and production,** fixing order-flow problems 5–8 on the way, each listed in
+   `../parity/intended-changes.json`.
+
+A concept is added when the first module needs it, but the cheap-now / expensive-later ones (organisation levels,
+number ranges, document flow, change documents) go in the core before any business module.

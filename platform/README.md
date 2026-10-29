@@ -35,4 +35,4 @@ Test mode (`TEST_MODE=true`, database name ending in `_test` only) adds `GET /__
 ## Status
 
 Core started: companies, users, roles, login, signed-in requests, row-level security, health, test mode.
-Next: settings per company, document numbering, audit log, document states, outbox, then masters and inventory.
+Next: see ARCHITECTURE.md (layers, orchestration between modules, core concepts after SAP S/4HANA and Dynamics 365, build order).
