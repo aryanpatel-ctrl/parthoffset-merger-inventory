@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DomainError } from '../domain-error';
 import { validatePattern } from '../numbering/pattern';
+import { ApprovalStep, validateSteps } from '../workflow/rules';
 import { Lifecycle } from './lifecycle';
 
 /** What the core needs to know about one business document type; each module registers its own */
@@ -11,6 +12,11 @@ export interface DocumentType {
   /** The default number pattern (a company may set its own in number_ranges) */
   numberPattern: string;
   lifecycle: Lifecycle;
+  /**
+   * When the document goes through approval: the lifecycle actions the workflow uses (submit starts it; approve /
+   * reject end it), and the steps when no approval rule applies (empty: approved at once on submit)
+   */
+  approval?: { submit: string; approve: string; reject: string; defaultSteps: ApprovalStep[] };
 }
 
 @Injectable()
@@ -20,6 +26,11 @@ export class DocumentTypeRegistry {
   register(def: DocumentType): void {
     if (this.types.has(def.type)) throw new Error(`Document type ${def.type} is registered twice`);
     validatePattern(def.numberPattern);
+    if (def.approval) {
+      const missing = [def.approval.submit, def.approval.approve, def.approval.reject].filter((a) => !def.lifecycle.actions[a]);
+      if (missing.length) throw new Error(`${def.type}: approval actions not in its lifecycle: ${missing.join(', ')}`);
+      if (def.approval.defaultSteps.length) validateSteps(def.approval.defaultSteps);
+    }
     this.types.set(def.type, def);
   }
 

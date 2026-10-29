@@ -1,4 +1,5 @@
 export * from './core';
 export * from './org';
+export * from './access';
 export * from './documents';
 export * from './integration';

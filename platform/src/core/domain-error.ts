@@ -3,7 +3,7 @@
  * application layers, which know nothing of HTTP; the API answers it as { status: false, message } with its status.
  */
 export class DomainError extends Error {
-  constructor(message: string, readonly httpStatus: 400 | 404 | 409 | 422 = 400) {
+  constructor(message: string, readonly httpStatus: 400 | 403 | 404 | 409 | 422 = 400) {
     super(message);
     this.name = 'DomainError';
   }

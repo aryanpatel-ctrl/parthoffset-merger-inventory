@@ -53,7 +53,7 @@ Sheets and Job Cards directly, which caused order-flow problems 1 and 2.
 
 1. **Core:** organisation levels, number ranges, document lifecycle + document flow, change documents, outbox,
    settings. **Done** (with companies, users, roles, login, row-level security).
-2. **Authorisation with organisation levels,** and the approval workflow.
+2. **Authorisation with organisation levels,** and the approval workflow. **Done.**
 3. **Masters:** items (paper, ink, other), suppliers, clients, products, units.
 4. **Inventory:** stock ledger with movement types; then MR → RFQ → quotation review → PO → GRN → QC → returns.
    The current app's 133 inventory test files and the parity scenarios are the specification.

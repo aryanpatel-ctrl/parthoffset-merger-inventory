@@ -1,22 +1,13 @@
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
+import { ALL, Grant, Principal } from '../../core/authz/authz';
 import { DbService, Tx } from '../../db/db.service';
 import { roles, tenants, userRoles, users } from '../../db/schema';
 
-/** Who is calling: set on every signed-in request by the AuthGuard */
-export interface Principal {
-  userId: string;
-  tenantId: string;
-  userName: string;
-  name: string;
-  roles: string[];
-  permissions: string[];
-  /** The role named exactly "Super Admin" holds every permission (as in the current app) */
-  superAdmin: boolean;
-}
+export type { Principal } from '../../core/authz/authz';
 
 interface TokenPayload {
   sub: string;
@@ -26,6 +17,7 @@ interface TokenPayload {
 }
 
 const ACTIVE = 1;
+const SUPER_ADMIN = 'Super Admin';
 
 @Injectable()
 export class AuthService {
@@ -35,7 +27,7 @@ export class AuthService {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
-  /** The company a login is for: the code it names, or the installation's default company */
+  /** The customer a login is for: the code it names, or the installation's default */
   async tenantForLogin(company?: string): Promise<{ id: string; code: string }> {
     const code = (company || this.env.DEFAULT_TENANT_CODE || '').trim();
     if (!code) throw new UnauthorizedException('Company is required');
@@ -65,7 +57,7 @@ export class AuthService {
     return this.jwt.signAsync(payload, { expiresIn: typ === 'access' ? '12h' : '7d' });
   }
 
-  /** The signed-in user behind an access token: active, same token version, with their roles' permissions */
+  /** The signed-in user behind an access token: active, same token version, with the grants of their role assignments */
   async principal(token: string): Promise<Principal> {
     let payload: TokenPayload;
     try {
@@ -76,26 +68,28 @@ export class AuthService {
     if (payload.typ !== 'access') throw new UnauthorizedException('Invalid token');
     const found = await this.db.forTenant(payload.tid, (tx) => this.loadUser(tx, payload.sub));
     if (!found || found.user.status !== ACTIVE || found.user.tokenVersion !== payload.tv) throw new UnauthorizedException('Session expired: sign in again');
-    const roleNames = found.roles.map((r) => r.name);
+    const grants: Grant[] = found.assignments.flatMap((a) => (a.roleName === SUPER_ADMIN ? [ALL] : a.permissions)
+      .map((permission) => ({ permission, companyId: a.companyId, plantId: a.plantId })));
     return {
       userId: found.user.id,
       tenantId: payload.tid,
       userName: found.user.userName,
       name: found.user.name,
-      roles: roleNames,
-      permissions: [...new Set(found.roles.flatMap((r) => r.permissions))],
-      superAdmin: roleNames.includes('Super Admin'),
+      roles: [...new Set(found.assignments.map((a) => a.roleName))],
+      permissions: [...new Set(grants.map((g) => g.permission).filter((p) => p !== ALL))],
+      superAdmin: found.assignments.some((a) => a.roleName === SUPER_ADMIN && !a.companyId && !a.plantId),
+      grants,
     };
   }
 
   private async loadUser(tx: Tx, userId: string) {
     const [user] = await tx.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!user) return null;
-    const links = await tx.select({ roleId: userRoles.roleId }).from(userRoles).where(eq(userRoles.userId, userId));
-    const held = links.length
-      ? await tx.select({ name: roles.name, permissions: roles.permissions }).from(roles)
-        .where(and(inArray(roles.id, links.map((l) => l.roleId)), eq(roles.status, ACTIVE)))
-      : [];
-    return { user, roles: held };
+    const assignments = await tx.select({
+      roleName: roles.name, permissions: roles.permissions, companyId: userRoles.companyId, plantId: userRoles.plantId,
+    }).from(userRoles)
+      .innerJoin(roles, and(eq(roles.id, userRoles.roleId), eq(roles.status, ACTIVE)))
+      .where(eq(userRoles.userId, userId));
+    return { user, assignments };
   }
 }

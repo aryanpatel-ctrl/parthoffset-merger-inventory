@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { foreignKey, integer, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { integer, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * The core tables. Every table that holds a company's data has `tenant_id`, and row-level security (the policies in
@@ -10,6 +10,7 @@ import { foreignKey, integer, pgTable, primaryKey, text, timestamp, unique, uniq
  * foreign keys without row-level security, so a plain id reference could point at another company's row.
  *
  * Status follows the current app: 1 active, 0 inactive, 2 deleted, 3 cancelled.
+ * (Role assignments, with their organisation scope, are in access.ts.)
  */
 
 /** The customers (tenants). The directory itself is not tenant-scoped: login looks the customer up by its code */
@@ -47,14 +48,4 @@ export const users = pgTable('users', {
 }, (t) => [
   uniqueIndex('users_tenant_user_name').on(t.tenantId, t.userName),
   unique('users_tenant_id').on(t.tenantId, t.id),
-]);
-
-export const userRoles = pgTable('user_roles', {
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  userId: uuid('user_id').notNull(),
-  roleId: uuid('role_id').notNull(),
-}, (t) => [
-  primaryKey({ columns: [t.userId, t.roleId] }),
-  foreignKey({ name: 'user_roles_user_fk', columns: [t.tenantId, t.userId], foreignColumns: [users.tenantId, users.id] }),
-  foreignKey({ name: 'user_roles_role_fk', columns: [t.tenantId, t.roleId], foreignColumns: [roles.tenantId, roles.id] }),
 ]);

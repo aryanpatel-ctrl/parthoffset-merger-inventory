@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, SetMetadata, UnauthorizedException, createParamDecorator } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
+import { can } from '../../core/authz/authz';
 import { AuthService, Principal } from './auth.service';
 
 const IS_PUBLIC = 'isPublic';
@@ -8,7 +9,10 @@ const IS_PUBLIC = 'isPublic';
 export const Public = () => SetMetadata(IS_PUBLIC, true);
 
 const PERMISSION = 'permission';
-/** The permission a route needs (the role named "Super Admin" holds them all, as in the current app) */
+/**
+ * The permission a route needs somewhere (for some company / plant). The service then checks it for the document's own
+ * company and plant. The role named "Super Admin" holds them all, as in the current app.
+ */
 export const RequirePermission = (permission: string) => SetMetadata(PERMISSION, permission);
 
 export type AuthedRequest = Request & { auth: Principal };
@@ -30,7 +34,7 @@ export class AuthGuard implements CanActivate {
     if (!token) throw new UnauthorizedException('Not signed in');
     req.auth = await this.auth.principal(token);
     const needed = this.reflector.getAllAndOverride<string>(PERMISSION, [ctx.getHandler(), ctx.getClass()]);
-    if (needed && !req.auth.superAdmin && !req.auth.permissions.includes(needed)) throw new ForbiddenException(`You do not have the right to do this (${needed})`);
+    if (needed && !can(req.auth, needed)) throw new ForbiddenException(`You do not have the right to do this (${needed})`);
     return true;
   }
 }

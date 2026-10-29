@@ -4,7 +4,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
 
 /** History the app may add to but never change or delete (change documents) */
-const APPEND_ONLY = ['change_log'];
+const APPEND_ONLY = ['change_log', 'approval_decisions'];
 
 /**
  * Applies the migrations in drizzle/ as the database owner, then gives the app's own role (which row-level security

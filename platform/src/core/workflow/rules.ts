@@ -1,0 +1,59 @@
+import { DomainError } from '../domain-error';
+
+/**
+ * Approval rules (domain: no database). A rule applies to a document when its scope covers the document's company /
+ * plant and its amount band holds the document's amount (min ≤ amount < max; open ends allowed). The most specific
+ * rule wins: plant before company before tenant, then the narrower band, then the newest.
+ */
+export interface ApprovalStep {
+  label: string;
+  /** Who may decide this step: the holders of this permission for the document's company and plant */
+  permission: string;
+}
+
+export interface RuleCandidate {
+  id: string;
+  companyId: string | null;
+  plantId: string | null;
+  minAmount: number | null;
+  maxAmount: number | null;
+  steps: ApprovalStep[];
+  createdAt: Date;
+}
+
+export const validateSteps = (steps: unknown): ApprovalStep[] => {
+  if (!Array.isArray(steps) || steps.length === 0 || steps.length > 10) throw new DomainError('An approval rule needs 1 to 10 steps', 422);
+  return steps.map((s, i) => {
+    const step = s as Partial<ApprovalStep>;
+    if (!step?.label?.trim() || !step?.permission?.trim()) throw new DomainError(`Step ${i + 1} needs a label and a permission`, 422);
+    return { label: step.label.trim(), permission: step.permission.trim() };
+  });
+};
+
+export const validateBand = (min: number | null, max: number | null): void => {
+  if (min !== null && min < 0) throw new DomainError('The amount band can\'t start below 0', 422);
+  if (min !== null && max !== null && max <= min) throw new DomainError('The band\'s upper amount must be above its lower amount', 422);
+};
+
+const inBand = (r: RuleCandidate, amount: number | null): boolean => {
+  if (r.minAmount === null && r.maxAmount === null) return true;
+  if (amount === null) return false;
+  return (r.minAmount === null || amount >= r.minAmount) && (r.maxAmount === null || amount < r.maxAmount);
+};
+
+const bounds = (r: RuleCandidate): number => (r.minAmount === null ? 0 : 1) + (r.maxAmount === null ? 0 : 1);
+const width = (r: RuleCandidate): number => (r.minAmount === null || r.maxAmount === null ? Number.POSITIVE_INFINITY : r.maxAmount - r.minAmount);
+
+export const pickRule = (rules: RuleCandidate[], doc: { companyId: string; plantId: string | null; amount: number | null }): RuleCandidate | null => {
+  const matching = rules.filter((r) => (r.companyId === null || r.companyId === doc.companyId)
+    && (r.plantId === null || r.plantId === doc.plantId)
+    && inBand(r, doc.amount));
+  const specificity = (r: RuleCandidate) => (r.plantId ? 2 : r.companyId ? 1 : 0);
+  const narrower = (a: RuleCandidate, b: RuleCandidate) => (width(a) === width(b) ? 0 : width(a) < width(b) ? -1 : 1);
+  matching.sort((a, b) => specificity(b) - specificity(a)
+    || bounds(b) - bounds(a)
+    || narrower(a, b)
+    || (b.minAmount ?? -1) - (a.minAmount ?? -1)
+    || b.createdAt.getTime() - a.createdAt.getTime());
+  return matching[0] ?? null;
+};
