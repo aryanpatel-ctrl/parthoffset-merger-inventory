@@ -1,0 +1,31 @@
+import { DynamicModule, Global, Module } from '@nestjs/common';
+import { ENV, Env } from '../config/env';
+import { DbService } from '../db/db.service';
+import { AuditService } from './audit/audit.service';
+import { CoreController } from './core.controller';
+import { DocumentTypeRegistry } from './documents/document-types';
+import { DocumentService } from './documents/documents.service';
+import { EventDispatcher } from './events/event-dispatcher';
+import { OutboxService } from './events/outbox.service';
+import { NumberingService } from './numbering/numbering.service';
+import { OrgService } from './org/org.service';
+import { SettingsService } from './settings/settings.service';
+
+const SERVICES = [DbService, DocumentTypeRegistry, NumberingService, AuditService, OutboxService, EventDispatcher, DocumentService, SettingsService, OrgService];
+
+/**
+ * The core every business module builds on: database access, organisation levels, number ranges, the document
+ * registry / lifecycle / flow, change documents, business events and settings. Global: modules inject its services.
+ */
+@Global()
+@Module({})
+export class CoreModule {
+  static forRoot(env: Env): DynamicModule {
+    return {
+      module: CoreModule,
+      controllers: [CoreController],
+      providers: [{ provide: ENV, useValue: env }, ...SERVICES],
+      exports: [ENV, ...SERVICES],
+    };
+  }
+}

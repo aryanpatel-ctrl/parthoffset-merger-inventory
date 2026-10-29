@@ -3,6 +3,9 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
 
+/** History the app may add to but never change or delete (change documents) */
+const APPEND_ONLY = ['change_log'];
+
 /**
  * Applies the migrations in drizzle/ as the database owner, then gives the app's own role (which row-level security
  * applies to) the rights it needs on the tables.
@@ -17,6 +20,7 @@ export const runMigrations = async ({ ownerUrl, appRole, extraGrants = [] }: { o
     await pool.query(`grant usage on schema public to ${appRole}`);
     await pool.query(`grant select, insert, update, delete on all tables in schema public to ${appRole}`);
     for (const grant of extraGrants) await pool.query(`grant ${grant} on all tables in schema public to ${appRole}`);
+    for (const table of APPEND_ONLY) await pool.query(`revoke update, delete on ${table} from ${appRole}`);
   } finally {
     await pool.end();
   }

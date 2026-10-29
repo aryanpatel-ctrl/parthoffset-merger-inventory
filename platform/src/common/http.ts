@@ -1,5 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Response } from 'express';
+import { DomainError } from '../core/domain-error';
 
 /**
  * The answer envelope, the same as the current app's, which the frontend reads:
@@ -13,13 +14,17 @@ export interface Envelope<T> {
 
 export const ok = <T>(message: string, data?: T): Envelope<T> => (data === undefined ? { status: true, message } : { status: true, message, data });
 
-/** Every error as { status: false, message }: a known refusal with its own code, anything else 500 (logged, details hidden) */
+/** Every error as { status: false, message }: a business refusal or HTTP error with its own code, anything else 500 (logged, details hidden) */
 @Catch()
 export class EnvelopeExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger('Errors');
 
   catch(error: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
+    if (error instanceof DomainError) {
+      res.status(error.httpStatus).json({ status: false, message: error.message });
+      return;
+    }
     if (error instanceof HttpException) {
       const body = error.getResponse();
       const message = typeof body === 'string' ? body : (body as { message?: string | string[] }).message;

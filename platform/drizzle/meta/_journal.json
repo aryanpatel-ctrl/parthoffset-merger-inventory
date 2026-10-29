@@ -15,6 +15,20 @@
       "when": 1793297257001,
       "tag": "0001_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793298043393,
+      "tag": "0002_core_org_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1793298070269,
+      "tag": "0003_core_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

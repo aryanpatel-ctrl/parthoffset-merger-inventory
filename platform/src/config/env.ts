@@ -14,6 +14,8 @@ const schema = z.object({
   DEFAULT_TENANT_CODE: z.string().min(1).optional(),
   // Test mode: /__test/session and /__test/reset for the parity tests; refused unless the database name ends in _test
   TEST_MODE: z.enum(['true', 'false']).default('false'),
+  // Business events are processed every second in the background; tests turn it off and process them on demand
+  OUTBOX_POLL: z.enum(['true', 'false']).default('true'),
 });
 
 export type Env = z.infer<typeof schema>;

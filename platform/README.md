@@ -34,5 +34,8 @@ Test mode (`TEST_MODE=true`, database name ending in `_test` only) adds `GET /__
 
 ## Status
 
-Core started: companies, users, roles, login, signed-in requests, row-level security, health, test mode.
-Next: see ARCHITECTURE.md (layers, orchestration between modules, core concepts after SAP S/4HANA and Dynamics 365, build order).
+Core built (39 tests): companies (tenants) kept apart by row-level security and composite keys; login and rights;
+organisation levels (company → plant → storage location); number ranges (per company, calendar or financial year,
+taken in the document's transaction: no duplicates, no gaps); the document registry, lifecycle and document flow;
+append-only change documents; business events through the outbox with retries; settings by tenant / company / plant.
+Next: authorisation by organisation level and the approval workflow, then masters and inventory (ARCHITECTURE.md).

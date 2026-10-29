@@ -1,0 +1,10 @@
+/**
+ * A business rule refused the request ("can't cancel: MR-2026-0012 is still open"). Thrown by the domain and
+ * application layers, which know nothing of HTTP; the API answers it as { status: false, message } with its status.
+ */
+export class DomainError extends Error {
+  constructor(message: string, readonly httpStatus: 400 | 404 | 409 | 422 = 400) {
+    super(message);
+    this.name = 'DomainError';
+  }
+}

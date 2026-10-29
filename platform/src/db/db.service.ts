@@ -8,6 +8,13 @@ import * as schema from './schema';
 export type Db = NodePgDatabase<typeof schema>;
 export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
+/** One unit of work: its transaction, the company (tenant) it is for, and who does it (null: the system) */
+export interface Ctx {
+  tx: Tx;
+  tenantId: string;
+  userId: string | null;
+}
+
 /**
  * The one way the app talks to PostgreSQL. A company's data is read and written only through forTenant(), which runs
  * the work in one transaction scoped to that company by row-level security: all or nothing, and never another
@@ -36,6 +43,11 @@ export class DbService implements OnModuleDestroy {
       await tx.execute(sql`select set_config('app.tenant_id', ${tenantId}, true)`);
       return work(tx);
     });
+  }
+
+  /** forTenant, with the work's context (the services take it so every write knows its company and its user) */
+  inContext<T>(scope: { tenantId: string; userId?: string | null }, work: (ctx: Ctx) => Promise<T>): Promise<T> {
+    return this.forTenant(scope.tenantId, (tx) => work({ tx, tenantId: scope.tenantId, userId: scope.userId ?? null }));
   }
 
   async databaseName(): Promise<string> {

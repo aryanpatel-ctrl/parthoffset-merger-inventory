@@ -9,6 +9,7 @@ export const testEnv = (extra: Record<string, string> = {}) => loadEnv({
   DATABASE_URL: inject('databaseUrl'),
   JWT_SECRET: 'test-secret-that-is-at-least-32-characters-long',
   TEST_MODE: 'true',
+  OUTBOX_POLL: 'false',
   ...extra,
 });
 
