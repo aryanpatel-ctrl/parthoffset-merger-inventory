@@ -100,6 +100,23 @@ const theme = extendTheme({
     global: {
       body: { bg: "bg.page", color: "fg.default", fontSize: "sm", lineHeight: 1.5 },
       "*, *::before, *::after": { borderColor: "border.default" },
+      // The team's rules (their screens): table headers bold and capitalised, badges / tags / options capitalised,
+      // menus without the blurred text of an animated layer. Kept in this one `styles` block: a second `styles` or
+      // `components` key in this object would replace the first whole (it did after the merge: no blue buttons)
+      "th, .chakra-table th": { textTransform: "capitalize !important", fontWeight: "600 !important" },
+      ".chakra-badge": { textTransform: "capitalize !important" },
+      ".chakra-tag": { textTransform: "capitalize !important" },
+      option: { textTransform: "capitalize !important" },
+      ".chakra-menu__menu-list, [role='menu']": {
+        willChange: "auto !important",
+        WebkitFontSmoothing: "subpixel-antialiased !important",
+        fontSmoothing: "subpixel-antialiased !important",
+      },
+      ".chakra-menu__menuitem, [role='menuitem']": {
+        transition: "none !important",
+        WebkitFontSmoothing: "subpixel-antialiased !important",
+        fontSmoothing: "subpixel-antialiased !important",
+      },
     },
   },
   components: {
@@ -207,43 +224,6 @@ const theme = extendTheme({
     Tooltip: { baseStyle: { fontSize: "xs", bg: "gray.800", color: "white", borderRadius: "sm", px: 2, py: 1 } },
     Heading: { baseStyle: { fontWeight: "medium", color: "fg.heading" } },
     Divider: { baseStyle: { borderColor: "border.default", opacity: 1 } },
-  },
-  components: {
-    Table: {
-      baseStyle: {
-        th: {
-          textTransform: "capitalize",
-          fontWeight: "600",
-        },
-      },
-    },
-  },
-  styles: {
-    global: {
-      "th, .chakra-table th": {
-        textTransform: "capitalize !important",
-        fontWeight: "600 !important",
-      },
-      ".chakra-badge": {
-        textTransform: "capitalize !important",
-      },
-      ".chakra-tag": {
-        textTransform: "capitalize !important",
-      },
-      "option": {
-        textTransform: "capitalize !important",
-      },
-      ".chakra-menu__menu-list, [role='menu']": {
-        willChange: "auto !important",
-        WebkitFontSmoothing: "subpixel-antialiased !important",
-        fontSmoothing: "subpixel-antialiased !important",
-      },
-      ".chakra-menu__menuitem, [role='menuitem']": {
-        transition: "none !important",
-        WebkitFontSmoothing: "subpixel-antialiased !important",
-        fontSmoothing: "subpixel-antialiased !important",
-      },
-    },
   },
 });
 
