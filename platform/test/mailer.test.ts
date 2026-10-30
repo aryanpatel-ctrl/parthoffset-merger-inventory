@@ -11,6 +11,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
+import ExcelJS from 'exceljs';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { EventDispatcher, MAX_ATTEMPTS } from '../src/core/events/event-dispatcher';
@@ -313,6 +314,16 @@ describe('the message log', () => {
     expect(asNita.body.data.data.map((r: { recipient: string; status: string }) => [r.recipient, r.status]).sort()).toEqual([['patelaryan2707+gbh@gmail.com', 'sent'], ['patelaryan2707+shree@gmail.com', 'sent']]);
     expect((await http().get(`/admin/documents/${rfq.id}/messages`).set('Authorization', `Bearer ${s.t.users.sunil.token}`)).status).toBe(403);
     expect((await http().get('/admin/messages').set('Authorization', `Bearer ${s.t.users.nita.token}`)).status).toBe(403);
+    // As an Excel file with the generic exporter, for whoever has the log's right
+    await owner.query(`update roles set permissions = array_append(permissions, 'messageLog_read') where name = 'nita role'`);
+    const xlsx = await http().get('/admin/messages/export?status=sent').set('Authorization', `Bearer ${s.t.users.nita.token}`).buffer(true).parse(binary);
+    expect([xlsx.status, xlsx.headers['content-type'], xlsx.headers['content-disposition']]).toEqual([200, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'attachment; filename="messages.xlsx"']);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(xlsx.body as ArrayBuffer);
+    const sheet = book.getWorksheet('Messages') as ExcelJS.Worksheet;
+    expect(sheet.getRow(1).getCell(5).value).toBe('To');
+    expect([2, 3].map((r) => sheet.getRow(r).getCell(5).value).sort()).toEqual([GBH, SHREE]);
+    expect(sheet.getRow(2).getCell(9).value).toBe('sent');
     // Another company: its own transaction sees none of these rows
     const [{ id: other }] = (await owner.query(`insert into tenants (code, name) values ('bravo', 'Bravo') returning id`)).rows;
     const seen = await app.get(DbService).forTenant(other, (tx) => tx.execute('select count(*)::int as n from outbound_messages'));

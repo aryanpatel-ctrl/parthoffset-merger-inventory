@@ -60,6 +60,7 @@ export const FOLLOWS: Record<string, string> = {
 };
 
 type Row = typeof outboundMessages.$inferSelect;
+export interface LogQuery { docId?: string; status?: string; channel?: string; eventType?: string }
 interface DeliverPayload {
   messageId: string;
   email?: { content: EmailContent; cc: string[]; replyTo: string | null; attachments: AttachmentSpec[] };
@@ -298,18 +299,27 @@ export class OutboundService {
     return out;
   }
 
-  /** The log: what was sent to whom, when, how it went (newest first) */
-  async list(ctx: Ctx, query: { docId?: string; status?: string; channel?: string; eventType?: string; page?: string; limit?: string }) {
-    const paging = parsePaging(query);
+  private logWhere(query: LogQuery) {
     if (query.status && !['queued', 'sent', 'failed', 'skipped'].includes(query.status)) throw new DomainError('status is queued, sent, failed or skipped', 422);
-    const where = and(
+    return and(
       query.docId ? eq(outboundMessages.docId, query.docId) : undefined,
       query.status ? eq(outboundMessages.status, query.status) : undefined,
       query.channel ? eq(outboundMessages.channel, query.channel) : undefined,
       query.eventType ? eq(outboundMessages.eventType, query.eventType) : undefined,
     );
+  }
+
+  /** The log: what was sent to whom, when, how it went (newest first) */
+  async list(ctx: Ctx, query: LogQuery & { page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const where = this.logWhere(query);
     const [{ n }] = await ctx.tx.select({ n: count() }).from(outboundMessages).where(where);
     const rows = await ctx.tx.select().from(outboundMessages).where(where).orderBy(desc(outboundMessages.createdAt), desc(outboundMessages.id)).limit(paging.limit).offset(paging.offset);
     return paged(rows.map(({ tenantId: _t, ...r }) => r), n, paging);
+  }
+
+  /** The whole log under the same filters, for the Excel export (at most `max` rows, newest first) */
+  async all(ctx: Ctx, query: LogQuery, max: number) {
+    return ctx.tx.select().from(outboundMessages).where(this.logWhere(query)).orderBy(desc(outboundMessages.createdAt), desc(outboundMessages.id)).limit(max + 1);
   }
 }

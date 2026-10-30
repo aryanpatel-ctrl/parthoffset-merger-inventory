@@ -8,6 +8,7 @@ import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PoService } from '../../modules/inventory/po.service';
 import { RfqService } from '../../modules/inventory/rfq.service';
 import { assertRead, documentOf } from '../document-rights';
+import { sendXlsx, XLSX_MAX_ROWS, XlsxColumn } from '../excel/xlsx';
 import { DocumentPdfService, PdfFile } from '../pdf/document-pdf.service';
 import { PoViewLinkService } from '../po-view-links.service';
 import { OutboundService } from './outbound.service';
@@ -16,6 +17,22 @@ import { RfqReminderService } from './rfq-reminders.service';
 
 /** The right to read the whole message log (everything sent, for every document) */
 export const MESSAGE_LOG_READ = 'messageLog_read';
+
+type LogRow = Awaited<ReturnType<OutboundService['all']>>[number];
+const LOG_COLUMNS: XlsxColumn<LogRow>[] = [
+  { header: 'Queued at', value: 'createdAt', type: 'datetime' },
+  { header: 'Channel', value: 'channel' },
+  { header: 'Event', value: 'eventType' },
+  { header: 'Purpose', value: 'purpose' },
+  { header: 'To', value: 'recipient' },
+  { header: 'CC', value: 'cc' },
+  { header: 'Not sent to (allowed list)', value: 'blockedRecipients' },
+  { header: 'Subject / template', value: 'subject' },
+  { header: 'Status', value: 'status' },
+  { header: 'Tries', value: 'attempts', type: 'number' },
+  { header: 'Error / reason', value: 'lastError' },
+  { header: 'Sent at', value: 'sentAt', type: 'datetime' },
+];
 
 const sendPdf = (res: Response, pdf: PdfFile) => {
   res.setHeader('Content-Type', 'application/pdf');
@@ -46,6 +63,14 @@ export class MessagesController {
   @RequirePermission(MESSAGE_LOG_READ)
   async log(@Auth() who: Principal, @Query() query: { docId?: string; status?: string; channel?: string; eventType?: string; page?: string; limit?: string }) {
     return ok('Messages', await this.run(who, (ctx) => this.outbound.list(ctx, query)));
+  }
+
+  /** The log as an Excel file (same filters), with the generic exporter */
+  @Get('messages/export')
+  @RequirePermission(MESSAGE_LOG_READ)
+  async exportLog(@Auth() who: Principal, @Query() query: { docId?: string; status?: string; channel?: string; eventType?: string }, @Res() res: Response) {
+    const rows = await this.run(who, (ctx) => this.outbound.all(ctx, query, XLSX_MAX_ROWS));
+    await sendXlsx(res, 'messages', LOG_COLUMNS, rows, { sheetName: 'Messages' });
   }
 
   /** One document's messages, for whoever may see the document */

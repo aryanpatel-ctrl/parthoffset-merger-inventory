@@ -3,8 +3,10 @@
  * the settings and their defaults (everything off), the WhatsApp switch, Meta's request as the adapter would send it
  * (to a fake fetch only), the approved templates' shapes, phone numbers, which failures are worth another try.
  */
+import ExcelJS from 'exceljs';
 import { describe, expect, inject, test } from 'vitest';
 import { loadEnv } from '../../src/config/env';
+import { toXlsx, XLSX_MAX_ROWS, XlsxColumn, xlsxFileName } from '../../src/integration/excel/xlsx';
 import { guardRecipients, mailboxOf } from '../../src/integration/mail/mail-guard';
 import { isTemporary } from '../../src/integration/mail/mail-transport';
 import * as W from '../../src/integration/whatsapp/whatsapp-templates';
@@ -122,4 +124,49 @@ test('mail failures worth another try: network trouble and 4xx; not a refused ad
     { code: 'ETIMEDOUT', message: 'Connection timeout' }, { responseCode: 421, message: 'Try again later' }, { message: 'socket hang up' },
     { responseCode: 550, message: '550 No such user' }, { responseCode: 535, message: 'Authentication failed' },
   ].map(isTemporary)).toEqual([true, true, true, false, false]);
+});
+
+describe('the Excel exporter', () => {
+  interface Row { number: string; total: number | string | null; due: string | null; at: Date; tags: string[]; ok: boolean }
+  const columns: XlsxColumn<Row>[] = [
+    { header: 'PO No.', value: 'number' },
+    { header: 'Total', value: 'total', type: 'money' },
+    { header: 'Due', value: 'due', type: 'date' },
+    { header: 'Sent at', value: 'at', type: 'datetime' },
+    { header: 'Tags', value: (r) => r.tags },
+    { header: 'Done', value: 'ok' },
+  ];
+  const rows: Row[] = [
+    { number: 'PO-2026-0001', total: 49790.5, due: '2026-11-06', at: new Date('2026-10-30T10:15:00Z'), tags: ['paper', 'urgent'], ok: true },
+    { number: '=HYPERLINK("x")', total: null, due: null, at: new Date('2026-10-31T00:00:00Z'), tags: [], ok: false },
+  ];
+
+  test('columns plus rows give an .xlsx: headings bold and frozen, numbers as numbers, money with 2 decimals, date-only values that very day', async () => {
+    const file = await toXlsx(columns, rows, { sheetName: 'Purchase orders' });
+    expect(file.subarray(0, 2).toString()).toBe('PK');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file as unknown as ArrayBuffer);
+    const sheet = book.getWorksheet('Purchase orders') as ExcelJS.Worksheet;
+    expect(sheet.getRow(1).values).toEqual([undefined, 'PO No.', 'Total', 'Due', 'Sent at', 'Tags', 'Done']);
+    expect(sheet.getRow(1).font?.bold).toBe(true);
+    expect(sheet.views[0]).toMatchObject({ state: 'frozen', ySplit: 1 });
+    const [, a, b] = [0, 2, 3].map((r) => sheet.getRow(r));
+    expect(a.getCell(1).value).toBe('PO-2026-0001');
+    expect([a.getCell(2).value, a.getCell(2).numFmt]).toEqual([49790.5, '#,##0.00']);
+    expect((a.getCell(3).value as Date).toISOString()).toBe('2026-11-06T00:00:00.000Z');
+    expect(a.getCell(3).numFmt).toBe('dd-mmm-yyyy');
+    expect(a.getCell(5).value).toBe('paper, urgent');
+    expect([a.getCell(6).value, b.getCell(6).value]).toEqual(['Yes', 'No']);
+    // Empty values stay empty; a text that looks like a formula stays text
+    expect([b.getCell(2).value, b.getCell(3).value, b.getCell(5).value]).toEqual([null, null, null]);
+    expect(b.getCell(1).value).toBe('=HYPERLINK("x")');
+    expect(b.getCell(1).type).toBe(ExcelJS.ValueType.String);
+    expect(sheet.rowCount).toBe(3);
+  });
+
+  test('the same rows give the same file; too many rows refused; safe file names', async () => {
+    expect((await toXlsx(columns, rows)).equals(await toXlsx(columns, rows))).toBe(true);
+    await expect(toXlsx(columns, Array.from({ length: XLSX_MAX_ROWS + 1 }, () => rows[0]))).rejects.toThrow(`At most ${XLSX_MAX_ROWS} rows go in one Excel file`);
+    expect([xlsxFileName('purchase orders/Oct 2026'), xlsxFileName('report.xlsx'), xlsxFileName('../..')]).toEqual(['purchase-orders-Oct-2026.xlsx', 'report.xlsx', 'export.xlsx']);
+  });
 });
