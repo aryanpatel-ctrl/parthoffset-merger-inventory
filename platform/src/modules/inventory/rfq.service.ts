@@ -118,11 +118,14 @@ export class RfqService {
   private async supplierIds(ctx: Ctx, ids: string[] | undefined) {
     const list = [...new Set(ids || [])];
     if (!list.length) return [];
-    const found = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status }).from(suppliers).where(inArray(suppliers.id, list));
+    const found = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, roles: suppliers.roles }).from(suppliers).where(inArray(suppliers.id, list));
     const missing = list.filter((id) => !found.some((s) => s.id === id));
     if (missing.length) throw new DomainError('A supplier was not found', 404);
     const inactive = found.filter((s) => s.status !== 1);
     if (inactive.length) throw new DomainError(`${inactive.map((s) => s.name).join(', ')} ${inactive.length > 1 ? 'are' : 'is'} inactive`, 422);
+    // An RFQ buys materials: a vendor only of plates, dies and blocks (role tooling alone) is not asked
+    const toolingOnly = found.filter((s) => !s.roles.includes('material'));
+    if (toolingOnly.length) throw new DomainError(`${toolingOnly.map((s) => s.name).join(', ')} ${toolingOnly.length > 1 ? 'are vendors' : 'is a vendor'} of plates, dies and blocks only (no material role): not asked on an RFQ`, 422);
     return list;
   }
 

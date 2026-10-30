@@ -201,6 +201,14 @@ describe('quotes', () => {
     expect((await inT((ctx) => rfqs.comparison(ctx, rfq.id))).lines[0].offers.map((o) => o.supplierName)).toEqual(['Gujarat Board House']);
   });
 
+  test('a vendor only of plates, dies and blocks (role tooling alone) is not asked on an RFQ', async () => {
+    const { rfq } = await sentRfq();
+    await owner.query(`update suppliers set roles = '{tooling}' where id = $1`, [t.third]);
+    expect(await refusal(inT((ctx) => rfqs.addSupplier(ctx, rfq.id, t.third)))).toBe('Late Comer Papers is a vendor of plates, dies and blocks only (no material role): not asked on an RFQ');
+    await owner.query(`update suppliers set roles = '{material,tooling}' where id = $1`, [t.third]);
+    expect((await inT((ctx) => rfqs.addSupplier(ctx, rfq.id, t.third))).suppliers.map((x) => x.name)).toContain('Late Comer Papers');
+  });
+
   test('a supplier added after the deadline passed needs a new deadline', async () => {
     const { rfq } = await sentRfq();
     await owner.query('update rfqs set quote_deadline = $1 where id = $2', [inDays(-1), rfq.id]);
