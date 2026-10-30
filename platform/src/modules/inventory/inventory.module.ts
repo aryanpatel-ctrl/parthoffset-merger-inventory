@@ -7,6 +7,7 @@ import { MastersModule } from '../masters/masters.module';
 import { InventoryController } from './inventory.controller';
 import { MR, MrService } from './mr.service';
 import { MrController } from './mr.controller';
+import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { RFQ, RfqService } from './rfq.service';
 import { RfqController } from './rfq.controller';
@@ -27,8 +28,8 @@ import { PRET, PurchaseReturnService } from './purchase-return.service';
 @Module({
   imports: [MastersModule],
   controllers: [InventoryController, MrController, RfqController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
-  providers: [StockLedgerService, ReservationService, MrService, ProcurementQuantitiesService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
-  exports: [StockLedgerService, ReservationService, MrService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  providers: [StockLedgerService, ReservationService, MrService, MrJobHooks, ProcurementQuantitiesService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  exports: [StockLedgerService, ReservationService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
