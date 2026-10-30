@@ -161,6 +161,19 @@ describe('transfers, quality stock, reversals', () => {
   });
 });
 
+describe('reversal into a lot whose average moved', () => {
+  test('reversing the receipt that empties a lot takes the lot\'s remaining value: balances always equal their movements', async () => {
+    const first = await opening(100, 10);
+    await opening(100, 20); // 200 sheets worth 3000 (15 each)
+    await issue(100); // out at 15: 100 left worth 1500
+    // Reversing the first receipt (posted at 1000) empties the lot, which is worth 1500 now
+    const reversal = await inT((ctx) => ledger.reverse(ctx, first.id, 'entered by mistake'));
+    expect(reversal.movements[0]).toMatchObject({ quantity: -100, value: -1500 });
+    expect(await qtyOf()).toEqual({ quantity: 0, value: 0, rate: 0 });
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+  });
+});
+
 describe('safety', () => {
   test('the same posting sent twice (same key) is posted once', async () => {
     const a = await post({ idempotencyKey: 'opening:paper:1', lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 100, rate: 9 }] });

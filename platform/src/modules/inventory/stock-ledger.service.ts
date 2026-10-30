@@ -120,8 +120,10 @@ export class StockLedgerService {
   }
 
   /**
-   * Reverse a material document: the same lines with the opposite sign and the values they were posted at, dated
-   * today. Refused when the stock it brought in has since been used (a lot would go below zero).
+   * Reverse a material document: the same lines with the opposite sign, dated today. What comes back in returns at the
+   * value it left with; what goes out leaves at its lot's moving average (like any outflow), and a reversed transfer
+   * moves back exactly the value that leaves the other lot. Refused when the stock it brought in has since been used
+   * (a lot would go below zero).
    */
   async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal } = {}) {
     if (!reason?.trim()) throw new DomainError('A reason is required to reverse a stock posting', 422);
@@ -129,13 +131,26 @@ export class StockLedgerService {
     if (doc.reversalOf) throw new DomainError(`${doc.number} is itself a reversal: post the movement again instead`, 422);
     if (doc.status === 'reversed') throw new DomainError(`${doc.number} is already reversed`, 409);
     const kinds = new Map((await ctx.tx.select({ id: storageLocations.id, kind: storageLocations.kind }).from(storageLocations)).map((l) => [l.id, l.kind]));
-    const legs: Leg[] = doc.movements.map((m) => {
+    const legOf = (m: (typeof doc.movements)[number]): Leg => {
       if (options.actor) assertCan(options.actor, 'stock_post', { companyId: doc.companyId, plantId: m.plantId }, 'post stock');
       return {
         lot: { storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType as StockType },
         plantId: m.plantId, usable: isUsable(kinds.get(m.storageLocationId) as string, m.stockType), quantity: -m.quantity, value: -m.value, entryQuantity: -m.entryQuantity, entryUom: m.entryUom, movementType: m.movementType, reversalOf: m.id,
       };
-    });
+    };
+    const legs: Leg[] = [];
+    for (let i = 0; i < doc.movements.length; i += 1) {
+      const m = doc.movements[i];
+      const next = doc.movements[i + 1];
+      if (m.movementType === 'transfer' && m.quantity < 0 && next?.movementType === 'transfer' && next.quantity > 0 && next.lineNo === m.lineNo + 1) {
+        // A transfer reversed: out of where it went first, then back in with exactly that value
+        legs.push(legOf(next));
+        legs.push({ ...legOf(m), value: null, pairWith: legs.length - 1 });
+        i += 1;
+      } else {
+        legs.push(legOf(m));
+      }
+    }
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, doc.companyId));
     const { postingDate, moment } = postingMoment(undefined, company.timeZone);
     const reversal = await this.write(ctx, { legs, companyId: doc.companyId, plantId: doc.plantId, postingDate, moment, today: true, input: { lines: [], reason, reference: { docId: doc.id } }, reversalOf: doc.id });
@@ -177,8 +192,9 @@ export class StockLedgerService {
       const now = balance.get(key) as { quantity: number; value: number };
       if (leg.quantity < 0) {
         await this.assertEnough(ctx, leg, w.moment, pending.get(key) ?? 0);
-        // Out at the lot's moving average; the last of a lot takes all its value (no residue)
-        if (leg.value === null) leg.value = roundTo(now.quantity + leg.quantity, 3) === 0 ? -now.value : roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+        // Out at the lot's moving average, a reversal too (the lot may be worth another rate than when the reversed
+        // line was posted, e.g. after a later receipt averaged in); the last of a lot takes all its value (no residue)
+        leg.value = roundTo(now.quantity + leg.quantity, 3) === 0 ? -now.value : roundTo((now.value / now.quantity) * leg.quantity, MONEY);
       } else if (leg.value === null) {
         if (leg.pairWith !== undefined) leg.value = -(w.legs[leg.pairWith].value as number);
         else if (now.quantity > 0) leg.value = roundTo((now.value / now.quantity) * leg.quantity, MONEY);
