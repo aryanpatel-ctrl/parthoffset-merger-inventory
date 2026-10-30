@@ -46,7 +46,7 @@ beforeAll(async () => {
   db = app.get(DbService);
   mrs = app.get(MrService);
   ledger = app.get(StockLedgerService);
-  app.get(DocumentTypeRegistry).register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
+  app.get(DocumentTypeRegistry).register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
 });
 
 afterAll(async () => {

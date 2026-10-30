@@ -5,11 +5,12 @@
  */
 import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
+import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
 import { TOOL_KINDS } from '../../src/modules/masters/domain/production-masters';
 import { PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
 import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
 import { DOC_RIGHTS } from '../../src/integration/document-rights';
-import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
+import { STEP_KINDS, STEP_READ_RIGHTS } from '../../src/modules/process-steps/domain/process-step-rules';
 import { catalogueByModule, isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
 import { roleRightsOf } from '../../src/modules/users/domain/user-rules';
 import { scanPermissions } from '../permission-scan';
@@ -19,7 +20,7 @@ const optionRights = kindRights(Object.keys(PROCESS_OPTION_KINDS), ['create', 'r
 const toolRights = kindRights(Object.values(TOOL_KINDS).map((k) => k.right), ['create', 'read', 'update']);
 const stepRights = kindRights(Object.values(STEP_KINDS).map((k) => k.right), ['create', 'read', 'update', 'delete']);
 
-const { sites, stepPermissions } = scanPermissions();
+const { sites, stepPermissions, readRights } = scanPermissions();
 
 /**
  * Checks whose right is not written in the code: what each stands for. A new one fails the test until it is named
@@ -44,13 +45,17 @@ const DERIVED: Record<string, string[]> = {
   'modules/dashboard/dashboard.service.ts: p.right': PIPELINE.map((p) => p.right),
   'modules/dashboard/dashboard.service.ts: right': STATUS_FIGURES.map((f) => f.right),
   'modules/dashboard/dashboard.service.ts: `${k.right}_read`': PROCESS_KINDS.map((k) => `${k.right}_read`),
-  // A document's messages and files: the rights of its own type (read: any one of them; write; own: on one's own)
-  'integration/document-rights.ts: r': Object.values(DOC_RIGHTS).flatMap((d) => d.read),
-  'integration/document-rights.ts: read[0]': Object.values(DOC_RIGHTS).map((d) => d.read[0]),
+  // A document's readers (its history, flow, approvals, messages, files): the read rights its type names where it is
+  // registered (readRights, read above), a process step's its kind's
+  'core/documents/documents.service.ts: r': [...readRights, ...STEP_READ_RIGHTS],
+  'modules/process-steps/process-steps.module.ts: STEP_READ_RIGHTS': STEP_READ_RIGHTS,
+  // A document's files: the rights of its own type (write; own: on one's own)
   'integration/document-rights.ts: r.write': Object.values(DOC_RIGHTS).map((d) => d.write),
   'integration/document-rights.ts: r.own': Object.values(DOC_RIGHTS).flatMap((d) => (d.own ? [d.own] : [])),
   // The Pending Qty report: any one of its rights, as the current app
   'modules/reports/reports.controller.ts: PENDING_READ': PENDING_READ,
+  // One item's projected stock: any one of its readers' rights, as the current app
+  'modules/inventory/reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the
   // rights a report passes for its plant scope (the ones its route names), and comparing two people's grants
   'modules/auth/auth.guard.ts: p': [],
@@ -72,6 +77,9 @@ describe('the permission catalogue', () => {
     expect(sites.length).toBeGreaterThan(150);
     for (const right of ['materialRequisition_read', 'orderreceivedreport_update', 'grn_qc_own', 'stock_update', 'stockAdjustment_approve', 'user_impersonate', 'audit_read', 'deletelogs_read']) expect(checked).toContain(right);
     expect(stepPermissions).toEqual(expect.arrayContaining(['materialRequisition_approve', 'stockAdjustment_approve']));
+    // Each document type's readers, where it is registered
+    expect(readRights).toEqual(expect.arrayContaining(['materialRequisition_read', 'rfq_read', 'quotationReview_approve', 'stock_read', 'jobcardgenerate_read', 'dispatch_read']));
+    for (const right of ['user_pick', 'settings_read', 'dieDrawing_read']) expect(checked).toContain(right);
   });
 
   test('every check the code makes is worked out, or named in DERIVED (with what it stands for)', () => {

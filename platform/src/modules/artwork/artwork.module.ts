@@ -33,6 +33,7 @@ export class ArtworkModule implements OnModuleInit {
     this.types.register({
       type: AW,
       label: 'ArtWork',
+      readRights: ['artWork_read'],
       numberPattern: 'A-{#}',
       lifecycle: defineLifecycle({
         initial: 'pending',

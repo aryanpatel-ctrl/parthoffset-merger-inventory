@@ -67,6 +67,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: MATDOC,
       label: 'Material document',
+      readRights: ['stock_read'],
       numberPattern: 'MD-{YYYY}-{######}',
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['posted', 'reversed'], actions: { reverse: { from: ['posted'], to: 'reversed', requiresReason: true } } }),
     });
@@ -76,6 +77,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: ADJ,
       label: 'Stock adjustment',
+      readRights: ['stockAdjustment_read'],
       numberPattern: 'ADJ-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
@@ -95,6 +97,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: AUD,
       label: 'Stock count',
+      readRights: ['inventoryAudit_read'],
       numberPattern: 'AUD-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
@@ -115,6 +118,8 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: MR,
       label: 'MR',
+      // As the current app's MR page and activity: its readers, its approvers and the buyers
+      readRights: ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'],
       numberPattern: 'MR-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
@@ -136,6 +141,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: RFQ,
       label: 'RFQ',
+      readRights: ['rfq_read'],
       numberPattern: 'RFQ-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
@@ -154,6 +160,8 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: QT,
       label: 'Quote',
+      // A quote is read with its RFQ (the current app keeps quotes on the RFQ)
+      readRights: ['rfq_read'],
       numberPattern: 'QT-{YYYY}-{####}',
       lifecycle: defineLifecycle({ initial: 'current', closed: ['current', 'removed'], actions: { remove: { from: ['current'], to: 'removed', label: 'remove', requiresReason: true } } }),
     });
@@ -161,6 +169,8 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: QR,
       label: 'Quotation review',
+      // As the current app's review page and activity: its readers and the reviewers
+      readRights: ['quotationReview_read', 'quotationReview_approve'],
       numberPattern: 'CS-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'pending',
@@ -180,6 +190,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: PO,
       label: 'PO',
+      readRights: ['purchaseOrder_read'],
       numberPattern: 'PO-{YYYY}-{####}',
       numberOn: 'send',
       lifecycle: defineLifecycle({
@@ -198,6 +209,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: GRN,
       label: 'GRN',
+      readRights: ['grn_read'],
       numberPattern: 'GRN-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
@@ -214,6 +226,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: PRET,
       label: 'Purchase return',
+      readRights: ['purchaseReturn_read'],
       numberPattern: 'PR-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
@@ -230,6 +243,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: DN,
       label: 'Debit note',
+      readRights: ['debitNote_read'],
       numberPattern: 'DN-{YYYY}-{####}',
       lifecycle: defineLifecycle({ initial: 'raised', closed: ['settled'], actions: { settle: { from: ['raised'], to: 'settled', label: 'settle' } } }),
     });

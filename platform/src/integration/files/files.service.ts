@@ -4,6 +4,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { companies, storedFiles, users } from '../../db/schema';
@@ -48,6 +49,7 @@ export class FilesService {
     private readonly db: DbService,
     @Inject(FILE_STORE) private readonly store: FileStore,
     @Inject(ENV) private readonly env: Env,
+    private readonly docs: DocumentService,
   ) {}
 
   private checkUpload(file: Upload | undefined, allowed: string[]): { fileName: string; ext: string; content: Buffer } {
@@ -89,7 +91,7 @@ export class FilesService {
 
   /** The document's files, newest first, with who uploaded them */
   async list(ctx: Ctx, who: Principal, docId: string) {
-    assertRead(who, await this.documentFor(ctx, docId));
+    await assertRead(this.docs, ctx, who, await this.documentFor(ctx, docId));
     return this.rows(ctx, docId);
   }
 
@@ -123,7 +125,7 @@ export class FilesService {
   private async readable(ctx: Ctx, who: Principal, fileId: string): Promise<FileRow> {
     const [f] = await ctx.tx.select().from(storedFiles).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).limit(1);
     if (!f) throw new DomainError('File not found', 404);
-    if (f.ownerType === 'document') assertRead(who, await documentOf(ctx, f.ownerId));
+    if (f.ownerType === 'document') await assertRead(this.docs, ctx, who, await documentOf(ctx, f.ownerId));
     return f;
   }
 

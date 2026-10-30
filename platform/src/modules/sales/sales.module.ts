@@ -28,6 +28,7 @@ export class SalesModule implements OnModuleInit {
     this.types.register({
       type: OR,
       label: 'Order',
+      readRights: ['orderreceivedreport_read'],
       numberPattern: 'OR-{#}',
       lifecycle: defineLifecycle({
         initial: 'pending',
@@ -45,6 +46,7 @@ export class SalesModule implements OnModuleInit {
     this.types.register({
       type: SOB,
       label: 'SOB',
+      readRights: ['salesOrderBooking_read'],
       numberPattern: 'SOB-{#}',
       lifecycle: defineLifecycle({
         initial: 'pending',

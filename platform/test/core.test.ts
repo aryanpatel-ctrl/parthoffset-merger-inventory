@@ -58,9 +58,9 @@ beforeAll(async () => {
   audit = app.get(AuditService);
   events = app.get(EventDispatcher);
   const types = app.get(DocumentTypeRegistry);
-  types.register({ type: 'TORDER', label: 'Order', numberPattern: 'OR-{#}', lifecycle: orderLifecycle });
-  types.register({ type: 'TSOB', label: 'SOB', numberPattern: 'SOB-{#}', lifecycle: orderLifecycle });
-  types.register({ type: 'TPO', label: 'PO', numberPattern: 'PO/{FY}/{####}', lifecycle: orderLifecycle });
+  types.register({ type: 'TORDER', label: 'Order', numberPattern: 'OR-{#}', readRights: ['orderreceivedreport_read'], lifecycle: orderLifecycle });
+  types.register({ type: 'TSOB', label: 'SOB', numberPattern: 'SOB-{#}', readRights: ['salesOrderBooking_read'], lifecycle: orderLifecycle });
+  types.register({ type: 'TPO', label: 'PO', numberPattern: 'PO/{FY}/{####}', readRights: ['purchaseOrder_read'], lifecycle: orderLifecycle });
   settings.define({ key: 'reorder_auto_approve', label: 'Approve re-order MRs at once', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
   settings.define({ key: 'company_only', label: 'A company-only setting', schema: z.number().int().min(0), default: 5, scopes: ['company'] });
   // Orchestration: when an order is completed, the "sales" module makes its SOB (as the current app does)

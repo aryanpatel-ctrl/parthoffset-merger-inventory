@@ -2,8 +2,9 @@ import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res
 import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth, Public, RequirePermission } from '../../modules/auth/auth.guard';
+import { Auth, Public, RequirePermission, RightInService } from '../../modules/auth/auth.guard';
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PoService } from '../../modules/inventory/po.service';
 import { RfqService } from '../../modules/inventory/rfq.service';
@@ -53,6 +54,7 @@ export class MessagesController {
     private readonly rfqs: RfqService,
     private readonly debitNotes: DebitNoteService,
     private readonly reminders: RfqReminderService,
+    private readonly docs: DocumentService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -73,11 +75,12 @@ export class MessagesController {
     await sendXlsx(res, 'messages', LOG_COLUMNS, rows, { sheetName: 'Messages' });
   }
 
-  /** One document's messages, for whoever may see the document */
+  /** One document's messages, for whoever may see the document (its type's read rights, DocumentType.readRights) */
   @Get('documents/:id/messages')
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights)")
   async ofDocument(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: { page?: string; limit?: string }) {
     return ok('Messages', await this.run(who, async (ctx) => {
-      assertRead(who, await documentOf(ctx, id));
+      await assertRead(this.docs, ctx, who, await documentOf(ctx, id));
       return this.outbound.list(ctx, { ...query, docId: id });
     }));
   }

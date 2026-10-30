@@ -34,6 +34,9 @@ export const stepKindOf = (value: unknown): StepKind => {
 /** The right of a kind for an action: the current app's own (printingPlate_create, dieDrawing_update, foils_delete …) */
 export const stepRight = (kind: StepKind, action: 'create' | 'read' | 'update' | 'delete') => `${STEP_KINDS[kind].right}_${action}`;
 
+/** The rights that read a process step: each kind's own read right (a step is read with its kind's: printingPlate_read …) */
+export const STEP_READ_RIGHTS = (Object.keys(STEP_KINDS) as StepKind[]).map((k) => stepRight(k, 'read'));
+
 /** The current app's plate status words, from a step's status */
 const PLATE_STATUS: Record<string, string> = {
   pending: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',

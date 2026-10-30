@@ -4,16 +4,21 @@ import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth, RequirePermission } from '../../modules/auth/auth.guard';
+import { Auth, RequirePermission, RightInService } from '../../modules/auth/auth.guard';
 import { COMPANY_FILES_RIGHT, FilesService, Upload } from './files.service';
 
 /** The largest upload read at all (FILE_MAX_MB, checked by the service, is at most this) */
 const READ_LIMIT = { limits: { fileSize: 100 * 1024 * 1024 + 1, files: 1 } };
 
+/** What the routes check (@RightInService): the document's own rights */
+const READ = "the document type's read right for its company and plant (DocumentType.readRights)";
+const WRITE = "the document type's file right for its company and plant (DOC_RIGHTS: write, or own on your own document)";
+
 /**
  * Files of documents (MR, RFQ, PO) and of a company (its logo). Each route checks the document's own rights for its
- * company and plant (DOC_RIGHTS: the type's read right to list and download, its write right, or the own-document
- * right, to add and remove) or the company's settings_manage, so no single right is named on the routes.
+ * company and plant (its type's read rights, DocumentType.readRights, to list and download; DOC_RIGHTS: its write
+ * right, or the own-document right, to add and remove) or the company's settings_manage, so no single right is named
+ * on the routes: they say so with @RightInService.
  */
 @Controller('admin')
 export class FilesController {
@@ -24,12 +29,14 @@ export class FilesController {
   }
 
   @Get('documents/:id/files')
+  @RightInService(READ)
   async list(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Files', await this.run(who, (ctx) => this.files.list(ctx, who, id)));
   }
 
   /** multipart/form-data with one "file" */
   @Post('documents/:id/files')
+  @RightInService(WRITE)
   @UseInterceptors(FileInterceptor('file', READ_LIMIT))
   async attach(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Upload | undefined) {
     return ok('File attached', await this.run(who, (ctx) => this.files.attach(ctx, who, id, file)));
@@ -44,6 +51,7 @@ export class FilesController {
   }
 
   @Get('files/:fileId')
+  @RightInService(`${READ}; a company's own file (its logo): anyone signed in`)
   async download(@Auth() who: Principal, @Param('fileId', ParseUUIDPipe) fileId: string, @Res() res: Response) {
     const { file, content } = await this.run(who, (ctx) => this.files.content(ctx, who, fileId));
     res.setHeader('Content-Type', file.mimeType);
@@ -54,6 +62,7 @@ export class FilesController {
   }
 
   @Delete('files/:fileId')
+  @RightInService(`${WRITE}; a company's own file: settings_manage for the company`)
   async remove(@Auth() who: Principal, @Param('fileId', ParseUUIDPipe) fileId: string) {
     const { removed, storageKey } = await this.run(who, (ctx) => this.files.remove(ctx, who, fileId));
     await this.files.purge(storageKey);

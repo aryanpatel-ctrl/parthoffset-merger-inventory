@@ -42,7 +42,7 @@ const ROLES: Record<string, string[]> = {
 
 export const registerTestJob = (app: INestApplication) => {
   const types = app.get(DocumentTypeRegistry);
-  if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
+  if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'JC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
 };
 
 export const buyingSetup = async (app: INestApplication, owner: Pool, http: () => supertest.Agent) => {

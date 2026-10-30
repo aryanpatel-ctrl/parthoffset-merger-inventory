@@ -1,24 +1,27 @@
 import { eq } from 'drizzle-orm';
-import { assertCan, can, Principal } from '../core/authz/authz';
+import { can, Principal } from '../core/authz/authz';
+import { DocumentService } from '../core/documents/documents.service';
 import { DomainError } from '../core/domain-error';
 import { Ctx } from '../db/db.service';
 import { documents } from '../db/schema';
 
 /**
- * Who may see a document's messages (and, for the types that keep files, its files), and add or remove its files:
- * the rights of the document's own type, for its company and plant (the current app's attachment rights). `read`: any
- * of them; `own`: a right that is enough on a document one made oneself (an MR's requester with
+ * The documents whose messages are shown (and, for the types that keep files, their files), and who may add or
+ * remove their files: the rights of the document's own type, for its company and plant (the current app's attachment
+ * rights). Who may READ them (list the messages and files, download a file) is the type's read rights, named where
+ * the type is registered (DocumentType.readRights): one list for its history, flow, messages and files. `write`: the
+ * right to add and remove files; `own`: a right that is enough on a document one made oneself (an MR's requester with
  * materialRequisition_create)
  */
-export const DOC_RIGHTS: Record<string, { read: string[]; write: string; own?: string }> = {
-  MR: { read: ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'], write: 'materialRequisition_update', own: 'materialRequisition_create' },
-  RFQ: { read: ['rfq_read'], write: 'rfq_create' },
-  QR: { read: ['quotationReview_read'], write: 'quotationReview_approve' },
-  PO: { read: ['purchaseOrder_read'], write: 'purchaseOrder_update' },
-  GRN: { read: ['grn_read'], write: 'grn_create' },
-  PRET: { read: ['purchaseReturn_read'], write: 'purchaseReturn_update' },
-  DN: { read: ['debitNote_read'], write: 'debitNote_settle' },
-  AW: { read: ['artWork_read'], write: 'artWork_update' },
+export const DOC_RIGHTS: Record<string, { write: string; own?: string }> = {
+  MR: { write: 'materialRequisition_update', own: 'materialRequisition_create' },
+  RFQ: { write: 'rfq_create' },
+  QR: { write: 'quotationReview_approve' },
+  PO: { write: 'purchaseOrder_update' },
+  GRN: { write: 'grn_create' },
+  PRET: { write: 'purchaseReturn_update' },
+  DN: { write: 'debitNote_settle' },
+  AW: { write: 'artWork_update' },
 };
 
 /** The documents files are kept for: the current app's attachments (MR, RFQ and PO, owner decision 2026-10-24) */
@@ -39,10 +42,10 @@ const rightsOf = (doc: DocRow) => {
   return rights;
 };
 
-export const assertRead = (who: Principal, doc: DocRow) => {
-  const { read } = rightsOf(doc);
-  const org = { companyId: doc.companyId, plantId: doc.plantId };
-  if (!read.some((r) => can(who, r, org))) assertCan(who, read[0], org, `see ${doc.number ?? 'this document'}`);
+/** Its messages and files are shown, and this user holds one of its type's read rights for its company and plant */
+export const assertRead = async (docs: DocumentService, ctx: Ctx, who: Principal, doc: DocRow): Promise<void> => {
+  rightsOf(doc);
+  await docs.assertRead(ctx, who, doc);
 };
 
 /** The full write right, or the own-document right on a document this user made */

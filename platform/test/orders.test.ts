@@ -62,7 +62,7 @@ beforeAll(async () => {
   db = app.get(DbService);
   const types = app.get(DocumentTypeRegistry);
   // A stand-in for the document a later module makes: a Job Card on an order
-  if (!types.has('JC')) types.register({ type: 'JC', label: 'Job Card', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+  if (!types.has('JC')) types.register({ type: 'JC', label: 'Job Card', numberPattern: 'JC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
   const hooks = app.get(OrderFlowHooks);
   hooks.onSobCompleted(async (_ctx, e) => { sobsCompleted.push(e); });
   hooks.onQuantityChanged(async (_ctx, e) => { quantityChanges.push(e); });

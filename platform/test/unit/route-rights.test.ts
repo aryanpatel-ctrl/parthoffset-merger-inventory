@@ -1,8 +1,14 @@
 /**
- * Every route of the users admin, sign-in and change-log views says who may call it: @Public() (login, password
- * links), @RequirePermission(right), or @SignedIn() (your own account only: who am I, log out, your sessions, your
- * password). The code is read (the TypeScript parser), so a new route without one fails here. The current app's
- * audit and report routes had no check at all; these never do.
+ * Every route of every controller in src says who may call it, with exactly one of:
+ *   @Public()                 no sign-in: login, password links, health, the public pages (the link is the key), test mode
+ *   @RequirePermission(right) a right (several: any one), then checked by the service for the record's company / plant
+ *   @SignedIn()               any signed-in user, no right (the current app's 'authenticated'): your own account, your
+ *                             own inboxes, the organisation structure
+ *   @RightInService('…')      the right depends on the record (a kind's, a document type's, an approval step's), so
+ *                             the service or the controller's helper checks the right the marker describes
+ * The code is read (the TypeScript parser), so a new route without one, or a new controller, fails here. The current
+ * app's audit and report routes had no check at all; these never do. The routes without a named right are listed
+ * here one by one: adding one is a decision, not an accident.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,51 +16,113 @@ import ts from 'typescript';
 import { describe, expect, test } from 'vitest';
 
 const SRC = path.resolve(__dirname, '..', '..', 'src');
-const CONTROLLERS = ['modules/auth/auth.controller.ts', 'modules/users/users.controller.ts', 'modules/users/roles.controller.ts',
-  'modules/users/people-masters.controller.ts', 'modules/users/audit.controller.ts'];
-const HTTP = /^(Get|Post|Put|Patch|Delete)\(/;
+const HTTP = /^(Get|Post|Put|Patch|Delete|All|Head|Options)\(/;
+const MARKER = /^(Public|RequirePermission|SignedIn|RightInService)\(/;
 
-type Route = { file: string; route: string; method: string; access: string[] };
+type Route = { file: string; controller: string; route: string; method: string; access: string[] };
 
-const routesOf = (rel: string): Route[] => {
-  const file = path.join(SRC, rel);
+const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
+  .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.ts') ? [path.join(dir, e.name)] : []));
+
+const decoratorsOf = (node: ts.Node, sf: ts.SourceFile) => (ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : []).map((d) => d.expression.getText(sf));
+
+/** Every class marked @Controller in src (in whatever file), with its path, its own markers and its routes */
+const controllers = walk(SRC).flatMap((file) => {
   const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-  const out: Route[] = [];
+  const out: { file: string; name: string; path: string; markers: string[]; routes: Route[] }[] = [];
   const visit = (node: ts.Node) => {
-    if (ts.isMethodDeclaration(node)) {
-      const decorators = (ts.getDecorators(node) ?? []).map((d) => d.expression.getText(sf));
-      const route = decorators.find((d) => HTTP.test(d));
-      if (route) out.push({ file: rel, route, method: node.name.getText(sf), access: decorators.filter((d) => /^(Public|RequirePermission|SignedIn)\(/.test(d)) });
+    if (ts.isClassDeclaration(node)) {
+      const decorators = decoratorsOf(node, sf);
+      const controller = decorators.find((d) => d.startsWith('Controller('));
+      if (controller) {
+        const rel = path.relative(SRC, file);
+        const at = `/${controller.replace(/^Controller\(|\)$/g, '').replace(/['"`]/g, '')}`;
+        const routes = node.members.filter(ts.isMethodDeclaration).flatMap((m) => {
+          const ds = decoratorsOf(m, sf);
+          const route = ds.find((d) => HTTP.test(d));
+          return route ? [{ file: rel, controller: at, route, method: m.name.getText(sf), access: ds.filter((d) => MARKER.test(d)) }] : [];
+        });
+        out.push({ file: rel, name: node.name?.text ?? '?', path: at, markers: decorators.filter((d) => MARKER.test(d)), routes });
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return out;
-};
-
-const routes = CONTROLLERS.flatMap(routesOf);
+});
+const routes = controllers.flatMap((c) => c.routes);
+const routesOf = (file: string) => routes.filter((r) => r.file === file);
+/** "SignedIn() /admin Get('org/structure')": the marker without its words, the controller's path, the route */
+const named = (r: Route) => `${(r.access[0] ?? 'none').replace(/\(.*$/s, '()')} ${r.controller} ${r.route}`;
+const byMarker = (marker: string) => routes.filter((r) => r.access[0]?.startsWith(`${marker}(`)).map(named).sort();
 
 describe('who may call each route', () => {
-  test('the controllers are read', () => {
-    expect(routes.length).toBeGreaterThan(40);
+  test('every controller in src is read, with its routes', () => {
+    const files = controllers.map((c) => c.file);
+    for (const f of ['modules/auth/auth.controller.ts', 'core/core.controller.ts', 'core/workflow/workflow.controller.ts', 'integration/files/files.controller.ts',
+      'modules/masters/production-masters.controller.ts', 'modules/process-steps/process-steps.controller.ts', 'modules/test-mode/test-mode.controller.ts']) expect(files).toContain(f);
+    // Every *.controller.ts file holds a controller (none skipped by the reading above)
+    const controllerFiles = walk(SRC).filter((f) => f.endsWith('.controller.ts')).map((f) => path.relative(SRC, f));
+    expect(controllerFiles.filter((f) => !files.includes(f))).toEqual([]);
+    expect(controllers.length).toBeGreaterThan(40);
+    expect(routes.length).toBeGreaterThan(300);
     expect(routes.find((r) => r.method === 'changes' && r.file.endsWith('audit.controller.ts'))?.access).toEqual(['RequirePermission(DELETELOGS_READ)']);
   });
 
-  test('every route has exactly one of @Public(), @RequirePermission() or @SignedIn()', () => {
+  test('no marker on a controller class: the guard would read it for every route, so each route says it itself', () => {
+    expect(controllers.filter((c) => c.markers.length).map((c) => `${c.file} ${c.name}: ${c.markers.join(', ')}`)).toEqual([]);
+  });
+
+  test('every route has exactly one of @Public(), @RequirePermission(), @SignedIn() or @RightInService()', () => {
     expect(routes.filter((r) => r.access.length !== 1).map((r) => `${r.file} ${r.route} ${r.method}: ${r.access.join(', ') || 'none'}`)).toEqual([]);
   });
 
-  test('without a right: only signing in, password links and your own account', () => {
-    const open = routes.filter((r) => !r.access[0]?.startsWith('RequirePermission')).map((r) => `${r.access[0]} ${r.route}`).sort();
-    expect(open).toEqual([
-      "Public() Post('first-time-change-password')", "Public() Post('forgot-password')", "Public() Post('login')", "Public() Post('refresh')", "Public() Post('reset-password')",
-      "SignedIn() Delete('sessions/:id')", "SignedIn() Get('me')", "SignedIn() Get('sessions')", "SignedIn() Post('change-password')", "SignedIn() Post('logout')",
-      "SignedIn() Post('logout-everywhere')",
+  test('without sign-in: signing in and password links, health, the public pages (the link is the key), test mode', () => {
+    expect(byMarker('Public')).toEqual([
+      "Public() / Get(['health', 'admin/health'])",
+      "Public() /__test Get('allocation')", "Public() /__test Get('session')", "Public() /__test Post('job-card')", "Public() /__test Post('reset')",
+      "Public() /admin/auth Post('first-time-change-password')", "Public() /admin/auth Post('forgot-password')", "Public() /admin/auth Post('login')",
+      "Public() /admin/auth Post('refresh')", "Public() /admin/auth Post('reset-password')",
+      "Public() /api/public/art-work Get(':company/:token')", "Public() /api/public/art-work Post(':company/:token/decision')",
+      "Public() /api/public/process-step Get(':company/:token')", "Public() /api/public/process-step Post(':company/:token/response')",
+      "Public() /api/public/purchase-order Get(':company/:token')", "Public() /api/public/purchase-order Get(':company/:token/pdf')",
+      "Public() /api/public/supplier-quote Get(':company/:token')", "Public() /api/public/supplier-quote Post(':company/:token/decline')",
+      "Public() /api/public/supplier-quote Post(':company/:token/quote')",
+    ].sort());
+    // Every route of a public page is public
+    expect(routes.filter((r) => r.controller.startsWith('/api/public') && r.access[0] !== 'Public()').map(named)).toEqual([]);
+  });
+
+  test('signed in, no right: your own account, your own inboxes (notifications, approvals waiting for you), the organisation structure', () => {
+    expect(byMarker('SignedIn')).toEqual([
+      "SignedIn() /admin Get('approvals/inbox')", "SignedIn() /admin Get('org/structure')",
+      "SignedIn() /admin/auth Delete('sessions/:id')", "SignedIn() /admin/auth Get('me')", "SignedIn() /admin/auth Get('sessions')",
+      "SignedIn() /admin/auth Post('change-password')", "SignedIn() /admin/auth Post('logout')", "SignedIn() /admin/auth Post('logout-everywhere')",
+      "SignedIn() /admin/notification Get('unread-count')", "SignedIn() /admin/notification Get()", "SignedIn() /admin/notification Patch(':id/read')",
+      "SignedIn() /admin/notification Patch('read-all')",
     ].sort());
   });
 
-  test("a record's change history in the core needs audit_read", () => {
-    const core = routesOf('core/core.controller.ts').find((r) => r.route === "Get('documents/:id/changes')");
-    expect(core?.access).toEqual(["RequirePermission('audit_read')"]);
+  test('a right that depends on the record, checked by the service: a kind\'s (options, tools, process steps), a document type\'s, an approval step\'s', () => {
+    const steps = ['Get()', "Get(':id')", "Get(':id/flow')", "Patch(':id')", 'Post()', "Post(':id/cancel')", "Post(':id/designer-action')", "Post(':id/done')",
+      "Post(':id/make-new')", "Post(':id/register-tool')", "Post(':id/reinstate')", "Post(':id/reuse')", "Post(':id/send')"].map((r) => `RightInService() /admin/process-steps ${r}`);
+    const options = ['Get()', "Get(':id')", "Patch(':id')", 'Post()', "Post(':id/status')"].map((r) => `RightInService() /admin/process-options ${r}`);
+    const tools = ["Get('tools')", "Get('tools/:id')", "Patch('tools/:id')", "Post('tools')", "Post('tools/:id/status')"].map((r) => `RightInService() /admin ${r}`);
+    const documents = ["Get('documents/:id/changes')", "Get('documents/:id/flow')", "Get('documents/:id/messages')", "Get('documents/:id/files')", "Post('documents/:id/files')",
+      "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')"].map((r) => `RightInService() /admin ${r}`);
+    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents].sort());
+    // Each says what is checked: words, or a constant holding them
+    expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
+  });
+
+  test("a record's change history: the document's readers, or audit_read for the whole tenant; its flow: its readers; settings and the user pickers: their rights", () => {
+    const core = routesOf('core/core.controller.ts');
+    expect(core.find((r) => r.route === "Get('documents/:id/changes')")?.access).toEqual([
+      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")',
+    ]);
+    expect(core.find((r) => r.route === "Get('documents/:id/flow')")?.access).toEqual(['RightInService("the document type\'s read right for its company and plant (DocumentType.readRights)")']);
+    expect(core.find((r) => r.route === "Get('settings/:key')")?.access).toEqual(["RequirePermission('settings_read')"]);
+    expect(routesOf('modules/inventory/reorder.controller.ts').find((r) => r.route === "Get('projected')")?.access).toEqual(['RequirePermission(PROJECTED_READERS)']);
+    expect(routesOf('modules/users/users.controller.ts').find((r) => r.route === "Get('pick')")?.access).toEqual(["RequirePermission('user_pick')"]);
   });
 });

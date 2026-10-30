@@ -2,8 +2,9 @@
  * Who changed what, over HTTP: the change documents by user, document type, document, action and local days, a page
  * at a time; one change; the document types; counts. Every route needs deletelogs_read (the current app's Audit Logs
  * right): your own changes; everyone's with audit_read for the whole tenant (never a role's name); a record's history
- * in the core with audit_read. An impersonating administrator is named on the changes made meanwhile; reading never
- * writes; another company's changes are never seen.
+ * in the core with audit_read (a business document's readers read its own: test/document-history.test.ts). An
+ * impersonating administrator is named on the changes made meanwhile; reading never writes; another company's changes
+ * are never seen.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';

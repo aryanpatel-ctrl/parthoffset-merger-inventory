@@ -7,7 +7,7 @@ import { MastersModule } from '../masters/masters.module';
 import { JobSheetHooks } from '../production/job-sheet-hooks';
 import { ProductionModule } from '../production/production.module';
 import { SalesModule } from '../sales/sales.module';
-import { OPEN_STATUSES } from './domain/process-step-rules';
+import { OPEN_STATUSES, STEP_READ_RIGHTS, stepRight } from './domain/process-step-rules';
 import { ProcessStepLinksService } from './process-step-links.service';
 import { ProcessStepsController, PublicProcessStepController } from './process-steps.controller';
 import { ProcessStepsService, PS, PS_LINK_DAYS } from './process-steps.service';
@@ -42,6 +42,9 @@ export class ProcessStepsModule implements OnModuleInit {
     this.types.register({
       type: PS,
       label: 'Process step',
+      // Each step is read with its own kind's right (the current app's five screens): a die drawing with dieDrawing_read
+      readRights: STEP_READ_RIGHTS,
+      readRightsOf: async (ctx, id) => [stepRight((await this.steps.head(ctx, id)).kind, 'read')],
       numberPattern: 'PS-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'pending',

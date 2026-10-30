@@ -54,10 +54,14 @@ test('organisation: a clerk without the right is refused; the admin builds compa
     .toEqual([['ACME', [['AHD', ['STORE']]]]]);
 });
 
-test('settings: read by anyone signed in, set only with the right, value checked', async () => {
+test('settings: read with settings_read (the current app\'s inventorySettings_read), set only with settings_manage, value checked', async () => {
+  const refused = await http().get('/admin/settings/mr_review_required').set('Authorization', `Bearer ${clerk}`);
+  expect([refused.status, refused.body]).toEqual([403, { status: false, message: 'You do not have the right to do this (settings_read)' }]);
+  await owner.query(`update roles set permissions = '{settings_read}' where name = 'Store clerk'`);
   const read = await http().get('/admin/settings/mr_review_required').set('Authorization', `Bearer ${clerk}`);
   expect(read.body).toEqual({ status: true, message: 'Setting', data: { value: true, from: 'default' } });
   expect((await http().put('/admin/settings/mr_review_required').set('Authorization', `Bearer ${clerk}`).send({ value: false })).status).toBe(403);
+  await owner.query(`update roles set permissions = '{}' where name = 'Store clerk'`);
   const bad = await http().put('/admin/settings/mr_review_required').set('Authorization', `Bearer ${admin}`).send({ value: 'no' });
   expect(bad.status).toBe(422);
   const set = await http().put('/admin/settings/mr_review_required').set('Authorization', `Bearer ${admin}`).send({ value: false });

@@ -33,6 +33,7 @@ export class DispatchModule implements OnModuleInit {
     this.types.register({
       type: DSP,
       label: 'Dispatch',
+      readRights: ['dispatch_read'],
       numberPattern: 'DSP-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',

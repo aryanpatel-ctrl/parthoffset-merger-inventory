@@ -30,10 +30,12 @@ const own = (module: string, base: string, label: string): RightDef => ({ key: `
 export const RIGHTS: RightDef[] = [
   ...rights('Administration', [
     ['org_manage', 'Manage companies, plants and storage locations'],
+    ['settings_read', 'See settings'],
     ['settings_manage', 'Change settings'],
     ['workflow_manage', 'Set approval rules'],
     ['access_manage', "Give and take away roles and a user's own extra or revoked rights (only rights you hold yourself)"],
     ['user_read', 'See users and their sessions'],
+    ['user_pick', 'Pick users in forms: the names of active users'],
     ['user_create', 'Create users'],
     ['user_update', 'Edit users, deactivate them, set temporary passwords, end their sessions'],
     ['user_impersonate', 'Act as another user (never one with rights you do not hold)'],
@@ -47,7 +49,7 @@ export const RIGHTS: RightDef[] = [
     ['designation_create', 'Create designations'],
     ['designation_update', 'Edit and deactivate designations'],
     ['deletelogs_read', 'Open Audit Logs: who changed what, your own changes'],
-    ['audit_read', "Everyone's changes in Audit Logs (with deletelogs_read), a record's change history and the counts, for the whole tenant"],
+    ['audit_read', "Everyone's changes in Audit Logs (with deletelogs_read), every record's change history and the counts, for the whole tenant (a document's readers see its own history without it)"],
     ['messageLog_read', 'See the whole message log (every email and WhatsApp sent, not sent and why) and export it'],
   ]),
   ...rights('Masters', [
