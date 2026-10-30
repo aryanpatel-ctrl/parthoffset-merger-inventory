@@ -8,12 +8,14 @@ import { CLOSED_REORDER } from './procurement-quantities.service';
 
 /** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */
 export const USABLE_KINDS = ['store', 'production'];
-/** MR statuses whose job lines hold a reservation (a held line keeps it; a rejected line drops it) */
+/** MR statuses whose approved job lines hold a reservation (an MR still in review may have some lines approved) */
 const RESERVING_STATUSES = ['pending_approval', 'under_review', 'approved'];
 
 /**
  * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant goes
- * to the open job MR lines oldest submission first; the rest is free. Anything that takes usable stock out (scrap,
+ * to the approved, open job MR lines by the date the job needs it (the MR's required-by; none: after the dated ones),
+ * then by approval time, as SAP / Dynamics 365 allocate by requirement date; a line not approved (pending, held,
+ * rejected) reserves nothing. The rest is free. Anything that takes usable stock out (scrap,
  * a transfer to quarantine, a count difference, an issue without an MR) may take only free stock; an issue for an MR
  * line may also take that line's own reservation (as agreed for the current app on 2026-10-24).
  */
@@ -26,7 +28,7 @@ export class ReservationService {
     return Number(res.rows[0].q);
   }
 
-  /** Open job MR lines of the item at the plant, oldest submission first, with what each still needs */
+  /** Approved open job MR lines of the item at the plant, in reservation order, with what each still needs */
   async demands(ctx: Ctx, itemId: string, plantId: string) {
     // What the line's re-order MRs cover is derived from their lines (the original line is never edited)
     const res = await ctx.tx.execute<{ line_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
@@ -40,8 +42,8 @@ export class ReservationService {
         where c.parent_line_id = l.id and cm.mr_type = 'reorder' and cd.status not in ${CLOSED_REORDER} and c.decision <> 'rejected'
       ) cover on true
       where l.item_id = ${itemId} and m.plant_id = ${plantId} and m.mr_type in ('job', 'supplementary')
-        and d.status in ${RESERVING_STATUSES} and l.decision <> 'rejected'
-      order by m.submitted_at, m.id, l.line_no`);
+        and d.status in ${RESERVING_STATUSES} and l.decision = 'approved'
+      order by m.required_by nulls last, l.decided_at, m.id, l.line_no`);
     return res.rows.map((r) => ({
       lineId: r.line_id,
       number: r.number,

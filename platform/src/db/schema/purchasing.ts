@@ -25,7 +25,7 @@ export const materialRequisitions = pgTable('material_requisitions', {
   requiredBy: date('required_by'),
   remarks: text('remarks'),
   requestedBy: uuid('requested_by'),
-  // When it last went for review: its reservation queue position (oldest first)
+  // When it last went for review
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -134,30 +134,42 @@ describe('making and editing an MR', () => {
 });
 
 describe('reservations', () => {
-  test('usable stock goes to job MRs oldest first; advance MRs and drafts reserve nothing; quarantine stock is not usable', async () => {
+  test('approved job MR lines reserve, by the date the job needs it, then approval time; pending, held, advance and draft lines reserve nothing; quarantine stock is not usable', async () => {
     await stock(1000);
     await stock(300, t.qc, { stockType: 'quality' });
-    const a = await raise({ jobDocId: await job(), lines: [paperLine(600)] });
-    const b = await raise({ jobDocId: await job(), lines: [paperLine(700)] });
+    const day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const a = await raise({ jobDocId: await job(), requiredBy: day(10), lines: [paperLine(600)] });
+    const b = await raise({ jobDocId: await job(), requiredBy: day(3), lines: [paperLine(700)] });
+    const c = await raise({ jobDocId: await job(), lines: [paperLine(200)] });
+    const held = await raise({ jobDocId: await job(), requiredBy: day(1), lines: [paperLine(100)] });
     const adv = await raise({ mrType: 'advance', purpose: 'bulk rate this month', lines: [paperLine(500)] });
-    await submit(a.id);
-    await submit(b.id);
-    await submit(adv.id);
+    for (const mr of [a, b, c, held, adv]) await submit(mr.id);
     const draft = await raise({ jobDocId: await job(), lines: [paperLine(50)] });
-    expect((await figures(a.id))[0]).toEqual({ stillToIssue: 600, reserved: 600, free: 0, available: 600, short: 0, inRfq: 0, onOrder: 0, toRfq: 0 });
-    expect((await figures(b.id))[0]).toMatchObject({ reserved: 400, free: 0, available: 400, short: 300, toRfq: 300 });
+    // Submitted, not approved yet: nothing reserved
+    expect((await figures(a.id))[0]).toMatchObject({ reserved: 0, free: 1000 });
+    // Approved first, needed later: A gets what B (needed sooner) leaves; C (no date) after both
+    await review(a.id, [{ lineId: a.lines[0].id, decision: 'approve' }]);
+    expect((await figures(a.id))[0]).toMatchObject({ reserved: 600, free: 400 });
+    await review(b.id, [{ lineId: b.lines[0].id, decision: 'approve' }]);
+    await review(c.id, [{ lineId: c.lines[0].id, decision: 'approve' }]);
+    await review(held.id, [{ lineId: held.lines[0].id, decision: 'hold' }]);
+    expect((await figures(b.id))[0]).toMatchObject({ stillToIssue: 700, reserved: 700, short: 0 });
+    expect((await figures(a.id))[0]).toMatchObject({ reserved: 300, free: 0, available: 300, short: 300 });
+    expect((await figures(c.id))[0]).toMatchObject({ reserved: 0, short: 200 });
+    expect((await figures(held.id))[0]).toMatchObject({ reserved: 0 });
     // An advance purchase buys its full quantity
     expect((await figures(adv.id))[0]).toMatchObject({ reserved: 0, available: 0, short: 500, toRfq: 500 });
     expect((await figures(draft.id))[0]).toMatchObject({ reserved: 0, free: 0, toRfq: 50 });
   });
-
   test('outflows take only free stock (the refusal names the MRs); an issue may take its own line\'s reservation', async () => {
     await stock(1000);
     const a = await raise({ jobDocId: await job(), lines: [paperLine(600)] });
     const b = await raise({ jobDocId: await job(), lines: [paperLine(300)] });
-    await submit(a.id);
-    await submit(b.id);
-    // 100 free
+    const pending = await raise({ jobDocId: await job(), lines: [paperLine(50)] });
+    for (const mr of [a, b, pending]) await submit(mr.id);
+    await review(a.id, [{ lineId: a.lines[0].id, decision: 'approve' }]);
+    await review(b.id, [{ lineId: b.lines[0].id, decision: 'approve' }]);
+    // 100 free (the pending MR reserves nothing)
     const scrap = (quantity: number) => inT((ctx) => ledger.post(ctx, { lines: [{ movementType: 'scrap', itemId: t.paper, storageLocationId: t.store, quantity }] }));
     expect(await refusal(scrap(150))).toBe(`Only 100 Sheets of Art Card - 300 GSM - ITC can be taken here: 900 Sheets are reserved for ${a.number}, ${b.number}`);
     await scrap(100);
@@ -166,12 +178,11 @@ describe('reservations', () => {
     expect(await refusal(move(t.qc, 10))).toMatch(/^Only 0 Sheets .* reserved for/);
     await move(t.floor, 200);
 
-    await review(a.id, [{ lineId: a.lines[0].id, decision: 'approve' }]);
     const issue = (mrId: string, lineId: string, quantity: number, from = t.store) => inT(async (ctx) => mrs.issue(ctx, { mrId, lineId, storageLocationId: from, quantity }, await who('ravi')), 'ravi');
     const done = await issue(a.id, a.lines[0].id, 600);
     expect(done.mr.lines[0]).toMatchObject({ issuedQty: 600, stillToIssue: 0 });
-    // B is still waiting for review: its line can't be issued yet
-    expect(await refusal(issue(b.id, b.lines[0].id, 10))).toBe(`${b.number} is pending approval: stock is issued to an approved MR`);
+    // Still waiting for review: its line can't be issued yet
+    expect(await refusal(issue(pending.id, pending.lines[0].id, 10))).toBe(`${pending.number} is pending approval: stock is issued to an approved MR`);
     expect(await refusal(issue(a.id, a.lines[0].id, 1))).toBe('Line 1 needs only 0 Sheets more (1 asked)');
     expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
   });
