@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
-import { companies, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
+import { companies, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
@@ -319,6 +319,37 @@ export class RfqService {
       lines.push({ rfqLineId: line.id, lineNo: line.lineNo, itemName: line.itemName, quantity: line.quantity, uom: line.uom, offers: offers.map((o) => ({ ...o, lowest: o.taxablePerStockUnit === lowest })) });
     }
     return { rfq: { id: rfq.id, number: rfq.number, paymentTerms: rfq.paymentTerms }, lines };
+  }
+
+  /**
+   * An MR line's earlier quotes that still hold (current, valid today, from a supplier still invited, on an RFQ not
+   * cancelled), cheapest per stock unit first: what the buyer sees when buying the line again, e.g. after its PO was
+   * cancelled (SAP keeps the earlier source on the requisition as a suggestion)
+   */
+  async earlierQuotes(ctx: Ctx, mrLineId: string, actor?: Principal) {
+    const [line] = await ctx.tx.select({ plantId: materialRequisitions.plantId, companyId: materialRequisitions.companyId }).from(mrLines)
+      .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).where(eq(mrLines.id, mrLineId)).limit(1);
+    if (!line) throw new DomainError('MR line not found', 404);
+    if (actor) assertCan(actor, 'rfq_read', line, 'see the earlier quotes');
+    const today = await this.today(ctx, line.companyId);
+    const asked = await ctx.tx.select({ rfqId: rfqLines.rfqId, rfqLineId: rfqLines.id }).from(rfqLines)
+      .innerJoin(documents, eq(documents.id, rfqLines.rfqId)).where(and(eq(rfqLines.mrLineId, mrLineId), notInArray(documents.status, ['draft', 'cancelled'])));
+    const out = [];
+    for (const a of asked) {
+      const rfq = await this.get(ctx, a.rfqId);
+      const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
+      const invited = new Set(rfq.suppliers.filter((s) => s.status === 'invited').map((s) => s.supplierId));
+      for (const q of rfq.quotes.filter((x) => x.status === 'current' && invited.has(x.supplierId) && (x.validUntil as string) >= today)) {
+        const ql = q.lines.find((x) => x.rfqLineId === a.rfqLineId);
+        if (!ql) continue;
+        out.push({
+          rfqId: rfq.id, rfqNumber: rfq.number, quoteId: q.id, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate,
+          discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent, deliveryDays: ql.deliveryDays, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
+          taxablePerStockUnit: roundTo(ql.taxableAmount / (await this.items.toStockUnits(ctx, rl.itemId, ql.quantity, ql.uom)), 6), stockUom: rl.uom,
+        });
+      }
+    }
+    return out.sort((x, y) => x.taxablePerStockUnit - y.taxablePerStockUnit || x.supplierName.localeCompare(y.supplierName));
   }
 
   /** The buyer's last step: the quotes go to the reviewer, who chooses the supplier. The RFQ takes no more quotes */

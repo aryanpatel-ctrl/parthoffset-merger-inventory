@@ -32,6 +32,13 @@ export class RfqController {
     return ok('RFQ saved as draft', await this.run(who, (ctx) => this.rfqs.create(ctx, body || {}, who)));
   }
 
+  /** An MR line's earlier quotes that still hold, for buying it again (e.g. after its PO was cancelled) */
+  @Get('earlier-quotes/:mrLineId')
+  @RequirePermission('rfq_read')
+  async earlierQuotes(@Auth() who: Principal, @Param('mrLineId', ParseUUIDPipe) mrLineId: string) {
+    return ok('Earlier quotes', await this.run(who, (ctx) => this.rfqs.earlierQuotes(ctx, mrLineId, who)));
+  }
+
   @Get(':id')
   @RequirePermission('rfq_read')
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {

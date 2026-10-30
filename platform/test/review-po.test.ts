@@ -165,6 +165,22 @@ describe('purchase orders', () => {
     expect(history.map((h) => [changes(h)[0].to, h.reason])).toEqual([[true, 'client payment pending'], [false, 'payment received'], [true, 'client payment pending'], [false, null]]);
   });
 
+  test('a PO cancelled: the need goes back to the MR, and the line\'s earlier quotes that still hold are offered for buying again', async () => {
+    const { mr, review, paper } = await toReview();
+    await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
+    const { poIds } = await sendForPo(review.id);
+    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    expect((await mrFigures(mr.id))[0]).toEqual([0, 0, 3000]);
+    const earlier = async (by = 'nita') => http().get(`/admin/rfqs/earlier-quotes/${mr.lines[0].id}`).set('Authorization', `Bearer ${s.t.users[by].token}`);
+    const offered = (await earlier()).body.data;
+    expect(offered.map((o: { supplierName: string; rate: number; uom: string; taxablePerStockUnit: number }) => [o.supplierName, o.rate, o.uom, o.taxablePerStockUnit])).toEqual([['Shree Paper Mart', 9, 'Sheets', 9], ['Gujarat Board House', 9.2, 'Sheets', 9.2]]);
+    expect(offered[0]).toMatchObject({ rfqNumber: expect.stringMatching(/^RFQ-/), validUntil: inDays(10), quantity: 3000, gstPercent: 12 });
+    // A quote no longer valid is not offered
+    await owner.query(`update quotes set valid_until = $1 where supplier_id = $2`, [inDays(-1), s.t.mumbai]);
+    expect((await earlier()).body.data.map((o: { supplierName: string }) => o.supplierName)).toEqual(['Gujarat Board House']);
+    expect((await earlier('ravi')).status).toBe(403);
+  });
+
   test('cancelled while held: the hold ends with it and the need goes back to the MR; nothing is left to hold or resume', async () => {
     const { mr, poId } = await draftPo();
     await hold(poId, 'client payment pending');
