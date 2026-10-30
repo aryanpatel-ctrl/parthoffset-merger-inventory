@@ -1,5 +1,7 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
+import { SettingsService } from '../../core/settings/settings.service';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { MastersModule } from '../masters/masters.module';
 import { InventoryController } from './inventory.controller';
@@ -12,7 +14,7 @@ import { PO, PoService } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
 import { QR, QuotationReviewService } from './quotation-review.service';
 import { ReservationService } from './reservation.service';
-import { MATDOC, StockLedgerService } from './stock-ledger.service';
+import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
 import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
 import { DebitNoteService, DN } from './debit-note.service';
 import { GRN, GrnService } from './grn.service';
@@ -29,9 +31,12 @@ import { PRET, PurchaseReturnService } from './purchase-return.service';
   exports: [StockLedgerService, ReservationService, MrService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry) {}
+  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
 
   onModuleInit(): void {
+    this.settings.define({
+      key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
+    });
     // Material documents never block the documents they came from: their stock is handled by those documents
     // (cancelling a GRN reverses its posting)
     this.types.register({

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../core/authz/authz';
+import { SettingsService } from '../../core/settings/settings.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
@@ -9,10 +10,12 @@ import { companies, items, materialDocuments, plants, stockBalances, stockMoveme
 import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { movementTypeOf, roundTo, StockType, stockTypeOf } from './domain/movement-types';
-import { localToday, postingMoment } from './domain/posting-date';
+import { localToday, openPeriodFrom, postingMoment } from './domain/posting-date';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
 
 export const MATDOC = 'MATDOC';
+/** Setting: how many months before this one stock may still be posted in (0: this month only) */
+export const OPEN_MONTHS_BACK = 'stock.open_months_back';
 
 export interface PostingLine {
   movementType: string;
@@ -59,7 +62,18 @@ export class StockLedgerService {
     private readonly items: ItemsService,
     private readonly docs: DocumentService,
     private readonly reservations: ReservationService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /**
+   * The first day stock may be posted on in a company: its open periods are this month and the `stock.open_months_back`
+   * months before it (default 1, SAP's current and previous period)
+   */
+  async openFrom(ctx: Ctx, companyId: string): Promise<string> {
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
+    const { value } = await this.settings.get<number>(ctx, OPEN_MONTHS_BACK, { companyId });
+    return openPeriodFrom(localToday(company.timeZone), value);
+  }
 
   /**
    * Post a material document. `forMrLineId`: an issue to that MR line, which may also take the line's own reservation
@@ -114,7 +128,7 @@ export class StockLedgerService {
     }
 
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId as string));
-    const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone);
+    const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone, new Date(), await this.openFrom(ctx, companyId as string));
     const today = postingDate === localToday(company.timeZone);
     return this.write(ctx, { legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today, input, forMrLineId: options.forMrLineId });
   }

@@ -133,12 +133,22 @@ export class GrnService {
     return out;
   }
 
+  /**
+   * The header, checked. The receipt date: not in the future, not before the PO was sent (goods come against a sent
+   * order), not in a closed stock period
+   */
   private async header(ctx: Ctx, po: Po, input: GrnInput) {
     const location = await this.storeOf(ctx, input.storageLocationId, po.plantId);
-    const today = await this.today(ctx, po.companyId);
+    const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, po.companyId));
+    const today = localToday(c.timeZone);
+    const receiptDate = this.date(input.receiptDate, 'The receipt date', today) ?? today;
+    const sentOn = po.sentAt ? localToday(c.timeZone, new Date(po.sentAt)) : null;
+    if (sentOn && receiptDate < sentOn) throw new DomainError(`The receipt date ${receiptDate} is before ${po.number} was sent (${sentOn}): goods are received against a sent order; check the date on the challan`, 422);
+    const openFrom = await this.ledger.openFrom(ctx, po.companyId);
+    if (receiptDate < openFrom) throw new DomainError(`The receipt date ${receiptDate} is in a closed stock period (open from ${openFrom})`, 422);
     return {
       storageLocationId: location.id,
-      receiptDate: this.date(input.receiptDate, 'The receipt date', today) ?? today,
+      receiptDate,
       challanNo: input.challanNo?.trim() || null,
       challanDate: this.date(input.challanDate, 'The challan date', today),
       vehicleNo: input.vehicleNo?.trim() || null,

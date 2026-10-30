@@ -11,8 +11,9 @@ import { AccessService } from '../src/core/authz/access.service';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
 import { Ctx, DbService } from '../src/db/db.service';
-import { localToday } from '../src/modules/inventory/domain/posting-date';
-import { PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { localToday, openPeriodFrom } from '../src/modules/inventory/domain/posting-date';
+import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { startApp } from './helpers';
 
@@ -128,6 +129,18 @@ describe('back-dated postings', () => {
   test('an issue before any stock existed is refused, even though there is stock now', async () => {
     await opening(100, 10);
     expect(await refusal(issue(10, {}, daysAgo(2)))).toMatch(/Not enough stock of .* 0 Sheets there, 10 needed/);
+  });
+
+  test('stock is posted only in open periods: this month and the one before by default; a company may keep more or fewer open', async () => {
+    const from = openPeriodFrom(localToday('Asia/Kolkata'), 1);
+    const dayBefore = localToday('UTC', new Date(Date.parse(`${from}T00:00:00Z`) - 864e5));
+    expect(await inT((ctx) => ledger.openFrom(ctx, t.companyId))).toBe(from);
+    expect(await refusal(opening(100, 10, {}, dayBefore))).toBe(`Stock can't be posted on ${dayBefore}: that stock period is closed (open from ${from})`);
+    expect(await opening(100, 10, {}, from)).toMatchObject({ postingDate: from });
+    await inT((ctx) => app.get(SettingsService).set(ctx, OPEN_MONTHS_BACK, 2, { companyId: t.companyId }));
+    expect(await opening(100, 10, {}, dayBefore)).toMatchObject({ postingDate: dayBefore });
+    await inT((ctx) => app.get(SettingsService).set(ctx, OPEN_MONTHS_BACK, 0, { companyId: t.companyId }));
+    expect(await refusal(opening(100, 10, {}, from))).toMatch(/that stock period is closed \(open from \d{4}-\d{2}-01\)$/);
   });
 });
 

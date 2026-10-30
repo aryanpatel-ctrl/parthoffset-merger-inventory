@@ -3,7 +3,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { movementTypeOf, roundTo, stockTypeOf } from '../../src/modules/inventory/domain/movement-types';
-import { endOfLocalDay, localToday, postingMoment } from '../../src/modules/inventory/domain/posting-date';
+import { endOfLocalDay, localToday, openPeriodFrom, postingMoment } from '../../src/modules/inventory/domain/posting-date';
 
 describe('posting dates', () => {
   const now = new Date('2026-10-30T20:00:00Z'); // 31 Oct 01:30 in India, still 30 Oct in UTC
@@ -22,6 +22,12 @@ describe('posting dates', () => {
   test('a future date or a non-date is refused', () => {
     expect(() => postingMoment('2026-11-01', 'Asia/Kolkata', now)).toThrow("Stock can't be posted on a future date (2026-11-01)");
     expect(() => postingMoment('31-10-2026', 'Asia/Kolkata', now)).toThrow('Posting date is a date like');
+  });
+
+  test('open stock periods: this month and the months back the company keeps open; earlier is refused', () => {
+    expect([openPeriodFrom('2026-10-31', 1), openPeriodFrom('2026-01-15', 1), openPeriodFrom('2026-03-31', 0), openPeriodFrom('2026-01-15', 12)]).toEqual(['2026-09-01', '2025-12-01', '2026-03-01', '2025-01-01']);
+    expect(postingMoment('2026-09-01', 'Asia/Kolkata', now, '2026-09-01').postingDate).toBe('2026-09-01');
+    expect(() => postingMoment('2026-08-31', 'Asia/Kolkata', now, '2026-09-01')).toThrow("Stock can't be posted on 2026-08-31: that stock period is closed (open from 2026-09-01)");
   });
 });
 

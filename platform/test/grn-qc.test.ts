@@ -16,7 +16,7 @@ import { MrService } from '../src/modules/inventory/mr.service';
 import { PoService } from '../src/modules/inventory/po.service';
 import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
-import { buyingSetup, refusal, registerTestJob } from './fixtures/purchasing';
+import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -64,6 +64,8 @@ describe('GRN', () => {
     expect(await refusal(create({ ...base, lines: [{ poLineId: line.id, quantity: 6 }, { poLineId: line.id, quantity: 1 }] }))).toBe('Line 2 repeats line 1 (the same PO line): change the quantity there instead');
     expect(await refusal(create({ ...base, lines: [{ poLineId: s.t.paper, quantity: 6 }] }))).toBe(`Line 1 is not a line of ${sent.number}`);
     expect(await refusal(create({ ...base, receiptDate: '2999-01-01' }))).toBe("The receipt date can't be in the future (2999-01-01)");
+    // Not before the PO was sent (today here)
+    expect(await refusal(create({ ...base, receiptDate: inDays(-1) }))).toBe(`The receipt date ${inDays(-1)} is before ${sent.number} was sent (${inDays(0)}): goods are received against a sent order; check the date on the challan`);
     // A draft GRN on the PO: the PO can't be cancelled under it; once it is cancelled, the PO can, and then takes no GRN
     const draft = await create(base);
     expect(draft).toMatchObject({ number: expect.stringMatching(/^GRN-\d{4}-0001$/), status: 'draft', poNumber: sent.number });
