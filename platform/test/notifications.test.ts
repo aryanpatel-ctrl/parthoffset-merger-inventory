@@ -3,7 +3,8 @@
  * reaches the designer who sent the version (the current app's words), once per event; a vendor opening and
  * answering a process step reaches its designer; a supplier's quote or decline the RFQ's maker; nobody to name (an
  * inactive user) goes to the Super Admins. Unread count, mark read, mark all read: each user only their own; a Super
- * Admin, as the current app, sees and marks everyone's, or one user's; reading never writes; another company sees none.
+ * Admin, as the current app, sees everyone's, or one user's, and marks one of them read, but mark all read marks only
+ * their own (owner decision 2026-10-30); reading never writes; another company sees none.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -176,7 +177,7 @@ describe('fed from business events', () => {
     ]);
   });
 
-  test('a supplier\'s quote reaches the RFQ\'s maker; nobody to name goes to the Super Admins; a Super Admin sees and marks everyone\'s', async () => {
+  test('a supplier\'s quote reaches the RFQ\'s maker; nobody to name goes to the Super Admins; a Super Admin sees everyone\'s, marks one, but marks all read only of their own', async () => {
     const rfq = randomUUID();
     await inT((ctx) => app.get(DocumentService).register(ctx, { id: rfq, docType: 'RFQ', companyId: t.companyId, plantId: t.ahd }), 'buyer');
     await sentRfq(rfq);
@@ -206,12 +207,31 @@ describe('fed from business events', () => {
     expect((await list('admin', `?userId=${t.users.buyer.id}`)).message).toBe('Only a Super Admin sees other users\' notifications');
     expect((await list('admin', `?userFilter=${t.users.buyer.id}`)).message).toBe('Only a Super Admin sees other users\' notifications');
     expect((await list('admin', '?userId=nobody')).message).toBe('Not a valid user id: nobody');
-    // Another user can't mark the buyer's; the Super Admin marks what they see (the buyer's, then everything left)
+    // Mark all read marks only the caller's own, a Super Admin's too (owner decision 2026-10-30): with none of their
+    // own, nothing; the buyer's and the unaddressed one stay unread
+    const unread = async () => (await owner.query(`select user_id from notifications where read_at is null order by created_at`)).rows.map((r: { user_id: string | null }) => r.user_id);
+    expect((await http().patch('/admin/notification/read-all').set(as('boss'))).body).toEqual({ status: true, message: 'All notifications marked as read', data: { marked: 0 } });
+    expect(await unread()).toEqual([t.users.buyer.id, null]);
+    // News of the Super Admin's own RFQ: mark all read takes that one alone
+    const own = randomUUID();
+    await inT((ctx) => app.get(DocumentService).register(ctx, { id: own, docType: 'RFQ', companyId: t.companyId, plantId: t.ahd }), 'boss');
+    await sentRfq(own);
+    await inT((ctx) => app.get(OutboxService).publish(ctx, { type: 'RFQ.supplier_quoted', docType: 'RFQ', docId: own, payload: { supplierName: 'Example Board Co', quoteNumber: 'QT-2026-0005', revision: 1 } }));
+    await drain();
+    expect((await list('boss', `?userId=${t.users.boss.id}&unreadOnly=true`)).data.data.map((n: { message: string }) => n.message)).toEqual([expect.stringMatching(/^Example Board Co sent quote QT-2026-0005 for /)]);
+    expect((await http().get('/admin/notification/unread-count').set(as('boss'))).body.data).toEqual({ unread: 3 });
+    expect((await http().patch('/admin/notification/read-all').set(as('boss'))).body.data).toEqual({ marked: 1 });
+    expect(await unread()).toEqual([t.users.buyer.id, null]);
+    // Another user can't mark the buyer's; the Super Admin still marks one they see by itself (the buyer's)
     expect((await http().patch(`/admin/notification/${quoted.id}/read`).set(as('admin'))).status).toBe(404);
     expect((await http().patch(`/admin/notification/${quoted.id}/read`).set(as('boss'))).body.data).toMatchObject({ id: quoted.id, isRead: true });
     expect((await http().get('/admin/notification/unread-count').set(as('boss'))).body.data).toEqual({ unread: 1 });
-    expect((await http().patch('/admin/notification/read-all').set(as('boss'))).body.data).toEqual({ marked: 1 });
-    expect((await owner.query(`select count(*)::int as n from notifications where read_at is null`)).rows[0].n).toBe(0);
+    // The unaddressed one is nobody's own: mark all read leaves it; it is marked by itself
+    expect((await http().patch('/admin/notification/read-all').set(as('boss'))).body.data).toEqual({ marked: 0 });
+    const [left] = (await list('boss', '?unreadOnly=true')).data.data;
+    expect(left.recipientUserId).toBeNull();
+    expect((await http().patch(`/admin/notification/${left.id}/read`).set(as('boss'))).body.data).toMatchObject({ id: left.id, isRead: true });
+    expect(await unread()).toEqual([]);
   });
 });
 
