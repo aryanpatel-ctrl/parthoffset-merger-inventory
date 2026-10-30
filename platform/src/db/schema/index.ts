@@ -10,3 +10,4 @@ export * from './receiving';
 export * from './order-masters';
 export * from './sales';
 export * from './artwork';
+export * from './production';

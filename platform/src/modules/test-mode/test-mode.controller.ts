@@ -12,7 +12,6 @@ import { Public } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
 import { ReservationService } from '../inventory/reservation.service';
 import { OrderModesService } from '../masters/order-modes.service';
-import { JOB_CARD } from '../sales/order-flow-hooks';
 
 /**
  * Test mode only (TEST_MODE=true): the control endpoints the parity tests use, the same as the current app's
@@ -21,8 +20,8 @@ import { JOB_CARD } from '../sales/order-flow-hooks';
  *   POST /__test/reset   -> empties every table, seeds one tenant (company, plant, store, two Super Admins, the
  *                           standard order modes)
  * and two for the inventory parity scenarios (parity/scenarios-platform), for what the platform has not built yet:
- *   POST /__test/job-card { sobId? }          -> { id, number }: a Job Card stand-in (production is not built), an
- *                                                open JC document at the seeded plant, made from the SOB when given;
+ *   POST /__test/job-card { sobId? }          -> { id, number }: a Job Card stand-in (a test job document, TJC-n), an
+ *                                                open document at the seeded plant, made from the SOB when given;
  *                                                what a job MR points at (jobDocId)
  *   GET  /__test/allocation?itemId=&plantId=  -> the reservation service's figures for an item at a plant (usable
  *                                                on hand, free, each approved job MR line's reservation with its MR
@@ -31,6 +30,9 @@ import { JOB_CARD } from '../sales/order-flow-hooks';
  *                                                endpoint for yet
  * Refused on any database whose name does not end in "_test", whatever the setting says.
  */
+/** The test-mode job document's type (not the real Job Card, 'JC') */
+const TEST_JOB = 'TJC';
+
 @Controller('__test')
 export class TestModeController {
   private session: { token: string; org: { companyId: string; plantId: string; storeId: string } } & Record<string, unknown> | null = null;
@@ -105,14 +107,15 @@ export class TestModeController {
   async jobCard(@Body() body: { sobId?: string }) {
     await this.assertTestDatabase();
     const { session, tenantId } = this.seeded();
-    // The same stand-in the platform's own order tests use, until production registers the real Job Card
-    if (!this.types.has(JOB_CARD)) {
-      this.types.register({ type: JOB_CARD, label: 'Job Card', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+    // A job document of its own type (the real Job Card needs its Job Sheet, ArtWork and order): what a job MR
+    // points at in the inventory scenarios
+    if (!this.types.has(TEST_JOB)) {
+      this.types.register({ type: TEST_JOB, label: 'Job Card', numberPattern: 'TJC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
     }
     return this.db.inContext({ tenantId }, async (ctx) => {
       const id = randomUUID();
       const made = await this.docs.register(ctx, {
-        id, docType: JOB_CARD, companyId: session.org.companyId, plantId: session.org.plantId, from: body?.sobId ? { id: body.sobId, relation: 'produced_by' } : undefined,
+        id, docType: TEST_JOB, companyId: session.org.companyId, plantId: session.org.plantId, from: body?.sobId ? { id: body.sobId, relation: 'produced_by' } : undefined,
       });
       return { id, number: made.label };
     });

@@ -13,6 +13,7 @@ import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import { checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, ReviewDecision, stillToIssue } from './domain/mr-rules';
 import { localToday } from './domain/posting-date';
+import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { ReservationService } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
@@ -51,7 +52,15 @@ export class MrService {
     private readonly ledger: StockLedgerService,
     private readonly audit: AuditService,
     private readonly procurement: ProcurementQuantitiesService,
+    private readonly jobHooks: MrJobHooks,
   ) {}
+
+  /** The module owning the MR's job document checks the MR (an open Job Card, its paper limit …) */
+  private async checkJob(ctx: Ctx, e: { stage: 'create' | 'update' | 'submit'; mrId: string | null; mrType: MrType; plantId: string; jobDocId: string | null; lines: { itemId: string; quantity: number }[] }) {
+    if (!e.jobDocId) return;
+    const job = await this.docs.get(ctx, e.jobDocId);
+    await this.jobHooks.check(ctx, job.docType, { ...e, jobDocId: e.jobDocId });
+  }
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
     if (!plantId) throw new DomainError('Which plant is the MR for?', 422);
@@ -108,6 +117,7 @@ export class MrService {
     if (input.jobDocId) await this.docs.get(ctx, input.jobDocId);
     const lines = await this.lineValues(ctx, input.lines);
     await this.checkParents(ctx, type, lines);
+    await this.checkJob(ctx, { stage: 'create', mrId: null, mrType: type, plantId: plant.id, jobDocId: input.jobDocId ?? null, lines });
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined });
     await ctx.tx.insert(materialRequisitions).values({
@@ -147,6 +157,7 @@ export class MrService {
       const parents = new Map(mr.lines.map((l) => [l.id, l.parentLineId]));
       for (const l of lines) if (l.id && !l.parentLineId) l.parentLineId = parents.get(l.id) ?? null;
       await this.checkParents(ctx, mr.mrType as MrType, lines);
+      await this.checkJob(ctx, { stage: 'update', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines });
       await ctx.tx.delete(mrLines).where(eq(mrLines.mrId, mrId));
       await ctx.tx.insert(mrLines).values(lines.map(({ id: given, ...l }) => ({ ...(given ? { id: given } : {}), tenantId: ctx.tenantId, mrId, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
     }
@@ -161,6 +172,8 @@ export class MrService {
       .where(eq(mrLines.mrId, mrId));
     await ctx.tx.update(materialRequisitions).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(materialRequisitions.id, mrId));
     await this.workflow.submit(ctx, { docId: mrId, amount: null });
+    // After the lifecycle's own refusal (it may not be submitted now), in the same transaction
+    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })) });
     return this.get(ctx, mr.id);
   }
 
@@ -234,7 +247,34 @@ export class MrService {
 
   async cancel(ctx: Ctx, mrId: string, reason: string) {
     await this.docs.transition(ctx, { id: mrId, action: 'cancel', reason });
-    return this.get(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    if (mr.jobDocId) {
+      const job = await this.docs.get(ctx, mr.jobDocId);
+      await this.jobHooks.cancelled(ctx, job.docType, { mrId, mrNumber: mr.number, mrType: mr.mrType as MrType, jobDocId: mr.jobDocId, reason });
+    }
+    return mr;
+  }
+
+  /**
+   * The MRs raised for a job document, with their lines (for the job's own module: its limits and its material
+   * figures), oldest first
+   */
+  async ofJob(ctx: Ctx, jobDocId: string) {
+    const heads = await ctx.tx.select({ id: materialRequisitions.id }).from(materialRequisitions)
+      .where(eq(materialRequisitions.jobDocId, jobDocId)).orderBy(asc(materialRequisitions.createdAt), asc(materialRequisitions.id));
+    const out = [];
+    for (const h of heads) {
+      const mr = await this.get(ctx, h.id);
+      const types = await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))]));
+      out.push({
+        id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType,
+        lines: mr.lines.map((l) => ({
+          id: l.id, itemId: l.itemId, itemType: types.find((x) => x.id === l.itemId)?.itemType ?? null, uom: l.uom, quantity: l.quantity,
+          decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty,
+        })),
+      });
+    }
+    return out;
   }
 
   /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */

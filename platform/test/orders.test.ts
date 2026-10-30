@@ -205,9 +205,9 @@ describe('orders received', () => {
     const { sob } = await complete(o.id);
     expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { productId: t.boxProduct2 })))).toBe('OR-1 is complete: its product can\'t change (cancel it and take a new order)');
     expect((await inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'SUN/PO/772', reason: 'client re-issued the PO' }))).poNo).toBe('SUN/PO/772');
-    await inT((ctx) => app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'JC', companyId: t.companyId, plantId: t.plant, from: { id: sob.id, relation: 'produced_by' } }));
-    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe('OR-1 can\'t be edited: Job Card JC-1 is open on it');
-    expect(await refusal(inT((ctx) => sobs().update(ctx, sob.id, { sizeInMm: '125x60x70' })))).toBe('SOB-1 can\'t be edited: Job Card JC-1 is open on OR-1');
+    const jc = await inT((ctx) => app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'JC', companyId: t.companyId, plantId: t.plant, from: { id: sob.id, relation: 'produced_by' } }));
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe(`OR-1 can't be edited: Job Card ${jc.label} is open on it`);
+    expect(await refusal(inT((ctx) => sobs().update(ctx, sob.id, { sizeInMm: '125x60x70' })))).toBe(`SOB-1 can't be edited: Job Card ${jc.label} is open on OR-1`);
     const updated = await inT((ctx) => flow().updateQuantity(ctx, sob.id, { quantity: 16000, reason: 'client increased the order' }));
     expect(updated.order.quantity).toBe(16000);
   });
