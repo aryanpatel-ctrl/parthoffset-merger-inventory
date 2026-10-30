@@ -232,6 +232,20 @@
       "when": 1793346561048,
       "tag": "0032_quotation_review_versions_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793348255250,
+      "tag": "0033_machines_tools_supplier_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793348268185,
+      "tag": "0034_machines_tools_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

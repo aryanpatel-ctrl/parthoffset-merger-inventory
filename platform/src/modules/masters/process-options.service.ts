@@ -86,6 +86,14 @@ export class ProcessOptionsService {
     return ids.map((id) => rows.find((r) => r.id === id) as (typeof rows)[number]);
   }
 
+  /** Which of these coatings need their own plate (inactive ones too: an SOB keeps what it chose) */
+  async needingPlate(ctx: Ctx, ids: string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set();
+    const rows = await ctx.tx.select({ id: processOptions.id }).from(processOptions)
+      .where(and(inArray(processOptions.id, [...new Set(ids)]), eq(processOptions.kind, 'coating'), eq(processOptions.needsPlate, true)));
+    return new Set(rows.map((r) => r.id));
+  }
+
   async list(ctx: Ctx, query: { kind?: string; q?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);

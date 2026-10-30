@@ -51,7 +51,7 @@ export class MastersController {
 
   @Get('suppliers')
   @RequirePermission('supplier_read')
-  async listSuppliers(@Auth() who: Principal, @Query() query: { q?: string; itemType?: string; status?: string; page?: string; limit?: string }) {
+  async listSuppliers(@Auth() who: Principal, @Query() query: { q?: string; itemType?: string; role?: string; status?: string; page?: string; limit?: string }) {
     return ok('Suppliers', await this.run(who, (ctx) => this.suppliers.list(ctx, query)));
   }
 

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 
 /**
@@ -46,7 +46,11 @@ export const itemUoms = pgTable('item_uoms', {
   foreignKey({ name: 'item_uoms_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }).onDelete('cascade'),
 ]);
 
-/** Suppliers (SAP: business partner as supplier; Dynamics 365: vendors) */
+/**
+ * Suppliers (SAP: business partner as supplier with its roles; Dynamics 365: vendors). Their roles say what they are
+ * asked for: material (bought on RFQs and POs) and / or tooling (the vendors of plates, dies and blocks of the
+ * process steps; the current app kept those in a separate Vendor master).
+ */
 export const suppliers = pgTable('suppliers', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
@@ -76,6 +80,8 @@ export const suppliers = pgTable('suppliers', {
   whatsappConsent: jsonb('whatsapp_consent'),
   // What they supply (item types), for choosing whom to ask in an RFQ
   itemTypes: text('item_types').array().notNull().default(sql`'{}'::text[]`),
+  // material / tooling, at least one (every supplier before the roles: material)
+  roles: text('roles').array().notNull().default(sql`'{material}'::text[]`),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -84,6 +90,7 @@ export const suppliers = pgTable('suppliers', {
   uniqueIndex('suppliers_tenant_code').on(t.tenantId, t.code),
   unique('suppliers_tenant_id').on(t.tenantId, t.id),
   index('suppliers_tenant_gstin').on(t.tenantId, t.gstin),
+  check('suppliers_roles', sql`cardinality(${t.roles}) > 0 and ${t.roles} <@ array['material', 'tooling']::text[]`),
 ]);
 
 /** Running numbers for master codes (items, suppliers …), per tenant and kind */
