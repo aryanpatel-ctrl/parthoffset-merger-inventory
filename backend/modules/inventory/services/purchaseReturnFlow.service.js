@@ -428,6 +428,9 @@ const createUrgentRequisition = async (pr, po, lines, actorId, session) => {
       itemModel: item.item ? item.itemModel : copy.itemModel,
       itemName: copy.itemName || item.itemName,
       unit: item.unit,
+      // In the PO's unit with the PO line's factor (0.4 Ream = 200 Sheets): the original line's own factor (Sheets: 1)
+      // would make the re-order cover only 0.4 Sheets of it, and the 200 Sheets would be bought twice
+      ...(Number(poLine.conversionFactor) > 0 ? { conversionFactor: Number(poLine.conversionFactor) } : {}),
       quantity: qty,
       issuedQty: 0,
       poQty: 0,
