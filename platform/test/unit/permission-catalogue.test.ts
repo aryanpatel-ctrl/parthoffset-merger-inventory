@@ -54,7 +54,7 @@ const checked = new Set([
 describe('the permission catalogue', () => {
   test('the code is read: the rights of routes, services and helpers are found', () => {
     expect(sites.length).toBeGreaterThan(150);
-    for (const right of ['materialRequisition_read', 'orderreceivedreport_update', 'grn_qc_own', 'stock_update', 'stockAdjustment_approve', 'user_impersonate', 'audit_read']) expect(checked).toContain(right);
+    for (const right of ['materialRequisition_read', 'orderreceivedreport_update', 'grn_qc_own', 'stock_update', 'stockAdjustment_approve', 'user_impersonate', 'audit_read', 'deletelogs_read']) expect(checked).toContain(right);
     expect(stepPermissions).toEqual(expect.arrayContaining(['materialRequisition_approve', 'stockAdjustment_approve']));
   });
 

@@ -1,16 +1,16 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 import { ok } from '../../common/http';
-import { Principal, scopesFor } from '../../core/authz/authz';
+import { Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { AuditViewsService, ChangeQuery } from './audit-views.service';
-
-export const AUDIT_READ = 'audit_read';
+import { AUDIT_READ, auditScope, DELETELOGS_READ, EVERYONES, WHOLE_LOG } from './domain/audit-views';
 
 /**
- * Who changed what. Everyone sees their own changes; everyone's need audit_read for the whole tenant (the change log
- * is the tenant's, across its companies). Reading never writes.
+ * Who changed what (the current app's Audit Logs screen, /admin/audit-logs), read only. Every route needs
+ * deletelogs_read, that screen's right: with it you read your own changes; everyone's need audit_read for the whole
+ * tenant as well (never a role's name). The counts are the whole log's: audit_read for the whole tenant.
  */
 @Controller('admin/audit')
 export class AuditController {
@@ -23,45 +23,54 @@ export class AuditController {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
   }
 
-  /** The query as this user may ask it: someone else's changes only with audit_read for the whole tenant */
-  private scoped(who: Principal, query: ChangeQuery): ChangeQuery {
-    if (scopesFor(who, AUDIT_READ) === 'all') return query;
-    if (query.userId && query.userId !== who.userId) {
-      throw new DomainError(`You may see only your own changes: everyone's need the right ${AUDIT_READ} for the whole tenant`, 403);
-    }
-    return { ...query, userId: who.userId };
+  /** Asking for someone else's changes by name is refused (not silently answered with your own) */
+  private assertMayAskFor(who: Principal, userId?: string) {
+    if (typeof userId === 'string' && userId && userId.toLowerCase() !== who.userId && auditScope(who) === 'own') throw new DomainError(EVERYONES, 403);
   }
 
   /** ?docType &docId &userId &action &from &to (YYYY-MM-DD, local days) &q &page &limit */
   @Get('changes')
+  @RequirePermission(DELETELOGS_READ)
   async changes(@Auth() who: Principal, @Query() query: ChangeQuery) {
-    return ok('Changes', await this.run(who, (ctx) => this.views.list(ctx, this.scoped(who, query || {}))));
+    this.assertMayAskFor(who, query?.userId);
+    return ok('Changes', await this.run(who, (ctx) => this.views.list(ctx, auditScope(who), query || {})));
+  }
+
+  /** One change (the current app's audit-log detail) */
+  @Get('changes/:id')
+  @RequirePermission(DELETELOGS_READ)
+  async change(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Change', await this.run(who, (ctx) => this.views.one(ctx, auditScope(who), id)));
   }
 
   /** One user's changes (the current app's user activity) */
   @Get('users/:id')
+  @RequirePermission(DELETELOGS_READ)
   async byUser(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: ChangeQuery) {
-    return ok('Changes by the user', await this.run(who, (ctx) => this.views.list(ctx, this.scoped(who, { ...query, userId: id }))));
+    this.assertMayAskFor(who, id);
+    return ok('Changes by the user', await this.run(who, (ctx) => this.views.list(ctx, auditScope(who), { ...query, userId: id })));
   }
 
-  /** One document's changes, with who made them (the current app's document history) */
+  /** One document's or record's changes, with who made them (the current app's document history) */
   @Get('documents/:id')
+  @RequirePermission(DELETELOGS_READ)
   async byDocument(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: ChangeQuery) {
-    return ok('Changes of the document', await this.run(who, (ctx) => this.views.list(ctx, this.scoped(who, { ...query, docId: id }))));
+    this.assertMayAskFor(who, query?.userId);
+    return ok('Changes of the document', await this.run(who, (ctx) => this.views.list(ctx, auditScope(who), { ...query, docId: id })));
   }
 
+  /** The document types in the log, for the filter (the current app's module list): those of your changes without audit_read */
   @Get('doc-types')
-  @RequirePermission(AUDIT_READ)
+  @RequirePermission(DELETELOGS_READ)
   async docTypes(@Auth() who: Principal) {
-    if (scopesFor(who, AUDIT_READ) !== 'all') throw new DomainError(`The change log needs the right ${AUDIT_READ} for the whole tenant`, 403);
-    return ok('Document types', await this.run(who, (ctx) => this.views.docTypes(ctx)));
+    return ok('Document types', await this.run(who, (ctx) => this.views.docTypes(ctx, auditScope(who))));
   }
 
   /** ?from &to: counts by action, document type and user */
   @Get('statistics')
   @RequirePermission(AUDIT_READ)
   async statistics(@Auth() who: Principal, @Query() query: { from?: string; to?: string }) {
-    if (scopesFor(who, AUDIT_READ) !== 'all') throw new DomainError(`The change log needs the right ${AUDIT_READ} for the whole tenant`, 403);
+    if (auditScope(who) !== 'all') throw new DomainError(WHOLE_LOG, 403);
     return ok('Change statistics', await this.run(who, (ctx) => this.views.statistics(ctx, query || {})));
   }
 }

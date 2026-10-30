@@ -16,6 +16,14 @@ const PERMISSION = 'permission';
  */
 export const RequirePermission = (permission: string) => SetMetadata(PERMISSION, permission);
 
+const SIGNED_IN = 'signedIn';
+/**
+ * A route about the caller's own account only (who am I, log out, my sessions, my password): any signed-in user, no
+ * right, as the current app's checkPermission('authenticated'). Says so on the route, so a route without a right is
+ * never one that was forgotten (test/unit/route-rights.test.ts).
+ */
+export const SignedIn = () => SetMetadata(SIGNED_IN, true);
+
 export type AuthedRequest = Request & { auth: Principal };
 
 /** The signed-in user of the request */

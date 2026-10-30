@@ -46,7 +46,8 @@ export const RIGHTS: RightDef[] = [
     ['designation_read', 'See designations'],
     ['designation_create', 'Create designations'],
     ['designation_update', 'Edit and deactivate designations'],
-    ['audit_read', "See who changed what (everyone's changes)"],
+    ['deletelogs_read', 'Open Audit Logs: who changed what, your own changes'],
+    ['audit_read', "Everyone's changes in Audit Logs (with deletelogs_read), a record's change history and the counts, for the whole tenant"],
   ]),
   ...rights('Masters', [
     ['item_read', 'See items'], ['item_create', 'Create items'], ['item_update', 'Edit items'],

@@ -40,6 +40,24 @@ document's transaction: no duplicates, no gaps); the document registry, lifecycl
 change documents; business events through the outbox with retries; settings by tenant / company / plant; role
 assignments limited to a company or plant; approval rules by document type, organisation and amount.
 
+Users admin built: users (a temporary password shown once to the administrator and a welcome link for the mailer in
+the event USER.password_link, changed at the first login; edited; deactivated, never deleted, which ends their sessions
+and links; a temporary password set again by an administrator; sessions seen and ended; roles for the whole tenant, a
+company or a plant); roles with rights from the catalogue (GET /admin/permissions; a test reads the code and fails on a
+right checked but not listed, or listed but never checked); the role named Super Admin holds every right, keeps its
+name and stays active, and no other role's name gives anything (the current app let any role named "admin" past its
+checks); a role, or a right on a role, is given only by someone who holds it there; the tenant's last Super Admin keeps
+the role; departments and designations (one per name). Sign-in: sessions per device (logout ends their tokens at once,
+logout everywhere, a refresh token replaced at every refresh and a copied one ending its session), the lock-out on
+failed logins and password links (settings auth.*), the first-login change, your own change, a forgotten password by a
+one-time hashed link (the same answer whether or not the account exists); impersonation (user_impersonate, for
+auth.impersonation_minutes, never of someone with a right the administrator lacks; every change meanwhile names the
+administrator). Who changed what (the current app's Audit Logs, read only, from the change documents above): the right
+deletelogs_read (that screen's) for your own changes, audit_read for the whole tenant for everyone's, the counts and a
+record's history (GET /admin/documents/:id/changes, open to anyone before); by document type, document, user, action,
+local days (masters.time_zone) and words, one change, the document types. Every route of these says who may call it:
+@Public(), @RequirePermission() or @SignedIn() for your own account (test/unit/route-rights.test.ts).
+
 Masters built: one item master for every type (paper, ink & chemical, films, packing, other) with checked details
 per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the
 tenant's own pattern; suppliers with GSTIN (check character), PAN and state from it, one active supplier per GSTIN,

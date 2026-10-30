@@ -4,6 +4,8 @@ import { Ctx, DbService } from '../db/db.service';
 import { Auth, RequirePermission } from '../modules/auth/auth.guard';
 import { Principal } from '../modules/auth/auth.service';
 import { AuditService } from './audit/audit.service';
+import { scopesFor } from './authz/authz';
+import { DomainError } from './domain-error';
 import { DocumentService } from './documents/documents.service';
 import { OrgService } from './org/org.service';
 import { SettingsService } from './settings/settings.service';
@@ -52,9 +54,15 @@ export class CoreController {
     return ok('Document flow', await this.run(who, async (ctx) => ({ document: await this.docs.get(ctx, id), flow: await this.docs.flow(ctx, id) })));
   }
 
-  /** Who changed what on a document, when and why */
+  /**
+   * Who changed what on a document or record, when and why: everyone's changes, so the right audit_read for the whole
+   * tenant (the change log is the tenant's). Anyone may otherwise read any record's history by its id, a user's too
+   * (roles given, impersonations). Your own changes: GET /admin/audit/documents/:id (deletelogs_read).
+   */
   @Get('documents/:id/changes')
+  @RequirePermission('audit_read')
   async changes(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    if (scopesFor(who, 'audit_read') !== 'all') throw new DomainError('The change log needs the right audit_read for the whole tenant', 403);
     return ok('Change history', await this.run(who, (ctx) => this.audit.history(ctx, id)));
   }
 

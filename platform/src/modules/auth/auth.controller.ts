@@ -3,7 +3,7 @@ import type { Request } from 'express';
 import { ok } from '../../common/http';
 import { DomainError } from '../../core/domain-error';
 import { DbService } from '../../db/db.service';
-import { Auth, Public, RequirePermission } from './auth.guard';
+import { Auth, Public, RequirePermission, SignedIn } from './auth.guard';
 import { AuthService, ClientMeta, IMPERSONATE, Principal } from './auth.service';
 import { ImpersonationService } from './impersonation.service';
 import { PasswordsService } from './passwords.service';
@@ -67,6 +67,7 @@ export class AuthController {
   }
 
   @Get('me')
+  @SignedIn()
   me(@Auth() who: Principal) {
     return ok('Current user', {
       id: who.userId, userName: who.userName, name: who.name, roles: who.roles, permissions: who.permissions, superAdmin: who.superAdmin, impersonatedBy: who.impersonatedBy ?? null,
@@ -75,6 +76,7 @@ export class AuthController {
 
   /** This device's session ends (its access and refresh tokens); an impersonation ends the same way */
   @Post('logout')
+  @SignedIn()
   @HttpCode(200)
   async logout(@Auth() who: Principal) {
     if (who.sessionId) await this.db.forTenant(who.tenantId, (tx) => this.auth.endSession(tx, who.userId, who.sessionId as string, who.impersonatedBy ? 'impersonation ended' : 'logout'));
@@ -83,6 +85,7 @@ export class AuthController {
 
   /** Every session of yours ends, on every device */
   @Post('logout-everywhere')
+  @SignedIn()
   @HttpCode(200)
   async logoutEverywhere(@Auth() who: Principal) {
     if (who.impersonatedBy) throw new DomainError(`You are acting as ${who.name}: log out to end that, their sessions are theirs`, 403);
@@ -91,11 +94,13 @@ export class AuthController {
   }
 
   @Get('sessions')
+  @SignedIn()
   async sessions(@Auth() who: Principal) {
     return ok('Your sessions', await this.db.forTenant(who.tenantId, (tx) => this.auth.liveSessions(tx, who.userId, who.sessionId)));
   }
 
   @Delete('sessions/:id')
+  @SignedIn()
   async endSession(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     const ended = await this.db.forTenant(who.tenantId, (tx) => this.auth.endSession(tx, who.userId, id, 'ended by the user'));
     if (!ended) throw new DomainError('Session not found', 404);
@@ -103,6 +108,7 @@ export class AuthController {
   }
 
   @Post('change-password')
+  @SignedIn()
   @HttpCode(200)
   async changePassword(@Auth() who: Principal, @Body() body: { currentPassword?: unknown; newPassword?: unknown }) {
     await this.passwords.changeOwn(who, body || {});
