@@ -397,6 +397,37 @@ export class JobCardService {
     });
   }
 
+  /**
+   * What the Job Cards (open or complete; not cancelled) produce for these orders, from each card's rows as made (and
+   * grown by an order increase): per order, and per batch for an order in batches. Read by dispatch (nothing goes
+   * beyond what was produced). Found through the SOB → Job Card links (indexed)
+   */
+  async productionOf(ctx: Ctx, orderIds: string[]) {
+    const out = new Map<string, { total: number; batches: Map<string, number>; cards: string[] }>();
+    if (!orderIds.length) return out;
+    const res = await ctx.tx.execute<{ id: string; number: string; rows: JobCardRow[] }>(sql`
+      select jc.id, d.number, jc.rows
+      from sales_order_bookings s
+      join document_links l on l.from_id = s.id and l.relation = 'produced_as'
+      join job_cards jc on jc.id = l.to_id
+      join documents d on d.id = jc.id
+      where s.order_id in ${orderIds} and d.status <> 'cancelled'`);
+    const wanted = new Set(orderIds);
+    const seen = new Set<string>();
+    for (const card of res.rows) {
+      if (seen.has(card.id)) continue;
+      seen.add(card.id);
+      for (const r of card.rows.filter((x) => wanted.has(x.orderId))) {
+        const o = out.get(r.orderId) ?? { total: 0, batches: new Map<string, number>(), cards: [] };
+        o.total += r.productionQty;
+        for (const b of r.batches) if (b.batchId) o.batches.set(b.batchId, (o.batches.get(b.batchId) ?? 0) + b.productionQty);
+        if (!o.cards.includes(card.number)) o.cards.push(card.number);
+        out.set(r.orderId, o);
+      }
+    }
+    return out;
+  }
+
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
     const [h] = await ctx.tx.select().from(jobCards).where(eq(jobCards.id, id)).limit(1);

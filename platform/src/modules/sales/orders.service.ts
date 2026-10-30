@@ -64,6 +64,7 @@ const addressText = (a: { name: string | null; address: string; city: string | n
  * commercial figures: client, product, quantity and batches, rate and GSM, delivery. A rate or GSM other than the
  * product's is recorded on the product from here (source order_received, from the order's date) and applies to new
  * orders only (user decision 2026-10-30: no rewriting of open orders). Not edited once a Job Card is open on it.
+ * Closed once fully dispatched (asked by the dispatch module), back to complete when that no longer holds.
  */
 @Injectable()
 export class OrdersService {
@@ -236,6 +237,8 @@ export class OrdersService {
 
   private async assertEditable(ctx: Ctx, order: Awaited<ReturnType<OrdersService['get']>>, quantityOnly: boolean) {
     if (order.status === 'cancelled') throw new DomainError(`${order.number} is cancelled`, 409);
+    // Fully dispatched: only Update Quantity (dispatch follows it: a larger quantity opens it for dispatch again)
+    if (order.status === 'closed' && !quantityOnly) throw new DomainError(`${order.number} is closed (fully dispatched): it can't be edited`, 409);
     // The quantity alone may still change (Update Quantity): an open Job Card follows it through the order increase
     if (quantityOnly) return;
     const cards = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === JOB_CARD);
@@ -294,6 +297,20 @@ export class OrdersService {
   async reopen(ctx: Ctx, id: string, reason?: string) {
     await this.lock(ctx, id);
     await this.docs.transition(ctx, { id, action: 'reopen', reason });
+    return this.get(ctx, id);
+  }
+
+  /** Fully dispatched (the dispatch module asks, in its own step): closed, nothing more goes against it */
+  async close(ctx: Ctx, id: string, reason: string) {
+    await this.lock(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'close', reason });
+    return this.get(ctx, id);
+  }
+
+  /** Back to complete from closed: a dispatch of it was cancelled, or its quantity grew (the dispatch module asks) */
+  async reopenForDispatch(ctx: Ctx, id: string, reason: string) {
+    await this.lock(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'reopen_dispatch', reason });
     return this.get(ctx, id);
   }
 
