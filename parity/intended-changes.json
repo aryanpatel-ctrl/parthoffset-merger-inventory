@@ -138,5 +138,329 @@
   "path": "paperB.waitingForSend",
   "note": "what waits for Send for RFQ is worked out live from the MR's figures (owner decision 2026-10-22: MR quantities derived only), not kept from the approval",
   "expected": false
+ },
+ {
+  "scenario": "orderFlow/05-job-sheet-delete",
+  "fact": "deleteAfterMrCancelled",
+  "problem": "4",
+  "note": "nothing cancelled or reopened while a later document is open (owner decision 2026-10-30): no cascade: with the MR cancelled the Job Sheet is still refused while its Job Card is open (the card is cancelled first, then the sheet; a sheet is cancelled, never deleted, and not cancelled twice)",
+  "expected": {
+   "refused": true,
+   "again": {
+    "refused": true
+   }
+  }
+ },
+ {
+  "scenario": "orderFlow/06-job-card-edit-after-mr",
+  "fact": "editWithMr",
+  "problem": "5",
+  "note": "Job Card paper and quantities locked while an MR of it is open (owner decision): the edit is refused, the card keeps its 1,667 paper sheets",
+  "expected": {
+   "refused": true,
+   "totalSheet": 1667,
+   "paperSheetQty": 1667,
+   "totalJobSheetQty": 1667
+  }
+ },
+ {
+  "scenario": "orderFlow/06-job-card-edit-after-mr",
+  "fact": "mrSubmit",
+  "problem": "5",
+  "note": "the card was not changed under its MR, so the MR still fits and is submitted (owner decision: card locked while an MR is open)",
+  "expected": {
+   "refused": false
+  }
+ },
+ {
+  "scenario": "orderFlow/07-update-quantity-batches",
+  "fact": "updateQuantity",
+  "problem": "6",
+  "note": "Update Quantity: an order's batches always add up to its quantity (owner decision): 16,000 with batches 50 + 50 is refused, nothing changes",
+  "expected": {
+   "refused": true,
+   "sobTotal": 100,
+   "sobBatches": 100,
+   "orderTotal": 100,
+   "orderBatches": 100
+  }
+ },
+ {
+  "scenario": "orderFlow/08-cancelled-moves-forward",
+  "fact": "cancelledOrderCompleted",
+  "problem": "7",
+  "note": "a cancelled order can't be completed (owner decision): no SOB is made",
+  "expected": {
+   "cancel": {
+    "refused": false
+   },
+   "complete": {
+    "refused": true
+   },
+   "sobCreated": false
+  }
+ },
+ {
+  "scenario": "orderFlow/08-cancelled-moves-forward",
+  "fact": "sobCancelled",
+  "problem": "7",
+  "note": "nothing cancelled or reopened while a later document is open (owner decision 2026-10-30): no cascade: the SOB cancel is refused while its ArtWork, Job Sheet and Job Card are open; everything stays active",
+  "expected": {
+   "cancel": {
+    "refused": true
+   },
+   "order": 1,
+   "artWork": 1,
+   "jobSheet": 1,
+   "jobCard": 1
+  }
+ },
+ {
+  "scenario": "orderFlow/08-cancelled-moves-forward",
+  "fact": "mrOnCompletedCard",
+  "problem": "7",
+  "note": "an MR only from an open Job Card (owner decision): none on a completed card",
+  "expected": {
+   "complete": {
+    "refused": false
+   },
+   "mr": {
+    "refused": true
+   }
+  }
+ },
+ {
+  "scenario": "orderFlow/09-revoke-two-cards",
+  "fact": "afterRevoke",
+  "problem": "8",
+  "note": "revoke refused while the sheet has another open Job Card (owner decision): one active card",
+  "expected": {
+   "revoke": {
+    "refused": true
+   },
+   "activeCardsOnSheet": 1
+  }
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "receiptBeforePoSent",
+  "note": "a receipt is not dated before the PO was sent (owner decision; the current app allows up to 7 days before the PO was raised)",
+  "expected": {
+   "refused": true
+  }
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "sentToQc",
+  "path": "stock.inQc",
+  "note": "deliveries of one supplier batch may share QC (owner decision): a delivery sent to QC is quality-inspection stock at once, valued at landed cost (the current app puts nothing in stock before the QC)",
+  "expected": 1500
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "sentToQc",
+  "path": "stock.value",
+  "note": "deliveries of one supplier batch may share QC (owner decision): a delivery sent to QC is quality-inspection stock at once, valued at landed cost (the current app puts nothing in stock before the QC)",
+  "expected": 6300
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "sameBatchInQc",
+  "path": "stock.inQc",
+  "note": "deliveries of one supplier batch may share QC (owner decision): two deliveries of batch MILL-B2 in quality-inspection stock together, one lot, valued at landed cost",
+  "expected": 500
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "sameBatchInQc",
+  "path": "stock.value",
+  "note": "deliveries of one supplier batch may share QC (owner decision): two deliveries of batch MILL-B2 in quality-inspection stock together, one lot, valued at landed cost",
+  "expected": 7980
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "heldPo",
+  "path": "po.received",
+  "note": "a held PO blocks only new receipts (owner decision): goods already in QC are checked and received; the current app records the QC but posts it only once the PO is resumed",
+  "expected": 3
+ },
+ {
+  "scenario": "inventory/07-grn-qc-review",
+  "fact": "heldPo",
+  "path": "po.pending",
+  "note": "a held PO blocks only new receipts (owner decision): goods already in QC are checked and received; the current app records the QC but posts it only once the PO is resumed",
+  "expected": 0.8
+ },
+ {
+  "scenario": "inventory/08-purchase-return",
+  "fact": "replacementDelivered",
+  "path": "return1.status",
+  "note": "a return closes only when its goods are back with the supplier, its debit note settled and its replacements in (owner decision): replaced but not yet sent back it stays open; the current app closes it when the replacement arrives",
+  "expected": "replacement_pending"
+ },
+ {
+  "scenario": "inventory/09-return-split-decision",
+  "fact": "split",
+  "note": "the supplier's decision may be split per line, by quantity (owner decision): 0.6 Ream replaced, 0.4 Ream debited (the current app takes one decision for the whole return and refuses the split)",
+  "expected": {
+   "answer": {
+    "refused": false
+   },
+   "return": {
+    "status": "replacement_pending",
+    "decision": "mixed",
+    "dispatched": false,
+    "lines": [
+     {
+      "rejected": 1,
+      "kept": 0,
+      "retest": 0,
+      "scrapped": 0,
+      "toReturn": 1,
+      "replaced": 0
+     }
+    ],
+    "taxable": 2000,
+    "gst": 240,
+    "total": 2240
+   },
+   "debitNote": {
+    "status": "accepted",
+    "lines": [
+     {
+      "qty": 0.4,
+      "unit": "Ream",
+      "rate": 2000
+     }
+    ],
+    "taxable": 800,
+    "gst": 96,
+    "total": 896
+   },
+   "reorder": {
+    "status": "pending_approval",
+    "sameJob": true,
+    "lines": [
+     {
+      "item": "Art Card - 300 GSM - ITC",
+      "qty": 0.4,
+      "unit": "Ream"
+     }
+    ]
+   },
+   "stock": {
+    "usable": 1500,
+    "quarantine": 500,
+    "inQc": 0,
+    "value": 8400
+   },
+   "po": {
+    "status": "partially_received",
+    "onHold": false,
+    "ordered": 4,
+    "received": 3,
+    "closedShort": 0.4,
+    "pending": 0.6
+   },
+   "mrPaper": {
+    "available": 1500,
+    "reserved": 1500,
+    "need": 300,
+    "onOrder": 300,
+    "toBuy": 0
+   }
+  }
+ },
+ {
+  "scenario": "inventory/09-return-split-decision",
+  "fact": "replaced",
+  "note": "the supplier's decision may be split per line, by quantity (owner decision): 0.6 Ream replaced, 0.4 Ream debited (the current app takes one decision for the whole return and refuses the split); the goods back and the 0.6 Ream replacement in, it waits for its debit note",
+  "expected": {
+   "goodsBack": {
+    "refused": false
+   },
+   "return": {
+    "status": "replacement_pending",
+    "decision": "mixed",
+    "dispatched": true,
+    "lines": [
+     {
+      "rejected": 1,
+      "kept": 0,
+      "retest": 0,
+      "scrapped": 0,
+      "toReturn": 1,
+      "replaced": 0.6
+     }
+    ],
+    "taxable": 2000,
+    "gst": 240,
+    "total": 2240
+   },
+   "stock": {
+    "usable": 1800,
+    "quarantine": 0,
+    "inQc": 0,
+    "value": 7560
+   },
+   "po": {
+    "status": "closed",
+    "onHold": false,
+    "ordered": 4,
+    "received": 3.6,
+    "closedShort": 0.4,
+    "pending": 0
+   }
+  }
+ },
+ {
+  "scenario": "inventory/09-return-split-decision",
+  "fact": "settled",
+  "note": "the supplier's decision may be split per line, by quantity (owner decision): 0.6 Ream replaced, 0.4 Ream debited (the current app takes one decision for the whole return and refuses the split); its debit note settled, the return closes",
+  "expected": {
+   "answer": {
+    "refused": false
+   },
+   "return": {
+    "status": "closed",
+    "decision": "mixed",
+    "dispatched": true,
+    "lines": [
+     {
+      "rejected": 1,
+      "kept": 0,
+      "retest": 0,
+      "scrapped": 0,
+      "toReturn": 1,
+      "replaced": 0.6
+     }
+    ],
+    "taxable": 2000,
+    "gst": 240,
+    "total": 2240
+   },
+   "debitNote": "settled",
+   "stock": {
+    "usable": 1800,
+    "quarantine": 0,
+    "inQc": 0,
+    "value": 7560
+   },
+   "po": {
+    "status": "closed",
+    "onHold": false,
+    "ordered": 4,
+    "received": 3.6,
+    "closedShort": 0.4,
+    "pending": 0
+   },
+   "mrPaper": {
+    "available": 1800,
+    "reserved": 1800,
+    "need": 0,
+    "onOrder": 0,
+    "toBuy": 0
+   }
+  }
  }
 ]
