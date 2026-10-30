@@ -1,0 +1,298 @@
+/**
+ * Orders received and sales order bookings on the database: numbers as the current app (OR-1, SOB-1) that never
+ * clash; an order's figures from its product, its batches adding up to its quantity, its dates; a rate or GSM change
+ * recorded on the product (new orders only); completed → its SOB; a cancelled order goes nowhere; nothing cancelled
+ * or reopened while a document made from it is open; the SOB's process checked against the production options; an
+ * SOB completed → its ArtWork (hook); Update Quantity with batches (hook, event); no edits once a Job Card is open.
+ */
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { DocumentTypeRegistry } from '../src/core/documents/document-types';
+import { DocumentService } from '../src/core/documents/documents.service';
+import { defineLifecycle } from '../src/core/documents/lifecycle';
+import { DomainError } from '../src/core/domain-error';
+import { OrgService } from '../src/core/org/org.service';
+import { gstinCheckChar } from '../src/core/tax/gstin';
+import { Ctx, DbService } from '../src/db/db.service';
+import { localToday } from '../src/modules/inventory/domain/posting-date';
+import { CategoriesService } from '../src/modules/masters/categories.service';
+import { ClientsService } from '../src/modules/masters/clients.service';
+import { ItemsService } from '../src/modules/masters/items.service';
+import { OrderModesService } from '../src/modules/masters/order-modes.service';
+import { PaperTypesService } from '../src/modules/masters/paper-types.service';
+import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
+import { ProductsService } from '../src/modules/masters/products.service';
+import { OrderFlowHooks, QuantityChange, SobCompleted } from '../src/modules/sales/order-flow-hooks';
+import { OrderFlowService } from '../src/modules/sales/order-flow.service';
+import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
+import { SobService } from '../src/modules/sales/sob.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let db: DbService;
+let t: {
+  tenantId: string; companyId: string; plant: string; mode: string; client: string; otherClient: string; address: string; product: string; boxProduct2: string;
+  otherProduct: string; paperType: string; pantone: string; dripOff: string; gloss: string; matt: string; perfect: string; users: Record<string, { id: string; token: string }>;
+};
+const sobsCompleted: SobCompleted[] = [];
+const quantityChanges: QuantityChange[] = [];
+/** When set, the ArtWork stand-in made on SOB completion (an open document made from the SOB) */
+let makeArtwork = false;
+
+const gstin = (first14: string) => first14 + gstinCheckChar(first14);
+const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
+const inT = <T>(work: (ctx: Ctx) => Promise<T>, name: string | null = 'sales') => db.inContext({ tenantId: t.tenantId, userId: name ? t.users[name].id : null }, work);
+const today = () => localToday('Asia/Kolkata');
+const daysAgo = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() - n * 864e5));
+const orders = () => app.get(OrdersService);
+const sobs = () => app.get(SobService);
+const flow = () => app.get(OrderFlowService);
+const take = (input: Partial<OrderInput> = {}) => inT((ctx) => orders().create(ctx, { plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 10000, poNo: 'SUN/PO/771', poDate: daysAgo(2), ...input }));
+const one = async (input: Partial<OrderInput> = {}) => (await take(input))[0];
+const complete = (id: string) => inT((ctx) => flow().completeOrder(ctx, id));
+const front = { colors: { c: true, m: true, y: true, k: true } };
+
+beforeAll(async () => {
+  ({ app, http } = await startApp());
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  db = app.get(DbService);
+  const types = app.get(DocumentTypeRegistry);
+  // Stand-ins for the documents later modules make: an ArtWork from an SOB, a Job Card on an order
+  if (!types.has('TAW')) types.register({ type: 'TAW', label: 'ArtWork', numberPattern: 'TAW-{#}', lifecycle: defineLifecycle({ initial: 'pending', closed: ['cancelled'], actions: { cancel: { from: ['pending'], to: 'cancelled' } } }) });
+  if (!types.has('JC')) types.register({ type: 'JC', label: 'Job Card', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+  const hooks = app.get(OrderFlowHooks);
+  hooks.onSobCompleted(async (ctx, e) => {
+    sobsCompleted.push(e);
+    const sob = await app.get(SobService).get(ctx, e.sobId);
+    if (makeArtwork) await app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'TAW', companyId: sob.companyId, plantId: sob.plantId, from: { id: e.sobId, relation: 'designed_as' } });
+  });
+  hooks.onQuantityChanged(async (_ctx, e) => { quantityChanges.push(e); });
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+
+beforeEach(async () => {
+  await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
+  sobsCompleted.length = 0;
+  quantityChanges.length = 0;
+  makeArtwork = false;
+  const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('parth', 'Parth Offset') returning id`)).rows;
+  const made = await db.inContext({ tenantId }, async (ctx) => {
+    const org = app.get(OrgService);
+    const c = await org.createCompany(ctx, { code: 'PARTH', name: 'Parth Offset', gstin: gstin('24AAACP1234A1Z') });
+    const plant = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad' });
+    const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Card' });
+    const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
+    const mode = await app.get(OrderModesService).create(ctx, { name: 'EMail' });
+    const office = { kind: 'office', address: '17 B Mahal Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' };
+    const factory = { kind: 'factory', name: 'Halol unit', address: 'Plot 25, GIDC', state: 'Gujarat', city: 'Halol', district: 'Panchmahal', pincode: '389350' };
+    const client = await app.get(ClientsService).create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', addresses: [office, factory] });
+    const other = await app.get(ClientsService).create(ctx, { name: 'Zydus Lifesciences', addresses: [factory] });
+    const products = app.get(ProductsService);
+    const product = await products.create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5, size: '125 x 60 x 70' });
+    const product2 = await products.create(ctx, { name: 'Pantop 20 carton', categoryId: cat.id, clientId: client.id, gsm: 280, rate: 9 });
+    const otherProduct = await products.create(ctx, { name: 'Zyd carton', categoryId: cat.id, clientId: other.id, gsm: 300 });
+    const pantone = await app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Pantone 186 C', hsnCode: '3215', gstRate: 18 });
+    const opts = app.get(ProcessOptionsService);
+    return {
+      companyId: c.id, plant: plant.id, mode: mode.id, client: client.id, otherClient: other.id, address: client.addresses[1].id as string, product: product.id, boxProduct2: product2.id,
+      otherProduct: otherProduct.id, paperType: pt.id, pantone: pantone.id,
+      dripOff: (await opts.create(ctx, { kind: 'coating', name: 'Drip Off' })).id, gloss: (await opts.create(ctx, { kind: 'coating', name: 'Gloss Varnish' })).id,
+      matt: (await opts.create(ctx, { kind: 'lamination', name: 'Matt' })).id, perfect: (await opts.create(ctx, { kind: 'binding', name: 'Perfect' })).id,
+    };
+  });
+  const hash = await bcrypt.hash('pw', 4);
+  const roles: Record<string, string[]> = {
+    sales: ['orderreceivedreport_create', 'orderreceivedreport_read', 'orderreceivedreport_update', 'salesOrderBooking_read', 'salesOrderBooking_update', 'coating_read'],
+    admin: ['*'],
+  };
+  const users: Record<string, { id: string; token: string }> = {};
+  for (const [name, perms] of Object.entries(roles)) {
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows;
+    const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [tenantId, name, hash])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, id, roleId]);
+    users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw', company: 'parth' })).body.accessToken };
+  }
+  t = { tenantId, ...made, users };
+});
+
+describe('orders received', () => {
+  test('numbered as the current app (OR-1 …), figures from the product, pending; several products: one order each, together', async () => {
+    const o = await one({ deliveryClientId: t.client, deliveryAddressId: t.address, artworkNumber: 'PNT-40' });
+    expect(o).toMatchObject({ number: 'OR-1', status: 'pending', gsm: 300, rate: 12.5, quantity: 10000, etcDays: 15, artworkKind: 'new', clientName: 'Sun Pharma Ltd', productName: 'Pantop 40 carton', orderModeName: 'EMail' });
+    // The delivery address as it was when the order was taken
+    expect(o.deliveryAddress).toBe('Halol unit, Plot 25, GIDC, Halol, Panchmahal, Gujarat 389350');
+    const both = await take({ productId: undefined, productIds: [t.product, t.boxProduct2] });
+    expect(both.map((x) => [x.number, x.productName, x.gsm, x.rate])).toEqual([['OR-2', 'Pantop 40 carton', 300, 12.5], ['OR-3', 'Pantop 20 carton', 280, 9]]);
+    expect(await refusal(take({ productId: undefined, productIds: [t.product, t.boxProduct2], rate: 10 }))).toMatch(/^Several products take each product's own rate and GSM/);
+    // One failing product: none of them is saved
+    expect(await refusal(take({ productId: undefined, productIds: [t.boxProduct2, t.otherProduct] }))).toBe("Product PRD00003 (Zyd carton) is Zydus Lifesciences's, not Sun Pharma Ltd's");
+    expect((await owner.query('select count(*)::int as n from orders_received')).rows[0].n).toBe(3);
+  });
+
+  test('ten orders taken at the same moment get ten different numbers, none skipped', async () => {
+    const made = await Promise.all(Array.from({ length: 10 }, () => one()));
+    expect(made.map((o) => o.number).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))).toEqual(Array.from({ length: 10 }, (_, i) => `OR-${i + 1}`));
+  });
+
+  test('checks: dates, the client\'s own active product, paper types of its category, delivery address of the delivery client, repeat orders name their artwork', async () => {
+    expect(await refusal(one({ orderDate: daysAgo(-1) }))).toBe(`The order date can't be in the future (${daysAgo(-1)})`);
+    expect(await refusal(one({ orderDate: daysAgo(7) }))).toMatch(/is more than 6 days back/);
+    expect(await refusal(one({ orderDate: daysAgo(3), poDate: daysAgo(1) }))).toBe(`The PO date ${daysAgo(1)} is after the order date ${daysAgo(3)}: the client's PO comes first`);
+    expect(await refusal(one({ productId: t.otherProduct }))).toBe("Product PRD00003 (Zyd carton) is Zydus Lifesciences's, not Sun Pharma Ltd's");
+    expect(await refusal(one({ paperTypeId: randomUUID() }))).toBe("That paper type is not one of the Box category's");
+    expect((await one({ paperTypeId: t.paperType })).paperTypeId).toBe(t.paperType);
+    expect(await refusal(one({ deliveryClientId: t.otherClient, deliveryAddressId: t.address }))).toBe("That address is not one of the delivery client's");
+    expect(await refusal(one({ artworkKind: 'repeat' }))).toBe('A repeat order names the artwork number it repeats');
+    expect(await refusal(one({ etcDays: 120 }))).toBe('The ETC (estimated days to complete) is a whole number from 1 to 99');
+    // A design number belongs to one product
+    await one({ artworkNumber: 'PNT-40' });
+    expect(await refusal(one({ productId: t.boxProduct2, artworkNumber: 'pnt-40' }))).toBe('Artwork number pnt-40 is already another product\'s (OR-2)');
+    expect((await one({ artworkKind: 'repeat', artworkNumber: 'PNT-40' })).artworkKind).toBe('repeat');
+    // A new order may be dated further back when the company allows it
+    await owner.query(`insert into settings (tenant_id, key, value) values ($1, 'orders.max_days_back', '10')`, [t.tenantId]);
+    expect((await one({ orderDate: daysAgo(7), poDate: daysAgo(8) })).orderDate).toBe(daysAgo(7));
+  });
+
+  test('batches: the order\'s quantity is their sum; each named once; kept by id on edits', async () => {
+    expect(await refusal(one({ batchRequired: true }))).toBe('This order is in batches: give at least one batch');
+    expect(await refusal(one({ batchRequired: true, quantity: 16000, batches: [{ name: 'B1', quantity: 50 }, { name: 'B2', quantity: 50 }] }))).toBe('The batches add up to 100, not the 16000 given: the order\'s quantity is its batches\' sum');
+    const o = await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 6000, mfgDate: '10/2026', expDate: '09/2028' }, { name: 'B2', quantity: 4000 }] });
+    expect([o.quantity, o.batches.map((b) => [b.name, b.quantity, b.mfgDate])]).toEqual([10000, [['B1', 6000, '2026-10-01'], ['B2', 4000, null]]]);
+    // Names swapped between the two kept batches, a third added: ids stay
+    const edited = await inT((ctx) => flow().updateOrder(ctx, o.id, { batches: [{ ...o.batches[0], name: 'B2' }, { ...o.batches[1], name: 'B1' }, { name: 'B3', quantity: 500 }] }));
+    expect(edited.batches.map((b) => [b.id === o.batches[0].id ? 'first' : b.id === o.batches[1].id ? 'second' : 'new', b.name, b.quantity])).toEqual([['first', 'B2', 6000], ['second', 'B1', 4000], ['new', 'B3', 500]]);
+    expect(edited.quantity).toBe(10500);
+    expect(quantityChanges.map((c) => [c.from, c.to])).toEqual([[10000, 10500]]);
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { batchRequired: false })))).toBe('Batches are given but the order is not in batches (batchRequired)');
+  });
+
+  test('a rate or GSM other than the product\'s is recorded on the product from here (with its reason); orders already taken keep theirs', async () => {
+    const first = await one();
+    expect(await refusal(one({ rate: 13 }))).toMatch(/reason/i);
+    const raised = await one({ rate: 13, rateChangeReason: 'Price Hike' });
+    const product = await inT((ctx) => app.get(ProductsService).get(ctx, t.product));
+    expect(product).toMatchObject({ rate: 13, rateChangeReason: 'Price Hike', rateEffectiveDate: today(), rateChangeSource: 'order_received', rateChangeRef: raised.number });
+    expect((await owner.query(`select payload from outbox_events where type = 'PRODUCT.rate_change'`)).rows.map((r) => [r.payload.from, r.payload.to, r.payload.ref])).toEqual([[12.5, 13, raised.number]]);
+    // The order taken before keeps the rate it was taken at; a new one takes the product's new rate
+    expect((await inT((ctx) => orders().get(ctx, first.id))).rate).toBe(12.5);
+    expect((await one()).rate).toBe(13);
+  });
+
+  test('completed: its SOB is made, pending, in the document flow; a cancelled order goes nowhere; nothing cancelled or reopened while its SOB is open', async () => {
+    const o = await one();
+    const { order, sob } = await complete(o.id);
+    expect([order.status, sob.number, sob.status, sob.order.number]).toEqual(['complete', 'SOB-1', 'pending', 'OR-1']);
+    const docFlow = await inT((ctx) => app.get(DocumentService).flow(ctx, o.id));
+    expect(docFlow.map((f) => [f.label, f.relation, f.depth])).toEqual([['SOB-1', 'booked_as', 1]]);
+    expect(await refusal(complete(o.id))).toBe("Can't complete OR-1: it is complete");
+    expect(await refusal(inT((ctx) => orders().cancel(ctx, o.id, 'client cancelled')))).toBe("Can't cancel OR-1: SOB-1 (pending) is still open. Deal with it first.");
+    expect(await refusal(inT((ctx) => orders().reopen(ctx, o.id)))).toBe("Can't reopen OR-1: SOB-1 (pending) is still open. Deal with it first.");
+    await inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled'));
+    // Back to pending, completed again: a new SOB (the cancelled one stays)
+    await inT((ctx) => orders().reopen(ctx, o.id, 'quantity to be confirmed'));
+    expect((await complete(o.id)).sob.number).toBe('SOB-2');
+
+    // A cancelled order can't be completed (the current app let it, and made its SOB)
+    const dropped = await one();
+    expect(await refusal(inT((ctx) => orders().cancel(ctx, dropped.id, '')))).toBe(`A reason is required to cancel ${dropped.number}`);
+    const cancelled = await inT((ctx) => orders().cancel(ctx, dropped.id, 'duplicate of OR-1'));
+    expect([cancelled.status, cancelled.cancelReason]).toEqual(['cancelled', 'duplicate of OR-1']);
+    expect(await refusal(complete(dropped.id))).toBe(`Can't complete ${dropped.number}: it is cancelled`);
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, dropped.id, { quantity: 5 })))).toBe(`${dropped.number} is cancelled`);
+    expect((await owner.query('select count(*)::int as n from sales_order_bookings')).rows[0].n).toBe(2);
+  });
+
+  test('client, product and plant are fixed once the order is complete; nothing is edited once a Job Card is open on it (its quantity still follows Update Quantity)', async () => {
+    const o = await one();
+    const { sob } = await complete(o.id);
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { productId: t.boxProduct2 })))).toBe('OR-1 is complete: its product can\'t change (cancel it and take a new order)');
+    expect((await inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'SUN/PO/772', reason: 'client re-issued the PO' }))).poNo).toBe('SUN/PO/772');
+    await inT((ctx) => app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'JC', companyId: t.companyId, plantId: t.plant, from: { id: sob.id, relation: 'produced_by' } }));
+    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe('OR-1 can\'t be edited: Job Card JC-1 is open on it');
+    expect(await refusal(inT((ctx) => sobs().update(ctx, sob.id, { sizeInMm: '125x60x70' })))).toBe('SOB-1 can\'t be edited: Job Card JC-1 is open on OR-1');
+    const updated = await inT((ctx) => flow().updateQuantity(ctx, sob.id, { quantity: 16000, reason: 'client increased the order' }));
+    expect(updated.order.quantity).toBe(16000);
+  });
+});
+
+describe('sales order bookings', () => {
+  test('the process checked against the production options and the inks; completed only when it is said; its ArtWork made then (hook)', async () => {
+    const { sob } = await complete((await one()).id);
+    const edit = (input: Parameters<SobService['update']>[2]) => inT((ctx) => sobs().update(ctx, sob.id, input));
+    expect(await refusal(edit({ boxStyle: 'Pillow' }))).toBe('The box style is one of: RTI, Auto Lock Bottom, Crash Lock Bottom, Universal, Mailer Box, Other');
+    expect(await refusal(edit({ front: { ...front, coatingIds: [t.matt] } }))).toBe(`The front coatings: ${t.matt} is not a coating`);
+    expect(await refusal(edit({ front: { colors: { pantone: true }, pantoneInkIds: [t.dripOff] } }))).toBe(`The front Pantone inks: ${t.dripOff} is not an ink`);
+    expect(await refusal(edit({ bindingId: t.matt }))).toBe(`The binding: ${t.matt} is not a binding`);
+    expect(await refusal(inT((ctx) => flow().completeSob(ctx, sob.id)))).toBe('SOB-1 needs the process side (front, back or both) before it is completed');
+    await edit({ processSide: 'both', front: { ...front, coatingIds: [t.dripOff] } });
+    expect(await refusal(inT((ctx) => flow().completeSob(ctx, sob.id)))).toBe("SOB-1 needs the back side's colours before it is completed");
+    const done = await edit({
+      boxStyle: 'Crash Lock Bottom', sizeInMm: '125x60x70', back: { colors: { k: true, pantone: true }, pantoneInkIds: [t.pantone], laminationIds: [t.matt] }, dieCut: true, bindingId: t.perfect,
+      reason: 'as the client\'s spec sheet',
+    });
+    expect(done).toMatchObject({ boxStyle: 'Crash Lock Bottom', processSide: 'both', dieCut: true, back: { colors: { k: true, pantone: true }, pantoneInkIds: [t.pantone], laminationIds: [t.matt] } });
+    const history = await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update' order by seq`, [sob.id]);
+    expect(history.rows.map((r) => [r.changes.map((c: { field: string }) => c.field).sort(), r.reason])).toEqual([[['front', 'processSide'], null], [['back', 'bindingId', 'boxStyle', 'dieCut', 'sizeInMm'], 'as the client\'s spec sheet']]);
+
+    makeArtwork = true;
+    const completed = await inT((ctx) => flow().completeSob(ctx, sob.id));
+    expect([completed.status, completed.completedAt !== null]).toEqual(['complete', true]);
+    expect(sobsCompleted).toEqual([{ sobId: sob.id, sobNumber: 'SOB-1', orderId: sob.orderId, orderNumber: 'OR-1' }]);
+    // The ArtWork is open: the SOB can't go back to pending nor be cancelled until it is dealt with
+    expect(await refusal(inT((ctx) => sobs().reopen(ctx, sob.id)))).toBe("Can't reopen SOB-1: TAW-1 (pending) is still open. Deal with it first.");
+    expect(await refusal(inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled')))).toBe("Can't cancel SOB-1: TAW-1 (pending) is still open. Deal with it first.");
+  });
+
+  test('Update Quantity: a reason; one batch takes the new quantity, several are each given and add up to it; the documents made from the order follow (hook) and it is announced (event)', async () => {
+    const plain = await complete((await one()).id);
+    const uq = (sobId: string, input: { quantity?: number; batches?: { id?: string; name: string; quantity: number }[]; reason?: string }) => inT((ctx) => flow().updateQuantity(ctx, sobId, input));
+    expect(await refusal(uq(plain.sob.id, { quantity: 16000 }))).toBe('Say why the quantity changes (reason)');
+    expect((await uq(plain.sob.id, { quantity: 16000, reason: 'client increased the order' })).order.quantity).toBe(16000);
+    expect(await refusal(uq(plain.sob.id, { quantity: 16000, reason: 'again' }))).toBe('OR-1 already has 16000');
+
+    const single = await complete((await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 100 }] })).id);
+    expect((await uq(single.sob.id, { quantity: 16000, reason: 'client increased the order' })).order.batches.map((b) => [b.name, b.quantity])).toEqual([['B1', 16000]]);
+
+    const two = await one({ batchRequired: true, quantity: undefined, batches: [{ name: 'B1', quantity: 50 }, { name: 'B2', quantity: 50 }] });
+    const { sob } = await complete(two.id);
+    expect(await refusal(uq(sob.id, { quantity: 16000, reason: 'more' }))).toBe('OR-3 has 2 batches: give each one\'s new quantity (together 16000)');
+    expect(await refusal(uq(sob.id, { quantity: 16000, reason: 'more', batches: [{ id: two.batches[0].id, name: 'B1', quantity: 50 }, { id: two.batches[1].id, name: 'B2', quantity: 50 }] })))
+      .toBe('The batches add up to 100, not the 16000 given: the order\'s quantity is its batches\' sum');
+    const after = await uq(sob.id, { quantity: 16000, reason: 'more', batches: [{ id: two.batches[0].id, name: 'B1', quantity: 8000 }, { id: two.batches[1].id, name: 'B2', quantity: 8000 }] });
+    expect(after.order.batches.map((b) => [b.id, b.quantity])).toEqual([[two.batches[0].id, 8000], [two.batches[1].id, 8000]]);
+    const change = quantityChanges.at(-1) as QuantityChange;
+    expect(change).toMatchObject({ orderNumber: 'OR-3', sobId: sob.id, from: 100, to: 16000, batches: [{ name: 'B1', from: 50, to: 8000 }, { name: 'B2', from: 50, to: 8000 }], removedBatches: [] });
+    expect(change.reason).toBe(`Update Quantity on ${sob.number}: more`);
+    expect((await owner.query(`select count(*)::int as n from outbox_events where type = 'OR.quantity_change'`)).rows[0].n).toBe(3);
+
+    await inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled'));
+    expect(await refusal(uq(sob.id, { quantity: 20000, reason: 'x' }))).toBe(`${sob.number} is cancelled`);
+  });
+
+  test('over HTTP, rights per step and per kind of production option; the order\'s document flow', async () => {
+    const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
+    const made = await http().post('/admin/orders-received').set(as('sales')).send({ plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 5000 });
+    expect([made.status, made.body.message, made.body.data[0].number]).toEqual([201, 'Order saved', 'OR-1']);
+    const id = made.body.data[0].id;
+    const done = await http().post(`/admin/orders-received/${id}/complete`).set(as('sales'));
+    expect([done.status, done.body.data.sob.number]).toEqual([201, 'SOB-1']);
+    const cancel = await http().post(`/admin/sales-order-bookings/${done.body.data.sob.id}/cancel`).set(as('sales')).send({ reason: 'x' });
+    expect([cancel.status, cancel.body.message]).toEqual([403, 'You do not have the right to do this (salesOrderBooking_delete)']);
+    expect((await http().get(`/admin/orders-received/${id}/flow`).set(as('sales'))).body.data.map((f: { label: string }) => f.label)).toEqual(['SOB-1']);
+    expect((await http().get('/admin/sales-order-bookings?q=OR-1').set(as('sales'))).body.data.data.map((r: { number: string; orderNumber: string }) => [r.number, r.orderNumber])).toEqual([['SOB-1', 'OR-1']]);
+
+    // Production options: each kind its own right (the current app's coating_*, lamination_* …)
+    expect((await http().get('/admin/process-options?kind=coating').set(as('sales'))).body.data.data.map((o: { name: string; needsPlate: boolean }) => [o.name, o.needsPlate])).toEqual([['Drip Off', true], ['Gloss Varnish', false]]);
+    expect((await http().get('/admin/process-options?kind=lamination').set(as('sales'))).status).toBe(403);
+    expect((await http().get('/admin/process-options').set(as('sales'))).body.data.data.map((o: { kind: string }) => o.kind)).toEqual(['coating', 'coating']);
+    expect((await http().post('/admin/process-options').set(as('sales')).send({ kind: 'coating', name: 'UV' })).status).toBe(403);
+    const dup = await http().post('/admin/process-options').set(as('admin')).send({ kind: 'coating', name: 'drip off' });
+    expect([dup.status, dup.body.message]).toEqual([409, 'Coating Drip Off already exists']);
+    expect((await http().post('/admin/process-options').set(as('admin')).send({ kind: 'lamination', name: 'Gloss', needsPlate: true })).body.message).toBe('Only a coating may need its own plate');
+  });
+});

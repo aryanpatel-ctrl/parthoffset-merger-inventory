@@ -52,6 +52,15 @@ addresses; products (category, client, GSM, size, artwork, rate) with codes carr
 running number for every category), one per name, category and client, rate and GSM changes with their reasons from
 today, announced to the order flow, and their history. The current app's field names and paths for each:
 `docs/masters-compat.md`.
+Order flow, first part built: production options (coatings, which may need their own plate, laminations, bindings,
+pestings; each kind under the current app's own rights); orders received (OR-{#} as the current app, numbers that
+never clash) owning the commercial figures (client's own active product, rate and GSM from it or recorded on it with a
+reason from the order's date, for new orders only; batches whose sum is the quantity; order and PO dates as the
+current form; delivery address copied; one product per order, several saved together); completed → its SOB
+(SOB-{#}); the SOB owning the process (box style, each side's printing with checked inks and options, finishing),
+completed only when the process is said → its ArtWork (hook); nothing cancelled or reopened while a document made
+from it is open (a cancelled order can't be completed); no edits once a Job Card is open, except Update Quantity,
+whose batches add up to the new quantity and which reaches the documents made from the order (hook, event).
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);

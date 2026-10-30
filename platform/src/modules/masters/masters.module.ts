@@ -10,14 +10,16 @@ import { MastersController } from './masters.controller';
 import { OrderMastersController } from './order-masters.controller';
 import { OrderModesService } from './order-modes.service';
 import { PaperTypesService } from './paper-types.service';
+import { ProcessOptionsService } from './process-options.service';
+import { ProductionMastersController } from './production-masters.controller';
 import { ProductsService } from './products.service';
 import { SuppliersService } from './suppliers.service';
 
-const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService];
+const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService, ProcessOptionsService];
 
-/** Masters: the item master (every type) and suppliers; the order flow's paper types, categories, order modes, clients and products */
+/** Masters: the item master (every type) and suppliers; the order flow's paper types, categories, order modes, clients and products; production options */
 @Module({
-  controllers: [MastersController, OrderMastersController],
+  controllers: [MastersController, OrderMastersController, ProductionMastersController],
   providers: [MasterCodesService, ItemsService, SuppliersService, ...ORDER_MASTERS],
   exports: [ItemsService, SuppliersService, ...ORDER_MASTERS],
 })

@@ -1,0 +1,141 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { ok } from '../../common/http';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { Ctx, DbService } from '../../db/db.service';
+import { Auth, RequirePermission } from '../auth/auth.guard';
+import { BatchInput } from './domain/order-rules';
+import { OrderFlowService } from './order-flow.service';
+import { OrderInput, OrdersService } from './orders.service';
+import { SobInput, SobService } from './sob.service';
+
+type ListQuery = { q?: string; status?: string; clientId?: string; page?: string; limit?: string };
+
+/** The current app's rights: orderreceivedreport_* for orders, salesOrderBooking_* for SOBs; cancel is the _delete right */
+const ORDER = 'orderreceivedreport';
+const BOOKING = 'salesOrderBooking';
+
+class Base {
+  constructor(protected readonly db: DbService, protected readonly docs: DocumentService) {}
+
+  protected run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
+    return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+  }
+
+  /** The document's company / plant must be one the caller may do `permission` for */
+  protected async owned(ctx: Ctx, who: Principal, id: string, permission: string) {
+    const doc = await this.docs.get(ctx, id);
+    assertCan(who, permission, { companyId: doc.companyId, plantId: doc.plantId }, `work on ${doc.label}`);
+  }
+}
+
+/** Orders received: take in (one or several products), edit, complete (its SOB is made), back to pending, cancel */
+@Controller('admin/orders-received')
+export class OrdersController extends Base {
+  constructor(db: DbService, docs: DocumentService, private readonly orders: OrdersService, private readonly flow: OrderFlowService) {
+    super(db, docs);
+  }
+
+  @Post()
+  @RequirePermission(`${ORDER}_create`)
+  async create(@Auth() who: Principal, @Body() body: OrderInput) {
+    return ok('Order saved', await this.run(who, async (ctx) => {
+      const made = await this.orders.create(ctx, body || {});
+      for (const o of made) assertCan(who, `${ORDER}_create`, { companyId: o.companyId, plantId: o.plantId }, 'take orders here');
+      return made;
+    }));
+  }
+
+  @Get()
+  @RequirePermission(`${ORDER}_read`)
+  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+    return ok('Orders received', await this.run(who, (ctx) => this.orders.list(ctx, query)));
+  }
+
+  @Get(':id')
+  @RequirePermission(`${ORDER}_read`)
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Order received', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_read`); return this.orders.get(ctx, id); }));
+  }
+
+  /** What it came from and what was made from it (SOB, ArtWork, Job Sheet, Job Card, MR …) */
+  @Get(':id/flow')
+  @RequirePermission(`${ORDER}_read`)
+  async flowOf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Document flow', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_read`); return this.docs.flow(ctx, id); }));
+  }
+
+  @Patch(':id')
+  @RequirePermission(`${ORDER}_update`)
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: OrderInput) {
+    return ok('Order updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.flow.updateOrder(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/complete')
+  @RequirePermission(`${ORDER}_update`)
+  async complete(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Order completed: its SOB is made', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.flow.completeOrder(ctx, id); }));
+  }
+
+  @Post(':id/reopen')
+  @RequirePermission(`${ORDER}_update`)
+  async reopen(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Order back to pending', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.orders.reopen(ctx, id, body?.reason); }));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission(`${ORDER}_delete`)
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Order cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_delete`); return this.orders.cancel(ctx, id, body?.reason || ''); }));
+  }
+}
+
+/** Sales order bookings: the process, complete (its ArtWork is made), back to pending, cancel, Update Quantity */
+@Controller('admin/sales-order-bookings')
+export class SobController extends Base {
+  constructor(db: DbService, docs: DocumentService, private readonly sobs: SobService, private readonly flow: OrderFlowService) {
+    super(db, docs);
+  }
+
+  @Get()
+  @RequirePermission(`${BOOKING}_read`)
+  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+    return ok('Sales order bookings', await this.run(who, (ctx) => this.sobs.list(ctx, query)));
+  }
+
+  @Get(':id')
+  @RequirePermission(`${BOOKING}_read`)
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Sales order booking', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_read`); return this.sobs.get(ctx, id); }));
+  }
+
+  @Patch(':id')
+  @RequirePermission(`${BOOKING}_update`)
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: SobInput) {
+    return ok('SOB updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.sobs.update(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/complete')
+  @RequirePermission(`${BOOKING}_update`)
+  async complete(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('SOB completed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.flow.completeSob(ctx, id); }));
+  }
+
+  @Post(':id/reopen')
+  @RequirePermission(`${BOOKING}_update`)
+  async reopen(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('SOB back to pending', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.sobs.reopen(ctx, id, body?.reason); }));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission(`${BOOKING}_delete`)
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('SOB cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_delete`); return this.sobs.cancel(ctx, id, body?.reason || ''); }));
+  }
+
+  @Post(':id/update-quantity')
+  @RequirePermission(`${BOOKING}_update`)
+  async updateQuantity(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { quantity?: number; batches?: BatchInput[]; reason?: string }) {
+    return ok('Quantity updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.flow.updateQuantity(ctx, id, body || {}); }));
+  }
+}

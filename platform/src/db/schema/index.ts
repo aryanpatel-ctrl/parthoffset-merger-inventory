@@ -8,3 +8,4 @@ export * from './stock';
 export * from './purchasing';
 export * from './receiving';
 export * from './order-masters';
+export * from './sales';

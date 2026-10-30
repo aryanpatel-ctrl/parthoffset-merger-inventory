@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { clients, documents, items, ordersReceived, products, salesOrderBookings } from '../../db/schema';
+import type { PrintSide } from '../../db/schema/sales';
+import { optionalText } from '../masters/domain/fields';
+import { ProcessOptionsService } from '../masters/process-options.service';
+import { BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints } from './domain/order-rules';
+import { JOB_CARD, SOB } from './order-flow-hooks';
+import { OrdersService } from './orders.service';
+
+export interface SobInput {
+  sizeInMm?: string | null;
+  boxStyle?: string | null;
+  processSide?: string | null;
+  referenceId?: string | null;
+  front?: PrintSideInput;
+  back?: PrintSideInput;
+  dieCut?: boolean;
+  emboss?: boolean;
+  dieCutEmboss?: boolean;
+  cutting?: boolean;
+  folding?: boolean;
+  bindingId?: string | null;
+  pestingId?: string | null;
+  backToBackPesting?: boolean;
+  windowPesting?: boolean;
+  comment?: string | null;
+  reason?: string;
+}
+
+const FIELDS = ['sizeInMm', 'boxStyle', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
+  'backToBackPesting', 'windowPesting', 'comment'] as const;
+const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
+
+/**
+ * Sales order bookings (doc type SOB, SOB-{#} as the current app): made pending when an order is completed, one open
+ * per order; the process (size, box style, each side's printing, finishing) is chosen here, the order's commercial
+ * figures stay on the order (shown with it). Completed (the order flow makes the ArtWork then), back to pending or
+ * cancelled only while nothing made from it is open. Not edited once a Job Card is open on its order.
+ */
+@Injectable()
+export class SobService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+    private readonly orders: OrdersService,
+    private readonly options: ProcessOptionsService,
+  ) {}
+
+  /** The order's SOB, pending (called by the order flow when the order is completed; the order is locked) */
+  async createForOrder(ctx: Ctx, order: Awaited<ReturnType<OrdersService['get']>>) {
+    const open = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === SOB);
+    if (open.length) throw new DomainError(`${order.number} already has ${open[0].label}`, 409);
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: SOB, companyId: order.companyId, plantId: order.plantId, from: { id: order.id, relation: 'booked_as' } });
+    await ctx.tx.insert(salesOrderBookings).values({ id, tenantId: ctx.tenantId, companyId: order.companyId, plantId: order.plantId, orderId: order.id, front: emptySide(), back: emptySide(), createdBy: ctx.userId });
+    return this.get(ctx, id);
+  }
+
+  /** The SOB and its order locked, order first (as every step on an order takes them) */
+  async locked(ctx: Ctx, id: string) {
+    const [head] = await ctx.tx.select({ orderId: salesOrderBookings.orderId }).from(salesOrderBookings).where(eq(salesOrderBookings.id, id)).limit(1);
+    if (!head) throw new DomainError('SOB not found', 404);
+    const order = await this.orders.lock(ctx, head.orderId);
+    await ctx.tx.execute(sql`select id from sales_order_bookings where id = ${id} for update`);
+    return { order, sob: await this.get(ctx, id) };
+  }
+
+  private async checkSide(ctx: Ctx, side: PrintSide, label: string) {
+    await this.options.activeOfKind(ctx, 'coating', side.coatingIds, `The ${label} coatings`);
+    await this.options.activeOfKind(ctx, 'lamination', side.laminationIds, `The ${label} laminations`);
+    if (side.pantoneInkIds.length) {
+      const inks = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, status: items.status }).from(items).where(inArray(items.id, side.pantoneInkIds));
+      for (const id of side.pantoneInkIds) {
+        const ink = inks.find((i) => i.id === id);
+        if (!ink || ink.itemType !== 'ink') throw new DomainError(`The ${label} Pantone inks: ${id} is not an ink`, 422);
+        if (ink.status !== 1) throw new DomainError(`The ${label} Pantone inks: ${ink.name} is inactive`, 422);
+      }
+    }
+  }
+
+  /** The process, edited (not once a Job Card is open on the order, nor on a cancelled SOB) */
+  async update(ctx: Ctx, id: string, input: SobInput) {
+    const { order, sob } = await this.locked(ctx, id);
+    if (sob.status === 'cancelled') throw new DomainError(`${sob.number} is cancelled`, 409);
+    const cards = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === JOB_CARD);
+    if (cards.length) throw new DomainError(`${sob.number} can't be edited: Job Card ${cards.map((c) => c.label).join(', ')} is open on ${order.number}`, 409);
+    const pick = <K extends keyof SobInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
+    const boxStyle = optionalText(pick('boxStyle', sob.boxStyle), 'Box style', 40);
+    if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) throw new DomainError(`The box style is one of: ${BOX_STYLES.join(', ')}`, 422);
+    const processSide = optionalText(pick('processSide', sob.processSide), 'Process side', 10);
+    if (processSide && !(PROCESS_SIDES as readonly string[]).includes(processSide)) throw new DomainError(`The process side is ${PROCESS_SIDES.join(', ')}`, 422);
+    const front = input.front === undefined ? sob.front : printSideOf(input.front, 'front');
+    const back = input.back === undefined ? sob.back : printSideOf(input.back, 'back');
+    if (input.front !== undefined) await this.checkSide(ctx, front, 'front');
+    if (input.back !== undefined) await this.checkSide(ctx, back, 'back');
+    const bindingId = pick('bindingId', sob.bindingId) as string | null;
+    const pestingId = pick('pestingId', sob.pestingId) as string | null;
+    if (bindingId && bindingId !== sob.bindingId) await this.options.activeOfKind(ctx, 'binding', [bindingId], 'The binding');
+    if (pestingId && pestingId !== sob.pestingId) await this.options.activeOfKind(ctx, 'pesting', [pestingId], 'The pesting');
+    const flags = Object.fromEntries(FLAGS.map((f) => {
+      const v = pick(f, sob[f]);
+      if (typeof v !== 'boolean') throw new DomainError(`${f} is true or false`, 422);
+      return [f, v];
+    })) as Record<(typeof FLAGS)[number], boolean>;
+    const after = {
+      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, processSide, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
+      front, back, ...flags, bindingId, pestingId, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
+    };
+    const changes = diff(sob, { ...sob, ...after }, [...FIELDS]);
+    if (!changes.length) return sob;
+    await ctx.tx.update(salesOrderBookings).set({ ...after, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    await this.audit.record(ctx, { docType: SOB, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Completed once its process is said (SAP: the order is complete, nothing missing): which side is processed, and a
+   * processed side prints something. The order flow makes the ArtWork in the same step
+   */
+  async markComplete(ctx: Ctx, id: string) {
+    const { order, sob } = await this.locked(ctx, id);
+    if (order.status !== 'complete') throw new DomainError(`${order.number} is ${order.status}: its SOB is completed while the order is complete`, 409);
+    const missing = [];
+    if (!sob.processSide) missing.push('the process side (front, back or both)');
+    if ((sob.processSide === 'front' || sob.processSide === 'both') && !prints(sob.front)) missing.push('the front side\'s colours');
+    if ((sob.processSide === 'back' || sob.processSide === 'both') && !prints(sob.back)) missing.push('the back side\'s colours');
+    if (missing.length) throw new DomainError(`${sob.number} needs ${missing.join(' and ')} before it is completed`, 422);
+    await this.docs.transition(ctx, { id, action: 'complete' });
+    await ctx.tx.update(salesOrderBookings).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    return { order, sob: await this.get(ctx, id) };
+  }
+
+  async reopen(ctx: Ctx, id: string, reason?: string) {
+    await this.locked(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'reopen', reason });
+    await ctx.tx.update(salesOrderBookings).set({ completedAt: null, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    return this.get(ctx, id);
+  }
+
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    await this.locked(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'cancel', reason });
+    await ctx.tx.update(salesOrderBookings).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** The open SOB of an order (null: none, or only cancelled ones) */
+  async openOfOrder(ctx: Ctx, orderId: string) {
+    const rows = await ctx.tx.select({ id: salesOrderBookings.id }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
+      .where(and(eq(salesOrderBookings.orderId, orderId), sql`${documents.status} <> 'cancelled'`)).limit(1);
+    return rows.length ? this.get(ctx, rows[0].id) : null;
+  }
+
+  /** The SOB with its order (the order's figures are the order's own) */
+  async get(ctx: Ctx, id: string) {
+    const doc = await this.docs.get(ctx, id);
+    const [h] = await ctx.tx.select().from(salesOrderBookings).where(eq(salesOrderBookings.id, id)).limit(1);
+    if (!h) throw new DomainError('SOB not found', 404);
+    const { tenantId: _t, ...rest } = h;
+    return { ...rest, number: doc.label, status: doc.status, order: await this.orders.get(ctx, h.orderId) };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
+    const where = and(
+      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      query.clientId ? eq(ordersReceived.clientId, query.clientId) : undefined,
+      q ? or(ilike(documents.number, `%${q}%`), sql`${orderDocs} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+    );
+    const from = () => ctx.tx.select({
+      id: salesOrderBookings.id, number: documents.number, status: documents.status, orderId: salesOrderBookings.orderId, orderNumber: sql<string>`${orderDocs}`,
+      clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity, processSide: salesOrderBookings.processSide, completedAt: salesOrderBookings.completedAt,
+    }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id)).innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId))
+      .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
+    const rows = await from().orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
+      .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
+      .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
+    return paged(rows, total, paging);
+  }
+}

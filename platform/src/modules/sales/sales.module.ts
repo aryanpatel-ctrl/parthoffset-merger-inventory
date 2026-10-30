@@ -1,0 +1,57 @@
+import { Module, OnModuleInit } from '@nestjs/common';
+import { z } from 'zod';
+import { DocumentTypeRegistry } from '../../core/documents/document-types';
+import { defineLifecycle } from '../../core/documents/lifecycle';
+import { SettingsService } from '../../core/settings/settings.service';
+import { MastersModule } from '../masters/masters.module';
+import { OrderFlowHooks, OR, SOB } from './order-flow-hooks';
+import { OrderFlowService } from './order-flow.service';
+import { ORDER_MAX_DAYS_BACK, OrdersService } from './orders.service';
+import { OrdersController, SobController } from './sales.controller';
+import { SobService } from './sob.service';
+
+/** Sales (SAP SD): orders received and their sales order bookings, the start of the order flow */
+@Module({
+  imports: [MastersModule],
+  controllers: [OrdersController, SobController],
+  providers: [OrdersService, SobService, OrderFlowService, OrderFlowHooks],
+  exports: [OrdersService, SobService, OrderFlowService, OrderFlowHooks],
+})
+export class SalesModule implements OnModuleInit {
+  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
+
+  onModuleInit(): void {
+    this.settings.define({ key: ORDER_MAX_DAYS_BACK, label: 'A new order may be dated this many days back', schema: z.number().int().min(0).max(366), default: 6, scopes: ['tenant', 'company'] });
+    // Orders received: pending → complete (its SOB made) ⇄ back to pending while its SOB is cancelled; cancelled
+    // while nothing made from it is open. Numbered as the current app (OR-1201)
+    this.types.register({
+      type: OR,
+      label: 'Order',
+      numberPattern: 'OR-{#}',
+      lifecycle: defineLifecycle({
+        initial: 'pending',
+        closed: ['cancelled'],
+        actions: {
+          complete: { from: ['pending'], to: 'complete', label: 'complete' },
+          reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresNoOpenSuccessors: true },
+          cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+        },
+      }),
+    });
+    // SOBs: pending → complete (its ArtWork made) ⇄ back to pending while nothing made from it is open; cancelled likewise
+    this.types.register({
+      type: SOB,
+      label: 'SOB',
+      numberPattern: 'SOB-{#}',
+      lifecycle: defineLifecycle({
+        initial: 'pending',
+        closed: ['cancelled'],
+        actions: {
+          complete: { from: ['pending'], to: 'complete', label: 'complete' },
+          reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresNoOpenSuccessors: true },
+          cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+        },
+      }),
+    });
+  }
+}
