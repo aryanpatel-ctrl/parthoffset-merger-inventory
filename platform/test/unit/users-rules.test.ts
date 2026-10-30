@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { ALL, Grant } from '../../src/core/authz/authz';
-import { holdsAt, isSuperAdminName, roleGrants, scopeCovers, shortList, uncoveredGrants } from '../../src/core/authz/grants';
+import { holdsAt, isSuperAdminName, roleGrants, scopeCovers, shortList, uncoveredGrants, withUserRights } from '../../src/core/authz/grants';
 import { attemptKey, lockoutMessage } from '../../src/modules/auth/domain/lockout';
 import { checkNewPassword, generatePassword } from '../../src/modules/auth/domain/passwords';
 import { personName, roleGrantsOf, suggestUserName, userEmailOf, userNameOf } from '../../src/modules/users/domain/user-rules';
@@ -55,6 +55,15 @@ describe('scopes', () => {
     expect(['Super Admins', 'Admin', 'Super'].map(isSuperAdminName)).toEqual([false, false, false]);
     expect(shortList(['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g'])).toBe('a, b, c, d, e and 2 more');
     expect(shortList([ALL])).toBe('every right (Super Admin)');
+  });
+
+  test("a person's own rights: the roles' less the revoked ones (every scope), plus the extra ones for the whole tenant; revoked wins; never the Super Admin's", () => {
+    const roles = [g('stock_read', C1), g('stock_read', C1, P1), g('grn_qc', C1, P1)];
+    expect(withUserRights(roles, { extraPermissions: [], revokedPermissions: [] })).toEqual(roles);
+    expect(withUserRights(roles, { extraPermissions: ['rfq_read', 'rfq_read', 'grn_qc'], revokedPermissions: ['stock_read'] }))
+      .toEqual([g('grn_qc', C1, P1), g('rfq_read'), g('grn_qc')]);
+    expect(withUserRights(roles, { extraPermissions: ['rfq_read'], revokedPermissions: ['rfq_read', 'grn_qc'] })).toEqual([g('stock_read', C1), g('stock_read', C1, P1)]);
+    expect(withUserRights([g(ALL)], { extraPermissions: [], revokedPermissions: ['stock_read', ALL] })).toEqual([g(ALL)]);
   });
 });
 

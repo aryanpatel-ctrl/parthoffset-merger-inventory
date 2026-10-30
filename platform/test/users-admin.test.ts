@@ -357,6 +357,61 @@ describe('departments and designations', () => {
   });
 });
 
+describe("a user's own rights on top of their roles (the current app's extra and revoked permissions)", () => {
+  const put = (token: string, id: string, body: object) => http().put(`/admin/users/${id}/permissions`).set('Authorization', `Bearer ${token}`).send(body);
+  const permsOf = async (token: string) => [...(await as(token).get('/auth/me')).body.data.permissions].sort();
+
+  test('extra rights for the whole tenant, revoked ones taken from every role; at the next request; kept on the user and its change log', async () => {
+    expect(await permsOf(t.ravi)).toEqual(['materialRequisition_read', 'stock_read']);
+    const res = await put(t.admin, ids.ravi, { extraPermissions: ['department_create'], revokedPermissions: ['stock_read'], reason: 'covering for HR' });
+    expect([res.status, res.body.message]).toEqual([200, 'User rights updated']);
+    expect(res.body.data).toMatchObject({ extraPermissions: ['department_create'], revokedPermissions: ['stock_read'] });
+    // The same token: rights are read at every request
+    expect(await permsOf(t.ravi)).toEqual(['department_create', 'materialRequisition_read']);
+    expect((await as(t.ravi).post('/departments', { name: 'Stores' })).status).toBe(201);
+    expect((await as(t.ravi).get('/stock/balances')).body.message).toBe('You do not have the right to do this (stock_read)');
+    expect((await changesOf(ids.ravi)).at(-1)).toEqual(['update', ['extraPermissions', 'revokedPermissions'], 'covering for HR']);
+    expect((await as(t.admin).get(`/users/${ids.ravi}`)).body.data).toMatchObject({ extraPermissions: ['department_create'], revokedPermissions: ['stock_read'] });
+    // A list left out stays; the same lists again change nothing
+    expect((await put(t.admin, ids.ravi, { revokedPermissions: [] })).body.data).toMatchObject({ extraPermissions: ['department_create'], revokedPermissions: [] });
+    const logged = (await changesOf(ids.ravi)).length;
+    await put(t.admin, ids.ravi, { extraPermissions: ['department_create'] });
+    expect((await changesOf(ids.ravi)).length).toBe(logged);
+    // Extra and revoked: revoked wins, as the current app
+    await put(t.admin, ids.ravi, { revokedPermissions: ['department_create'] });
+    expect(await permsOf(t.ravi)).toEqual(['materialRequisition_read', 'stock_read']);
+  });
+
+  test('a right is given only by someone who holds it as far; taking rights away is not limited; never "*" or an unknown right', async () => {
+    const extra = await put(t.admin, ids.ravi, { extraPermissions: ['rfq_read'] });
+    expect([extra.status, extra.body.message]).toEqual([403, "You can't give rights you do not have yourself (rfq_read)"]);
+    // The plant's administrator holds stock_read for Ahmedabad only: not as an extra right for the whole tenant
+    expect((await put(t.plant, ids.bina, { extraPermissions: ['stock_read'] })).body.message).toBe("You can't give rights you do not have yourself (stock_read)");
+    // ... but may take it away, and may not give it back where Ravi's role gives it (the whole tenant)
+    expect((await put(t.plant, ids.ravi, { revokedPermissions: ['stock_read'] })).status).toBe(200);
+    expect((await put(t.plant, ids.ravi, { revokedPermissions: [] })).body.message).toBe("You can't give rights you do not have yourself (stock_read)");
+    expect((await put(t.admin, ids.ravi, { revokedPermissions: [] })).body.data.revokedPermissions).toEqual([]);
+    expect((await put(t.admin, ids.ravi, { extraPermissions: ['stock_fly'] })).body.message).toBe('Not a right the platform checks: stock_fly (the list: GET /admin/permissions)');
+    expect((await put(t.admin, ids.ravi, { extraPermissions: ['*'] })).body.message).toBe('Every right ("*") comes only with the role named Super Admin');
+    expect((await put(t.admin, ids.ravi, { revokedPermissions: 'stock_read' })).body.message).toBe('Revoked rights are a list of right names');
+    expect((await put(t.hr, ids.ravi, { revokedPermissions: ['stock_read'] })).body.message).toBe('You do not have the right to do this (access_manage)');
+    expect((await put(t.admin, NO_ID, { revokedPermissions: [] })).status).toBe(404);
+    // The Super Admin role's every right is never revoked
+    expect((await put(t.admin, ids.root, { revokedPermissions: ['user_read'] })).status).toBe(200);
+    expect((await as(t.root).get('/users')).status).toBe(200);
+  });
+
+  test('extra rights count wherever a person is compared: acting as them, changing their sign-in', async () => {
+    // Asha may act as others through an extra right of her own
+    await put(t.root, ids.admin, { extraPermissions: ['user_impersonate'] });
+    expect((await as(t.admin).post(`/auth/impersonate/${ids.ravi}`)).status).toBe(200);
+    await put(t.root, ids.ravi, { extraPermissions: ['rfq_read'] });
+    // The Admin role lacks rfq_read: Asha can no longer act as Ravi or set his password
+    expect((await as(t.admin).post(`/auth/impersonate/${ids.ravi}`)).body.message).toBe("You can't act as Ravi: they hold rights you do not have yourself (rfq_read)");
+    expect((await as(t.admin).post(`/users/${ids.ravi}/password`, {})).body.message).toBe("You can't set the password of Ravi: they hold rights you do not have yourself (rfq_read)");
+  });
+});
+
 describe('tenant isolation', () => {
   test("another company's users, roles and departments are not found; the same user name there is another person", async () => {
     const hash = await bcrypt.hash(PW, 4);

@@ -39,6 +39,26 @@ export const uncoveredGrants = (who: Pick<Principal, 'grants'>, target: Grant[])
 export const roleGrants = (role: { name: string; permissions: string[] }, scope: Scope): Grant[] => (role.name === SUPER_ADMIN_ROLE ? [ALL] : role.permissions)
   .map((permission) => ({ permission, companyId: scope.companyId, plantId: scope.plantId }));
 
+/** A person's own rights on top of their roles (the current app's extraPermissions and revokedPermissions) */
+export interface UserRights {
+  extraPermissions: string[];
+  revokedPermissions: string[];
+}
+
+/**
+ * A person's grants: their roles' grants less the revoked rights (taken from every role, at every scope), plus their
+ * extra rights for the whole tenant, as the current app (roles + extra − revoked: a right both extra and revoked is
+ * revoked). The Super Admin role's every right is never revoked (in the current app a Super Admin holds every right
+ * whatever the lists say).
+ */
+export const withUserRights = (grants: Grant[], rights: UserRights): Grant[] => {
+  const revoked = new Set(rights.revokedPermissions);
+  return [
+    ...grants.filter((g) => g.permission === ALL || !revoked.has(g.permission)),
+    ...[...new Set(rights.extraPermissions)].filter((p) => !revoked.has(p)).map((permission) => ({ permission, companyId: null, plantId: null })),
+  ];
+};
+
 /** "a, b, c and 4 more": the rights named in a refusal */
 export const shortList = (list: string[], max = 5): string => {
   const names = [...new Set(list.map((p) => (p === ALL ? 'every right (Super Admin)' : p)))];

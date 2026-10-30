@@ -5,7 +5,7 @@ import { companies, plants, roles, userRoles, users } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
 import { DomainError } from '../domain-error';
 import { Grant, Principal } from './authz';
-import { roleGrants, shortList, SUPER_ADMIN_ROLE, uncoveredGrants } from './grants';
+import { roleGrants, shortList, SUPER_ADMIN_ROLE, uncoveredGrants, withUserRights } from './grants';
 
 const ACTIVE = 1;
 
@@ -18,9 +18,15 @@ export const assignmentsOf = (tx: Tx, userId: string) => tx.select({
   .innerJoin(roles, and(eq(roles.id, userRoles.roleId), eq(roles.status, ACTIVE)))
   .where(eq(userRoles.userId, userId));
 
-/** A user's grants: each role assignment's rights at its scope (the Super Admin role: every right) */
-export const userGrants = async (tx: Tx, userId: string): Promise<Grant[]> => (await assignmentsOf(tx, userId))
-  .flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a));
+/**
+ * A user's grants: each role assignment's rights at its scope (the Super Admin role: every right), less the user's
+ * revoked rights, plus their extra rights for the whole tenant
+ */
+export const userGrants = async (tx: Tx, userId: string): Promise<Grant[]> => {
+  const [own] = await tx.select({ extraPermissions: users.extraPermissions, revokedPermissions: users.revokedPermissions }).from(users).where(eq(users.id, userId)).limit(1);
+  const fromRoles = (await assignmentsOf(tx, userId)).flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a));
+  return own ? withUserRights(fromRoles, own) : fromRoles;
+};
 
 const whereLabel = (companyId: string | null, plantId: string | null) => (plantId ? 'for that plant' : companyId ? 'for that company' : 'for the whole tenant');
 

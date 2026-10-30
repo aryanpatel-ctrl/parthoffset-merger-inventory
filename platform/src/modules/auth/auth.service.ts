@@ -5,7 +5,7 @@ import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { assignmentsOf, userGrants } from '../../core/authz/access.service';
 import { ALL, can, Grant, Principal } from '../../core/authz/authz';
-import { roleGrants, SUPER_ADMIN_ROLE } from '../../core/authz/grants';
+import { roleGrants, SUPER_ADMIN_ROLE, withUserRights } from '../../core/authz/grants';
 import { DomainError } from '../../core/domain-error';
 import { hashOf, newSecret } from '../../core/links/secrets';
 import { DbService, Tx } from '../../db/db.service';
@@ -221,6 +221,7 @@ export class AuthService {
     const found = await this.db.forTenant(payload.tid, async (tx) => {
       const [row] = await tx.select({
         id: users.id, userName: users.userName, name: users.name, status: users.status, tokenVersion: users.tokenVersion,
+        extraPermissions: users.extraPermissions, revokedPermissions: users.revokedPermissions,
         sessionUserId: userSessions.userId, revokedAt: userSessions.revokedAt, expiresAt: userSessions.expiresAt, impersonatorId: userSessions.impersonatorId,
       }).from(users).leftJoin(userSessions, eq(userSessions.id, sid)).where(eq(users.id, payload.sub)).limit(1);
       if (!row) return null;
@@ -237,7 +238,8 @@ export class AuthService {
     if (row.sessionUserId !== row.id || row.revokedAt || !row.expiresAt || row.expiresAt <= new Date()) throw new UnauthorizedException(SESSION_ENDED);
     const admin = found.impersonator;
     if (row.impersonatorId && (!admin || admin.status !== ACTIVE || !can(admin, IMPERSONATE))) throw new UnauthorizedException(IMPERSONATION_ENDED);
-    const grants: Grant[] = found.assignments.flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a));
+    // The roles' grants, less the user's revoked rights, plus their extra ones (the current app's per-user rights)
+    const grants: Grant[] = withUserRights(found.assignments.flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a)), row);
     return {
       userId: row.id,
       tenantId: payload.tid,

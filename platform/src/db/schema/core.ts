@@ -80,6 +80,10 @@ export const users = pgTable('users', {
   // A temporary password (set by an administrator): changed at the next login before anything else, as the current app
   mustChangePassword: boolean('must_change_password').notNull().default(false),
   passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
+  // The current app's rights of the person on top of their roles: extra ones (for the whole tenant), and revoked ones
+  // taken from every role they hold (never from the Super Admin role's every right)
+  extraPermissions: text('extra_permissions').array().notNull().default(sql`'{}'::text[]`),
+  revokedPermissions: text('revoked_permissions').array().notNull().default(sql`'{}'::text[]`),
   status: integer('status').notNull().default(1),
   // Raised on logout everywhere / password change / deactivation: older tokens stop working
   tokenVersion: integer('token_version').notNull().default(1),

@@ -32,7 +32,7 @@ export const RIGHTS: RightDef[] = [
     ['org_manage', 'Manage companies, plants and storage locations'],
     ['settings_manage', 'Change settings'],
     ['workflow_manage', 'Set approval rules'],
-    ['access_manage', 'Give and take away roles (only rights you hold yourself)'],
+    ['access_manage', "Give and take away roles and a user's own extra or revoked rights (only rights you hold yourself)"],
     ['user_read', 'See users and their sessions'],
     ['user_create', 'Create users'],
     ['user_update', 'Edit users, deactivate them, set temporary passwords, end their sessions'],

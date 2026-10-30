@@ -43,7 +43,8 @@ assignments limited to a company or plant; approval rules by document type, orga
 Users admin built: users (a temporary password shown once to the administrator and a welcome link for the mailer in
 the event USER.password_link, changed at the first login; edited; deactivated, never deleted, which ends their sessions
 and links; a temporary password set again by an administrator; sessions seen and ended; roles for the whole tenant, a
-company or a plant); roles with rights from the catalogue (GET /admin/permissions; a test reads the code and fails on a
+company or a plant; their own extra rights for the whole tenant and revoked rights taken from every role, as the current
+app's user form, PUT /admin/users/:id/permissions); roles with rights from the catalogue (GET /admin/permissions; a test reads the code and fails on a
 right checked but not listed, or listed but never checked); the role named Super Admin holds every right, keeps its
 name and stays active, and no other role's name gives anything (the current app let any role named "admin" past its
 checks); a role, or a right on a role, is given only by someone who holds it there; the tenant's last Super Admin keeps

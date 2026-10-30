@@ -1,11 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { AccessService } from '../../core/authz/access.service';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { optionalText } from '../masters/domain/fields';
-import { UserInput, UsersService } from './users.service';
+import { UserInput, UserRightsInput, UsersService } from './users.service';
 
 type ListQuery = { q?: string; status?: string; departmentId?: string; designationId?: string; roleId?: string; page?: string; limit?: string };
 
@@ -88,6 +88,16 @@ export class UsersController {
       await this.access.assignRole(ctx, { userId: id, roleId: body?.roleId as string, companyId: body?.companyId, plantId: body?.plantId }, who);
       return this.access.assignments(ctx, id);
     }));
+  }
+
+  /**
+   * The user's own extra and revoked rights on top of their roles (the current app's PUT /admin/user/:id/permissions):
+   * a right given only by someone who holds it as far
+   */
+  @Put(':id/permissions')
+  @RequirePermission('access_manage')
+  async rights(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: UserRightsInput) {
+    return ok('User rights updated', await this.run(who, (ctx) => this.users.setRights(ctx, who, id, body || {})));
   }
 
   @Delete(':id/roles/:assignmentId')

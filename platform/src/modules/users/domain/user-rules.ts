@@ -55,10 +55,10 @@ export const roleGrantsOf = (value: unknown): RoleGrantInput[] => {
   });
 };
 
-/** A role's rights as given: known rights only (never '*': that comes only with the Super Admin role), once each, sorted */
-export const roleRightsOf = (value: unknown): string[] => {
+/** A role's (or a user's extra or revoked) rights as given: known rights only (never '*': that comes only with the Super Admin role), once each, sorted */
+export const roleRightsOf = (value: unknown, what = "A role's rights"): string[] => {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) throw new DomainError("A role's rights are a list of right names", 422);
+  if (!Array.isArray(value)) throw new DomainError(`${what} are a list of right names`, 422);
   const list = value.map((v) => (typeof v === 'string' ? v.trim() : v));
   if (list.includes('*')) throw new DomainError('Every right ("*") comes only with the role named Super Admin', 422);
   const unknown = list.filter((v) => typeof v !== 'string' || !isKnownRight(v));

@@ -4,9 +4,9 @@ import { and, asc, eq, ilike, isNull, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
-import { AccessService } from '../../core/authz/access.service';
-import { can, Principal } from '../../core/authz/authz';
-import { shortList, uncoveredGrants } from '../../core/authz/grants';
+import { AccessService, assignmentsOf } from '../../core/authz/access.service';
+import { can, Grant, Principal } from '../../core/authz/authz';
+import { roleGrants, shortList, uncoveredGrants, withUserRights } from '../../core/authz/grants';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
@@ -16,7 +16,7 @@ import { generatePassword } from '../auth/domain/passwords';
 import { PasswordsService } from '../auth/passwords.service';
 import { idOf, optionalText, statusOf, textOf } from '../masters/domain/fields';
 import { checkPhone } from '../masters/domain/parties';
-import { personName, roleGrantsOf, suggestUserName, userEmailOf, userNameOf } from './domain/user-rules';
+import { personName, roleGrantsOf, roleRightsOf, suggestUserName, userEmailOf, userNameOf } from './domain/user-rules';
 import { DepartmentsService, DesignationsService } from './people-masters.service';
 
 export interface UserInput {
@@ -28,6 +28,12 @@ export interface UserInput {
   designationId?: unknown;
   password?: unknown;
   roles?: unknown;
+  reason?: unknown;
+}
+
+export interface UserRightsInput {
+  extraPermissions?: unknown;
+  revokedPermissions?: unknown;
   reason?: unknown;
 }
 
@@ -187,6 +193,32 @@ export class UsersService {
     return { ended };
   }
 
+  /**
+   * The user's own rights on top of their roles (the current app's "Manage permissions" on the user form): extra rights
+   * for the whole tenant, revoked rights taken from every role (never the Super Admin role's every right). A list not
+   * sent stays as it is. As the current app, a right given (an extra one, or a revoked one given back) only by someone
+   * who holds it as far as it then reaches; taking rights away is not limited. Effective at the user's next request.
+   */
+  async setRights(ctx: Ctx, actor: Principal, id: string, input: UserRightsInput) {
+    const before = await this.row(ctx, id);
+    const had = { extraPermissions: [...before.extraPermissions].sort(), revokedPermissions: [...before.revokedPermissions].sort() };
+    const after = {
+      extraPermissions: input.extraPermissions === undefined ? had.extraPermissions : roleRightsOf(input.extraPermissions, 'Extra rights'),
+      revokedPermissions: input.revokedPermissions === undefined ? had.revokedPermissions : roleRightsOf(input.revokedPermissions, 'Revoked rights'),
+    };
+    const changes = diff(had, after, ['extraPermissions', 'revokedPermissions']);
+    if (!changes.length) return this.get(ctx, id);
+    const fromRoles = (await assignmentsOf(ctx.tx, id)).flatMap((a) => roleGrants({ name: a.roleName, permissions: a.permissions }, a));
+    const key = (g: Grant) => `${g.permission}|${g.companyId ?? ''}|${g.plantId ?? ''}`;
+    const held = new Set(withUserRights(fromRoles, had).map(key));
+    const given = withUserRights(fromRoles, after).filter((g) => !held.has(key(g)));
+    const missing = uncoveredGrants(actor, given);
+    if (missing.length) throw new DomainError(`You can't give rights you do not have yourself (${shortList(missing.map((m) => m.permission))})`, 403);
+    await ctx.tx.update(users).set({ ...after, updatedAt: new Date() }).where(eq(users.id, id));
+    await this.audit.record(ctx, { docType: DOC, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
   async sessions(ctx: Ctx, id: string) {
     await this.row(ctx, id);
     return this.auth.liveSessions(ctx.tx, id);
@@ -206,6 +238,7 @@ export class UsersService {
     return {
       id: row.id, userName: row.userName, name: row.name, email: row.email, phone: row.phone, status: row.status,
       department: department ?? null, designation: designation ?? null, roles,
+      extraPermissions: [...row.extraPermissions].sort(), revokedPermissions: [...row.revokedPermissions].sort(),
       mustChangePassword: row.mustChangePassword, passwordChangedAt: row.passwordChangedAt,
       liveSessions: logins?.live ?? 0, lastLoginAt: logins?.last ? new Date(logins.last) : null,
       createdAt: row.createdAt, updatedAt: row.updatedAt,
