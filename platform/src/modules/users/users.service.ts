@@ -221,9 +221,10 @@ export class UsersService {
       q ? or(ilike(users.name, `%${q}%`), ilike(users.userName, `%${q}%`), ilike(users.email, `%${q}%`), ilike(users.phone, `%${q}%`)) : undefined,
       query.departmentId ? eq(users.departmentId, idOf(query.departmentId, 'department')) : undefined,
       query.designationId ? eq(users.designationId, idOf(query.designationId, 'designation')) : undefined,
-      query.roleId ? sql`exists (select 1 from ${userRoles} ur where ur.user_id = ${users.id} and ur.role_id = ${idOf(query.roleId, 'role')})` : undefined,
+      // users.id written out: the count below selects from one table, where drizzle would leave the column unqualified
+      query.roleId ? sql`exists (select 1 from ${userRoles} ur where ur.user_id = users.id and ur.role_id = ${idOf(query.roleId, 'role')})` : undefined,
     );
-    const roleNames = sql<string[]>`array(select distinct r.name from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = ${users.id} order by 1)`;
+    const roleNames = sql<string[]>`array(select distinct r.name from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = users.id order by 1)`;
     const rows = await ctx.tx.select({
       id: users.id, userName: users.userName, name: users.name, email: users.email, phone: users.phone, status: users.status,
       department: departments.name, designation: designations.name, roles: roleNames, mustChangePassword: users.mustChangePassword,

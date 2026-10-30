@@ -194,7 +194,7 @@ export class AuthService {
 
   /** A user's live sessions (newest first), the current one marked */
   async liveSessions(tx: Tx, userId: string, currentId?: string | null) {
-    const impersonator = sql<string | null>`(select u.name from users u where u.id = ${userSessions.impersonatorId})`;
+    const impersonator = sql<string | null>`(select u.name from users u where u.id = user_sessions.impersonator_id)`;
     const rows = await tx.select({
       id: userSessions.id, createdAt: userSessions.createdAt, lastUsedAt: userSessions.lastUsedAt, expiresAt: userSessions.expiresAt,
       ip: userSessions.ip, userAgent: userSessions.userAgent, impersonatorId: userSessions.impersonatorId, impersonatedBy: impersonator,

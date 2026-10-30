@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, ilike, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableName, ilike, ne, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
@@ -84,7 +84,8 @@ class NamedMasters {
       query.status === 'all' ? undefined : eq(this.t.status, query.status === '0' ? 0 : 1),
       q ? ilike(this.t.name, `%${q}%`) : undefined,
     );
-    const activeUsers = sql<number>`(select count(*)::int from users u where u.${sql.raw(this.what.userColumn.name)} = ${this.t.id} and u.status = 1)`;
+    // The table named in full: in a select from one table drizzle leaves its columns unqualified (u.id would be compared)
+    const activeUsers = sql<number>`(select count(*)::int from users u where u.${sql.identifier(this.what.userColumn.name)} = ${sql.identifier(getTableName(this.t))}.id and u.status = 1)`;
     const rows = await ctx.tx.select({ id: this.t.id, name: this.t.name, status: this.t.status, activeUsers })
       .from(this.t).where(where).orderBy(asc(this.t.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(this.t).where(where);
