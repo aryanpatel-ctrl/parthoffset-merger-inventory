@@ -2,8 +2,8 @@
  * The notification inbox on the database, fed from business events through the outbox: a client's ArtWork decision
  * reaches the designer who sent the version (the current app's words), once per event; a vendor opening and
  * answering a process step reaches its designer; a supplier's quote or decline the RFQ's maker; nobody to name (an
- * inactive user) goes to the Super Admins. Unread count, mark read, mark all read: each user only their own (a Super
- * Admin also the unaddressed ones), a Super Admin's views of others; reading never writes; another company sees none.
+ * inactive user) goes to the Super Admins. Unread count, mark read, mark all read: each user only their own; a Super
+ * Admin, as the current app, sees and marks everyone's, or one user's; reading never writes; another company sees none.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -41,9 +41,9 @@ let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
 let db: DbService;
-let t: { tenantId: string; companyId: string; ahd: string; mode: string; client: string; product: string; paper: string; ajanta: string; users: Record<string, { id: string; token: string }> };
+let t: { tenantId: string; companyId: string; ahd: string; mode: string; client: string; product: string; paper: string; plates: string; users: Record<string, { id: string; token: string }> };
 
-const CLIENT = 'artwork@sunpharma.com';
+const CLIENT = 'hetnpatel2004+client1@gmail.com';
 const DRIVE = 'https://drive.google.com/file/d/1AbCdEf/view';
 const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
 const inT = <T>(work: (ctx: Ctx) => Promise<T>, name = 'admin') => db.inContext({ tenantId: t.tenantId, userId: t.users[name].id }, work);
@@ -88,14 +88,14 @@ beforeEach(async () => {
     const ahd = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad' });
     const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Card' });
     const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
-    const client = await app.get(ClientsService).create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', email: CLIENT, addresses: [{ kind: 'office', address: '17 B Mahal Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' }] });
-    await app.get(MachinesService).create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing', plateType: 'CTP', plateLengthMm: 790, plateWidthMm: 1030, gripperMm: 10 });
+    const client = await app.get(ClientsService).create(ctx, { name: 'Acme Pharma Ltd', gstin: '27AAACA1234A1Z' + gstinCheckChar('27AAACA1234A1Z'), email: CLIENT, addresses: [{ kind: 'office', address: '17 B Example Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' }] });
+    await app.get(MachinesService).create(ctx, { name: 'Demo Press 102', machineType: 'Printing', plateType: 'CTP', plateLengthMm: 790, plateWidthMm: 1030, gripperMm: 10 });
     return {
       companyId: c.id, ahd: ahd.id, client: client.id,
       mode: (await app.get(OrderModesService).create(ctx, { name: 'EMail' })).id,
-      product: (await app.get(ProductsService).create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
-      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
-      ajanta: (await app.get(SuppliersService).create(ctx, { name: 'Ajanta Plates', gstRegistrationType: 'unregistered', email: 'orders@ajantaplates.in', roles: ['tooling'] })).id,
+      product: (await app.get(ProductsService).create(ctx, { name: 'Demo 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
+      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'Demo Mill', widthIn: 20, lengthIn: 30 } })).id,
+      plates: (await app.get(SuppliersService).create(ctx, { name: 'Example Plates', gstRegistrationType: 'unregistered', email: 'patelaryan2707+plates@gmail.com', roles: ['tooling'] })).id,
     };
   });
   const hash = await bcrypt.hash('pw', 4);
@@ -119,16 +119,20 @@ describe('fed from business events', () => {
   test('a client\'s ArtWork decision reaches the designer who sent it, in the current app\'s words, once per event; only they read and mark it', async () => {
     const aw = await artwork();
     const first = await inT((ctx) => app.get(ArtworkService).sendLink(ctx, aw.id, { driveLinks: [DRIVE] }), 'designer');
-    await decide(first.links, { decision: 'Need Correction', notes: 'logo bigger', clientName: 'Ravi Shah' });
+    await decide(first.links, { decision: 'Need Correction', notes: 'logo bigger', clientName: 'Test Contact' });
     await drain();
     await drain();
     const mine = await list('designer');
     expect(mine.data.data).toEqual([{
-      id: expect.any(String), type: 'Correction Required', message: 'Artwork requires correction. "logo bigger"', readAt: null, isRead: false, createdBy: `Ravi Shah (${CLIENT})`,
+      id: expect.any(String), type: 'Correction Required', message: 'Artwork requires correction. "logo bigger"', readAt: null, isRead: false, createdBy: `Test Contact (${CLIENT})`,
       recipientUserId: t.users.designer.id, recipientName: 'designer', createdAt: expect.any(String), eventType: 'AW.decision', docType: 'AW', docId: aw.id, number: aw.label,
+      productName: 'Demo 40 carton',
     }]);
     expect((await owner.query(`select count(*)::int as n from event_handler_runs where handler = 'notifications.inbox.AW.decision'`)).rows[0].n).toBe(1);
     expect([(await list('admin')).data.pagination.total, (await http().get('/admin/notification/unread-count').set(as('designer'))).body.data]).toEqual([0, { unread: 1 }]);
+    // A Super Admin sees everyone's, as the current app
+    expect([(await list('boss')).data.data.map((n: { recipientUserId: string }) => n.recipientUserId), (await http().get('/admin/notification/unread-count').set(as('boss'))).body.data])
+      .toEqual([[t.users.designer.id], { unread: 1 }]);
 
     // Another user can't mark it; its own reader marks it once
     const id = mine.data.data[0].id;
@@ -154,49 +158,56 @@ describe('fed from business events', () => {
     const aw = await artwork();
     await owner.query(`update documents set status = 'approved' where id = $1`, [aw.id]);
     const sheet = await inT((ctx) => app.get(JobSheetService).create(ctx, {
-      plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, machineName: 'heidelberg cd 102', frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw.id, ups: 4, productionQty: 10000 }],
+      plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, machineName: 'demo press 102', frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw.id, ups: 4, productionQty: 10000 }],
     }));
     const steps = app.get(ProcessStepsService);
     const plate = (await inT((ctx) => steps.makeFromSheet(ctx, { jobSheetId: sheet.id, kind: 'printing_plate' }))).steps[0];
-    const sent = await inT((ctx) => steps.send(ctx, plate.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: 'https://files.example/plates/front.pdf' }), 'designer');
+    const sent = await inT((ctx) => steps.send(ctx, plate.id, { supplierId: t.plates, sendToVendor: true, fileUrl: 'https://files.example/plates/front.pdf' }), 'designer');
     const token = (sent.links.find((l) => l.kind === 'vendor') as { linkPath: string }).linkPath.split('/').at(-1) as string;
     expect((await http().get(`/api/public/process-step/parth/${token}`)).status).toBe(200);
     expect((await http().post(`/api/public/process-step/parth/${token}/response`).send({ answer: 'needs change', message: 'Gripper side unclear' })).status).toBe(200);
     await drain();
     expect((await list('designer')).data.data.map((n: { message: string; createdBy: string | null; number: string }) => [n.message, n.createdBy, n.number])).toEqual([
-      [`Vendor has replied to ${plate.number}: needs a change, "Gripper side unclear"`, 'orders@ajantaplates.in', plate.number],
+      [`Vendor has replied to ${plate.number}: needs a change, "Gripper side unclear"`, 'patelaryan2707+plates@gmail.com', plate.number],
       [`The vendor has opened/downloaded the file of ${plate.number}.`, null, plate.number],
     ]);
   });
 
-  test('a supplier\'s quote reaches the RFQ\'s maker; nobody to name goes to the Super Admins; a Super Admin\'s views', async () => {
+  test('a supplier\'s quote reaches the RFQ\'s maker; nobody to name goes to the Super Admins; a Super Admin sees and marks everyone\'s', async () => {
     const rfq = randomUUID();
     await inT((ctx) => app.get(DocumentService).register(ctx, { id: rfq, docType: 'RFQ', companyId: t.companyId, plantId: t.ahd }), 'buyer');
     const publish = (type: string, payload: Record<string, unknown>) => inT((ctx) => app.get(OutboxService).publish(ctx, { type, docType: 'RFQ', docId: rfq, payload }));
-    await publish('RFQ.supplier_quoted', { number: 'RFQ-X', supplierName: 'Shree Paper Mart', quoteNumber: 'QT-2026-0004', revision: 1, contactName: 'Amit', notifyInternal: true });
+    await publish('RFQ.supplier_quoted', { number: 'RFQ-X', supplierName: 'Example Paper Mart', quoteNumber: 'QT-2026-0004', revision: 1, contactName: 'Sales Desk', notifyInternal: true });
     await drain();
     const [quoted] = (await list('buyer')).data.data;
     // The notification carries the document's own number
-    expect([quoted.message, quoted.number, quoted.createdBy]).toEqual([expect.stringMatching(/^Shree Paper Mart sent quote QT-2026-0004 for /), quoted.number, 'Amit (Shree Paper Mart)']);
+    expect([quoted.message, quoted.number, quoted.createdBy]).toEqual([expect.stringMatching(/^Example Paper Mart sent quote QT-2026-0004 for /), quoted.number, 'Sales Desk (Example Paper Mart)']);
     expect(quoted.number).toMatch(/^RFQ-/);
 
     // The buyer has left: their RFQ's next news goes to the Super Admins (as the current app's unaddressed ones)
     await owner.query(`update users set status = 0 where id = $1`, [t.users.buyer.id]);
-    await publish('RFQ.supplier_declined', { number: 'RFQ-X', supplierName: 'Shree Paper Mart', reason: 'No 300 GSM in stock' });
+    await publish('RFQ.supplier_declined', { number: 'RFQ-X', supplierName: 'Example Paper Mart', reason: 'No 300 GSM in stock' });
     await drain();
+    // The Super Admin sees everyone's (the unaddressed one and the buyer's), newest first, as the current app
     const boss = await list('boss');
-    expect(boss.data.data.map((n: { message: string; recipientUserId: string | null }) => [n.message, n.recipientUserId])).toEqual([[expect.stringMatching(/declined to quote for RFQ-.*: No 300 GSM in stock$/), null]]);
+    expect(boss.data.data.map((n: { message: string; recipientUserId: string | null }) => [n.message, n.recipientUserId])).toEqual([
+      [expect.stringMatching(/declined to quote for RFQ-.*: No 300 GSM in stock$/), null], [quoted.message, t.users.buyer.id],
+    ]);
     expect((await list('admin')).data.pagination.total).toBe(0);
-    // A Super Admin sees another user's or everyone's; others may not
+    // One user's (userId, or the current app's userFilter) or everyone's; others may not
     expect((await list('boss', `?userId=${t.users.buyer.id}`)).data.data.map((n: { eventType: string }) => n.eventType)).toEqual(['RFQ.supplier_quoted']);
+    expect((await list('boss', `?userFilter=${t.users.buyer.id}`)).data.data.map((n: { eventType: string }) => n.eventType)).toEqual(['RFQ.supplier_quoted']);
     expect((await list('boss', '?all=true')).data.pagination.total).toBe(2);
     expect(await list('admin', '?all=true')).toEqual({ status: false, message: 'Only a Super Admin sees other users\' notifications' });
     expect((await list('admin', `?userId=${t.users.buyer.id}`)).message).toBe('Only a Super Admin sees other users\' notifications');
+    expect((await list('admin', `?userFilter=${t.users.buyer.id}`)).message).toBe('Only a Super Admin sees other users\' notifications');
     expect((await list('admin', '?userId=nobody')).message).toBe('Not a valid user id: nobody');
-    // The Super Admin marks the unaddressed one, never the buyer's
-    expect((await http().patch(`/admin/notification/${quoted.id}/read`).set(as('boss'))).status).toBe(404);
+    // Another user can't mark the buyer's; the Super Admin marks what they see (the buyer's, then everything left)
+    expect((await http().patch(`/admin/notification/${quoted.id}/read`).set(as('admin'))).status).toBe(404);
+    expect((await http().patch(`/admin/notification/${quoted.id}/read`).set(as('boss'))).body.data).toMatchObject({ id: quoted.id, isRead: true });
+    expect((await http().get('/admin/notification/unread-count').set(as('boss'))).body.data).toEqual({ unread: 1 });
     expect((await http().patch('/admin/notification/read-all').set(as('boss'))).body.data).toEqual({ marked: 1 });
-    expect((await owner.query(`select count(*)::int as n from notifications where read_at is null`)).rows[0].n).toBe(1);
+    expect((await owner.query(`select count(*)::int as n from notifications where read_at is null`)).rows[0].n).toBe(0);
   });
 });
 
@@ -204,7 +215,7 @@ describe('reading', () => {
   test('never writes (a read-only transaction); another company sees none of it', async () => {
     const rfq = randomUUID();
     await inT((ctx) => app.get(DocumentService).register(ctx, { id: rfq, docType: 'RFQ', companyId: t.companyId }), 'buyer');
-    await inT((ctx) => app.get(OutboxService).publish(ctx, { type: 'RFQ.supplier_quoted', docType: 'RFQ', docId: rfq, payload: { supplierName: 'Shree', quoteNumber: 'QT-1' } }));
+    await inT((ctx) => app.get(OutboxService).publish(ctx, { type: 'RFQ.supplier_quoted', docType: 'RFQ', docId: rfq, payload: { supplierName: 'Example', quoteNumber: 'QT-1' } }));
     await drain();
     const state = async () => (await owner.query(`select (select count(*) from change_log) as c, (select count(*) from outbox_events) as o, (select string_agg(coalesce(read_at::text, '-'), ',') from notifications) as r`)).rows[0];
     const before = await state();

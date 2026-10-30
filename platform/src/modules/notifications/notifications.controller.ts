@@ -7,8 +7,9 @@ import { Auth } from '../auth/auth.guard';
 import { NotificationsService } from './notifications.service';
 
 /**
- * The signed-in user's notifications (the current app's paths): their own inbox needs no right; a Super Admin's
- * wider view is checked by the service. Reading runs in a read-only transaction: only "mark read" writes
+ * The signed-in user's notifications (the current app's paths): one's own inbox needs no right (as the current app,
+ * and as the approvals inbox); a Super Admin's view of everyone's is the service's. Reading runs in a read-only
+ * transaction: only "mark read" writes
  */
 @Controller('admin/notification')
 export class NotificationsController {
@@ -19,7 +20,7 @@ export class NotificationsController {
   }
 
   @Get()
-  async list(@Auth() who: Principal, @Query() query: { userId?: string; all?: string; unreadOnly?: string; type?: string; docType?: string; page?: string; limit?: string }) {
+  async list(@Auth() who: Principal, @Query() query: { userId?: string; userFilter?: string; all?: string; unreadOnly?: string; type?: string; docType?: string; page?: string; limit?: string }) {
     return ok('Notifications fetched successfully', await this.run(who, (ctx) => this.inbox.list(ctx, who, query), { read: true }));
   }
 

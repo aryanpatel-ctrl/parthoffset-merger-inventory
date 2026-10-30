@@ -12,8 +12,8 @@ const rule = (event: string) => RULES.find((r) => r.event === event) as (typeof 
 describe('notification rules', () => {
   test('a client\'s ArtWork decision goes to its designer in the current app\'s words', () => {
     expect(rule('AW.decision').to).toBe('artwork_designer');
-    expect(rule('AW.decision').build({ decision: 'approved', email: 'buyer@sun.in', clientName: 'Ravi Shah' })).toEqual({ kind: 'Approved', message: 'Artwork has been approved by the client.', actor: 'Ravi Shah (buyer@sun.in)' });
-    expect(rule('AW.decision').build({ decision: 'correction_required', email: 'buyer@sun.in', notes: 'logo bigger' })).toEqual({ kind: 'Correction Required', message: 'Artwork requires correction. "logo bigger"', actor: 'buyer@sun.in' });
+    expect(rule('AW.decision').build({ decision: 'approved', email: 'hetnpatel2004+client1@gmail.com', clientName: 'Test Contact' })).toEqual({ kind: 'Approved', message: 'Artwork has been approved by the client.', actor: 'Test Contact (hetnpatel2004+client1@gmail.com)' });
+    expect(rule('AW.decision').build({ decision: 'correction_required', email: 'hetnpatel2004+client1@gmail.com', notes: 'logo bigger' })).toEqual({ kind: 'Correction Required', message: 'Artwork requires correction. "logo bigger"', actor: 'hetnpatel2004+client1@gmail.com' });
     expect(rule('AW.decision').build({ decision: 'rejected' })).toEqual({ kind: 'Rejected', message: 'Artwork has been rejected by client.', actor: 'Client' });
     expect(rule('AW.decision').build({ decision: 'maybe' })).toBeNull();
   });
@@ -21,11 +21,11 @@ describe('notification rules', () => {
   test('a vendor opening or answering a process step goes to its designer; a supplier\'s quote or decline to the RFQ\'s maker', () => {
     expect([rule('PS.view').to, rule('PS.response').to, rule('RFQ.supplier_quoted').to, rule('RFQ.supplier_declined').to]).toEqual(['step_designer', 'step_designer', 'document_owner', 'document_owner']);
     expect(rule('PS.view').build({ number: 'PS-2026-0001' })?.message).toBe('The vendor has opened/downloaded the file of PS-2026-0001.');
-    expect(rule('PS.response').build({ number: 'PS-2026-0001', answer: 'needs_change', message: 'Gripper 10 mm?', email: 'orders@ajanta.in' }))
-      .toEqual({ kind: 'System Notification', message: 'Vendor has replied to PS-2026-0001: needs a change, "Gripper 10 mm?"', actor: 'orders@ajanta.in' });
-    expect(rule('RFQ.supplier_quoted').build({ number: 'RFQ-2026-0003', supplierName: 'Shree Paper', quoteNumber: 'QT-2026-0007', revision: 1 })?.message).toBe('Shree Paper sent quote QT-2026-0007 for RFQ-2026-0003');
-    expect(rule('RFQ.supplier_quoted').build({ number: 'RFQ-2026-0003', supplierName: 'Shree Paper', quoteNumber: 'QT-2026-0007', revision: 2, contactName: 'Amit' })).toMatchObject({ message: 'Shree Paper sent quote QT-2026-0007 (revision 2) for RFQ-2026-0003', actor: 'Amit (Shree Paper)' });
-    expect(rule('RFQ.supplier_declined').build({ number: 'RFQ-2026-0003', supplierName: 'Shree Paper', reason: 'No stock of 300 GSM' })?.message).toBe('Shree Paper declined to quote for RFQ-2026-0003: No stock of 300 GSM');
+    expect(rule('PS.response').build({ number: 'PS-2026-0001', answer: 'needs_change', message: 'Gripper 10 mm?', email: 'patelaryan2707+plates@gmail.com' }))
+      .toEqual({ kind: 'System Notification', message: 'Vendor has replied to PS-2026-0001: needs a change, "Gripper 10 mm?"', actor: 'patelaryan2707+plates@gmail.com' });
+    expect(rule('RFQ.supplier_quoted').build({ number: 'RFQ-2026-0003', supplierName: 'Example Paper', quoteNumber: 'QT-2026-0007', revision: 1 })?.message).toBe('Example Paper sent quote QT-2026-0007 for RFQ-2026-0003');
+    expect(rule('RFQ.supplier_quoted').build({ number: 'RFQ-2026-0003', supplierName: 'Example Paper', quoteNumber: 'QT-2026-0007', revision: 2, contactName: 'Sales Desk' })).toMatchObject({ message: 'Example Paper sent quote QT-2026-0007 (revision 2) for RFQ-2026-0003', actor: 'Sales Desk (Example Paper)' });
+    expect(rule('RFQ.supplier_declined').build({ number: 'RFQ-2026-0003', supplierName: 'Example Paper', reason: 'No stock of 300 GSM' })?.message).toBe('Example Paper declined to quote for RFQ-2026-0003: No stock of 300 GSM');
   });
 
   test('one rule per event', () => {
