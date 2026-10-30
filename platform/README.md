@@ -95,8 +95,9 @@ kept append-only: accepted goods usable and received on the PO (line and PO stat
 in the plant's quarantine (batch QC-<GRN>) and into a draft purchase return priced at the PO line's value with the PO's
 GST. The return: the manager's review first (keep: usable at the value it entered, received on the PO; retest: only
 before sending, recorded by an inspector; scrap: written off, the PO line closed short, so the MR needs it again);
-sent by hand; the supplier's one decision: replacement (stays open on the PO, later deliveries replace it counting
-last, it closes when the replacement is in) or debit note (the PO line closed short, a debit note at the receipt
+sent by hand; the supplier's decision, for the whole return or split per line: replacement (stays open on the PO,
+later deliveries replace it counting last) and / or debit note (the PO line closed short, a debit note at the receipt
 values, a new re-order MR for the job pointing at the original MR line, which is never edited: what a re-order covers
-is derived); the goods back out of blocked stock once; closed when the debit note is settled or nothing is left to
-return. No manual debit notes. 147 tests.
+is derived); the goods back out of blocked stock once; finished (closed) when the goods are back with the supplier,
+the debit note is settled and the replacements are in, or when nothing is left to return. A PO hold stops only
+sending and new receipts. No manual debit notes.
