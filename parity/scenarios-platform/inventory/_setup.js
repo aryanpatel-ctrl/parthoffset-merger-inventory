@@ -111,18 +111,27 @@ const lotQty = async (t, l) => {
  * or the posted figures per line (lot before → after, rate, value)
  */
 export const adjust = async (t, lines, { type = 'increase', reason = 'stock found in the store' } = {}) => {
-  const movementType = type === 'increase' ? 'adjustment_in' : 'scrap';
-  const before = [];
-  for (const l of lines) before.push(await lotQty(t, l));
-  const res = await t.api.post('/stock/postings', {
-    reason,
-    lines: lines.map((l) => ({ movementType, itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, quantity: Math.abs(l.qty), ...(type === 'increase' ? { rate: l.rate } : {}) })),
+  // As the current app: an adjustment document, submitted, approved (when it waits for an approver) and posted
+  const made = await t.api.post('/stock-adjustments', {
+    plantId: t.session.org.plantId, adjustmentType: type, reasonCode: type === 'increase' ? 'found' : 'damaged', reasonText: reason,
+    lines: lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, quantity: l.qty, ...(type === 'increase' ? { rate: l.rate } : {}) })),
   });
-  if (res.status >= 400) return { step: 'post', ...answer(res), adjustmentStatus: null };
-  const doc = res.body.data;
+  if (made.status >= 400) return { step: 'create', ...answer(made) };
+  const id = made.body.data.id;
+  const submitted = await t.api.post(`/stock-adjustments/${id}/submit`);
+  if (submitted.status >= 400) return { step: 'submit', ...answer(submitted) };
+  if (submitted.body?.data?.status === 'pending_approval') {
+    const approved = await t.approver.post(`/stock-adjustments/${id}/approve`, {});
+    if (approved.status >= 400) return { step: 'approve', ...answer(approved) };
+  }
+  const posted = await t.api.post(`/stock-adjustments/${id}/post`);
+  const doc = await t.api.ok.get(`/stock-adjustments/${id}`);
+  // Posted: "posted" on both; refused at its posting it stays "approved"
+  const adjustmentStatus = doc.status;
+  if (posted.status >= 400) return { step: 'post', ...answer(posted), adjustmentStatus };
   return {
-    step: 'posted', adjustmentStatus: doc.status,
-    lines: doc.movements.map((mv, i) => ({ item: lines[i].itemName, before: before[i], after: before[i] + mv.quantity, rate: r6(Math.abs(mv.value) / Math.abs(mv.quantity)), value: Math.abs(mv.value) })),
+    step: 'posted', adjustmentStatus,
+    lines: doc.lines.map((l, i) => ({ item: lines[i].itemName, before: l.systemQty, after: l.systemQty + l.quantity, rate: r6(l.rate), value: Math.abs(l.posted?.value ?? l.value) })),
   };
 };
 

@@ -147,3 +147,8 @@ ignored) are fixed on the platform and stay fixed here (their facts are equal or
 Rule differences the receiving scenarios stepped around (no fact differs because of them): the current app accepts the
 supplier's decision on a return that was never sent (it marks it sent), the platform refuses it ("send it first"); the
 current app checks the QC of a held PO without posting it, so it needs a separate post after the PO is resumed.
+
+**2026-10-30, after the stock features and the current app's re-order fix (d9bcc4d0):** every check passes on both
+targets; inventory 14 unexplained, 17 agreed (stock adjustments go through their document on both: create, submit,
+approve, post; the re-order MR after a debit note now covers its Sheets on both); order flow 5 unexplained (wording,
+foils "draft" and the typed new/repeat mode), 8 agreed.
