@@ -30,7 +30,7 @@ const gstRows = (d: { isInterState: boolean; igstAmount: number; cgstAmount: num
 export interface PoPdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string | null; draft: boolean; date: Date; supplier: Party;
-  deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransport: string | null; requisitions: string[]; rfqNumber: string | null;
+  deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransport: string | null; requisitions: string[]; rfqNumber: string | null; quoteNumbers: string[];
   lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number }[];
   subtotal: number; discountAmount: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean;
   freightCharges: number; packingCharges: number; otherCharges: number; totalAmount: number; remarks: string | null;
@@ -51,6 +51,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
     ...(d.modeOfTransport ? [['Transport', TRANSPORT_LABELS[d.modeOfTransport] || d.modeOfTransport] as [string, string]] : []),
     ...(d.requisitions.length ? [['Requisition', d.requisitions.join(', ')] as [string, string]] : []),
     ...(d.rfqNumber ? [['RFQ', d.rfqNumber] as [string, string]] : []),
+    ...(d.quoteNumbers.length ? [['Your quotation', d.quoteNumbers.join(', ')] as [string, string]] : []),
   ]);
   if (d.company.address) {
     w.text('Deliver to', PAGE.margin, w.y, { size: 9, color: GREY });
@@ -103,7 +104,7 @@ export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
   w.notes([
     ...(d.deliveryTerms ? [['Delivery terms', d.deliveryTerms] as [string, string]] : []),
     ...(d.remarks ? [['Instructions from the buyer', d.remarks] as [string, string]] : []),
-    ['Please note', 'Please quote your best rates, GST and delivery time for each item on the payment terms above, before the due date. This request is not an order.'],
+    ['Please note', 'Please quote your best rates for the items listed above, with GST and delivery time, on the payment terms shown, before the due date. If you are unable to supply these items, please let us know.'],
   ]);
   w.signature(d.company.name);
   return w.save(`${clean(d.number)}  |  This is a computer generated request for quotation.`);
@@ -114,7 +115,7 @@ export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
 export interface DebitNotePdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string; date: Date; supplier: Party; poNumber: string | null; returnNumber: string | null; settled: boolean; settlementReference: string | null;
-  lines: { itemName: string; quantity: number; uom: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
+  lines: { itemName: string; quantity: number; uom: string; reason: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
   taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
 }
 
@@ -126,14 +127,15 @@ export const debitNotePdf = async (d: DebitNotePdfData): Promise<Buffer> => {
     ...(d.returnNumber ? [['Purchase return', d.returnNumber] as [string, string]] : []),
     ['Status', d.settled ? `Settled${d.settlementReference ? ` (${d.settlementReference})` : ''}` : 'Open'],
   ]);
+  // As the current app's debit note email: what was rejected and why, its value before GST
   w.table([
-    { key: '#', w: 20 }, { key: 'Item', w: 200 }, { key: 'Qty', w: 56, align: 'right' }, { key: 'Unit', w: 38 }, { key: 'Value', w: 60, align: 'right' },
-    { key: 'GST %', w: 40, align: 'right' }, { key: 'Taxable', w: w.width - 414, align: 'right' },
-  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, qty(l.quantity), l.uom, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
-  w.totals([['Taxable value', d.taxableAmount], ...gstRows(d)], ['Total debit', d.totalAmount]);
+    { key: '#', w: 20 }, { key: 'Item', w: 180 }, { key: 'Rejected', w: 70, align: 'right' }, { key: 'Reason', w: 110 }, { key: 'Rate', w: 50, align: 'right' },
+    { key: 'GST %', w: 34, align: 'right' }, { key: 'Value', w: w.width - 464, align: 'right' },
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, `${qty(l.quantity)} ${l.uom}`, l.reason, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
+  w.totals([['Value of goods', d.taxableAmount], ...gstRows(d)], ['Total', d.totalAmount]);
   w.paragraph(`Amount in words: ${inWords(d.totalAmount)}`);
   w.y -= 8;
-  w.notes([['Please note', 'We have debited your account with the amount above for the goods returned to you against the purchase order shown. Please send us your credit note or adjust it in your next bill.']]);
+  w.notes([['Please note', `As agreed for return ${d.returnNumber ?? '-'}, we have raised this debit note. Please issue a matching credit note; we will adjust it against your next invoice or payment.`]]);
   w.signature(d.company.name);
   return w.save(`${clean(d.number)}  |  This is a computer generated debit note.`);
 };

@@ -1,13 +1,15 @@
 import { Injectable } from '@nestjs/common';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
-import { documents, items, mrLines, suppliers } from '../../db/schema';
+import { documents, items, mrLines, quotes, reviewAwards, suppliers } from '../../db/schema';
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
+import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
 import { PoService } from '../../modules/inventory/po.service';
+import { PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
 import { RfqService } from '../../modules/inventory/rfq.service';
 import { CompanyProfileService } from '../company-profile.service';
 import { debitNotePdf, Party, poPdf, rfqPdf } from './document-pdfs';
@@ -34,6 +36,7 @@ export class DocumentPdfService {
     private readonly pos: PoService,
     private readonly rfqs: RfqService,
     private readonly debitNotes: DebitNoteService,
+    private readonly returns: PurchaseReturnService,
     private readonly docs: DocumentService,
     private readonly profiles: CompanyProfileService,
   ) {}
@@ -60,7 +63,10 @@ export class DocumentPdfService {
     const mrLineIds = live.map((l) => l.mrLineId).filter(Boolean) as string[];
     const mrRows = mrLineIds.length ? await ctx.tx.select({ id: mrLines.id, mrId: mrLines.mrId, hsn: mrLines.hsnCode }).from(mrLines).where(inArray(mrLines.id, mrLineIds)) : [];
     const itemRows = await ctx.tx.select({ id: items.id, hsn: items.hsnCode }).from(items).where(inArray(items.id, [...new Set(live.map((l) => l.itemId))]));
-    const numbers = await this.numbersOf(ctx, [...mrRows.map((m) => m.mrId), po.rfqId]);
+    // The supplier's own quotation the PO was awarded from (the current app's "Your quotation")
+    const quoteDocs = po.reviewId ? await ctx.tx.selectDistinct({ docId: quotes.docId }).from(reviewAwards).innerJoin(quotes, eq(quotes.id, reviewAwards.quoteId))
+      .where(and(eq(reviewAwards.reviewId, po.reviewId), eq(reviewAwards.supplierId, po.supplierId))) : [];
+    const numbers = await this.numbersOf(ctx, [...mrRows.map((m) => m.mrId), po.rfqId, ...quoteDocs.map((q) => q.docId)]);
     const money = calculateDocument({
       items: live.map((l) => ({ quantity: l.quantity, rate: l.rate, discountPercent: l.discountPercent, gstPercent: l.gstPercent })),
       discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, isInterState: po.isInterState,
@@ -70,6 +76,7 @@ export class DocumentPdfService {
       number: po.number, draft, date: po.sentAt ?? doc.createdAt, supplier,
       deliveryDate: po.deliveryDate, paymentTermsLabel: termsLabel(po.paymentTerms), modeOfTransport: po.modeOfTransport,
       requisitions: [...new Set(mrRows.map((m) => numbers.get(m.mrId)).filter(Boolean) as string[])], rfqNumber: po.rfqId ? numbers.get(po.rfqId) ?? null : null,
+      quoteNumbers: quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
       lines: live.map((l) => ({
         itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
         quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount,
@@ -108,11 +115,16 @@ export class DocumentPdfService {
     const po = await this.pos.get(ctx, dn.poId);
     const profile = await this.profiles.of(ctx, dn.companyId, po.companySnapshot);
     const numbers = await this.numbersOf(ctx, [dn.poId, dn.returnId]);
+    const pr = await this.returns.get(ctx, dn.returnId);
+    const reasonOf = (returnLineId: string) => {
+      const code = pr.lines.find((l) => l.id === returnLineId)?.rejectionReason ?? null;
+      return (code && REJECTION_REASONS[code]) || code || '-';
+    };
     const content = await debitNotePdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: dn.number, date: doc.createdAt, supplier: partyOf(dn.supplierSnapshot), poNumber: numbers.get(dn.poId) ?? null, returnNumber: numbers.get(dn.returnId) ?? null,
       settled: dn.status === 'settled', settlementReference: dn.settlementReference,
-      lines: dn.lines.map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount })),
+      lines: dn.lines.map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, reason: reasonOf(l.returnLineId), unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount })),
       taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
     });
     return { fileName: fileNameOf(dn.number), content };

@@ -297,6 +297,10 @@ describe('POs', () => {
     expect(text).toContain('SGST');
     expect(text).not.toContain('IGST');
     expect(text).toContain(po.number as string);
+    // The supplier's own quotation it was awarded from, the RFQ and the MR it buys for
+    expect(text).toMatch(/Your quotation\nQT-\d{4}-\d{4}/);
+    expect(text).toMatch(/RFQ\nRFQ-/);
+    expect(text).toContain('Amount in words:');
     expect((await http().get(`/admin/purchase-orders/${po.id}/pdf`).set('Authorization', `Bearer ${s.t.users.ravi.token}`)).status).toBe(403);
   });
 });
@@ -403,7 +407,7 @@ describe('debit notes', () => {
     const pdf = await http().get(`/admin/debit-notes/${dn.id}/pdf`).set('Authorization', `Bearer ${s.t.users.mohan.token}`).buffer(true).parse(binary);
     expect([pdf.status, pdf.headers['content-type']]).toEqual([200, 'application/pdf']);
     const text = pdfText(pdf.body as Buffer);
-    for (const piece of [dn.number, d.purchaseReturn.number, po.number as string, 'Gujarat Board House', 'CGST']) expect(text).toContain(piece);
+    for (const piece of [dn.number, d.purchaseReturn.number, po.number as string, 'Gujarat Board House', 'CGST', 'GSM not matching', '300 Sheets', 'Please issue a matching credit note']) expect(text).toContain(piece);
   });
 });
 
