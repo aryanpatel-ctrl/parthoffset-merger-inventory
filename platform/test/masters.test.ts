@@ -121,11 +121,11 @@ describe('items', () => {
 });
 
 describe('suppliers', () => {
-  const shree = { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', email: 'Sales@ShreePaper.example', city: 'Mumbai', pincode: '400001', itemTypes: ['paper', 'packing'] };
+  const shree = { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', email: 'patelaryan2707+sales-shreepaper-example@gmail.com', city: 'Mumbai', pincode: '400001', itemTypes: ['paper', 'packing'] };
 
   test('GST details: state and PAN from the GSTIN; a typing mistake in it is caught; one active supplier per GSTIN', async () => {
     const res = await as(buyer).post('/suppliers', shree);
-    expect(res.body.data).toMatchObject({ code: 'SUP0001', gstRegistrationType: 'registered', stateCode: '27', pan: 'AAPFU0939F', email: 'sales@shreepaper.example' });
+    expect(res.body.data).toMatchObject({ code: 'SUP0001', gstRegistrationType: 'registered', stateCode: '27', pan: 'AAPFU0939F', email: 'patelaryan2707+sales-shreepaper-example@gmail.com' });
     expect((await as(buyer).post('/suppliers', { ...shree, name: 'Again' })).body.message).toBe('GSTIN 27AAPFU0939F1ZV is already supplier SUP0001 (Shree Paper Mart): edit that one instead');
     expect((await as(buyer).post('/suppliers', { ...shree, gstin: '27AAPFU0939F1ZW' })).body.message).toMatch(/wrong check character/);
     expect((await as(buyer).post('/suppliers', { name: 'Local Shop' })).body.message).toBe('A registered supplier needs its GSTIN');

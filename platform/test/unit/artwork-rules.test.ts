@@ -42,10 +42,10 @@ describe('sending', () => {
   });
 
   test('recipients: the client\'s email, the artwork email when it is another, viewers who are neither; each once; someone decides', () => {
-    expect(recipientsOf({ clientEmail: 'Art@Sun.com', artworkEmail: 'art@sun.com', viewerEmails: ['qa@sun.com', 'ART@sun.com', 'qa@sun.com'] }))
-      .toEqual([{ email: 'art@sun.com', kind: 'client' }, { email: 'qa@sun.com', kind: 'viewer' }]);
-    expect(recipientsOf({ clientEmail: null, artworkEmail: 'design@sun.com', viewerEmails: [] })).toEqual([{ email: 'design@sun.com', kind: 'artwork' }]);
-    expect(() => recipientsOf({ clientEmail: null, artworkEmail: null, viewerEmails: ['qa@sun.com'] })).toThrow('Nobody can approve it: the client has no email and no artwork email is given');
+    expect(recipientsOf({ clientEmail: 'hetnpatel2004+art-sun-com@gmail.com', artworkEmail: 'hetnpatel2004+art-sun-com@gmail.com', viewerEmails: ['hetnpatel2004+qa-sun-com@gmail.com', 'hetnpatel2004+art-sun-com@gmail.com', 'hetnpatel2004+qa-sun-com@gmail.com'] }))
+      .toEqual([{ email: 'hetnpatel2004+art-sun-com@gmail.com', kind: 'client' }, { email: 'hetnpatel2004+qa-sun-com@gmail.com', kind: 'viewer' }]);
+    expect(recipientsOf({ clientEmail: null, artworkEmail: 'hetnpatel2004+design-sun-com@gmail.com', viewerEmails: [] })).toEqual([{ email: 'hetnpatel2004+design-sun-com@gmail.com', kind: 'artwork' }]);
+    expect(() => recipientsOf({ clientEmail: null, artworkEmail: null, viewerEmails: ['hetnpatel2004+qa-sun-com@gmail.com'] })).toThrow('Nobody can approve it: the client has no email and no artwork email is given');
   });
 
   test('a new entry is version 1 first, the next version once the latest is decided, else the same version again', () => {

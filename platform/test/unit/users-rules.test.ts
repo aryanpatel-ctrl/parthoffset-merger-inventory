@@ -114,7 +114,7 @@ describe('users', () => {
   test('a name, an email (required, small letters), roles as { roleId, companyId?, plantId? }', () => {
     expect(personName('  Ravi   Kumar ')).toBe('Ravi Kumar');
     expect(() => personName('')).toThrow('A user needs a name');
-    expect(userEmailOf(' Ravi@Acme.Example ')).toBe('ravi@acme.example');
+    expect(userEmailOf(' Patelaryan2707+Ravi@Gmail.Com ')).toBe('patelaryan2707+ravi@gmail.com');
     expect(() => userEmailOf('')).toThrow('A user needs an email (their password links go to it)');
     expect(() => userEmailOf('ravi@')).toThrow('Not a valid email: ravi@');
     const id = '7b0e2f0c-1111-4222-8333-944455556666';

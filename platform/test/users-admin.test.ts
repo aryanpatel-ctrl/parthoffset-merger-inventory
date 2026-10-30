@@ -67,8 +67,8 @@ beforeEach(async () => {
     ($1, 'Plant Admin', '{access_manage,user_read,role_read,role_update,stock_read,materialRequisition_read,department_create}'), ($1, 'Store', '{stock_read,materialRequisition_read}'),
     ($1, 'Buyer', '{rfq_read,rfq_create}'), ($1, 'HR', '{user_read,user_create}') returning id, name`, [tenantId, ADMIN_RIGHTS])).rows.map((r) => [r.name, r.id]));
   ids = Object.fromEntries((await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values
-    ($1, 'root', 'Root', 'root@acme.example', $2), ($1, 'admin', 'Asha Admin', 'asha@acme.example', $2), ($1, 'plant', 'Pooja Plant', 'pooja@acme.example', $2),
-    ($1, 'ravi', 'Ravi', 'ravi@acme.example', $2), ($1, 'bina', 'Bina Buyer', 'bina@acme.example', $2), ($1, 'hr', 'Hema HR', 'hema@acme.example', $2)
+    ($1, 'root', 'Root', 'patelaryan2707+root@gmail.com', $2), ($1, 'admin', 'Asha Admin', 'patelaryan2707+asha@gmail.com', $2), ($1, 'plant', 'Pooja Plant', 'patelaryan2707+pooja@gmail.com', $2),
+    ($1, 'ravi', 'Ravi', 'patelaryan2707+ravi@gmail.com', $2), ($1, 'bina', 'Bina Buyer', 'patelaryan2707+bina@gmail.com', $2), ($1, 'hr', 'Hema HR', 'patelaryan2707+hema@gmail.com', $2)
     returning id, user_name`, [tenantId, hash])).rows.map((r) => [r.user_name, r.id]));
   await owner.query(`insert into user_roles (tenant_id, user_id, role_id, company_id, plant_id) values
     ($1, $2, $3, null, null), ($1, $4, $5, null, null), ($1, $6, $7, $8, $9), ($1, $10, $11, null, null), ($1, $12, $13, null, null), ($1, $14, $15, null, null)`,
@@ -80,18 +80,18 @@ describe('users', () => {
   test('created with a temporary password (shown once), changed at the first login; a welcome link to the mailer; a user name made as the current app', async () => {
     const dept = (await as(t.admin).post('/departments', { name: 'Stores' })).body.data;
     const desig = (await as(t.admin).post('/designations', { name: 'Helper' })).body.data;
-    const res = await as(t.admin).post('/users', { name: ' Shubh  Dave ', email: 'Shubh@Acme.Example', phone: '+91 98200 11111', departmentId: dept.id, designationId: desig.id });
+    const res = await as(t.admin).post('/users', { name: ' Shubh  Dave ', email: 'Patelaryan2707+Shubh@Gmail.Com', phone: '+91 98200 11111', departmentId: dept.id, designationId: desig.id });
     expect([res.status, res.body.message]).toEqual([201, 'User created']);
     const made = res.body.data;
     expect(made).toMatchObject({
-      name: 'Shubh Dave', userName: expect.stringMatching(/^shubhdave_helper\d{3}$/), email: 'shubh@acme.example', phone: '+91 98200 11111', status: 1,
+      name: 'Shubh Dave', userName: expect.stringMatching(/^shubhdave_helper\d{3}$/), email: 'patelaryan2707+shubh@gmail.com', phone: '+91 98200 11111', status: 1,
       department: { id: dept.id, name: 'Stores' }, designation: { id: desig.id, name: 'Helper' }, roles: [], mustChangePassword: true, liveSessions: 0, lastLoginAt: null,
     });
     expect(made.temporaryPassword).toHaveLength(12);
     expect(JSON.stringify(made)).not.toMatch(/passwordHash|password_hash/);
     // The welcome link goes to the mailer; never the password
     const events = (await owner.query(`select type, doc_id, payload from outbox_events where type = 'USER.password_link'`)).rows;
-    expect(events).toEqual([{ type: 'USER.password_link', doc_id: made.id, payload: expect.objectContaining({ purpose: 'welcome', userName: made.userName, email: 'shubh@acme.example', byUserId: ids.admin }) }]);
+    expect(events).toEqual([{ type: 'USER.password_link', doc_id: made.id, payload: expect.objectContaining({ purpose: 'welcome', userName: made.userName, email: 'patelaryan2707+shubh@gmail.com', byUserId: ids.admin }) }]);
     expect(JSON.stringify(events)).not.toContain(made.temporaryPassword);
     expect(new Date(events[0].payload.expiresAt).getTime() - Date.now()).toBeGreaterThan(71 * 3600000);
     expect((await login(made.userName, made.temporaryPassword)).body.requirePasswordChange).toBe(true);
@@ -103,12 +103,12 @@ describe('users', () => {
       ['update', ['password'], 'set from the welcome link'],
     ]);
     // A user name and password given
-    const given = (await as(t.admin).post('/users', { name: 'Meena', userName: 'meena.store', email: 'meena@acme.example', password: 'Given#Pass1' })).body.data;
+    const given = (await as(t.admin).post('/users', { name: 'Meena', userName: 'meena.store', email: 'patelaryan2707+meena@gmail.com', password: 'Given#Pass1' })).body.data;
     expect([given.userName, given.temporaryPassword]).toEqual(['meena.store', 'Given#Pass1']);
   });
 
   test('refused in words: no email, a user name taken (case aside), a short password, an inactive or another company\'s department; roles need access_manage', async () => {
-    const bad = async (body: object, token = t.admin) => (await as(token).post('/users', { name: 'X Y', email: 'x@acme.example', ...body })).body.message;
+    const bad = async (body: object, token = t.admin) => (await as(token).post('/users', { name: 'X Y', email: 'patelaryan2707+x@gmail.com', ...body })).body.message;
     expect(await bad({ email: '' })).toBe('A user needs an email (their password links go to it)');
     expect(await bad({ email: 'x@' })).toBe('Not a valid email: x@');
     expect(await bad({ userName: 'RAVI' })).toBe('The user name ravi is already taken');
@@ -123,7 +123,7 @@ describe('users', () => {
     expect(await bad({ departmentId: bravoDept })).toBe('Department not found');
     expect(await bad({ departmentId: 'nope' })).toBe('Not a valid department id: nope');
     expect(await bad({ roles: [{ roleId: role.Store }] }, t.hr)).toBe('Giving roles needs the right access_manage');
-    expect((await as(t.ravi).post('/users', { name: 'X', email: 'x@acme.example' })).status).toBe(403);
+    expect((await as(t.ravi).post('/users', { name: 'X', email: 'patelaryan2707+x@gmail.com' })).status).toBe(403);
     // Nothing was made by the refusals
     expect((await owner.query(`select count(*)::int as n from users where tenant_id = $1`, [tenantId])).rows[0].n).toBe(6);
   });
@@ -135,14 +135,14 @@ describe('users', () => {
     const names = async (q: string) => (await as(t.admin).get(`/users${q}`)).body.data.data.map((u: { userName: string }) => u.userName);
     expect(await names('')).toEqual(['admin', 'bina', 'plant', 'ravi', 'root']);
     expect(await names('?status=0')).toEqual(['hr']);
-    expect(await names('?status=all&q=acme.example')).toHaveLength(6);
+    expect(await names('?status=all&q=patelaryan2707%2B')).toHaveLength(6);
     expect(await names('?q=BUYER')).toEqual(['bina']);
     expect(await names(`?departmentId=${dept.id}`)).toEqual(['bina']);
     expect(await names(`?roleId=${role.Store}`)).toEqual(['ravi']);
     expect((await as(t.admin).get(`/users?roleId=${role.Store}`)).body.data.pagination.total).toBe(1);
     const page = (await as(t.admin).get('/users?limit=2&page=2')).body.data;
     expect(page.pagination).toEqual({ total: 5, page: 2, limit: 2, totalPages: 3, hasNextPage: true, hasPrevPage: true });
-    expect(page.data[0]).toEqual({ id: ids.plant, userName: 'plant', name: 'Pooja Plant', email: 'pooja@acme.example', phone: null, status: 1, department: null, designation: null, roles: ['Plant Admin'], mustChangePassword: false });
+    expect(page.data[0]).toEqual({ id: ids.plant, userName: 'plant', name: 'Pooja Plant', email: 'patelaryan2707+pooja@gmail.com', phone: null, status: 1, department: null, designation: null, roles: ['Plant Admin'], mustChangePassword: false });
     expect((await as(t.ravi).get('/users')).body).toEqual({ status: false, message: 'You do not have the right to do this (user_read)' });
     const one = (await as(t.admin).get(`/users/${ids.plant}`)).body.data;
     expect(one.roles).toEqual([expect.objectContaining({ role: 'Plant Admin', company: 'Acme Cartons', plant: 'Ahmedabad', plantId: org.ahd })]);
@@ -154,15 +154,15 @@ describe('users', () => {
     const edited = await as(t.admin).patch(`/users/${ids.ravi}`, { name: 'Ravi Kumar', phone: '9820011111', reason: 'full name' });
     expect(edited.body.data).toMatchObject({ name: 'Ravi Kumar', phone: '9820011111' });
     expect(await changesOf(ids.ravi)).toEqual([['update', ['name', 'phone'], 'full name']]);
-    expect((await as(t.admin).patch(`/users/${ids.root}`, { email: 'mine@acme.example' })).body)
+    expect((await as(t.admin).patch(`/users/${ids.root}`, { email: 'patelaryan2707+mine@gmail.com' })).body)
       .toEqual({ status: false, message: "You can't change the user name or email of Root: they hold rights you do not have yourself (every right (Super Admin))" });
     expect((await as(t.admin).patch(`/users/${ids.bina}`, { userName: 'bina2' })).body.message).toBe("You can't change the user name or email of Bina Buyer: they hold rights you do not have yourself (rfq_read, rfq_create)");
     expect((await as(t.admin).patch(`/users/${ids.root}`, { phone: '9820022222' })).body.data.phone).toBe('9820022222');
     expect((await as(t.admin).patch(`/users/${ids.ravi}`, { userName: 'Admin' })).body.message).toBe('The user name admin is already taken');
     // Your own email, and a user whose rights you hold
-    expect((await as(t.admin).patch(`/users/${ids.admin}`, { email: 'asha.new@acme.example' })).status).toBe(200);
-    await http().post('/admin/auth/forgot-password').send({ email: 'ravi@acme.example' });
-    expect((await as(t.admin).patch(`/users/${ids.ravi}`, { email: 'ravi.k@acme.example', userName: 'ravi.k' })).body.data).toMatchObject({ email: 'ravi.k@acme.example', userName: 'ravi.k' });
+    expect((await as(t.admin).patch(`/users/${ids.admin}`, { email: 'patelaryan2707+asha.new@gmail.com' })).status).toBe(200);
+    await http().post('/admin/auth/forgot-password').send({ email: 'patelaryan2707+ravi@gmail.com' });
+    expect((await as(t.admin).patch(`/users/${ids.ravi}`, { email: 'patelaryan2707+ravi.k@gmail.com', userName: 'ravi.k' })).body.data).toMatchObject({ email: 'patelaryan2707+ravi.k@gmail.com', userName: 'ravi.k' });
     expect((await owner.query(`select count(*)::int as n from password_tokens where user_id = $1 and withdrawn_at is null`, [ids.ravi])).rows[0].n).toBe(0);
     expect((await login('ravi.k')).status).toBe(200);
     // Nothing changed: nothing recorded
@@ -360,7 +360,7 @@ describe('departments and designations', () => {
 describe('tenant isolation', () => {
   test("another company's users, roles and departments are not found; the same user name there is another person", async () => {
     const hash = await bcrypt.hash(PW, 4);
-    const [bravoRoot] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'root', 'Bravo Root', 'root@bravo.example', $2) returning id`, [bravoId, hash])).rows;
+    const [bravoRoot] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'root', 'Bravo Root', 'hetnpatel2004+root@gmail.com', $2) returning id`, [bravoId, hash])).rows;
     const [bravoSa] = (await owner.query(`insert into roles (tenant_id, name) values ($1, 'Super Admin') returning id`, [bravoId])).rows;
     await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [bravoId, bravoRoot.id, bravoSa.id]);
     const bravo = await tokenOf('root', 'bravo');
@@ -374,7 +374,7 @@ describe('tenant isolation', () => {
     const acmeDept = (await as(t.admin).post('/departments', { name: 'Stores' })).body.data;
     expect((await as(bravo).get(`/departments/${acmeDept.id}`)).status).toBe(404);
     expect((await as(bravo).post('/departments', { name: 'Stores' })).status).toBe(201);
-    const made = (await as(bravo).post('/users', { name: 'Ravi of Bravo', userName: 'ravi', email: 'ravi@bravo.example' })).body.data;
+    const made = (await as(bravo).post('/users', { name: 'Ravi of Bravo', userName: 'ravi', email: 'hetnpatel2004+ravi@gmail.com' })).body.data;
     expect(made.userName).toBe('ravi');
     expect((await as(bravo).post(`/auth/impersonate/${ids.ravi}`)).status).toBe(404);
     expect((await as(t.root).get('/users?status=all')).body.data.pagination.total).toBe(6);

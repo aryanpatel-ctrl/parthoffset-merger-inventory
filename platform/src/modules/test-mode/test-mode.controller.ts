@@ -80,8 +80,8 @@ export class TestModeController {
     const seeded = await this.db.inContext({ tenantId: tenant.id }, async (ctx) => {
       const [role] = await ctx.tx.insert(roles).values({ tenantId: tenant.id, name: 'Super Admin' }).returning();
       const made = await ctx.tx.insert(users).values([
-        { tenantId: tenant.id, userName: 'e2e', name: 'E2E Admin', email: 'e2e@test.local', passwordHash },
-        { tenantId: tenant.id, userName: 'approver', name: 'E2E Approver', email: 'approver@test.local', passwordHash },
+        { tenantId: tenant.id, userName: 'e2e', name: 'E2E Admin', email: 'patelaryan2707+e2e@gmail.com', passwordHash },
+        { tenantId: tenant.id, userName: 'approver', name: 'E2E Approver', email: 'hetnpatel2004+approver@gmail.com', passwordHash },
       ]).returning();
       await ctx.tx.insert(userRoles).values(made.map((u) => ({ tenantId: tenant.id, userId: u.id, roleId: role.id })));
       const company = await this.org.createCompany(ctx, { code: 'TEST', name: 'Test Company Pvt Ltd', gstin: '24AAACT1234A1Z7' });

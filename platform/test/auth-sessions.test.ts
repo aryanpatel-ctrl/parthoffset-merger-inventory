@@ -55,13 +55,13 @@ beforeEach(async () => {
     ($1, 'Admin', '{user_read,user_create,user_update,user_impersonate,access_manage,stock_read,materialRequisition_read}'),
     ($1, 'Store', '{stock_read,materialRequisition_read}'), ($1, 'Buyer', '{rfq_read,rfq_create}') returning id, name`, [tenantId])).rows;
   const u = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values
-    ($1, 'root', 'Root', 'root@acme.example', $2), ($1, 'admin', 'Asha Admin', 'asha@acme.example', $2), ($1, 'ravi', 'Ravi', 'ravi@acme.example', $2),
-    ($1, 'bina', 'Bina Buyer', 'bina@acme.example', $2) returning id, user_name`, [tenantId, hash])).rows;
+    ($1, 'root', 'Root', 'patelaryan2707+root@gmail.com', $2), ($1, 'admin', 'Asha Admin', 'patelaryan2707+asha@gmail.com', $2), ($1, 'ravi', 'Ravi', 'patelaryan2707+ravi@gmail.com', $2),
+    ($1, 'bina', 'Bina Buyer', 'patelaryan2707+bina@gmail.com', $2) returning id, user_name`, [tenantId, hash])).rows;
   ids = Object.fromEntries(u.map((x) => [x.user_name, x.id]));
   const role = Object.fromEntries(r.map((x) => [x.name, x.id]));
   await owner.query(`insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3), ($1, $4, $5), ($1, $6, $7), ($1, $8, $9)`,
     [tenantId, ids.root, role['Super Admin'], ids.admin, role.Admin, ids.ravi, role.Store, ids.bina, role.Buyer]);
-  await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'ravi', 'Bravo Ravi', 'ravi@acme.example', $2)`, [bravo.id, hash]);
+  await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'ravi', 'Bravo Ravi', 'patelaryan2707+ravi@gmail.com', $2)`, [bravo.id, hash]);
 });
 
 describe('sessions', () => {
@@ -196,16 +196,16 @@ describe('the forgotten password', () => {
   test('the same answer whether or not the account exists; a one-time hashed link to the mailer; used once, ends the sessions', async () => {
     const before = await tokenOf('ravi');
     const ask = (email: unknown, company?: string) => http().post('/admin/auth/forgot-password').send({ email, ...(company ? { company } : {}) });
-    const known = await ask('Ravi@Acme.Example');
-    const unknown = await ask('nobody@acme.example');
+    const known = await ask('Patelaryan2707+Ravi@Gmail.Com');
+    const unknown = await ask('patelaryan2707+nobody@gmail.com');
     expect(known.body).toEqual({ status: true, message: 'If the account exists, a reset email was sent' });
     expect(unknown.body).toEqual(known.body);
-    expect((await ask('ravi@acme.example', 'no-such-company')).body).toEqual(known.body);
+    expect((await ask('patelaryan2707+ravi@gmail.com', 'no-such-company')).body).toEqual(known.body);
     expect((await ask('')).body.message).toBe('Email is required');
     expect((await ask('not-an-email')).body.message).toBe('Enter a valid email address');
     // One event, for the account in this company only; the raw link only in it, its hash only in the database
     const events = await linkEvents();
-    expect(events).toEqual([{ purpose: 'reset', userName: 'ravi', name: 'Ravi', email: 'ravi@acme.example', linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\/[0-9a-f]{64}$/), expiresAt: expect.any(String) }]);
+    expect(events).toEqual([{ purpose: 'reset', userName: 'ravi', name: 'Ravi', email: 'patelaryan2707+ravi@gmail.com', linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\/[0-9a-f]{64}$/), expiresAt: expect.any(String) }]);
     const raw = tokenFromLink(events[0].linkPath);
     expect((await owner.query(`select count(*)::int as n from password_tokens where token_hash = $1`, [raw])).rows[0].n).toBe(0);
     expect(new Date(events[0].expiresAt).getTime() - Date.now()).toBeGreaterThan(59 * 60000);
@@ -224,14 +224,14 @@ describe('the forgotten password', () => {
     const root = (await tokenOf('root')).accessToken;
     // More requests from this IP than the 5 an hour of the default
     await as(root).put('/settings/auth.reset_max_attempts', { value: 20 });
-    await http().post('/admin/auth/forgot-password').send({ email: 'ravi@acme.example' });
-    await http().post('/admin/auth/forgot-password').send({ email: 'ravi@acme.example' });
+    await http().post('/admin/auth/forgot-password').send({ email: 'patelaryan2707+ravi@gmail.com' });
+    await http().post('/admin/auth/forgot-password').send({ email: 'patelaryan2707+ravi@gmail.com' });
     const [older, newer] = (await linkEvents()).map((e) => tokenFromLink(e.linkPath));
     const reset = (token: string) => http().post('/admin/auth/reset-password').send({ token, password: 'Reset#Pass1' });
     expect((await reset(older)).body.message).toBe('Invalid reset token');
     await owner.query(`update password_tokens set expires_at = now() - interval '1 minute' where used_at is null and withdrawn_at is null`);
     expect((await reset(newer)).body.message).toBe('Reset token has expired');
-    await http().post('/admin/auth/forgot-password').send({ email: 'ravi@acme.example' });
+    await http().post('/admin/auth/forgot-password').send({ email: 'patelaryan2707+ravi@gmail.com' });
     const third = tokenFromLink((await linkEvents())[2].linkPath);
     await as(root).post(`/users/${ids.ravi}/status`, { status: 0, reason: 'left' });
     expect((await reset(third)).body.message).toBe('Invalid reset token');
@@ -240,9 +240,9 @@ describe('the forgotten password', () => {
   test('password links are counted per IP: the limit and window are settings', async () => {
     const root = (await tokenOf('root')).accessToken;
     await as(root).put('/settings/auth.reset_max_attempts', { value: 2 });
-    expect((await http().post('/admin/auth/forgot-password').send({ email: 'a@acme.example' })).status).toBe(200);
+    expect((await http().post('/admin/auth/forgot-password').send({ email: 'patelaryan2707+a@gmail.com' })).status).toBe(200);
     expect((await http().post('/admin/auth/reset-password').send({ token: 'f'.repeat(64), password: 'Reset#Pass1' })).body.message).toBe('Invalid reset token');
-    const third = await http().post('/admin/auth/forgot-password').send({ email: 'ravi@acme.example' });
+    const third = await http().post('/admin/auth/forgot-password').send({ email: 'patelaryan2707+ravi@gmail.com' });
     expect([third.status, third.body.message]).toEqual([429, 'Too many password reset attempts, please try again after 1 hour.']);
     expect(await linkEvents()).toEqual([]);
   });
@@ -278,7 +278,7 @@ describe('impersonation', () => {
     const start = await as(asha).post(`/auth/impersonate/${ids.ravi}`, { reason: 'Ravi cannot see his MRs' });
     expect(start.body).toMatchObject({
       status: true, message: 'Impersonating Ravi', token: expect.any(String),
-      user: { id: ids.ravi, name: 'Ravi', userName: 'ravi', email: 'ravi@acme.example', status: 1 },
+      user: { id: ids.ravi, name: 'Ravi', userName: 'ravi', email: 'patelaryan2707+ravi@gmail.com', status: 1 },
       impersonatedBy: { id: ids.admin, name: 'Asha Admin', userName: 'admin' },
     });
     expect(start.body.refreshToken).toBeUndefined();

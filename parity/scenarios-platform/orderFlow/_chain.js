@@ -66,7 +66,7 @@ export const masters = async (t) => {
   const category = await api.ok.post('/categories', { name: 'Box', paperTypeIds: [paperType.id] });
   const orderMode = rowsOf(await api.ok.get('/order-modes?limit=50')).find((o) => o.name === 'EMail');
   const client = await api.ok.post('/clients', {
-    name: 'Parity Pharma Pvt Ltd', email: 'parity.pharma@example.com',
+    name: 'Parity Pharma Pvt Ltd', email: 'hetnpatel2004+parity-pharma-example-com@gmail.com',
     addresses: [{ kind: 'office', address: 'Ahmedabad', state: 'Gujarat', city: 'Ahmedabad', district: 'Ahmedabad', pincode: '380001' }],
   });
   const product = await api.ok.post('/products', { name: 'Parity 500 mg Carton', categoryId: category.id, clientId: client.id, gsm: 300, rate: 12.5, size: '125x60x70' });
