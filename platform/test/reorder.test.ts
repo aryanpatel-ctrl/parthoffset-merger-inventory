@@ -219,6 +219,8 @@ describe('low stock', () => {
     // One item's projected stock with its rule: the MR form's hint (Lata reads MRs)
     const one = await api('get', `/projected?itemId=${s.t.paper}&companyId=${s.t.companyId}`, 'lata');
     expect(one.body.data).toMatchObject({ uom: 'Sheets', projected: 600, rule: { reorderLevel: 1000, isLow: true, suggestedQty: 3000 } });
+    expect((await api('get', `/projected?itemId=${s.t.paper}&companyId=${s.t.companyId}&excludeMrId=x`, 'lata')).body.message).toBe('The MR is not a valid id');
+    expect((await api('get', `/projected?itemId=${s.t.paper}`, 'lata')).status).toBe(403);
   });
 
   test('Create MR: ONE draft advance-purchase MR for the items ticked (reorder level, required by today + the longest lead time, the suggestion or the buyer\'s quantity), reviewed like any MR; an item asked already is refused, naming the MR', async () => {

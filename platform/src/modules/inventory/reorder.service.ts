@@ -32,6 +32,12 @@ export const companiesWith = (who: Pick<Principal, 'grants'>, permissions: strin
   return [...new Set(held.map((g) => g.companyId as string))];
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** An id given in a request: a uuid, or a clear refusal (not a database error) */
+const idOf = (value: unknown, what: string): string => {
+  if (typeof value !== 'string' || !UUID.test(value)) throw new DomainError(`${what} is not a valid id`, 422);
+  return value;
+};
 const fmt = (qty: number, uom: string) => `${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${uom}`;
 
 /**
@@ -49,9 +55,9 @@ export class ReorderService {
     private readonly mrs: MrService,
   ) {}
 
-  private async company(ctx: Ctx, companyId: string | undefined) {
-    if (!companyId) throw new DomainError('Which company is the reorder level for?', 422);
-    const [c] = await ctx.tx.select({ id: companies.id, status: companies.status }).from(companies).where(eq(companies.id, companyId)).limit(1);
+  private async company(ctx: Ctx, companyId: string | undefined, ask = 'Which company is the reorder level for?') {
+    if (!companyId) throw new DomainError(ask, 422);
+    const [c] = await ctx.tx.select({ id: companies.id, status: companies.status }).from(companies).where(eq(companies.id, idOf(companyId, 'The company'))).limit(1);
     if (!c || c.status !== 1) throw new DomainError('Company not found', 404);
     return c;
   }
@@ -79,7 +85,7 @@ export class ReorderService {
     const company = await this.company(ctx, input.companyId);
     if (actor) assertCan(actor, STOCK_UPDATE, { companyId: company.id }, 'set reorder levels');
     if (!input.itemId) throw new DomainError('Which item is the reorder level for?', 422);
-    const item = await this.items.get(ctx, input.itemId);
+    const item = await this.items.get(ctx, idOf(input.itemId, 'The item'));
     if (item.status !== 1) throw new DomainError(`${item.name} is inactive`, 422);
     const v = checkRuleValues(input, item.stockUom, UNITS[item.stockUom].decimals);
     await this.assertNoOther(ctx, company.id, item);
@@ -198,9 +204,10 @@ export class ReorderService {
   /** One item's projected stock in a company (the MR form's hint): the figures, the documents behind them, its rule */
   async projectedForItem(ctx: Ctx, input: { itemId?: string; companyId?: string; excludeMrId?: string }) {
     if (!input.itemId) throw new DomainError('Which item? (itemId)', 422);
-    const company = await this.company(ctx, input.companyId);
-    const item = await this.items.get(ctx, input.itemId);
-    const p = (await this.projected.projectedFor(ctx, company.id, [item.id], { excludeMrId: input.excludeMrId || null })).get(item.id) as ItemProjection;
+    const company = await this.company(ctx, input.companyId, 'Which company? (companyId)');
+    const item = await this.items.get(ctx, idOf(input.itemId, 'The item'));
+    const excludeMrId = input.excludeMrId ? idOf(input.excludeMrId, 'The MR') : null;
+    const p = (await this.projected.projectedFor(ctx, company.id, [item.id], { excludeMrId })).get(item.id) as ItemProjection;
     const [rule] = await ctx.tx.select().from(itemReorderRules)
       .where(and(eq(itemReorderRules.companyId, company.id), eq(itemReorderRules.itemId, item.id), eq(itemReorderRules.status, 'active'))).limit(1);
     const v = rule ? this.values(rule) : null;
@@ -220,20 +227,20 @@ export class ReorderService {
   async createMr(ctx: Ctx, actor: Principal | undefined, input: ReorderMrInput) {
     if (!input.plantId) throw new DomainError('Which plant is the MR for?', 422);
     const [plant] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, status: plants.status, timeZone: companies.timeZone })
-      .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, input.plantId)).limit(1);
+      .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, idOf(input.plantId, 'The plant'))).limit(1);
     if (!plant || plant.status !== 1) throw new DomainError('Plant not found', 404);
-    const lines = input.lines;
-    if (!Array.isArray(lines) || !lines.length) throw new DomainError('Tick at least one item', 422);
-    if (lines.length > 500) throw new DomainError('At most 500 items on one MR: tick fewer', 422);
-    const ids = lines.map((l) => String(l?.ruleId || ''));
+    if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Tick at least one item', 422);
+    if (input.lines.length > 500) throw new DomainError('At most 500 items on one MR: tick fewer', 422);
+    const lines = input.lines.map((l) => ({ ruleId: String(l?.ruleId || ''), quantity: l?.quantity }));
+    const ids = lines.map((l) => l.ruleId);
     const twice = ids.find((id, i) => ids.indexOf(id) !== i);
     // One at a time per rule, in a fixed order (two buyers ticking the same items never wait on each other in a circle)
     for (const id of [...new Set(ids)].sort()) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`reorder-mr:${ctx.tenantId}:${id}`}, 0))`);
-    const rows = await this.live(ctx, 'all', { ids: ids.filter((id) => /^[0-9a-f-]{36}$/i.test(id)) });
+    const rows = await this.live(ctx, 'all', { ids: ids.filter((id) => UUID.test(id)) });
     const byId = new Map(rows.map((r) => [r.rule.id, r]));
     if (twice) throw new DomainError(`${byId.get(twice)?.itemName ?? 'An item'} is ticked twice`, 422);
     const picked = lines.map((l) => {
-      const r = byId.get(String(l.ruleId));
+      const r = byId.get(l.ruleId);
       if (!r) throw new DomainError('A reorder level was removed in the meantime: reload the list', 404);
       if (r.rule.companyId !== plant.companyId) throw new DomainError(`The reorder level of ${r.itemName} is another company's: the MR is for one company's plant`, 422);
       return { ...r, given: l.quantity };
