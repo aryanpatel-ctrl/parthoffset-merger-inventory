@@ -10,6 +10,7 @@ import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
 import { JobCardService } from './job-card.service';
+import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
 import { JobCardController, JobSheetController } from './production.controller';
 import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
@@ -22,8 +23,8 @@ import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 @Module({
   imports: [MastersModule, SalesModule, InventoryModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobSheetService, JobCardService],
-  exports: [JobSheetService, JobCardService],
+  providers: [JobSheetService, JobCardService, JobSheetHooks],
+  exports: [JobSheetService, JobCardService, JobSheetHooks],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(

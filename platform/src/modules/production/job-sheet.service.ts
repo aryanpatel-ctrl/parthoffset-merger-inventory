@@ -15,6 +15,7 @@ import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { checkProduction, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { JobSheetHooks } from './job-sheet-hooks';
 import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, SOB_TYPE } from './production-types';
 
 export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
@@ -68,6 +69,7 @@ export class JobSheetService {
     private readonly items: ItemsService,
     private readonly orders: OrdersService,
     private readonly sobs: SobService,
+    private readonly hooks: JobSheetHooks,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
@@ -234,6 +236,10 @@ export class JobSheetService {
       await this.relink(ctx, id, before.rows.map((r) => r.artworkId), rows.map((r) => r.artworkId));
     }
     await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    if (rows) {
+      const gone = before.rows.filter((r) => !(rows as RowValue[]).some((x) => x.artworkId === r.artworkId));
+      await this.hooks.runArtworksRemoved(ctx, { sheetId: id, sheetNumber: before.number, artworkIds: gone.map((r) => r.artworkId), artworkNumbers: gone.map((r) => r.artworkNumber) });
+    }
     return this.get(ctx, id);
   }
 
@@ -302,6 +308,7 @@ export class JobSheetService {
       const sheet = await this.locked(ctx, s.id);
       if (sheet.status !== 'pending') continue;
       const changes = [];
+      const gone: typeof sheet.rows = [];
       for (const row of sheet.rows.filter((r) => r.orderId === change.orderId)) {
         if (!row.batches.length) {
           const to = followedProduction(row.productionQty, change.from, change.to);
@@ -330,6 +337,7 @@ export class JobSheetService {
           await ctx.tx.delete(jobSheetRows).where(eq(jobSheetRows.id, row.id));
           await this.docs.unlink(ctx, { fromId: row.artworkId, toId: sheet.id, relation: 'planned_in' });
           changes.push({ field: `row ${row.lineNo}`, from: row.artworkNumber, to: null });
+          gone.push(row);
         } else {
           await ctx.tx.update(jobSheetRows).set({ ups: kept.reduce((t, b) => t + b.ups, 0), productionQty: kept.reduce((t, b) => t + b.productionQty, 0) }).where(eq(jobSheetRows.id, row.id));
         }
@@ -340,6 +348,7 @@ export class JobSheetService {
       if (sheetQuantity !== sheet.sheetQuantity) changes.push({ field: 'sheetQuantity', from: sheet.sheetQuantity, to: sheetQuantity });
       await ctx.tx.update(jobSheets).set({ sheetQuantity, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, sheet.id));
       await this.audit.record(ctx, { docType: JS, docId: sheet.id, action: 'update', changes, reason: `${change.orderNumber}: quantity ${change.from} → ${change.to}${change.reason ? ` (${change.reason})` : ''}` });
+      await this.hooks.runArtworksRemoved(ctx, { sheetId: sheet.id, sheetNumber: sheet.number, artworkIds: gone.map((r) => r.artworkId), artworkNumbers: gone.map((r) => r.artworkNumber) });
     }
     // Sheets already complete or cancelled keep the dropped batch by its name (the order no longer has its id)
     if (removed.length) await ctx.tx.update(jobSheetBatches).set({ batchId: null }).where(inArray(jobSheetBatches.batchId, removed));
