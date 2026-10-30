@@ -43,6 +43,7 @@ export class WorkflowController {
   @Post('access/assignments')
   @RequirePermission('access_manage')
   async assign(@Auth() who: Principal, @Body() body: { userId: string; roleId: string; companyId?: string; plantId?: string }) {
-    return ok('Role given', await this.run(who, (ctx) => this.access.assignRole(ctx, body)));
+    // Only someone who holds the role's rights there may give it
+    return ok('Role given', await this.run(who, (ctx) => this.access.assignRole(ctx, body, who)));
   }
 }

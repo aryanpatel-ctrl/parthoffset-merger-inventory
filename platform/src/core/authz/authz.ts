@@ -29,6 +29,10 @@ export interface Principal {
   /** Super Admin for the whole tenant */
   superAdmin: boolean;
   grants: Grant[];
+  /** The login session the request comes from (logout ends it) */
+  sessionId?: string | null;
+  /** An administrator acting as this user (impersonation): who */
+  impersonatedBy?: { userId: string; userName: string; name: string } | null;
 }
 
 export interface OrgRef {

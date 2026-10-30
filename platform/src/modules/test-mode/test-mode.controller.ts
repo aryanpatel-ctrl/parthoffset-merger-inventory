@@ -91,11 +91,14 @@ export class TestModeController {
       return { users: made, org: { companyId: company.id, plantId: plant.id, storeId: store.id } };
     });
     const [admin, approver] = seeded.users;
+    const [adminSession, approverSession] = await this.db.forTenant(tenant.id, async (tx) => [
+      await this.auth.openSession(tx, tenant.id, admin), await this.auth.openSession(tx, tenant.id, approver),
+    ]);
     this.tenantId = tenant.id;
     this.session = {
-      token: await this.auth.sign(admin.id, tenant.id, admin.tokenVersion, 'access'),
+      token: adminSession.accessToken,
       user: { id: admin.id, name: admin.name },
-      approver: { id: approver.id, name: approver.name, token: await this.auth.sign(approver.id, tenant.id, approver.tokenVersion, 'access') },
+      approver: { id: approver.id, name: approver.name, token: approverSession.accessToken },
       org: seeded.org,
     };
     return this.session;
