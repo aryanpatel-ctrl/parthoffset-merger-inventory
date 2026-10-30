@@ -4,6 +4,9 @@ import { DomainError } from '../../../core/domain-error';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Text from a request: trimmed; a number is taken as text, anything else as none */
+export const textOf = (value: unknown): string => (typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '');
+
 /** A record's name: trimmed, inner spaces made single (so "Art  Paper" is "Art Paper"), never empty */
 export const masterName = (value: unknown, what: string, max = 100): string => {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';

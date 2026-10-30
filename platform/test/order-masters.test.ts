@@ -95,6 +95,11 @@ describe('paper types and categories', () => {
     expect(await bad({ name: '3D Box', paperTypeIds: [fbb.id] })).toBe('Give category 3D Box a code (1 to 6 capital letters or digits, starting with a letter)');
     expect((await as(admin).post('/categories', { name: '3D Box', code: 'td', paperTypeIds: [fbb.id], sizeDimensions: 3 })).body.data.code).toBe('TD');
     expect((await as(admin).post('/categories', { name: 'Bottle Label', paperTypeIds: [map.id] })).body.data.code).toBe('BL');
+    // Odd input is refused in words, never a server error
+    expect(await bad({ name: 'Tray', code: 12, paperTypeIds: [fbb.id] })).toBe('A category code is 1 to 6 capital letters or digits, starting with a letter ("12")');
+    expect(await bad({ name: ['Tray'], paperTypeIds: [fbb.id] })).toBe('A category needs a name');
+    expect((await as(admin).post(`/paper-types/${fbb.id}/status`, { status: 0, reason: { why: 'x' } })).body.message).toBe('Reason must be text');
+    expect((await as(admin).get('/paper-types?q=a&q=b')).status).toBe(200);
     expect((await as(admin).patch(`/categories/${box.id}`, { code: 'BX' })).body.message).toBe("A category's code can't change: its products' codes carry it (BO)");
     // A renamed paper type gets the code of its new name
     expect((await as(admin).patch(`/paper-types/${fbb.id}`, { name: 'Folding Box Board' })).body.data.code).toBe('FB');

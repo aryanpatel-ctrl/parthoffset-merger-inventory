@@ -6,7 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { orderModes } from '../../db/schema';
-import { masterName, statusOf } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from './domain/fields';
 import { STANDARD_ORDER_MODES } from './domain/order-modes';
 
 /** How an order reaches the factory (Courier, EMail, Physical, Whatsapp …): one per name */
@@ -51,7 +51,7 @@ export class OrderModesService {
     const changes = diff(before, { ...before, name }, ['name']);
     if (!changes.length) return before;
     await ctx.tx.update(orderModes).set({ name, updatedAt: new Date() }).where(eq(orderModes.id, id));
-    await this.audit.record(ctx, { docType: 'ORDER_MODE', docId: id, action: 'update', changes, reason: input.reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'ORDER_MODE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -60,7 +60,7 @@ export class OrderModesService {
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
     await ctx.tx.update(orderModes).set({ status: to, updatedAt: new Date() }).where(eq(orderModes.id, id));
-    await this.audit.record(ctx, { docType: 'ORDER_MODE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'ORDER_MODE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -72,7 +72,7 @@ export class OrderModesService {
 
   async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
-    const q = query.q?.trim();
+    const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(orderModes.status, query.status === '0' ? 0 : 1),
       q ? ilike(orderModes.name, `%${q}%`) : undefined,

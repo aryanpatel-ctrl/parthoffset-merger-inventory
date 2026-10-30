@@ -10,7 +10,7 @@ import { Ctx } from '../../db/db.service';
 import { categories, changeLog, clients, products } from '../../db/schema';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
-import { handCode, idOf, masterName, optionalText, statusOf } from './domain/fields';
+import { handCode, idOf, masterName, optionalText, statusOf, textOf } from './domain/fields';
 import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
 import { MasterCodesService } from './master-codes.service';
 
@@ -110,8 +110,8 @@ export class ProductsService {
     };
     await this.assertUnique(ctx, v, { category: category.name, client: client.name });
     let code: string;
-    if (input.code?.trim()) {
-      code = handCode(input.code, 'Product');
+    if (textOf(input.code)) {
+      code = handCode(textOf(input.code), 'Product');
       if (await this.taken(ctx, code, '^$')) throw new DomainError(`Product code ${code} is already used`, 409);
     } else {
       code = await this.codes.next(ctx, 'product', (c, same) => this.taken(ctx, c, same), { CAT: category.code });
@@ -133,7 +133,7 @@ export class ProductsService {
     const source: ChangeSource = origin.source ?? 'product_master';
     if (!CHANGE_SOURCES.includes(source)) throw new DomainError(`Unknown source of a product change: ${source}`, 422);
     const before = await this.get(ctx, id);
-    if (input.code?.trim() && input.code.trim().toUpperCase() !== before.code) throw new DomainError('A product\'s code can\'t change', 422);
+    if (textOf(input.code) && textOf(input.code).toUpperCase() !== before.code) throw new DomainError('A product\'s code can\'t change', 422);
     if (input.categoryId !== undefined && idOf(input.categoryId, 'category') !== before.categoryId) {
       throw new DomainError(`A product's category can't change: its code ${before.code} carries it. Make a new product in the other category`, 422);
     }
@@ -171,7 +171,7 @@ export class ProductsService {
     if (!changes.length) return before;
     await ctx.tx.update(products).set({ ...v, rate: v.rate === null ? null : String(v.rate), ...(rateChange ?? {}), ...(gsmChange ?? {}), updatedAt: new Date() })
       .where(eq(products.id, id));
-    await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes, reason: input.reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     if (rateChange) {
       await this.outbox.publish(ctx, { type: PRODUCT_RATE_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.rate, to: v.rate, reason: rateChange.rateChangeReason, effectiveDate: rateChange.rateEffectiveDate, source, ref: rateChange.rateChangeRef } });
     }
@@ -192,7 +192,7 @@ export class ProductsService {
       await this.assertUnique(ctx, before, { category: before.category.name, client: before.client.name }, id);
     }
     await ctx.tx.update(products).set({ status: to, updatedAt: new Date() }).where(eq(products.id, id));
-    await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -212,7 +212,7 @@ export class ProductsService {
 
   async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; categoryId?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
-    const q = query.q?.trim();
+    const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(products.status, query.status === '0' ? 0 : 1),
       query.clientId ? eq(products.clientId, idOf(query.clientId, 'client')) : undefined,

@@ -6,7 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { clientAddresses, clients } from '../../db/schema';
-import { handCode, masterName, optionalText, statusOf } from './domain/fields';
+import { handCode, masterName, optionalText, statusOf, textOf } from './domain/fields';
 import { Address, AddressInput, checkAddresses, checkEmail, checkPhone, gstDetails } from './domain/parties';
 import { MasterCodesService } from './master-codes.service';
 
@@ -93,8 +93,8 @@ export class ClientsService {
     const addresses = checkAddresses(input.addresses).map((a) => ({ ...a, id: null }));
     await this.assertEmailFree(ctx, v.email);
     let code: string;
-    if (input.code?.trim()) {
-      code = handCode(input.code, 'Client');
+    if (textOf(input.code)) {
+      code = handCode(textOf(input.code), 'Client');
       if (await this.taken(ctx, code)) throw new DomainError(`Client code ${code} is already used`, 409);
     } else {
       code = await this.codes.next(ctx, 'client', (c) => this.taken(ctx, c));
@@ -111,7 +111,7 @@ export class ClientsService {
    */
   async update(ctx: Ctx, id: string, input: ClientInput & { reason?: string }) {
     const before = await this.get(ctx, id);
-    if (input.code?.trim() && input.code.trim().toUpperCase() !== before.code) throw new DomainError('A client\'s code can\'t change', 422);
+    if (textOf(input.code) && textOf(input.code).toUpperCase() !== before.code) throw new DomainError('A client\'s code can\'t change', 422);
     // A new GSTIN brings its own PAN (unless one is given with it); a GSTIN added or removed without a registration
     // type makes a registered or unregistered client the other (composition, SEZ and overseas stay as they are)
     const gstinChanged = input.gstin !== undefined;
@@ -133,7 +133,7 @@ export class ClientsService {
     if (!changes.length) return before;
     await ctx.tx.update(clients).set({ ...v, updatedAt: new Date() }).where(eq(clients.id, id));
     if (changes.some((c) => c.field === 'addresses')) await this.saveAddresses(ctx, id, addresses);
-    await this.audit.record(ctx, { docType: 'CLIENT', docId: id, action: 'update', changes, reason: input.reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'CLIENT', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -144,7 +144,7 @@ export class ClientsService {
     if (before.status === to) return before;
     if (to === 1) await this.assertEmailFree(ctx, before.email, id);
     await ctx.tx.update(clients).set({ status: to, updatedAt: new Date() }).where(eq(clients.id, id));
-    await this.audit.record(ctx, { docType: 'CLIENT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'CLIENT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -167,7 +167,7 @@ export class ClientsService {
 
   async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
-    const q = query.q?.trim();
+    const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(clients.status, query.status === '0' ? 0 : 1),
       q ? or(ilike(clients.code, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(clients.mailingName, `%${q}%`), ilike(clients.gstin, `%${q}%`),

@@ -7,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { categories, categoryPaperTypes, paperTypes } from '../../db/schema';
 import { categoryCode, categoryCodeFromName, defaultSizeDimensions, paperTypeIdsOf, sizeDimensionsOf } from './domain/categories';
-import { idOf, masterName, statusOf } from './domain/fields';
+import { idOf, masterName, optionalText, statusOf, textOf } from './domain/fields';
 import { PaperTypesService } from './paper-types.service';
 
 export interface CategoryInput {
@@ -48,8 +48,8 @@ export class CategoriesService {
   async create(ctx: Ctx, input: CategoryInput) {
     const name = masterName(input.name, 'A category');
     let code: string;
-    if (input.code?.trim()) {
-      code = categoryCode(input.code);
+    if (textOf(input.code)) {
+      code = categoryCode(textOf(input.code));
     } else {
       const derived = categoryCodeFromName(name);
       if (!derived) throw new DomainError(`Give category ${name} a code (1 to 6 capital letters or digits, starting with a letter)`, 422);
@@ -71,7 +71,7 @@ export class CategoriesService {
 
   async update(ctx: Ctx, id: string, input: CategoryInput & { reason?: string }) {
     const before = await this.get(ctx, id);
-    if (input.code?.trim() && input.code.trim().toUpperCase() !== before.code) throw new DomainError(`A category's code can't change: its products' codes carry it (${before.code})`, 422);
+    if (textOf(input.code) && textOf(input.code).toUpperCase() !== before.code) throw new DomainError(`A category's code can't change: its products' codes carry it (${before.code})`, 422);
     const name = input.name === undefined ? before.name : masterName(input.name, 'A category');
     if (name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, name, id);
     const sizeDimensions = input.sizeDimensions === undefined ? before.sizeDimensions : sizeDimensionsOf(input.sizeDimensions);
@@ -84,7 +84,7 @@ export class CategoriesService {
       await ctx.tx.delete(categoryPaperTypes).where(eq(categoryPaperTypes.categoryId, id));
       await ctx.tx.insert(categoryPaperTypes).values(paperTypeIds.map((paperTypeId) => ({ tenantId: ctx.tenantId, categoryId: id, paperTypeId })));
     }
-    await this.audit.record(ctx, { docType: 'CATEGORY', docId: id, action: 'update', changes, reason: input.reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'CATEGORY', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -94,7 +94,7 @@ export class CategoriesService {
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
     await ctx.tx.update(categories).set({ status: to, updatedAt: new Date() }).where(eq(categories.id, id));
-    await this.audit.record(ctx, { docType: 'CATEGORY', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'CATEGORY', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -135,7 +135,7 @@ export class CategoriesService {
 
   async list(ctx: Ctx, query: { q?: string; status?: string; paperTypeId?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
-    const q = query.q?.trim();
+    const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(categories.status, query.status === '0' ? 0 : 1),
       q ? or(ilike(categories.name, `%${q}%`), ilike(categories.code, `%${q}%`)) : undefined,

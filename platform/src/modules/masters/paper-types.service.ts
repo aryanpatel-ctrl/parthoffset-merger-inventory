@@ -7,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { paperTypes } from '../../db/schema';
 import { paperTypeCode } from './domain/categories';
-import { masterName, statusOf } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from './domain/fields';
 
 export interface PaperTypeInput {
   code?: string | null;
@@ -27,7 +27,7 @@ export class PaperTypesService {
 
   async create(ctx: Ctx, input: PaperTypeInput) {
     const name = masterName(input.name, 'A paper type');
-    const code = paperTypeCode(input.code, name);
+    const code = paperTypeCode(textOf(input.code) || null, name);
     await this.assertNameFree(ctx, name);
     const [row] = await ctx.tx.insert(paperTypes).values({ tenantId: ctx.tenantId, code, name, createdBy: ctx.userId }).returning({ id: paperTypes.id });
     await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }] });
@@ -38,12 +38,12 @@ export class PaperTypesService {
     const before = await this.get(ctx, id);
     const name = input.name === undefined ? before.name : masterName(input.name, 'A paper type');
     // A new name brings its own code unless one is given (as the current app); otherwise the code stays
-    const code = input.code !== undefined ? paperTypeCode(input.code, name) : (name !== before.name ? paperTypeCode(null, name) : before.code);
+    const code = input.code !== undefined ? paperTypeCode(textOf(input.code) || null, name) : (name !== before.name ? paperTypeCode(null, name) : before.code);
     if (name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, name, id);
     const changes = diff(before, { ...before, name, code }, ['name', 'code']);
     if (!changes.length) return before;
     await ctx.tx.update(paperTypes).set({ name, code, updatedAt: new Date() }).where(eq(paperTypes.id, id));
-    await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: id, action: 'update', changes, reason: input.reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -53,7 +53,7 @@ export class PaperTypesService {
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
     await ctx.tx.update(paperTypes).set({ status: to, updatedAt: new Date() }).where(eq(paperTypes.id, id));
-    await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: reason?.trim() || null });
+    await this.audit.record(ctx, { docType: 'PAPER_TYPE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);
   }
 
@@ -71,7 +71,7 @@ export class PaperTypesService {
 
   async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
-    const q = query.q?.trim();
+    const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(paperTypes.status, query.status === '0' ? 0 : 1),
       q ? or(ilike(paperTypes.name, `%${q}%`), ilike(paperTypes.code, `%${q}%`)) : undefined,
