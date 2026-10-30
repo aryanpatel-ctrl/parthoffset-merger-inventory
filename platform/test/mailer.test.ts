@@ -7,7 +7,7 @@
  * resume, cancel where the PO reached the supplier; a PO stopped before its message went out; the message log and
  * its tenant isolation.
  */
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
@@ -30,6 +30,7 @@ import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purcha
 import { startApp } from './helpers';
 
 const BASE = 'https://erp.example.test';
+const DIR = mkdtempSync(path.join(tmpdir(), 'platform-files-'));
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
@@ -40,14 +41,14 @@ let wa: InMemoryWhatsApp;
 beforeAll(async () => {
   ({ app, http } = await startApp({
     DEFAULT_TENANT_CODE: 'acme', PUBLIC_APP_URL: BASE, MAIL_TRANSPORT: 'memory', WHATSAPP_ENABLED: 'true', WHATSAPP_TRANSPORT: 'memory',
-    FILE_STORAGE: 'disk', FILE_STORAGE_DIR: mkdtempSync(path.join(tmpdir(), 'platform-files-')),
+    FILE_STORAGE: 'disk', FILE_STORAGE_DIR: DIR,
   }));
   owner = new Pool({ connectionString: inject('ownerUrl') });
   registerTestJob(app);
   mail = app.get(MAIL_TRANSPORT);
   wa = app.get(WHATSAPP_TRANSPORT);
 });
-afterAll(async () => { await app.close(); await owner.end(); });
+afterAll(async () => { await app.close(); await owner.end(); rmSync(DIR, { recursive: true, force: true }); });
 beforeEach(async () => {
   s = await buyingSetup(app, owner, http);
   mail.clear();

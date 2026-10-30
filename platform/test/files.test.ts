@@ -6,7 +6,7 @@
  * PDFs; another company sees none of it.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
@@ -37,7 +37,7 @@ beforeAll(async () => {
   owner = new Pool({ connectionString: inject('ownerUrl') });
   registerTestJob(app);
 });
-afterAll(async () => { await app.close(); await owner.end(); });
+afterAll(async () => { await app.close(); await owner.end(); rmSync(DIR, { recursive: true, force: true }); });
 beforeEach(async () => { s = await buyingSetup(app, owner, http); });
 
 const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });

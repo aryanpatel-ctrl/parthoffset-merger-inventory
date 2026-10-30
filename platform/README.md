@@ -218,3 +218,74 @@ supplier is its revision.
 An SOB's process may be edited while a Job Card is open (owner decision 2026-10-30, as the current app's own edits
 reaching its own Job Card): the open card takes the new process and records it, refused while an MR of the card is
 open (its paper and inks were worked out from the process). The order itself stays unedited while a Job Card is open.
+
+## The outside world (`src/integration`)
+
+Email, WhatsApp, PDFs, files, Excel and the scheduler. Every adapter is chosen by the environment and is **off until
+it is set up**; the tests use only the in-memory doubles and the local disk (nothing leaves the machine).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `MAIL_TRANSPORT` | `disabled` | `smtp` (with `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM_EMAIL`); `memory`: tests only. Disabled: each email recorded as not sent |
+| `MAIL_ALLOWED_RECIPIENTS` | not set | Test servers: emails go only to these addresses (comma-separated). A `+tag` of one counts as it; every other to / cc is dropped; when only a cc is left it becomes the "to"; nobody left: recorded as not sent with "Not sent: no recipient is on this server's allowed list (MAIL_ALLOWED_RECIPIENTS)", never retried. Applied when a message is recorded and again just before it is sent; the dropped addresses are kept on the message. Not set: no change |
+| `WHATSAPP_ENABLED` | `false` | The switch: unless `true`, nothing reaches Meta and each message is recorded as not sent with the reason |
+| `WHATSAPP_TRANSPORT` | `disabled` | `meta` (with `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`); `memory`: tests only |
+| `FILE_STORAGE` | `disabled` | `disk` (`FILE_STORAGE_DIR`) or `cloudinary` (`CLOUDINARY_*`, private raw files); `FILE_MAX_MB` (10) per file |
+| `SCHEDULER` | `false` | `true` runs the reminders every `SCHEDULER_INTERVAL_MINUTES` (60) |
+| `PUBLIC_APP_URL` | not set | Where the public pages are (the links in messages); without it a message with a link is recorded as not sent |
+
+**Messages.** Business events become messages (`messaging/notification-planner.ts`), on the company's letterhead
+(`mail/letterhead.ts`, the current app's emailLetterhead.js; the company's name, address, phone, email, website and
+logo from its record and the setting `company.letterhead`), with the current app's wording:
+
+| Event | Message (purpose) | To |
+|---|---|---|
+| `RFQ.quote_link` | RFQ with the supplier's own quote link (`rfq_invitation`), WhatsApp `rfq_request` when it agreed | the supplier |
+| `RFQ.reminder` (`POST /admin/rfqs/:id/remind`, rfq_send; the scheduler) | reminder with the same live link (`rfq_reminder`), where it was reached; by hand, never reached: the full RFQ email | suppliers that have not answered |
+| `RFQ.supplier_withdrawn` | no quotation needed, never why (`rfq_withdrawn`) | where it was reached |
+| `RFQ.supplier_quoted` / `_declined` | alert (`rfq_response_alert`) | the buyer, `mail.alert_emails.purchase` |
+| `PO.send`, `PO.resend` (`POST /admin/purchase-orders/:id/resend`) | the PO with its PDF and CC, or WhatsApp `po_order` (the email when WhatsApp can't reach it) (`po_order`) | the supplier |
+| `PO.hold` / `PO.resume` / `PO.hold_reminder` / `PO.cancel` | `po_hold_notice` / `po_resume_notice` / `po_hold_reminder` / `po_cancel_notice` | where the PO reached it |
+| `DN.create` | the debit note (`debit_note`) | the supplier |
+| `USER.welcome` `{ userId, password }`, `USER.password_reset` `{ userId, resetPath }` | `welcome`, `password_reset` | the user (no publisher on the platform yet) |
+| `AW.*`, `PS.*` | ArtWork and process-step links, reminders, decisions | as the current app |
+
+Each message is one row of `outbound_messages` (queued → sent, failed, or skipped with the reason) and is sent by its
+own outbox event (`MESSAGE.deliver`): one recipient never waits for another, temporary failures are retried by the
+outbox, permanent ones are not, nothing is sent twice. A purpose not in `MESSAGE_PURPOSES` is refused. The log:
+`GET /admin/messages` (messageLog_read), `GET /admin/messages/export` (Excel), `GET /admin/documents/:id/messages`.
+
+**Scheduled reminders** (`scheduler/scheduler.service.ts`, off unless `SCHEDULER=true`): the RFQ's one automatic
+reminder in the last 24 hours before its deadline (suppliers reached 12 hours or more before, not answered, no
+reminder in the last 12 hours; a new deadline may have its own) and PO hold reminders every `po.hold_reminder_days`
+days (3) after the hold or its last reminder. Each is claimed in `scheduled_reminders` in the transaction of its
+event, so two servers never send it twice.
+
+**PDFs:** `GET /admin/purchase-orders/:id/pdf`, `/admin/rfqs/:id/pdf?supplierId=`, `/admin/debit-notes/:id/pdf`, from
+what each document froze; the supplier's PO page `GET /api/public/purchase-order/<company>/<token>` (and `/pdf`).
+
+**Files:** `POST /admin/documents/:id/files` (multipart `file`), `GET /admin/documents/:id/files`,
+`GET /admin/files/:fileId`, `DELETE /admin/files/:fileId` for MRs, RFQs and POs (the document's own rights), and
+`POST /admin/org/companies/:id/files` for the company's logo (its id goes in `company.letterhead.logoFileId`).
+
+### The Excel exporter (`integration/excel/xlsx.ts`)
+
+```ts
+import { sendXlsx, toXlsx, XlsxColumn } from '../integration/excel/xlsx';
+
+const columns: XlsxColumn<PoRow>[] = [
+  { header: 'PO No.', value: 'number' },                    // a field of the row
+  { header: 'Supplier', value: (r) => r.supplier.name },    // or a function of it
+  { header: 'Total', value: 'totalAmount', type: 'money' }, // text (default) | number | money | date | datetime
+  { header: 'Deliver by', value: 'deliveryDate', type: 'date', width: 14 },
+];
+const file: Buffer = await toXlsx(columns, rows, { sheetName: 'Purchase orders' });
+
+// In a controller: @Get('purchase-orders/export') @RequirePermission('purchaseOrder_read')
+// async export(@Auth() who, @Query() q, @Res() res: Response) { await sendXlsx(res, 'purchase-orders', columns, await this.rows(who, q)); }
+```
+
+One sheet; headings bold, frozen and filterable; numbers stay numbers, `money` has 2 decimals, a date-only value
+(`2026-10-30`) is that very day, empty values and empty lists are empty cells, lists are joined with commas, true /
+false are Yes / No; the same rows always give the same file. More than `XLSX_MAX_ROWS` (100000) rows is refused
+(422): narrow the list first. `sendXlsx` answers it as a download (`<name>.xlsx`, a safe file name).
