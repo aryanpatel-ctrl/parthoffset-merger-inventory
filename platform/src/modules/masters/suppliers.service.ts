@@ -9,6 +9,7 @@ import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax
 import { Ctx } from '../../db/db.service';
 import { suppliers } from '../../db/schema';
 import { itemTypeOf } from './domain/item-types';
+import { rolesOf, SupplierRole } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 
 const REGISTRATION = ['registered', 'composition', 'unregistered', 'sez', 'overseas'] as const;
@@ -38,17 +39,20 @@ export interface SupplierInput {
   paymentTerms?: string | null;
   whatsappNumber?: string | null;
   itemTypes?: string[];
+  /** material / tooling (none given on a new supplier: material) */
+  roles?: string[];
 }
 
 const FIELDS = ['name', 'mailingName', 'gstRegistrationType', 'gstin', 'pan', 'stateCode', 'country', 'state', 'city', 'pincode', 'address', 'factoryAddress',
-  'phone', 'email', 'website', 'contactName', 'contactPhone', 'contactEmail', 'paymentTerms', 'whatsappNumber', 'itemTypes'] as const;
+  'phone', 'email', 'website', 'contactName', 'contactPhone', 'contactEmail', 'paymentTerms', 'whatsappNumber', 'itemTypes', 'roles'] as const;
 
 const opt = (v: string | null | undefined) => (v === null || v === undefined ? null : v.trim() || null);
 
 /**
  * Suppliers (SAP: business partner as supplier; Dynamics 365: vendors). GST details are checked as a supplier's tax
  * invoices need them: a registered supplier has a valid GSTIN (check character included), the PAN inside it, and
- * its state from it; one active supplier per GSTIN.
+ * its state from it; one active supplier per GSTIN. Its roles say what it is asked for: material and / or tooling
+ * (the vendors of the process steps' plates, dies and blocks; owner decision 2026-10-30: no separate Vendor master).
  */
 @Injectable()
 export class SuppliersService {
@@ -88,7 +92,7 @@ export class SuppliersService {
       country: input.country?.trim() || 'India', state: opt(input.state), city: opt(input.city), pincode, address: opt(input.address),
       factoryAddress: opt(input.factoryAddress), phone: opt(input.phone), email: opt(input.email)?.toLowerCase() ?? null, website: opt(input.website),
       contactName: opt(input.contactName), contactPhone: opt(input.contactPhone), contactEmail: opt(input.contactEmail)?.toLowerCase() ?? null,
-      paymentTerms: opt(input.paymentTerms), whatsappNumber: opt(input.whatsappNumber), itemTypes,
+      paymentTerms: opt(input.paymentTerms), whatsappNumber: opt(input.whatsappNumber), itemTypes, roles: rolesOf(input.roles),
     };
   }
 
@@ -155,19 +159,31 @@ export class SuppliersService {
     const [row] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, id)).limit(1);
     if (!row) throw new DomainError('Supplier not found', 404);
     const { tenantId: _t, createdBy: _c, ...rest } = row;
-    return { ...rest, whatsappConsent: row.whatsappConsent as { given: boolean; at: string; by: string | null } | null };
+    return { ...rest, roles: row.roles as SupplierRole[], whatsappConsent: row.whatsappConsent as { given: boolean; at: string; by: string | null } | null };
   }
 
-  async list(ctx: Ctx, query: { q?: string; itemType?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * A vendor for a process step: an active supplier with the tooling role (its email: its own, else its contact's).
+   * Refused, saying why, for anything else
+   */
+  async vendor(ctx: Ctx, id: string) {
+    const s = await this.get(ctx, id);
+    if (s.status !== 1) throw new DomainError(`Supplier ${s.code} (${s.name}) is inactive`, 422);
+    if (!s.roles.includes('tooling')) throw new DomainError(`${s.name} is not a tooling vendor: give the supplier the tooling role first`, 422);
+    return { id: s.id, code: s.code, name: s.name, email: s.email ?? s.contactEmail };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; itemType?: string; role?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = query.q?.trim();
     const where = and(
       query.status === 'all' ? undefined : eq(suppliers.status, query.status === '0' ? 0 : 1),
       query.itemType ? arrayContains(suppliers.itemTypes, [itemTypeOf(query.itemType)]) : undefined,
+      query.role ? arrayContains(suppliers.roles, rolesOf([query.role])) : undefined,
       q ? or(ilike(suppliers.code, `%${q}%`), ilike(suppliers.name, `%${q}%`), ilike(suppliers.gstin, `%${q}%`)) : undefined,
     );
     const [rows, [{ total }]] = await Promise.all([
-      ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name, gstin: suppliers.gstin, city: suppliers.city, itemTypes: suppliers.itemTypes, status: suppliers.status })
+      ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name, gstin: suppliers.gstin, city: suppliers.city, itemTypes: suppliers.itemTypes, roles: suppliers.roles, status: suppliers.status })
         .from(suppliers).where(where).orderBy(asc(suppliers.name)).limit(paging.limit).offset(paging.offset),
       ctx.tx.select({ total: sql<number>`count(*)::int` }).from(suppliers).where(where),
     ]);

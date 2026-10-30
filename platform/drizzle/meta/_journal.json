@@ -246,6 +246,20 @@
       "when": 1793348297869,
       "tag": "0034_supplier_quote_links_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793349818332,
+      "tag": "0035_machines_tools_process_steps",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793349818798,
+      "tag": "0036_machines_tools_process_steps_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

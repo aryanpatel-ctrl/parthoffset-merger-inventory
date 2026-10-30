@@ -1,0 +1,358 @@
+import { DomainError } from '../../../core/domain-error';
+import type { PrintSide } from '../../../db/schema/sales';
+import type { ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails } from '../../../db/schema/process-steps';
+import { checkRevisions, emailOf, urlOf } from '../../artwork/domain/artwork-rules';
+import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
+
+/**
+ * Process step rules (domain: no database), as the current app's five Process Approval screens have them, with the
+ * owner's decisions of 2026-10-30: one document type for the five; the vendor answers on the tracking page (no
+ * inbox reading); a link is the token, its expiry and its withdrawal (no device lock); the step is sent only when
+ * someone it goes to has an email and the file is given; reusable tools for repeat orders.
+ */
+export const STEP_KINDS = {
+  printing_plate: { label: 'Printing Plate', right: 'printingPlate', perArtwork: false, tool: null, cdrOrPdf: true },
+  coating_plate: { label: 'Coating Plate', right: 'coatingPlate', perArtwork: false, tool: null, cdrOrPdf: true },
+  die_drawing: { label: 'Die Drawing', right: 'dieDrawing', perArtwork: false, tool: 'offset_die', cdrOrPdf: true },
+  foils: { label: 'Foils', right: 'foils', perArtwork: true, tool: 'foils_block', cdrOrPdf: false },
+  emboss: { label: 'Emboss', right: 'emboss', perArtwork: true, tool: 'emboss_block', cdrOrPdf: false },
+} as const satisfies Record<string, { label: string; right: string; perArtwork: boolean; tool: ToolKind | null; cdrOrPdf: boolean }>;
+export type StepKind = keyof typeof STEP_KINDS;
+
+/** Statuses in which a step is finished (it no longer counts as the open step of its sheet, kind and ArtWork) */
+export const CLOSED_STATUSES = ['done', 'approved', 'reused', 'cancelled'] as const;
+/** Statuses a step may be cancelled from (every open one) */
+export const OPEN_STATUSES = ['pending', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'] as const;
+
+/** A step kind, in our words or the current app's (printing-plate, dieDrawing …) */
+export const stepKindOf = (value: unknown): StepKind => {
+  const v = typeof value === 'string' ? value.trim().replace(/([a-z])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase() : '';
+  if (!(v in STEP_KINDS)) throw new DomainError(`The process is one of: ${Object.keys(STEP_KINDS).join(', ')}`, 422);
+  return v as StepKind;
+};
+
+/** The right of a kind for an action: the current app's own (printingPlate_create, dieDrawing_update, foils_delete …) */
+export const stepRight = (kind: StepKind, action: 'create' | 'read' | 'update' | 'delete') => `${STEP_KINDS[kind].right}_${action}`;
+
+/** The current app's plate status words, from a step's status */
+const PLATE_STATUS: Record<string, string> = {
+  pending: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',
+  rejected: 'Rejected', approved: 'Approved', done: 'Done', reused: 'Reused', cancelled: 'Cancelled',
+};
+export const plateStatusOf = (status: string): string => PLATE_STATUS[status] ?? status;
+
+/** What an artwork on the sheet asks of the process steps: its SOB's process, and whether a coating of it needs a plate */
+export interface RowProcess {
+  front: PrintSide;
+  back: PrintSide;
+  dieCut: boolean;
+  emboss: boolean;
+  dieCutEmboss: boolean;
+  /** A coating on the side needs its own plate (process_options.needs_plate; the current app: "Drip Off") */
+  plateCoating: { front: boolean; back: boolean };
+}
+
+const printsAny = (s: PrintSide) => Object.values(s.colors).some(Boolean);
+
+/**
+ * Does this artwork need a step of this kind: a printing plate when it prints any colour; a coating plate when a
+ * coating of it needs a plate; a die drawing when it is die cut (also with emboss); foils when a side has foils;
+ * emboss when it is embossed (also with die cut)
+ */
+export const needs = (kind: StepKind, r: RowProcess): boolean => {
+  switch (kind) {
+    case 'printing_plate': return printsAny(r.front) || printsAny(r.back);
+    case 'coating_plate': return r.plateCoating.front || r.plateCoating.back;
+    case 'die_drawing': return r.dieCut || r.dieCutEmboss;
+    case 'foils': return r.front.foils || r.back.foils;
+    case 'emboss': return r.emboss || r.dieCutEmboss;
+  }
+};
+
+/** Why a sheet needs no step of this kind (the refusal when none of its artworks needs one) */
+export const needsNone = (kind: StepKind, sheet: string): string => ({
+  printing_plate: `No artwork on ${sheet} prints a colour: it needs no printing plate`,
+  coating_plate: `No artwork on ${sheet} has a coating that needs its own plate (as Drip Off)`,
+  die_drawing: `No artwork on ${sheet} is die cut: it needs no die drawing`,
+  foils: `No artwork on ${sheet} has foils`,
+  emboss: `No artwork on ${sheet} is embossed`,
+})[kind];
+
+export interface SideColours { c: boolean; m: boolean; y: boolean; k: boolean; pantoneInkIds: string[] }
+const sideOf = (sides: PrintSide[]): SideColours => ({
+  c: sides.some((s) => s.colors.c), m: sides.some((s) => s.colors.m), y: sides.some((s) => s.colors.y), k: sides.some((s) => s.colors.k),
+  pantoneInkIds: [...new Set(sides.flatMap((s) => s.pantoneInkIds))],
+});
+
+/** The colours printed on each side of the sheet: any artwork's, every Pantone ink once (the current app's aggregation) */
+export const sidesOf = (rows: Pick<RowProcess, 'front' | 'back'>[]) => ({ front: sideOf(rows.map((r) => r.front)), back: sideOf(rows.map((r) => r.back)) });
+
+/** One plate per process colour printed and per Pantone ink */
+export const platesOf = (s: SideColours): number => [s.c, s.m, s.y, s.k].filter(Boolean).length + s.pantoneInkIds.length;
+
+/** A new step's own details: the plate counts from the sheet's colours, a coating plate per side that needs one, the foils of the SOB */
+export const defaultDetails = (kind: StepKind, rows: RowProcess[]): StepDetails => {
+  switch (kind) {
+    case 'printing_plate': {
+      const s = sidesOf(rows);
+      return { kind, frontPlates: platesOf(s.front), backPlates: platesOf(s.back), extras: [] };
+    }
+    case 'coating_plate':
+      return { kind, plates: (rows.some((r) => r.plateCoating.front) ? 1 : 0) + (rows.some((r) => r.plateCoating.back) ? 1 : 0), colourCode: null, extras: [] };
+    case 'die_drawing':
+      return { kind, reference: null, revisions: [] };
+    case 'foils': {
+      const side = (s: PrintSide): FoilSide => ({ on: s.foils, colours: [...s.foilsDetails], description: null });
+      return { kind, front: side(rows[0].front), back: side(rows[0].back) };
+    }
+    case 'emboss':
+      return { kind, description: null };
+  }
+};
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COLOURS: PlateColour[] = ['c', 'm', 'y', 'k', 'pantone'];
+
+const text = (value: unknown, what: string, max: number): string | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new DomainError(`${what} must be text`, 422);
+  const t = value.trim();
+  if (t.length > max) throw new DomainError(`${what} is at most ${max} characters`, 422);
+  return t || null;
+};
+const count = (value: unknown, what: string, min = 0): number => {
+  if (!(typeof value === 'number' && Number.isInteger(value) && value >= min && value <= 99)) throw new DomainError(`${what} is a whole number from ${min} to 99`, 422);
+  return value;
+};
+const dateOf = (value: unknown, what: string): string => {
+  const d = typeof value === 'string' ? value.trim() : '';
+  if (!DATE.test(d) || Number.isNaN(Date.parse(`${d}T00:00:00Z`))) throw new DomainError(`${what}: the date is a date like 2026-10-30`, 422);
+  return d;
+};
+const designerOf = (value: unknown, what: string): string | null => {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !UUID.test(value)) throw new DomainError(`${what}: not a valid designer id`, 422);
+  return value.toLowerCase();
+};
+const list = (value: unknown, what: string, max: number): unknown[] => {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new DomainError(`${what} are a list`, 422);
+  if (value.length > max) throw new DomainError(`At most ${max} ${what.toLowerCase()}`, 422);
+  return value;
+};
+
+/** Extra printing plates: each on a side, for a colour, with why (the current app's per-colour reasons) */
+const extraPlatesOf = (value: unknown): ExtraPlate[] => list(value, 'Extra plates', 100).map((raw, i) => {
+  const e = (raw ?? {}) as Record<string, unknown>;
+  const at = `Extra plate ${i + 1}`;
+  if (e.side !== 'front' && e.side !== 'back') throw new DomainError(`${at}: the side is front or back`, 422);
+  if (!COLOURS.includes(e.colour as PlateColour)) throw new DomainError(`${at}: the colour is one of ${COLOURS.join(', ')}`, 422);
+  const reason = text(e.reason, `${at}: the reason`, 500);
+  if (!reason) throw new DomainError(`${at}: say why it is needed (the reason)`, 422);
+  return { date: dateOf(e.date, at), designerId: designerOf(e.designerId, at), side: e.side, colour: e.colour as PlateColour, detail: text(e.detail, `${at}: the detail`, 200), reason };
+});
+
+const extraCoatingOf = (value: unknown): ExtraCoatingPlates[] => list(value, 'Extra plates', 100).map((raw, i) => {
+  const e = (raw ?? {}) as Record<string, unknown>;
+  const at = `Extra coating plates ${i + 1}`;
+  const reason = text(e.reason, `${at}: the reason`, 500);
+  if (!reason) throw new DomainError(`${at}: say why they are needed (the reason)`, 422);
+  return { date: dateOf(e.date, at), designerId: designerOf(e.designerId, at), count: count(e.count, `${at}: the count`, 1), reason };
+});
+
+const foilSideOf = (value: unknown, before: FoilSide, side: string): FoilSide => {
+  if (value === undefined) return before;
+  const s = (value ?? {}) as Record<string, unknown>;
+  const on = s.on === undefined ? before.on : s.on;
+  if (typeof on !== 'boolean') throw new DomainError(`The ${side} foils: on is true or false`, 422);
+  const colours = s.colours === undefined ? before.colours : list(s.colours, `The ${side} foil colours`, 20).map((c, i) => {
+    const t = text(c, `The ${side} foil colour ${i + 1}`, 50);
+    if (!t) throw new DomainError(`The ${side} foil colour ${i + 1} is empty`, 422);
+    return t;
+  });
+  if (on && !colours.length) throw new DomainError(`The ${side} side has foils: say which (its colours)`, 422);
+  return { on, colours: on ? [...new Set(colours)] : [], description: s.description === undefined ? before.description : text(s.description, `The ${side} foils description`, 500) };
+};
+
+/** A step's own details edited: only what its kind has, checked; what is not given stays */
+export const checkDetails = (before: StepDetails, input: Record<string, unknown>): StepDetails => {
+  const has = (k: string) => input[k] !== undefined;
+  switch (before.kind) {
+    case 'printing_plate':
+      return {
+        kind: before.kind,
+        frontPlates: has('frontPlates') ? count(input.frontPlates, 'The front plates') : before.frontPlates,
+        backPlates: has('backPlates') ? count(input.backPlates, 'The back plates') : before.backPlates,
+        extras: has('extras') ? extraPlatesOf(input.extras) : before.extras,
+      };
+    case 'coating_plate':
+      return {
+        kind: before.kind,
+        plates: has('plates') ? count(input.plates, 'The coating plates') : before.plates,
+        colourCode: has('colourCode') ? text(input.colourCode, 'The colour code', 50) : before.colourCode,
+        extras: has('extras') ? extraCoatingOf(input.extras) : before.extras,
+      };
+    case 'die_drawing':
+      return {
+        kind: before.kind,
+        reference: has('reference') ? text(input.reference, 'The reference', 100) : before.reference,
+        revisions: has('revisions') ? checkRevisions(input.revisions) : before.revisions,
+      };
+    case 'foils': {
+      const d = { kind: before.kind, front: foilSideOf(input.front, before.front, 'front'), back: foilSideOf(input.back, before.back, 'back') };
+      if (!d.front.on && !d.back.on) throw new DomainError('A foils step has foils on the front, the back or both', 422);
+      return d;
+    }
+    case 'emboss':
+      return { kind: before.kind, description: has('description') ? text(input.description, 'The description', 500) : before.description };
+  }
+};
+
+/** Typed emails: a list, or one text with several (comma, semicolon or space between), each checked, each once */
+export const emailsOf = (value: unknown): string[] => {
+  if (value === undefined || value === null || value === '') return [];
+  const parts = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,;\s]+/) : null;
+  if (!parts) throw new DomainError('The manual emails are a list of emails', 422);
+  return [...new Set(parts.map((p, i) => emailOf(typeof p === 'string' ? p : String(p), `manual email ${i + 1}`)).filter((e): e is string => !!e))];
+};
+
+export const MAX_RECIPIENTS = 10;
+export type RecipientKind = 'vendor' | 'manual';
+
+/**
+ * Who a step goes to: the vendor (a supplier with the tooling role, its email) and / or typed emails, as ticked
+ * (the current app's sendToVendor / sendToManual). Someone must get it, and every one ticked must have an email
+ * (the current app marked it sent when no email went out)
+ */
+export const recipientsOf = (f: { sendToVendor: boolean; vendor: { name: string; email: string | null } | null; sendToManual: boolean; manualEmails: string[] }) => {
+  if (!f.sendToVendor && !f.sendToManual) throw new DomainError('Choose who it goes to: the vendor and / or manual emails', 422);
+  const out: { email: string; kind: RecipientKind }[] = [];
+  if (f.sendToVendor) {
+    if (!f.vendor) throw new DomainError('Choose the vendor (a supplier with the tooling role)', 422);
+    if (!f.vendor.email) throw new DomainError(`${f.vendor.name} has no email: add it on the supplier, or send to a manual email instead`, 422);
+    out.push({ email: f.vendor.email.toLowerCase(), kind: 'vendor' });
+  }
+  if (f.sendToManual) {
+    if (!f.manualEmails.length) throw new DomainError('Give the manual email (or untick it)', 422);
+    for (const e of f.manualEmails) if (!out.some((r) => r.email === e)) out.push({ email: e, kind: 'manual' });
+  }
+  if (out.length > MAX_RECIPIENTS) throw new DomainError(`At most ${MAX_RECIPIENTS} recipients`, 422);
+  return out;
+};
+
+const CDR_PDF = /\.(cdr|pdf)$/i;
+const DRIVE_FILE = /^https?:\/\/(drive|docs)\.google\.com\//i;
+
+/**
+ * The file sent: a web address. A plate's or die drawing's is a CDR or PDF file: its address ends in .cdr / .pdf,
+ * or it is a Google Drive link with the file's name given (the platform never opens the link to read it; the
+ * current app read the Drive page's title, and let the file pass when it could not)
+ */
+export const checkFile = (kind: StepKind, url: unknown, fileName: unknown) => {
+  const fileUrl = urlOf(url, 'The file link');
+  if (!fileUrl) throw new DomainError('Give the file: its Google Drive link', 422);
+  const name = text(fileName, 'The file name', 200);
+  if (!STEP_KINDS[kind].cdrOrPdf) return { fileUrl, fileName: name };
+  const what = `A ${STEP_KINDS[kind].label.toLowerCase()} file is a CDR (.cdr) or PDF (.pdf)`;
+  if (name) {
+    if (!CDR_PDF.test(name)) throw new DomainError(`${what}: ${name} is not one`, 422);
+    return { fileUrl, fileName: name };
+  }
+  let path = '';
+  try {
+    path = decodeURIComponent(new URL(fileUrl).pathname);
+  } catch {
+    path = new URL(fileUrl).pathname;
+  }
+  if (CDR_PDF.test(path)) return { fileUrl, fileName: null };
+  throw new DomainError(DRIVE_FILE.test(fileUrl) ? `${what}: give the file's name with its Google Drive link` : `${what}: link to one`, 422);
+};
+
+export const ANSWERS = ['ready', 'needs_change'] as const;
+export type Answer = (typeof ANSWERS)[number];
+
+/** The vendor's answer: it is ready, or it needs a change */
+export const answerOf = (value: unknown): Answer => {
+  const v = typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  if (['ready', 'done'].includes(v)) return 'ready';
+  if (['needs_change', 'need_change', 'needs_changes', 'change'].includes(v)) return 'needs_change';
+  throw new DomainError('The answer is ready or needs change', 422);
+};
+
+export const MAX_RESPONSES = 20;
+
+/** The vendor's response: an answer, a message (what is ready, or what has to change), one attachment link */
+export const checkResponse = (input: { answer?: unknown; message?: unknown; attachmentUrl?: unknown }) => {
+  const answer = answerOf(input.answer);
+  const message = text(input.message, 'The message', 2000);
+  if (!message) throw new DomainError('Write a message: what is ready, or what has to change', 422);
+  return { answer, message, attachmentUrl: urlOf(input.attachmentUrl, 'The attachment') };
+};
+
+/** Why the vendor may not respond now (null: they may): only while the step waits for them */
+export const whyNotRespond = (status: string, label: string): string | null => {
+  if (['sent', 'viewed', 'responded'].includes(status)) return null;
+  if (status === 'correction_required') return `The designer asked for corrections on ${label}: the corrected request comes with a new link`;
+  if (status === 'rejected') return `${label} was rejected: a new request comes with a new link`;
+  if (status === 'done' || status === 'approved') return `${label} is ${status}: no more responses`;
+  return 'This link is no longer active';
+};
+
+export const REVIEW_DECISIONS = ['approved', 'correction_required', 'rejected'] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+/** The lifecycle action of each designer decision */
+export const REVIEW_ACTION: Record<ReviewDecision, string> = { approved: 'approve', correction_required: 'request_correction', rejected: 'reject' };
+
+/** The designer's decision on a die drawing, in the current app's words (Approved, Need Corrections, Rejected) or ours */
+export const reviewOf = (value: unknown): ReviewDecision => {
+  const v = typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  if (['approve', 'approved'].includes(v)) return 'approved';
+  if (['need_corrections', 'needs_corrections', 'need_correction', 'needs_correction', 'correction', 'correction_required', 'request_correction'].includes(v)) return 'correction_required';
+  if (['reject', 'rejected'].includes(v)) return 'rejected';
+  throw new DomainError('The designer\'s action is Approved, Need Corrections or Rejected', 422);
+};
+
+/** What the kind allows of an action (the one lifecycle serves the five kinds): refused, saying why */
+export const assertKindAllows = (kind: StepKind, action: 'review' | 'mark_done' | 'tool', label: string) => {
+  if (action === 'review' && kind !== 'die_drawing') throw new DomainError(`Only a die drawing is approved by the designer: mark ${label} done instead`, 422);
+  if (action === 'mark_done' && kind === 'die_drawing') throw new DomainError(`A die drawing is finished by the designer's approval after the vendor's response, not marked done (${label})`, 422);
+  if (action === 'tool' && !STEP_KINDS[kind].tool) throw new DomainError(`A ${STEP_KINDS[kind].label.toLowerCase()} has no reusable tool (${label})`, 422);
+};
+
+export interface ToolCandidate { id: string; code: string; productId: string | null; artworkNumber: string | null; ups: number | null }
+export interface ReuseRow { productId: string; productName: string; designNumber: string | null; repeat: boolean }
+
+/**
+ * The tool a repeat order's step reuses: when every order of it is a repeat, the newest active tool of the kind made
+ * for every one of them (its product, or its design number), whose UPS (when known) is what the step prints at a time.
+ * Otherwise none, and why (null: not a repeat order, nothing to say)
+ */
+export const reusableTool = (kind: ToolKind, candidates: ToolCandidate[], rows: ReuseRow[], ups: number): { tool: ToolCandidate | null; why: string | null } => {
+  if (!rows.length || rows.some((r) => !r.repeat)) return { tool: null, why: null };
+  const label = TOOL_KINDS[kind].label.toLowerCase();
+  const fits = (t: ToolCandidate, r: ReuseRow) => t.productId === r.productId || (!!t.artworkNumber && !!r.designNumber && t.artworkNumber.toLowerCase() === r.designNumber.toLowerCase());
+  const made = candidates.filter((t) => rows.every((r) => fits(t, r)));
+  const products = [...new Set(rows.map((r) => r.productName))].join(', ');
+  if (!made.length) return { tool: null, why: `Repeat order, but no active ${label} is made for ${products} yet: a new one is needed` };
+  const tool = made.find((t) => t.ups === null || t.ups === ups);
+  if (!tool) return { tool: null, why: `Repeat order, but ${made[0].code} has ${made[0].ups} UPS and this prints ${ups}: a new ${label} is needed` };
+  return { tool, why: null };
+};
+
+/** A step's details as the vendor's page shows them: who of ours made each extra plate or revision stays ours */
+export const vendorDetails = (d: StepDetails): StepDetails => {
+  switch (d.kind) {
+    case 'printing_plate': return { ...d, extras: d.extras.map((e) => ({ ...e, designerId: null })) };
+    case 'coating_plate': return { ...d, extras: d.extras.map((e) => ({ ...e, designerId: null })) };
+    case 'die_drawing': return { ...d, revisions: d.revisions.map((r) => ({ ...r, designerId: null })) };
+    default: return d;
+  }
+};
+
+/** The designers named in a step's details (extra plates, die drawing revisions), to check they are users */
+export const designersIn = (d: StepDetails): (string | null)[] => {
+  if (d.kind === 'printing_plate' || d.kind === 'coating_plate') return d.extras.map((e) => e.designerId);
+  if (d.kind === 'die_drawing') return d.revisions.map((r) => r.designerId);
+  return [];
+};

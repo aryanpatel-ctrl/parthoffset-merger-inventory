@@ -1,0 +1,26 @@
+import { Injectable } from '@nestjs/common';
+import { Ctx } from '../../db/db.service';
+
+/** ArtWorks taken off a Job Sheet (an edit of its rows, or an order's quantity change that dropped the last batch of one) */
+export interface SheetArtworksRemoved { sheetId: string; sheetNumber: string; artworkIds: string[]; artworkNumbers: string[] }
+
+type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
+
+/**
+ * Where the documents made from a Job Sheet take part in its steps, in the same transaction, without production
+ * knowing them (SAP: enhancement points). The process steps register: an ArtWork's open foils or emboss step is
+ * cancelled once the ArtWork is no longer on the sheet (never a cancelled step revived or rewritten).
+ */
+@Injectable()
+export class JobSheetHooks {
+  private readonly removed: Handler<SheetArtworksRemoved>[] = [];
+
+  onArtworksRemoved(handler: Handler<SheetArtworksRemoved>): void {
+    this.removed.push(handler);
+  }
+
+  async runArtworksRemoved(ctx: Ctx, event: SheetArtworksRemoved): Promise<void> {
+    if (!event.artworkIds.length) return;
+    for (const h of this.removed) await h(ctx, event);
+  }
+}

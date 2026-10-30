@@ -90,6 +90,25 @@ submit; checked by production through an inventory hook); no MR on a cancelled o
 needs is shown live (needed, asked, issued, on hand, reserved for it and for others, free, short), no stock statuses.
 The order increase: an open card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper,
 cancelling it takes the increase back.
+Process steps built (owner decisions of 2026-10-30): the current app's five Process Approval screens as one document
+(PS-{YYYY}-{####}): printing plate (the sheet's colours, its plates, extra plates with their reasons, the machine's
+plate size), coating plate (only with a coating that needs one), die drawing (reference, revisions), one per sheet;
+foils and emboss, one per ArtWork on the sheet that has them. Made from the Job Sheet per kind, one open per sheet,
+kind and ArtWork, linked from the sheet; a sheet edit never revives or rewrites a cancelled step (an ArtWork taken off
+cancels its open ones). Sent to a supplier with the tooling role and / or typed emails, only when each has an email,
+with the file (a plate's or die drawing's a CDR or PDF), as rounds kept as sent; one hashed tracking link per
+recipient for the company's days (setting process_steps.link_valid_days), the earlier ones withdrawn; the links go to
+the mailer in business events (PS.send_link, PS.response, PS.designer_action). The vendor answers on the public page
+(/api/public/process-step/<company>/<token>; wrong, expired or withdrawn: the same 404; no device lock; the first
+open marks it viewed and nothing else writes), ready or needing a change, append-only; no inbox is read. Done, or a
+die drawing approved / sent back / rejected by the designer only after a response; cancelled and reinstated (while no
+other step of its key is open). A repeat order's die drawing, foils or emboss reuses the active tool made for its
+product or design number at its UPS (or a new one is made after all); a finished step registers its tool. Steps never
+hold the Job Card up and are shown with it; the sheet is cancelled or reopened only once they are dealt with. Rights
+per kind as the current app (printingPlate_*, coatingPlate_*, dieDrawing_*, foils_*, emboss_*) for the sheet's plant.
+Machines (plate size and gripper in mm) and reusable tools (offset dies, emboss blocks, foils blocks, each kind under
+its own rights) are masters; suppliers have roles (material, tooling).
+
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
