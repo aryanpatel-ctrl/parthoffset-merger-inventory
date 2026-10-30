@@ -373,10 +373,12 @@ export class JobSheetService {
    * the person saw, which must still be it.
    */
   async closePending(ctx: Ctx, input: { jobSheetId?: string; orderId?: string; batchId?: string | null; reason?: unknown; expectedPendingQty?: unknown }) {
-    const sheet = await this.locked(ctx, idOf(input.jobSheetId, 'Job Sheet'));
-    if (sheet.status === 'cancelled') throw new DomainError(`${sheet.number} is cancelled: close the pending on the order's latest Job Sheet`, 409);
+    const sheetId = idOf(input.jobSheetId, 'Job Sheet');
     const orderId = idOf(input.orderId, 'order');
+    // The order first, then the sheet: the order of an Update Quantity (order, then its sheets), so the two never deadlock
     await ctx.tx.execute(sql`select id from orders_received where id = ${orderId} for update`);
+    const sheet = await this.locked(ctx, sheetId);
+    if (sheet.status === 'cancelled') throw new DomainError(`${sheet.number} is cancelled: close the pending on the order's latest Job Sheet`, 409);
     const row = sheet.rows.find((r) => r.orderId === orderId);
     if (!row) throw new DomainError(`${sheet.number} does not plan that order`, 422);
     const order = await this.orders.get(ctx, orderId);
