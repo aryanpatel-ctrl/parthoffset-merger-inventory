@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, ForbiddenException, Injectable, SetMetad
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { can } from '../../core/authz/authz';
+import { requestContext } from '../../core/request/request-context';
 import { AuthService, Principal } from './auth.service';
 
 const IS_PUBLIC = 'isPublic';
@@ -33,6 +34,9 @@ export class AuthGuard implements CanActivate {
     const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
     if (!token) throw new UnauthorizedException('Not signed in');
     req.auth = await this.auth.principal(token);
+    // The request's transactions name the administrator acting as this user, if any (the change log records them)
+    const scope = requestContext.getStore();
+    if (scope) scope.impersonatorId = req.auth.impersonatedBy?.userId ?? null;
     const needed = this.reflector.getAllAndOverride<string>(PERMISSION, [ctx.getHandler(), ctx.getClass()]);
     if (needed && !can(req.auth, needed)) throw new ForbiddenException(`You do not have the right to do this (${needed})`);
     return true;
