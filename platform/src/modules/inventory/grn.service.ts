@@ -212,20 +212,8 @@ export class GrnService {
     if (grn.status !== 'draft') throw new DomainError(`${grn.number} is ${label(grn.status)}: only a draft GRN is sent to QC`, 409);
     this.assertReceivable(po);
     await this.lineValues(ctx, po, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grnId);
-    // Each delivery's goods in quality inspection are a lot of their own (its value is its own, and cancelling it
-    // takes out exactly what it put in): a supplier batch another GRN still has in QC at this location is refused
-    const batched = grn.lines.filter((x) => x.supplierBatch).sort((x, y) => `${x.itemId}|${x.batch}`.localeCompare(`${y.itemId}|${y.batch}`));
-    for (const l of batched) {
-      // Two GRNs of different POs (different PO locks) sent at the same moment: one waits for the other here
-      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`qlot:${ctx.tenantId}:${grn.storageLocationId}:${l.itemId}:${l.batch}`}, 0))`);
-      const res = await ctx.tx.execute<{ number: string }>(sql`
-        select distinct d.number from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-        where d.status = 'sent_to_qc' and g.id <> ${grnId} and g.storage_location_id = ${grn.storageLocationId} and gl.item_id = ${l.itemId} and gl.batch = ${l.batch}
-        order by d.number`);
-      if (res.rows.length) {
-        throw new DomainError(`Line ${l.lineNo}: batch ${l.batch} of ${l.itemName} is already in quality inspection at ${grn.storageLocation} on ${res.rows.map((r) => r.number).join(', ')}: give this delivery its own batch, or record that QC first`, 409);
-      }
-    }
+    // Deliveries of the same supplier batch may be in quality inspection together: they share its lot, and what
+    // leaves it (accepted, rejected, a cancelled GRN) leaves at the lot's moving average
     const posted = await this.ledger.post(ctx, {
       postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${po.number}, in quality inspection`,
       lines: grn.lines.map((l) => {
@@ -267,7 +255,8 @@ export class GrnService {
     if ([grn.createdBy, grn.sentToQcBy].includes(actor.userId) && !can(actor, `${QC}_own`, org)) {
       throw new DomainError(`You received ${grn.number}: recording its QC needs the right ${QC}_own (the receiver is not the inspector)`, 403);
     }
-    if (po.onHold) throw new DomainError(`${po.number} is on hold: resume it first`, 409);
+    // A held PO takes no new deliveries; goods already received are checked as usual (SAP / Dynamics 365: a hold
+    // stops new commitments and receipts, not the handling of stock in hand)
     const today = await this.today(ctx, grn.companyId);
     const inspectedOn = this.date(input.inspectedOn, 'The QC date', today) ?? today;
     if (inspectedOn < grn.receiptDate) throw new DomainError(`The QC of ${grn.number} can't be dated ${inspectedOn}: the goods were received on ${grn.receiptDate}`, 422);

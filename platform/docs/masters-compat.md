@@ -73,7 +73,7 @@ is taken; the code is given on save).
 | `clientName` | `name` | |
 | `mailingName` | `mailingName` | |
 | `companyNumber` | `phone` | Same check as suppliers: optional `+`, then digits, spaces or `-`, 6–20 characters (the form asks 10–15 digits) |
-| `email` | `email` | Lower-cased. One **active** client per email (the current form refuses any existing client's email, active or inactive; the server does not check) |
+| `email` | `email` | Lower-cased. Another active client's email is saved with a warning naming it (`warnings` in the answer; `GET /admin/clients/duplicates?email=` for the form). The current form refuses any existing client's email; the server does not check |
 | `website` | `website` | |
 | `gstNo` | `gstin` | Validated: shape and check character. A foreign tax number kept in `gstNo` / `pan` (the current app allows any text up to 50 for clients abroad) → `gstRegistrationType: 'overseas'` + `taxId` |
 | — | `gstRegistrationType` | `registered` / `composition` / `unregistered` / `sez` / `overseas`. Not sent: `registered` with a GSTIN, `unregistered` without; an edit that adds or removes the GSTIN without a type moves a registered / unregistered client to the other |
@@ -95,8 +95,10 @@ its `id` is that address changed, one without an `id` is new, one left out is re
 changes and the ids stay. Order documents will copy the delivery address as text when they are made (point-in-time).
 
 Rule differences to know:
-- A GSTIN may be on two clients (as now: the current form only warns, on blur). The list finds them: `?q=<GSTIN>`.
-- Required: the platform requires only the name. The current form also requires mailing name, company phone, email,
+- A GSTIN may be on two clients (as now: the current form only warns, on blur): saved with a warning, as an email.
+  The list finds them: `?q=<GSTIN>`.
+- Required: the name, and the GSTIN or an address (an Indian one has its state: GST's place of supply), except
+  overseas clients. The current form also requires mailing name, company phone, email,
   the office address and the office contact's name and phone (the current server requires none of them).
 - No delete: the current delete is refused while open orders, SOBs, artworks, offset dies, emboss or foil blocks use
   the client; on the platform a client is deactivated instead.

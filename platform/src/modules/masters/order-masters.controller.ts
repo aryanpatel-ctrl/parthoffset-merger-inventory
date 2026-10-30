@@ -11,6 +11,7 @@ import { ProductInput, ProductsService, ProductUpdate } from './products.service
 
 type ListQuery = { q?: string; status?: string; page?: string; limit?: string };
 type StatusBody = { status: number; reason?: string };
+const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
 /** The order flow's masters: paper types, categories, order modes, clients and products (tenant-wide) */
 @Controller('admin')
@@ -136,6 +137,13 @@ export class OrderMastersController {
   @RequirePermission('client_read')
   async listClients(@Auth() who: Principal, @Query() query: ListQuery) {
     return ok('Clients', await this.run(who, (ctx) => this.clients.list(ctx, query)));
+  }
+
+  /** Other active clients with this GSTIN or email (the form warns while typing) */
+  @Get('clients/duplicates')
+  @RequirePermission('client_read')
+  async clientDuplicates(@Auth() who: Principal, @Query() query: { gstin?: string; email?: string; exceptId?: string }) {
+    return ok('Duplicates', { warnings: await this.run(who, (ctx) => this.clients.duplicates(ctx, { gstin: query.gstin, email: query.email, exceptId: isUuid(query.exceptId) ? query.exceptId : null })) });
   }
 
   @Get('clients/next-code')

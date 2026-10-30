@@ -105,15 +105,13 @@ describe('material review', () => {
     expect(await qcOf(grn.id)).toEqual([[2700, 300, 'gsm_not_matching'], [5, 0, null]]);
   });
 
-  test('nothing left after the review closes the return; a held PO stops the review; nothing to send back', async () => {
+  test('nothing left after the review closes the return; a held PO does not stop it (the goods are in hand); nothing to send back', async () => {
     const { mr, po } = await s.sentPo('mumbai');
     // Everything rejected: the PO is still only sent, so it can be held
     const done = await receive(po.id, { lines: [{ poLineId: po.lines[0].id, quantity: 6 }] }, ([l]) => [{ lineId: l.id, rejected: 3000, reason: 'wrong_shade' }]);
     const pr = await get(done.purchaseReturnId as string);
     expect((await poOf(po.id)).status).toBe('sent');
     await s.inT((ctx) => app.get(PoService).hold(ctx, po.id, 'client payment pending'));
-    expect(await refusal(review(pr.id, { note: 'shade is fine for this job', lines: [{ lineId: pr.lines[0].id, keep: 3000 }] }))).toBe(`${po.number} is on hold: resume it first`);
-    await s.inT((ctx) => app.get(PoService).resume(ctx, po.id));
     const kept = await review(pr.id, { note: 'shade is fine for this job', lines: [{ lineId: pr.lines[0].id, keep: 3000 }] });
     expect(kept.purchaseReturn).toMatchObject({ status: 'closed', closeReason: 'nothing left to return after review', totalAmount: 0 });
     expect(await poOf(po.id)).toMatchObject({ status: 'received', lines: [{ receivedStock: 3000, status: 'received' }] });

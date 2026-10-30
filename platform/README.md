@@ -47,7 +47,7 @@ WhatsApp consent. 70 tests.
 Order masters built: paper types (one per name); categories with the paper types an order of each may use (at least
 one), their code from the name as the current app (Box BO, Label LB …), never changed; order modes, with the standard
 list a tenant starts with (Courier, EMail, Physical, Whatsapp); clients with codes by the tenant's pattern (PARC0001),
-GSTIN with check character, PAN and GST state from it, one active client per email, an office and up to three factory
+GSTIN with check character, PAN and GST state from it, a GSTIN or email another client has saved with a warning, the GST state always known, an office and up to three factory
 addresses; products (category, client, GSM, size, artwork, rate) with codes carrying the category (P00001BO, one
 running number for every category), one per name, category and client, rate and GSM changes with their reasons from
 today, announced to the order flow, and their history. The current app's field names and paths for each:

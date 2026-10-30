@@ -110,18 +110,33 @@ describe('GRN', () => {
     expect(await reconcile()).toEqual([]);
   });
 
-  test('one supplier batch is in QC on one GRN at a time (each delivery\'s quality stock keeps its own value; cancelling takes out what it put in)', async () => {
+  test('two deliveries of one supplier batch in QC together share its lot: what leaves it leaves at the lot\'s average; balances always equal their movements', async () => {
     const { po: a } = await s.sentPo('mumbai');
     const { po: b } = await s.sentPo('local');
     const first = await create({ poId: a.id, storageLocationId: s.t.store, lines: [{ poLineId: a.lines[0].id, quantity: 2, batch: 'B1' }] });
     await sendToQc(first.id);
     const second = await create({ poId: b.id, storageLocationId: s.t.store, lines: [{ poLineId: b.lines[0].id, quantity: 1000, batch: 'B1' }] });
-    expect(await refusal(sendToQc(second.id))).toBe(`Line 1: batch B1 of ${second.lines[0].itemName} is already in quality inspection at Main store on ${first.number}: give this delivery its own batch, or record that QC first`);
-    await qc(first.id, { lines: [{ lineId: first.lines[0].id, accepted: 1000 }] });
     await sendToQc(second.id);
+    const [[, , , inQc, worth]] = await balances(s.t.paper);
+    expect(inQc).toBe(2000);
+    // The first accepted at the lot's average; the second cancelled takes what is left
+    await qc(first.id, { lines: [{ lineId: first.lines[0].id, accepted: 1000 }] });
     await s.inT(async (ctx) => grns().cancel(ctx, second.id, 'wrong PO', await s.who('sunil')), 'sunil');
-    expect(await balances(s.t.paper)).toEqual([['Main store', 'B1', 'unrestricted', 1000, 9000]]);
+    expect(await balances(s.t.paper)).toEqual([['Main store', 'B1', 'unrestricted', 1000, Math.round((worth as number) * 50) / 100]]);
     expect(await reconcile()).toEqual([]);
+  });
+
+  test('a held PO takes no new deliveries (GRN, receipt into QC); goods already in QC are checked as usual', async () => {
+    const { po: p } = await s.sentPo('mumbai');
+    const half = { poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 3 }] };
+    const inQc = await create(half);
+    await sendToQc(inQc.id);
+    const waiting = await create(half);
+    await s.inT((ctx) => pos().hold(ctx, p.id, 'client payment pending'));
+    expect(await refusal(sendToQc(waiting.id))).toBe(`${p.number} is on hold: resume it first`);
+    const done = await qc(inQc.id, { lines: [{ lineId: inQc.lines[0].id, accepted: 1500 }] });
+    expect(done.grn.status).toBe('qc_done');
+    expect((await po(p.id)).lines[0].receivedStock).toBe(1500);
   });
 
   test('cancelled before its QC: the posting into quality inspection is reversed and the PO line is open again', async () => {

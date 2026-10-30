@@ -158,10 +158,6 @@ export class PurchaseReturnService {
     return { po, pr: await this.get(ctx, prId) };
   }
 
-  private assertPoNotHeld(po: { number: string | null; onHold: boolean }) {
-    if (po.onHold) throw new DomainError(`${po.number} is on hold: resume it first`, 409);
-  }
-
   /** What other GRNs not yet checked still claim on each PO line (stock units), with their numbers */
   private async inOpenGrns(ctx: Ctx, poLineIds: string[]) {
     if (!poLineIds.length) return new Map<string, { quantity: number; numbers: string[] }>();
@@ -200,7 +196,6 @@ export class PurchaseReturnService {
     if (!note) throw new DomainError('Write the review note: why the goods are kept, retested or scrapped', 422);
     if (pr.dispatchDate) throw new DomainError(`The goods of ${pr.number} were already sent back to the supplier (${pr.dispatchDate}): they can't be reviewed any more`, 409);
     if (pr.status !== 'draft' && pr.status !== 'sent') throw new DomainError(`${pr.number} is ${label(pr.status)}: rejected goods are reviewed before the supplier's decision`, 409);
-    this.assertPoNotHeld(po);
     const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || [], {
       retestAllowed: pr.status === 'draft', retestRefusal: `${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`,
     });
@@ -263,7 +258,6 @@ export class PurchaseReturnService {
       throw new DomainError(`You received ${pr.grnNumber}: recording the retest of its goods needs the right grn_qc_own`, 403);
     }
     if (!pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Nothing of ${pr.number} is waiting for a retest`, 409);
-    this.assertPoNotHeld(po);
     const results = checkRetest(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, retestOpen: l.retestOpen, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || []);
     const passed = new Map<string, { lineNo: number; quantity: number }>();
     for (const [lineId, r] of results) {
@@ -314,7 +308,6 @@ export class PurchaseReturnService {
     if (pr.status === 'draft') throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
     if (pr.status !== 'sent') throw new DomainError(pr.decision ? `${pr.number} already has the supplier's decision (${label(pr.decision)})` : `${pr.number} is ${label(pr.status)}`, 409);
     if (pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Part of ${pr.number} is being retested: record the retest result first`, 409);
-    this.assertPoNotHeld(po);
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, pr.companyId));
     const today = localToday(company.timeZone);
     let promisedDate: string | null = null;

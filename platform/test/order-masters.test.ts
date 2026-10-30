@@ -163,12 +163,15 @@ describe('clients', () => {
   test('codes: the neutral default, previewed without being taken; a code given by hand is kept and skipped', async () => {
     expect((await as(sales).get('/clients/next-code')).body).toEqual({ status: true, message: 'Next client code', data: { code: 'CLI0001' } });
     expect((await as(sales).get('/clients/next-code')).body.data.code).toBe('CLI0001');
-    const first = (await as(sales).post('/clients', { name: 'Local Print Buyer' })).body.data;
-    expect(first).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'unregistered', gstin: null, addresses: [], status: 1 });
-    expect((await as(sales).post('/clients', { name: 'Imported', code: 'cli0002' })).body.data.code).toBe('CLI0002');
+    // The place of supply must be known: no GSTIN, so an address with its state
+    expect((await as(sales).post('/clients', { name: 'Local Print Buyer' })).body.message).toBe("Give the client's GSTIN or its address with the state: GST needs the place of supply");
+    const first = (await as(sales).post('/clients', { name: 'Local Print Buyer', addresses: [factory] })).body.data;
+    expect(first).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'unregistered', gstin: null, addresses: [{ state: 'Gujarat' }], status: 1, warnings: [] });
+    expect((await as(admin).patch(`/clients/${first.id}`, { addresses: [] })).body.message).toBe("Give the client's GSTIN or its address with the state: GST needs the place of supply");
+    expect((await as(sales).post('/clients', { name: 'Imported', code: 'cli0002', addresses: [factory] })).body.data.code).toBe('CLI0002');
     expect((await as(sales).get('/clients/next-code')).body.data.code).toBe('CLI0003');
-    expect((await as(sales).post('/clients', { name: 'Third' })).body.data.code).toBe('CLI0003');
-    expect((await as(sales).post('/clients', { name: 'Again', code: 'CLI0003' })).body.message).toBe('Client code CLI0003 is already used');
+    expect((await as(sales).post('/clients', { name: 'Third', addresses: [factory] })).body.data.code).toBe('CLI0003');
+    expect((await as(sales).post('/clients', { name: 'Again', code: 'CLI0003', addresses: [factory] })).body.message).toBe('Client code CLI0003 is already used');
     expect((await as(admin).patch(`/clients/${first.id}`, { code: 'CLI0009' })).body.message).toBe("A client's code can't change");
   });
 
@@ -178,12 +181,14 @@ describe('clients', () => {
     expect((await as(admin).put('/settings/code_pattern.client', { value: 'PARC{####}{CAT}' })).status).toBe(422);
   });
 
-  test('GST details from the GSTIN, a typing mistake caught; a GSTIN may be shared (as the current app); one active client per email', async () => {
+  test('GST details from the GSTIN, a typing mistake caught; a GSTIN or email another active client has is saved with a warning naming it (SAP duplicate check)', async () => {
     const c = (await as(sales).post('/clients', sun)).body.data;
     expect(c).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'registered', gstin: SUN_GSTIN, pan: 'AAPFU0939F', stateCode: '27', email: 'purchase@sunpharma.example' });
     const refused = async (body: object) => { const r = await as(sales).post('/clients', body); return [r.status, r.body.message]; };
     expect(await refused({ name: 'Other', gstin: '27AAPFU0939F1ZW' })).toEqual([422, 'GSTIN 27AAPFU0939F1ZW has a wrong check character: check it for a typing mistake']);
-    expect(await refused({ name: 'Other', email: 'PURCHASE@sunpharma.example' })).toEqual([409, 'Email purchase@sunpharma.example is already client CLI0001 (Sun Pharma Ltd)']);
+    // The form asks while typing
+    expect((await as(sales).get('/clients/duplicates?email=PURCHASE@sunpharma.example')).body.data).toEqual({ warnings: ['Email purchase@sunpharma.example is also client CLI0001 (Sun Pharma Ltd)'] });
+    expect((await as(sales).get(`/clients/duplicates?email=purchase@sunpharma.example&exceptId=${c.id}`)).body.data).toEqual({ warnings: [] });
     expect(await refused({ name: 'Other', email: 'not-an-email' })).toEqual([422, 'Not a valid email: not-an-email']);
     expect(await refused({ name: 'Other', phone: 'call me' })).toEqual([422, 'Not a valid phone: call me']);
     expect(await refused({ name: 'Other', gstRegistrationType: 'sez' })).toEqual([422, 'A sez client needs its GSTIN']);
@@ -193,15 +198,18 @@ describe('clients', () => {
 
     // A second client with the same GSTIN (another division of the company): allowed, and found by its GSTIN
     const division = (await as(sales).post('/clients', { ...sun, name: 'Sun Pharma Ltd (OTC division)', email: 'otc@sunpharma.example' })).body.data;
-    expect([division.code, division.gstin]).toEqual(['CLI0003', SUN_GSTIN]);
+    expect([division.code, division.gstin, division.warnings]).toEqual(['CLI0003', SUN_GSTIN, [`GSTIN ${SUN_GSTIN} is also client CLI0001 (Sun Pharma Ltd)`]]);
     expect((await as(sales).get(`/clients?q=${SUN_GSTIN}`)).body.data.data.map((x: { code: string }) => x.code)).toEqual(['CLI0001', 'CLI0003']);
 
-    // An inactive client gives its email up; it can't be made active again while another active client has it
+    // An inactive client is no duplicate; made active again, it is warned about the clients that have its details now
     await as(admin).post(`/clients/${c.id}/status`, { status: 0, reason: 'company merged into Sun Pharma Industries' });
     const next = (await as(sales).post('/clients', { ...sun, name: 'Sun Pharma Industries' })).body.data;
-    expect([next.code, next.email]).toEqual(['CLI0004', 'purchase@sunpharma.example']);
+    expect([next.code, next.email, next.warnings]).toEqual(['CLI0004', 'purchase@sunpharma.example', [`GSTIN ${SUN_GSTIN} is also client CLI0003 (Sun Pharma Ltd (OTC division))`]]);
     const back = await as(admin).post(`/clients/${c.id}/status`, { status: 1 });
-    expect([back.status, back.body.message]).toEqual([409, 'Email purchase@sunpharma.example is already client CLI0004 (Sun Pharma Industries)']);
+    expect([back.status, back.body.data.status, back.body.data.warnings]).toEqual([201, 1, [
+      `GSTIN ${SUN_GSTIN} is also clients CLI0003 (Sun Pharma Ltd (OTC division)), CLI0004 (Sun Pharma Industries)`,
+      'Email purchase@sunpharma.example is also client CLI0004 (Sun Pharma Industries)',
+    ]]);
     const other = gstin('24AAACA1234A1Z');
     expect((await as(admin).patch(`/clients/${next.id}`, { gstin: other, email: 'buy@sunpharma.example' })).body.data).toMatchObject({ gstin: other, stateCode: '24', pan: 'AAACA1234A' });
     // With no registration type sent, removing the GSTIN makes the client unregistered, adding one registered
@@ -242,8 +250,8 @@ describe('clients', () => {
 
   test('rights: sales may read and make clients but not edit them; lists search code, name, GSTIN and email', async () => {
     const c = (await as(sales).post('/clients', { ...sun, addresses: [office] })).body.data;
-    await as(sales).post('/clients', { name: 'Zydus Lifesciences', email: 'buy@zydus.example' });
-    await as(sales).post('/clients', { name: 'Alembic Ltd' });
+    await as(sales).post('/clients', { name: 'Zydus Lifesciences', email: 'buy@zydus.example', addresses: [factory] });
+    await as(sales).post('/clients', { name: 'Alembic Ltd', addresses: [factory] });
     const edit = await as(sales).patch(`/clients/${c.id}`, { name: 'Sun' });
     expect([edit.status, edit.body.message]).toEqual([403, 'You do not have the right to do this (client_update)']);
     const page = (await as(sales).get('/clients?limit=2')).body.data;
@@ -282,7 +290,7 @@ describe('products', () => {
     const theirs = await inTenant<{ clientId: string; categoryId: string; paperTypeId: string }>(otherTenantId, async (ctx) => {
       const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Paper' });
       const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
-      const cl = await app.get(ClientsService).create(ctx, { name: 'Bravo Client' });
+      const cl = await app.get(ClientsService).create(ctx, { name: 'Bravo Client', addresses: [factory] });
       return { clientId: cl.id, categoryId: cat.id, paperTypeId: pt.id };
     });
     expect((await as(admin).post('/categories', { name: 'Sleeve', paperTypeIds: [theirs.paperTypeId] })).body.message).toBe(`Paper type not found: ${theirs.paperTypeId}`);
@@ -298,7 +306,7 @@ describe('products', () => {
     const p = (await as(admin).post('/products', { name: 'Carton 10s', categoryId: box.id, clientId: client.id, gsm: '300', size: '100X50x30', artwork: 'AW-101', rate: 12.5 })).body.data;
     expect(p).toMatchObject({ code: 'PRD00001', gsm: 300, size: '100 x 50 x 30', artwork: 'AW-101', rate: 12.5, rateChangeReason: null, category: { code: 'BO', name: 'Box' }, client: { name: 'Sun Pharma Ltd' } });
     expect(await refused({ name: 'carton  10S' })).toEqual([409, 'Sun Pharma Ltd already has Carton 10s in Box (PRD00001): use that product, or another name']);
-    const zydus = (await as(admin).post('/clients', { name: 'Zydus' })).body.data;
+    const zydus = (await as(admin).post('/clients', { name: 'Zydus', addresses: [factory] })).body.data;
     expect((await as(admin).post('/products', { name: 'Carton 10s', categoryId: box.id, clientId: zydus.id, gsm: 300 })).body.data.code).toBe('PRD00002');
     expect((await as(admin).post('/products', { name: 'Carton 10s', categoryId: label.id, clientId: client.id, gsm: 300, size: '50 x 20' })).body.data.code).toBe('PRD00003');
     expect((await as(admin).patch(`/products/${p.id}`, { categoryId: label.id })).body.message).toBe("A product's category can't change: its code PRD00001 carries it. Make a new product in the other category");
@@ -357,7 +365,7 @@ describe('products', () => {
 
   test('lists by client and category; an inactive product leaves the list and comes back only without a duplicate; rights', async () => {
     const { box, label, client } = await setUp();
-    const zydus = (await as(admin).post('/clients', { name: 'Zydus' })).body.data;
+    const zydus = (await as(admin).post('/clients', { name: 'Zydus', addresses: [factory] })).body.data;
     const make = async (body: object) => (await as(admin).post('/products', { gsm: 300, clientId: client.id, categoryId: box.id, ...body })).body.data;
     const old = await make({ name: 'Carton 10s', artwork: 'AW-OLD' });
     await make({ name: 'Front label', categoryId: label.id });
