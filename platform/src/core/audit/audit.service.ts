@@ -4,7 +4,8 @@ import { Ctx } from '../../db/db.service';
 import { changeLog } from '../../db/schema';
 import { FieldChange } from './diff';
 
-export type ChangeAction = 'create' | 'update' | 'transition' | 'cancel' | 'delete';
+// impersonate: an administrator began acting as the user (users admin)
+export type ChangeAction = 'create' | 'update' | 'transition' | 'cancel' | 'delete' | 'impersonate';
 
 /**
  * Change documents: written in the same transaction as the change itself, so the history is never missing a change
