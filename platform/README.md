@@ -44,6 +44,14 @@ Masters built: one item master for every type (paper, ink & chemical, films, pac
 per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the
 tenant's own pattern; suppliers with GSTIN (check character), PAN and state from it, one active supplier per GSTIN,
 WhatsApp consent. 70 tests.
+Order masters built: paper types (one per name); categories with the paper types an order of each may use (at least
+one), their code from the name as the current app (Box BO, Label LB …), never changed; order modes, with the standard
+list a tenant starts with (Courier, EMail, Physical, Whatsapp); clients with codes by the tenant's pattern (PARC0001),
+GSTIN with check character, PAN and GST state from it, one active client per email, an office and up to three factory
+addresses; products (category, client, GSM, size, artwork, rate) with codes carrying the category (P00001BO, one
+running number for every category), one per name, category and client, rate and GSM changes with their reasons from
+today, announced to the order flow, and their history. The current app's field names and paths for each:
+`docs/masters-compat.md`.
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);

@@ -96,8 +96,9 @@ export const clients = pgTable('clients', {
 }, (t) => [
   unique('clients_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('clients_tenant_code').on(t.tenantId, t.code),
-  // One active client per GSTIN and per email (the service says which client has it; these are the last guard)
-  uniqueIndex('clients_tenant_active_gstin').on(t.tenantId, t.gstin).where(sql`status = 1 and gstin is not null`),
+  // Two clients may share a GSTIN, as in the current app (its form only warns); one active client per email (the
+  // service says which client has it; the index is the last guard)
+  index('clients_tenant_gstin').on(t.tenantId, t.gstin),
   uniqueIndex('clients_tenant_active_email').on(t.tenantId, sql`lower(${t.email})`).where(sql`status = 1 and email is not null`),
 ]);
 

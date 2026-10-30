@@ -126,7 +126,7 @@ CREATE UNIQUE INDEX "categories_tenant_code" ON "categories" USING btree ("tenan
 CREATE UNIQUE INDEX "categories_tenant_name" ON "categories" USING btree ("tenant_id",lower("name"));--> statement-breakpoint
 CREATE INDEX "client_addresses_client" ON "client_addresses" USING btree ("tenant_id","client_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "clients_tenant_code" ON "clients" USING btree ("tenant_id","code");--> statement-breakpoint
-CREATE UNIQUE INDEX "clients_tenant_active_gstin" ON "clients" USING btree ("tenant_id","gstin") WHERE status = 1 and gstin is not null;--> statement-breakpoint
+CREATE INDEX "clients_tenant_gstin" ON "clients" USING btree ("tenant_id","gstin");--> statement-breakpoint
 CREATE UNIQUE INDEX "clients_tenant_active_email" ON "clients" USING btree ("tenant_id",lower("email")) WHERE status = 1 and email is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "order_modes_tenant_name" ON "order_modes" USING btree ("tenant_id",lower("name"));--> statement-breakpoint
 CREATE UNIQUE INDEX "paper_types_tenant_name" ON "paper_types" USING btree ("tenant_id",lower("name"));--> statement-breakpoint

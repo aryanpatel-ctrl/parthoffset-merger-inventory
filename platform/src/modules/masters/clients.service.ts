@@ -35,9 +35,10 @@ const content = ({ id: _id, ...a }: Address) => a;
 
 /**
  * Clients (SAP: business partner as customer; Dynamics 365: customers): GST details checked as for suppliers (a
- * registered client's GSTIN with its check character, the PAN and GST state from it), one active client per GSTIN
- * and per email (the current app's client form refuses a second client with the same email), an office and up to
- * three factory addresses where orders are delivered. Codes from the tenant's pattern (Parth Offset: PARC0001).
+ * registered client's GSTIN with its check character, the PAN and GST state from it); one active client per email
+ * (the current app's client form refuses a second client with the same email); two clients may share a GSTIN, as in
+ * the current app (its form only warns: the list finds them by GSTIN); an office and up to three factory addresses
+ * where orders are delivered. Codes from the tenant's pattern (Parth Offset: PARC0001).
  */
 @Injectable()
 export class ClientsService {
@@ -60,18 +61,12 @@ export class ClientsService {
     };
   }
 
-  /** One active client per GSTIN and per email: the refusal names the client that has it */
-  private async assertFree(ctx: Ctx, v: { gstin: string | null; email: string | null }, exceptId?: string) {
-    const others = (where: ReturnType<typeof and>) => ctx.tx.select({ code: clients.code, name: clients.name }).from(clients)
-      .where(and(where, eq(clients.status, 1), exceptId ? ne(clients.id, exceptId) : undefined)).limit(1);
-    if (v.gstin) {
-      const [other] = await others(eq(clients.gstin, v.gstin));
-      if (other) throw new DomainError(`GSTIN ${v.gstin} is already client ${other.code} (${other.name}): edit that one instead`, 409);
-    }
-    if (v.email) {
-      const [other] = await others(sql`lower(${clients.email}) = ${v.email}`);
-      if (other) throw new DomainError(`Email ${v.email} is already client ${other.code} (${other.name})`, 409);
-    }
+  /** One active client per email: the refusal names the client that has it */
+  private async assertEmailFree(ctx: Ctx, email: string | null, exceptId?: string) {
+    if (!email) return;
+    const [other] = await ctx.tx.select({ code: clients.code, name: clients.name }).from(clients)
+      .where(and(sql`lower(${clients.email}) = ${email}`, eq(clients.status, 1), exceptId ? ne(clients.id, exceptId) : undefined)).limit(1);
+    if (other) throw new DomainError(`Email ${email} is already client ${other.code} (${other.name})`, 409);
   }
 
   private async taken(ctx: Ctx, code: string): Promise<boolean> {
@@ -96,7 +91,7 @@ export class ClientsService {
   async create(ctx: Ctx, input: ClientInput) {
     const v = this.values(input);
     const addresses = checkAddresses(input.addresses).map((a) => ({ ...a, id: null }));
-    await this.assertFree(ctx, v);
+    await this.assertEmailFree(ctx, v.email);
     let code: string;
     if (input.code?.trim()) {
       code = handCode(input.code, 'Client');
@@ -117,15 +112,23 @@ export class ClientsService {
   async update(ctx: Ctx, id: string, input: ClientInput & { reason?: string }) {
     const before = await this.get(ctx, id);
     if (input.code?.trim() && input.code.trim().toUpperCase() !== before.code) throw new DomainError('A client\'s code can\'t change', 422);
-    // A new GSTIN brings its own PAN (unless one is given with it)
-    const v = this.values({ ...before, ...(input.gstin !== undefined && input.pan === undefined ? { pan: null } : {}), ...input });
+    // A new GSTIN brings its own PAN (unless one is given with it); a GSTIN added or removed without a registration
+    // type makes a registered or unregistered client the other (composition, SEZ and overseas stay as they are)
+    const gstinChanged = input.gstin !== undefined;
+    const followsGstin = gstinChanged && input.gstRegistrationType === undefined && ['registered', 'unregistered'].includes(before.gstRegistrationType);
+    const v = this.values({
+      ...before,
+      ...(gstinChanged && input.pan === undefined ? { pan: null } : {}),
+      ...(followsGstin ? { gstRegistrationType: undefined } : {}),
+      ...input,
+    });
     let addresses: Address[] = before.addresses;
     if (input.addresses !== undefined) {
       addresses = checkAddresses(input.addresses);
       const unknown = addresses.filter((a) => a.id && !before.addresses.some((b) => b.id === a.id));
       if (unknown.length) throw new DomainError(`Address ${unknown[0].id} is not one of this client's: send a new address without an id`, 422);
     }
-    if (v.gstin !== before.gstin || v.email !== before.email) await this.assertFree(ctx, v, id);
+    if (v.email !== before.email) await this.assertEmailFree(ctx, v.email, id);
     const changes = diff({ ...before, addresses: before.addresses.map(content) }, { ...v, addresses: addresses.map(content) }, [...FIELDS, 'addresses']);
     if (!changes.length) return before;
     await ctx.tx.update(clients).set({ ...v, updatedAt: new Date() }).where(eq(clients.id, id));
@@ -139,7 +142,7 @@ export class ClientsService {
     const to = statusOf(status);
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
-    if (to === 1) await this.assertFree(ctx, before, id);
+    if (to === 1) await this.assertEmailFree(ctx, before.email, id);
     await ctx.tx.update(clients).set({ status: to, updatedAt: new Date() }).where(eq(clients.id, id));
     await this.audit.record(ctx, { docType: 'CLIENT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: reason?.trim() || null });
     return this.get(ctx, id);

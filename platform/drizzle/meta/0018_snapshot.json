@@ -1,5 +1,5 @@
 {
-  "id": "15f3fd31-fb99-4a1c-870a-2f188f7a71b8",
+  "id": "4e98fd9a-ced7-4bd3-9195-a96fae834750",
   "prevId": "473f5804-16c1-446e-a159-7444bfeb47f6",
   "version": "7",
   "dialect": "postgresql",
@@ -6133,8 +6133,8 @@
           "method": "btree",
           "with": {}
         },
-        "clients_tenant_active_gstin": {
-          "name": "clients_tenant_active_gstin",
+        "clients_tenant_gstin": {
+          "name": "clients_tenant_gstin",
           "columns": [
             {
               "expression": "tenant_id",
@@ -6149,8 +6149,7 @@
               "nulls": "last"
             }
           ],
-          "isUnique": true,
-          "where": "status = 1 and gstin is not null",
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
