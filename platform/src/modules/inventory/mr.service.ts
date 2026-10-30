@@ -409,6 +409,7 @@ export class MrService {
     const mr = await this.get(ctx, mrId);
     const inRfq = await this.procurement.inRfq(ctx, mr.lines.map((l) => l.id), options.exceptRfqId);
     const onOrder = await this.procurement.onOrder(ctx, mr.lines.map((l) => l.id));
+    const received = await this.procurement.received(ctx, mr.lines.map((l) => l.id));
     const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
     const out = [];
     for (const l of mr.lines) {
@@ -417,7 +418,7 @@ export class MrService {
       // A cancelled, closed, fulfilled or rejected MR needs nothing more
       const decision = (['cancelled', 'closed', 'fulfilled', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
       const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
-      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0 }) });
+      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
     }
     return out;
   }

@@ -45,17 +45,23 @@ export interface LineFigures {
   short: number;
   inRfq: number;
   onOrder: number;
+  /** Received on its PO lines (stock units) */
+  received: number;
   toRfq: number;
 }
 
-export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number }): LineFigures => {
+export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number; received?: number }): LineFigures => {
   const toIssue = stillToIssue(l);
   // An advance MR shows the free stock (for information, as the current app) but buys its full quantity
   const available = reservesStock(type) ? f.reserved + f.free : f.free;
   const short = reservesStock(type) ? Math.max(0, toIssue - available) : toIssue;
+  // A job line's received goods are in its reservation (available); an advance or re-order line's are free stock,
+  // so what was received for it is not bought again
+  const received = f.received ?? 0;
+  const bought = f.inRfq + f.onOrder + (reservesStock(type) ? 0 : received);
   // A held line still needs what it asks, but nothing is bought for it until it is decided (the current app)
-  const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - f.inRfq - f.onOrder);
-  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, toRfq };
+  const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - bought);
+  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, received, toRfq };
 };
 
 /** Usable stock given to the open demands in order (oldest submission first); what is left is free */

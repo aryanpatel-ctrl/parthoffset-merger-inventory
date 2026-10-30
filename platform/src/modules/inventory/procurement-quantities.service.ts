@@ -35,6 +35,16 @@ export class ProcurementQuantitiesService {
     return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
   }
 
+  /** MR line → quantity received on its PO lines (stock units), on POs not cancelled */
+  async received(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>> {
+    if (!mrLineIds.length) return new Map();
+    const res = await ctx.tx.execute<{ mr_line_id: string; q: string }>(sql`
+      select l.mr_line_id, sum(l.received_stock) as q from po_lines l join documents d on d.id = l.po_id
+      where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled'
+      group by l.mr_line_id`);
+    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+  }
+
   /**
    * MR line → quantity ordered for it (stock units): its PO lines on POs not cancelled, received included, less what
    * was closed short (an advance purchase's goods, once received, are free stock: they are not bought again)
