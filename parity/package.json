@@ -3,13 +3,17 @@
   "private": true,
   "description": "Parity tests: the same business scenarios run against the current app and the new platform, and their results are compared",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "old": "node run.js --target old",
     "compare": "node compare.js results/old.json results/new.json",
     "platform": "node run.js --target platform --set platform",
     "compare:platform": "node compare.js results/old.json results/platform.json --answers refused --only inventory --json results/compare-inventory.json",
-    "parity:platform": "node run.js --target old --only inventory; node run.js --target platform --set platform; npm run compare:platform",
-    "stability:platform": "node run.js --target old --only inventory --name old-2; node run.js --target platform --set platform --name platform-2; node compare.js results/old.json results/old-2.json --only inventory && node compare.js results/platform.json results/platform-2.json"
+    "parity:platform": "node run.js --target old; node run.js --target platform --set platform; npm run compare:platform; npm run compare:orderflow",
+    "stability:platform": "node run.js --target old --name old-2; node run.js --target platform --set platform --name platform-2 --no-build; node compare.js results/old.json results/old-2.json; node compare.js results/platform.json results/platform-2.json",
+    "compare:orderflow": "node compare.js results/old.json results/platform.json --answers refused --only orderFlow --json results/compare-orderflow.json",
+    "parity:all": "npm run parity:platform; npm run stability:platform"
   }
 }

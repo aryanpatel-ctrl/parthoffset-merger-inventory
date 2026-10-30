@@ -12,13 +12,19 @@ node run.js --name new --base http://localhost:4300/admin --control http://local
 node compare.js results/old.json results/new.json
 ```
 
-### The platform (inventory)
+### The platform (inventory and order flow)
 
 ```bash
 cd parity
-npm run parity:platform      # current app (inventory) → results/old.json; platform → results/platform.json; compare
+npm run parity:all           # everything: the two below, one after the other
+npm run parity:platform      # current app (all) → results/old.json; platform → results/platform.json; both comparisons
 npm run stability:platform   # both again (old-2, platform-2), each compared exactly with its first run
+npm run compare:platform     # inventory only → results/compare-inventory.json (findings: results/compare-inventory.md)
+npm run compare:orderflow    # order flow only → results/compare-orderflow.json (findings: results/compare-orderflow.md)
 ```
+
+`PARITY_OLD_PORT` / `PARITY_PLATFORM_PORT` (or `--port`) start the two servers off 4204 / 4300, for a second copy of
+the kit running at the same time.
 
 `node run.js --target platform --set platform` builds the platform (`tsc`, into the git-ignored `platform/dist`; add
 `--no-build` to start the last build), creates the app's role if missing and a throwaway database
@@ -29,10 +35,11 @@ stops it and drops the database (`lib/platform.js`). `--set platform` picks `sce
 steps, check names and fact keys through the platform's own API; how its answers are put in the current app's shapes
 is at the top of `scenarios-platform/inventory/_setup.js`. `--name <name>` names the result file.
 
-`npm run compare:platform` compares with `--answers refused` (an answer counts only as refused or not: the platform
-answers with its own messages and 409 / 422 / 403 codes, owner decision) and writes `results/compare-inventory.json`;
-the findings are in `results/compare-inventory.md`. Intended changes may name a part of a fact (`"path"`, `*` for any
-key or position); every other differing part is printed as `path: old → new`.
+The comparisons use `--answers refused` (an answer `{ status, message }` counts only as refused or not: the platform
+answers with its own messages and 201 / 409 / 422 / 403 codes, owner decision; a fact holding an answer and other values
+keeps the other values). Objects are compared whatever the order of their keys. Intended changes may name a part of a
+fact (`"path"`, `*` for any key or position; read on the fact as compared, so a path may end in an answer's
+`refused`); every other differing part is printed as `path: old → new`.
 
 Test mode extras the platform scenarios use (test mode only): `POST /__test/job-card { sobId }` (a Job Card stand-in:
 production is not built) and `GET /__test/allocation?itemId=&plantId=` (the reservation service's figures: the platform
@@ -50,13 +57,14 @@ supplier's quotation link, the public site without sign-in (`t.site`: the base U
 - **checks**: business rules that must hold on every backend (a failed check fails the run). Problems already fixed
   in the current app are checks (order flow 1–4, the order-increase panel).
 - **facts**: what happened, as plain values (numbers, statuses, messages; no ids or dates). `compare.js` requires the
-  same facts on both backends. Problems still open (order flow 5–8) are recorded as facts of today's behaviour.
+  same facts on both backends. Problems still open (order flow 5–8) are recorded as facts of today's behaviour. An
+  answer is recorded as `{ status, message }` (never a bare HTTP code), so it can be compared by refused-or-not.
 
 When the new platform fixes an open problem on purpose, add it to `intended-changes.json`:
 
 ```json
 [{ "scenario": "orderFlow/09-revoke-two-cards", "fact": "afterRevoke", "problem": "8",
-   "note": "revoke refused while a newer Job Card exists", "expected": { "revoke": 400, "activeCardsOnSheet": 1 } }]
+   "note": "revoke refused while a newer Job Card exists", "expected": { "revoke": { "refused": true }, "activeCardsOnSheet": 1 } }]
 ```
 
 A difference passes only when it is listed there and the new value is the agreed one; anything else is a bug.
@@ -78,7 +86,13 @@ A difference passes only when it is listed there and the new value is the agreed
 | `inventory/04` | Quotation review: send back → version 2 → one supplier; split by quantity; draft POs (no number, quotation rates, locked terms, freight share); PO money = quotation money |
 | `inventory/05` | PO: required fields, number on submit, sent (manual), hold / resume (draft and sent), cancel, award released back to the MR; MR on order / to RFQ after each |
 | `inventory/06` | Reservations: Job Card MR keeps its stock, adjusting away more than free refused, cancel hands the stock to the next MR |
+| `inventory/07` | GRN against the sent PO: receipt dated before the PO was sent, challan variance and its reason, never more than open (GRNs not yet checked count), QC accept / reject, the manager's review (keep / retest / scrap), the retest, two deliveries of one supplier batch in QC together, a held PO (no new receipt; goods in hand checked); stock (Sheets) and PO line (Ream) after each step |
+| `inventory/08` | Returns: replacement counted last, debit note (PO closed short, debit note at receipt values, re-order MR for the job), goods back, debit note settled, when each return closes |
+| `inventory/09` | One return settled part by replacement, part by debit note (split by quantity) |
 
-`scenarios-platform/inventory/01–06` are the same six on the platform's API.
+`scenarios-platform/inventory/01–09` and `scenarios-platform/orderFlow/01–09` are the same scenarios on the platform's
+API (the order-flow set through real orders, SOBs, ArtWorks, Job Sheets, Job Cards and process steps, no stand-in).
+Receiving steps: `scenarios/inventory/_receiving.js` and `scenarios-platform/inventory/_receiving.js`; how the platform's
+answers are put in the current app's shapes is at the top of each platform `_setup.js` / `_receiving.js` / `_chain.js`.
 
 Files starting with `_` are shared steps, not scenarios.

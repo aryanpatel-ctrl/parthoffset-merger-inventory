@@ -141,8 +141,8 @@ const counters = new WeakMap();
 const nextSeq = (t) => { const n = (counters.get(t) || 0) + 1; counters.set(t, n); return n; };
 
 /**
- * Order → complete → SOB (process) → complete → Job Card. The platform has no ArtWork, Job Sheet or Job Card yet:
- * the Job Card is test mode's stand-in (POST /__test/job-card), made from the SOB
+ * Order → complete → SOB (process) → complete → Job Card. The Job Card is test mode's stand-in (POST /__test/job-card),
+ * made from the SOB (written before the platform had Job Cards; the order-flow set uses the real ones)
  */
 export const jobCard = async (t, m, { quantity = 12000 } = {}) => {
   const { api } = t;

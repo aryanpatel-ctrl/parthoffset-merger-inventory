@@ -3,7 +3,7 @@
  * allowed once it is cancelled (the Job Card goes with it); a deleted sheet is not deleted again.
  */
 import { idOf } from '../../lib/client.js';
-import { masters, orderToArtWork, jobSheetOf, jobCardOf, mrOf } from './_chain.js';
+import { masters, orderToArtWork, jobSheetOf, jobCardOf, mrOf, answer } from './_chain.js';
 
 export const title = 'Job Sheet delete with an open MR on its Job Card';
 
@@ -23,7 +23,7 @@ export const run = async (t) => {
   await t.api.ok.post(`/inventory/material-requisition/${idOf(mr)}/cancel`, { reason: 'job dropped' });
   const done = await t.api.delete(`/job-sheet-preparation/${idOf(sheet)}`, { reason: 'parity' });
   const again = await t.api.delete(`/job-sheet-preparation/${idOf(sheet)}`, { reason: 'again' });
-  t.fact('deleteAfterMrCancelled', { status: done.status, again: again.status });
+  t.fact('deleteAfterMrCancelled', { ...answer(done), again: answer(again) });
   t.check('allowed once the MR is cancelled', done.status < 300, true);
   t.check('a deleted sheet is not deleted again', again.status, 404);
 };
