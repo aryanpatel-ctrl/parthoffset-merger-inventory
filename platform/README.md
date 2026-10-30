@@ -218,3 +218,27 @@ supplier is its revision.
 An SOB's process may be edited while a Job Card is open (owner decision 2026-10-30, as the current app's own edits
 reaching its own Job Card): the open card takes the new process and records it, refused while an MR of the card is
 open (its paper and inks were worked out from the process). The order itself stays unedited while a Job Card is open.
+
+Dispatch, shipping labels, dashboard and notifications built (the current app's Dispatch, Shipping Label, Dashboard and
+Notifications): dispatches (DSP-{YYYY}-{####}) record the delivery challan made in the billing software (its number
+once per company, whatever its case, while not cancelled; date, vehicle, LR, e-way bill of 12 digits, boxes, weight)
+against orders of one client and plant, per batch for an order in batches; the flow is order → dispatch. A draft is
+edited as a whole; dispatched (or dispatched at once, the current app's single save), each line keeps the figures it
+was checked on (ordered, produced, dispatched before, balance, Open / Partial / Completed / Completed (Extra)), checked
+with its orders locked: nothing for an order (batch) fully dispatched, more than ordered only within what its Job
+Cards (not cancelled) produce. An order fully dispatched is closed (sales closes it: no edit, no cancel, no more
+dispatch) and opened again when a dispatch of it is cancelled or its quantity grows; Update Quantity never goes
+below what went, and a batch on a dispatch is never taken off. Once dispatched only the transport details change.
+Rights dispatch_* and shippingLabel_* by plant (the current app checks none). No finished goods stock is kept (the
+current app keeps none): nothing is posted to the ledger. Shipping labels as the current form (receiver, sender,
+batch, packing, NOS × Bundle and the shippers worked out from them, the leftover separate or added to the last),
+typed or filled from a dispatched line; their print data (each box's quantity and packing, 95 × 67 mm, 8 to an A4
+page) is what the PDF renders. The dashboard (/admin/dashboard/summary, dashboard_read) counts in the database the
+order flow's pending and total per stage, orders per day, categories, order modes, top clients, the ArtWork split,
+process steps per kind, MRs waiting for review, RFQs, POs open / overdue / on hold, GRNs in QC, low stock,
+adjustments waiting and orders ready to dispatch, each within the plants the caller may read that document in (left
+out without the right), in a read-only transaction. Notifications: a per-user inbox fed from business events (a
+client's ArtWork decision to its designer in the current app's words; a vendor opening or answering a process step to
+its designer; a supplier's quote or decline to the RFQ's maker; nobody to name: the Super Admins), once per event;
+unread count, mark read and mark all read on one's own only (a Super Admin also the unaddressed ones, and may look at
+another user's or everyone's); reading never writes.
