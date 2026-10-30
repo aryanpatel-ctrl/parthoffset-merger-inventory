@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { documentLinks, documents } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
@@ -25,6 +25,13 @@ export interface FlowEntry {
  * The document registry, lifecycle and flow that every module's documents go through. Each call runs in the
  * caller's transaction (ctx), together with the module's own write.
  */
+/** A number typed for a document: letters, digits, / _ . or -, up to 30 characters */
+const typedNumber = (value: unknown, label: string): string => {
+  const number = typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,29}$/.test(number)) throw new DomainError(`A ${label} number is letters, digits, / _ . or -, up to 30 characters ("${number}")`, 422);
+  return number;
+};
+
 @Injectable()
 export class DocumentService {
   constructor(
@@ -34,13 +41,40 @@ export class DocumentService {
     private readonly outbox: OutboxService,
   ) {}
 
+  /** Is this number already a document's of this type (in this tenant)? */
+  private async numberTaken(ctx: Ctx, docType: string, number: string): Promise<boolean> {
+    return (await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.docType, docType), eq(documents.number, number))).limit(1)).length > 0;
+  }
+
+  /**
+   * The next number of the range that no document of the type has: a number typed for an import (see register)
+   * is skipped, never given twice
+   */
+  private async nextFree(ctx: Ctx, docType: string, companyId: string, at?: Date): Promise<string> {
+    for (let i = 0; i < 1000; i += 1) {
+      const number = await this.numbering.next(ctx, { docType, companyId, at });
+      if (!(await this.numberTaken(ctx, docType, number))) return number;
+    }
+    throw new DomainError(`No free ${this.types.get(docType).label} number in the range: set a new pattern`, 409);
+  }
+
   /**
    * A new document: its number (from the number range; none yet for a type numbered late), its first status, its
    * change document and its event '<type>.create'. `from`: the document it was made from (document flow).
+   * `number`: a number typed for it (an import of documents numbered elsewhere), used instead of the range's when the
+   * module allows it; refused when a document of the type already has it.
    */
-  async register(ctx: Ctx, doc: { id: string; docType: string; companyId: string; plantId?: string | null; at?: Date; from?: { id: string; relation?: string } }) {
+  async register(ctx: Ctx, doc: { id: string; docType: string; companyId: string; plantId?: string | null; at?: Date; from?: { id: string; relation?: string }; number?: string | null }) {
     const def = this.types.get(doc.docType);
-    const number = def.numberOn ? null : await this.numbering.next(ctx, { docType: doc.docType, companyId: doc.companyId, at: doc.at });
+    let number: string | null;
+    if (doc.number !== undefined && doc.number !== null) {
+      number = typedNumber(doc.number, def.label);
+      // Taken in this transaction with the type's numbers locked: two imports of one number can't both pass
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`docnumber:${ctx.tenantId}:${doc.docType}:${number}`}, 0))`);
+      if (await this.numberTaken(ctx, doc.docType, number)) throw new DomainError(`${def.label} number ${number} is already used`, 409);
+    } else {
+      number = def.numberOn ? null : await this.nextFree(ctx, doc.docType, doc.companyId, doc.at);
+    }
     const status = def.lifecycle.initial;
     await ctx.tx.insert(documents).values({
       id: doc.id, tenantId: ctx.tenantId, docType: doc.docType, number, status, companyId: doc.companyId, plantId: doc.plantId ?? null, createdBy: ctx.userId,
@@ -81,7 +115,7 @@ export class DocumentService {
       }
     }
     // A late-numbered document gets its number with the action that numbers it (in this transaction: no gap)
-    const number = !doc.number && def.numberOn === action ? await this.numbering.next(ctx, { docType: doc.doc_type, companyId: doc.company_id }) : doc.number;
+    const number = !doc.number && def.numberOn === action ? await this.nextFree(ctx, doc.doc_type, doc.company_id) : doc.number;
     await ctx.tx.update(documents).set({ status: to, number, updatedAt: new Date() }).where(eq(documents.id, id));
     const changes = [{ field: 'status', from: doc.status, to }, ...(number !== doc.number ? [{ field: 'number', from: null, to: number }] : [])];
     await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: to === 'cancelled' ? 'cancel' : 'transition', changes, reason: reason ?? null });
@@ -92,6 +126,11 @@ export class DocumentService {
   async link(ctx: Ctx, { fromId, toId, relation }: { fromId: string; toId: string; relation: string }): Promise<void> {
     if (fromId === toId) throw new DomainError('A document can\'t be made from itself', 422);
     await ctx.tx.insert(documentLinks).values({ tenantId: ctx.tenantId, fromId, toId, relation }).onConflictDoNothing();
+  }
+
+  /** A link taken back (a Job Sheet edited so an artwork is no longer on it) */
+  async unlink(ctx: Ctx, { fromId, toId, relation }: { fromId: string; toId: string; relation: string }): Promise<void> {
+    await ctx.tx.delete(documentLinks).where(and(eq(documentLinks.fromId, fromId), eq(documentLinks.toId, toId), eq(documentLinks.relation, relation)));
   }
 
   /** Everything this document came from (depth -1, -2 …) and everything made from it (1, 2 …), with number and status */
@@ -115,8 +154,16 @@ export class DocumentService {
     return res.rows.map((r) => ({ id: r.id, docType: r.doc_type, number: r.number, label: this.labelOf(r.doc_type, r.number), status: r.status, relation: r.relation, depth: Number(r.depth) }));
   }
 
-  /** Documents made from this one (at any depth) that are still open in their own lifecycle */
+  /**
+   * Documents made from this one (at any depth) that are still open in their own lifecycle; each once, at its nearest
+   * depth (a Job Card is reached from its SOB directly and through the ArtWork and Job Sheet)
+   */
   async openSuccessors(ctx: Ctx, id: string): Promise<FlowEntry[]> {
-    return (await this.flow(ctx, id)).filter((e) => e.depth > 0 && isOpen(this.types.get(e.docType).lifecycle, e.status));
+    const seen = new Set<string>();
+    return (await this.flow(ctx, id)).filter((e) => {
+      if (e.depth <= 0 || seen.has(e.id) || !isOpen(this.types.get(e.docType).lifecycle, e.status)) return false;
+      seen.add(e.id);
+      return true;
+    });
   }
 }

@@ -164,6 +164,18 @@ describe('documents: lifecycle, flow, change documents, events', () => {
     expect((await owner.query(`select type, payload->>'number' as number from outbox_events where doc_id = $1`, [id])).rows).toEqual([{ type: 'TORDER.create', number: 'OR-1' }]);
   });
 
+  test('a number typed for an import: used, refused when the type already has it, and skipped by the number range', async () => {
+    const reg = (number?: string | null, docType = 'TORDER') => inTenant((ctx) => docs.register(ctx, { id: randomUUID(), docType, companyId, number }));
+    expect((await reg('OR-2')).number).toBe('OR-2');
+    expect(await refusal(reg(' OR-2 '))).toBe('Order number OR-2 is already used');
+    expect(await refusal(reg('OR 9'))).toBe('A Order number is letters, digits, / _ . or -, up to 30 characters ("OR 9")');
+    // Another type may have the same number; the range goes past the typed one
+    expect((await reg('OR-2', 'TSOB')).number).toBe('OR-2');
+    expect([(await reg()).number, (await reg()).number]).toEqual(['OR-1', 'OR-3']);
+    const history = await owner.query(`select changes from change_log where action = 'create' and changes @> '[{"field": "number", "to": "OR-2"}]'::jsonb`);
+    expect(history.rowCount).toBe(2);
+  });
+
   test('orchestration: completing the order makes its SOB through the event, linked in the document flow', async () => {
     const orderId = randomUUID();
     await inTenant((ctx) => docs.register(ctx, { id: orderId, docType: 'TORDER', companyId }));
