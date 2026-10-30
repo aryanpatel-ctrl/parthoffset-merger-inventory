@@ -446,8 +446,12 @@ describe('the Job Sheet and the Job Card', () => {
     // The card completes while the plate is still at the vendor
     expect((await inT((ctx) => app.get(JobCardService).complete(ctx, card.id))).status).toBe('complete');
     // The sheet goes back or is cancelled only once its open steps are dealt with (the current app deleted them with it)
-    const other = await plan([{ artworkId: (await fullOrder({ productId: t.product2 })).aw, ups: 6, productionQty: 10000 }]);
+    const o = await fullOrder({ productId: t.product2 });
+    const other = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
     const die = await one(other.id, 'die_drawing');
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, other.id));
+    expect(await refusal(inT((ctx) => sheets().reopen(ctx, other.id, 'UPS to change')))).toBe(`Can't reopen ${other.number}: ${die.number} (pending) is still open. Deal with it first.`);
     expect(await refusal(inT((ctx) => sheets().cancel(ctx, other.id, 'job dropped')))).toBe(`Can't cancel ${other.number}: ${die.number} (pending) is still open. Deal with it first.`);
     await cancel(die.id, 'job dropped');
     expect((await inT((ctx) => sheets().cancel(ctx, other.id, 'job dropped'))).status).toBe('cancelled');
