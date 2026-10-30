@@ -6,18 +6,28 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
+import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { chargesGst } from './domain/landed-cost';
+import { chargesGst, itcEligible } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
-import { paymentTermsOf } from './domain/payment-terms';
+import { PAYMENT_TERMS, paymentTermsOf } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
+import { isComplete, lowestQuotes, quoteLanded, rankOffers } from './domain/quote-rules';
 import { MrService } from './mr.service';
+import { GST_INPUT_CREDIT } from './po.service';
+import { QuoteLinkService, SentQuoteLink } from './quote-link.service';
 
 export const RFQ = 'RFQ';
+/** A supplier's quote on an RFQ (QT-{YYYY}-{####}): one document, its revisions keeping its number */
+export const QT = 'QT';
+/** Business events a mailer sends from (the raw link is only in RFQ.quote_link and in the sender's answer) */
+export const RFQ_QUOTE_LINK = 'RFQ.quote_link';
+export const RFQ_SUPPLIER_WITHDRAWN = 'RFQ.supplier_withdrawn';
 const n = (v: string | null) => (v === null ? null : Number(v));
 
 export interface RfqInput {
@@ -42,12 +52,18 @@ export interface QuoteInput {
   otherCharges?: number;
 }
 
+/** A quote that came through the supplier's own link (else the buyer recorded it) */
+export interface QuoteVia { linkId: string; contactName: string | null }
+
 /**
  * RFQs, as agreed for the current app: made from MR lines the approver sent for RFQ (never more than they still
  * need); one set of payment terms for every supplier, set by the buyer before sending and copied into each quote
  * (a supplier can't change them); suppliers added, withdrawn or added back after sending; quotes recorded and revised
- * (never more than the RFQ line asks), priced by the GST engine and kept as received; a quote removed only before the
- * review, with a reason. The RFQ's last step is "Send for Quotation Review": choosing the supplier is the reviewer's.
+ * (never more than the RFQ line asks), priced by the GST engine and kept as received, with their landed value; a quote
+ * removed only before the review, with a reason. Sent, each invited supplier gets its own quote link (see
+ * QuoteLinkService; one for a supplier added later, the buyer may send it again); a withdrawn supplier's link stops,
+ * and every link stops when the RFQ is cancelled or closed. Quotes are compared on landed cost. The RFQ's last step is
+ * "Send for Quotation Review": choosing the supplier is the reviewer's.
  */
 @Injectable()
 export class RfqService {
@@ -56,6 +72,9 @@ export class RfqService {
     private readonly mrs: MrService,
     private readonly items: ItemsService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
+    private readonly outbox: OutboxService,
+    private readonly links: QuoteLinkService,
   ) {}
 
   private async today(ctx: Ctx, companyId: string) {
@@ -168,7 +187,26 @@ export class RfqService {
     return this.get(ctx, rfqId);
   }
 
-  /** Send to the invited suppliers: needs lines, suppliers, payment terms and a deadline that has not passed */
+  /**
+   * A supplier's new quote link, announced to the mailer (recipient: the supplier's email; the RFQ's number, deadline,
+   * payment terms and lines for the message). `why`: sent with the RFQ, the supplier added later, or sent again
+   */
+  private async sendLink(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>, supplierId: string, why: 'sent' | 'supplier_added' | 'resent', replaces: string[] = []): Promise<SentQuoteLink> {
+    const link = await this.links.issue(ctx, rfq, supplierId, replaces);
+    await this.outbox.publish(ctx, {
+      type: RFQ_QUOTE_LINK, docType: RFQ, docId: rfq.id,
+      payload: {
+        number: rfq.number, why, ...link, quoteDeadline: rfq.quoteDeadline, paymentTerms: rfq.paymentTerms, paymentTermsLabel: PAYMENT_TERMS.find((p) => p.value === rfq.paymentTerms)?.label ?? null,
+        deliveryTerms: rfq.deliveryTerms, lines: rfq.lines.map((l) => ({ lineNo: l.lineNo, itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom })),
+      },
+    });
+    return link;
+  }
+
+  /**
+   * Send to the invited suppliers: needs lines, suppliers, payment terms and a deadline that has not passed. Each
+   * supplier gets its own quote link (in the answer, for the buyer to share, and in the mailer's event)
+   */
   async send(ctx: Ctx, rfqId: string, actor?: Principal) {
     const rfq = await this.get(ctx, rfqId);
     if (actor) assertCan(actor, 'rfq_send', { companyId: rfq.companyId, plantId: rfq.plantId }, `send ${rfq.number}`);
@@ -181,7 +219,10 @@ export class RfqService {
     if ((rfq.quoteDeadline as string) < (await this.today(ctx, rfq.companyId))) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: set a new one`, 422);
     await this.docs.transition(ctx, { id: rfqId, action: 'send' });
     await ctx.tx.update(rfqs).set({ sentAt: new Date(), sentBy: ctx.userId, updatedAt: new Date() }).where(eq(rfqs.id, rfqId));
-    return this.get(ctx, rfqId);
+    const sent = await this.get(ctx, rfqId);
+    const links = [];
+    for (const s of sent.suppliers.filter((x) => x.status === 'invited')) links.push(await this.sendLink(ctx, sent, s.supplierId, 'sent'));
+    return { ...(await this.get(ctx, rfqId)), links };
   }
 
   private async sentAndOpen(ctx: Ctx, rfqId: string, what: string) {
@@ -190,40 +231,73 @@ export class RfqService {
     return rfq;
   }
 
-  /** A supplier added after sending (or added back after a withdrawal); a new deadline when the old one has passed */
+  /** sentAndOpen, one step at a time on the RFQ: its document row locked first (a supplier's link and the buyer at once) */
+  private async lockedOpen(ctx: Ctx, rfqId: string, what: string) {
+    await ctx.tx.execute(sql`select id from documents where id = ${rfqId} for update`);
+    return this.sentAndOpen(ctx, rfqId, what);
+  }
+
+  /**
+   * A supplier added after sending (or added back after a withdrawal), with its own quote link; a new deadline when
+   * the old one has passed (every live link then works until the new one plus the grace days)
+   */
   async addSupplier(ctx: Ctx, rfqId: string, supplierId: string, newDeadline?: string) {
-    const rfq = await this.sentAndOpen(ctx, rfqId, 'a supplier is added');
+    const rfq = await this.lockedOpen(ctx, rfqId, 'a supplier is added');
     await this.supplierIds(ctx, [supplierId]);
     const today = await this.today(ctx, rfq.companyId);
     if ((rfq.quoteDeadline as string) < today) {
       if (!newDeadline) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: give the new supplier a new deadline`, 422);
       if (newDeadline < today) throw new DomainError(`The new deadline can't be in the past (${newDeadline})`, 422);
       await ctx.tx.update(rfqs).set({ quoteDeadline: newDeadline, updatedAt: new Date() }).where(eq(rfqs.id, rfqId));
+      await this.links.followDeadline(ctx, { ...rfq, quoteDeadline: newDeadline });
     }
     const existing = rfq.suppliers.find((s) => s.supplierId === supplierId);
     if (existing?.status === 'invited') throw new DomainError(`${existing.name} is already asked`, 409);
     if (existing) await ctx.tx.update(rfqSuppliers).set({ status: 'invited', withdrawnReason: null }).where(and(eq(rfqSuppliers.rfqId, rfqId), eq(rfqSuppliers.supplierId, supplierId)));
     else await ctx.tx.insert(rfqSuppliers).values({ tenantId: ctx.tenantId, rfqId, supplierId });
     await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: 'supplier', from: existing ? 'withdrawn' : null, to: 'invited' }] });
-    return this.get(ctx, rfqId);
+    const link = await this.sendLink(ctx, await this.get(ctx, rfqId), supplierId, 'supplier_added');
+    return { ...(await this.get(ctx, rfqId)), links: [link] };
   }
 
+  /** The supplier is no longer asked: its link stops at once (the mailer may tell it no quote is needed; never why) */
   async withdrawSupplier(ctx: Ctx, rfqId: string, supplierId: string, reason: string) {
-    const rfq = await this.sentAndOpen(ctx, rfqId, 'a supplier is withdrawn');
+    const rfq = await this.lockedOpen(ctx, rfqId, 'a supplier is withdrawn');
     if (!reason?.trim()) throw new DomainError('A reason is required to withdraw a supplier', 422);
     const s = rfq.suppliers.find((x) => x.supplierId === supplierId && x.status === 'invited');
     if (!s) throw new DomainError('That supplier is not asked on this RFQ', 404);
     await ctx.tx.update(rfqSuppliers).set({ status: 'withdrawn', withdrawnReason: reason.trim() }).where(and(eq(rfqSuppliers.rfqId, rfqId), eq(rfqSuppliers.supplierId, supplierId)));
     await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: 'supplier', from: 'invited', to: 'withdrawn' }], reason: reason.trim() });
+    await this.links.stop(ctx, rfqId, 'withdrawn', supplierId);
+    await this.outbox.publish(ctx, { type: RFQ_SUPPLIER_WITHDRAWN, docType: RFQ, docId: rfqId, payload: { number: rfq.number, supplierId, supplierName: s.name, email: s.link?.email ?? null, notifySupplier: true } });
     return this.get(ctx, rfqId);
   }
 
   /**
-   * A supplier's quote (or a revision of it): lines of this RFQ, each no more than the line asks; the RFQ's payment
-   * terms copied in; money from the GST engine (inter-state when the supplier's GST state is not the company's)
+   * The supplier's quote link sent again (lost, or sent to the wrong person): a new link, the earlier one stopped at
+   * once. Only while the RFQ waits for quotes, to a supplier still asked
    */
-  async recordQuote(ctx: Ctx, rfqId: string, input: QuoteInput, actor?: Principal) {
-    const rfq = await this.sentAndOpen(ctx, rfqId, 'quotes are recorded');
+  async resendLink(ctx: Ctx, rfqId: string, supplierId: string, actor?: Principal) {
+    const rfq = await this.lockedOpen(ctx, rfqId, 'a quote link is sent');
+    if (actor) assertCan(actor, 'rfq_send', { companyId: rfq.companyId, plantId: rfq.plantId }, `send the quote links of ${rfq.number}`);
+    const s = rfq.suppliers.find((x) => x.supplierId === supplierId && x.status === 'invited');
+    if (!s) throw new DomainError('That supplier is not asked on this RFQ', 404);
+    const stopped = await this.links.stop(ctx, rfqId, 'replaced', supplierId);
+    const link = await this.sendLink(ctx, rfq, supplierId, 'resent', stopped);
+    await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: `quote link of ${s.name}`, from: stopped.length ? 'sent' : null, to: 'sent again' }] });
+    return { ...(await this.get(ctx, rfqId)), links: [link] };
+  }
+
+  /**
+   * A supplier's quote (or a revision of it): lines of this RFQ, each no more than the line asks; the RFQ's payment
+   * terms copied in; money from the GST engine (inter-state when the supplier's GST state is not the company's); its
+   * landed value as of now (the charges shared by taxable value; GST in it when it can't be claimed back: setting
+   * stock.gst_input_credit and the supplier's registration). The supplier's first quote on the RFQ is a new quote
+   * document (QT-{YYYY}-{####}, made from the RFQ); a revision keeps its number. `via`: it came through the
+   * supplier's own link (then there is no actor: the link is the key)
+   */
+  async recordQuote(ctx: Ctx, rfqId: string, input: QuoteInput, actor?: Principal, via?: QuoteVia) {
+    const rfq = await this.lockedOpen(ctx, rfqId, 'quotes are recorded');
     if (actor) assertCan(actor, 'rfq_quote', { companyId: rfq.companyId, plantId: rfq.plantId }, `record quotes on ${rfq.number}`);
     const invited = rfq.suppliers.find((s) => s.supplierId === input.supplierId);
     if (!invited || invited.status !== 'invited') throw new DomainError('That supplier is not asked on this RFQ', 422);
@@ -255,29 +329,43 @@ export class RfqService {
     // Another state (both GST states known), or another country: IGST; otherwise CGST + SGST
     const isInterState = supplier.country !== 'India' || (!!company.stateCode && !!supplier.stateCode && company.stateCode !== supplier.stateCode);
     const money = calculateDocument({ items: priced, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState });
+    const credit = (await this.settings.get<boolean>(ctx, GST_INPUT_CREDIT, { companyId: rfq.companyId, plantId: rfq.plantId })).value && itcEligible(supplier.registration);
+    const landed = quoteLanded(money.items.map((m) => ({ quantity: m.quantity, taxable: m.taxableAmount, gst: m.gstAmount })), money.chargesAmount, credit);
 
-    // A revision supersedes the supplier's current quote, which is kept
-    const revisions = await ctx.tx.select({ revision: quotes.revision }).from(quotes).where(and(eq(quotes.rfqId, rfqId), eq(quotes.supplierId, input.supplierId)));
-    await ctx.tx.update(quotes).set({ status: 'superseded' }).where(and(eq(quotes.rfqId, rfqId), eq(quotes.supplierId, input.supplierId), eq(quotes.status, 'current')));
-    const revision = revisions.length ? Math.max(...revisions.map((r) => r.revision)) + 1 : 1;
+    // A revision supersedes the supplier's current quote, which is kept, and keeps its quote document (its number)
+    const [live] = await ctx.tx.select({ docId: quotes.docId }).from(quotes).where(and(eq(quotes.rfqId, rfqId), eq(quotes.supplierId, input.supplierId), eq(quotes.status, 'current'))).limit(1);
+    let docId = live?.docId;
+    let revision = 1;
+    if (docId) {
+      const [{ last }] = await ctx.tx.select({ last: sql<number>`max(${quotes.revision})::int` }).from(quotes).where(eq(quotes.docId, docId));
+      revision = last + 1;
+      await ctx.tx.update(quotes).set({ status: 'superseded' }).where(and(eq(quotes.docId, docId), eq(quotes.status, 'current')));
+    } else {
+      docId = randomUUID();
+      await this.docs.register(ctx, { id: docId, docType: QT, companyId: rfq.companyId, plantId: rfq.plantId, from: { id: rfqId, relation: 'quoted_as' } });
+    }
     const [quote] = await ctx.tx.insert(quotes).values({
-      tenantId: ctx.tenantId, rfqId, supplierId: input.supplierId, revision, validUntil: input.validUntil, paymentTerms: rfq.paymentTerms as string, isInterState,
+      tenantId: ctx.tenantId, docId, rfqId, supplierId: input.supplierId, revision, validUntil: input.validUntil, paymentTerms: rfq.paymentTerms as string, isInterState,
       discountPercent: String(money.discountPercent), freightCharges: String(money.freightCharges), packingCharges: String(money.packingCharges), otherCharges: String(money.otherCharges),
       taxableAmount: String(money.taxableAmount), cgstAmount: String(money.cgstAmount), sgstAmount: String(money.sgstAmount), igstAmount: String(money.igstAmount),
-      totalAmount: String(money.totalAmount), createdBy: ctx.userId,
+      totalAmount: String(money.totalAmount), gstCreditable: credit, landedAmount: String(landed.total),
+      source: via ? 'supplier_link' : 'buyer', linkId: via?.linkId ?? null, contactName: via?.contactName ?? null, createdBy: ctx.userId,
     }).returning({ id: quotes.id });
-    await ctx.tx.insert(quoteLines).values(money.items.map((m) => ({
+    await ctx.tx.insert(quoteLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, quoteId: quote.id, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom, rate: String(m.rate),
       discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent), deliveryDays: m.deliveryDays, taxableAmount: String(m.taxableAmount),
-      gstAmount: String(m.gstAmount), amount: String(m.amount),
+      gstAmount: String(m.gstAmount), amount: String(m.amount), landedAmount: String(landed.lines[i]),
     })));
     await ctx.tx.update(rfqSuppliers).set({ response: 'quoted', declineReason: null }).where(and(eq(rfqSuppliers.rfqId, rfqId), eq(rfqSuppliers.supplierId, input.supplierId)));
-    await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: `quote of ${invited.name}`, from: revision > 1 ? `revision ${revision - 1}` : null, to: `revision ${revision}: ${money.totalAmount}` }] });
+    const { label: number } = await this.docs.get(ctx, docId);
+    const from = via ? `${invited.name}'s link${via.contactName ? ` (${via.contactName})` : ''}` : 'the buyer';
+    await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: `quote of ${invited.name}`, from: revision > 1 ? `revision ${revision - 1}` : null, to: `${number} revision ${revision}: ${money.totalAmount}` }] });
+    if (revision > 1) await this.audit.record(ctx, { docType: QT, docId, action: 'update', changes: [{ field: 'revision', from: revision - 1, to: revision }, { field: 'totalAmount', from: null, to: money.totalAmount }], reason: `From ${from}` });
     return this.get(ctx, rfqId);
   }
 
   async declineQuote(ctx: Ctx, rfqId: string, supplierId: string, reason: string) {
-    const rfq = await this.sentAndOpen(ctx, rfqId, 'a decline is recorded');
+    const rfq = await this.lockedOpen(ctx, rfqId, 'a decline is recorded');
     if (!reason?.trim()) throw new DomainError('Record the supplier\'s reason for declining', 422);
     const s = rfq.suppliers.find((x) => x.supplierId === supplierId && x.status === 'invited');
     if (!s) throw new DomainError('That supplier is not asked on this RFQ', 404);
@@ -289,46 +377,61 @@ export class RfqService {
 
   /** A recorded quote taken out (kept in the history): the supplier waits for a quote again. Only before the review */
   async removeQuote(ctx: Ctx, rfqId: string, supplierId: string, reason: string) {
-    const rfq = await this.sentAndOpen(ctx, rfqId, 'a quote is removed');
+    const rfq = await this.lockedOpen(ctx, rfqId, 'a quote is removed');
     if (!reason?.trim()) throw new DomainError('A reason is required to remove a quote', 422);
     if (reason.trim().length < MIN_REASON) throw new DomainError(`The reason to remove a quote needs at least ${MIN_REASON} characters`, 422);
     const s = rfq.suppliers.find((x) => x.supplierId === supplierId);
-    const [q] = await ctx.tx.select({ id: quotes.id }).from(quotes).where(and(eq(quotes.rfqId, rfqId), eq(quotes.supplierId, supplierId), eq(quotes.status, 'current'))).limit(1);
+    const [q] = await ctx.tx.select({ id: quotes.id, docId: quotes.docId }).from(quotes).where(and(eq(quotes.rfqId, rfqId), eq(quotes.supplierId, supplierId), eq(quotes.status, 'current'))).limit(1);
     if (!s || !q) throw new DomainError('That supplier has no quote on this RFQ', 404);
     await ctx.tx.update(quotes).set({ status: 'removed', removedReason: reason.trim() }).where(eq(quotes.id, q.id));
+    // The quote document is done: the supplier's next quote is a new one, with a new number
+    await this.docs.transition(ctx, { id: q.docId, action: 'remove', reason: reason.trim() });
     await ctx.tx.update(rfqSuppliers).set({ response: 'pending' }).where(and(eq(rfqSuppliers.rfqId, rfqId), eq(rfqSuppliers.supplierId, supplierId)));
     await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: `quote of ${s.name}`, from: 'quoted', to: 'removed' }], reason: reason.trim() });
     return this.get(ctx, rfqId);
   }
 
   /**
-   * The quotes side by side, per line: each invited supplier's current quote, its rate per stock unit (so a quote by
-   * the Ream and one by the Sheet compare), cheapest first, the lowest marked
+   * The quotes side by side, per line: each invited supplier's current quote, its rate and its landed value per stock
+   * unit (so a quote by the Ream and one by the Sheet compare, and freight or GST that can't be claimed back counts),
+   * cheapest landed first (taxable per stock unit, then the name, when equal), the lowest landed marked. Per supplier
+   * its quote's totals, landed value, complete (every line for all it asks) and lowest (the cheapest landed among the
+   * complete quotes, once two are in), cheapest landed first
    */
   async comparison(ctx: Ctx, rfqId: string) {
     const rfq = await this.get(ctx, rfqId);
     const invited = new Set(rfq.suppliers.filter((s) => s.status === 'invited').map((s) => s.supplierId));
     const current = rfq.quotes.filter((q) => q.status === 'current' && invited.has(q.supplierId));
+    const quotedStock = new Map(current.map((q) => [q.id, new Map<string, number>()]));
     const lines = [];
     for (const line of rfq.lines) {
       const offers = [];
       for (const q of current) {
         const ql = q.lines.find((x) => x.rfqLineId === line.id);
         if (!ql) continue;
-        const perStockUnit = roundTo(ql.taxableAmount / (await this.items.toStockUnits(ctx, line.itemId, ql.quantity, ql.uom)), 6);
-        offers.push({ quoteId: q.id, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate, gstPercent: ql.gstPercent, deliveryDays: ql.deliveryDays, amount: ql.amount, taxablePerStockUnit: perStockUnit, validUntil: q.validUntil });
+        const stock = await this.items.toStockUnits(ctx, line.itemId, ql.quantity, ql.uom);
+        (quotedStock.get(q.id) as Map<string, number>).set(line.id, stock);
+        offers.push({
+          quoteId: q.id, quoteNumber: q.number, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate, gstPercent: ql.gstPercent,
+          deliveryDays: ql.deliveryDays, amount: ql.amount, taxablePerStockUnit: roundTo(ql.taxableAmount / stock, 6), landedPerStockUnit: roundTo(ql.landedAmount / stock, 6), validUntil: q.validUntil,
+        });
       }
-      const lowest = offers.length ? Math.min(...offers.map((o) => o.taxablePerStockUnit)) : null;
-      // Cheapest first (per stock unit), then by supplier name
-      offers.sort((x, y) => x.taxablePerStockUnit - y.taxablePerStockUnit || x.supplierName.localeCompare(y.supplierName));
-      lines.push({ rfqLineId: line.id, lineNo: line.lineNo, itemName: line.itemName, quantity: line.quantity, uom: line.uom, offers: offers.map((o) => ({ ...o, lowest: o.taxablePerStockUnit === lowest })) });
+      lines.push({ rfqLineId: line.id, lineNo: line.lineNo, itemName: line.itemName, quantity: line.quantity, uom: line.uom, offers: rankOffers(offers) });
     }
-    return { rfq: { id: rfq.id, number: rfq.number, paymentTerms: rfq.paymentTerms }, lines };
+    const summaries = current.map((q) => ({
+      quoteId: q.id, quoteNumber: q.number, revision: q.revision, source: q.source, supplierId: q.supplierId, supplierName: q.supplierName, taxableAmount: q.taxableAmount,
+      gstAmount: roundTo(q.cgstAmount + q.sgstAmount + q.igstAmount, 2), charges: roundTo(q.totalAmount - q.taxableAmount - q.cgstAmount - q.sgstAmount - q.igstAmount, 2),
+      totalAmount: q.totalAmount, landedAmount: q.landedAmount, gstCreditable: q.gstCreditable, paymentTerms: q.paymentTerms, validUntil: q.validUntil,
+      complete: isComplete(rfq.lines.map((l) => ({ rfqLineId: l.id, quantity: l.quantity })), quotedStock.get(q.id) as Map<string, number>),
+    }));
+    const lowest = lowestQuotes(summaries);
+    const suppliers = summaries.map((x) => ({ ...x, lowest: lowest.has(x.quoteId) })).sort((x, y) => x.landedAmount - y.landedAmount || x.supplierName.localeCompare(y.supplierName));
+    return { rfq: { id: rfq.id, number: rfq.number, paymentTerms: rfq.paymentTerms }, lines, suppliers };
   }
 
   /**
    * An MR line's earlier quotes that still hold (current, valid today, from a supplier still invited, on an RFQ not
-   * cancelled), cheapest per stock unit first: what the buyer sees when buying the line again, e.g. after its PO was
+   * cancelled), cheapest landed per stock unit first (as the comparison): what the buyer sees when buying the line again, e.g. after its PO was
    * cancelled (SAP keeps the earlier source on the requisition as a suggestion). A supplier whose PO for the line was
    * cancelled is still offered, marked with that PO (owner decision 2026-10-30)
    */
@@ -348,18 +451,19 @@ export class RfqService {
       for (const q of rfq.quotes.filter((x) => x.status === 'current' && invited.has(x.supplierId) && (x.validUntil as string) >= today)) {
         const ql = q.lines.find((x) => x.rfqLineId === a.rfqLineId);
         if (!ql) continue;
+        const stock = await this.items.toStockUnits(ctx, rl.itemId, ql.quantity, ql.uom);
         const cancelled = await ctx.tx.execute<{ number: string | null }>(sql`
           select d.number from po_lines pl join purchase_orders po on po.id = pl.po_id join documents d on d.id = po.id
           where pl.rfq_line_id = ${a.rfqLineId} and po.supplier_id = ${q.supplierId} and d.status = 'cancelled' order by d.created_at desc limit 1`);
         out.push({
           cancelledPo: cancelled.rows.length ? (cancelled.rows[0].number ?? 'Draft PO') : null,
-          rfqId: rfq.id, rfqNumber: rfq.number, quoteId: q.id, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate,
+          rfqId: rfq.id, rfqNumber: rfq.number, quoteId: q.id, quoteNumber: q.number, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate,
           discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent, deliveryDays: ql.deliveryDays, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
-          taxablePerStockUnit: roundTo(ql.taxableAmount / (await this.items.toStockUnits(ctx, rl.itemId, ql.quantity, ql.uom)), 6), stockUom: rl.uom,
+          taxablePerStockUnit: roundTo(ql.taxableAmount / stock, 6), landedPerStockUnit: roundTo(ql.landedAmount / stock, 6), stockUom: rl.uom,
         });
       }
     }
-    return out.sort((x, y) => x.taxablePerStockUnit - y.taxablePerStockUnit || x.supplierName.localeCompare(y.supplierName));
+    return out.sort((x, y) => x.landedPerStockUnit - y.landedPerStockUnit || x.taxablePerStockUnit - y.taxablePerStockUnit || x.supplierName.localeCompare(y.supplierName));
   }
 
   /** The buyer's last step: the quotes go to the reviewer, who chooses the supplier. The RFQ takes no more quotes */
@@ -372,9 +476,17 @@ export class RfqService {
     return this.get(ctx, rfqId);
   }
 
+  /** Cancelled (the need goes back to the MR): every quote link stops for good */
   async cancel(ctx: Ctx, rfqId: string, reason: string) {
     await this.docs.transition(ctx, { id: rfqId, action: 'cancel', reason });
+    await this.links.stop(ctx, rfqId, 'cancelled');
     return this.get(ctx, rfqId);
+  }
+
+  /** Done (the review sent it for PO): every quote link stops for good */
+  async close(ctx: Ctx, rfqId: string) {
+    await this.docs.transition(ctx, { id: rfqId, action: 'close' });
+    await this.links.stop(ctx, rfqId, 'closed');
   }
 
   async get(ctx: Ctx, rfqId: string) {
@@ -388,7 +500,9 @@ export class RfqService {
     // In the order they were received
     const qs = await ctx.tx.select().from(quotes).where(eq(quotes.rfqId, rfqId)).orderBy(asc(quotes.createdAt), asc(quotes.revision));
     const qls = qs.length ? await ctx.tx.select().from(quoteLines).where(inArray(quoteLines.quoteId, qs.map((q) => q.id))) : [];
+    const numbers = qs.length ? new Map((await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, [...new Set(qs.map((q) => q.docId))]))).map((d) => [d.id, d.number])) : new Map();
     const nameOf = new Map(invited.map((i) => [i.s.supplierId, i.name]));
+    const links = await this.links.latestOf(ctx, rfqId);
     return {
       id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: head.plantId, paymentTerms: head.paymentTerms,
       deliveryTerms: head.deliveryTerms, quoteDeadline: head.quoteDeadline, validityDays: head.validityDays, remarks: head.remarks, sentAt: head.sentAt,
@@ -397,14 +511,18 @@ export class RfqService {
         // What the suppliers are asked for, in the unit they quote in (6 Ream for 3000 Sheets)
         askedUom: line.askedUom, askedQuantity: line.askedUom === uom ? Number(line.quantity) : roundTo(Number(line.quantity) / (await this.items.toStockUnits(ctx, line.itemId, 1, line.askedUom)), 3),
       }))),
-      suppliers: invited.map(({ s, name, code }) => ({ supplierId: s.supplierId, name, code, status: s.status, response: s.response, declineReason: s.declineReason, withdrawnReason: s.withdrawnReason })),
+      // Each supplier's quote link as it is now (the latest sent): to whom, until when, opened, stopped and why
+      suppliers: invited.map(({ s, name, code }) => ({
+        supplierId: s.supplierId, name, code, status: s.status, response: s.response, declineReason: s.declineReason, withdrawnReason: s.withdrawnReason, link: links.get(s.supplierId) ?? null,
+      })),
       quotes: qs.map((q) => ({
-        id: q.id, supplierId: q.supplierId, supplierName: nameOf.get(q.supplierId) ?? '', revision: q.revision, status: q.status, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
-        isInterState: q.isInterState, taxableAmount: Number(q.taxableAmount), cgstAmount: Number(q.cgstAmount), sgstAmount: Number(q.sgstAmount), igstAmount: Number(q.igstAmount),
-        totalAmount: Number(q.totalAmount), removedReason: q.removedReason,
+        id: q.id, docId: q.docId, number: numbers.get(q.docId) ?? null, supplierId: q.supplierId, supplierName: nameOf.get(q.supplierId) ?? '', revision: q.revision, status: q.status,
+        source: q.source, contactName: q.contactName, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
+        isInterState: q.isInterState, discountPercent: Number(q.discountPercent), freightCharges: Number(q.freightCharges), packingCharges: Number(q.packingCharges), otherCharges: Number(q.otherCharges),
+        taxableAmount: Number(q.taxableAmount), cgstAmount: Number(q.cgstAmount), sgstAmount: Number(q.sgstAmount), igstAmount: Number(q.igstAmount), totalAmount: Number(q.totalAmount), gstCreditable: q.gstCreditable, landedAmount: Number(q.landedAmount), removedReason: q.removedReason, createdAt: q.createdAt,
         lines: qls.filter((l) => l.quoteId === q.id).map((l) => ({
           rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom, rate: Number(l.rate), gstPercent: Number(l.gstPercent), deliveryDays: l.deliveryDays,
-          taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), discountPercent: n(l.discountPercent),
+          taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), discountPercent: n(l.discountPercent), landedAmount: Number(l.landedAmount),
         })),
       })),
     };

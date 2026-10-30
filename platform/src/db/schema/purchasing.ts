@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, date, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
@@ -149,12 +149,52 @@ export const rfqSuppliers = pgTable('rfq_suppliers', {
 ]);
 
 /**
+ * The quote link each invited supplier gets when the RFQ is sent (or when it is added later): its own page to see the
+ * RFQ and quote or decline online. Only the SHA-256 of the token is kept: the token exists only in the link that went
+ * out. One live link per supplier and RFQ; withdrawn with the supplier, replaced when the buyer sends it again, and
+ * withdrawn for good when the RFQ is cancelled or closed. It works until the RFQ's quote deadline plus the company's
+ * grace days (read-only after the deadline), and only while the RFQ waits for quotes. No device lock: a supplier's
+ * staff may share it.
+ */
+export const rfqSupplierLinks = pgTable('rfq_supplier_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rfqId: uuid('rfq_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  // Where it was sent (the supplier's email then; null: the buyer shares the link)
+  email: text('email'),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  // The first time the page was opened through it
+  openedAt: timestamp('opened_at', { withTimezone: true }),
+  // withdrawn (the supplier) / replaced (sent again) / cancelled / closed (the RFQ)
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokedReason: text('revoked_reason'),
+  replacedById: uuid('replaced_by_id'),
+  sentBy: uuid('sent_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('rfq_supplier_links_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('rfq_supplier_links_hash').on(t.tenantId, t.tokenHash),
+  uniqueIndex('rfq_supplier_links_one_live').on(t.rfqId, t.supplierId).where(sql`${t.revokedAt} is null`),
+  check('rfq_supplier_links_revoked_reason', sql`${t.revokedReason} is null or ${t.revokedReason} in ('withdrawn', 'replaced', 'cancelled', 'closed')`),
+  foreignKey({ name: 'rfq_supplier_links_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
+  foreignKey({ name: 'rfq_supplier_links_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'rfq_supplier_links_replaced_by_fk', columns: [t.tenantId, t.replacedById], foreignColumns: [t.tenantId, t.id] }),
+]);
+
+/**
  * A supplier's quote for an RFQ, as received: its lines, the RFQ's terms copied in, and the money worked out by the
- * GST engine when it was recorded (point-in-time). A revision supersedes the earlier quote, which is kept.
+ * GST engine when it was recorded (point-in-time), with its landed value then (charges shared in, GST that can't be
+ * claimed back in). A revision supersedes the earlier quote, which is kept. The supplier's quote on the RFQ is one
+ * document (QT-{YYYY}-{####}, its number and status in the registry), and every revision keeps that number: a quote
+ * removed is done, and the supplier's next quote is a new document with a new number.
  */
 export const quotes = pgTable('quotes', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  // The quote document (QT) this revision belongs to
+  docId: uuid('doc_id').notNull(),
   rfqId: uuid('rfq_id').notNull(),
   supplierId: uuid('supplier_id').notNull(),
   revision: integer('revision').notNull().default(1),
@@ -172,17 +212,28 @@ export const quotes = pgTable('quotes', {
   sgstAmount: numeric('sgst_amount', { precision: 18, scale: 2 }).notNull(),
   igstAmount: numeric('igst_amount', { precision: 18, scale: 2 }).notNull(),
   totalAmount: numeric('total_amount', { precision: 18, scale: 2 }).notNull(),
-  // manual (recorded by the buyer) / portal (the supplier's own page)
-  receivedVia: text('received_via').notNull().default('manual'),
+  // Whether its GST was claimed back when it was recorded (setting stock.gst_input_credit and the supplier's
+  // registration), and so kept out of its landed value
+  gstCreditable: boolean('gst_creditable').notNull(),
+  // Taxable value + charges + GST that can't be claimed back: what the goods cost delivered
+  landedAmount: numeric('landed_amount', { precision: 18, scale: 2 }).notNull(),
+  // buyer (recorded by the purchase team) / supplier_link (sent by the supplier on its quote page)
+  source: text('source').notNull().default('buyer'),
+  // The link it came through, and who at the supplier sent it (as they typed it)
+  linkId: uuid('link_id'),
+  contactName: text('contact_name'),
   removedReason: text('removed_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('quotes_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('quotes_one_current').on(t.rfqId, t.supplierId).where(sql`${t.status} = 'current'`),
-  uniqueIndex('quotes_revision').on(t.rfqId, t.supplierId, t.revision),
+  uniqueIndex('quotes_revision').on(t.docId, t.revision),
+  check('quotes_source', sql`${t.source} in ('buyer', 'supplier_link')`),
+  foreignKey({ name: 'quotes_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'quotes_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
   foreignKey({ name: 'quotes_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'quotes_link_fk', columns: [t.tenantId, t.linkId], foreignColumns: [rfqSupplierLinks.tenantId, rfqSupplierLinks.id] }),
 ]);
 
 export const quoteLines = pgTable('quote_lines', {
@@ -200,6 +251,8 @@ export const quoteLines = pgTable('quote_lines', {
   taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
   gstAmount: numeric('gst_amount', { precision: 18, scale: 2 }).notNull(),
   amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
+  // Its taxable value + its share of the quote's charges (by taxable value) + its GST when that can't be claimed back
+  landedAmount: numeric('landed_amount', { precision: 18, scale: 2 }).notNull(),
 }, (t) => [
   uniqueIndex('quote_lines_line').on(t.quoteId, t.rfqLineId),
   foreignKey({ name: 'quote_lines_quote_fk', columns: [t.tenantId, t.quoteId], foreignColumns: [quotes.tenantId, quotes.id] }).onDelete('cascade'),

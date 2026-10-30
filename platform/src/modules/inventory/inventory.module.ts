@@ -9,8 +9,10 @@ import { MR, MrService } from './mr.service';
 import { MrController } from './mr.controller';
 import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
-import { RFQ, RfqService } from './rfq.service';
-import { RfqController } from './rfq.controller';
+import { QT, RFQ, RfqService } from './rfq.service';
+import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
+import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
+import { SupplierQuotePageService } from './supplier-quote-page.service';
 import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
 import { QR, QuotationReviewService } from './quotation-review.service';
@@ -27,8 +29,11 @@ import { PRET, PurchaseReturnService } from './purchase-return.service';
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, MrController, RfqController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
-  providers: [StockLedgerService, ReservationService, MrService, MrJobHooks, ProcurementQuantitiesService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  controllers: [InventoryController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  providers: [
+    StockLedgerService, ReservationService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
+    PurchaseReturnService, DebitNoteService,
+  ],
   exports: [StockLedgerService, ReservationService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
@@ -40,6 +45,9 @@ export class InventoryModule implements OnModuleInit {
     });
     this.settings.define({ key: VALUE_INCLUDES_CHARGES, label: 'Stock is valued with the PO\'s freight, packing and other charges', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({
+      key: QUOTE_LINK_GRACE_DAYS, label: 'A supplier\'s quote link works this many days after the RFQ\'s quote deadline (read-only after the deadline)', schema: z.number().int().min(0).max(365), default: 30, scopes: ['tenant', 'company'],
+    });
     // Material documents never block the documents they came from: their stock is handled by those documents
     // (cancelling a GRN reverses its posting)
     this.types.register({
@@ -89,6 +97,14 @@ export class InventoryModule implements OnModuleInit {
           cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
+    });
+    // A supplier's quote on an RFQ (made from the RFQ): current while it takes revisions (each keeps the number), removed
+    // with a reason (the supplier's next quote is a new one). A quote never holds up its RFQ: both statuses are closed
+    this.types.register({
+      type: QT,
+      label: 'Quote',
+      numberPattern: 'QT-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'current', closed: ['current', 'removed'], actions: { remove: { from: ['current'], to: 'removed', label: 'remove', requiresReason: true } } }),
     });
     // Quotation reviews (comparative statements): pending → sent for PO, or sent back to the buyer, or cancelled
     this.types.register({
