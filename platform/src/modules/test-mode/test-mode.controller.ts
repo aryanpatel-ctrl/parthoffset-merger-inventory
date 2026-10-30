@@ -6,12 +6,14 @@ import { roles, tenants, userRoles, users } from '../../db/schema';
 import { OrgService } from '../../core/org/org.service';
 import { Public } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
+import { OrderModesService } from '../masters/order-modes.service';
 
 /**
  * Test mode only (TEST_MODE=true): the control endpoints the parity tests use, the same as the current app's
  * backend/scripts/e2e-server.js:
  *   GET  /__test/session -> { token, approver: { token }, org: { companyId, plantId, storeId } }
- *   POST /__test/reset   -> empties every table, seeds one tenant (company, plant, store, two Super Admins)
+ *   POST /__test/reset   -> empties every table, seeds one tenant (company, plant, store, two Super Admins, the
+ *                           standard order modes)
  * Refused on any database whose name does not end in "_test", whatever the setting says.
  */
 @Controller('__test')
@@ -22,6 +24,7 @@ export class TestModeController {
     private readonly db: DbService,
     private readonly auth: AuthService,
     private readonly org: OrgService,
+    private readonly orderModes: OrderModesService,
   ) {}
 
   private async assertTestDatabase(): Promise<void> {
@@ -58,6 +61,7 @@ export class TestModeController {
       const company = await this.org.createCompany(ctx, { code: 'TEST', name: 'Test Company Pvt Ltd', gstin: '24AAACT1234A1Z7' });
       const plant = await this.org.createPlant(ctx, { companyId: company.id, code: 'MAIN', name: 'Main Plant' });
       const store = await this.org.createStorageLocation(ctx, { plantId: plant.id, code: 'STORE', name: 'Main Store' });
+      await this.orderModes.addStandard(ctx);
       return { users: made, org: { companyId: company.id, plantId: plant.id, storeId: store.id } };
     });
     const [admin, approver] = seeded.users;
