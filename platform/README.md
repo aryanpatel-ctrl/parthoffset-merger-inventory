@@ -61,6 +61,19 @@ current form; delivery address copied; one product per order, several saved toge
 completed only when the process is said → its ArtWork (hook); nothing cancelled or reopened while a document made
 from it is open (a cancelled order can't be completed); no edits once a Job Card is open, except Update Quantity,
 whose batches add up to the new quantity and which reaches the documents made from the order (hook, event).
+ArtWork (design approval) built: made with its SOB's completion (A-{#} as the current app, one open per SOB, a new one
+by hand once it is cancelled); the design number and the order's figures stay the order's. NVZ ("No" alone, "Other"
+with its text), the client's design code, the designers' revisions. Sent as versions (Google Drive links, page images;
+the next version once the latest has a decision, else another entry of the same one; sent again while waiting: the
+earlier link withdrawn first), one link per recipient (the client's email, the artwork email, viewers who only see),
+valid for the company's days (setting artwork.link_valid_days), kept only as SHA-256 hashes; the links go to the mailer
+in a business event (AW.send_link, AW.reminder, AW.decision: no email is sent here). The client's page is public
+(/api/public/art-work/<company>/<token>): bound to the first device that opens it (cookie or X-Device-Id, nothing
+else gets past); Approve (with the signed copy when asked) / Need Correction / Reject with notes, marks and one
+attachment link, once, only on the latest entry, never by a viewer. Reminders 1 to 5 in order while the client has not
+decided (each replaces the links, on the same device). Approved by us without the client (final revision), the link
+withdrawn, an approval reverted (its own right artWork_revert), cancelled (artWork_delete) only once nothing made from
+it is open. Versions, decisions and reminders append-only; reading never writes.
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
