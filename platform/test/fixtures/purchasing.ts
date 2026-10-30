@@ -90,13 +90,16 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
     await inT(async (ctx) => mrs.sendForRfq(ctx, await who('meena'), mr.id), 'meena');
     return mr;
   };
-  /** That MR's two lines on an RFQ sent to both suppliers (net 30, deadline in 5 days); paper asked in Sheets, or `paperIn` */
+  /**
+   * That MR's two lines on an RFQ sent to both suppliers (net 30, deadline in 5 days); paper asked in Sheets, or
+   * `paperIn`; with the quote links sent (one per supplier)
+   */
   const sentRfq = async ({ paperIn }: { paperIn?: string } = {}) => {
     const mr = await approvedMr();
     const lines = mr.lines.map((l, i) => ({ mrLineId: l.id, ...(i === 0 && paperIn ? { uom: paperIn } : {}) }));
     const made2 = await inT(async (ctx) => rfqs.create(ctx, { plantId: made.ahd, lines, suppliers: [made.mumbai, made.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await who('nita')), 'nita');
-    await inT(async (ctx) => rfqs.send(ctx, made2.id, await who('nita')), 'nita');
-    return { mr, rfq: await inT((ctx) => rfqs.get(ctx, made2.id)) };
+    const { links } = await inT(async (ctx) => rfqs.send(ctx, made2.id, await who('nita')), 'nita');
+    return { mr, rfq: await inT((ctx) => rfqs.get(ctx, made2.id)), links };
   };
   const quote = (rfqId: string, input: QuoteInput) => inT(async (ctx) => rfqs.recordQuote(ctx, rfqId, input, await who('nita')), 'nita');
 
