@@ -1,0 +1,144 @@
+/**
+ * The order flow's master-data rules (no database): code patterns with the category part, category and paper type
+ * codes, client GST details and addresses, product GSM, size, rate and the reasons for a rate or GSM change.
+ */
+import { describe, expect, test } from 'vitest';
+import { abbreviation, categoryCode, categoryCodeFromName, defaultSizeDimensions, paperTypeCode, paperTypeIdsOf } from '../../src/modules/masters/domain/categories';
+import { checkCodePattern, renderCode, sameNumberRegex } from '../../src/modules/masters/domain/code-patterns';
+import { idOf, masterName } from '../../src/modules/masters/domain/fields';
+import { STANDARD_ORDER_MODES } from '../../src/modules/masters/domain/order-modes';
+import { checkAddress, checkAddresses, checkPincode, gstDetails } from '../../src/modules/masters/domain/parties';
+import { checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from '../../src/modules/masters/domain/products';
+
+describe('code patterns with parts', () => {
+  test('P{#####}{CAT} gives the current app\'s product codes; a pattern without the part still works', () => {
+    expect(renderCode('P{#####}{CAT}', 1, { CAT: 'BO' })).toBe('P00001BO');
+    expect(renderCode('P{#####}{CAT}', 12, { CAT: 'LB' })).toBe('P00012LB');
+    expect(renderCode('P{#####}{CAT}', 3)).toBe('P00003');
+    expect(renderCode('PRD{#####}', 7, { CAT: 'BO' })).toBe('PRD00007');
+    expect(renderCode('PARC{####}', 1)).toBe('PARC0001');
+  });
+
+  test('the same running number under any category is one number (an imported P00007LB keeps 7 from a Box)', () => {
+    const same = new RegExp(sameNumberRegex('P{#####}{CAT}', 7, ['CAT']));
+    expect(['P00007LB', 'P00007BO', 'P00007'].every((c) => same.test(c))).toBe(true);
+    expect(['P00008BO', 'P000071BO', 'XP00007BO'].some((c) => same.test(c))).toBe(false);
+    // 6 digits past 99999: P100000BO is number 100000, never 10000 + "0BO"
+    expect(new RegExp(sameNumberRegex('P{#####}{CAT}', 10000, ['CAT'])).test('P100000BO')).toBe(false);
+    expect(sameNumberRegex('CLI{####}', 1)).toBe('^CLI0001$');
+  });
+
+  test('patterns: one running number, no date parts, only the kind\'s own parts', () => {
+    expect(() => checkCodePattern('P{#####}{CAT}', ['CAT'])).not.toThrow();
+    expect(() => checkCodePattern('P{#####}{CAT}')).toThrow(/Unknown part \{CAT\}/);
+    expect(() => checkCodePattern('P-{YYYY}-{#}', ['CAT'])).toThrow(/no date parts/);
+    expect(() => checkCodePattern('{CAT}', ['CAT'])).toThrow(/exactly one running number/);
+    expect(() => renderCode('P{#####}{CAT}', 1, { CAT: 'b o' })).toThrow(/Not a valid code part/);
+  });
+});
+
+describe('categories and paper types', () => {
+  test('codes from the name as the current app: its standard categories, else initials or first two letters', () => {
+    expect(['Box', 'Label', 'Leaflet', 'Brochure', 'Catch Cover', 'Wall Calendar', 'Table Calendar', 'Visual - Ad'].map((n) => categoryCodeFromName(n)))
+      .toEqual(['BO', 'LB', 'LF', 'BR', 'CC', 'WC', 'TC', 'VA']);
+    expect([categoryCodeFromName('Mono Carton'), categoryCodeFromName('sticker'), categoryCodeFromName('3D Box')]).toEqual(['MC', 'ST', null]);
+    expect([abbreviation('Art Paper'), abbreviation('Maplitho'), abbreviation('FBB'), abbreviation('Kraft-Liner (Brown)')]).toEqual(['AP', 'MA', 'FB', 'KL']);
+    expect(categoryCode(' bx2 ')).toBe('BX2');
+    expect(() => categoryCode('2BX')).toThrow(/starting with a letter/);
+    expect(() => categoryCode('PARC-BO')).toThrow(/1 to 6 capital letters/);
+  });
+
+  test('boxes and catch covers are measured L x B x H; a category has at least one paper type', () => {
+    expect([defaultSizeDimensions('Box'), defaultSizeDimensions('catch cover'), defaultSizeDimensions('Label')]).toEqual([3, 3, 2]);
+    expect(() => paperTypeIdsOf([])).toThrow('A category needs at least one paper type');
+    expect(() => paperTypeIdsOf(undefined)).toThrow('A category needs at least one paper type');
+    expect(paperTypeIdsOf(['a', 'a', 'b'])).toEqual(['a', 'b']);
+    expect([paperTypeCode(null, 'Art Paper'), paperTypeCode(' fbb-1 ', 'Folding Box Board')]).toEqual(['AP', 'FBB-1']);
+  });
+
+  test('names are trimmed with single spaces; ids are checked before they reach the database', () => {
+    expect(masterName('  Art   Paper ', 'A paper type')).toBe('Art Paper');
+    expect(() => masterName('   ', 'A paper type')).toThrow('A paper type needs a name');
+    expect(() => idOf('12', 'client')).toThrow('Not a valid client id: 12');
+    expect(() => idOf(undefined, 'category')).toThrow('Choose the category');
+  });
+
+  test('the standard order modes are the owner\'s list', () => {
+    expect(STANDARD_ORDER_MODES).toEqual(['Courier', 'EMail', 'Physical', 'Whatsapp']);
+  });
+});
+
+describe('clients: GST details and addresses', () => {
+  test('with a GSTIN a client is registered, its PAN and GST state from it; without one, unregistered', () => {
+    expect(gstDetails({ gstin: '27aapfu0939f1zv' })).toEqual({ gstRegistrationType: 'registered', gstin: '27AAPFU0939F1ZV', pan: 'AAPFU0939F', stateCode: '27', taxId: null });
+    expect(gstDetails({ pan: 'abcde1234f' })).toMatchObject({ gstRegistrationType: 'unregistered', gstin: null, pan: 'ABCDE1234F' });
+    expect(() => gstDetails({ gstin: '27AAPFU0939F1ZW' })).toThrow(/wrong check character/);
+    expect(() => gstDetails({ gstRegistrationType: 'registered' })).toThrow('A registered client needs its GSTIN');
+    expect(() => gstDetails({ gstin: '27AAPFU0939F1ZV', pan: 'ABCDE1234F' })).toThrow(/is not the one in GSTIN/);
+    expect(gstDetails({ gstRegistrationType: 'overseas', taxId: 'DE811569869' })).toMatchObject({ gstin: null, taxId: 'DE811569869' });
+    expect(() => gstDetails({ taxId: 'DE811569869' })).toThrow(/Only an overseas client/);
+  });
+
+  test('an address in India has its state, city, district and a 6-digit PIN code; elsewhere they are optional', () => {
+    const office = { kind: 'office', address: '12 MIDC', state: 'Maharashtra', city: 'Pune', district: 'Pune', pincode: '411019' };
+    expect(checkAddress(office, 1)).toMatchObject({ kind: 'office', country: 'India', pincode: '411019' });
+    expect(() => checkAddress({ ...office, district: '' }, 1)).toThrow('Office address 1 in India needs its district');
+    expect(() => checkAddress({ ...office, pincode: '041101' }, 1)).toThrow('Not a valid PIN code: 041101');
+    expect(() => checkAddress({ kind: 'factory' }, 2)).toThrow('Factory address 2 needs its address');
+    expect(() => checkAddress({ kind: 'warehouse', address: 'x' }, 1)).toThrow(/office or factory/);
+    expect(checkAddress({ kind: 'factory', address: '1 High St', country: 'United Kingdom', pincode: 'SW1A 1AA' }, 1)).toMatchObject({ country: 'United Kingdom', state: null });
+    expect(checkPincode('SW1A 1AA', 'United Kingdom')).toBe('SW1A 1AA');
+  });
+
+  test('one office and at most three factories (a main factory and two more units, as the current app)', () => {
+    const f = { kind: 'factory', address: 'x', state: 'Gujarat', city: 'Sanand', district: 'Ahmedabad', pincode: '382110' };
+    expect(checkAddresses([f, f, f])).toHaveLength(3);
+    expect(() => checkAddresses([f, f, f, f])).toThrow('A client has at most 3 factory addresses');
+    expect(() => checkAddresses([{ ...f, kind: 'office' }, { ...f, kind: 'office' }])).toThrow('A client has one office address');
+  });
+});
+
+describe('products', () => {
+  test('GSM is a whole number from 1 to 999; a rate has at most 2 decimals', () => {
+    expect(checkGsm('300')).toBe(300);
+    expect(() => checkGsm(1000)).toThrow(/1 to 999/);
+    expect(() => checkGsm(250.5)).toThrow(/whole number/);
+    expect(() => checkGsm(null)).toThrow('A product needs its GSM');
+    expect([checkRate(12.5), checkRate('0.07'), checkRate(null), checkRate(10.07)]).toEqual([12.5, 0.07, null, 10.07]);
+    expect(() => checkRate(1.234)).toThrow('Rate has at most 2 decimals (1.234)');
+    expect(() => checkRate(-1)).toThrow(/0 or more/);
+  });
+
+  test('size: L x B, or L x B x H for boxes and catch covers, in one spelling', () => {
+    expect(parseSize('10X20x 5', 3)).toBe('10 x 20 x 5');
+    expect(parseSize(' 210 x 297.0 ', 2)).toBe('210 x 297');
+    expect(parseSize('', 3)).toBeNull();
+    expect(() => parseSize('10 x 20', 3)).toThrow(/sizes are L x B x H/);
+    expect(() => parseSize('10 x 20 x 5', 2)).toThrow(/sizes are L x B \(/);
+    expect(() => parseSize('10 x 0', 2)).toThrow(/each a number above 0/);
+    expect(() => parseSize('A4', 2)).toThrow(/L x B or L x B x H/);
+  });
+
+  test('a rate or GSM change is from one value above 0 to another: the first value is no change', () => {
+    expect([isRealChange(10, 12), isRealChange(null, 12), isRealChange(0, 12), isRealChange(10, null), isRealChange(10, 10)]).toEqual([true, false, false, false, false]);
+  });
+
+  test('reasons from the current app\'s lists; "Other" says what', () => {
+    expect(checkRateReason('Price Hike, other:  supplier raised board rates')).toBe('Price Hike, Other: supplier raised board rates');
+    expect(() => checkRateReason('')).toThrow(/Give the reason for the rate change/);
+    expect(() => checkRateReason('Other')).toThrow(/Say what the other reason/);
+    expect(() => checkRateReason('Price Hike, Festival')).toThrow('"Festival" is not a reason for a rate change (use: Price Hike, GSM Change, Paper Change, Process Change, Other)');
+    expect(checkGsmReason('Client Request')).toBe('Client Request');
+    expect(checkGsmReason('Other: stronger box')).toBe('Other: stronger box');
+    expect(() => checkGsmReason('Price Hike')).toThrow(/not a reason for a GSM change/);
+  });
+
+  test('made in the product master a change takes effect today; from an order document, its date (never the future)', () => {
+    expect(localToday('Asia/Kolkata', new Date('2026-10-30T20:00:00Z'))).toBe('2026-10-31');
+    expect(effectiveDate(undefined, 'product_master', '2026-10-30', 'rate')).toBe('2026-10-30');
+    expect(() => effectiveDate('2026-10-29', 'product_master', '2026-10-30', 'rate')).toThrow(/takes effect today \(2026-10-30\), not 2026-10-29/);
+    expect(effectiveDate('2026-10-29', 'order_received', '2026-10-30', 'rate')).toBe('2026-10-29');
+    expect(() => effectiveDate('2026-11-02', 'sales_order_booking', '2026-10-30', 'GSM')).toThrow(/future date/);
+    expect(() => effectiveDate('30/10/2026', 'order_received', '2026-10-30', 'rate')).toThrow(/a date like/);
+  });
+});

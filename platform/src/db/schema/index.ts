@@ -7,3 +7,4 @@ export * from './masters';
 export * from './stock';
 export * from './purchasing';
 export * from './receiving';
+export * from './order-masters';

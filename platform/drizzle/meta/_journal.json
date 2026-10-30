@@ -148,6 +148,20 @@
       "when": 1793333253766,
       "tag": "0020_po_hold_flag_late_numbers",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1793333460797,
+      "tag": "0021_order_masters",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1793333469784,
+      "tag": "0022_order_masters_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

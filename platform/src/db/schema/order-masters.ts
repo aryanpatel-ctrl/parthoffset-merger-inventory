@@ -1,0 +1,165 @@
+import { sql } from 'drizzle-orm';
+import { date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { tenants } from './core';
+
+/**
+ * The order flow's masters: paper types, categories (with the paper types an order of the category may use), order
+ * modes, clients (customers, with their office and factory addresses) and products (a client's printed products).
+ * Tenant-wide (no company or plant), like items and suppliers. Status 1 active, 0 inactive: an inactive record stays
+ * on old documents but can't be chosen on new ones.
+ */
+
+/** Paper types an order is printed on (Art Paper, Maplitho, FBB …) */
+export const paperTypes = pgTable('paper_types', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  // A short label (AP for Art Paper), worked out from the name when none is given; not unique, as in the current app
+  code: text('code'),
+  name: text('name').notNull(),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('paper_types_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('paper_types_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
+]);
+
+/** Product categories (Box, Label, Leaflet …); the code is part of product codes (P00001BO) */
+export const categories = pgTable('categories', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  // A product's size has 2 (L x B) or 3 (L x B x H: boxes, catch covers) measures
+  sizeDimensions: integer('size_dimensions').notNull().default(2),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('categories_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('categories_tenant_code').on(t.tenantId, t.code),
+  uniqueIndex('categories_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
+]);
+
+/** The paper types an order of a category may be printed on (at least one per category) */
+export const categoryPaperTypes = pgTable('category_paper_types', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  categoryId: uuid('category_id').notNull(),
+  paperTypeId: uuid('paper_type_id').notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.categoryId, t.paperTypeId] }),
+  foreignKey({ name: 'category_paper_types_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }).onDelete('cascade'),
+  foreignKey({ name: 'category_paper_types_paper_type_fk', columns: [t.tenantId, t.paperTypeId], foreignColumns: [paperTypes.tenantId, paperTypes.id] }),
+]);
+
+/** How an order reaches us (Courier, EMail, Physical, Whatsapp …) */
+export const orderModes = pgTable('order_modes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text('name').notNull(),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('order_modes_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('order_modes_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
+]);
+
+/** Clients (SAP: business partner as customer; Dynamics 365: customers) */
+export const clients = pgTable('clients', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  mailingName: text('mailing_name'),
+  // registered / composition / unregistered / sez / overseas
+  gstRegistrationType: text('gst_registration_type').notNull(),
+  gstin: text('gstin'),
+  pan: text('pan'),
+  // The GST state code, from the GSTIN (place of supply: IGST or CGST + SGST)
+  stateCode: text('state_code'),
+  // An overseas client's own tax number (VAT, EIN …)
+  taxId: text('tax_id'),
+  phone: text('phone'),
+  email: text('email'),
+  website: text('website'),
+  contactName: text('contact_name'),
+  contactPhone: text('contact_phone'),
+  contactEmail: text('contact_email'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('clients_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('clients_tenant_code').on(t.tenantId, t.code),
+  // Two clients may share a GSTIN, as in the current app (its form only warns); one active client per email (the
+  // service says which client has it; the index is the last guard)
+  index('clients_tenant_gstin').on(t.tenantId, t.gstin),
+  uniqueIndex('clients_tenant_active_email').on(t.tenantId, sql`lower(${t.email})`).where(sql`status = 1 and email is not null`),
+]);
+
+/** A client's addresses: its office and its factories (where orders are delivered) */
+export const clientAddresses = pgTable('client_addresses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  clientId: uuid('client_id').notNull(),
+  // office / factory
+  kind: text('kind').notNull(),
+  // The unit's own name ("Unit 2, Sanand"), if any
+  name: text('name'),
+  address: text('address').notNull(),
+  country: text('country').notNull().default('India'),
+  state: text('state'),
+  city: text('city'),
+  district: text('district'),
+  pincode: text('pincode'),
+  contactName: text('contact_name'),
+  contactPhone: text('contact_phone'),
+  contactEmail: text('contact_email'),
+  position: integer('position').notNull().default(0),
+}, (t) => [
+  unique('client_addresses_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'client_addresses_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }).onDelete('cascade'),
+  index('client_addresses_client').on(t.tenantId, t.clientId),
+]);
+
+/** Products: what a client orders (a box, a label …), with its category, GSM, size and agreed rate */
+export const products = pgTable('products', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  categoryId: uuid('category_id').notNull(),
+  clientId: uuid('client_id').notNull(),
+  gsm: integer('gsm').notNull(),
+  // "L x B" or "L x B x H", as the current app keeps it
+  size: text('size'),
+  artwork: text('artwork'),
+  // The agreed rate per piece, and the last change of it (why, from when, made where)
+  rate: numeric('rate', { precision: 18, scale: 2 }),
+  rateChangeReason: text('rate_change_reason'),
+  rateEffectiveDate: date('rate_effective_date'),
+  rateChangeSource: text('rate_change_source'),
+  rateChangeRef: text('rate_change_ref'),
+  gsmChangeReason: text('gsm_change_reason'),
+  gsmEffectiveDate: date('gsm_effective_date'),
+  gsmChangeSource: text('gsm_change_source'),
+  gsmChangeRef: text('gsm_change_ref'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('products_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('products_tenant_code').on(t.tenantId, t.code),
+  foreignKey({ name: 'products_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
+  foreignKey({ name: 'products_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }),
+  index('products_tenant_client').on(t.tenantId, t.clientId),
+  index('products_tenant_category').on(t.tenantId, t.categoryId),
+  // One active product per name, category and client
+  uniqueIndex('products_tenant_active_name').on(t.tenantId, sql`lower(${t.name})`, t.categoryId, t.clientId).where(sql`status = 1`),
+]);

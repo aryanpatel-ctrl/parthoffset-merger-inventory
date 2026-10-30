@@ -1,0 +1,263 @@
+import { Injectable } from '@nestjs/common';
+import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff, FieldChange } from '../../core/audit/diff';
+import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
+import { SettingsService } from '../../core/settings/settings.service';
+import { Ctx } from '../../db/db.service';
+import { categories, changeLog, clients, products } from '../../db/schema';
+import { CategoriesService } from './categories.service';
+import { ClientsService } from './clients.service';
+import { handCode, idOf, masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
+import { MasterCodesService } from './master-codes.service';
+
+export interface ProductInput {
+  code?: string;
+  name?: string;
+  categoryId?: string;
+  clientId?: string;
+  gsm?: number;
+  size?: string | null;
+  artwork?: string | null;
+  rate?: number | null;
+}
+
+/** An edit; a change of rate or GSM says why (and, from an order document, from when) */
+export interface ProductUpdate extends ProductInput {
+  rateChangeReason?: string;
+  rateEffectiveDate?: string;
+  gsmChangeReason?: string;
+  gsmEffectiveDate?: string;
+  /** Why the product was edited (kept on the change document) */
+  reason?: string;
+}
+
+/** Where an edit comes from: the product master (HTTP), or an order document the order flow saves */
+export interface ChangeOrigin {
+  source?: ChangeSource;
+  /** The order document's number (ORD-2026-0012) */
+  ref?: string | null;
+}
+
+export const PRODUCT_RATE_CHANGE = 'PRODUCT.rate_change';
+export const PRODUCT_GSM_CHANGE = 'PRODUCT.gsm_change';
+
+const n = (v: string | null) => (v === null ? null : Number(v));
+
+/**
+ * Products: a client's printed product (category, GSM, size, artwork, agreed rate). One active product per name,
+ * category and client, as the current app. The code carries the category (the tenant's pattern; Parth Offset:
+ * P{#####}{CAT} → P00001BO), so a product's category never changes. A rate or GSM changed from one value to another
+ * needs a reason and an effective date, is kept on the product and its change documents, and is announced to the
+ * order flow (business event), which updates its own open documents (the current app wrote them from here).
+ */
+@Injectable()
+export class ProductsService {
+  constructor(
+    private readonly codes: MasterCodesService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly settings: SettingsService,
+    private readonly categories: CategoriesService,
+    private readonly clients: ClientsService,
+  ) {}
+
+  private async today(ctx: Ctx): Promise<string> {
+    return localToday((await this.settings.get<string>(ctx, 'masters.time_zone')).value);
+  }
+
+  /** A category or client chosen for a product: this tenant's, and active */
+  private async activeCategory(ctx: Ctx, id: unknown) {
+    const category = await this.categories.get(ctx, idOf(id, 'category'));
+    if (category.status !== 1) throw new DomainError(`Category ${category.name} is inactive`, 422);
+    return category;
+  }
+
+  private async activeClient(ctx: Ctx, id: unknown) {
+    const client = await this.clients.get(ctx, idOf(id, 'client'));
+    if (client.status !== 1) throw new DomainError(`Client ${client.name} is inactive`, 422);
+    return client;
+  }
+
+  private async assertUnique(ctx: Ctx, v: { name: string; categoryId: string; clientId: string }, names: { category: string; client: string }, exceptId?: string) {
+    const [other] = await ctx.tx.select({ code: products.code, name: products.name }).from(products).where(and(
+      sql`lower(${products.name}) = lower(${v.name})`, eq(products.categoryId, v.categoryId), eq(products.clientId, v.clientId), eq(products.status, 1),
+      exceptId ? ne(products.id, exceptId) : undefined,
+    )).limit(1);
+    if (other) throw new DomainError(`${names.client} already has ${other.name} in ${names.category} (${other.code}): use that product, or another name`, 409);
+  }
+
+  private async taken(ctx: Ctx, code: string, sameNumber: string): Promise<boolean> {
+    return (await ctx.tx.select({ id: products.id }).from(products).where(or(eq(products.code, code), sql`${products.code} ~ ${sameNumber}`)).limit(1)).length > 0;
+  }
+
+  /** The code a new product of this category would get now (for the form; saving may give another if someone saves first) */
+  async nextCode(ctx: Ctx, categoryId?: string) {
+    const category = categoryId ? await this.categories.get(ctx, idOf(categoryId, 'category')) : null;
+    return this.codes.peek(ctx, 'product', (c, same) => this.taken(ctx, c, same), category ? { CAT: category.code } : {});
+  }
+
+  async create(ctx: Ctx, input: ProductInput) {
+    const name = masterName(input.name, 'A product');
+    const category = await this.activeCategory(ctx, input.categoryId);
+    const client = await this.activeClient(ctx, input.clientId);
+    const v = {
+      name, categoryId: category.id, clientId: client.id, gsm: checkGsm(input.gsm), size: parseSize(input.size, category.sizeDimensions),
+      artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate),
+    };
+    await this.assertUnique(ctx, v, { category: category.name, client: client.name });
+    let code: string;
+    if (textOf(input.code)) {
+      code = handCode(textOf(input.code), 'Product');
+      if (await this.taken(ctx, code, '^$')) throw new DomainError(`Product code ${code} is already used`, 409);
+    } else {
+      code = await this.codes.next(ctx, 'product', (c, same) => this.taken(ctx, c, same), { CAT: category.code });
+    }
+    const [row] = await ctx.tx.insert(products).values({ tenantId: ctx.tenantId, code, ...v, rate: v.rate === null ? null : String(v.rate), createdBy: ctx.userId })
+      .returning({ id: products.id });
+    await this.audit.record(ctx, {
+      docType: 'PRODUCT', docId: row.id, action: 'create',
+      changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }, { field: 'categoryId', from: null, to: category.id }, { field: 'clientId', from: null, to: client.id }],
+    });
+    return this.get(ctx, row.id);
+  }
+
+  /**
+   * An edit. A rate or GSM changed from one value above 0 to another needs its reason; made here it takes effect
+   * today, agreed on an order document (origin) from that document's date. The first rate or GSM needs no reason.
+   */
+  async update(ctx: Ctx, id: string, input: ProductUpdate, origin: ChangeOrigin = {}) {
+    const source: ChangeSource = origin.source ?? 'product_master';
+    if (!CHANGE_SOURCES.includes(source)) throw new DomainError(`Unknown source of a product change: ${source}`, 422);
+    const before = await this.get(ctx, id);
+    if (textOf(input.code) && textOf(input.code).toUpperCase() !== before.code) throw new DomainError('A product\'s code can\'t change', 422);
+    if (input.categoryId !== undefined && idOf(input.categoryId, 'category') !== before.categoryId) {
+      throw new DomainError(`A product's category can't change: its code ${before.code} carries it. Make a new product in the other category`, 422);
+    }
+    const name = input.name === undefined ? before.name : masterName(input.name, 'A product');
+    const client = input.clientId !== undefined && idOf(input.clientId, 'client') !== before.clientId ? await this.activeClient(ctx, input.clientId) : null;
+    const v = {
+      name, clientId: client?.id ?? before.clientId,
+      gsm: input.gsm === undefined ? before.gsm : checkGsm(input.gsm),
+      // The size is checked against the category when it is given (a category may have changed its measures since)
+      size: input.size === undefined ? before.size : parseSize(input.size, before.category.sizeDimensions),
+      artwork: input.artwork === undefined ? before.artwork : optionalText(input.artwork, 'Artwork', 200),
+      rate: input.rate === undefined ? before.rate : checkRate(input.rate),
+    };
+    if (name.toLowerCase() !== before.name.toLowerCase() || v.clientId !== before.clientId) {
+      await this.assertUnique(ctx, { ...v, categoryId: before.categoryId }, { category: before.category.name, client: client?.name ?? before.client.name }, id);
+    }
+
+    // A real change of rate or GSM: why, from when, made where (kept with the change even when the words are the same)
+    const forced: FieldChange[] = [];
+    const tracked = { ...before };
+    const today = isRealChange(before.rate, v.rate) || isRealChange(before.gsm, v.gsm) ? await this.today(ctx) : '';
+    const rateChange = isRealChange(before.rate, v.rate) ? {
+      rateChangeReason: checkRateReason(input.rateChangeReason), rateEffectiveDate: effectiveDate(input.rateEffectiveDate, source, today, 'rate'),
+      rateChangeSource: source, rateChangeRef: optionalText(origin.ref, 'Reference', 50),
+    } : null;
+    const gsmChange = isRealChange(before.gsm, v.gsm) ? {
+      gsmChangeReason: checkGsmReason(input.gsmChangeReason), gsmEffectiveDate: effectiveDate(input.gsmEffectiveDate, source, today, 'GSM'),
+      gsmChangeSource: source, gsmChangeRef: optionalText(origin.ref, 'Reference', 50),
+    } : null;
+    for (const change of [rateChange, gsmChange]) {
+      if (!change) continue;
+      for (const [field, to] of Object.entries(change)) forced.push({ field, from: tracked[field as keyof typeof tracked] ?? null, to });
+    }
+    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate']), ...forced];
+    if (!changes.length) return before;
+    await ctx.tx.update(products).set({ ...v, rate: v.rate === null ? null : String(v.rate), ...(rateChange ?? {}), ...(gsmChange ?? {}), updatedAt: new Date() })
+      .where(eq(products.id, id));
+    await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    if (rateChange) {
+      await this.outbox.publish(ctx, { type: PRODUCT_RATE_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.rate, to: v.rate, reason: rateChange.rateChangeReason, effectiveDate: rateChange.rateEffectiveDate, source, ref: rateChange.rateChangeRef } });
+    }
+    if (gsmChange) {
+      await this.outbox.publish(ctx, { type: PRODUCT_GSM_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.gsm, to: v.gsm, reason: gsmChange.gsmChangeReason, effectiveDate: gsmChange.gsmEffectiveDate, source, ref: gsmChange.gsmChangeRef } });
+    }
+    return this.get(ctx, id);
+  }
+
+  /** Active (1) or inactive (0): an inactive product stays on old documents but can't be chosen on new ones */
+  async setStatus(ctx: Ctx, id: string, status: unknown, reason?: string) {
+    const to = statusOf(status);
+    const before = await this.get(ctx, id);
+    if (before.status === to) return before;
+    if (to === 1) {
+      await this.activeCategory(ctx, before.categoryId);
+      await this.activeClient(ctx, before.clientId);
+      await this.assertUnique(ctx, before, { category: before.category.name, client: before.client.name }, id);
+    }
+    await ctx.tx.update(products).set({ status: to, updatedAt: new Date() }).where(eq(products.id, id));
+    await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  async get(ctx: Ctx, id: string) {
+    const [row] = await ctx.tx.select({
+      p: products,
+      category: { id: categories.id, code: categories.code, name: categories.name, sizeDimensions: categories.sizeDimensions, status: categories.status },
+      client: { id: clients.id, code: clients.code, name: clients.name, status: clients.status },
+    }).from(products)
+      .innerJoin(categories, eq(categories.id, products.categoryId))
+      .innerJoin(clients, eq(clients.id, products.clientId))
+      .where(eq(products.id, id)).limit(1);
+    if (!row) throw new DomainError('Product not found', 404);
+    const { tenantId: _t, createdBy: _c, rate, ...rest } = row.p;
+    return { ...rest, rate: n(rate), category: { ...row.category, sizeDimensions: row.category.sizeDimensions as 2 | 3 }, client: row.client };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; categoryId?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const q = textOf(query.q);
+    const where = and(
+      query.status === 'all' ? undefined : eq(products.status, query.status === '0' ? 0 : 1),
+      query.clientId ? eq(products.clientId, idOf(query.clientId, 'client')) : undefined,
+      query.categoryId ? eq(products.categoryId, idOf(query.categoryId, 'category')) : undefined,
+      q ? or(ilike(products.code, `%${q}%`), ilike(products.name, `%${q}%`), ilike(products.artwork, `%${q}%`)) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: products.id, code: products.code, name: products.name, categoryId: products.categoryId, categoryName: categories.name,
+      clientId: products.clientId, clientName: clients.name, gsm: products.gsm, size: products.size, rate: products.rate, status: products.status,
+    }).from(products)
+      .innerJoin(categories, eq(categories.id, products.categoryId))
+      .innerJoin(clients, eq(clients.id, products.clientId))
+      .where(where).orderBy(asc(products.name), asc(products.code)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(products).where(where);
+    return paged(rows.map((r) => ({ ...r, rate: n(r.rate) })), total, paging);
+  }
+
+  /**
+   * Rate and GSM changes (from one value to another) of every product or one, newest first, from the change documents:
+   * what it was, what it became, why, from when, made where, by whom
+   */
+  async rateHistory(ctx: Ctx, query: { productId?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const productId = query.productId ? idOf(query.productId, 'product') : null;
+    const where = sql`${changeLog.docType} = 'PRODUCT' and ${changeLog.action} = 'update'
+      ${productId ? sql`and ${changeLog.docId} = ${productId}` : sql``}
+      and exists (select 1 from jsonb_array_elements(${changeLog.changes}) e
+                  where e->>'field' in ('rate', 'gsm') and jsonb_typeof(e->'from') = 'number' and jsonb_typeof(e->'to') = 'number')`;
+    const rows = await ctx.tx.select({
+      productId: changeLog.docId, code: products.code, name: products.name, changes: changeLog.changes, userId: changeLog.userId, at: changeLog.at,
+    }).from(changeLog).innerJoin(products, eq(products.id, changeLog.docId)).where(where)
+      .orderBy(sql`${changeLog.seq} desc`).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(changeLog).where(where);
+    const pick = (changes: FieldChange[], field: string) => changes.find((c) => c.field === field);
+    const figure = (changes: FieldChange[], what: 'rate' | 'gsm') => {
+      const c = pick(changes, what);
+      if (!c || typeof c.from !== 'number' || typeof c.to !== 'number') return null;
+      return {
+        from: c.from, to: c.to, reason: pick(changes, `${what}ChangeReason`)?.to ?? null, effectiveDate: pick(changes, `${what}EffectiveDate`)?.to ?? null,
+        source: pick(changes, `${what}ChangeSource`)?.to ?? null, ref: pick(changes, `${what}ChangeRef`)?.to ?? null,
+      };
+    };
+    return paged(rows.map((r) => {
+      const changes = r.changes as FieldChange[];
+      return { productId: r.productId, code: r.code, name: r.name, at: r.at, userId: r.userId, rate: figure(changes, 'rate'), gsm: figure(changes, 'gsm') };
+    }), total, paging);
+  }
+}
