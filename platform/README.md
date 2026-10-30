@@ -40,8 +40,9 @@ document's transaction: no duplicates, no gaps); the document registry, lifecycl
 change documents; business events through the outbox with retries; settings by tenant / company / plant; role
 assignments limited to a company or plant; approval rules by document type, organisation and amount.
 
-Users admin built: users (a temporary password shown once to the administrator and a welcome link for the mailer in
-the event USER.password_link, changed at the first login; edited; deactivated, never deleted, which ends their sessions
+Users admin built: users (a temporary password shown once to the administrator, changed at the first login, never
+emailed or stored as it is; a welcome email, event USER.welcome, with a one-time link to set their own password, owner
+decision 2026-10-30; edited; deactivated, never deleted, which ends their sessions
 and links; a temporary password set again by an administrator; sessions seen and ended; roles for the whole tenant, a
 company or a plant; their own extra rights for the whole tenant and revoked rights taken from every role, as the current
 app's user form, PUT /admin/users/:id/permissions); roles with rights from the catalogue (GET /admin/permissions; a test reads the code and fails on a
@@ -51,7 +52,7 @@ checks); a role, or a right on a role, is given only by someone who holds it the
 the role; departments and designations (one per name). Sign-in: sessions per device (logout ends their tokens at once,
 logout everywhere, a refresh token replaced at every refresh and a copied one ending its session), the lock-out on
 failed logins and password links (settings auth.*), the first-login change, your own change, a forgotten password by a
-one-time hashed link (the same answer whether or not the account exists); impersonation (user_impersonate, for
+one-time hashed link emailed (USER.password_reset; the same answer whether or not the account exists); impersonation (user_impersonate, for
 auth.impersonation_minutes, never of someone with a right the administrator lacks; every change meanwhile names the
 administrator). Who changed what (the current app's Audit Logs, read only, from the change documents above): the right
 deletelogs_read (that screen's) for your own changes, audit_read for the whole tenant for everyone's, the counts and a
@@ -220,12 +221,18 @@ kept append-only: accepted goods usable and received on the PO (line and PO stat
 in the plant's quarantine (batch QC-<GRN>) and into a draft purchase return priced at the PO line's value with the PO's
 GST. The return: the manager's review first (keep: usable at the value it entered, received on the PO; retest: only
 before sending, recorded by an inspector; scrap: written off, the PO line closed short, so the MR needs it again);
-sent by hand; the supplier's decision, for the whole return or split per line: replacement (stays open on the PO,
+sent to the supplier by email (the default: the current app's return notice to the supplier master's email, without
+its choice link, owner decision 2026-10-30: the supplier answers us and staff record its choice) or recorded as sent by
+hand; emailed again (POST /admin/purchase-returns/:id/resend); a review after sending tells the supplier what it is
+(no longer) asked to take back, where the notice reached it; the supplier's decision, for the whole return or split
+per line: replacement (stays open on the PO,
 later deliveries replace it counting last) and / or debit note (the PO line closed short, a debit note at the receipt
 values, a new re-order MR for the job pointing at the original MR line, which is never edited: what a re-order covers
 is derived); the goods back out of blocked stock once; finished (closed) when the goods are back with the supplier,
-the debit note is settled and the replacements are in, or when nothing is left to return. A PO hold stops only
-sending and new receipts. No manual debit notes.
+the debit note is settled and the replacements are in, or when nothing is left to return. The supplier is reminded of
+a replacement by hand (POST /admin/purchase-returns/:id/remind: only while it is awaited, not while the PO is on hold,
+not again within 10 minutes; "Overdue" after the promised date). A PO hold stops only sending and new receipts. No
+manual debit notes.
 
 Owner decisions of 2026-10-30, built: an MR is fulfilled by itself once every approved line is issued (SAP: final
 issue) and may be closed by hand with a reason while no RFQ / PO for it is open, so its Job Card can complete; a
@@ -320,8 +327,11 @@ logo from its record and the setting `company.letterhead`), with the current app
 | `RFQ.supplier_quoted` / `_declined` | alert (`rfq_response_alert`) | the buyer, `mail.alert_emails.purchase` |
 | `PO.send`, `PO.resend` (`POST /admin/purchase-orders/:id/resend`) | the PO with its PDF and CC, or WhatsApp `po_order` (the email when WhatsApp can't reach it) (`po_order`) | the supplier |
 | `PO.hold` / `PO.resume` / `PO.hold_reminder` / `PO.cancel` | `po_hold_notice` / `po_resume_notice` / `po_hold_reminder` / `po_cancel_notice` | where the PO reached it |
+| `PR.send` (via `email`), `PR.resend` (`POST /admin/purchase-returns/:id/resend`, purchaseReturn_update) | the return notice, no link (`purchase_return`) | the supplier's email (the master's, else its contact's) |
+| `PR.reviewed` (a sent return reviewed) | the notice with what changed (`purchase_return_update`) | where the notice reached the supplier |
+| `PR.replacement_reminder` (`POST /admin/purchase-returns/:id/remind`, purchaseReturn_update) | due / overdue, no link (`return_replacement_reminder`); not sent once the return no longer waits for it | the supplier's email |
 | `DN.create` | the debit note (`debit_note`) | the supplier |
-| `USER.welcome` `{ userId, password }`, `USER.password_reset` `{ userId, resetPath }` | `welcome`, `password_reset` | the user (no publisher on the platform yet) |
+| `USER.welcome`, `USER.password_reset` `{ userId, linkPath, expiresAt, validMinutes }` (a user created; forgot password) | `welcome` with a "Set your password" link, `password_reset`; never a password; not sent once the link was used or replaced | the user |
 | `AW.*`, `PS.*` | ArtWork and process-step links, reminders, decisions | as the current app |
 
 Each message is one row of `outbound_messages` (queued → sent, failed, or skipped with the reason) and is sent by its

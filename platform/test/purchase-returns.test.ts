@@ -1,11 +1,11 @@
 /**
  * Purchase returns on the database, after a QC rejected goods: the manager's review before the supplier's decision
  * (keep: blocked → usable at the value it entered and received on the PO; retest: only before sending, recorded by an
- * inspector; scrap: written off and the PO line closed short, so the need goes back to the MR); sent by hand; the
- * supplier's one decision: replacement (stays open on the PO, the next deliveries replace it counting last, the return
- * closes when it is in) or debit note (PO line closed short, a debit note at the receipt values, a new re-order MR
- * pointing at the original MR line, which is never edited: its cover is derived); dispatch out of blocked stock once;
- * the settled debit note closes the return. The QC result never changes; two decisions at once: one wins.
+ * inspector; scrap: written off and the PO line closed short, so the need goes back to the MR); sent by hand (by
+ * email: mailer.test.ts); the supplier's one decision: replacement (stays open on the PO, the next deliveries replace
+ * it counting last, the return closes when it is in) or debit note (PO line closed short, a debit note at the receipt
+ * values, a new re-order MR pointing at the original MR line, which is never edited: its cover is derived); dispatch
+ * out of blocked stock once; the settled debit note closes the return. The QC result never changes; two decisions at once: one wins.
  */
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
@@ -56,7 +56,8 @@ const rejected = async () => {
 const get = (id: string) => s.inT((ctx) => returns().get(ctx, id));
 const review = (id: string, input: { lines?: ReviewLineInput[]; note?: string }, by = 'mohan') => s.inT(async (ctx) => returns().review(ctx, await s.who(by), id, input), by);
 const retest = (id: string, input: { lines?: { lineId: string; passed?: number; failed?: number }[]; note?: string }, by = 'qadir') => s.inT(async (ctx) => returns().retestResult(ctx, await s.who(by), id, input), by);
-const send = (id: string) => s.inT(async (ctx) => returns().send(ctx, await s.who('mohan'), id), 'mohan');
+/** Recorded as sent by hand (the emails: mailer.test.ts) */
+const send = (id: string) => s.inT(async (ctx) => returns().send(ctx, await s.who('mohan'), id, { via: 'manual' }), 'mohan');
 const decide = (id: string, decision: string, extra: { promisedDate?: string; remarks?: string } = {}) => s.inT(async (ctx) => returns().decide(ctx, await s.who('mohan'), id, { decision, ...extra }), 'mohan');
 const dispatch = (id: string, input = {}) => s.inT(async (ctx) => returns().dispatch(ctx, await s.who('mohan'), id, input), 'mohan');
 const poOf = (id: string) => s.inT((ctx) => app.get(PoService).get(ctx, id));
@@ -278,14 +279,18 @@ describe('the supplier\'s decision', () => {
     expect(await mrFigures(mr.id)).toEqual([[0, 20], [0, 0]]);
   });
 
-  test('over HTTP, each step its own right: send and dispatch purchaseReturn_update, the decision purchaseReturn_resolve, the retest grn_qc, settling debitNote_settle', async () => {
+  test('over HTTP, each step its own right: send, email again, remind and dispatch purchaseReturn_update, the decision purchaseReturn_resolve, the retest grn_qc, settling debitNote_settle', async () => {
     const { pr } = await rejected();
     const post = (name: string, path: string, body: object = {}) => http().post(`/admin/purchase-returns/${pr.id}/${path}`).set(as(name)).send(body);
     expect((await post('qadir', 'send')).body.message).toBe('You do not have the right to do this (purchaseReturn_update)');
     expect((await post('mohan', 'retest-result', { lines: [] })).body.message).toBe('You do not have the right to do this (grn_qc)');
-    const sent = await post('mohan', 'send', { via: 'email' });
-    expect([sent.status, sent.body.message]).toEqual([422, 'A return is recorded as sent by hand (manual) for now']);
-    expect((await post('mohan', 'send')).body.data.status).toBe('sent');
+    expect((await post('mohan', 'send', { via: 'fax' })).body.message).toBe('Send the return by email, or record it as sent by hand (manual)');
+    // By email (the default) only to a supplier with an email address
+    expect((await post('mohan', 'send')).body).toEqual({ status: false, message: 'Gujarat Board House has no email address in the supplier master' });
+    expect((await post('mohan', 'send', { via: 'manual' })).body.data.status).toBe('sent');
+    expect((await post('mohan', 'resend')).body.message).toBe('Gujarat Board House has no email address in the supplier master');
+    expect((await post('qadir', 'remind')).body.message).toBe('You do not have the right to do this (purchaseReturn_update)');
+    expect((await post('mohan', 'remind')).body.message).toBe(`${pr.number} is not waiting for a replacement`);
     expect((await post('kavya', 'decision', { decision: 'debit_note' })).status).toBe(403);
     const decided = await post('mohan', 'decision', { decision: 'debit_note' });
     expect([decided.status, decided.body.message, decided.body.data.purchaseReturn.status]).toEqual([201, 'Decision recorded', 'debit_note_raised']);
