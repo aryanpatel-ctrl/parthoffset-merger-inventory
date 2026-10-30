@@ -3,9 +3,12 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { EnvelopeExceptionFilter } from './common/http';
 import { loadEnv } from './config/env';
+import { requestScope } from './core/request/request-context';
 
 export const createApp = async (env = loadEnv()) => {
   const app = await NestFactory.create(AppModule.forRoot(env), { logger: env.NODE_ENV === 'test' ? ['error'] : ['log', 'warn', 'error'] });
+  // Each request's own store (the impersonating administrator, for the change log), before any route
+  app.use(requestScope);
   app.useGlobalFilters(new EnvelopeExceptionFilter());
   app.enableShutdownHooks();
   return app;

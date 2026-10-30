@@ -60,8 +60,16 @@ export const changeLog = pgTable('change_log', {
   changes: jsonb('changes').notNull().default(sql`'[]'::jsonb`),
   reason: text('reason'),
   userId: uuid('user_id'),
+  // The administrator who made the change while acting as user_id (impersonation): set by the transaction
+  // (DbService.forTenant from the signed-in session), never by the code that records the change
+  impersonatedBy: uuid('impersonated_by').default(sql`nullif(current_setting('app.impersonator_id', true), '')::uuid`),
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [index('change_log_doc').on(t.tenantId, t.docId, t.at)]);
+}, (t) => [
+  index('change_log_doc').on(t.tenantId, t.docId, t.at),
+  // Who changed what: by user, by document type (the audit views)
+  index('change_log_user').on(t.tenantId, t.userId, t.seq),
+  index('change_log_type').on(t.tenantId, t.docType, t.seq),
+]);
 
 /**
  * Number ranges (SAP: number range objects; Dynamics 365: number sequences). A pattern per document type, for one

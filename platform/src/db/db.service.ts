@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { ENV, Env } from '../config/env';
+import { requestContext } from '../core/request/request-context';
 import * as schema from './schema';
 
 export type Db = NodePgDatabase<typeof schema>;
@@ -36,11 +37,16 @@ export class DbService implements OnModuleDestroy {
     this.db = drizzle(this.pool, { schema });
   }
 
-  /** Runs `work` in one transaction that sees and writes only this company's rows */
+  /**
+   * Runs `work` in one transaction that sees and writes only this company's rows. During an impersonation the
+   * transaction also knows the administrator acting (app.impersonator_id), which the change log records.
+   */
   forTenant<T>(tenantId: string, work: (tx: Tx) => Promise<T>): Promise<T> {
+    // Read before waiting for a connection: the request's own, never another's
+    const impersonator = requestContext.getStore()?.impersonatorId ?? '';
     return this.db.transaction(async (tx) => {
-      // is_local = true: the setting ends with the transaction, so a pooled connection never carries it to the next request
-      await tx.execute(sql`select set_config('app.tenant_id', ${tenantId}, true)`);
+      // is_local = true: the settings end with the transaction, so a pooled connection never carries them to the next request
+      await tx.execute(sql`select set_config('app.tenant_id', ${tenantId}, true), set_config('app.impersonator_id', ${impersonator}, true)`);
       return work(tx);
     });
   }
