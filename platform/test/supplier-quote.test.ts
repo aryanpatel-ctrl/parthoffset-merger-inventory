@@ -40,8 +40,8 @@ afterAll(async () => { await app.close(); await owner.end(); });
 beforeEach(async () => {
   s = await buyingSetup(app, owner, http);
   // Shree Paper Mart has a company email; Gujarat Board House only its contact person's
-  await owner.query(`update suppliers set email = 'sales@shree.example' where id = $1`, [s.t.mumbai]);
-  await owner.query(`update suppliers set contact_email = 'desk@gbh.example' where id = $1`, [s.t.local]);
+  await owner.query(`update suppliers set email = 'patelaryan2707+sales-shree-example@gmail.com' where id = $1`, [s.t.mumbai]);
+  await owner.query(`update suppliers set contact_email = 'hetnpatel2004+desk-gbh-example@gmail.com' where id = $1`, [s.t.local]);
 });
 
 const rfqs = () => app.get(RfqService);
@@ -60,7 +60,7 @@ describe('quote links', () => {
   test('sent: one link per invited supplier, kept only as a hash, in the answer and the mailer\'s event; the buyer sees each link', async () => {
     const { rfq, links } = await s.sentRfq();
     const until = linkExpiry(inDays(5), 30, 'Asia/Kolkata').toISOString();
-    expect(links.map((l) => [l.supplierName, l.email, l.expiresAt])).toEqual([['Gujarat Board House', 'desk@gbh.example', until], ['Shree Paper Mart', 'sales@shree.example', until]]);
+    expect(links.map((l) => [l.supplierName, l.email, l.expiresAt])).toEqual([['Gujarat Board House', 'hetnpatel2004+desk-gbh-example@gmail.com', until], ['Shree Paper Mart', 'patelaryan2707+sales-shree-example@gmail.com', until]]);
     for (const l of links) expect(l.linkPath).toMatch(/^\/public\/supplier-quote\/acme\/[0-9a-f]{64}$/);
     const rows = (await owner.query('select * from rfq_supplier_links')).rows;
     expect(rows.map((r) => r.token_hash).sort()).toEqual(links.map((l) => hashOf(tokenOf(l))).sort());
@@ -74,7 +74,7 @@ describe('quote links', () => {
       lines: [{ lineNo: 1, itemName: PAPER, specification: '', quantity: 3000, uom: 'Sheets' }, { lineNo: 2, itemName: 'Process Cyan', quantity: 5, uom: 'Kg' }],
     });
     expect(rfq.suppliers.map((x) => [x.name, x.link?.status, x.link?.sentTimes, x.link?.email, x.link?.openedAt])).toEqual([
-      ['Gujarat Board House', 'active', 1, 'desk@gbh.example', null], ['Shree Paper Mart', 'active', 1, 'sales@shree.example', null],
+      ['Gujarat Board House', 'active', 1, 'hetnpatel2004+desk-gbh-example@gmail.com', null], ['Shree Paper Mart', 'active', 1, 'patelaryan2707+sales-shree-example@gmail.com', null],
     ]);
   });
 
@@ -89,7 +89,7 @@ describe('quote links', () => {
     expect((await page(linkOf(links, s.t.mumbai))).body).toEqual(NOT_VALID);
     expect(await linkRow(linkOf(links, s.t.mumbai))).toMatchObject({ revoked_reason: 'withdrawn' });
     const [told] = await events('RFQ.supplier_withdrawn');
-    expect(told).toMatchObject({ number: rfq.number, supplierName: 'Shree Paper Mart', email: 'sales@shree.example', notifySupplier: true });
+    expect(told).toMatchObject({ number: rfq.number, supplierName: 'Shree Paper Mart', email: 'patelaryan2707+sales-shree-example@gmail.com', notifySupplier: true });
     expect(JSON.stringify(told)).not.toContain('cheaper');
 
     // Added back after the deadline passed: a new deadline, every live link follows it
@@ -236,7 +236,7 @@ describe('the supplier\'s page', () => {
     expect(q).toMatchObject({ number, source: 'supplier_link', contactName: 'Sales desk', landedAmount: 27000, gstCreditable: true });
     expect((await owner.query('select link_id, created_by from quotes where id = $1', [q.id])).rows[0]).toEqual({ link_id: (await linkRow(token)).id, created_by: null });
     expect(await events('RFQ.supplier_quoted')).toEqual([expect.objectContaining({
-      number: rfq.number, supplierName: 'Shree Paper Mart', quoteNumber: number, revision: 1, totalAmount: 30240, contactName: 'Sales desk', notifyInternal: true, confirmTo: 'sales@shree.example',
+      number: rfq.number, supplierName: 'Shree Paper Mart', quoteNumber: number, revision: 1, totalAmount: 30240, contactName: 'Sales desk', notifyInternal: true, confirmTo: 'patelaryan2707+sales-shree-example@gmail.com',
     })]);
 
     // Its next quote is the revision of the same quote; the buyer's too

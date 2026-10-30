@@ -58,9 +58,9 @@ export const answer = (res) => ({ status: res.status, message: res.body?.message
 export const absent = (why) => ({ notOnPlatform: why });
 
 const SUPPLIERS = {
-  local: { name: 'Parity Papers Ahmedabad', gstRegistrationType: 'registered', gstin: gstin('24AAACP1234A1Z'), state: 'Gujarat', city: 'Ahmedabad', email: 'papers.ahmedabad@example.com', phone: '9876500001' },
-  outside: { name: 'Parity Mills Mumbai', gstRegistrationType: 'registered', gstin: gstin('27AAACM5678B1Z'), state: 'Maharashtra', city: 'Mumbai', email: 'mills.mumbai@example.com', phone: '9876500002' },
-  small: { name: 'Parity Traders Vadodara', gstRegistrationType: 'unregistered', state: 'Gujarat', city: 'Vadodara', email: 'traders.vadodara@example.com', phone: '9876500003' },
+  local: { name: 'Parity Papers Ahmedabad', gstRegistrationType: 'registered', gstin: gstin('24AAACP1234A1Z'), state: 'Gujarat', city: 'Ahmedabad', email: 'patelaryan2707+papers-ahmedabad-example-com@gmail.com', phone: '9876500001' },
+  outside: { name: 'Parity Mills Mumbai', gstRegistrationType: 'registered', gstin: gstin('27AAACM5678B1Z'), state: 'Maharashtra', city: 'Mumbai', email: 'patelaryan2707+mills-mumbai-example-com@gmail.com', phone: '9876500002' },
+  small: { name: 'Parity Traders Vadodara', gstRegistrationType: 'unregistered', state: 'Gujarat', city: 'Vadodara', email: 'patelaryan2707+traders-vadodara-example-com@gmail.com', phone: '9876500003' },
 };
 
 /** Item id → item type, for the RFQ worklist rows (ids are UUIDs: one map serves every scenario) */
@@ -78,7 +78,7 @@ export const masters = async (t) => {
   const category = await api.ok.post('/categories', { name: 'Box', paperTypeIds: [paperType.id] });
   const orderMode = rowsOf(await api.ok.get('/order-modes?limit=50')).find((o) => o.name === 'EMail');
   const client = await api.ok.post('/clients', {
-    name: 'Parity Pharma Pvt Ltd', email: 'parity.pharma@example.com',
+    name: 'Parity Pharma Pvt Ltd', email: 'hetnpatel2004+parity-pharma-example-com@gmail.com',
     addresses: [{ kind: 'office', address: 'Ahmedabad', state: 'Gujarat', city: 'Ahmedabad', district: 'Ahmedabad', pincode: '380001' }],
   });
   const product = await api.ok.post('/products', { name: 'Parity 500 mg Carton', categoryId: category.id, clientId: client.id, gsm: 300, rate: 12.5, size: '125 x 60 x 70' });

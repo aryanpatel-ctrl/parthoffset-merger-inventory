@@ -35,7 +35,7 @@ const gstin = (first14: string) => first14 + gstinCheckChar(first14);
 const SUN_GSTIN = '27AAPFU0939F1ZV';
 const office = { kind: 'office', address: '17 B Mahal Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093', contactName: 'Asha Rao', contactPhone: '+91 98200 11111' };
 const factory = { kind: 'factory', name: 'Halol unit', address: 'Plot 25, GIDC', state: 'Gujarat', city: 'Halol', district: 'Panchmahal', pincode: '389350' };
-const sun = { name: 'Sun Pharma Ltd', gstin: SUN_GSTIN, email: 'Purchase@SunPharma.example', phone: '+91 22 4324 4324', addresses: [office] };
+const sun = { name: 'Sun Pharma Ltd', gstin: SUN_GSTIN, email: 'HetnPatel2004+Purchase-SunPharma-Example@gmail.com', phone: '+91 22 4324 4324', addresses: [office] };
 const today = () => localToday('Asia/Kolkata');
 const inTenant = <T>(id: string, work: Parameters<DbService['inContext']>[1]) => app.get(DbService).inContext({ tenantId: id }, work) as Promise<T>;
 const changesOf = async (id: string) => (await as(admin).get(`/documents/${id}/changes`)).body.data
@@ -183,12 +183,12 @@ describe('clients', () => {
 
   test('GST details from the GSTIN, a typing mistake caught; a GSTIN or email another active client has is saved with a warning naming it (SAP duplicate check)', async () => {
     const c = (await as(sales).post('/clients', sun)).body.data;
-    expect(c).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'registered', gstin: SUN_GSTIN, pan: 'AAPFU0939F', stateCode: '27', email: 'purchase@sunpharma.example' });
+    expect(c).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'registered', gstin: SUN_GSTIN, pan: 'AAPFU0939F', stateCode: '27', email: 'hetnpatel2004+purchase-sunpharma-example@gmail.com' });
     const refused = async (body: object) => { const r = await as(sales).post('/clients', body); return [r.status, r.body.message]; };
     expect(await refused({ name: 'Other', gstin: '27AAPFU0939F1ZW' })).toEqual([422, 'GSTIN 27AAPFU0939F1ZW has a wrong check character: check it for a typing mistake']);
     // The form asks while typing
-    expect((await as(sales).get('/clients/duplicates?email=PURCHASE@sunpharma.example')).body.data).toEqual({ warnings: ['Email purchase@sunpharma.example is also client CLI0001 (Sun Pharma Ltd)'] });
-    expect((await as(sales).get(`/clients/duplicates?email=purchase@sunpharma.example&exceptId=${c.id}`)).body.data).toEqual({ warnings: [] });
+    expect((await as(sales).get(`/clients/duplicates?email=${encodeURIComponent('HETNPATEL2004+purchase-sunpharma-example@gmail.com')}`)).body.data).toEqual({ warnings: ['Email hetnpatel2004+purchase-sunpharma-example@gmail.com is also client CLI0001 (Sun Pharma Ltd)'] });
+    expect((await as(sales).get(`/clients/duplicates?email=${encodeURIComponent('hetnpatel2004+purchase-sunpharma-example@gmail.com')}&exceptId=${c.id}`)).body.data).toEqual({ warnings: [] });
     expect(await refused({ name: 'Other', email: 'not-an-email' })).toEqual([422, 'Not a valid email: not-an-email']);
     expect(await refused({ name: 'Other', phone: 'call me' })).toEqual([422, 'Not a valid phone: call me']);
     expect(await refused({ name: 'Other', gstRegistrationType: 'sez' })).toEqual([422, 'A sez client needs its GSTIN']);
@@ -197,21 +197,21 @@ describe('clients', () => {
       .toMatchObject({ code: 'CLI0002', gstRegistrationType: 'overseas', taxId: 'DE811569869', addresses: [{ country: 'Germany', state: null }] });
 
     // A second client with the same GSTIN (another division of the company): allowed, and found by its GSTIN
-    const division = (await as(sales).post('/clients', { ...sun, name: 'Sun Pharma Ltd (OTC division)', email: 'otc@sunpharma.example' })).body.data;
+    const division = (await as(sales).post('/clients', { ...sun, name: 'Sun Pharma Ltd (OTC division)', email: 'hetnpatel2004+otc-sunpharma-example@gmail.com' })).body.data;
     expect([division.code, division.gstin, division.warnings]).toEqual(['CLI0003', SUN_GSTIN, [`GSTIN ${SUN_GSTIN} is also client CLI0001 (Sun Pharma Ltd)`]]);
     expect((await as(sales).get(`/clients?q=${SUN_GSTIN}`)).body.data.data.map((x: { code: string }) => x.code)).toEqual(['CLI0001', 'CLI0003']);
 
     // An inactive client is no duplicate; made active again, it is warned about the clients that have its details now
     await as(admin).post(`/clients/${c.id}/status`, { status: 0, reason: 'company merged into Sun Pharma Industries' });
     const next = (await as(sales).post('/clients', { ...sun, name: 'Sun Pharma Industries' })).body.data;
-    expect([next.code, next.email, next.warnings]).toEqual(['CLI0004', 'purchase@sunpharma.example', [`GSTIN ${SUN_GSTIN} is also client CLI0003 (Sun Pharma Ltd (OTC division))`]]);
+    expect([next.code, next.email, next.warnings]).toEqual(['CLI0004', 'hetnpatel2004+purchase-sunpharma-example@gmail.com', [`GSTIN ${SUN_GSTIN} is also client CLI0003 (Sun Pharma Ltd (OTC division))`]]);
     const back = await as(admin).post(`/clients/${c.id}/status`, { status: 1 });
     expect([back.status, back.body.data.status, back.body.data.warnings]).toEqual([201, 1, [
       `GSTIN ${SUN_GSTIN} is also clients CLI0003 (Sun Pharma Ltd (OTC division)), CLI0004 (Sun Pharma Industries)`,
-      'Email purchase@sunpharma.example is also client CLI0004 (Sun Pharma Industries)',
+      'Email hetnpatel2004+purchase-sunpharma-example@gmail.com is also client CLI0004 (Sun Pharma Industries)',
     ]]);
     const other = gstin('24AAACA1234A1Z');
-    expect((await as(admin).patch(`/clients/${next.id}`, { gstin: other, email: 'buy@sunpharma.example' })).body.data).toMatchObject({ gstin: other, stateCode: '24', pan: 'AAACA1234A' });
+    expect((await as(admin).patch(`/clients/${next.id}`, { gstin: other, email: 'hetnpatel2004+buy-sunpharma-example@gmail.com' })).body.data).toMatchObject({ gstin: other, stateCode: '24', pan: 'AAACA1234A' });
     // With no registration type sent, removing the GSTIN makes the client unregistered, adding one registered
     expect((await as(admin).patch(`/clients/${next.id}`, { gstin: null })).body.data).toMatchObject({ gstRegistrationType: 'unregistered', gstin: null, pan: null, stateCode: null });
     expect((await as(admin).patch(`/clients/${next.id}`, { gstin: other })).body.data).toMatchObject({ gstRegistrationType: 'registered', pan: 'AAACA1234A' });
@@ -250,7 +250,7 @@ describe('clients', () => {
 
   test('rights: sales may read and make clients but not edit them; lists search code, name, GSTIN and email', async () => {
     const c = (await as(sales).post('/clients', { ...sun, addresses: [office] })).body.data;
-    await as(sales).post('/clients', { name: 'Zydus Lifesciences', email: 'buy@zydus.example', addresses: [factory] });
+    await as(sales).post('/clients', { name: 'Zydus Lifesciences', email: 'hetnpatel2004+buy-zydus-example@gmail.com', addresses: [factory] });
     await as(sales).post('/clients', { name: 'Alembic Ltd', addresses: [factory] });
     const edit = await as(sales).patch(`/clients/${c.id}`, { name: 'Sun' });
     expect([edit.status, edit.body.message]).toEqual([403, 'You do not have the right to do this (client_update)']);
@@ -258,7 +258,7 @@ describe('clients', () => {
     expect(page.data.map((x: { name: string }) => x.name)).toEqual(['Alembic Ltd', 'Sun Pharma Ltd']);
     expect(page.pagination).toEqual({ total: 3, page: 1, limit: 2, totalPages: 2, hasNextPage: true, hasPrevPage: false });
     expect((await as(sales).get('/clients?q=0939')).body.data.data.map((x: { code: string; city: string | null }) => [x.code, x.city])).toEqual([['CLI0001', 'Mumbai']]);
-    expect((await as(sales).get('/clients?q=zydus.example')).body.data.data.map((x: { name: string }) => x.name)).toEqual(['Zydus Lifesciences']);
+    expect((await as(sales).get('/clients?q=zydus-example')).body.data.data.map((x: { name: string }) => x.name)).toEqual(['Zydus Lifesciences']);
     expect((await as(sales).get(`/clients/${c.id}`)).body.data.addresses).toHaveLength(1);
   });
 });
