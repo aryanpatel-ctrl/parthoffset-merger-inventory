@@ -90,10 +90,11 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
     await inT(async (ctx) => mrs.sendForRfq(ctx, await who('meena'), mr.id), 'meena');
     return mr;
   };
-  /** That MR's two lines on an RFQ sent to both suppliers (net 30, deadline in 5 days) */
-  const sentRfq = async () => {
+  /** That MR's two lines on an RFQ sent to both suppliers (net 30, deadline in 5 days); paper asked in Sheets, or `paperIn` */
+  const sentRfq = async ({ paperIn }: { paperIn?: string } = {}) => {
     const mr = await approvedMr();
-    const made2 = await inT(async (ctx) => rfqs.create(ctx, { plantId: made.ahd, lines: mr.lines.map((l) => ({ mrLineId: l.id })), suppliers: [made.mumbai, made.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await who('nita')), 'nita');
+    const lines = mr.lines.map((l, i) => ({ mrLineId: l.id, ...(i === 0 && paperIn ? { uom: paperIn } : {}) }));
+    const made2 = await inT(async (ctx) => rfqs.create(ctx, { plantId: made.ahd, lines, suppliers: [made.mumbai, made.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await who('nita')), 'nita');
     await inT(async (ctx) => rfqs.send(ctx, made2.id, await who('nita')), 'nita');
     return { mr, rfq: await inT((ctx) => rfqs.get(ctx, made2.id)) };
   };
@@ -105,7 +106,8 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
    * paper only, 6 Ream at 4500, IGST (the ink stays with the MR). send: false leaves it a complete draft
    */
   const sentPo = async (supplier: 'local' | 'mumbai' = 'local', { send = true } = {}) => {
-    const { mr, rfq } = await sentRfq();
+    // Each supplier quotes in the unit the RFQ asks in: Shree Paper Mart sells by the Ream
+    const { mr, rfq } = await sentRfq({ paperIn: supplier === 'mumbai' ? 'Ream' : undefined });
     const [paper, ink] = rfq.lines;
     if (supplier === 'local') await quote(rfq.id, { supplierId: made.local, validUntil: inDays(10), discountPercent: 5, freightCharges: 500, lines: [{ rfqLineId: paper.id, rate: 9.2, gstPercent: 12 }, { rfqLineId: ink.id, rate: 800, gstPercent: 18 }] });
     else await quote(rfq.id, { supplierId: made.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, quantity: 6, uom: 'Ream', rate: 4500, gstPercent: 12 }] });

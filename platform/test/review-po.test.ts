@@ -33,11 +33,13 @@ beforeEach(async () => { s = await buyingSetup(app, owner, http); });
 
 const reviews = () => app.get(QuotationReviewService);
 const pos = () => app.get(PoService);
-const toReview = async () => {
-  const { mr, rfq } = await s.sentRfq();
+/** Both suppliers quote the paper in the unit the RFQ asks in: by the Sheet (9.00 and 9.20), or by the Ream (4500 and 4600) */
+const toReview = async (paperIn: 'Sheets' | 'Ream' = 'Sheets') => {
+  const { mr, rfq } = await s.sentRfq({ paperIn });
   const [paper, ink] = rfq.lines;
-  await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, quantity: 6, uom: 'Ream', rate: 4500, gstPercent: 12 }] });
-  await s.quote(rfq.id, { supplierId: s.t.local, validUntil: inDays(10), freightCharges: 500, lines: [{ rfqLineId: paper.id, rate: 9.2, gstPercent: 12 }, { rfqLineId: ink.id, rate: 800, gstPercent: 18 }] });
+  const [mumbaiRate, localRate] = paperIn === 'Ream' ? [4500, 4600] : [9, 9.2];
+  await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, rate: mumbaiRate, gstPercent: 12 }] });
+  await s.quote(rfq.id, { supplierId: s.t.local, validUntil: inDays(10), freightCharges: 500, lines: [{ rfqLineId: paper.id, rate: localRate, gstPercent: 12 }, { rfqLineId: ink.id, rate: 800, gstPercent: 18 }] });
   const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
   return { mr, rfq, review, paper, ink };
 };
@@ -65,10 +67,10 @@ describe('quotation review', () => {
     const made = await Promise.all(poIds.map((id) => s.inT((ctx) => pos().get(ctx, id))));
     const shree = made.find((p) => p.supplierId === s.t.mumbai) as (typeof made)[number];
     const gujarat = made.find((p) => p.supplierId === s.t.local) as (typeof made)[number];
-    // 2000 sheets by the Ream (as quoted): 4 Ream at 4500, IGST; terms from the RFQ, locked
+    // 2000 sheets at 9.00 (as quoted, by the Sheet), IGST; terms from the RFQ, locked
     // A draft has no number yet: "Draft PO" until it is sent (a dropped draft never uses one)
     expect(shree).toMatchObject({ number: null, label: 'Draft PO', status: 'draft', source: 'rfq', paymentTerms: 'net_30', termsLocked: true, isInterState: true, taxableAmount: 18000, igstAmount: 2160, totalAmount: 20160 });
-    expect(shree.lines.map((l) => [l.quantity, l.uom, l.quantityStock, l.rate, l.rateLocked])).toEqual([[4, 'Ream', 2000, 4500, true]]);
+    expect(shree.lines.map((l) => [l.quantity, l.uom, l.quantityStock, l.rate, l.rateLocked])).toEqual([[2000, 'Sheets', 2000, 9, true]]);
     // 1000 sheets at 9.20 + 5 kg ink at 800, CGST + SGST; of the quote's 500 freight its share of the quoted value
     // (13,200 of 31,600 = 208.86), as the current app
     expect(gujarat).toMatchObject({ isInterState: false, taxableAmount: 13200, cgstAmount: 912, sgstAmount: 912, freightCharges: 208.86, totalAmount: 15232.86 });
@@ -83,7 +85,7 @@ describe('quotation review', () => {
     expect(await refusal(s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, '')))).toBe(`A reason is required to send back ${review.number}`);
     await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, 'ask Shree to beat 9.00 a sheet'));
     expect((await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).status).toBe('sent');
-    await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, quantity: 6, uom: 'Ream', rate: 4400, gstPercent: 12 }] });
+    await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, rate: 8.8, gstPercent: 12 }] });
     const second = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     expect(second.number).toMatch(/^CS-\d{4}-0002$/);
     expect(second.comparison.lines[0].offers[0]).toMatchObject({ supplierName: 'Shree Paper Mart', taxablePerStockUnit: 8.8 });
@@ -100,8 +102,9 @@ describe('quotation review', () => {
 });
 
 describe('purchase orders', () => {
+  // Shree Paper Mart's paper by the Ream: 6 Ream at 4500
   const draftPo = async () => {
-    const { mr, review, paper } = await toReview();
+    const { mr, review, paper } = await toReview('Ream');
     await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
     const { poIds } = await sendForPo(review.id);
     return { mr, poId: poIds[0] };

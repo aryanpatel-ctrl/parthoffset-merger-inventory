@@ -20,7 +20,8 @@ const n = (v: string | null) => (v === null ? null : Number(v));
 
 export interface RfqInput {
   plantId?: string;
-  lines?: { mrLineId: string; quantity?: number }[];
+  /** quantity: in the item's stock unit; uom: the unit the suppliers quote in (default: the stock unit) */
+  lines?: { mrLineId: string; quantity?: number; uom?: string }[];
   suppliers?: string[];
   paymentTerms?: string | null;
   deliveryTerms?: string | null;
@@ -82,7 +83,13 @@ export class RfqService {
       const quantity = input.quantity ?? open;
       if (!(quantity > 0)) throw new DomainError(`${at}: nothing left to ask for ${where}`, 409);
       if (roundTo(quantity - open, 3) > 0) throw new DomainError(`${at}: ${where} still needs only ${open} (asked ${quantity})`, 422);
-      out.push({ lineNo: i + 1, mrLineId: row.line.id, mrId: mr.id, itemId: row.line.itemId, specification: row.line.specification, quantity });
+      // Asked in a unit the item converts (refused otherwise, with the item's units)
+      const [item] = await ctx.tx.select({ stockUom: items.stockUom }).from(items).where(eq(items.id, row.line.itemId));
+      const askedUom = input.uom ? unitOf(input.uom) : item.stockUom;
+      if (askedUom !== item.stockUom) {
+        await this.items.toStockUnits(ctx, row.line.itemId, 1, askedUom).catch((e: Error) => { throw e instanceof DomainError ? new DomainError(`${at}: ${e.message}`, 422) : e; });
+      }
+      out.push({ lineNo: i + 1, mrLineId: row.line.id, mrId: mr.id, itemId: row.line.itemId, specification: row.line.specification, quantity, askedUom });
     }
     return out;
   }
@@ -144,7 +151,7 @@ export class RfqService {
     }).where(eq(rfqs.id, rfqId));
     if (input.lines) {
       const lines = await this.lineValues(ctx, rfq.plantId, input.lines, rfqId);
-      changes.push({ field: 'lines', from: rfq.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity })), to: lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity })) });
+      changes.push({ field: 'lines', from: rfq.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity, uom: l.askedUom })), to: lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity, uom: l.askedUom })) });
       await ctx.tx.delete(rfqLines).where(eq(rfqLines.rfqId, rfqId));
       await ctx.tx.insert(rfqLines).values(lines.map(({ mrId: _m, ...l }) => ({ tenantId: ctx.tenantId, rfqId, ...l, quantity: String(l.quantity) })));
       for (const mrId of new Set(lines.map((l) => l.mrId))) await this.docs.link(ctx, { fromId: mrId, toId: rfqId, relation: 'quoted_in' });
@@ -230,8 +237,10 @@ export class RfqService {
       seen.add(line.id);
       if (!(typeof l.rate === 'number' && Number.isFinite(l.rate) && l.rate >= 0)) throw new DomainError(`${at}: the rate must be 0 or more`, 422);
       if (!(typeof l.gstPercent === 'number' && l.gstPercent >= 0 && l.gstPercent <= 100)) throw new DomainError(`${at}: the GST % is required (0 to 100)`, 422);
-      const uom = unitOf(l.uom || line.uom);
-      const quantity = l.quantity ?? (uom === line.uom ? line.quantity : undefined);
+      // In the unit the RFQ asks in, as every other supplier (the current app; SAP: the RFQ item's order unit)
+      const uom = unitOf(l.uom || line.askedUom);
+      if (uom !== line.askedUom) throw new DomainError(`${at}: ${rfq.number} asks in ${line.askedUom}: quote in ${line.askedUom} too (given ${uom})`, 422);
+      const quantity = l.quantity ?? line.askedQuantity;
       if (!(typeof quantity === 'number' && quantity > 0)) throw new DomainError(`${at}: the quantity is required in ${uom}`, 422);
       const inStock = roundTo(await this.items.toStockUnits(ctx, line.itemId, quantity, uom), UNITS[line.uom].decimals);
       if (roundTo(inStock - line.quantity, 3) > 0) throw new DomainError(`${at}: ${quantity} ${uom} is more than the ${line.quantity} ${line.uom} asked`, 422);
@@ -342,7 +351,11 @@ export class RfqService {
     return {
       id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: head.plantId, paymentTerms: head.paymentTerms,
       deliveryTerms: head.deliveryTerms, quoteDeadline: head.quoteDeadline, validityDays: head.validityDays, remarks: head.remarks, sentAt: head.sentAt,
-      lines: lines.map(({ line, itemName, uom }) => ({ id: line.id, lineNo: line.lineNo, mrLineId: line.mrLineId, itemId: line.itemId, itemName, uom, specification: line.specification, quantity: Number(line.quantity) })),
+      lines: await Promise.all(lines.map(async ({ line, itemName, uom }) => ({
+        id: line.id, lineNo: line.lineNo, mrLineId: line.mrLineId, itemId: line.itemId, itemName, uom, specification: line.specification, quantity: Number(line.quantity),
+        // What the suppliers are asked for, in the unit they quote in (6 Ream for 3000 Sheets)
+        askedUom: line.askedUom, askedQuantity: line.askedUom === uom ? Number(line.quantity) : roundTo(Number(line.quantity) / (await this.items.toStockUnits(ctx, line.itemId, 1, line.askedUom)), 3),
+      }))),
       suppliers: invited.map(({ s, name, code }) => ({ supplierId: s.supplierId, name, code, status: s.status, response: s.response, declineReason: s.declineReason, withdrawnReason: s.withdrawnReason })),
       quotes: qs.map((q) => ({
         id: q.id, supplierId: q.supplierId, supplierName: nameOf.get(q.supplierId) ?? '', revision: q.revision, status: q.status, validUntil: q.validUntil, paymentTerms: q.paymentTerms,

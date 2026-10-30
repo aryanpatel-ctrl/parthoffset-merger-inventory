@@ -169,6 +169,13 @@
       "when": 1793334551750,
       "tag": "0023_client_email_not_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1793336296286,
+      "tag": "0024_rfq_asked_unit",
+      "breakpoints": true
     }
   ]
 }

@@ -117,6 +117,9 @@ export const rfqLines = pgTable('rfq_lines', {
   specification: text('specification').notNull().default(''),
   // In the item's stock unit
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  // The unit the suppliers quote in (the stock unit, or one the item converts: Ream, Kg); every quote uses it
+  // (SAP: the RFQ item's order unit), so quotes compare like for like
+  askedUom: text('asked_uom').notNull(),
 }, (t) => [
   unique('rfq_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('rfq_lines_no').on(t.rfqId, t.lineNo),

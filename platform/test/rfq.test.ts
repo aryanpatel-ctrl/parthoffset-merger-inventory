@@ -98,9 +98,9 @@ const approvedMr = async (plantId = t.ahd, send = true) => {
   return mr;
 };
 const makeRfq = (input: Partial<RfqInput>) => inT(async (ctx) => rfqs.create(ctx, { plantId: t.ahd, ...input }, await who('nita')), 'nita');
-const sentRfq = async () => {
+const sentRfq = async (uom?: string) => {
   const mr = await approvedMr();
-  const rfq = await makeRfq({ lines: [{ mrLineId: mr.lines[0].id }], suppliers: [t.mumbai, t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) });
+  const rfq = await makeRfq({ lines: [{ mrLineId: mr.lines[0].id, uom }], suppliers: [t.mumbai, t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) });
   await inT(async (ctx) => rfqs.send(ctx, rfq.id, await who('nita')), 'nita');
   return { mr, rfq: await inT((ctx) => rfqs.get(ctx, rfq.id)) };
 };
@@ -145,13 +145,17 @@ describe('making an RFQ', () => {
 });
 
 describe('quotes', () => {
-  test('by the Ream from another state (IGST) and by the Sheet from ours (CGST + SGST); terms are ours; compared per sheet', async () => {
-    const { rfq } = await sentRfq();
+  test('asked by the Ream: every supplier quotes by the Ream (IGST from another state, CGST + SGST from ours); terms are ours; compared per sheet', async () => {
+    expect(await refusal(sentRfq('Box'))).toMatch(/^Line 1: .*Box/);
+    const { rfq } = await sentRfq('Ream');
+    expect(rfq.lines[0]).toMatchObject({ quantity: 3000, uom: 'Sheets', askedQuantity: 6, askedUom: 'Ream' });
     const line = rfq.lines[0].id;
-    const a = await quote(rfq.id, { supplierId: t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: line, quantity: 6, uom: 'Ream', rate: 4500, gstPercent: 12, deliveryDays: 7 }] });
+    expect(await refusal(quote(rfq.id, { supplierId: t.local, validUntil: inDays(10), lines: [{ rfqLineId: line, quantity: 3000, uom: 'Sheets', rate: 9.2, gstPercent: 12 }] })))
+      .toBe(`Quote line 1: ${rfq.number} asks in Ream: quote in Ream too (given Sheets)`);
+    const a = await quote(rfq.id, { supplierId: t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: line, rate: 4500, gstPercent: 12, deliveryDays: 7 }] });
     const shree = a.quotes.find((q) => q.supplierId === t.mumbai);
-    expect(shree).toMatchObject({ revision: 1, status: 'current', paymentTerms: 'net_30', isInterState: true, taxableAmount: 27000, igstAmount: 3240, cgstAmount: 0, totalAmount: 30240 });
-    const b = await quote(rfq.id, { supplierId: t.local, validUntil: inDays(10), lines: [{ rfqLineId: line, quantity: 3000, rate: 9.2, gstPercent: 12 }], freightCharges: 500 });
+    expect(shree).toMatchObject({ revision: 1, status: 'current', paymentTerms: 'net_30', isInterState: true, taxableAmount: 27000, igstAmount: 3240, cgstAmount: 0, totalAmount: 30240, lines: [{ quantity: 6, uom: 'Ream' }] });
+    const b = await quote(rfq.id, { supplierId: t.local, validUntil: inDays(10), lines: [{ rfqLineId: line, quantity: 6, rate: 4600, gstPercent: 12 }], freightCharges: 500 });
     expect(b.quotes.find((q) => q.supplierId === t.local)).toMatchObject({ isInterState: false, taxableAmount: 27600, cgstAmount: 1656, sgstAmount: 1656, igstAmount: 0, totalAmount: 31412 });
     // Per sheet: 4500 a Ream = 9.00 against 9.20
     const cmp = await inT((ctx) => rfqs.comparison(ctx, rfq.id));
@@ -161,8 +165,8 @@ describe('quotes', () => {
   test('checks: never more than the line asks, GST % required, only asked suppliers; a revision supersedes and keeps the earlier one', async () => {
     const { rfq } = await sentRfq();
     const line = rfq.lines[0].id;
-    expect(await refusal(quote(rfq.id, { supplierId: t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: line, quantity: 7, uom: 'Ream', rate: 4500, gstPercent: 12 }] })))
-      .toBe('Quote line 1: 7 Ream is more than the 3000 Sheets asked');
+    expect(await refusal(quote(rfq.id, { supplierId: t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: line, quantity: 3500, rate: 9, gstPercent: 12 }] })))
+      .toBe('Quote line 1: 3500 Sheets is more than the 3000 Sheets asked');
     expect(await refusal(quote(rfq.id, { supplierId: t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: line, rate: 9, gstPercent: undefined as unknown as number }] })))
       .toBe('Quote line 1: the GST % is required (0 to 100)');
     expect(await refusal(quote(rfq.id, { supplierId: t.third, validUntil: inDays(10), lines: [{ rfqLineId: line, rate: 9, gstPercent: 12 }] }))).toBe('That supplier is not asked on this RFQ');
