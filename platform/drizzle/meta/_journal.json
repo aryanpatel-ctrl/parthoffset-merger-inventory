@@ -127,6 +127,20 @@
       "when": 1793302794241,
       "tag": "0017_review_po_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1793330971842,
+      "tag": "0018_order_masters",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1793330983621,
+      "tag": "0019_order_masters_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

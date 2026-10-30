@@ -6,3 +6,4 @@ export * from './integration';
 export * from './masters';
 export * from './stock';
 export * from './purchasing';
+export * from './order-masters';
