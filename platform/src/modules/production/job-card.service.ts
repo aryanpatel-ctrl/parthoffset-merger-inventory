@@ -1,0 +1,398 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { SettingsService } from '../../core/settings/settings.service';
+import { Ctx } from '../../db/db.service';
+import { documents, items, jobCardIncreases, jobCards } from '../../db/schema';
+import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
+import { roundTo } from '../inventory/domain/movement-types';
+import { MrJobCancelled, MrJobCheck } from '../inventory/mr-job-hooks';
+import { MrService } from '../inventory/mr.service';
+import { ReservationService } from '../inventory/reservation.service';
+import { idOf, optionalText } from '../masters/domain/fields';
+import { ItemsService } from '../masters/items.service';
+import { OrdersService } from '../sales/orders.service';
+import { SobService } from '../sales/sob.service';
+import { askedOf, checkPaperLimit, coloursOf, increaseOf, inkLinesOf, paperSheetsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
+import { JobSheetService } from './job-sheet.service';
+import { JC, PROCESS_INKS } from './production-types';
+
+export interface JobCardInput {
+  paperItemId?: string;
+  wastage?: number;
+  paperCut?: number;
+  jobSize?: string | null;
+  machineName?: string | null;
+  notes?: string | null;
+  reason?: string;
+}
+
+/** Changed only while no MR of the card is open (the MR asks the paper they give) */
+const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machineName'] as const;
+
+/**
+ * Job Cards (doc type JC, JC-{YYYY}-{####}; a number may be typed for an import): made from a complete Job Sheet
+ * whose artworks are all approved, one open card per sheet, keeping the figures of that moment (sheet quantity,
+ * wastage, paper cut, paper and its sheets, rows, the SOBs' process). Open → complete; cancelled (with a reason) and
+ * revoked back to open; complete and cancel wait until no MR made from it is open. Its MR is made from it (paper and
+ * inks); the material it needs is shown live (needed, on hand, reserved, free, short), never as a stored status.
+ */
+@Injectable()
+export class JobCardService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+    private readonly settings: SettingsService,
+    private readonly items: ItemsService,
+    private readonly sheets: JobSheetService,
+    private readonly sobs: SobService,
+    private readonly orders: OrdersService,
+    private readonly mrs: MrService,
+    private readonly reservations: ReservationService,
+  ) {}
+
+  /** A Job Card from a complete Job Sheet (all its artworks approved, no other open or complete card on it) */
+  async generate(ctx: Ctx, input: { jobSheetId?: string; number?: string | null; notes?: string | null }) {
+    const sheet = await this.sheets.locked(ctx, idOf(input.jobSheetId, 'Job Sheet'));
+    if (sheet.status !== 'complete') throw new DomainError(`${sheet.number} is ${sheet.status}: a Job Card is made from a complete Job Sheet`, 409);
+    await this.sheets.assertArtworksApproved(ctx, sheet, `No Job Card from ${sheet.number}`);
+    const live = (await this.docs.flow(ctx, sheet.id)).filter((f) => f.depth === 1 && f.docType === JC && f.status !== 'cancelled');
+    if (live.length) throw new DomainError(`${sheet.number} already has Job Card ${live[0].label} (${live[0].status})`, 409);
+    const sobIds = [...new Set(sheet.rows.map((r) => r.sobId))];
+    const sobs = [];
+    for (const sobId of sobIds) sobs.push(await this.sobs.get(ctx, sobId));
+    // The figures of this moment (point in time): later changes of the sheet, SOB or order don't change the card
+    const rows: JobCardRow[] = sheet.rows.map((r) => ({
+      artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
+      clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+      batches: r.batches.map((b) => ({ batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
+    }));
+    const process: JobCardProcess = {
+      sobs: sobs.map((s) => ({
+        sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
+        finishing: {
+          dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
+          backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
+        },
+      })),
+      colours: coloursOf(sobs.flatMap((s) => [s.front, s.back])),
+    };
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: JC, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'produced_as' }, number: input.number });
+    // The SOBs (and so their orders) see the card: no order or SOB edits while it is open
+    for (const sobId of sobIds) await this.docs.link(ctx, { fromId: sobId, toId: id, relation: 'produced_as' });
+    await ctx.tx.insert(jobCards).values({
+      id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, sheetId: sheet.id, sheetRevision: sheet.revision,
+      typedNumber: input.number !== undefined && input.number !== null, paperItemId: sheet.paperItemId, paperName: sheet.paperName, jobSize: sheet.jobSize,
+      machineName: sheet.machineName, sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet),
+      rows, process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
+    });
+    return this.get(ctx, id);
+  }
+
+  /** Lock the card (its MRs' checks, edits and steps are taken one at a time) */
+  async locked(ctx: Ctx, id: string) {
+    const res = await ctx.tx.execute(sql`select id from job_cards where id = ${id} for update`);
+    if (!res.rows.length) throw new DomainError('Job Card not found', 404);
+    return this.get(ctx, id);
+  }
+
+  private async openMrs(ctx: Ctx, id: string) {
+    return (await this.docs.openSuccessors(ctx, id)).filter((f) => f.docType === 'MR' && f.depth === 1);
+  }
+
+  /** Edited while open; its paper, wastage, cut, size and machine only while no MR of it is open (its notes always) */
+  async update(ctx: Ctx, id: string, input: JobCardInput) {
+    const card = await this.locked(ctx, id);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: it can't be edited`, 409);
+    const pick = <K extends keyof JobCardInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
+    const paperItemId = idOf(pick('paperItemId', card.paperItemId), 'paper');
+    let paperName = card.paperName;
+    if (paperItemId !== card.paperItemId) {
+      const paper = await this.items.get(ctx, paperItemId);
+      if (paper.itemType !== 'paper') throw new DomainError(`${paper.name} is not a paper`, 422);
+      if (paper.status !== 1) throw new DomainError(`${paper.name} is inactive`, 422);
+      paperName = paper.name;
+    }
+    const after = {
+      paperItemId,
+      wastage: wholeOrZero(pick('wastage', card.wastage), 'The wastage (sheets)', 1_000_000),
+      paperCut: positiveWhole(pick('paperCut', card.paperCut), 'The paper cut (printing sheets from one paper sheet)', 100),
+      jobSize: optionalText(pick('jobSize', card.jobSize), 'Job size', 50),
+      machineName: optionalText(pick('machineName', card.machineName), 'Machine name', 100),
+      notes: optionalText(pick('notes', card.notes), 'Notes', 2000),
+    };
+    const changes = diff(card, { ...card, ...after }, [...MATERIAL_FIELDS, 'notes']);
+    if (!changes.length) return card;
+    const material = changes.filter((c) => c.field !== 'notes');
+    if (material.length) {
+      const open = await this.openMrs(ctx, id);
+      if (open.length) {
+        throw new DomainError(`${card.number}'s ${material.map((c) => c.field.replace(/Id$/, '').replace(/([A-Z])/g, ' $1').toLowerCase()).join(', ')} can't change while ${open.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} ${open.length > 1 ? 'are' : 'is'} open: only its notes`, 409);
+      }
+    }
+    const paperSheets = paperSheetsOf({ sheetQuantity: card.sheetQuantity, wastage: after.wastage, paperCut: after.paperCut });
+    if (paperSheets !== card.paperSheets) changes.push({ field: 'paperSheets', from: card.paperSheets, to: paperSheets });
+    await ctx.tx.update(jobCards).set({ ...after, paperName, paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  /** Complete: only while no MR made from it is still open */
+  async complete(ctx: Ctx, id: string) {
+    await this.locked(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'complete' });
+    await ctx.tx.update(jobCards).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(jobCards.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** Cancelled with a reason: only while no MR made from it is still open; the sheet may then get a new card */
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    await this.locked(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'cancel', reason });
+    await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
+    return this.get(ctx, id);
+  }
+
+  /**
+   * A cancelled card brought back (open again): only while its sheet is complete as the card was made from it (not
+   * cancelled, not reopened or changed since) and has no other open or complete card
+   */
+  async revoke(ctx: Ctx, id: string, reason?: string) {
+    const [head] = await ctx.tx.select({ sheetId: jobCards.sheetId }).from(jobCards).where(eq(jobCards.id, id)).limit(1);
+    if (!head) throw new DomainError('Job Card not found', 404);
+    // The sheet first, then the card: the order every step on a sheet takes them
+    const sheet = await this.sheets.locked(ctx, head.sheetId);
+    const card = await this.locked(ctx, id);
+    if (card.status === 'cancelled') {
+      if (sheet.status !== 'complete') throw new DomainError(`Can't revoke ${card.number}: ${sheet.number} is ${sheet.status}`, 409);
+      if (sheet.revision !== card.sheetRevision) throw new DomainError(`Can't revoke ${card.number}: ${sheet.number} was reopened or changed after the card was made. Make a new Job Card from it.`, 409);
+      const other = (await this.docs.flow(ctx, sheet.id)).find((f) => f.depth === 1 && f.docType === JC && f.id !== id && f.status !== 'cancelled');
+      if (other) throw new DomainError(`Can't revoke ${card.number}: ${sheet.number} already has Job Card ${other.label} (${other.status})`, 409);
+    }
+    await this.docs.transition(ctx, { id, action: 'revoke', reason });
+    await ctx.tx.update(jobCards).set({ cancelReason: null, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** Supplementary MRs that ask an order increase's paper: inside the card's paper limit (they grew it) */
+  private async increaseMrs(ctx: Ctx, cardId: string) {
+    const rows = await ctx.tx.select({ mrId: jobCardIncreases.mrId }).from(jobCardIncreases).where(and(eq(jobCardIncreases.cardId, cardId), isNull(jobCardIncreases.undoneAt)));
+    return new Set(rows.map((r) => r.mrId).filter((x): x is string => !!x));
+  }
+
+  /** Paper sheets of these lines: lines of paper items kept in Sheets */
+  private async paperSheetsAsked(ctx: Ctx, lines: { itemId: string; sheets: number }[]) {
+    if (!lines.length) return 0;
+    const paper = await ctx.tx.select({ id: items.id }).from(items)
+      .where(and(inArray(items.id, [...new Set(lines.map((l) => l.itemId))]), eq(items.itemType, 'paper'), eq(items.stockUom, 'Sheets')));
+    const ids = new Set(paper.map((p) => p.id));
+    return roundTo(lines.filter((l) => ids.has(l.itemId)).reduce((t, l) => t + l.sheets, 0), 3);
+  }
+
+  /**
+   * An MR for this card being made, edited or submitted (inventory's hook): only on an open card at its plant; one
+   * main (job) MR per card; the paper its job MRs (and order increase MRs) ask together never more than the card's
+   * paper sheets. Re-order MRs (goods a supplier settled by debit note) replace what was bought and pass; other
+   * supplementary MRs are extra on purpose (wastage) and outside the limit.
+   */
+  async checkMr(ctx: Ctx, e: MrJobCheck) {
+    const card = await this.locked(ctx, e.jobDocId);
+    if (e.mrType === 'reorder') return;
+    if (e.mrType === 'advance') throw new DomainError(`An advance purchase is not for a Job Card: raise it without ${card.number}`, 422);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: an MR is raised only on an open Job Card`, 409);
+    if (e.plantId !== card.plantId) throw new DomainError(`${card.number} is made at another plant: its MR is for that plant`, 422);
+    const others = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.id !== e.mrId && m.status !== 'cancelled');
+    if (e.mrType === 'job') {
+      const main = others.find((m) => m.mrType === 'job');
+      if (main) throw new DomainError(`${card.number} already has ${main.number}. For extra material, raise a supplementary MR (with the reason) instead of a second MR.`, 409);
+    }
+    const increases = await this.increaseMrs(ctx, card.id);
+    if (!(e.mrType === 'job' || (e.mrId && increases.has(e.mrId)))) return;
+    const counted = [];
+    for (const m of others.filter((x) => x.mrType === 'job' || increases.has(x.id))) {
+      counted.push({ number: m.number, sheets: await this.paperSheetsAsked(ctx, m.lines.map((l) => ({ itemId: l.itemId, sheets: askedOf(l, m.status === 'closed') }))) });
+    }
+    const mine = await this.paperSheetsAsked(ctx, e.lines.map((l) => ({ itemId: l.itemId, sheets: l.quantity })));
+    checkPaperLimit({ card: card.number, paperSheets: card.paperSheets, others: counted, mine });
+  }
+
+  /** The ink lines an MR from the card asks (paper aside), and the colours skipped because no ink is set for them */
+  private async inkPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
+    const processInks = (await this.settings.get<Partial<Record<ProcessColour, string | null>>>(ctx, PROCESS_INKS, { plantId: card.plantId })).value;
+    const plan = inkLinesOf(card.process.colours, processInks);
+    const lines = [];
+    for (const l of plan.lines) {
+      const [item] = await ctx.tx.select({ id: items.id, itemType: items.itemType, name: items.name, status: items.status }).from(items).where(eq(items.id, l.itemId)).limit(1);
+      if (!item || item.itemType !== 'ink') plan.skipped.push(`${l.for.join(', ')}: the item set for it is not an ink`);
+      else if (item.status !== 1) plan.skipped.push(`${l.for.join(', ')}: ${item.name} is inactive`);
+      else lines.push(l);
+    }
+    return { lines, skipped: plan.skipped };
+  }
+
+  /**
+   * The card's MR (job, draft): its paper (the card's paper sheets, in Sheets) and 1 Kg of ink per process colour
+   * and per Pantone ink. Only from an open card, one per card (supplementary MRs aside)
+   */
+  async raiseMr(ctx: Ctx, actor: Principal | undefined, id: string, input: { requiredBy?: string | null; remarks?: string | null } = {}) {
+    const card = await this.locked(ctx, id);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: an MR is raised only on an open Job Card`, 409);
+    const { lines, skipped } = await this.inkPlan(ctx, card);
+    const mr = await this.mrs.create(ctx, {
+      mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null,
+      remarks: optionalText(input.remarks, 'Remarks', 500) ?? `From ${card.number}`,
+      lines: [{ itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg' }))],
+    }, actor);
+    return { mr, skipped };
+  }
+
+  /**
+   * The material the card needs, live (never a stored status): per material (its paper; its inks as its MR asks
+   * them) what it needs, what its MRs ask and were issued, the plant's usable stock, what is reserved for this card's
+   * MRs and for others, what is free, and what is short (needed − issued − reserved for it − free)
+   */
+  async materials(ctx: Ctx, id: string) {
+    const card = await this.get(ctx, id);
+    const { lines, skipped } = await this.inkPlan(ctx, card);
+    const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled');
+    const needs = [{ itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for }))];
+    const out = [];
+    for (const n of needs) {
+      const item = await this.items.get(ctx, n.itemId);
+      const a = await this.reservations.allocation(ctx, n.itemId, card.plantId);
+      const mine = mrs.flatMap((m) => m.lines.filter((l) => l.itemId === n.itemId).map((l) => ({ l, closed: m.status === 'closed' })));
+      const requested = roundTo(mine.reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3);
+      const issued = roundTo(mine.reduce((t, x) => t + x.l.issuedQty, 0), 3);
+      const reserved = roundTo(mine.reduce((t, x) => t + (a.reserved.get(x.l.id) ?? 0), 0), 3);
+      out.push({
+        itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), needed: n.needed, requested, issued,
+        onHand: roundTo(a.onHand, 3), reserved, reservedForOthers: roundTo(Math.max(0, a.onHand - a.free - reserved), 3), free: roundTo(a.free, 3),
+        short: roundTo(Math.max(0, n.needed - issued - reserved - a.free), 3),
+      });
+    }
+    return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped };
+  }
+
+  /**
+   * The order increase (the current app's order increase → supplementary MR), an explicit step on an open card: the
+   * order now asks more than the card was made for. The card's row takes the order's new quantity (in batches: each
+   * batch's), its production grows by the extra, its printing sheets by ceil(extra ÷ UPS) (the wastage stays) and the
+   * paper sheets follow; when the card's MR is already submitted, a supplementary MR (draft) asks the extra paper,
+   * undone (the card back as it was) by cancelling that MR. Without a submitted MR the card's MR asks it all.
+   */
+  async orderIncrease(ctx: Ctx, actor: Principal | undefined, id: string, input: { orderId?: string } = {}) {
+    const [head] = await ctx.tx.select({ rows: jobCards.rows }).from(jobCards).where(eq(jobCards.id, id)).limit(1);
+    if (!head) throw new DomainError('Job Card not found', 404);
+    const orderIds = [...new Set(head.rows.map((r) => r.orderId))];
+    const orderId = input.orderId ? idOf(input.orderId, 'order') : orderIds.length === 1 ? orderIds[0] : null;
+    if (!orderId) throw new DomainError('The card is for several orders: which one grew? (orderId)', 422);
+    // The order first, then the card (as Update Quantity takes them)
+    const order = await this.orders.lock(ctx, orderId);
+    const card = await this.locked(ctx, id);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: only an open Job Card grows with its order`, 409);
+    const at = card.rows.findIndex((r) => r.orderId === orderId);
+    if (at < 0) throw new DomainError(`${order.number} is not on ${card.number}`, 422);
+    const row = card.rows[at];
+    let grown: JobCardRow;
+    if (row.batches.length) {
+      const fresh = order.batches.filter((b) => !row.batches.some((x) => x.batchId === b.id));
+      if (fresh.length) throw new DomainError(`${order.number}'s batch ${fresh.map((b) => b.name).join(', ')} is not on ${card.number}: plan it on a Job Sheet`, 409);
+      grown = {
+        ...row,
+        batches: row.batches.map((b) => {
+          const now = order.batches.find((x) => x.id === b.batchId);
+          const extra = now && b.orderQuantity !== null ? Math.max(0, now.quantity - b.orderQuantity) : 0;
+          return { ...b, orderQuantity: now ? now.quantity : b.orderQuantity, productionQty: b.productionQty + extra };
+        }),
+      };
+      grown.productionQty = grown.batches.reduce((t, b) => t + b.productionQty, 0);
+      grown.orderQuantity = order.quantity;
+    } else {
+      grown = { ...row, orderQuantity: order.quantity, productionQty: row.productionQty + Math.max(0, order.quantity - row.orderQuantity) };
+    }
+    const extra = grown.productionQty - row.productionQty;
+    if (extra <= 0) throw new DomainError(`${order.number} has ${order.quantity}; ${card.number} was made for ${row.orderQuantity}: nothing to add`, 409);
+    const inc = increaseOf({ sheetQuantity: card.sheetQuantity, wastage: card.wastage, paperCut: card.paperCut, extra, ups: row.ups });
+    const rows = card.rows.map((r, i) => (i === at ? grown : r));
+    await ctx.tx.update(jobCards).set({ rows, sheetQuantity: inc.sheetQuantity, paperSheets: inc.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await this.audit.record(ctx, {
+      docType: JC, docId: id, action: 'update',
+      changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.paperSheets }, { field: `${row.orderNumber} production`, from: row.productionQty, to: grown.productionQty }],
+      reason: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity}`,
+    });
+    const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
+    let mr = null;
+    if (main && main.status !== 'draft' && inc.extraPaper > 0) {
+      mr = await this.mrs.create(ctx, {
+        mrType: 'supplementary', plantId: card.plantId, jobDocId: id, purpose: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity} (${card.number}, main MR ${main.number})`,
+        lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }],
+      }, actor);
+      await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
+    }
+    await ctx.tx.insert(jobCardIncreases).values({
+      tenantId: ctx.tenantId, cardId: id, orderId, fromQty: row.orderQuantity, toQty: order.quantity, extraSheets: inc.extraSheets,
+      before: { sheetQuantity: card.sheetQuantity, paperSheets: card.paperSheets, rows: card.rows }, paperSheetsAfter: inc.paperSheets, mrId: mr?.id ?? null, createdBy: ctx.userId,
+    });
+    return {
+      card: await this.get(ctx, id), mr, extraSheets: inc.extraSheets, extraPaper: inc.extraPaper,
+      note: mr ? null
+        : !main ? `No MR yet: the card's MR asks its ${inc.paperSheets} paper sheets`
+          : main.status === 'draft' ? `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)`
+            : 'The extra fits in the paper sheets already asked',
+    };
+  }
+
+  /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */
+  async mrCancelled(ctx: Ctx, e: MrJobCancelled) {
+    const [inc] = await ctx.tx.select().from(jobCardIncreases).where(and(eq(jobCardIncreases.mrId, e.mrId), isNull(jobCardIncreases.undoneAt))).limit(1);
+    if (!inc) return;
+    const card = await this.locked(ctx, inc.cardId);
+    const [latest] = await ctx.tx.select({ id: jobCardIncreases.id, mrId: jobCardIncreases.mrId }).from(jobCardIncreases)
+      .where(and(eq(jobCardIncreases.cardId, inc.cardId), isNull(jobCardIncreases.undoneAt))).orderBy(desc(jobCardIncreases.createdAt), desc(jobCardIncreases.id)).limit(1);
+    if (latest.id !== inc.id) throw new DomainError(`${e.mrNumber} can't be cancelled before the later increase of ${card.number} is undone`, 409);
+    if (card.status !== 'open') return;
+    await ctx.tx.update(jobCards).set({ rows: inc.before.rows, sheetQuantity: inc.before.sheetQuantity, paperSheets: inc.before.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, card.id));
+    await ctx.tx.update(jobCardIncreases).set({ undoneAt: new Date(), undoReason: e.reason }).where(eq(jobCardIncreases.id, inc.id));
+    await this.audit.record(ctx, {
+      docType: JC, docId: card.id, action: 'update',
+      changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.before.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.before.paperSheets }],
+      reason: `Order increase undone: ${e.mrNumber} cancelled (${e.reason})`,
+    });
+  }
+
+  async get(ctx: Ctx, id: string) {
+    const doc = await this.docs.get(ctx, id);
+    const [h] = await ctx.tx.select().from(jobCards).where(eq(jobCards.id, id)).limit(1);
+    if (!h) throw new DomainError('Job Card not found', 404);
+    const sheet = await this.docs.get(ctx, h.sheetId);
+    const increases = await ctx.tx.select({ id: jobCardIncreases.id, orderId: jobCardIncreases.orderId, fromQty: jobCardIncreases.fromQty, toQty: jobCardIncreases.toQty, extraSheets: jobCardIncreases.extraSheets,
+      paperSheetsAfter: jobCardIncreases.paperSheetsAfter, mrId: jobCardIncreases.mrId, undoneAt: jobCardIncreases.undoneAt, createdAt: jobCardIncreases.createdAt })
+      .from(jobCardIncreases).where(eq(jobCardIncreases.cardId, id)).orderBy(jobCardIncreases.createdAt);
+    const { tenantId: _t, ...rest } = h;
+    return { ...rest, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
+    const where = and(
+      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`${jobCards.rows}::text ilike ${`%${q}%`}`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: jobCards.id, number: documents.number, status: documents.status, sheetId: jobCards.sheetId, sheetNumber: sql<string>`${sheetNumber}`, paperName: jobCards.paperName,
+      sheetQuantity: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, rows: jobCards.rows, createdAt: jobCards.createdAt,
+    }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
+    return paged(rows.map(({ rows: r, ...x }) => ({ ...x, orders: [...new Set(r.map((y) => y.orderNumber))], clients: [...new Set(r.map((y) => y.clientName))] })), total, paging);
+  }
+}
+

@@ -1,0 +1,403 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { SettingsService } from '../../core/settings/settings.service';
+import { Ctx } from '../../db/db.service';
+import { documents, items, jobSheetBatches, jobSheetRows, jobSheets, plants } from '../../db/schema';
+import { idOf, optionalText } from '../masters/domain/fields';
+import { ItemsService } from '../masters/items.service';
+import { QuantityChange } from '../sales/order-flow-hooks';
+import { OrdersService } from '../sales/orders.service';
+import { SobService } from '../sales/sob.service';
+import { checkProduction, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, SOB_TYPE } from './production-types';
+
+export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
+export interface JobSheetRowInput { artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[] }
+export interface JobSheetInput {
+  plantId?: string;
+  paperItemId?: string;
+  jobSize?: string | null;
+  paperCut?: number;
+  wastage?: number;
+  machineName?: string | null;
+  frontImageUrl?: string;
+  backImageUrl?: string | null;
+  notes?: string | null;
+  rows?: JobSheetRowInput[];
+  reason?: string;
+}
+
+const HEAD_FIELDS = ['paperItemId', 'jobSize', 'paperCut', 'wastage', 'machineName', 'frontImageUrl', 'backImageUrl', 'notes'] as const;
+const URL = /^https?:\/\/\S+$/i;
+const UPS_MAX = 99999;
+
+const imageUrl = (value: unknown, what: string, required: boolean): string | null => {
+  const url = optionalText(value, what, 1000);
+  if (!url) {
+    if (required) throw new DomainError(`${what} is required (the uploaded image's link)`, 422);
+    return null;
+  }
+  if (!URL.test(url)) throw new DomainError(`${what} is a link (http:// or https://)`, 422);
+  return url;
+};
+
+type RowValue = {
+  artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number;
+  batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
+};
+
+/**
+ * Job Sheets (doc type JS, JS-{YYYY}-{####}): the production plan that puts one or more artworks (orders, through
+ * their SOBs and ArtWorks) on one paper and sheet size. Pending while it is planned (edited), complete once every
+ * artwork on it is approved (its Job Card may be made then), back to pending or cancelled only while nothing made
+ * from it is open. The quantities ordered stay the order's: a row keeps its UPS and production; what is pending is
+ * worked out from the order and the other sheets. The process stays the SOB's (the Job Card copies it when made).
+ */
+@Injectable()
+export class JobSheetService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+    private readonly settings: SettingsService,
+    private readonly items: ItemsService,
+    private readonly orders: OrdersService,
+    private readonly sobs: SobService,
+  ) {}
+
+  private async plant(ctx: Ctx, plantId: string | undefined) {
+    if (!plantId) throw new DomainError('Which plant prints it? (plantId)', 422);
+    const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, status: plants.status }).from(plants).where(eq(plants.id, idOf(plantId, 'plant'))).limit(1);
+    if (!p || p.status !== 1) throw new DomainError('Plant not found', 404);
+    return p;
+  }
+
+  private async paper(ctx: Ctx, paperItemId: string | undefined, changed: boolean) {
+    if (!paperItemId) throw new DomainError('Which paper is it printed on? (paperItemId)', 422);
+    const item = await this.items.get(ctx, idOf(paperItemId, 'paper'));
+    if (item.itemType !== 'paper') throw new DomainError(`${item.name} is not a paper`, 422);
+    if (changed && item.status !== 1) throw new DomainError(`${item.name} is inactive`, 422);
+    return item;
+  }
+
+  /** The SOB an ArtWork was made from (the document before it in the flow) */
+  private async sobOfArtwork(ctx: Ctx, artworkId: string, label: string) {
+    const sob = (await this.docs.flow(ctx, artworkId)).find((f) => f.depth === -1 && f.docType === SOB_TYPE);
+    if (!sob) throw new DomainError(`ArtWork ${label} is not made from an SOB`, 422);
+    return this.sobs.get(ctx, sob.id);
+  }
+
+  /** What other sheets (not cancelled) plan of an order and of its batches: max(completed, production) counts */
+  private async plannedElsewhere(ctx: Ctx, orderId: string, exceptSheetId: string | null) {
+    const others = and(eq(jobSheetRows.orderId, orderId), ne(documents.status, 'cancelled'), exceptSheetId ? ne(jobSheetRows.sheetId, exceptSheetId) : undefined);
+    const rows = await ctx.tx.select({ productionQty: jobSheetRows.productionQty, completedQty: jobSheetRows.completedQty }).from(jobSheetRows)
+      .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
+    const batches = await ctx.tx.select({ batchId: jobSheetBatches.batchId, productionQty: jobSheetBatches.productionQty, completedQty: jobSheetBatches.completedQty })
+      .from(jobSheetBatches).innerJoin(jobSheetRows, eq(jobSheetRows.id, jobSheetBatches.rowId)).innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
+    return { rows, batchesOf: (batchId: string) => batches.filter((b) => b.batchId === batchId) };
+  }
+
+  /** The rows as they will be stored, each checked against its ArtWork, SOB and order, and what is still pending */
+  private async rowValues(ctx: Ctx, sheet: { id: string | null; plantId: string }, input: JobSheetRowInput[] | undefined): Promise<RowValue[]> {
+    if (!Array.isArray(input) || !input.length) throw new DomainError('A Job Sheet needs at least one artwork (rows)', 422);
+    if (input.length > 50) throw new DomainError('A Job Sheet has at most 50 artworks', 422);
+    const maxOver = (await this.settings.get<number>(ctx, MAX_OVER_ORDER, { plantId: sheet.plantId })).value;
+    const seen = new Map<string, number>();
+    const seenOrders = new Map<string, number>();
+    const out: RowValue[] = [];
+    for (const [i, raw] of input.entries()) {
+      const r = raw ?? {};
+      const at = `Row ${i + 1}`;
+      const artworkId = idOf(r.artworkId, `${at}'s ArtWork`);
+      if (seen.has(artworkId)) throw new DomainError(`${at} repeats row ${seen.get(artworkId)} (the same ArtWork)`, 422);
+      seen.set(artworkId, i + 1);
+      const aw = await this.docs.get(ctx, artworkId);
+      if (aw.docType !== ARTWORK) throw new DomainError(`${at}: ${aw.label} is not an ArtWork`, 422);
+      if (aw.status === 'cancelled') throw new DomainError(`${at}: ArtWork ${aw.label} is cancelled`, 409);
+      const sob = await this.sobOfArtwork(ctx, artworkId, aw.label);
+      const order = sob.order;
+      if (sob.status === 'cancelled') throw new DomainError(`${at}: ${sob.number} is cancelled`, 409);
+      if (order.status === 'cancelled') throw new DomainError(`${at}: ${order.number} is cancelled`, 409);
+      if (sob.plantId !== sheet.plantId) throw new DomainError(`${at}: ${order.number} is made at another plant`, 422);
+      if (seenOrders.has(order.id)) throw new DomainError(`${at} is for ${order.number} again (row ${seenOrders.get(order.id)})`, 422);
+      seenOrders.set(order.id, i + 1);
+      const what = `${at} (${aw.label})`;
+      const elsewhere = await this.plannedElsewhere(ctx, order.id, sheet.id);
+      if (order.batchRequired) {
+        if (r.ups !== undefined || r.productionQty !== undefined) throw new DomainError(`${what}: ${order.number} is in batches: give the UPS and production of each batch`, 422);
+        if (!Array.isArray(r.batches) || !r.batches.length) throw new DomainError(`${what}: ${order.number} is in batches: plan at least one of them`, 422);
+        const seenBatches = new Set<string>();
+        const batches = r.batches.map((b) => {
+          const batchId = idOf(b?.batchId, `${what}'s batch`);
+          const batch = order.batches.find((x) => x.id === batchId);
+          if (!batch) throw new DomainError(`${what}: that batch is not one of ${order.number}'s`, 422);
+          if (seenBatches.has(batchId)) throw new DomainError(`${what}: batch ${batch.name} is listed twice`, 422);
+          seenBatches.add(batchId);
+          const label = `${what}, batch ${batch.name}`;
+          return {
+            batchId, batchName: batch.name, ups: positiveWhole(b.ups, `${label}: the UPS`, UPS_MAX),
+            productionQty: checkProduction(b.productionQty, pendingOf(batch.quantity, elsewhere.batchesOf(batchId)), maxOver, label),
+          };
+        });
+        out.push({ artworkId, sobId: sob.id, orderId: order.id, ups: batches.reduce((t, b) => t + b.ups, 0), productionQty: batches.reduce((t, b) => t + b.productionQty, 0), batches });
+      } else {
+        if (Array.isArray(r.batches) && r.batches.length) throw new DomainError(`${what}: ${order.number} is not in batches`, 422);
+        out.push({
+          artworkId, sobId: sob.id, orderId: order.id, ups: positiveWhole(r.ups, `${what}: the UPS`, UPS_MAX),
+          productionQty: checkProduction(r.productionQty, pendingOf(order.quantity, elsewhere.rows), maxOver, what), batches: [],
+        });
+      }
+    }
+    return out;
+  }
+
+  private async saveRows(ctx: Ctx, sheetId: string, rows: RowValue[]) {
+    await ctx.tx.delete(jobSheetRows).where(eq(jobSheetRows.sheetId, sheetId));
+    for (const [i, r] of rows.entries()) {
+      const [row] = await ctx.tx.insert(jobSheetRows).values({
+        tenantId: ctx.tenantId, sheetId, lineNo: i + 1, artworkId: r.artworkId, sobId: r.sobId, orderId: r.orderId, ups: r.ups, productionQty: r.productionQty,
+      }).returning({ id: jobSheetRows.id });
+      if (r.batches.length) await ctx.tx.insert(jobSheetBatches).values(r.batches.map((b, j) => ({ tenantId: ctx.tenantId, rowId: row.id, lineNo: j + 1, ...b })));
+    }
+  }
+
+  /** The ArtWorks on the sheet in the document flow (ArtWork → Job Sheet), following the rows */
+  private async relink(ctx: Ctx, sheetId: string, before: string[], after: string[]) {
+    for (const id of before.filter((x) => !after.includes(x))) await this.docs.unlink(ctx, { fromId: id, toId: sheetId, relation: 'planned_in' });
+    for (const id of after.filter((x) => !before.includes(x))) await this.docs.link(ctx, { fromId: id, toId: sheetId, relation: 'planned_in' });
+  }
+
+  private head(input: JobSheetInput, before?: Awaited<ReturnType<JobSheetService['get']>>) {
+    const pick = <K extends keyof JobSheetInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
+    return {
+      jobSize: optionalText(pick('jobSize', before?.jobSize ?? null), 'Job size', 50),
+      paperCut: positiveWhole(pick('paperCut', before?.paperCut), 'The paper cut (printing sheets from one paper sheet)', 100),
+      wastage: wholeOrZero(pick('wastage', before?.wastage ?? 0), 'The wastage (sheets)', 1_000_000),
+      machineName: optionalText(pick('machineName', before?.machineName ?? null), 'Machine name', 100),
+      frontImageUrl: imageUrl(pick('frontImageUrl', before?.frontImageUrl), 'The front image', true) as string,
+      backImageUrl: imageUrl(pick('backImageUrl', before?.backImageUrl ?? null), 'The back image', false),
+      notes: optionalText(pick('notes', before?.notes ?? null), 'Notes', 2000),
+    };
+  }
+
+  /** A new Job Sheet, pending */
+  async create(ctx: Ctx, input: JobSheetInput) {
+    const plant = await this.plant(ctx, input.plantId);
+    const paper = await this.paper(ctx, input.paperItemId, true);
+    const head = this.head(input);
+    const rows = await this.rowValues(ctx, { id: null, plantId: plant.id }, input.rows);
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id });
+    await ctx.tx.insert(jobSheets).values({
+      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, paperItemId: paper.id, ...head, sheetQuantity: sheetQuantityOf(positionsOf(rows)), createdBy: ctx.userId,
+    });
+    await this.saveRows(ctx, id, rows);
+    await this.relink(ctx, id, [], rows.map((r) => r.artworkId));
+    return this.get(ctx, id);
+  }
+
+  /** Lock the sheet: steps on it (edits, completion, its Job Card) are taken one at a time */
+  async locked(ctx: Ctx, id: string) {
+    const res = await ctx.tx.execute(sql`select id from job_sheets where id = ${id} for update`);
+    if (!res.rows.length) throw new DomainError('Job Sheet not found', 404);
+    return this.get(ctx, id);
+  }
+
+  /** Edited while pending: its paper, sizes, images, notes and rows (sent rows replace the plan) */
+  async update(ctx: Ctx, id: string, input: JobSheetInput) {
+    const before = await this.locked(ctx, id);
+    if (before.status !== 'pending') throw new DomainError(`${before.number} is ${before.status}: ${before.status === 'complete' ? 'reopen it to change the plan' : 'it can\'t be edited'}`, 409);
+    if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A Job Sheet\'s plant can\'t change: cancel it and make a new one', 422);
+    const paperItemId = input.paperItemId === undefined ? before.paperItemId : input.paperItemId;
+    await this.paper(ctx, paperItemId, paperItemId !== before.paperItemId);
+    const head = { paperItemId: paperItemId as string, ...this.head(input, before) };
+    const changes = diff(before, { ...before, ...head }, [...HEAD_FIELDS]);
+    let rows: RowValue[] | null = null;
+    if (input.rows !== undefined) {
+      rows = await this.rowValues(ctx, { id, plantId: before.plantId }, input.rows);
+      const was = before.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
+      const now = rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
+      if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'rows', from: was, to: now });
+      else rows = null;
+    }
+    if (!changes.length) return before;
+    const sheetQuantity = rows ? sheetQuantityOf(positionsOf(rows)) : before.sheetQuantity;
+    if (sheetQuantity !== before.sheetQuantity) changes.push({ field: 'sheetQuantity', from: before.sheetQuantity, to: sheetQuantity });
+    await ctx.tx.update(jobSheets).set({ ...head, sheetQuantity, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    if (rows) {
+      await this.saveRows(ctx, id, rows);
+      await this.relink(ctx, id, before.rows.map((r) => r.artworkId), rows.map((r) => r.artworkId));
+    }
+    await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  /** Every artwork on it is approved (a cancelled one counts as not ready: take it off the sheet) */
+  async assertArtworksApproved(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>, what: string) {
+    if (!sheet.rows.length) throw new DomainError(`${sheet.number} has no artwork on it`, 422);
+    const notReady = sheet.rows.filter((r) => r.artworkStatus !== ARTWORK_APPROVED);
+    if (notReady.length) {
+      throw new DomainError(`${what}: every artwork on ${sheet.number} must be approved (${notReady.map((r) => `${r.artworkNumber} is ${r.artworkStatus.replace(/_/g, ' ')}${r.artworkStatus === 'cancelled' ? ': take it off the sheet' : ''}`).join('; ')})`, 409);
+    }
+  }
+
+  /** Completed once every artwork on it is approved; what it plans then counts as completed production (the current app) */
+  async complete(ctx: Ctx, id: string) {
+    const sheet = await this.locked(ctx, id);
+    if (sheet.status === 'pending') await this.assertArtworksApproved(ctx, sheet, `${sheet.number} can't be completed`);
+    if (sheet.sheetQuantity <= 0) throw new DomainError(`${sheet.number} has no printing sheets`, 422);
+    await this.docs.transition(ctx, { id, action: 'complete' });
+    await ctx.tx.update(jobSheetRows).set({ completedQty: sql`${jobSheetRows.productionQty}` }).where(eq(jobSheetRows.sheetId, id));
+    await ctx.tx.update(jobSheetBatches).set({ completedQty: sql`${jobSheetBatches.productionQty}` })
+      .where(inArray(jobSheetBatches.rowId, ctx.tx.select({ id: jobSheetRows.id }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, id))));
+    await ctx.tx.update(jobSheets).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** A Job Card of the sheet that is not cancelled (open or complete): the plan is then the card's */
+  private async liveCards(ctx: Ctx, id: string) {
+    return (await this.docs.flow(ctx, id)).filter((f) => f.depth === 1 && f.docType === JC && f.status !== 'cancelled');
+  }
+
+  /** Back to pending (to change the plan): only while no Job Card made from it is open or complete */
+  async reopen(ctx: Ctx, id: string, reason?: string) {
+    const sheet = await this.locked(ctx, id);
+    const cards = await this.liveCards(ctx, id);
+    if (cards.length) throw new DomainError(`Can't reopen ${sheet.number}: Job Card ${cards.map((c) => `${c.label} (${c.status})`).join(', ')} is made from it. Cancel it first.`, 409);
+    await this.docs.transition(ctx, { id, action: 'reopen', reason });
+    await ctx.tx.update(jobSheetRows).set({ completedQty: 0 }).where(eq(jobSheetRows.sheetId, id));
+    await ctx.tx.update(jobSheetBatches).set({ completedQty: 0 })
+      .where(inArray(jobSheetBatches.rowId, ctx.tx.select({ id: jobSheetRows.id }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, id))));
+    await ctx.tx.update(jobSheets).set({ completedAt: null, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** Cancelled with a reason, only while no Job Card made from it is open or complete: what it planned is pending again */
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    const sheet = await this.locked(ctx, id);
+    const cards = await this.liveCards(ctx, id);
+    if (cards.length) throw new DomainError(`Can't cancel ${sheet.number}: Job Card ${cards.map((c) => `${c.label} (${c.status})`).join(', ')} is made from it. Cancel it first.`, 409);
+    await this.docs.transition(ctx, { id, action: 'cancel', reason });
+    await ctx.tx.update(jobSheets).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    return this.get(ctx, id);
+  }
+
+  /**
+   * An order's quantity changed (Update Quantity or an edit; the order flow's hook, in its transaction). On the open,
+   * pending sheets of the order, production follows where it was not planned by hand (still equal to the old order
+   * or batch quantity) and the sheet's quantity is worked out again; a batch the order dropped leaves the plan (and
+   * stays named, without its id, on sheets already complete or cancelled). Complete sheets and Job Cards never change
+   * here: a Job Card grows through the order increase.
+   */
+  async followQuantity(ctx: Ctx, change: QuantityChange) {
+    const removed = change.removedBatches.map((b) => b.id);
+    const affected = await ctx.tx.selectDistinct({ id: jobSheetRows.sheetId, status: documents.status }).from(jobSheetRows)
+      .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(eq(jobSheetRows.orderId, change.orderId));
+    for (const s of affected.sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      const sheet = await this.locked(ctx, s.id);
+      if (sheet.status !== 'pending') continue;
+      const changes = [];
+      for (const row of sheet.rows.filter((r) => r.orderId === change.orderId)) {
+        if (!row.batches.length) {
+          const to = followedProduction(row.productionQty, change.from, change.to);
+          if (to !== row.productionQty) {
+            await ctx.tx.update(jobSheetRows).set({ productionQty: to }).where(eq(jobSheetRows.id, row.id));
+            changes.push({ field: `row ${row.lineNo} production`, from: row.productionQty, to });
+          }
+          continue;
+        }
+        const kept = [];
+        for (const b of row.batches) {
+          if (b.batchId && removed.includes(b.batchId)) {
+            await ctx.tx.delete(jobSheetBatches).where(eq(jobSheetBatches.id, b.id));
+            changes.push({ field: `row ${row.lineNo} batch ${b.name}`, from: b.productionQty, to: null });
+            continue;
+          }
+          const c = change.batches.find((x) => x.id === b.batchId);
+          const to = c ? followedProduction(b.productionQty, c.from, c.to) : b.productionQty;
+          if (to !== b.productionQty) {
+            await ctx.tx.update(jobSheetBatches).set({ productionQty: to }).where(eq(jobSheetBatches.id, b.id));
+            changes.push({ field: `row ${row.lineNo} batch ${b.name} production`, from: b.productionQty, to });
+          }
+          kept.push({ ...b, productionQty: to });
+        }
+        if (!kept.length) {
+          await ctx.tx.delete(jobSheetRows).where(eq(jobSheetRows.id, row.id));
+          await this.docs.unlink(ctx, { fromId: row.artworkId, toId: sheet.id, relation: 'planned_in' });
+          changes.push({ field: `row ${row.lineNo}`, from: row.artworkNumber, to: null });
+        } else {
+          await ctx.tx.update(jobSheetRows).set({ ups: kept.reduce((t, b) => t + b.ups, 0), productionQty: kept.reduce((t, b) => t + b.productionQty, 0) }).where(eq(jobSheetRows.id, row.id));
+        }
+      }
+      if (!changes.length) continue;
+      const after = await this.get(ctx, sheet.id);
+      const sheetQuantity = sheetQuantityOf(positionsOf(after.rows));
+      if (sheetQuantity !== sheet.sheetQuantity) changes.push({ field: 'sheetQuantity', from: sheet.sheetQuantity, to: sheetQuantity });
+      await ctx.tx.update(jobSheets).set({ sheetQuantity, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, sheet.id));
+      await this.audit.record(ctx, { docType: JS, docId: sheet.id, action: 'update', changes, reason: `${change.orderNumber}: quantity ${change.from} → ${change.to}${change.reason ? ` (${change.reason})` : ''}` });
+    }
+    // Sheets already complete or cancelled keep the dropped batch by its name (the order no longer has its id)
+    if (removed.length) await ctx.tx.update(jobSheetBatches).set({ batchId: null }).where(inArray(jobSheetBatches.batchId, removed));
+  }
+
+  /** The sheet with its rows; each row with its ArtWork, SOB and order now, and what of the order is still pending */
+  async get(ctx: Ctx, id: string) {
+    const doc = await this.docs.get(ctx, id);
+    const [h] = await ctx.tx.select().from(jobSheets).where(eq(jobSheets.id, id)).limit(1);
+    if (!h) throw new DomainError('Job Sheet not found', 404);
+    const [paper] = await ctx.tx.select({ code: items.code, name: items.name }).from(items).where(eq(items.id, h.paperItemId));
+    const rows = await ctx.tx.select().from(jobSheetRows).where(eq(jobSheetRows.sheetId, id)).orderBy(asc(jobSheetRows.lineNo));
+    const lines = rows.length ? await ctx.tx.select().from(jobSheetBatches).where(inArray(jobSheetBatches.rowId, rows.map((r) => r.id))).orderBy(asc(jobSheetBatches.lineNo)) : [];
+    const out = [];
+    for (const r of rows) {
+      const aw = await this.docs.get(ctx, r.artworkId);
+      const sob = await this.docs.get(ctx, r.sobId);
+      const order = await this.orders.get(ctx, r.orderId);
+      // Pending after every sheet not cancelled, this one included (what is left to plan)
+      const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty };
+      const elsewhere = await this.plannedElsewhere(ctx, r.orderId, id);
+      out.push({
+        id: r.id, lineNo: r.lineNo, artworkId: r.artworkId, artworkNumber: aw.label, artworkStatus: aw.status, sobId: r.sobId, sobNumber: sob.label, orderId: r.orderId,
+        orderNumber: order.number as string, clientName: order.clientName, productName: order.productName, orderQuantity: order.quantity,
+        ups: r.ups, productionQty: r.productionQty, completedQty: r.completedQty,
+        pendingQty: pendingOf(order.quantity, [...elsewhere.rows, ...(counts ? [counts] : [])]),
+        batches: lines.filter((b) => b.rowId === r.id).map((b) => {
+          const batch = order.batches.find((x) => x.id === b.batchId);
+          const mine = doc.status === 'cancelled' ? [] : [{ productionQty: b.productionQty, completedQty: b.completedQty }];
+          return {
+            id: b.id, lineNo: b.lineNo, batchId: b.batchId, name: batch?.name ?? b.batchName, orderQuantity: batch?.quantity ?? null, ups: b.ups,
+            productionQty: b.productionQty, completedQty: b.completedQty, pendingQty: batch ? pendingOf(batch.quantity, [...(b.batchId ? elsewhere.batchesOf(b.batchId) : []), ...mine]) : 0,
+          };
+        }),
+      });
+    }
+    const { tenantId: _t, ...rest } = h;
+    return {
+      ...rest, number: doc.label, status: doc.status, paperCode: paper.code, paperName: paper.name,
+      paperSheets: h.sheetQuantity > 0 ? paperSheetsOf(h) : 0, rows: out,
+    };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const where = and(
+      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
+      paperCut: jobSheets.paperCut, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${jobSheets.id})`,
+      createdAt: jobSheets.createdAt,
+    }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id)).innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where)
+      .orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
+      .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where);
+    return paged(rows.map((r) => ({ ...r, paperSheets: r.sheetQuantity > 0 ? paperSheetsOf(r) : 0 })), total, paging);
+  }
+}

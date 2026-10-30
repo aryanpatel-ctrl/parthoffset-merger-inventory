@@ -1,0 +1,84 @@
+import { Module, OnModuleInit } from '@nestjs/common';
+import { z } from 'zod';
+import { DocumentTypeRegistry } from '../../core/documents/document-types';
+import { defineLifecycle } from '../../core/documents/lifecycle';
+import { SettingsService } from '../../core/settings/settings.service';
+import { InventoryModule } from '../inventory/inventory.module';
+import { MrJobHooks } from '../inventory/mr-job-hooks';
+import { MastersModule } from '../masters/masters.module';
+import { OrderFlowHooks } from '../sales/order-flow-hooks';
+import { SalesModule } from '../sales/sales.module';
+import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
+import { JobCardService } from './job-card.service';
+import { JobSheetService } from './job-sheet.service';
+import { JobCardController, JobSheetController } from './production.controller';
+import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
+
+/**
+ * Production (SAP PP): Job Sheets (the plan that gangs artworks on one paper), Job Cards made from them, and the
+ * MRs made from a Job Card. Takes part in the order flow through the sales hooks (quantity changes) and in the MR's
+ * steps through inventory's hooks (an MR only on an open card, within its paper)
+ */
+@Module({
+  imports: [MastersModule, SalesModule, InventoryModule],
+  controllers: [JobSheetController, JobCardController],
+  providers: [JobSheetService, JobCardService],
+  exports: [JobSheetService, JobCardService],
+})
+export class ProductionModule implements OnModuleInit {
+  constructor(
+    private readonly types: DocumentTypeRegistry,
+    private readonly settings: SettingsService,
+    private readonly orderFlow: OrderFlowHooks,
+    private readonly mrHooks: MrJobHooks,
+    private readonly sheets: JobSheetService,
+    private readonly cards: JobCardService,
+  ) {}
+
+  onModuleInit(): void {
+    this.settings.define({
+      key: MAX_OVER_ORDER, label: 'A Job Sheet row may plan this many pieces above what is pending', schema: z.number().int().min(0).max(1_000_000),
+      default: DEFAULT_MAX_OVER_ORDER, scopes: ['tenant', 'company', 'plant'],
+    });
+    const ink = z.string().uuid().nullable().optional();
+    this.settings.define({
+      key: PROCESS_INKS, label: 'The ink item of each process colour (C, M, Y, K) on MRs made from Job Cards', schema: z.object({ c: ink, m: ink, y: ink, k: ink }).strict(),
+      default: {}, scopes: ['tenant', 'company', 'plant'],
+    });
+    // Job Sheets: pending (planned, edited) → complete (every artwork approved) ⇄ back to pending; cancelled. Neither
+    // while a Job Card made from it is open
+    this.types.register({
+      type: JS,
+      label: 'Job Sheet',
+      numberPattern: 'JS-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'pending',
+        closed: ['cancelled'],
+        actions: {
+          complete: { from: ['pending'], to: 'complete', label: 'complete' },
+          reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresNoOpenSuccessors: true },
+          cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+        },
+      }),
+    });
+    // Job Cards: open → complete; cancelled (with a reason) → revoked back to open. Complete and cancel only while no
+    // MR made from it is open
+    this.types.register({
+      type: JC,
+      label: 'Job Card',
+      numberPattern: 'JC-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'open',
+        closed: ['complete', 'cancelled'],
+        actions: {
+          complete: { from: ['open'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
+          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
+        },
+      }),
+    });
+    this.orderFlow.onQuantityChanged((ctx, change) => this.sheets.followQuantity(ctx, change));
+    this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
+    this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
+  }
+}
