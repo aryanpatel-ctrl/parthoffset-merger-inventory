@@ -19,7 +19,9 @@ import { QR, QuotationReviewService } from './quotation-review.service';
 import { ReservationService } from './reservation.service';
 import { BatchService } from './batch.service';
 import { BatchQualityService } from './batch-quality.service';
+import { ADJ, STOCK_ADJUSTMENT_APPROVE, StockAdjustmentService } from './stock-adjustment.service';
 import { StockBatchController } from './batch.controller';
+import { StockAdjustmentController } from './stock-adjustment.controller';
 import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
 import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
 import { DebitNoteService, DN } from './debit-note.service';
@@ -27,17 +29,18 @@ import { GRN, GrnService } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 
 /**
- * Inventory: the stock ledger (material documents, balances, valuation), batches (expiry, retests), reservations,
- * material requisitions, buying (RFQs, quotation reviews, POs) and receiving (GRNs, QC, purchase returns, debit notes)
+ * Inventory: the stock ledger (material documents, balances, valuation), batches (expiry, retests), stock adjustments,
+ * reservations, material requisitions, buying (RFQs, quotation reviews, POs) and receiving (GRNs, QC,
+ * purchase returns, debit notes)
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, StockBatchController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  controllers: [InventoryController, StockBatchController, StockAdjustmentController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
-    StockLedgerService, ReservationService, BatchService, BatchQualityService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
+    StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
     PurchaseReturnService, DebitNoteService,
   ],
-  exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -58,6 +61,26 @@ export class InventoryModule implements OnModuleInit {
       label: 'Material document',
       numberPattern: 'MD-{YYYY}-{######}',
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['posted', 'reversed'], actions: { reverse: { from: ['posted'], to: 'reversed', requiresReason: true } } }),
+    });
+    // Stock adjustments, as the current app: draft (edited, also after a rejection) → submitted for approval at its
+    // value → approved / rejected → posted to the ledger (separate step and right: stockAdjustment_post) → cancelled,
+    // a posted one by reversing its posting; one waiting for approval is not cancelled (the approver rejects it)
+    this.types.register({
+      type: ADJ,
+      label: 'Stock adjustment',
+      numberPattern: 'ADJ-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['posted', 'cancelled'],
+        actions: {
+          submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
+          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
+          reject: { from: ['pending_approval'], to: 'rejected', label: 'reject', requiresReason: true },
+          post: { from: ['approved'], to: 'posted', label: 'post' },
+          cancel: { from: ['draft', 'rejected', 'approved', 'posted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Approve', permission: STOCK_ADJUSTMENT_APPROVE }] },
     });
     // MRs: draft → submitted for approval → (some lines held: under review) → approved / rejected (editable and
     // submitted again) → fulfilled by itself once every approved line is issued (SAP: final issue), or closed by hand

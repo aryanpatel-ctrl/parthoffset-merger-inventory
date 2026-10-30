@@ -3,7 +3,7 @@ import { DomainError } from '../../../core/domain-error';
 /**
  * Movement types (domain; SAP: movement types, Dynamics 365: inventory transaction types). What each kind of stock
  * change does, what it needs, and whether a person may post it directly (the others come from their documents:
- * a receipt from its GRN, a return from its purchase return).
+ * a receipt from its GRN, a return from its purchase return, a count difference from its approved stock adjustment).
  */
 export const STOCK_TYPES = ['unrestricted', 'quality', 'blocked'] as const;
 export type StockType = (typeof STOCK_TYPES)[number];
@@ -27,8 +27,9 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   issue_return: { label: 'Return from production', direction: 'in', needsRate: false, fromDocument: false, sap: '262' },
   return_supplier: { label: 'Return to supplier', direction: 'out', needsRate: false, fromDocument: true, sap: '122' },
   scrap: { label: 'Scrap', direction: 'out', needsRate: false, fromDocument: false, sap: '551' },
-  adjustment_in: { label: 'Count difference (more)', direction: 'in', needsRate: false, fromDocument: false, sap: '701' },
-  adjustment_out: { label: 'Count difference (less)', direction: 'out', needsRate: false, fromDocument: false, sap: '702' },
+  // Posted only by an approved stock adjustment (a count's or one by hand)
+  adjustment_in: { label: 'Count difference (more)', direction: 'in', needsRate: false, fromDocument: true, sap: '701' },
+  adjustment_out: { label: 'Count difference (less)', direction: 'out', needsRate: false, fromDocument: true, sap: '702' },
   transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344' },
 };
 
