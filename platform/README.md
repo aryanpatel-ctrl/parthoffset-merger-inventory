@@ -218,3 +218,28 @@ supplier is its revision.
 An SOB's process may be edited while a Job Card is open (owner decision 2026-10-30, as the current app's own edits
 reaching its own Job Card): the open card takes the new process and records it, refused while an MR of the card is
 open (its paper and inks were worked out from the process). The order itself stays unedited while a Job Card is open.
+
+Reports built (owner decisions of 2026-10-30), read from their owners' documents, never writing them; each route
+needs its right (the current app's downloads had none) and shows only the companies and plants where it is held.
+Pending Qty (GET /admin/reports/pending-qty; artWork_read, pendingQty_read or pendingQtyReportUpdated_read): orders
+with a live SOB, their quantity or each batch's, and the Job Sheets planning them as a running balance with the
+pending closed by hand, all with production's own figures; the active view (something left, short or over, only those
+batches) or the history (every Set to 0 with the figures it was closed on and its reason); filtered by order dates,
+categories, paper types, client, plant and the current page's search. Set to 0 (POST
+/admin/reports/pending-qty/set-pending-zero; its own right pendingQty_update for the sheet's plant, the current app's
+Super Admin only) is production's step on the order's latest Job Sheet, with the current page's reasons (Over
+Quantity Printed Mistake by a user, Other with its text) and the pending the person saw. Product-Wise Progress (GET
+/admin/reports/product-progress, /:orderId for the detail page, /job-card-track; productWiseProgress_read, the
+current app's Admin / Super Admin check): every order not cancelled at the first of six stages not done, walked through
+the document flow (order → SOB → ArtWork → Job Sheet → Job Card) with each document's own status and dates and
+production's still to plan, its age, due date and On Track / At Risk / Overdue, the summary per stage; Dispatch waits
+until a dispatch document type exists. The Job Card track shows the sheet's process steps on their workflows. Stock
+aging (GET /admin/reports/stock-aging), the stock balance now or at the end of a day by item type, location, item or
+lot (GET /admin/reports/stock-balance; both inventoryReport_read) and the ledger check (GET /admin/reports/ledger-check;
+stock_read) are worked out in the database from the stock ledger (window functions and GROUP BY, no ledger row loaded
+into the app); a lot's age is the older of its batch's first receipt and its first stock since it was last empty, held
+stock is listed apart (setting reports.stock_aging_retest_days flags old lots without an expiry date). Low stock stays
+the stock module's own list. The current app's other report pages are the documents' own lists with their filters
+(fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /
+category / paper type / paper / supplier / order / sheet / plant ids), and Cancelled Records is status=cancelled on
+each list; a cancelled document comes back only through its own lifecycle.
