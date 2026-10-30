@@ -6,6 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { items, itemUoms } from '../../db/schema';
+import { shelfLifeOf } from './domain/fields';
 import { defaultPurchaseUoms, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes } from './domain/item-types';
 import { unitOf } from './domain/units';
 import { MasterCodesService } from './master-codes.service';
@@ -22,6 +23,8 @@ export interface ItemInput {
   rateUom?: string | null;
   minStock?: number | null;
   reorderQty?: number | null;
+  /** Days a delivery keeps from its receipt when the supplier gives no expiry date (null: it does not expire) */
+  shelfLifeDays?: number | null;
   attributes?: Record<string, unknown>;
   purchaseUoms?: { uom: string; factor: number }[];
 }
@@ -69,7 +72,7 @@ export class ItemsService {
     if (rateUom && rateUom !== stockUom && !uoms.some((u) => u.uom === rateUom)) throw new DomainError(`The rate's unit ${rateUom} is not one of this item's units`, 422);
     return {
       name, description: input.description?.trim() || null, stockUom, hsnCode, gstRate, rate, rateUom,
-      minStock: nonNegative(input.minStock, 'Minimum stock'), reorderQty: nonNegative(input.reorderQty, 'Re-order quantity'), attributes, uoms,
+      minStock: nonNegative(input.minStock, 'Minimum stock'), reorderQty: nonNegative(input.reorderQty, 'Re-order quantity'), shelfLifeDays: shelfLifeOf(input.shelfLifeDays), attributes, uoms,
     };
   }
 
@@ -105,7 +108,7 @@ export class ItemsService {
     }
     const [row] = await ctx.tx.insert(items).values({
       tenantId: ctx.tenantId, code, itemType: type, name: v.name, description: v.description, stockUom: v.stockUom, hsnCode: v.hsnCode,
-      gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom, minStock: s(v.minStock), reorderQty: s(v.reorderQty), attributes: v.attributes, createdBy: ctx.userId,
+      gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom, minStock: s(v.minStock), reorderQty: s(v.reorderQty), shelfLifeDays: v.shelfLifeDays, attributes: v.attributes, createdBy: ctx.userId,
     }).returning({ id: items.id });
     if (v.uoms.length) await ctx.tx.insert(itemUoms).values(v.uoms.map((u) => ({ tenantId: ctx.tenantId, itemId: row.id, uom: u.uom, factor: String(u.factor) })));
     await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'itemType', from: null, to: type }] });
@@ -128,11 +131,11 @@ export class ItemsService {
     }, before);
     const after = { ...before, ...v, purchaseUoms: v.uoms };
     const changes = diff(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>,
-      ['name', 'description', 'stockUom', 'hsnCode', 'gstRate', 'rate', 'rateUom', 'minStock', 'reorderQty', 'attributes', 'purchaseUoms']);
+      ['name', 'description', 'stockUom', 'hsnCode', 'gstRate', 'rate', 'rateUom', 'minStock', 'reorderQty', 'shelfLifeDays', 'attributes', 'purchaseUoms']);
     if (!changes.length) return before;
     await ctx.tx.update(items).set({
       name: v.name, description: v.description, stockUom: v.stockUom, hsnCode: v.hsnCode, gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom,
-      minStock: s(v.minStock), reorderQty: s(v.reorderQty), attributes: v.attributes, updatedAt: new Date(),
+      minStock: s(v.minStock), reorderQty: s(v.reorderQty), shelfLifeDays: v.shelfLifeDays, attributes: v.attributes, updatedAt: new Date(),
     }).where(eq(items.id, id));
     if (changes.some((c) => c.field === 'purchaseUoms')) {
       await ctx.tx.delete(itemUoms).where(eq(itemUoms.itemId, id));
@@ -158,7 +161,7 @@ export class ItemsService {
     const uoms = await ctx.tx.select({ uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(eq(itemUoms.itemId, id)).orderBy(asc(itemUoms.uom));
     return {
       id: row.id, code: row.code, itemType: row.itemType, name: row.name, description: row.description, stockUom: row.stockUom,
-      hsnCode: row.hsnCode, gstRate: n(row.gstRate), rate: n(row.rate), rateUom: row.rateUom, minStock: n(row.minStock), reorderQty: n(row.reorderQty),
+      hsnCode: row.hsnCode, gstRate: n(row.gstRate), rate: n(row.rate), rateUom: row.rateUom, minStock: n(row.minStock), reorderQty: n(row.reorderQty), shelfLifeDays: row.shelfLifeDays,
       attributes: row.attributes as Record<string, unknown>, purchaseUoms: uoms.map((u) => ({ uom: u.uom, factor: Number(u.factor) })),
       status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
     };

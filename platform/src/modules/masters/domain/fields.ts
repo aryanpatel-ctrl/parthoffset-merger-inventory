@@ -43,3 +43,10 @@ export const statusOf = (value: unknown): 0 | 1 => {
   if (value !== 0 && value !== 1) throw new DomainError('Status is 1 (active) or 0 (inactive)', 422);
   return value;
 };
+
+/** An item's shelf life: whole days, 1 to 36,500 (none: it does not expire) */
+export const shelfLifeOf = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  if (!(typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 36500)) throw new DomainError('Shelf life is a whole number of days from 1 to 36500', 422);
+  return value;
+};

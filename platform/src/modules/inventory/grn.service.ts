@@ -9,6 +9,8 @@ import { Ctx } from '../../db/db.service';
 import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, storageLocations, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
+import { BatchService } from './batch.service';
+import { receivedExpiry, unusableWhy } from './domain/batch-rules';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
 import { checkQc, checkVariance, openOnLine, QcLineInput } from './domain/receiving-rules';
@@ -22,7 +24,8 @@ const QC = 'grn_qc';
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const label = (s: string) => s.replace(/_/g, ' ');
 
-export interface GrnLineInput { poLineId: string; quantity: number; challanQuantity?: number | null; varianceReason?: string | null; varianceNote?: string | null; batch?: string | null }
+/** `expiryDate`: the supplier batch's expiry (else the receipt date + the item's shelf life, when it has one) */
+export interface GrnLineInput { poLineId: string; quantity: number; challanQuantity?: number | null; varianceReason?: string | null; varianceNote?: string | null; batch?: string | null; expiryDate?: string | null }
 export interface GrnInput {
   poId?: string;
   storageLocationId?: string;
@@ -45,7 +48,9 @@ type Po = Awaited<ReturnType<PoService['get']>>;
  * (batch: the supplier's, else the GRN number), valued at the PO line's taxable value per stock unit (GST excluded,
  * the PO discount included; charges not allocated yet). The QC is its own step and right (grn_qc; the receiver needs
  * grn_qc_own): accepted goods become usable and count as received on the PO, rejected goods go to blocked stock and
- * into a purchase return made at once. Cancelled before its QC only (its posting reversed).
+ * into a purchase return made at once. Cancelled before its QC only (its posting reversed). Each line keeps the expiry
+ * its delivery came with (the supplier batch's, else the receipt date + the item's shelf life); an expired batch, or
+ * one a failed retest blocked, is never accepted.
  */
 @Injectable()
 export class GrnService {
@@ -56,6 +61,7 @@ export class GrnService {
     private readonly ledger: StockLedgerService,
     private readonly returns: PurchaseReturnService,
     private readonly audit: AuditService,
+    private readonly batches: BatchService,
   ) {}
 
   /** Goods are received against a sent PO: not a draft, cancelled, on hold or complete one */
@@ -99,8 +105,11 @@ export class GrnService {
     return new Map(res.rows.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers }]));
   }
 
-  /** The lines as stored: PO lines, in their unit and in stock units, never more than each still has open */
-  private async lineValues(ctx: Ctx, po: Po, input: GrnLineInput[] | undefined, exceptGrnId?: string) {
+  /**
+   * The lines as stored: PO lines, in their unit and in stock units, never more than each still has open; the expiry
+   * each delivery comes with on `receiptDate`
+   */
+  private async lineValues(ctx: Ctx, po: Po, input: GrnLineInput[] | undefined, receiptDate: string, exceptGrnId?: string) {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A GRN needs at least one line', 422);
     if (input.length > 200) throw new DomainError('A GRN has at most 200 lines', 422);
     const claimed = await this.inOpenGrns(ctx, po.id, exceptGrnId);
@@ -125,9 +134,14 @@ export class GrnService {
       const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason });
       const supplierBatch = (l.batch || '').trim();
       if (supplierBatch.length > 60) throw new DomainError(`${at}: the batch is at most 60 characters`, 422);
+      // A supplier batch already in stock has its expiry date; a batch named after this GRN is new
+      const known = supplierBatch ? await this.batches.record(ctx, po.companyId, pl.itemId, supplierBatch) : null;
+      const item = await this.items.get(ctx, pl.itemId);
+      const expiry = receivedExpiry(at, { entered: l.expiryDate, receiptDate, shelfLifeDays: item.shelfLifeDays, batch: known?.state ?? null });
       out.push({
         lineNo: i + 1, poLineId: pl.id, itemId: pl.itemId, quantity: l.quantity, uom: pl.uom, receivedStock,
         challanQuantity: l.challanQuantity ?? null, varianceReason, varianceNote: varianceReason ? (l.varianceNote?.trim() || null) : null, supplierBatch,
+        expiryDate: expiry.expiryDate, expiryFrom: expiry.from,
       });
     }
     return out;
@@ -163,7 +177,7 @@ export class GrnService {
     if (actor) assertCan(actor, CREATE, { companyId: po.companyId, plantId: po.plantId }, `receive goods on ${po.number}`);
     this.assertReceivable(po);
     const head = await this.header(ctx, po, input);
-    const lines = await this.lineValues(ctx, po, input.lines);
+    const lines = await this.lineValues(ctx, po, input.lines, head.receiptDate);
     const id = randomUUID();
     const { label: number } = await this.docs.register(ctx, { id, docType: GRN, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'received_as' } });
     await ctx.tx.insert(grns).values({ id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, poId: po.id, supplierId: po.supplierId, ...head, createdBy: ctx.userId });
@@ -175,7 +189,7 @@ export class GrnService {
     await ctx.tx.insert(grnLines).values(lines.map((l) => ({
       tenantId: ctx.tenantId, grnId, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, quantity: String(l.quantity), uom: l.uom, receivedStock: String(l.receivedStock),
       challanQuantity: l.challanQuantity === null ? null : String(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
-      supplierBatch: l.supplierBatch, batch: l.supplierBatch || number,
+      supplierBatch: l.supplierBatch, batch: l.supplierBatch || number, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
     })));
   }
 
@@ -200,10 +214,14 @@ export class GrnService {
       if ((grn as Record<string, unknown>)[field] !== head[field]) changes.push({ field, from: (grn as Record<string, unknown>)[field], to: head[field] });
     }
     await ctx.tx.update(grns).set({ ...head, updatedAt: new Date() }).where(eq(grns.id, grnId));
-    if (input.lines) {
-      const lines = await this.lineValues(ctx, po, input.lines, grnId);
-      const before = grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch }));
-      const after = lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch }));
+    // The lines again when they or the receipt date change (a shelf-life expiry follows the receipt date)
+    const lineInput = input.lines ?? (head.receiptDate !== grn.receiptDate
+      ? grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch, expiryDate: l.expiryFrom === 'supplier' ? l.expiryDate : null }))
+      : undefined);
+    if (lineInput) {
+      const lines = await this.lineValues(ctx, po, lineInput, head.receiptDate, grnId);
+      const before = grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch, expiryDate: l.expiryDate }));
+      const after = lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch, expiryDate: l.expiryDate }));
       if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field: 'lines', from: before, to: after });
       await ctx.tx.delete(grnLines).where(eq(grnLines.grnId, grnId));
       await this.insertLines(ctx, grnId, grn.number, lines);
@@ -222,13 +240,17 @@ export class GrnService {
     if (actor) assertCan(actor, CREATE, { companyId: grn.companyId, plantId: grn.plantId }, `send ${grn.number} to QC`);
     if (grn.status !== 'draft') throw new DomainError(`${grn.number} is ${label(grn.status)}: only a draft GRN is sent to QC`, 409);
     this.assertReceivable(po);
-    await this.lineValues(ctx, po, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grnId);
+    await this.lineValues(ctx, po, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grn.receiptDate, grnId);
     // Deliveries of the same supplier batch may be in quality inspection together: they share its lot, and what
     // leaves it (accepted, rejected, a cancelled GRN) leaves at the lot's moving average
     const landed = await this.pos.landedRates(ctx, po);
     const posted = await this.ledger.post(ctx, {
       postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${po.number}, in quality inspection`,
-      lines: grn.lines.map((l) => ({ movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom, rate: landed.get(l.poLineId) as number })),
+      // The expiry the delivery brings goes on its batch (one the batch already had is its own)
+      lines: grn.lines.map((l) => ({
+        movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom,
+        rate: landed.get(l.poLineId) as number, expiryDate: l.expiryFrom === 'batch' ? null : l.expiryDate,
+      })),
     }, { fromDocument: true });
     await this.docs.transition(ctx, { id: grnId, action: 'send_to_qc' });
     await ctx.tx.update(grns).set({ sentToQcAt: new Date(), sentToQcBy: ctx.userId, receiptDocId: posted.id, updatedAt: new Date() }).where(eq(grns.id, grnId));
@@ -270,6 +292,11 @@ export class GrnService {
     const inspectedOn = this.date(input.inspectedOn, 'The QC date', today) ?? today;
     if (inspectedOn < grn.receiptDate) throw new DomainError(`The QC of ${grn.number} can't be dated ${inspectedOn}: the goods were received on ${grn.receiptDate}`, 422);
     const results = checkQc(grn.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, receivedStock: l.receivedStock, uom: l.stockUom, decimals: UNITS[l.stockUom].decimals })), input.lines || []);
+    // Expired goods, or a batch a failed retest blocked, are rejected, never accepted
+    for (const l of grn.lines.filter((x) => (results.get(x.id) as { accepted: number }).accepted > 0)) {
+      const why = unusableWhy(l.itemName, (await this.batches.record(ctx, grn.companyId, l.itemId, l.batch))?.state ?? null, inspectedOn);
+      if (why) throw new DomainError(`Line ${l.lineNo}: ${why}: it can't be accepted (reject it)`, 409);
+    }
     const anyRejected = [...results.values()].some((r) => r.rejected > 0);
     const rejectLocationId = anyRejected ? await this.rejectLocation(ctx, grn, input.rejectLocationId) : null;
     const blockedBatch = `QC-${grn.number}`;
@@ -346,7 +373,7 @@ export class GrnService {
       lines: lines.map(({ l, itemName, stockUom, qc }) => ({
         id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, itemName, stockUom, quantity: Number(l.quantity), uom: l.uom, receivedStock: Number(l.receivedStock),
         challanQuantity: l.challanQuantity === null ? null : Number(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
-        supplierBatch: l.supplierBatch, batch: l.batch,
+        supplierBatch: l.supplierBatch, batch: l.batch, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
         // The QC result as recorded (frozen)
         qc: qc ? { accepted: Number(qc.acceptedStock), rejected: Number(qc.rejectedStock), reason: qc.rejectionReason, note: qc.rejectionNote, remarks: qc.remarks } : null,
       })),

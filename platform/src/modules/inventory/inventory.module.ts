@@ -17,6 +17,9 @@ import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.se
 import { PoController, QuotationReviewController } from './purchasing.controller';
 import { QR, QuotationReviewService } from './quotation-review.service';
 import { ReservationService } from './reservation.service';
+import { BatchService } from './batch.service';
+import { BatchQualityService } from './batch-quality.service';
+import { StockBatchController } from './batch.controller';
 import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
 import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
 import { DebitNoteService, DN } from './debit-note.service';
@@ -24,17 +27,17 @@ import { GRN, GrnService } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 
 /**
- * Inventory: the stock ledger (material documents, balances, valuation), reservations, material requisitions, buying
- * (RFQs, quotation reviews, POs) and receiving (GRNs, QC, purchase returns, debit notes)
+ * Inventory: the stock ledger (material documents, balances, valuation), batches (expiry, retests), reservations,
+ * material requisitions, buying (RFQs, quotation reviews, POs) and receiving (GRNs, QC, purchase returns, debit notes)
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  controllers: [InventoryController, StockBatchController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
-    StockLedgerService, ReservationService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
+    StockLedgerService, ReservationService, BatchService, BatchQualityService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
     PurchaseReturnService, DebitNoteService,
   ],
-  exports: [StockLedgerService, ReservationService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}

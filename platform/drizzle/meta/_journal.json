@@ -260,6 +260,20 @@
       "when": 1793349818798,
       "tag": "0036_machines_tools_process_steps_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793351413678,
+      "tag": "0037_stock_adjustments_counts_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1793351426255,
+      "tag": "0038_stock_adjustments_counts_batches_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }
