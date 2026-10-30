@@ -95,14 +95,16 @@ withdrawn, an approval reverted (its own right artWork_revert), cancelled (artWo
 it is open. Versions, decisions and reminders append-only; reading never writes.
 Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks of one or more orders on one paper
 (an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
-sheets until nothing is pending); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
+sheets until nothing is pending); a closed order (fully dispatched) is never put on a new sheet nor added to one until
+it is opened for dispatch again (owner decision 2026-10-30; a sheet that had it before keeps its row); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
 setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
 import, never used twice) from a complete sheet, one open card per sheet, keeping the figures of that moment (sheet
 quantity, wastage, paper cut, paper sheets = ceil((sheets + wastage) ÷ cut), rows, the SOBs' process); their SOBs and
-orders locked while one is open; complete and cancel only while no MR of it is open, revoke only while its sheet is
-unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
+orders locked while one is open; complete and cancel only while no MR of it is open, cancel never once an order it
+produces for has gone out on a dispatch (dispatched, not cancelled; found through the flow order → dispatch: cancel the
+dispatch first; owner decision 2026-10-30), revoke only while its sheet is unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
 sheets and 1 Kg per process colour (ink items from setting production.process_inks; a colour without one is said) and
 per Pantone ink; one main MR per card; its job MRs never ask more paper than the card's paper sheets (create, edit,
 submit; checked by production through an inventory hook); no MR on a cancelled or complete card. The material a card

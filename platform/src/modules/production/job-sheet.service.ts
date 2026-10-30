@@ -18,7 +18,7 @@ import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
 import { JobSheetHooks } from './job-sheet-hooks';
-import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, SOB_TYPE } from './production-types';
+import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, ORDER_CLOSED, SOB_TYPE } from './production-types';
 
 export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
 export interface JobSheetRowInput { artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[] }
@@ -118,8 +118,12 @@ export class JobSheetService {
     return { order: sum(rows.filter((r) => !r.batchId)), batchOf: (batchId: string | null) => (batchId ? sum(rows.filter((r) => r.batchId === batchId)) : 0) };
   }
 
-  /** The rows as they will be stored, each checked against its ArtWork, SOB and order, and what is still pending */
-  private async rowValues(ctx: Ctx, sheet: { id: string | null; plantId: string }, input: JobSheetRowInput[] | undefined): Promise<RowValue[]> {
+  /**
+   * The rows as they will be stored, each checked against its ArtWork, SOB and order, and what is still pending. A
+   * closed order (fully dispatched) is never put on a sheet (owner decision 2026-10-30): not on a new one, nor added to
+   * one; `onSheet`: the orders the sheet has already (their rows are kept as they are)
+   */
+  private async rowValues(ctx: Ctx, sheet: { id: string | null; plantId: string; onSheet: string[] }, input: JobSheetRowInput[] | undefined): Promise<RowValue[]> {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A Job Sheet needs at least one artwork (rows)', 422);
     if (input.length > 50) throw new DomainError('A Job Sheet has at most 50 artworks', 422);
     const maxOver = (await this.settings.get<number>(ctx, MAX_OVER_ORDER, { plantId: sheet.plantId })).value;
@@ -139,6 +143,7 @@ export class JobSheetService {
       const order = sob.order;
       if (sob.status === 'cancelled') throw new DomainError(`${at}: ${sob.number} is cancelled`, 409);
       if (order.status === 'cancelled') throw new DomainError(`${at}: ${order.number} is cancelled`, 409);
+      if (order.status === ORDER_CLOSED && !sheet.onSheet.includes(order.id)) throw new DomainError(`${order.number} is closed (fully dispatched): reopen it for dispatch first`, 409);
       if (sob.plantId !== sheet.plantId) throw new DomainError(`${at}: ${order.number} is made at another plant`, 422);
       if (seenOrders.has(order.id)) throw new DomainError(`${at} is for ${order.number} again (row ${seenOrders.get(order.id)})`, 422);
       seenOrders.set(order.id, i + 1);
@@ -207,7 +212,7 @@ export class JobSheetService {
     const plant = await this.plant(ctx, input.plantId);
     const paper = await this.paper(ctx, input.paperItemId, true);
     const head = this.head(input);
-    const rows = await this.rowValues(ctx, { id: null, plantId: plant.id }, input.rows);
+    const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id });
     await ctx.tx.insert(jobSheets).values({
@@ -236,7 +241,7 @@ export class JobSheetService {
     const changes = diff(before, { ...before, ...head }, [...HEAD_FIELDS]);
     let rows: RowValue[] | null = null;
     if (input.rows !== undefined) {
-      rows = await this.rowValues(ctx, { id, plantId: before.plantId }, input.rows);
+      rows = await this.rowValues(ctx, { id, plantId: before.plantId, onSheet: before.rows.map((r) => r.orderId) }, input.rows);
       const was = before.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
       const now = rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
       if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'rows', from: was, to: now });

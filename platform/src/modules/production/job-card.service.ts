@@ -23,7 +23,7 @@ import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { askedOf, checkPaperLimit, coloursOf, increaseOf, inkLinesOf, paperSheetsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
 import { JobSheetService } from './job-sheet.service';
-import { JC, PROCESS_INKS } from './production-types';
+import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
 
 export interface JobCardInput {
   paperItemId?: string;
@@ -188,12 +188,36 @@ export class JobCardService {
     return this.get(ctx, id);
   }
 
-  /** Cancelled with a reason: only while no MR made from it is still open; the sheet may then get a new card */
+  /**
+   * Cancelled with a reason: only while no MR made from it is still open, and never once an order it produces for has
+   * gone out on a dispatch (owner decision 2026-10-30: dispatched and not cancelled; that dispatch counted on what the
+   * card produces), so the dispatch is cancelled first. The sheet may then get a new card. Its orders are locked first
+   * (as a dispatch locks them; the order increase also takes the order before the card): a dispatch of them and this
+   * cancel are taken one at a time
+   */
   async cancel(ctx: Ctx, id: string, reason: string) {
-    await this.locked(ctx, id);
+    const [head] = await ctx.tx.select({ rows: jobCards.rows }).from(jobCards).where(eq(jobCards.id, id)).limit(1);
+    if (!head) throw new DomainError('Job Card not found', 404);
+    const orderIds = [...new Set(head.rows.map((r) => r.orderId))];
+    for (const o of [...orderIds].sort()) await this.orders.lock(ctx, o);
+    const card = await this.locked(ctx, id);
+    if (card.status === 'open') await this.assertNotDispatched(ctx, card.number, orderIds);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
     return this.get(ctx, id);
+  }
+
+  /**
+   * No order of the card has gone out: found through the document flow (order → dispatched_as → dispatch), each
+   * dispatch that is dispatched (a draft has not gone, a cancelled one gave its pieces back)
+   */
+  private async assertNotDispatched(ctx: Ctx, cardNumber: string, orderIds: string[]) {
+    const gone = (await this.docs.successorsOf(ctx, orderIds, DISPATCHED_AS)).filter((f) => f.docType === DISPATCH && f.status === DISPATCH_GONE);
+    if (!gone.length) return;
+    const numbers = new Map<string, string>();
+    for (const id of new Set(gone.map((g) => g.fromId))) numbers.set(id, (await this.docs.get(ctx, id)).label);
+    const byOrder = orderIds.filter((o) => numbers.has(o)).map((o) => `${numbers.get(o)} is dispatched on ${gone.filter((g) => g.fromId === o).map((g) => g.label).join(', ')}`);
+    throw new DomainError(`Can't cancel ${cardNumber}: ${byOrder.join('; ')}. Cancel the ${gone.length > 1 ? 'dispatches' : 'dispatch'} first.`, 409);
   }
 
   /**
