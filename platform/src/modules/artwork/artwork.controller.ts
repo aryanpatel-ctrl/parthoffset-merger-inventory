@@ -1,0 +1,150 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { ok } from '../../common/http';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { Ctx, DbService } from '../../db/db.service';
+import { Auth, Public, RequirePermission } from '../auth/auth.guard';
+import { idOf } from '../masters/domain/fields';
+import { ArtworkApprovalService, FeedbackInput } from './artwork-approval.service';
+import { ArtworkInput, ArtworkService, InternalApprovalInput, SendInput } from './artwork.service';
+
+/** The current app's rights: artWork_create / _read / _update; cancel is the _delete right; revert its own right */
+const RIGHT = 'artWork';
+const REVERT = 'artWork_revert';
+
+type ListQuery = { q?: string; status?: string; clientId?: string; sobId?: string; page?: string; limit?: string };
+
+/** ArtWorks: list, see (versions, links, decisions, reminders, flow), edit the details, send, remind, approve ourselves, withdraw, revert, cancel */
+@Controller('admin/art-work')
+export class ArtworkController {
+  constructor(
+    private readonly db: DbService,
+    private readonly docs: DocumentService,
+    private readonly artworks: ArtworkService,
+  ) {}
+
+  private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
+    return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+  }
+
+  /** The document's company / plant must be one the caller may do `permission` for */
+  private async owned(ctx: Ctx, who: Principal, id: string, permission: string) {
+    const doc = await this.docs.get(ctx, id);
+    assertCan(who, permission, { companyId: doc.companyId, plantId: doc.plantId }, `work on ${doc.label}`);
+  }
+
+  /** A new ArtWork for a completed SOB whose earlier one was cancelled (an SOB completed makes its first by itself) */
+  @Post()
+  @RequirePermission(`${RIGHT}_create`)
+  async create(@Auth() who: Principal, @Body() body: { sobId?: string }) {
+    return ok('ArtWork made', await this.run(who, async (ctx) => {
+      const sobId = idOf(body?.sobId, 'SOB');
+      await this.owned(ctx, who, sobId, `${RIGHT}_create`);
+      return this.artworks.create(ctx, sobId);
+    }));
+  }
+
+  @Get()
+  @RequirePermission(`${RIGHT}_read`)
+  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+    return ok('ArtWorks', await this.run(who, (ctx) => this.artworks.list(ctx, query)));
+  }
+
+  /** The SOB's open ArtWork (null: none) */
+  @Get('by-sob/:sobId')
+  @RequirePermission(`${RIGHT}_read`)
+  async bySob(@Auth() who: Principal, @Param('sobId', ParseUUIDPipe) sobId: string) {
+    return ok('ArtWork', await this.run(who, async (ctx) => { await this.owned(ctx, who, sobId, `${RIGHT}_read`); return this.artworks.openOfSob(ctx, sobId); }));
+  }
+
+  @Get(':id')
+  @RequirePermission(`${RIGHT}_read`)
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('ArtWork', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_read`); return this.artworks.get(ctx, id); }));
+  }
+
+  @Patch(':id')
+  @RequirePermission(`${RIGHT}_update`)
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: ArtworkInput) {
+    return ok('ArtWork updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.update(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/send-link')
+  @RequirePermission(`${RIGHT}_update`)
+  async sendLink(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: SendInput) {
+    return ok('Sent to the client', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.sendLink(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/send-reminder')
+  @RequirePermission(`${RIGHT}_update`)
+  async sendReminder(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reminderNo?: number }) {
+    return ok('Reminder sent', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.sendReminder(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/approve-internal')
+  @RequirePermission(`${RIGHT}_update`)
+  async approveInternal(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: InternalApprovalInput) {
+    return ok('ArtWork approved', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.approveInternal(ctx, id, body || {}); }));
+  }
+
+  @Post(':id/withdraw')
+  @RequirePermission(`${RIGHT}_update`)
+  async withdraw(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Link withdrawn', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.withdraw(ctx, id, body?.reason || ''); }));
+  }
+
+  @Post(':id/revert')
+  @RequirePermission(REVERT)
+  async revert(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Approval reverted', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, REVERT); return this.artworks.revert(ctx, id, body?.reason || ''); }));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission(`${RIGHT}_delete`)
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('ArtWork cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_delete`); return this.artworks.cancel(ctx, id, body?.reason || ''); }));
+  }
+}
+
+/** The browser's device id for approval links: one cookie for every link (a reminder's new link keeps the device) */
+const DEVICE_COOKIE = 'aw_device';
+const DEVICE_HEADER = 'x-device-id';
+
+const presentedDevice = (req: Request): string | null => {
+  const header = req.headers[DEVICE_HEADER];
+  if (typeof header === 'string' && header) return header.trim();
+  const cookie = (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${DEVICE_COOKIE}=`));
+  if (!cookie) return null;
+  try {
+    return decodeURIComponent(cookie.slice(DEVICE_COOKIE.length + 1));
+  } catch {
+    return null;
+  }
+};
+
+/** The client's approval page (no sign-in: the link is the key) */
+@Controller('api/public/art-work')
+export class PublicArtworkController {
+  constructor(private readonly approvals: ArtworkApprovalService) {}
+
+  @Public()
+  @Get(':company/:token')
+  async view(@Param('company') company: string, @Param('token') token: string, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const { data, deviceId } = await this.approvals.view(company, token, presentedDevice(req));
+    if (deviceId) {
+      // Sent with the page's calls from another site too (the approval page is on the website's own address)
+      const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+      res.cookie(DEVICE_COOKIE, deviceId, { httpOnly: true, secure, sameSite: secure ? 'none' : 'lax', path: '/api/public/art-work', maxAge: 365 * 864e5 });
+      res.setHeader('X-Device-Id', deviceId);
+    }
+    return ok('ArtWork for approval', { ...data, deviceId });
+  }
+
+  @Public()
+  @Post(':company/:token/decision')
+  @HttpCode(200)
+  async decide(@Param('company') company: string, @Param('token') token: string, @Req() req: Request, @Body() body: FeedbackInput) {
+    return ok('Feedback submitted', await this.approvals.decide(company, token, presentedDevice(req), body || {}));
+  }
+}
