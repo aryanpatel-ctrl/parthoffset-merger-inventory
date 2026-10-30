@@ -44,7 +44,8 @@ export class ArtworkModule implements OnModuleInit {
           request_correction: { from: ['approval_pending'], to: 'correction_required', label: 'ask for a correction on' },
           reject: { from: ['approval_pending'], to: 'rejected', label: 'reject' },
           withdraw: { from: ['approval_pending'], to: 'pending', label: 'withdraw the link of', requiresReason: true },
-          revert: { from: ['approved'], to: 'approval_pending', label: 'revert the approval of', requiresReason: true },
+          // Not while a Job Sheet made from it is open (SAP: a release isn't taken back under its follow-on documents)
+          revert: { from: ['approved'], to: 'approval_pending', label: 'revert the approval of', requiresReason: true, requiresNoOpenSuccessors: true },
           cancel: { from: ['pending', 'approval_pending', 'approved', 'correction_required', 'rejected'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),

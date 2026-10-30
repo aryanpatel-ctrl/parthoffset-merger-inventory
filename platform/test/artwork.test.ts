@@ -346,8 +346,13 @@ describe('our own steps', () => {
     await decide(token, device, { decision: 'Approve' });
     expect(await refusal(inT((ctx) => aws().withdraw(ctx, aw.id, 'x')))).toBe("Can't withdraw the link of A-1: it is approved");
 
-    // Reverted: waiting again, the client's decision kept; the next send is the next version
+    // Reverted: waiting again, the client's decision kept; the next send is the next version. Not while a Job Sheet
+    // made from it is open
     expect(await refusal(inT((ctx) => aws().revert(ctx, aw.id, '')))).toBe('A reason is required to revert the approval of A-1');
+    const planned = randomUUID();
+    await inT((ctx) => app.get(DocumentService).register(ctx, { id: planned, docType: 'TJS', companyId: t.companyId, plantId: t.plant, from: { id: aw.id, relation: 'prepared_as' } }));
+    expect(await refusal(inT((ctx) => aws().revert(ctx, aw.id, 'client changed the text')))).toBe("Can't revert the approval of A-1: TJS-1 (open) is still open. Deal with it first.");
+    await inT((ctx) => app.get(DocumentService).transition(ctx, { id: planned, action: 'cancel' }));
     const reverted = await inT((ctx) => aws().revert(ctx, aw.id, 'client changed the text on the phone'));
     expect([reverted.status, reverted.approvedAt, reverted.versions[2].decision?.decision, reverted.nextReminder]).toEqual(['approval_pending', null, 'approved', null]);
     expect(await refusal(remind(aw.id))).toBe("Reminders go only while A-1 waits for the client's decision on the version sent (it is approval pending)");
@@ -357,7 +362,7 @@ describe('our own steps', () => {
     // Cancelled only once the Job Sheet made from it is cancelled; every link stops
     const jsId = randomUUID();
     await inT((ctx) => app.get(DocumentService).register(ctx, { id: jsId, docType: 'TJS', companyId: t.companyId, plantId: t.plant, from: { id: aw.id, relation: 'prepared_as' } }));
-    expect(await refusal(inT((ctx) => aws().cancel(ctx, aw.id, 'order dropped')))).toBe("Can't cancel A-1: TJS-1 (open) is still open. Deal with it first.");
+    expect(await refusal(inT((ctx) => aws().cancel(ctx, aw.id, 'order dropped')))).toBe("Can't cancel A-1: TJS-2 (open) is still open. Deal with it first.");
     await inT((ctx) => app.get(DocumentService).transition(ctx, { id: jsId, action: 'cancel' }));
     const cancelled = await inT((ctx) => aws().cancel(ctx, aw.id, 'order dropped'));
     expect([cancelled.status, cancelled.cancelReason]).toEqual(['cancelled', 'order dropped']);
