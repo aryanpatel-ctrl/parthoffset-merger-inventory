@@ -12,8 +12,12 @@ node run.js --name new --base http://localhost:4300/admin --control http://local
 node compare.js results/old.json results/new.json
 ```
 
-`--only <text>` runs the scenarios whose id contains the text. Nothing here touches a real database: each scenario
-starts from an empty, freshly seeded one (`POST <control>/reset`).
+`--only <text>` runs the scenarios whose id (`folder/file`) contains the text. Nothing here touches a real database:
+each scenario starts from an empty, freshly seeded one (`POST <control>/reset`), and its facts do not depend on which
+scenarios ran before it.
+
+Scenarios call the API as two signed-in users (`t.api`, `t.approver`: approvals the requester may not give) and, for a
+supplier's quotation link, the public site without sign-in (`t.site`: the base URL without `/admin`).
 
 ## What a scenario records
 
@@ -41,5 +45,12 @@ A difference passes only when it is listed there and the new value is the agreed
 | Folder | Covers |
 |---|---|
 | `scenarios/orderFlow` | Order → SOB → ArtWork → Job Sheet → Job Card → MR; Update Quantity; repeat orders; Foils / Emboss; Job Sheet delete; open problems 5–8 |
+| `scenarios/inventory` | Buying, on masters made through the API (suppliers in our state, another state, unregistered; paper in Sheets bought by the Ream; stock by adjustment): |
+| `inventory/01` | Job Card MR: submit (read-only), review per line (approve / approve less / hold / reject, refusals), figures frozen at review vs live, Send for RFQ per line, held line decided later, rejection accepted |
+| `inventory/02` | Advance-purchase MR: purpose required, buys its full quantity with stock on hand, reserves nothing; all held → decided later |
+| `inventory/03` | RFQ: Ream counted as Sheets on the MR, locked payment terms, quotations (CGST + SGST / IGST / no GST), correction, supplier's revision through its link, removal, send for review |
+| `inventory/04` | Quotation review: send back → version 2 → one supplier; split by quantity; draft POs (no number, quotation rates, locked terms, freight share); PO money = quotation money |
+| `inventory/05` | PO: required fields, number on submit, sent (manual), hold / resume (draft and sent), cancel, award released back to the MR; MR on order / to RFQ after each |
+| `inventory/06` | Reservations: Job Card MR keeps its stock, adjusting away more than free refused, cancel hands the stock to the next MR |
 
 Files starting with `_` are shared steps, not scenarios.

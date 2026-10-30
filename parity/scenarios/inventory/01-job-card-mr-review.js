@@ -56,6 +56,7 @@ export const run = async (t) => {
   const decided = await getMr(t, mr);
   const atReview = decisionsOf(decided);
   const planAfterReview = await planOf(t, mr);
+  // KNOWN ISSUE: the answer says "3 item(s) are short in stock: send them for RFQ" and counts the held Magenta line, which cannot be sent until decided
   t.fact('reviewed', { answer: answer(reviewed), outcome: reviewed.body?.data?.outcome ?? null, counts: reviewed.body?.data?.counts ?? null, ...mrState(decided), decisions: atReview });
   t.fact('reviewComment', decided.reviewHistory.at(-1)?.comment ?? null);
   t.fact('planAfterReview', planAfterReview);
