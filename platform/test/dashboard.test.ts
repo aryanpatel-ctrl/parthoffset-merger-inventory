@@ -3,7 +3,8 @@
  * modes and top clients, the ArtWork split, process steps per kind, the inventory counts (MRs waiting for review,
  * RFQs, POs open / overdue / on hold, GRNs in QC, low stock, adjustments) and dispatch (ready, drafts); each within
  * the plants the caller may read that document in, left out without the right; behind dashboard_read; it never
- * writes (a read-only transaction).
+ * writes (a read-only transaction). The current app's three older calls (summary-counts, chart-stats,
+ * process-approval-stats) in its shapes over the same figures.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -39,7 +40,7 @@ let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
 let db: DbService;
 let t: {
-  tenantId: string; companyId: string; ahd: string; vapi: string; email: string; courier: string; client: string; cipla: string; product: string; product2: string; ciplaProduct: string;
+  tenantId: string; companyId: string; ahd: string; vapi: string; email: string; courier: string; client: string; delta: string; product: string; product2: string; deltaProduct: string;
   paper: string; supplier: string; users: Record<string, { id: string; token: string }>;
 };
 
@@ -87,17 +88,17 @@ beforeEach(async () => {
     const modes = app.get(OrderModesService);
     const clients = app.get(ClientsService);
     const address = { kind: 'office', address: 'Andheri', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' };
-    const client = await clients.create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', addresses: [address] });
-    const cipla = await clients.create(ctx, { name: 'Cipla Ltd', gstin: '27AAACC1450B1Z' + gstinCheckChar('27AAACC1450B1Z'), addresses: [address] });
+    const client = await clients.create(ctx, { name: 'Acme Pharma Ltd', gstin: '27AAACA1234A1Z' + gstinCheckChar('27AAACA1234A1Z'), addresses: [address] });
+    const delta = await clients.create(ctx, { name: 'Delta Labs Ltd', gstin: '27AAACD5678B1Z' + gstinCheckChar('27AAACD5678B1Z'), addresses: [address] });
     const products = app.get(ProductsService);
     return {
-      companyId: c.id, ahd: ahd.id, vapi: vapi.id, client: client.id, cipla: cipla.id,
+      companyId: c.id, ahd: ahd.id, vapi: vapi.id, client: client.id, delta: delta.id,
       email: (await modes.create(ctx, { name: 'EMail' })).id, courier: (await modes.create(ctx, { name: 'Courier' })).id,
-      product: (await products.create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
-      product2: (await products.create(ctx, { name: 'Pantop 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
-      ciplaProduct: (await products.create(ctx, { name: 'Cipla 10 carton', categoryId: cat.id, clientId: cipla.id, gsm: 300, rate: 7 })).id,
-      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
-      supplier: (await app.get(SuppliersService).create(ctx, { name: 'Shree Paper Mart', gstRegistrationType: 'unregistered' })).id,
+      product: (await products.create(ctx, { name: 'Demo 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
+      product2: (await products.create(ctx, { name: 'Demo 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
+      deltaProduct: (await products.create(ctx, { name: 'Delta 10 carton', categoryId: cat.id, clientId: delta.id, gsm: 300, rate: 7 })).id,
+      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'Demo Mill', widthIn: 20, lengthIn: 30 } })).id,
+      supplier: (await app.get(SuppliersService).create(ctx, { name: 'Example Paper Mart', gstRegistrationType: 'unregistered' })).id,
     };
   });
   const hash = await bcrypt.hash('pw', 4);
@@ -133,7 +134,7 @@ beforeEach(async () => {
     return sheet.id;
   });
   await order({ productId: t.product2, quantity: 500 });
-  await order({ plantId: t.vapi, clientId: t.cipla, productId: t.ciplaProduct, orderModeId: t.courier, quantity: 700 });
+  await order({ plantId: t.vapi, clientId: t.delta, productId: t.deltaProduct, orderModeId: t.courier, quantity: 700 });
 
   // The other modules' documents as they stand
   await doc('MR', 'pending_approval', t.ahd);
@@ -167,7 +168,7 @@ describe('the dashboard summary', () => {
       ordersDaily: [{ date: today(), received: 3, completed: 1 }],
       categories: { labels: ['Box'], data: [3] },
       orderModes: { labels: ['EMail', 'Courier'], data: [2, 1] },
-      topClients: [{ id: t.client, name: 'Sun Pharma Ltd', total: 10500 }, { id: t.cipla, name: 'Cipla Ltd', total: 700 }],
+      topClients: [{ id: t.client, name: 'Acme Pharma Ltd', total: 10500 }, { id: t.delta, name: 'Delta Labs Ltd', total: 700 }],
       artworkStats: { labels: ['Pending', 'Sent for Approval', 'Complete'], data: [0, 0, 1] },
       processApproval: {
         labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'],
@@ -184,7 +185,7 @@ describe('the dashboard summary', () => {
   test('each figure within the plants the caller may read it in; left out without the right; behind dashboard_read', async () => {
     const m = (await summary('manager')).data;
     expect([m.pending, m.total.orderReceived, m.ordersDaily, m.orderModes, m.topClients.map((c: { name: string }) => c.name)]).toEqual([
-      { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Sun Pharma Ltd'],
+      { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Acme Pharma Ltd'],
     ]);
     // Only the printing plate's right: the other kinds left out
     expect(m.processApproval).toEqual({ labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'], complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null] });
@@ -206,9 +207,60 @@ describe('the dashboard summary', () => {
     const before = await state();
     await summary('admin');
     await summary('manager');
+    for (const path of ['summary-counts', 'chart-stats', 'process-approval-stats']) await http().get(`/admin/dashboard/${path}`).set(as('admin'));
     expect(await state()).toEqual(before);
     const who = await app.get(AuthService).principal(t.users.admin.token);
     const inReadOnly = await inT(async (ctx) => app.get(DashboardService).summary(await readOnly(ctx), who, {}));
     expect(inReadOnly.inventory.lowStock).toEqual({ total: 1, critical: 1, high: 0, medium: 0 });
+  });
+});
+
+describe('the current app\'s three dashboard calls (its dashboard page reads them)', () => {
+  const get = async (name: string, path: string) => (await http().get(`/admin/dashboard/${path}`).set(as(name))).body;
+  const LABELS = ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'];
+
+  test('summary-counts, chart-stats and process-approval-stats in the current app\'s shapes, over the summary\'s figures', async () => {
+    expect(await get('admin', 'summary-counts')).toEqual({
+      status: true, message: 'Summary counts fetched successfully',
+      data: {
+        pendingItems: { orderReceived: 2, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 },
+        totalItems: { orderReceived: 3, salesOrderBooking: 1, artwork: 1, jobsheet: 1, jobcard: 1, completedOrders: 1 },
+      },
+    });
+    const charts = await get('admin', 'chart-stats');
+    expect([charts.message, charts.data]).toEqual(['Chart stats fetched successfully', {
+      categoryData: { labels: ['Box'], data: [3] },
+      orderModeStats: { labels: ['EMail', 'Courier'], data: [2, 1] },
+      artworkStats: { labels: ['Pending', 'Approval Pending', 'Approved', 'Correction Required', 'Rejected'], data: [0, 0, 1, 0, 0] },
+      topClients: [
+        { id: t.client, label: 'Acme Pharma Ltd', val: '10,500 units', total: 10500, width: 100 },
+        { id: t.delta, label: 'Delta Labs Ltd', val: '700 units', total: 700, width: 7 },
+      ],
+    }]);
+    const steps = await get('admin', 'process-approval-stats');
+    expect([steps.message, steps.data]).toEqual(['Process approval stats fetched successfully', {
+      labels: LABELS, complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [0, 0, 0, 0, 0],
+    }]);
+  });
+
+  test('each within the caller\'s plants, left out without the right; behind dashboard_read', async () => {
+    expect((await get('manager', 'summary-counts')).data).toEqual({
+      pendingItems: { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 },
+      totalItems: { orderReceived: 2, salesOrderBooking: 1, artwork: 1, jobsheet: 1, jobcard: 1, completedOrders: 1 },
+    });
+    expect((await get('manager', 'chart-stats')).data.topClients.map((c: { label: string; width: number }) => [c.label, c.width])).toEqual([['Acme Pharma Ltd', 100]]);
+    expect((await get('manager', 'process-approval-stats')).data).toEqual({
+      labels: LABELS, complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null],
+      draft: [null, null, null, 0, null],
+    });
+    expect((await get('store', 'summary-counts')).data).toEqual({
+      pendingItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, jobcard: null },
+      totalItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, jobcard: null, completedOrders: null },
+    });
+    expect((await get('store', 'chart-stats')).data).toEqual({ categoryData: null, orderModeStats: null, artworkStats: null, topClients: null });
+    expect((await get('store', 'process-approval-stats')).data).toBeNull();
+    for (const path of ['summary-counts', 'chart-stats', 'process-approval-stats']) {
+      expect(await get('sales', path)).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
+    }
   });
 });

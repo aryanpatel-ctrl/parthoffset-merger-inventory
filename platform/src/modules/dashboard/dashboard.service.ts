@@ -26,24 +26,38 @@ const D = { company: sql.raw('d.company_id'), plant: sql.raw('d.plant_id') };
 export class DashboardService {
   constructor(private readonly reorder: ReorderService) {}
 
+  /** Every document type's statuses, by company and plant, in one query */
+  private async statusRows(ctx: Ctx, types: readonly string[]) {
+    return (await ctx.tx.execute<StatusRow>(sql`
+      select doc_type, status, company_id, plant_id, count(*)::int as n from documents where doc_type in ${[...new Set(types)]} group by 1, 2, 3, 4`)).rows;
+  }
+
+  /** The order flow's pending and total per stage (total: not cancelled), each null without its read right */
+  private pipeline(rows: StatusRow[], who: Principal) {
+    const pending: Record<string, number | null> = {};
+    const total: Record<string, number | null> = {};
+    for (const p of PIPELINE) {
+      const s = scopesFor(who, p.right);
+      const counts = none(s) ? null : tally(rows, p.docType, s);
+      pending[p.key] = counts ? sumOf(counts, p.pending) : null;
+      total[p.key] = counts ? [...counts.entries()].filter(([st]) => st !== 'cancelled').reduce((t, [, n]) => t + n, 0) : null;
+    }
+    return { pending, total };
+  }
+
+  /** The ArtWorks (not cancelled) per status, null without the right */
+  private artworkCounts(rows: StatusRow[], who: Principal) {
+    const s = scopesFor(who, 'artWork_read');
+    return none(s) ? null : tally(rows, 'AW', s);
+  }
+
   async summary(ctx: Ctx, who: Principal, query: { tz?: string }) {
     const timeZone = safeTimeZone(query.tz);
     const today = localToday(timeZone);
     const scope = (right: string) => scopesFor(who, right);
 
-    // Every document type's statuses, by company and plant, in one query
-    const types = [...new Set([...PIPELINE.map((p) => p.docType), ...STATUS_FIGURES.map((f) => f.docType)])];
-    const statusRows = (await ctx.tx.execute<StatusRow>(sql`
-      select doc_type, status, company_id, plant_id, count(*)::int as n from documents where doc_type in ${types} group by 1, 2, 3, 4`)).rows;
-
-    const pending: Record<string, number | null> = {};
-    const total: Record<string, number | null> = {};
-    for (const p of PIPELINE) {
-      const s = scope(p.right);
-      const counts = none(s) ? null : tally(statusRows, p.docType, s);
-      pending[p.key] = counts ? sumOf(counts, p.pending) : null;
-      total[p.key] = counts ? [...counts.entries()].filter(([st]) => st !== 'cancelled').reduce((t, [, n]) => t + n, 0) : null;
-    }
+    const statusRows = await this.statusRows(ctx, [...PIPELINE.map((p) => p.docType), ...STATUS_FIGURES.map((f) => f.docType)]);
+    const { pending, total } = this.pipeline(statusRows, who);
     const figures: Record<string, number | null> = {};
     for (const f of STATUS_FIGURES) {
       const s = scope(f.right);
@@ -51,8 +65,7 @@ export class DashboardService {
     }
 
     const orders = scope('orderreceivedreport_read');
-    const artworkScope = scope('artWork_read');
-    const artworkCounts = none(artworkScope) ? null : tally(statusRows, 'AW', artworkScope);
+    const artworkCounts = this.artworkCounts(statusRows, who);
     const stockCompanies = companiesWith(who, [STOCK_READ]);
 
     return {
@@ -60,7 +73,7 @@ export class DashboardService {
       today,
       pending,
       total,
-      ...(none(orders) ? { ordersDaily: null, categories: null, orderModes: null, topClients: null } : await this.orderCharts(ctx, orders, today)),
+      ...(none(orders) ? { ordersDaily: null, categories: null, orderModes: null, topClients: null } : { ordersDaily: await this.ordersDaily(ctx, orders, today), ...await this.orderCharts(ctx, orders) }),
       artworkStats: artworkCounts ? { labels: ['Pending', 'Sent for Approval', 'Complete'], data: [sumOf(artworkCounts, ['pending']), sumOf(artworkCounts, ['approval_pending', 'correction_required', 'rejected']), sumOf(artworkCounts, ['approved'])] } : null,
       processApproval: await this.processSteps(ctx, who),
       inventory: {
@@ -77,14 +90,18 @@ export class DashboardService {
     };
   }
 
-  /** Orders per day (the order's date) received and completed, the top categories and clients, the order modes */
-  private async orderCharts(ctx: Ctx, scope: Scope, today: string) {
-    const live = sql`d.status <> 'cancelled' and ${inScope(scope, D.company, D.plant)}`;
-    const daily = (await ctx.tx.execute<{ date: string; received: number; completed: number }>(sql`
+  /** Orders per day (the order's date) received and completed (complete, or closed once dispatched) */
+  private async ordersDaily(ctx: Ctx, scope: Scope, today: string) {
+    return (await ctx.tx.execute<{ date: string; received: number; completed: number }>(sql`
       select o.order_date::text as date, count(*)::int as received, (count(*) filter (where d.status in ('complete', 'closed')))::int as completed
       from orders_received o join documents d on d.id = o.id
-      where o.order_date >= ${addDays(today, -CHART_DAYS)}::date and ${live}
+      where o.order_date >= ${addDays(today, -CHART_DAYS)}::date and d.status <> 'cancelled' and ${inScope(scope, D.company, D.plant)}
       group by 1 order by 1`)).rows;
+  }
+
+  /** The top categories and clients, the order modes (orders not cancelled) */
+  private async orderCharts(ctx: Ctx, scope: Scope) {
+    const live = sql`d.status <> 'cancelled' and ${inScope(scope, D.company, D.plant)}`;
     const categories = (await ctx.tx.execute<{ name: string; n: number }>(sql`
       select c.name, count(*)::int as n from orders_received o join documents d on d.id = o.id join categories c on c.id = o.category_id
       where ${live} group by c.name order by n desc, c.name limit 5`)).rows;
@@ -95,7 +112,6 @@ export class DashboardService {
       select c.id, c.name, sum(o.quantity)::bigint as total from orders_received o join documents d on d.id = o.id join clients c on c.id = o.client_id
       where ${live} group by c.id, c.name order by total desc, c.name limit 4`)).rows;
     return {
-      ordersDaily: daily,
       categories: { labels: categories.map((c) => c.name), data: categories.map((c) => c.n) },
       orderModes: { labels: modes.map((m) => m.name), data: modes.map((m) => m.n) },
       topClients: clients.map((c) => ({ id: c.id, name: c.name, total: Number(c.total) })),
@@ -121,6 +137,49 @@ export class DashboardService {
       withVendor: kinds.map((k) => of(k.kind, ['sent', 'viewed'])),
       responded: kinds.map((k) => of(k.kind, ['responded'])),
     };
+  }
+
+  /**
+   * The current app's /dashboard/summary-counts (the pipeline cards): pending and total per stage as in the summary,
+   * and the orders completed (complete, or closed once dispatched); null without the right
+   */
+  async summaryCounts(ctx: Ctx, who: Principal) {
+    const rows = await this.statusRows(ctx, PIPELINE.map((p) => p.docType));
+    const { pending, total } = this.pipeline(rows, who);
+    const orders = scopesFor(who, 'orderreceivedreport_read');
+    return { pendingItems: pending, totalItems: { ...total, completedOrders: none(orders) ? null : sumOf(tally(rows, 'OR', orders), ['complete', 'closed']) } };
+  }
+
+  /**
+   * The current app's /dashboard/chart-stats: the top categories, the order modes, the ArtWorks in its five statuses
+   * and the top clients with their bar (its width against the first's); null without the right. No sample figures
+   * when there is nothing (the current app shows made-up order modes then)
+   */
+  async chartStats(ctx: Ctx, who: Principal) {
+    const orders = scopesFor(who, 'orderreceivedreport_read');
+    const charts = none(orders) ? null : await this.orderCharts(ctx, orders);
+    const artworks = this.artworkCounts(await this.statusRows(ctx, ['AW']), who);
+    const top = charts?.topClients ?? [];
+    const widest = top[0]?.total || 1;
+    return {
+      categoryData: charts?.categories ?? null,
+      orderModeStats: charts?.orderModes ?? null,
+      artworkStats: artworks ? {
+        labels: ['Pending', 'Approval Pending', 'Approved', 'Correction Required', 'Rejected'],
+        data: ['pending', 'approval_pending', 'approved', 'correction_required', 'rejected'].map((st) => sumOf(artworks, [st])),
+      } : null,
+      topClients: charts ? top.map((c) => ({ id: c.id, label: c.name, val: `${new Intl.NumberFormat('en-IN').format(c.total)} units`, total: c.total, width: Math.round((c.total / widest) * 100) })) : null,
+    };
+  }
+
+  /**
+   * The current app's /dashboard/process-approval-stats: the summary's process steps per kind, with its draft row
+   * (the platform keeps no draft steps: 0 for each kind the caller may read)
+   */
+  async processApprovalStats(ctx: Ctx, who: Principal) {
+    const steps = await this.processSteps(ctx, who);
+    if (!steps) return null;
+    return { ...steps, draft: steps.complete.map((n) => (n === null ? null : 0)) };
   }
 
   /** POs sent and not fully received: open, overdue (delivery date passed, the company's today), on hold */
