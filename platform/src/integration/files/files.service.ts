@@ -1,0 +1,160 @@
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
+import { ENV, Env } from '../../config/env';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { DomainError } from '../../core/domain-error';
+import { Ctx, DbService } from '../../db/db.service';
+import { companies, storedFiles, users } from '../../db/schema';
+import { assertRead, assertWrite, documentOf, FILE_DOC_TYPES } from '../document-rights';
+import { FILE_STORE, FileStore } from './file-store';
+
+/** The most files one document keeps (the current app's) */
+export const MAX_FILES = 20;
+/** What may be attached, and its type (from the extension, never the browser's word): the current app's list */
+export const FILE_TYPES: Record<string, string> = {
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.tif': 'image/tiff', '.tiff': 'image/tiff', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.csv': 'text/csv', '.txt': 'text/plain',
+  '.cdr': 'application/vnd.corel-draw', '.ai': 'application/postscript', '.eps': 'application/postscript', '.psd': 'image/vnd.adobe.photoshop', '.zip': 'application/zip',
+};
+/** A company's own files: its letterhead logo (on PDFs and emails) */
+export const LOGO_TYPES = ['.png', '.jpg', '.jpeg'];
+/** The company settings right that manages its logo */
+export const COMPANY_FILES_RIGHT = 'settings_manage';
+
+export interface Upload { originalname?: string; size?: number; buffer?: Buffer }
+type FileRow = typeof storedFiles.$inferSelect;
+
+/** What a reader sees of a file (never where it is stored) */
+const view = (f: FileRow & { uploadedByName?: string | null }) => ({
+  id: f.id, ownerType: f.ownerType, ownerId: f.ownerId, fileName: f.fileName, mimeType: f.mimeType, sizeBytes: f.sizeBytes, sha256: f.sha256,
+  uploadedBy: f.uploadedBy, uploadedByName: f.uploadedByName ?? null, createdAt: f.createdAt,
+});
+
+/**
+ * Files kept for documents (MR, RFQ, PO: drawings, specifications, the supplier's own papers) and for a company (its
+ * letterhead logo), the current app's attachments: up to 20 per document, FILE_MAX_MB each (10), the current app's
+ * file types; none added or removed once the document is cancelled (it is frozen). The bytes are in the file store
+ * (disk, or Cloudinary behind its setting), the record here; a removed file keeps its record (who, when) and leaves
+ * the store after the transaction.
+ */
+@Injectable()
+export class FilesService {
+  private readonly logger = new Logger('Files');
+
+  constructor(
+    private readonly db: DbService,
+    @Inject(FILE_STORE) private readonly store: FileStore,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  private checkUpload(file: Upload | undefined, allowed: string[]): { fileName: string; ext: string; content: Buffer } {
+    if (this.store.kind === 'disabled') throw new DomainError('Files are not set up on this server (FILE_STORAGE=disabled)', 409);
+    if (!file?.buffer?.length) throw new DomainError('Choose a file to attach', 422);
+    const fileName = path.basename(String(file.originalname || 'file')).replace(/[\u0000-\u001f"\\]/g, '').trim().slice(0, 150) || 'file';
+    const ext = path.extname(fileName).toLowerCase();
+    if (!allowed.includes(ext)) {
+      throw new DomainError(allowed === LOGO_TYPES
+        ? `"${fileName}" can't be the logo: use a PNG or JPEG image`
+        : `"${fileName}" cannot be attached: use PDF, an image, Word / Excel, CSV, text, CorelDRAW / Illustrator / Photoshop / EPS, or ZIP`, 422);
+    }
+    if (file.buffer.length > this.env.FILE_MAX_MB * 1024 * 1024) throw new DomainError(`"${fileName}" is larger than ${this.env.FILE_MAX_MB} MB`, 422);
+    return { fileName, ext, content: file.buffer };
+  }
+
+  /** Keeps the bytes, then the record in the caller's transaction (the bytes are removed again when the record fails) */
+  private async keep(ctx: Ctx, owner: { ownerType: 'document' | 'company'; ownerId: string; companyId: string }, f: { fileName: string; ext: string; content: Buffer }) {
+    const key = `${ctx.tenantId}/${owner.ownerType}/${owner.ownerId}/${randomUUID()}${f.ext}`;
+    const mimeType = FILE_TYPES[f.ext];
+    const storageKey = await this.store.put(key, f.content, mimeType);
+    try {
+      const [row] = await ctx.tx.insert(storedFiles).values({
+        tenantId: ctx.tenantId, companyId: owner.companyId, ownerType: owner.ownerType, ownerId: owner.ownerId, fileName: f.fileName, mimeType,
+        sizeBytes: f.content.length, sha256: createHash('sha256').update(f.content).digest('hex'), storage: this.store.kind, storageKey, uploadedBy: ctx.userId,
+      }).returning();
+      return view(row);
+    } catch (error) {
+      await this.store.remove(storageKey).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async documentFor(ctx: Ctx, docId: string) {
+    const doc = await documentOf(ctx, docId);
+    if (!FILE_DOC_TYPES.includes(doc.docType)) throw new DomainError(`Files are kept only for ${FILE_DOC_TYPES.join(', ')}`, 422);
+    return doc;
+  }
+
+  /** The document's files, newest first, with who uploaded them */
+  async list(ctx: Ctx, who: Principal, docId: string) {
+    assertRead(who, await this.documentFor(ctx, docId));
+    return this.rows(ctx, docId);
+  }
+
+  private async rows(ctx: Ctx, ownerId: string) {
+    const rows = await ctx.tx.select({ f: storedFiles, name: users.name }).from(storedFiles).leftJoin(users, eq(users.id, storedFiles.uploadedBy))
+      .where(and(eq(storedFiles.ownerId, ownerId), isNull(storedFiles.deletedAt))).orderBy(desc(storedFiles.createdAt), desc(storedFiles.id));
+    return rows.map((r) => view({ ...r.f, uploadedByName: r.name }));
+  }
+
+  async attach(ctx: Ctx, who: Principal, docId: string, file: Upload | undefined) {
+    const f = this.checkUpload(file, Object.keys(FILE_TYPES));
+    await ctx.tx.execute(sql`select id from documents where id = ${docId} for update`);
+    const doc = await this.documentFor(ctx, docId);
+    assertWrite(who, doc);
+    if (doc.status === 'cancelled') throw new DomainError(`${doc.number ?? 'This document'} is cancelled: files cannot be attached any more`, 409);
+    const [{ n }] = await ctx.tx.select({ n: count() }).from(storedFiles).where(and(eq(storedFiles.ownerId, docId), isNull(storedFiles.deletedAt)));
+    if (n >= MAX_FILES) throw new DomainError(`At most ${MAX_FILES} files per document. Remove one first.`, 409);
+    return this.keep(ctx, { ownerType: 'document', ownerId: doc.id, companyId: doc.companyId }, f);
+  }
+
+  /** The company's logo file (PNG / JPEG), for its letterhead setting (logoFileId) */
+  async attachCompanyFile(ctx: Ctx, who: Principal, companyId: string, file: Upload | undefined) {
+    const f = this.checkUpload(file, LOGO_TYPES);
+    const [c] = await ctx.tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).limit(1);
+    if (!c) throw new DomainError('Company not found', 404);
+    assertCan(who, COMPANY_FILES_RIGHT, { companyId }, 'change the company\'s files');
+    return this.keep(ctx, { ownerType: 'company', ownerId: companyId, companyId }, f);
+  }
+
+  /** One file's record, when this user may see it: a document's by its rights, a company's by any of its users */
+  private async readable(ctx: Ctx, who: Principal, fileId: string): Promise<FileRow> {
+    const [f] = await ctx.tx.select().from(storedFiles).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).limit(1);
+    if (!f) throw new DomainError('File not found', 404);
+    if (f.ownerType === 'document') assertRead(who, await documentOf(ctx, f.ownerId));
+    return f;
+  }
+
+  /** The bytes, for a download */
+  async content(ctx: Ctx, who: Principal, fileId: string): Promise<{ file: ReturnType<typeof view>; content: Buffer }> {
+    const f = await this.readable(ctx, who, fileId);
+    return { file: view(f), content: await this.store.get(f.storageKey) };
+  }
+
+  /** Removed from its document (recorded, who and when); answers the stored key to take out of the store afterwards */
+  async remove(ctx: Ctx, who: Principal, fileId: string): Promise<{ removed: ReturnType<typeof view>; storageKey: string }> {
+    const [f] = await ctx.tx.select().from(storedFiles).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).limit(1);
+    if (!f) throw new DomainError('File not found', 404);
+    if (f.ownerType === 'document') {
+      const doc = await documentOf(ctx, f.ownerId);
+      assertWrite(who, doc);
+      if (doc.status === 'cancelled') throw new DomainError(`${doc.number ?? 'This document'} is cancelled: its files stay as they are`, 409);
+    } else {
+      assertCan(who, COMPANY_FILES_RIGHT, { companyId: f.companyId }, 'change the company\'s files');
+    }
+    const [row] = await ctx.tx.update(storedFiles).set({ deletedAt: new Date(), deletedBy: ctx.userId }).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).returning();
+    if (!row) throw new DomainError('File not found', 404);
+    return { removed: view(row), storageKey: row.storageKey };
+  }
+
+  /** Takes a removed file's bytes out of the store (after its record is committed; a failure only leaves bytes behind) */
+  async purge(storageKey: string): Promise<void> {
+    try {
+      await this.store.remove(storageKey);
+    } catch (error) {
+      this.logger.warn(`A removed file stays in the store (${storageKey}): ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}

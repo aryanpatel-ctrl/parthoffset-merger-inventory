@@ -1,0 +1,477 @@
+/**
+ * The mailer and WhatsApp from business events, with the in-memory transports (nothing leaves the process): the RFQ's
+ * quote links one email per supplier on the company's letterhead; never twice after it went out; a temporary failure
+ * retried by the outbox, a permanent one not; one recipient's failure never holds another; the withdrawn supplier
+ * told where it was reached, never why; the buyer's alert when a supplier quotes; the PO emailed with its PDF and
+ * CC, or on WhatsApp with the approved template (the email instead when WhatsApp can't reach the supplier); hold,
+ * resume, cancel where the PO reached the supplier; a PO stopped before its message went out; the message log and
+ * its tenant isolation.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { INestApplication } from '@nestjs/common';
+import ExcelJS from 'exceljs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { EventDispatcher, MAX_ATTEMPTS } from '../src/core/events/event-dispatcher';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { DbService } from '../src/db/db.service';
+import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
+import { InMemoryWhatsApp, WHATSAPP_TRANSPORT } from '../src/integration/whatsapp/whatsapp-transport';
+import { OutboxService } from '../src/core/events/outbox.service';
+import { DebitNoteService } from '../src/modules/inventory/debit-note.service';
+import { GrnService } from '../src/modules/inventory/grn.service';
+import { PoService } from '../src/modules/inventory/po.service';
+import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
+import { RfqService } from '../src/modules/inventory/rfq.service';
+import { SuppliersService } from '../src/modules/masters/suppliers.service';
+import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
+import { startApp } from './helpers';
+
+const BASE = 'https://erp.example.test';
+const DIR = mkdtempSync(path.join(tmpdir(), 'platform-files-'));
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let s: Awaited<ReturnType<typeof buyingSetup>>;
+let mail: InMemoryMailTransport;
+let wa: InMemoryWhatsApp;
+
+beforeAll(async () => {
+  ({ app, http } = await startApp({
+    DEFAULT_TENANT_CODE: 'acme', PUBLIC_APP_URL: BASE, MAIL_TRANSPORT: 'memory', WHATSAPP_ENABLED: 'true', WHATSAPP_TRANSPORT: 'memory',
+    FILE_STORAGE: 'disk', FILE_STORAGE_DIR: DIR,
+  }));
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  registerTestJob(app);
+  mail = app.get(MAIL_TRANSPORT);
+  wa = app.get(WHATSAPP_TRANSPORT);
+});
+afterAll(async () => { await app.close(); await owner.end(); rmSync(DIR, { recursive: true, force: true }); });
+beforeEach(async () => {
+  s = await buyingSetup(app, owner, http);
+  mail.clear();
+  wa.clear();
+  await owner.query(`update suppliers set email = 'patelaryan2707+shree@gmail.com', address = '12 Paper Lane', phone = '9820012345' where id = $1`, [s.t.mumbai]);
+  await owner.query(`update suppliers set contact_email = 'patelaryan2707+gbh@gmail.com', whatsapp_number = '98250 12345' where id = $1`, [s.t.local]);
+  await owner.query(`update users set email = 'hetnpatel2004+nita@gmail.com' where id = $1`, [s.t.users.nita.id]);
+  await s.inT((ctx) => app.get(SettingsService).set(ctx, 'company.letterhead', { address: '5 Ring Road, Ahmedabad 380015', phone: '079 4000 1234', email: 'hetnpatel2004+purchase@gmail.com' }, { companyId: s.t.companyId }));
+});
+
+const drain = () => app.get(EventDispatcher).drain();
+/** The message log (only the PO's messages with po: the RFQ's links a PO fixture walked through stop at review) */
+const log = async (only?: 'po') => (await owner.query(`select channel, purpose, recipient, cc, status, attempts, last_error, subject from outbound_messages ${only ? `where doc_type = 'PO'` : ''} order by created_at, recipient`)).rows;
+/** Every pending event due now (as if its wait had passed) */
+const dueNow = () => owner.query(`update outbox_events set run_after = now() where status = 'pending'`);
+const consent = (supplierId: string) => s.inT((ctx) => app.get(SuppliersService).setWhatsappConsent(ctx, supplierId, true));
+const pos = () => app.get(PoService);
+
+describe('RFQ quote links', () => {
+  test('one email per supplier on the company\'s letterhead with its own link; sent once, never twice', async () => {
+    const { rfq, links } = await s.sentRfq();
+    expect(mail.sent).toEqual([]);
+    await drain();
+    expect(mail.sent.map((m) => m.to).sort()).toEqual(['patelaryan2707+gbh@gmail.com', 'patelaryan2707+shree@gmail.com']);
+    const shree = mail.to('patelaryan2707+shree@gmail.com')[0];
+    expect(shree.subject).toBe(`Request for Quotation ${rfq.number} from Acme Cartons`);
+    expect(shree.from).toEqual({ name: 'Acme Cartons', address: 'patelaryan2707+erp@gmail.com' });
+    expect(shree.replyTo).toBe('hetnpatel2004+nita@gmail.com');
+    const link = links.find((l) => l.supplierId === s.t.mumbai)?.linkPath as string;
+    expect(shree.html).toContain(`${BASE}${link}`);
+    expect(shree.text).toContain(`Submit your quotation: ${BASE}${link}`);
+    // The letterhead: our company, its address from the setting, the supplier's own box
+    for (const piece of ['Acme Cartons', '5 Ring Road, Ahmedabad 380015', 'GSTIN: 24AAACA1234A1Z', 'Shree Paper Mart', '12 Paper Lane', 'Net 30 days', 'Art Card - 300 GSM - ITC', 'Process Cyan']) expect(shree.html).toContain(piece);
+    expect(shree.html).not.toContain('Parth Offset');
+    // Nobody gets another supplier's link
+    expect(mail.to('patelaryan2707+gbh@gmail.com')[0].html).not.toContain(link);
+    expect((await log()).map((r) => [r.recipient, r.purpose, r.status, r.attempts])).toEqual([
+      ['patelaryan2707+gbh@gmail.com', 'rfq_invitation', 'sent', 1], ['patelaryan2707+shree@gmail.com', 'rfq_invitation', 'sent', 1],
+    ]);
+    // Run again (the events done, or forced to run again): nothing more goes out
+    await drain();
+    await owner.query(`update outbox_events set status = 'pending' where type = 'MESSAGE.deliver'`);
+    await owner.query(`delete from event_handler_runs where handler = 'outbound.deliver'`);
+    await drain();
+    expect(mail.sent).toHaveLength(2);
+  });
+
+  test('a temporary failure is tried again by the outbox and sent once; the other supplier never waits; a permanent one is not tried again', async () => {
+    mail.failNext(1, { to: 'patelaryan2707+shree@gmail.com' });
+    await s.sentRfq();
+    await drain();
+    expect(mail.sent.map((m) => m.to)).toEqual(['patelaryan2707+gbh@gmail.com']);
+    expect((await log()).find((r) => r.recipient === 'patelaryan2707+shree@gmail.com')).toMatchObject({ status: 'queued', attempts: 1, last_error: 'Connection timeout' });
+    await dueNow();
+    await drain();
+    expect(mail.to('patelaryan2707+shree@gmail.com')).toHaveLength(1);
+    expect((await log()).find((r) => r.recipient === 'patelaryan2707+shree@gmail.com')).toMatchObject({ status: 'sent', attempts: 2, last_error: null });
+
+    mail.clear();
+    mail.failNext(1, { to: 'patelaryan2707+gbh@gmail.com', temporary: false, message: '550 5.1.1 No such user' });
+    await owner.query('truncate outbound_messages');
+    await s.sentRfq();
+    await drain();
+    await dueNow();
+    await drain();
+    expect(mail.sent.map((m) => m.to)).toEqual(['patelaryan2707+shree@gmail.com']);
+    expect((await log()).find((r) => r.recipient === 'patelaryan2707+gbh@gmail.com')).toMatchObject({ status: 'failed', attempts: 1, last_error: '550 5.1.1 No such user' });
+    expect((await owner.query(`select status from outbox_events where type = 'MESSAGE.deliver' and status <> 'done'`)).rows).toEqual([]);
+  });
+
+  test('after the last try a temporary failure is recorded as failed', async () => {
+    mail.failNext(MAX_ATTEMPTS + 1, { to: 'patelaryan2707+shree@gmail.com' });
+    await s.sentRfq();
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) { await dueNow(); await drain(); }
+    expect((await log()).find((r) => r.recipient === 'patelaryan2707+shree@gmail.com')).toMatchObject({ status: 'failed', attempts: MAX_ATTEMPTS, last_error: 'Connection timeout' });
+    expect(mail.to('patelaryan2707+shree@gmail.com')).toEqual([]);
+  });
+
+  test('WhatsApp too for a supplier that agreed (the approved rfq_request template)', async () => {
+    await consent(s.t.local);
+    const { rfq, links } = await s.sentRfq();
+    await drain();
+    const link = links.find((l) => l.supplierId === s.t.local)?.linkPath as string;
+    expect(wa.sent).toHaveLength(1);
+    expect(wa.sent[0]).toMatchObject({ to: '919825012345', template: 'rfq_request', language: 'en', buttonParam: link.split('/').slice(-2).join('/') });
+    expect(wa.sent[0].bodyParams).toEqual(['Gujarat Board House', 'Acme Cartons', rfq.number, 'Art Card - 300 GSM - ITC: 3,000 Sheets; Process Cyan: 5 Kg', expect.stringMatching(/^\d{2} [A-Z][a-z]{2} \d{4}$/)]);
+    expect(mail.to('patelaryan2707+gbh@gmail.com')).toHaveLength(1);
+  });
+
+  test('a link sent again while its first email waits for a retry: the stopped link is never sent, the new one is', async () => {
+    mail.failNext(1, { to: 'patelaryan2707+shree@gmail.com' });
+    const { rfq } = await s.sentRfq();
+    await drain();
+    const again = await s.inT(async (ctx) => app.get(RfqService).resendLink(ctx, rfq.id, s.t.mumbai, await s.who('nita')), 'nita');
+    await dueNow();
+    await drain();
+    expect((await log()).filter((r) => r.recipient === 'patelaryan2707+shree@gmail.com').map((r) => [r.status, r.last_error])).toEqual([
+      ['skipped', 'Its link was stopped before the message went out'], ['sent', null],
+    ]);
+    expect(mail.to('patelaryan2707+shree@gmail.com')).toHaveLength(1);
+    expect(mail.to('patelaryan2707+shree@gmail.com')[0].html).toContain(`${BASE}${again.links[0].linkPath}`);
+  });
+
+  test('a withdrawn supplier is told where it was reached, never why; the buyer hears when a supplier quotes', async () => {
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, 'mail.alert_emails', { purchase: ['HetnPatel2004+Buying@gmail.com'] }, { companyId: s.t.companyId }));
+    const { rfq, links } = await s.sentRfq();
+    await drain();
+    mail.clear();
+    await s.inT((ctx) => app.get(RfqService).withdrawSupplier(ctx, rfq.id, s.t.mumbai, 'Sent to the wrong supplier by mistake'), 'nita');
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([['patelaryan2707+shree@gmail.com', `${rfq.number}: quotation no longer needed`]]);
+    expect(mail.sent[0].html + mail.sent[0].text).not.toContain('wrong supplier');
+
+    mail.clear();
+    const token = (links.find((l) => l.supplierId === s.t.local)?.linkPath as string).split('/').at(-1);
+    const res = await http().post(`/api/public/supplier-quote/acme/${token}/quote`).send({ validUntil: inDays(10), lines: rfq.lines.map((l) => ({ rfqLineId: l.id, quantity: l.askedQuantity, rate: 10, gstPercent: 12, deliveryDays: 5 })) });
+    expect([res.status, res.body.message]).toEqual([200, 'Thank you: your quote has been sent']);
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject]).sort()).toEqual([
+      ['hetnpatel2004+buying@gmail.com', `Gujarat Board House submitted a quotation for ${rfq.number}`], ['hetnpatel2004+nita@gmail.com', `Gujarat Board House submitted a quotation for ${rfq.number}`],
+    ]);
+  });
+});
+
+describe('POs', () => {
+  test('emailed with its PDF and CC (each once, never the supplier); hold, resume and cancel go to the address it went to, without CC', async () => {
+    const { po: draft } = await s.sentPo('mumbai', { send: false });
+    const sent = await s.inT(async (ctx) => pos().send(ctx, draft.id, 'email', await s.who('nita'), { cc: ['Hetnpatel2004+Accounts@gmail.com', 'hetnpatel2004+accounts@gmail.com', 'PATELARYAN2707+SHREE@gmail.com'] }), 'nita');
+    await drain();
+    expect(mail.sent).toHaveLength(1);
+    const order = mail.sent[0];
+    expect([order.to, order.cc, order.subject]).toEqual(['patelaryan2707+shree@gmail.com', ['hetnpatel2004+accounts@gmail.com'], `Purchase Order ${sent.number} from Acme Cartons`]);
+    expect(order.attachments.map((a) => [a.filename, a.contentType])).toEqual([[`${sent.number}.pdf`, 'application/pdf']]);
+    expect(order.attachments[0].content.subarray(0, 5).toString()).toBe('%PDF-');
+    // IGST for a supplier in another state, the frozen supplier, the supplier's own PO link
+    expect(order.html).toContain('IGST');
+    expect(order.html).not.toContain('CGST');
+    expect(order.html).toMatch(new RegExp(`${BASE}/public/purchase-order/acme/[0-9a-f]{64}`));
+
+    mail.clear();
+    await s.inT((ctx) => pos().hold(ctx, draft.id, 'Client payment pending'), 'nita');
+    await drain();
+    await s.inT((ctx) => pos().resume(ctx, draft.id), 'nita');
+    await drain();
+    await s.inT((ctx) => pos().cancel(ctx, draft.id, 'Order cancelled by the client'), 'nita');
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.cc, m.subject])).toEqual([
+      ['patelaryan2707+shree@gmail.com', [], `On hold: Purchase Order ${sent.number} from Acme Cartons`],
+      ['patelaryan2707+shree@gmail.com', [], `Resumed: Purchase Order ${sent.number} from Acme Cartons`],
+      ['patelaryan2707+shree@gmail.com', [], `Cancelled: Purchase Order ${sent.number} from Acme Cartons`],
+    ]);
+    // The reason for the hold stays internal; a cancellation says why
+    expect(mail.sent[0].html + mail.sent[0].text).not.toContain('payment');
+    expect(mail.sent[2].text).toContain('Reason: Order cancelled by the client');
+    expect(wa.sent).toEqual([]);
+  });
+
+  test('CC goes only by email, and is checked', async () => {
+    const { po } = await s.sentPo('local', { send: false });
+    expect(await refusal(s.inT(async (ctx) => pos().send(ctx, po.id, 'manual', await s.who('nita'), { cc: ['hetnpatel2004+cc@gmail.com'] }), 'nita'))).toBe('Copies (CC) go only with a PO sent by email');
+    expect(await refusal(s.inT(async (ctx) => pos().send(ctx, po.id, 'email', await s.who('nita'), { cc: ['not an email'] }), 'nita'))).toBe('Not an email address for CC: "not an email"');
+  });
+
+  test('on WhatsApp with its PDF (the approved po_order template); the supplier opens its PO and the PDF with the button\'s link', async () => {
+    await consent(s.t.local);
+    const { po: draft } = await s.sentPo('local', { send: false });
+    const sent = await s.inT(async (ctx) => pos().send(ctx, draft.id, 'whatsapp', await s.who('nita')), 'nita');
+    await drain();
+    expect(mail.sent).toEqual([]);
+    expect(wa.sent).toHaveLength(1);
+    const m = wa.sent[0];
+    expect([m.to, m.template, m.document?.fileName, m.document?.mimeType]).toEqual(['919825012345', 'po_order', `${sent.number}.pdf`, 'application/pdf']);
+    expect(m.bodyParams).toEqual(['Gujarat Board House', sent.number, 'Acme Cartons', expect.stringMatching(/^₹[\d,]+\.\d{2}$/), expect.any(String), `Please quote ${sent.number} on your invoice and delivery challan.`]);
+    expect(m.document?.content.subarray(0, 5).toString()).toBe('%PDF-');
+    const [company, token] = (m.buttonParam as string).split('/');
+    expect(company).toBe('acme');
+    const page = await http().get(`/api/public/purchase-order/acme/${token}`);
+    expect(page.status).toBe(200);
+    expect(page.body.data.po).toMatchObject({ number: sent.number, totalAmount: sent.totalAmount });
+    expect(page.body.data.supplier.name).toBe('Gujarat Board House');
+    const pdf = await http().get(`/api/public/purchase-order/acme/${token}/pdf`);
+    expect([pdf.status, pdf.headers['content-type']]).toEqual([200, 'application/pdf']);
+    expect((await http().get(`/api/public/purchase-order/acme/${'0'.repeat(64)}`)).status).toBe(404);
+    expect((await http().get(`/api/public/purchase-order/other/${token}`)).status).toBe(404);
+
+    // Held: the notice on WhatsApp too (the approved po_on_hold template, never the reason)
+    await s.inT((ctx) => pos().hold(ctx, draft.id, 'Client payment pending'), 'nita');
+    await drain();
+    expect(wa.sent.map((x) => [x.template, x.bodyParams])).toEqual([['po_order', m.bodyParams], ['po_on_hold', ['Gujarat Board House', sent.number, 'Acme Cartons']]]);
+    // Cancelled: the link stops
+    await s.inT((ctx) => pos().cancel(ctx, draft.id, 'Not needed'), 'nita');
+    await drain();
+    expect(wa.sent.at(-1)).toMatchObject({ template: 'po_cancelled', bodyParams: ['Gujarat Board House', sent.number, 'Acme Cartons', 'Not needed'] });
+    expect((await http().get(`/api/public/purchase-order/acme/${token}`)).status).toBe(404);
+  });
+
+  test('WhatsApp that can\'t reach the supplier (no consent): the email instead, as the current app', async () => {
+    const { po: draft } = await s.sentPo('local', { send: false });
+    await s.inT(async (ctx) => pos().send(ctx, draft.id, 'whatsapp', await s.who('nita')), 'nita');
+    await drain();
+    expect(wa.sent).toEqual([]);
+    expect(mail.sent.map((m) => m.to)).toEqual(['patelaryan2707+gbh@gmail.com']);
+    expect((await log('po')).map((r) => [r.channel, r.status, r.last_error]).sort()).toEqual([['email', 'sent', null], ['whatsapp', 'skipped', 'Gujarat Board House has not agreed to WhatsApp messages']]);
+  });
+
+  test('put on hold before its email went out: the order is not sent, nor is a hold notice; sent again after resuming', async () => {
+    const { po: draft } = await s.sentPo('mumbai', { send: false });
+    await drain();
+    mail.failNext(1);
+    const po = await s.inT(async (ctx) => pos().send(ctx, draft.id, 'email', await s.who('nita')), 'nita');
+    await drain();
+    expect(mail.sent).toEqual([]);
+    // Held while the order's email waits for its retry: the notice waits for it (it may still go out)
+    await s.inT((ctx) => pos().hold(ctx, po.id, 'Client payment pending'), 'nita');
+    await drain();
+    expect((await log('po')).map((r) => [r.purpose, r.status, r.last_error])).toEqual([
+      ['po_order', 'queued', 'Connection timeout'], ['po_hold_notice', 'queued', 'Waits for the first message to this party to go out'],
+    ]);
+    await dueNow();
+    await drain();
+    expect(mail.sent).toEqual([]);
+    expect((await log('po')).map((r) => [r.purpose, r.status, r.last_error])).toEqual([
+      ['po_order', 'skipped', 'The PO was put on hold before it went out (send it again after resuming it)'],
+      ['po_hold_notice', 'skipped', 'The first message did not reach them this way, so this one is not sent'],
+    ]);
+    // Refused while on hold; sent again once resumed (not "Reminder:": it never went out)
+    const resend = () => http().post(`/admin/purchase-orders/${po.id}/resend`).set('Authorization', `Bearer ${s.t.users.nita.token}`).send({ via: 'email' });
+    expect((await resend()).body).toEqual({ status: false, message: `${po.number} is on hold. Resume it before sending it again.` });
+    await s.inT((ctx) => pos().resume(ctx, po.id), 'nita');
+    expect((await resend()).status).toBe(200);
+    await drain();
+    expect(mail.sent.map((m) => m.subject)).toEqual([`Purchase Order ${po.number} from Acme Cartons`]);
+    // Sent again once more: a reminder, with the same CC
+    expect((await resend()).status).toBe(200);
+    await drain();
+    expect(mail.sent.map((m) => m.subject).at(-1)).toBe(`Reminder: Purchase Order ${po.number} from Acme Cartons`);
+  });
+
+  test('the PO\'s PDF from its frozen data: the supplier as it was sent, after the master changed; the GST lines; rights', async () => {
+    const { po } = await s.sentPo('local');
+    await owner.query(`update suppliers set name = 'Renamed Board House', address = 'New address' where id = $1`, [s.t.local]);
+    const res = await http().get(`/admin/purchase-orders/${po.id}/pdf`).set('Authorization', `Bearer ${s.t.users.nita.token}`).buffer(true).parse((r, cb) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); });
+    expect([res.status, res.headers['content-type']]).toEqual([200, 'application/pdf']);
+    const text = pdfText(res.body as Buffer);
+    expect(text).toContain('Gujarat Board House');
+    expect(text).not.toContain('Renamed');
+    expect(text).toContain('CGST');
+    expect(text).toContain('SGST');
+    expect(text).not.toContain('IGST');
+    expect(text).toContain(po.number as string);
+    // The supplier's own quotation it was awarded from, the RFQ and the MR it buys for
+    expect(text).toMatch(/Your quotation\nQT-\d{4}-\d{4}/);
+    expect(text).toMatch(/RFQ\nRFQ-/);
+    expect(text).toContain('Amount in words:');
+    expect((await http().get(`/admin/purchase-orders/${po.id}/pdf`).set('Authorization', `Bearer ${s.t.users.ravi.token}`)).status).toBe(403);
+  });
+});
+
+describe('the message log', () => {
+  test('per document for its readers, the whole log with its own right; another company sees none of it', async () => {
+    const { rfq } = await s.sentRfq();
+    await drain();
+    const asNita = await http().get(`/admin/documents/${rfq.id}/messages`).set('Authorization', `Bearer ${s.t.users.nita.token}`);
+    expect(asNita.body.data.data.map((r: { recipient: string; status: string }) => [r.recipient, r.status]).sort()).toEqual([['patelaryan2707+gbh@gmail.com', 'sent'], ['patelaryan2707+shree@gmail.com', 'sent']]);
+    expect((await http().get(`/admin/documents/${rfq.id}/messages`).set('Authorization', `Bearer ${s.t.users.sunil.token}`)).status).toBe(403);
+    expect((await http().get('/admin/messages').set('Authorization', `Bearer ${s.t.users.nita.token}`)).status).toBe(403);
+    // As an Excel file with the generic exporter, for whoever has the log's right
+    await owner.query(`update roles set permissions = array_append(permissions, 'messageLog_read') where name = 'nita role'`);
+    const xlsx = await http().get('/admin/messages/export?status=sent').set('Authorization', `Bearer ${s.t.users.nita.token}`).buffer(true).parse(binary);
+    expect([xlsx.status, xlsx.headers['content-type'], xlsx.headers['content-disposition']]).toEqual([200, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'attachment; filename="messages.xlsx"']);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(xlsx.body as ArrayBuffer);
+    const sheet = book.getWorksheet('Messages') as ExcelJS.Worksheet;
+    expect(sheet.getRow(1).getCell(5).value).toBe('To');
+    expect([2, 3].map((r) => sheet.getRow(r).getCell(5).value).sort()).toEqual([GBH, SHREE]);
+    expect(sheet.getRow(2).getCell(9).value).toBe('sent');
+    // Another company: its own transaction sees none of these rows
+    const [{ id: other }] = (await owner.query(`insert into tenants (code, name) values ('bravo', 'Bravo') returning id`)).rows;
+    const seen = await app.get(DbService).forTenant(other, (tx) => tx.execute('select count(*)::int as n from outbound_messages'));
+    expect(seen.rows[0].n).toBe(0);
+  });
+});
+
+const SHREE = 'patelaryan2707+shree@gmail.com';
+const GBH = 'patelaryan2707+gbh@gmail.com';
+const NITA = 'hetnpatel2004+nita@gmail.com';
+const remind = (rfqId: string, body: Record<string, unknown> = {}, by = 'nita') => http().post(`/admin/rfqs/${rfqId}/remind`).set('Authorization', `Bearer ${s.t.users[by].token}`).send(body);
+const DAY = /^\d{2} [A-Z][a-z]{2} \d{4}$/;
+
+describe('RFQ reminders', () => {
+  test('by hand: where each supplier was reached, with the same live link as its RFQ email; not again within 10 minutes; a supplier that quoted is not reminded', async () => {
+    await consent(s.t.local);
+    const { rfq, links } = await s.sentRfq();
+    await drain();
+    mail.clear();
+    wa.clear();
+    expect((await remind(rfq.id, {}, 'sunil')).status).toBe(403);
+    const res = await remind(rfq.id);
+    expect([res.status, res.body.message, res.body.data.queued]).toEqual([200, 'Reminder queued for 2 suppliers', 2]);
+    await drain();
+    const linkOf = (id: string) => links.find((l) => l.supplierId === id)?.linkPath as string;
+    expect(mail.sent.map((m) => m.to).sort()).toEqual([GBH, SHREE]);
+    const shree = mail.to(SHREE)[0];
+    expect(shree.subject).toMatch(new RegExp(`^Reminder: quotation for ${rfq.number} due \\d{2} [A-Z][a-z]{2} \\d{4}$`));
+    expect(shree.html).toContain(`${BASE}${linkOf(s.t.mumbai)}`);
+    expect(shree.html).toContain('QUOTATION REMINDER');
+    expect(shree.replyTo).toBe(NITA);
+    // WhatsApp too where the RFQ reached the supplier on WhatsApp (the approved rfq_reminder template)
+    expect(wa.sent).toEqual([expect.objectContaining({ to: '919825012345', template: 'rfq_reminder', bodyParams: ['Gujarat Board House', rfq.number, expect.stringMatching(DAY)], buttonParam: linkOf(s.t.local).split('/').slice(-2).join('/') })]);
+    // The link in the first email still works (a reminder never makes a new one)
+    expect((await http().get(`/api/public/supplier-quote/acme/${linkOf(s.t.mumbai).split('/').at(-1)}`)).status).toBe(200);
+
+    const again = await remind(rfq.id);
+    expect([again.status, again.body.message, again.body.data.results.map((r: { error: string }) => r.error)]).toEqual([200, 'No reminder sent', ['A reminder was sent a few minutes ago', 'A reminder was sent a few minutes ago']]);
+    // Gujarat Board House quotes; 11 minutes later only Shree Paper Mart is reminded
+    const token = linkOf(s.t.local).split('/').at(-1);
+    expect((await http().post(`/api/public/supplier-quote/acme/${token}/quote`).send({ validUntil: inDays(10), lines: rfq.lines.map((l) => ({ rfqLineId: l.id, quantity: l.askedQuantity, rate: 10, gstPercent: 12, deliveryDays: 5 })) })).status).toBe(200);
+    await drain();
+    await owner.query(`update outbound_messages set created_at = created_at - interval '11 minutes' where purpose = 'rfq_reminder'`);
+    mail.clear();
+    expect((await remind(rfq.id)).body.data).toMatchObject({ queued: 1, results: [{ supplierName: 'Shree Paper Mart', queued: true }] });
+    expect((await remind(rfq.id, { supplierIds: [s.t.local] })).body).toEqual({ status: false, message: 'Every selected supplier has already responded' });
+    await drain();
+    expect(mail.sent.map((m) => m.to)).toEqual([SHREE]);
+    expect((await log()).filter((r) => r.purpose === 'rfq_reminder').map((r) => [r.channel, r.recipient, r.status]).sort()).toEqual([
+      ['email', GBH, 'sent'], ['email', SHREE, 'sent'], ['email', SHREE, 'sent'], ['whatsapp', '919825012345', 'sent'],
+    ]);
+  });
+
+  test('a supplier its RFQ email never reached gets the full RFQ email; a withdrawn link or a passed deadline: no reminder', async () => {
+    mail.failNext(1, { to: SHREE, temporary: false, message: '550 No such user' });
+    const { rfq } = await s.sentRfq();
+    await drain();
+    mail.clear();
+    expect((await remind(rfq.id, { supplierIds: [s.t.mumbai] })).body.data.queued).toBe(1);
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([[SHREE, `Request for Quotation ${rfq.number} from Acme Cartons`]]);
+
+    await s.inT((ctx) => app.get(RfqService).withdrawSupplier(ctx, rfq.id, s.t.local, 'Not needed from this supplier'), 'nita');
+    expect((await remind(rfq.id, { supplierIds: [s.t.local] })).body).toEqual({ status: false, message: 'Every selected supplier has already responded' });
+    await owner.query(`update rfqs set quote_deadline = current_date - 1 where id = $1`, [rfq.id]);
+    expect((await remind(rfq.id)).body).toEqual({ status: false, message: 'The response deadline has passed. Extend the deadline first.' });
+  });
+});
+
+describe('debit notes', () => {
+  test('raised for rejected goods: the supplier is emailed it on the letterhead, at the values of the return, with the reason; the PDF has the same', async () => {
+    const { po } = await s.sentPo('local');
+    const grns = app.get(GrnService);
+    const grn = await s.inT(async (ctx) => grns.create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
+    const qc = await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), grn.id, { lines: [{ lineId: grn.lines[0].id, rejected: 300, reason: 'gsm_not_matching' }, { lineId: grn.lines[1].id, accepted: 5 }] }), 'qadir');
+    const returns = app.get(PurchaseReturnService);
+    const prId = qc.purchaseReturnId as string;
+    await s.inT(async (ctx) => returns.send(ctx, await s.who('mohan'), prId), 'mohan');
+    await drain();
+    mail.clear();
+    const d = await s.inT(async (ctx) => returns.decide(ctx, await s.who('mohan'), prId, { decision: 'debit_note' }), 'mohan');
+    await drain();
+    const dn = await s.inT((ctx) => app.get(DebitNoteService).get(ctx, (d.debitNote as { id: string }).id));
+    expect(mail.sent.map((m) => m.to)).toEqual([GBH]);
+    const m = mail.sent[0];
+    expect(m.subject).toBe(`Debit Note ${dn.number} for ₹${dn.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (return ${d.purchaseReturn.number}) from Acme Cartons`);
+    for (const piece of ['Debit Note', d.purchaseReturn.number, po.number as string, 'GSM not matching', '300 Sheets', 'CGST', 'SGST', 'Gujarat Board House']) expect(m.html).toContain(piece);
+    expect(m.text).toContain('Please issue a matching credit note.');
+    expect((await log()).filter((r) => r.purpose === 'debit_note').map((r) => [r.recipient, r.status])).toEqual([[GBH, 'sent']]);
+
+    const pdf = await http().get(`/admin/debit-notes/${dn.id}/pdf`).set('Authorization', `Bearer ${s.t.users.mohan.token}`).buffer(true).parse(binary);
+    expect([pdf.status, pdf.headers['content-type']]).toEqual([200, 'application/pdf']);
+    const text = pdfText(pdf.body as Buffer);
+    for (const piece of [dn.number, d.purchaseReturn.number, po.number as string, 'Gujarat Board House', 'CGST', 'GSM not matching', '300 Sheets', 'Please issue a matching credit note']) expect(text).toContain(piece);
+  });
+});
+
+describe('account emails', () => {
+  test('welcome with the sign-in details, and the password reset link, to the user\'s own email on the letterhead', async () => {
+    const outbox = app.get(OutboxService);
+    const nita = s.t.users.nita.id;
+    await s.inT((ctx) => outbox.publish(ctx, { type: 'USER.welcome', docType: 'USER', docId: nita, payload: { userId: nita, password: 'Temp@1234' } }));
+    await s.inT((ctx) => outbox.publish(ctx, { type: 'USER.password_reset', docType: 'USER', docId: nita, payload: { userId: nita, resetPath: '/admin/resetpassword/0123abcd' } }));
+    await drain();
+    expect(mail.to(NITA).map((m) => m.subject)).toEqual(['Welcome to Acme Cartons ERP - Your Account Credentials', 'Password Reset Request - Acme Cartons ERP']);
+    const [welcome, reset] = mail.to(NITA);
+    for (const piece of ['ACCOUNT CREATED', 'nita', 'Temp@1234', `${BASE}/admin/sign-in`, '5 Ring Road, Ahmedabad 380015']) expect(welcome.html).toContain(piece);
+    expect(reset.html).toContain(`${BASE}/admin/resetpassword/0123abcd`);
+    expect(reset.text).toContain('valid for 1 hour');
+    // A user without an email: recorded, not sent
+    await s.inT((ctx) => outbox.publish(ctx, { type: 'USER.welcome', docType: 'USER', docId: s.t.users.ravi.id, payload: { userId: s.t.users.ravi.id, password: 'Temp@1234' } }));
+    await drain();
+    expect((await log()).filter((r) => r.purpose === 'welcome').map((r) => [r.recipient, r.status, r.last_error]).sort()).toEqual([['-', 'skipped', 'No email address'], [NITA, 'sent', null]]);
+  });
+});
+
+describe('the RFQ\'s PDF', () => {
+  test('as asked, for one invited supplier (its box), with our letterhead; not for a supplier not on it', async () => {
+    const { rfq } = await s.sentRfq();
+    const get = (q = '') => http().get(`/admin/rfqs/${rfq.id}/pdf${q}`).set('Authorization', `Bearer ${s.t.users.nita.token}`).buffer(true).parse(binary);
+    const res = await get(`?supplierId=${s.t.mumbai}`);
+    expect([res.status, res.headers['content-type']]).toEqual([200, 'application/pdf']);
+    const text = pdfText(res.body as Buffer);
+    for (const piece of [rfq.number, 'Acme Cartons', 'Shree Paper Mart', 'Process Cyan', 'Net 30 days']) expect(text).toContain(piece);
+    expect((await get(`?supplierId=${s.t.users.nita.id}`)).status).toBe(404);
+    expect((await http().get(`/admin/rfqs/${rfq.id}/pdf`).set('Authorization', `Bearer ${s.t.users.sunil.token}`)).status).toBe(403);
+  });
+});
+
+/** supertest: the body as bytes */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); };
+
+/** The text drawn on a PDF's pages (pdf-lib writes standard-font text as hex strings, its content streams deflated) */
+export const pdfText = (pdf: Buffer): string => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const zlib = require('node:zlib') as typeof import('node:zlib');
+  const out: string[] = [];
+  const raw = pdf.toString('latin1');
+  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  for (let m = re.exec(raw); m; m = re.exec(raw)) {
+    const bytes = Buffer.from(m[1], 'latin1');
+    let body: string;
+    try { body = zlib.inflateSync(bytes).toString('latin1'); } catch { body = m[1]; }
+    for (const t of body.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) out.push(Buffer.from(t[1], 'hex').toString('latin1'));
+    for (const t of body.matchAll(/\(((?:\\.|[^\\)])*)\) Tj/g)) out.push(t[1]);
+  }
+  return out.join('\n');
+};

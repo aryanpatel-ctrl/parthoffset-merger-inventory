@@ -337,6 +337,20 @@
       "when": 1793382574637,
       "tag": "0047_job_sheet_pending_closures_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1793383100026,
+      "tag": "0048_outbound_messages_files_links_reminders",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1793383120489,
+      "tag": "0049_outbound_messages_files_links_reminders_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

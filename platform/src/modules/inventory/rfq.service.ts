@@ -505,6 +505,7 @@ export class RfqService {
     const qls = qs.length ? await ctx.tx.select().from(quoteLines).where(inArray(quoteLines.quoteId, qs.map((q) => q.id))) : [];
     const numbers = qs.length ? new Map((await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, [...new Set(qs.map((q) => q.docId))]))).map((d) => [d.id, d.number])) : new Map();
     const nameOf = new Map(invited.map((i) => [i.s.supplierId, i.name]));
+    const lineNoOf = new Map(lines.map(({ line }) => [line.id, line.lineNo]));
     const links = await this.links.latestOf(ctx, rfqId);
     return {
       id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: head.plantId, paymentTerms: head.paymentTerms,
@@ -523,7 +524,8 @@ export class RfqService {
         source: q.source, contactName: q.contactName, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
         isInterState: q.isInterState, discountPercent: Number(q.discountPercent), freightCharges: Number(q.freightCharges), packingCharges: Number(q.packingCharges), otherCharges: Number(q.otherCharges),
         taxableAmount: Number(q.taxableAmount), cgstAmount: Number(q.cgstAmount), sgstAmount: Number(q.sgstAmount), igstAmount: Number(q.igstAmount), totalAmount: Number(q.totalAmount), gstCreditable: q.gstCreditable, landedAmount: Number(q.landedAmount), removedReason: q.removedReason, createdAt: q.createdAt,
-        lines: qls.filter((l) => l.quoteId === q.id).map((l) => ({
+        // In the RFQ's line order (the rows themselves come in no fixed order)
+        lines: qls.filter((l) => l.quoteId === q.id).sort((a, b) => (lineNoOf.get(a.rfqLineId) ?? 0) - (lineNoOf.get(b.rfqLineId) ?? 0)).map((l) => ({
           rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom, rate: Number(l.rate), gstPercent: Number(l.gstPercent), deliveryDays: l.deliveryDays,
           taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), discountPercent: n(l.discountPercent), landedAmount: Number(l.landedAmount),
         })),

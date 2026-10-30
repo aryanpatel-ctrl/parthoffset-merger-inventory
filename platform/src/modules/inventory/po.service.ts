@@ -23,6 +23,21 @@ export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'
 /** Settings: stock valued with the PO's charges (freight, packing, other); GST on purchases claimed back (input tax credit) */
 export const VALUE_INCLUDES_CHARGES = 'stock.value_includes_po_charges';
 export const GST_INPUT_CREDIT = 'stock.gst_input_credit';
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** The CC of a PO's email: up to 10 addresses, each once (any case), never the supplier's own */
+const ccOf = (value: unknown, own: (string | null)[]): string[] => {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new DomainError('CC is a list of email addresses', 422);
+  const skip = new Set(own.filter(Boolean).map((e) => (e as string).trim().toLowerCase()));
+  const out: string[] = [];
+  for (const raw of value) {
+    const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (!EMAIL.test(email)) throw new DomainError(`Not an email address for CC: "${String(raw)}"`, 422);
+    if (!skip.has(email) && !out.includes(email)) out.push(email);
+  }
+  if (out.length > 10) throw new DomainError('At most 10 addresses in CC', 422);
+  return out;
+};
 /** The steps a PO can be held at (it keeps its step while held) */
 const HOLDABLE = ['draft', 'sent', 'partially_received'];
 
@@ -157,8 +172,11 @@ export class PoService {
     return this.get(ctx, poId);
   }
 
-  /** Send to the supplier: needs its delivery date and mode of transport; the supplier's and our details are frozen now */
-  async send(ctx: Ctx, poId: string, via: string, actor?: Principal) {
+  /**
+   * Send to the supplier: needs its delivery date and mode of transport; the supplier's and our details are frozen now.
+   * `cc`: addresses copied on its email (the send popup, as the current app), told to the mailer in the event PO.send
+   */
+  async send(ctx: Ctx, poId: string, via: string, actor?: Principal, options: { cc?: unknown } = {}) {
     const po = await this.get(ctx, poId);
     if (actor) assertCan(actor, 'purchaseOrder_send', { companyId: po.companyId, plantId: po.plantId }, `send ${po.label}`);
     if (!['manual', 'email', 'whatsapp'].includes(via)) throw new DomainError('Send by manual, email or whatsapp', 422);
@@ -169,7 +187,9 @@ export class PoService {
     const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, po.supplierId));
     if (s.status !== 1) throw new DomainError(`${s.name} is inactive: a PO can't be sent to them`, 422);
     const [c] = await ctx.tx.select().from(companies).where(eq(companies.id, po.companyId));
-    await this.docs.transition(ctx, { id: poId, action: 'send' });
+    const cc = ccOf(options.cc, [s.email, s.contactEmail]);
+    if (cc.length && via !== 'email') throw new DomainError('Copies (CC) go only with a PO sent by email', 422);
+    await this.docs.transition(ctx, { id: poId, action: 'send', payload: { via, cc } });
     await ctx.tx.update(purchaseOrders).set({
       supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, gstRegistrationType: s.gstRegistrationType, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
       companySnapshot: { name: c.name, legalName: c.legalName, gstin: c.gstin, stateCode: c.stateCode },

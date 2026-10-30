@@ -49,6 +49,9 @@ const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?
 const inT = <T>(work: (ctx: Ctx) => Promise<T>, name = 'admin') => db.inContext({ tenantId: t.tenantId, userId: t.users[name].id }, work);
 const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
 const who = (name: string) => app.get(AuthService).principal(t.users[name].token);
+/** An RFQ as the supplier-quote events come from (its document is registered first): the buyer sent it. Every handler
+ * of the event reads it, the email planner too (it alerts the RFQ's sender) */
+const sentRfq = (id: string) => owner.query(`insert into rfqs (id, tenant_id, company_id, plant_id, sent_by, sent_at) values ($1, $2, $3, $4, $5, now())`, [id, t.tenantId, t.companyId, t.ahd, t.users.buyer.id]);
 const inbox = () => app.get(NotificationsService);
 const drain = () => app.get(EventDispatcher).drain();
 const tokenOf = (links: SentLink[], kind: string) => (links.find((l) => l.kind === kind) as SentLink).linkPath.split('/').at(-1) as string;
@@ -176,6 +179,7 @@ describe('fed from business events', () => {
   test('a supplier\'s quote reaches the RFQ\'s maker; nobody to name goes to the Super Admins; a Super Admin sees and marks everyone\'s', async () => {
     const rfq = randomUUID();
     await inT((ctx) => app.get(DocumentService).register(ctx, { id: rfq, docType: 'RFQ', companyId: t.companyId, plantId: t.ahd }), 'buyer');
+    await sentRfq(rfq);
     const publish = (type: string, payload: Record<string, unknown>) => inT((ctx) => app.get(OutboxService).publish(ctx, { type, docType: 'RFQ', docId: rfq, payload }));
     await publish('RFQ.supplier_quoted', { number: 'RFQ-X', supplierName: 'Example Paper Mart', quoteNumber: 'QT-2026-0004', revision: 1, contactName: 'Sales Desk', notifyInternal: true });
     await drain();
@@ -215,6 +219,7 @@ describe('reading', () => {
   test('never writes (a read-only transaction); another company sees none of it', async () => {
     const rfq = randomUUID();
     await inT((ctx) => app.get(DocumentService).register(ctx, { id: rfq, docType: 'RFQ', companyId: t.companyId }), 'buyer');
+    await sentRfq(rfq);
     await inT((ctx) => app.get(OutboxService).publish(ctx, { type: 'RFQ.supplier_quoted', docType: 'RFQ', docId: rfq, payload: { supplierName: 'Example', quoteNumber: 'QT-1' } }));
     await drain();
     const state = async () => (await owner.query(`select (select count(*) from change_log) as c, (select count(*) from outbox_events) as o, (select string_agg(coalesce(read_at::text, '-'), ',') from notifications) as r`)).rows[0];

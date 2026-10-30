@@ -8,6 +8,7 @@ import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashb
 import { TOOL_KINDS } from '../../src/modules/masters/domain/production-masters';
 import { PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
 import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
+import { DOC_RIGHTS } from '../../src/integration/document-rights';
 import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
 import { catalogueByModule, isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
 import { roleRightsOf } from '../../src/modules/users/domain/user-rules';
@@ -43,6 +44,11 @@ const DERIVED: Record<string, string[]> = {
   'modules/dashboard/dashboard.service.ts: p.right': PIPELINE.map((p) => p.right),
   'modules/dashboard/dashboard.service.ts: right': STATUS_FIGURES.map((f) => f.right),
   'modules/dashboard/dashboard.service.ts: `${k.right}_read`': PROCESS_KINDS.map((k) => `${k.right}_read`),
+  // A document's messages and files: the rights of its own type (read: any one of them; write; own: on one's own)
+  'integration/document-rights.ts: r': Object.values(DOC_RIGHTS).flatMap((d) => d.read),
+  'integration/document-rights.ts: read[0]': Object.values(DOC_RIGHTS).map((d) => d.read[0]),
+  'integration/document-rights.ts: r.write': Object.values(DOC_RIGHTS).map((d) => d.write),
+  'integration/document-rights.ts: r.own': Object.values(DOC_RIGHTS).flatMap((d) => (d.own ? [d.own] : [])),
   // The Pending Qty report: any one of its rights, as the current app
   'modules/reports/reports.controller.ts: PENDING_READ': PENDING_READ,
   // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the

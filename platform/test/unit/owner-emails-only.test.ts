@@ -15,8 +15,9 @@ const ROOTS = [PLATFORM, join(PLATFORM, '..', 'parity')];
 const SKIP = new Set(['node_modules', 'dist', 'results', '.git', 'package-lock.json']);
 const TEXT = /\.(ts|js|mjs|cjs|json|md)$/;
 // "@" then a domain with a letters-only ending: an address, or the domain half of one built in code
-const AT_DOMAIN = /([A-Za-z0-9._%+${}-]*)@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9-])/g;
-const OWNER = /^(patelaryan2707|hetnpatel2004)(\+[A-Za-z0-9._-]*)?$/i;
+// (a "+tag" may be built in code: patelaryan2707+${tag(purpose)}…)
+const AT_DOMAIN = /([A-Za-z0-9._%+${}()-]*)@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9-])/g;
+const OWNER = /^(patelaryan2707|hetnpatel2004)(\+[A-Za-z0-9._${}()-]*)?$/i;
 
 const filesUnder = (path: string): string[] => {
   const s = statSync(path, { throwIfNoEntry: false });
@@ -30,7 +31,8 @@ describe('email addresses', () => {
     const files = ROOTS.flatMap(filesUnder);
     expect(files.length).toBeGreaterThan(50);
     const others = files.flatMap((file) => [...readFileSync(file, 'utf8').matchAll(AT_DOMAIN)]
-      .filter(([, local, domain]) => !(domain.toLowerCase() === 'gmail.com' && OWNER.test(local)))
+      // an address written in brackets: the bracket is not part of it
+      .filter(([, local, domain]) => !(domain.toLowerCase() === 'gmail.com' && OWNER.test(local.replace(/^\(+/, ''))))
       .map(([found]) => `${relative(join(PLATFORM, '..'), file)}: ${found}`));
     expect(others).toEqual([]);
   });
