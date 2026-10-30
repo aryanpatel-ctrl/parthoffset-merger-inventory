@@ -13,7 +13,11 @@ parity tests (`../parity`) prove each module does what the current one does.
   the app uses its own role (`DATABASE_URL`).
 - **Same answers as the current app**, which the frontend reads: `{ status: true, message, data }`,
   errors `{ status: false, message }`, login `{ accessToken, refreshToken, message, status }`.
-- **Every route needs a signed-in user** unless it is marked `@Public()`.
+- **Every route needs a signed-in user** unless it is marked `@Public()`, and **every route says who may call it** with
+  exactly one of `@Public()`, `@RequirePermission(right)`, `@SignedIn()` (any signed-in user: your own account, your
+  own inboxes, the organisation structure) or `@RightInService('…')` (the right depends on the record: a kind's, a
+  document type's, an approval step's, checked by the service). `test/unit/route-rights.test.ts` reads every controller
+  and lists the routes without a named right one by one.
 - **Settings are checked at start** (`src/config/env.ts`): a missing or wrong value stops the start with its name.
 - **Schema changes are migrations** in `drizzle/` (`npm run db:generate`, reviewed and committed like code).
   Every new company table gets `tenant_id` and its `tenant_isolation` policy in a migration.
@@ -56,8 +60,16 @@ auth.impersonation_minutes, never of someone with a right the administrator lack
 administrator). Who changed what (the current app's Audit Logs, read only, from the change documents above): the right
 deletelogs_read (that screen's) for your own changes, audit_read for the whole tenant for everyone's, the counts and a
 record's history (GET /admin/documents/:id/changes, open to anyone before); by document type, document, user, action,
-local days (masters.time_zone) and words, one change, the document types. Every route of these says who may call it:
-@Public(), @RequirePermission() or @SignedIn() for your own account (test/unit/route-rights.test.ts).
+local days (masters.time_zone) and words, one change, the document types.
+A document's readers see its history (owner decision 2026-10-30, SAP: the change documents from the document's
+display): each document type names its read rights where it is registered (DocumentType.readRights: an MR's readers,
+approvers and buyers, as the current app's MR page and activity timeline; a process step its kind's own); any one of
+them for the document's company and plant opens its change documents (GET /admin/documents/:id/changes), approvals
+(GET /admin/approvals/document/:docId), flow (GET /admin/documents/:id/flow), messages and files. A reader at another
+plant or without the right gets 403. audit_read for the whole tenant still reads every record's history; records that
+are not business documents (users, roles, masters) only with it. The user pickers on forms: GET /admin/users/pick
+(user_pick; the current app's GET /admin/user/dropdown): the tenant's active users as id, name and user name only, by
+q (name or user name) and limit. Settings are read with settings_read (the current app's inventorySettings_read).
 
 Masters built: one item master for every type (paper, ink & chemical, films, packing, other) with checked details
 per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the

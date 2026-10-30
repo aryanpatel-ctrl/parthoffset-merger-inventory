@@ -2,7 +2,7 @@ import { Body, Controller, ForbiddenException, Get, Param, ParseUUIDPipe, Patch,
 import { ok } from '../../common/http';
 import { can, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth, RequirePermission } from '../auth/auth.guard';
+import { Auth, RequirePermission, RightInService } from '../auth/auth.guard';
 import { TOOL_KINDS, ToolKind, toolKindOf } from './domain/production-masters';
 import { MachineInput, MachinesService } from './machines.service';
 import { ToolInput, ToolsService } from './tools.service';
@@ -18,6 +18,9 @@ const allow = (who: Principal, kind: ToolKind, action: Action) => {
 };
 
 type ListQuery = { q?: string; status?: string; page?: string; limit?: string };
+
+/** The tools' routes name no right: it is the tool kind's, checked here by allow */
+const KIND_RIGHT = "the tool kind's own right: offsetDie_read, embossBlock_create, foilsBlock_update … (allow)";
 
 /** Machines and reusable tools (tenant-wide masters) */
 @Controller('admin')
@@ -64,6 +67,7 @@ export class ToolingMastersController {
 
   /** ?kind=offset_die; without a kind, the kinds the user may read */
   @Get('tools')
+  @RightInService(KIND_RIGHT)
   async listTools(@Auth() who: Principal, @Query() query: ListQuery & { kind?: string; clientId?: string; productId?: string }) {
     if (query.kind) allow(who, toolKindOf(query.kind), 'read');
     const readable = (Object.keys(TOOL_KINDS) as ToolKind[]).filter((k) => can(who, toolRight(k, 'read')));
@@ -72,6 +76,7 @@ export class ToolingMastersController {
   }
 
   @Get('tools/:id')
+  @RightInService(KIND_RIGHT)
   async getTool(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Tool', await this.run(who, async (ctx) => {
       const tool = await this.tools.get(ctx, id);
@@ -81,12 +86,14 @@ export class ToolingMastersController {
   }
 
   @Post('tools')
+  @RightInService(KIND_RIGHT)
   async createTool(@Auth() who: Principal, @Body() body: ToolInput) {
     allow(who, toolKindOf(body?.kind), 'create');
     return ok('Tool created', await this.run(who, (ctx) => this.tools.create(ctx, body || {})));
   }
 
   @Patch('tools/:id')
+  @RightInService(KIND_RIGHT)
   async updateTool(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: ToolInput) {
     return ok('Tool updated', await this.run(who, async (ctx) => {
       allow(who, (await this.tools.get(ctx, id)).kind, 'update');
@@ -95,6 +102,7 @@ export class ToolingMastersController {
   }
 
   @Post('tools/:id/status')
+  @RightInService(KIND_RIGHT)
   async toolStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status: number; reason?: string }) {
     return ok('Tool status changed', await this.run(who, async (ctx) => {
       allow(who, (await this.tools.get(ctx, id)).kind, 'update');

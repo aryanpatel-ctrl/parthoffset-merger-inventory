@@ -52,7 +52,7 @@ beforeAll(async () => {
   docs = app.get(DocumentService);
   workflow = app.get(WorkflowService);
   app.get(DocumentTypeRegistry).register({
-    type: 'WMR', label: 'MR', numberPattern: 'MR-{YYYY}-{####}', lifecycle: MR,
+    type: 'WMR', label: 'MR', numberPattern: 'MR-{YYYY}-{####}', readRights: ['materialRequisition_read'], lifecycle: MR,
     approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Store manager', permission: 'mr_approve' }] },
   });
 });

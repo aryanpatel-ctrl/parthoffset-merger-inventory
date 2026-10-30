@@ -9,7 +9,12 @@ import { UserInput, UserRightsInput, UsersService } from './users.service';
 
 type ListQuery = { q?: string; status?: string; departmentId?: string; designationId?: string; roleId?: string; page?: string; limit?: string };
 
-/** Users (tenant-wide): list, create, edit, deactivate, temporary passwords, sessions, roles by company / plant */
+/**
+ * Users (tenant-wide): list, create, edit, deactivate, temporary passwords, sessions, roles by company / plant; the
+ * pickers' list of active users (user_pick).
+ * For the compatibility layer, the current app's paths: GET /admin/user/dropdown → GET /admin/users/pick (its
+ * `search` is our `q`; its `status` and `ids` are not taken: active users only; no email or roles in the answer).
+ */
 @Controller('admin/users')
 export class UsersController {
   constructor(
@@ -26,6 +31,13 @@ export class UsersController {
   @RequirePermission('user_read')
   async list(@Auth() who: Principal, @Query() query: ListQuery) {
     return ok('Users', await this.run(who, (ctx) => this.users.list(ctx, query)));
+  }
+
+  /** The names of the tenant's active users, for the user pickers on forms (PO, process steps …): id, name and user name only */
+  @Get('pick')
+  @RequirePermission('user_pick')
+  async pick(@Auth() who: Principal, @Query() query: { q?: string; limit?: string }) {
+    return ok('Users', await this.run(who, (ctx) => this.users.pick(ctx, query || {})));
   }
 
   @Get(':id')

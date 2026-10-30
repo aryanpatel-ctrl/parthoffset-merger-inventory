@@ -3,7 +3,7 @@ import { ok } from '../../common/http';
 import { readOnly } from '../../common/read-only';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth } from '../auth/auth.guard';
+import { Auth, SignedIn } from '../auth/auth.guard';
 import { NotificationsService } from './notifications.service';
 
 /**
@@ -20,21 +20,25 @@ export class NotificationsController {
   }
 
   @Get()
+  @SignedIn()
   async list(@Auth() who: Principal, @Query() query: { userId?: string; userFilter?: string; all?: string; unreadOnly?: string; type?: string; docType?: string; page?: string; limit?: string }) {
     return ok('Notifications fetched successfully', await this.run(who, (ctx) => this.inbox.list(ctx, who, query), { read: true }));
   }
 
   @Get('unread-count')
+  @SignedIn()
   async unread(@Auth() who: Principal) {
     return ok('Unread notifications', await this.run(who, (ctx) => this.inbox.unreadCount(ctx, who), { read: true }));
   }
 
   @Patch('read-all')
+  @SignedIn()
   async markAllRead(@Auth() who: Principal) {
     return ok('All notifications marked as read', await this.run(who, (ctx) => this.inbox.markAllRead(ctx, who)));
   }
 
   @Patch(':id/read')
+  @SignedIn()
   async markRead(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Notification marked as read', await this.run(who, (ctx) => this.inbox.markRead(ctx, who, id)));
   }

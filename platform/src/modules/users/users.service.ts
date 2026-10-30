@@ -38,6 +38,8 @@ export interface UserRightsInput {
 }
 
 const ACTIVE = 1;
+/** The most users a picker gets at once: the current app's dropdown limit */
+export const PICK_MAX = 5000;
 const DOC = 'USER';
 const AUDITED = ['name', 'userName', 'email', 'phone', 'departmentId', 'designationId'];
 
@@ -246,6 +248,22 @@ export class UsersService {
   }
 
   /** ?q (name, user name, email, phone) &status (default active; 0; all) &departmentId &designationId &roleId */
+  /**
+   * The user pickers on forms (the current app's GET /admin/user/dropdown): the tenant's active users, by name, as
+   * id, name and user name only (owner decision 2026-10-30: no email, phone, roles or rights). q: part of the name or
+   * user name, any case (not the email, which is not shown); limit: as the current app, at most PICK_MAX (its dropdown
+   * limit), which is also what no limit or one that is not a number gives
+   */
+  async pick(ctx: Ctx, query: { q?: string; limit?: string }) {
+    const q = textOf(query.q).slice(0, 100);
+    const like = q ? `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+    const asked = Math.floor(Number(query.limit));
+    const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, PICK_MAX) : PICK_MAX;
+    return ctx.tx.select({ id: users.id, name: users.name, userName: users.userName }).from(users)
+      .where(and(eq(users.status, ACTIVE), like ? or(ilike(users.name, like), ilike(users.userName, like)) : undefined))
+      .orderBy(asc(users.name), asc(users.userName)).limit(limit);
+  }
+
   async list(ctx: Ctx, query: { q?: string; status?: string; departmentId?: string; designationId?: string; roleId?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);

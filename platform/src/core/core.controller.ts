@@ -1,16 +1,20 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { ok } from '../common/http';
 import { Ctx, DbService } from '../db/db.service';
-import { Auth, RequirePermission } from '../modules/auth/auth.guard';
+import { Auth, RequirePermission, RightInService, SignedIn } from '../modules/auth/auth.guard';
 import { Principal } from '../modules/auth/auth.service';
 import { AuditService } from './audit/audit.service';
-import { scopesFor } from './authz/authz';
-import { DomainError } from './domain-error';
 import { DocumentService } from './documents/documents.service';
 import { OrgService } from './org/org.service';
 import { SettingsService } from './settings/settings.service';
 
-/** The core's own endpoints: organisation structure, a document's flow and history, settings */
+/**
+ * The core's own endpoints: organisation structure, a document's flow and history, settings. Rights: the structure for
+ * anyone signed in (the current app's location dropdown, every form picks a plant from it); a document's flow and
+ * history for its readers (its type's read rights, DocumentType.readRights), every record's history with audit_read
+ * for the whole tenant; settings read with settings_read (the current app's GET /inventory/settings/:key,
+ * inventorySettings_read) and changed with settings_manage.
+ */
 @Controller('admin')
 export class CoreController {
   constructor(
@@ -26,6 +30,7 @@ export class CoreController {
   }
 
   @Get('org/structure')
+  @SignedIn()
   async structure(@Auth() who: Principal) {
     return ok('Organisation structure', await this.run(who, (ctx) => this.org.structure(ctx)));
   }
@@ -48,25 +53,38 @@ export class CoreController {
     return ok('Storage location created', await this.run(who, (ctx) => this.org.createStorageLocation(ctx, body)));
   }
 
-  /** Where a document came from and what was made from it (document flow) */
+  /**
+   * Where a document came from and what was made from it (document flow), for its readers: its type's read rights for
+   * its company and plant (as the current app's MR connections, read with the MR's read rights)
+   */
   @Get('documents/:id/flow')
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights)")
   async flow(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Document flow', await this.run(who, async (ctx) => ({ document: await this.docs.get(ctx, id), flow: await this.docs.flow(ctx, id) })));
+    return ok('Document flow', await this.run(who, async (ctx) => {
+      const document = await this.docs.get(ctx, id);
+      await this.docs.assertRead(ctx, who, document, `see the document flow of ${document.label}`);
+      return { document, flow: await this.docs.flow(ctx, id) };
+    }));
   }
 
   /**
-   * Who changed what on a document or record, when and why: everyone's changes, so the right audit_read for the whole
-   * tenant (the change log is the tenant's). Anyone may otherwise read any record's history by its id, a user's too
-   * (roles given, impersonations). Your own changes: GET /admin/audit/documents/:id (deletelogs_read).
+   * Who changed what on a document or record, when and why (SAP: the change documents, from the document's display).
+   * A business document's readers read its history (its type's read rights for its company and plant, owner decision
+   * 2026-10-30: a reader of an MR sees the MR's history, not one of another plant); audit_read for the whole tenant
+   * reads every record's, a user's or a master's too (they have no readers of their own here). Your own changes in
+   * Audit Logs: GET /admin/audit/documents/:id (deletelogs_read).
    */
   @Get('documents/:id/changes')
-  @RequirePermission('audit_read')
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")
   async changes(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    if (scopesFor(who, 'audit_read') !== 'all') throw new DomainError('The change log needs the right audit_read for the whole tenant', 403);
-    return ok('Change history', await this.run(who, (ctx) => this.audit.history(ctx, id)));
+    return ok('Change history', await this.run(who, async (ctx) => {
+      await this.docs.assertHistoryRead(ctx, who, id, 'see the change history of');
+      return this.audit.history(ctx, id);
+    }));
   }
 
   @Get('settings/:key')
+  @RequirePermission('settings_read')
   async getSetting(@Auth() who: Principal, @Param('key') key: string, @Query('companyId') companyId?: string, @Query('plantId') plantId?: string) {
     return ok('Setting', await this.run(who, (ctx) => this.settings.get(ctx, key, { companyId, plantId })));
   }

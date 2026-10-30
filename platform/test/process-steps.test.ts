@@ -555,6 +555,17 @@ describe('API and rights', () => {
     expect((await http().get(`/admin/process-steps/by-sheet/${vapiSheet.id}`).set(as('planner'))).status).toBe(403);
     expect((await http().get(`/admin/process-steps/${dieId}`).set(as('planner'))).status).toBe(403);
     expect((await http().get(`/admin/process-steps/${dieId}/flow`).set(as('designer'))).body.data.map((f: { docType: string; relation: string; depth: number }) => [f.docType, f.relation, f.depth])).toContainEqual(['JS', 'processed_as', -1]);
+    // A step's change history and flow in the core: its own kind's readers only (a die drawing's designer, not the plate's)
+    const plateNo = made.body.data.steps[0].number;
+    const history = await http().get(`/admin/documents/${dieId}/changes`).set(as('designer'));
+    expect([history.status, history.body.data[0].action]).toEqual([200, 'create']);
+    expect((await http().get(`/admin/documents/${id}/changes`).set(as('plates'))).status).toBe(200);
+    const notHers = await http().get(`/admin/documents/${id}/changes`).set(as('designer'));
+    expect([notHers.status, notHers.body.message]).toEqual([403, `You do not have the right to see the change history of ${plateNo} for this company / plant (printingPlate_read)`]);
+    expect((await http().get(`/admin/documents/${dieId}/changes`).set(as('plates'))).status).toBe(403);
+    expect((await http().get(`/admin/documents/${dieId}/changes`).set(as('planner'))).status).toBe(403);
+    expect((await http().get(`/admin/documents/${dieId}/flow`).set(as('designer'))).status).toBe(200);
+    expect((await http().get(`/admin/documents/${dieId}/flow`).set(as('plates'))).body.message).toMatch(/^You do not have the right to see the document flow of PS-\d{4}-\d{4} for this company \/ plant \(dieDrawing_read\)$/);
     // The vendor's page: no sign-in
     const token = (sent.body.data.links[0].linkPath as string).split('/').at(-1) as string;
     expect((await http().get(`/api/public/process-step/parth/${token}`)).status).toBe(404);

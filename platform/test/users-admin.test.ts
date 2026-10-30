@@ -412,6 +412,37 @@ describe("a user's own rights on top of their roles (the current app's extra and
   });
 });
 
+describe("the user pickers on forms (user_pick; the current app's GET /admin/user/dropdown)", () => {
+  test("the tenant's active users by name: id, name and user name only, never an email, phone, role or right; q and limit", async () => {
+    await owner.query(`update roles set permissions = array_append(permissions, 'user_pick') where id = $1`, [role.Buyer]);
+    const bina = await tokenOf('bina');
+    // Not offered: a deactivated user, another company's
+    await owner.query('update users set status = 0 where id = $1', [ids.hr]);
+    await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'boris', 'Boris of Bravo', 'hetnpatel2004+boris@gmail.com', 'x')`, [bravoId]);
+    const all = await as(bina).get('/users/pick');
+    expect([all.status, all.body.message]).toEqual([200, 'Users']);
+    expect(all.body.data).toEqual([
+      { id: ids.admin, name: 'Asha Admin', userName: 'admin' }, { id: ids.bina, name: 'Bina Buyer', userName: 'bina' },
+      { id: ids.plant, name: 'Pooja Plant', userName: 'plant' }, { id: ids.ravi, name: 'Ravi', userName: 'ravi' }, { id: ids.root, name: 'Root', userName: 'root' },
+    ]);
+    expect(all.body.data.map((u: object) => Object.keys(u).sort().join())).toEqual(Array(5).fill('id,name,userName'));
+    expect(JSON.stringify(all.body.data)).not.toContain('@');
+    const names = async (query: string) => (await as(bina).get(`/users/pick${query}`)).body.data.map((u: { userName: string }) => u.userName);
+    // Words of the name or the user name, any case; never the email (it is not shown); % and _ are letters
+    expect(await names('?q=POOJA')).toEqual(['plant']);
+    expect(await names('?q=bin')).toEqual(['bina']);
+    expect(await names('?q=gmail')).toEqual([]);
+    expect(await names('?q=%25')).toEqual([]);
+    expect(await names('?q=hema')).toEqual([]);
+    expect(await names('?limit=2')).toEqual(['admin', 'bina']);
+    expect(await names('?limit=nonsense')).toHaveLength(5);
+    // The right of its own: seeing users (user_read) is not it; a Super Admin holds it
+    expect((await as(t.plant).get('/users/pick')).body).toEqual({ status: false, message: 'You do not have the right to do this (user_pick)' });
+    expect((await as(t.ravi).get('/users/pick')).status).toBe(403);
+    expect((await as(t.root).get('/users/pick')).body.data).toHaveLength(5);
+  });
+});
+
 describe('tenant isolation', () => {
   test("another company's users, roles and departments are not found; the same user name there is another person", async () => {
     const hash = await bcrypt.hash(PW, 4);

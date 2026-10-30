@@ -3,7 +3,7 @@ import { ok } from '../../common/http';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth, Public } from '../auth/auth.guard';
+import { Auth, Public, RequirePermission, RightInService } from '../auth/auth.guard';
 import { toolRight } from '../masters/tooling-masters.controller';
 import { idOf } from '../masters/domain/fields';
 import { STEP_KINDS, StepKind, stepKindOf, stepRight } from './domain/process-step-rules';
@@ -11,6 +11,9 @@ import { ProcessStepLinksService, ResponseInput } from './process-step-links.ser
 import { ProcessStepListQuery, ProcessStepsService, ReviewInput, SendInput, StepEditInput, ToolRegistration } from './process-steps.service';
 
 type Action = 'create' | 'read' | 'update' | 'delete';
+
+/** A step's routes name no right: it is the step kind's, for the sheet's plant, checked here (owned, docOwned) */
+const KIND_RIGHT = "the step kind's own right for the sheet's company and plant: printingPlate_update, dieDrawing_delete … (owned)";
 
 /**
  * Process steps: made from a Job Sheet per kind, listed, seen (rounds, links, responses, the designer's decisions,
@@ -45,6 +48,7 @@ export class ProcessStepsController {
 
   /** "Send to process approval" for one kind (the current app's processType: printing-plate, die-drawing … or ours) */
   @Post()
+  @RightInService(KIND_RIGHT)
   async create(@Auth() who: Principal, @Body() body: { jobSheetId?: string; kind?: string; processType?: string }) {
     const kind = stepKindOf(body?.kind ?? body?.processType);
     const made = await this.run(who, async (ctx) => {
@@ -62,6 +66,7 @@ export class ProcessStepsController {
    */
   // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
+  @RightInService(KIND_RIGHT)
   async list(@Auth() who: Principal, @Query() query: ProcessStepListQuery) {
     const readable = (Object.keys(STEP_KINDS) as StepKind[]).filter((k) => can(who, stepRight(k, 'read')));
     const kinds = query.kind ? [stepKindOf(query.kind)] : readable;
@@ -72,6 +77,7 @@ export class ProcessStepsController {
 
   /** A Job Sheet's steps and the kinds it needs (with the sheet's read right) */
   @Get('by-sheet/:sheetId')
+  @RequirePermission('jobSheetPreparation_read')
   async bySheet(@Auth() who: Principal, @Param('sheetId', ParseUUIDPipe) sheetId: string) {
     return ok('Process steps of the Job Sheet', await this.run(who, async (ctx) => {
       await this.docOwned(ctx, who, sheetId, 'jobSheetPreparation_read', 'see this Job Sheet');
@@ -81,6 +87,7 @@ export class ProcessStepsController {
 
   /** A Job Card's steps: its sheet's, shown with it (they never hold the card up) */
   @Get('by-card/:cardId')
+  @RequirePermission('jobcardgenerate_read')
   async byCard(@Auth() who: Principal, @Param('cardId', ParseUUIDPipe) cardId: string) {
     return ok('Process steps of the Job Card', await this.run(who, async (ctx) => {
       await this.docOwned(ctx, who, cardId, 'jobcardgenerate_read', 'see this Job Card');
@@ -89,49 +96,58 @@ export class ProcessStepsController {
   }
 
   @Get(':id')
+  @RightInService(KIND_RIGHT)
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Process step', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'read'); return this.steps.get(ctx, id); }));
   }
 
   @Get(':id/flow')
+  @RightInService(KIND_RIGHT)
   async flowOf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Document flow', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'read'); return this.docs.flow(ctx, id); }));
   }
 
   @Patch(':id')
+  @RightInService(KIND_RIGHT)
   async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: StepEditInput) {
     return ok('Process step updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'update'); return this.steps.update(ctx, id, body || {}); }));
   }
 
   /** Send to the vendor (the current app's send-plate) */
   @Post(':id/send')
+  @RightInService(KIND_RIGHT)
   async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: SendInput) {
     return ok('Sent to the vendor', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'update'); return this.steps.send(ctx, id, body || {}); }));
   }
 
   @Post(':id/done')
+  @RightInService(KIND_RIGHT)
   async done(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { note?: string | null }) {
     return ok('Process step done', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'update'); return this.steps.markDone(ctx, id, body || {}); }));
   }
 
   /** A die drawing: Approved / Need Corrections / Rejected, after the vendor's response */
   @Post(':id/designer-action')
+  @RightInService(KIND_RIGHT)
   async review(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: ReviewInput) {
     return ok('Designer\'s decision saved', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'update'); return this.steps.review(ctx, id, body || {}); }));
   }
 
   @Post(':id/reuse')
+  @RightInService(KIND_RIGHT)
   async reuse(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { toolId?: string; reason?: string | null }) {
     return ok('Tool reused', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'update'); return this.steps.reuse(ctx, id, body || {}); }));
   }
 
   @Post(':id/make-new')
+  @RightInService(KIND_RIGHT)
   async makeNew(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string | null }) {
     return ok('A new tool will be made', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'update'); return this.steps.makeNew(ctx, id, body?.reason); }));
   }
 
   /** The tool the step made, into the tool master (the step's update right and the tool kind's create right) */
   @Post(':id/register-tool')
+  @RightInService(KIND_RIGHT)
   async registerTool(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: ToolRegistration) {
     return ok('Tool registered', await this.run(who, async (ctx) => {
       const kind = await this.owned(ctx, who, id, 'update');
@@ -142,12 +158,14 @@ export class ProcessStepsController {
   }
 
   @Post(':id/cancel')
+  @RightInService(KIND_RIGHT)
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('Process step cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'delete'); return this.steps.cancel(ctx, id, body?.reason || ''); }));
   }
 
   /** A cancelled step back to pending (the one who may cancel may take it back) */
   @Post(':id/reinstate')
+  @RightInService(KIND_RIGHT)
   async reinstate(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string | null }) {
     return ok('Process step reinstated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'delete'); return this.steps.reinstate(ctx, id, body?.reason); }));
   }

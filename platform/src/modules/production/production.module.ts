@@ -51,6 +51,7 @@ export class ProductionModule implements OnModuleInit {
     this.types.register({
       type: JS,
       label: 'Job Sheet',
+      readRights: ['jobSheetPreparation_read'],
       numberPattern: 'JS-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'pending',
@@ -67,6 +68,7 @@ export class ProductionModule implements OnModuleInit {
     this.types.register({
       type: JC,
       label: 'Job Card',
+      readRights: ['jobcardgenerate_read'],
       numberPattern: 'JC-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'open',

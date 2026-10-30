@@ -9,7 +9,9 @@ import ts from 'typescript';
  * templates of them (`${ORDER}_update`). An argument that can't be worked out from the code (a right built from a
  * kind, a rule's step) is reported as unresolved, with its file and text, for the test to name what it stands for.
  * Also the permissions of the approval steps a document type starts with (defaultSteps), whose "_own" right the
- * workflow checks.
+ * workflow checks, and the rights each document type names where it is registered (readRights: its readers, checked
+ * by DocumentService.canRead for its history, flow, messages and files); a list not written out in the code is
+ * reported as unresolved like any other.
  */
 export interface PermissionSite {
   file: string;
@@ -145,6 +147,7 @@ export const scanPermissions = () => {
 
   const sites: PermissionSite[] = [];
   const stepPermissions: string[] = [];
+  const readRights: string[] = [];
   for (const [file, sf] of sources) {
     const rel = path.relative(SRC, file);
     const visit = (node: ts.Node) => {
@@ -167,9 +170,15 @@ export const scanPermissions = () => {
         if (Array.isArray(v)) stepPermissions.push(...v);
         else sites.push({ file: rel, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1, text: node.initializer.getText(), values: null });
       }
+      // The rights a document type names for its readers: readRights: ['materialRequisition_read', …]
+      if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'readRights') {
+        const parts = ts.isArrayLiteralExpression(node.initializer) ? node.initializer.elements.map((e) => evaluate(file, e, node)) : [UNRESOLVED];
+        if (parts.every(Array.isArray)) readRights.push(...(parts as string[][]).flat());
+        else sites.push({ file: rel, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1, text: node.initializer.getText(), values: null });
+      }
       ts.forEachChild(node, visit);
     };
     visit(sf);
   }
-  return { sites, stepPermissions: [...new Set(stepPermissions)] };
+  return { sites, stepPermissions: [...new Set(stepPermissions)], readRights: [...new Set(readRights)] };
 };

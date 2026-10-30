@@ -87,7 +87,7 @@ beforeAll(async () => {
   db = app.get(DbService);
   // A stand-in for the Job Sheet a later module makes from an approved ArtWork
   const types = app.get(DocumentTypeRegistry);
-  if (!types.has('TJS')) types.register({ type: 'TJS', label: 'Job Sheet', numberPattern: 'TJS-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+  if (!types.has('TJS')) types.register({ type: 'TJS', label: 'Job Sheet', numberPattern: 'TJS-{#}', readRights: ['jobSheetPreparation_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
 });
 afterAll(async () => { await app.close(); await owner.end(); });
 

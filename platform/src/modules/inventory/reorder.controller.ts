@@ -6,8 +6,12 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { companiesWith, ReorderMrInput, ReorderRuleInput, ReorderService, STOCK_READ, STOCK_UPDATE } from './reorder.service';
 
-/** Who may see one item's projected stock: the stock readers and whoever raises, reads or reviews MRs (the MR form's hint) */
-const PROJECTED_READERS = [STOCK_READ, 'materialRequisition_read', 'materialRequisition_create', 'materialRequisition_approve'];
+/**
+ * Who may see one item's projected stock: the stock readers and whoever raises, reads or reviews MRs (the MR form's
+ * hint), as the current app's GET /inventory/reorder/projected (inventoryStock_read is our stock_read). Any one of
+ * them on the route; for the company asked about in the controller
+ */
+export const PROJECTED_READERS = [STOCK_READ, 'materialRequisition_read', 'materialRequisition_create', 'materialRequisition_approve'];
 
 /**
  * Reorder levels and low stock: the levels (one per item and company), the items at or below theirs with what to buy,
@@ -64,6 +68,7 @@ export class ReorderController {
   }
 
   @Get('projected')
+  @RequirePermission(PROJECTED_READERS)
   async projected(@Auth() who: Principal, @Query() q: { itemId?: string; companyId?: string; excludeMrId?: string }) {
     const scope = companiesWith(who, PROJECTED_READERS);
     if (scope !== 'all' && !scope.includes(String(q.companyId))) throw new DomainError(`You do not have the right to see projected stock for this company (${PROJECTED_READERS.join(' / ')})`, 403);

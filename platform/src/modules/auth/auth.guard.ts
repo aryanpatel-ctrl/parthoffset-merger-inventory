@@ -19,11 +19,21 @@ export const RequirePermission = (permission: string | string[]) => SetMetadata(
 
 const SIGNED_IN = 'signedIn';
 /**
- * A route about the caller's own account only (who am I, log out, my sessions, my password): any signed-in user, no
- * right, as the current app's checkPermission('authenticated'). Says so on the route, so a route without a right is
- * never one that was forgotten (test/unit/route-rights.test.ts).
+ * Any signed-in user, no right, as the current app's checkPermission('authenticated'): the caller's own account (who
+ * am I, log out, my sessions, my password), their own inboxes (notifications, the approvals waiting for them) and the
+ * organisation structure every form picks a plant from. Says so on the route, so a route without a right is never
+ * one that was forgotten (test/unit/route-rights.test.ts).
  */
 export const SignedIn = () => SetMetadata(SIGNED_IN, true);
+
+const RIGHT_IN_SERVICE = 'rightInService';
+/**
+ * A route whose right depends on what it is about, so no one right can be named on it: a production option's or a
+ * tool's kind, a process step's kind, a document's type (its read rights where the type is registered), an approval
+ * step's right. The guard asks only for a signed-in user; the service (or the controller's helper) checks the right
+ * described here, for the record's company and plant. Says so on the route (test/unit/route-rights.test.ts).
+ */
+export const RightInService = (checked: string) => SetMetadata(RIGHT_IN_SERVICE, checked);
 
 export type AuthedRequest = Request & { auth: Principal };
 
