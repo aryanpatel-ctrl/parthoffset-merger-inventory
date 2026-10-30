@@ -1,0 +1,71 @@
+/**
+ * Which business events notify whom, and what they say (domain: no database). The current app notifies in the app:
+ *  - a client's ArtWork decision (Approved / Correction Required / Rejected) → the designer who sent the version
+ *    (the version's designer, else the ArtWork's), with the current app's words
+ *  - a vendor opening a process step's file (the current app: a die drawing's plate file) → the step's designer
+ *  - a vendor's answer on a process step (the current app: its email reply) → the step's designer
+ * Added (the events say notifyInternal): a supplier's quote or decline through the quote link → whoever made the RFQ.
+ * Nobody to name (no designer, an inactive user): the notification goes to Super Admins, as the current app's.
+ */
+export const KINDS = ['Approved', 'Correction Required', 'Rejected', 'System Notification'] as const;
+export type Kind = (typeof KINDS)[number];
+
+/** Who an event's notification is for */
+export type Recipient = 'artwork_designer' | 'step_designer' | 'document_owner';
+
+export interface Built { kind: Kind; message: string; actor: string | null }
+export interface NotificationRule { event: string; to: Recipient; build: (payload: Record<string, unknown>) => Built | null }
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const who = (name: unknown, email: unknown) => {
+  const n = text(name);
+  const e = text(email);
+  return n && e ? `${n} (${e})` : n ?? e;
+};
+
+/** The client's decision on an ArtWork version, in the current app's words */
+const AW_DECISIONS: Record<string, { kind: Kind; message: string }> = {
+  approved: { kind: 'Approved', message: 'Artwork has been approved by the client.' },
+  correction_required: { kind: 'Correction Required', message: 'Artwork requires correction.' },
+  rejected: { kind: 'Rejected', message: 'Artwork has been rejected by client.' },
+};
+
+export const RULES: NotificationRule[] = [
+  {
+    event: 'AW.decision', to: 'artwork_designer',
+    build: (p) => {
+      const d = AW_DECISIONS[String(p.decision)];
+      if (!d) return null;
+      const notes = text(p.notes);
+      return { kind: d.kind, message: `${d.message}${notes ? ` "${notes}"` : ''}`, actor: who(p.clientName, p.email) ?? 'Client' };
+    },
+  },
+  {
+    event: 'PS.view', to: 'step_designer',
+    build: (p) => ({ kind: 'System Notification', message: `The vendor has opened/downloaded the file of ${text(p.number) ?? 'the process step'}.`, actor: null }),
+  },
+  {
+    event: 'PS.response', to: 'step_designer',
+    build: (p) => ({
+      kind: 'System Notification',
+      message: `Vendor has replied to ${text(p.number) ?? 'the process step'}: ${p.answer === 'ready' ? 'ready' : 'needs a change'}${text(p.message) ? `, "${text(p.message)}"` : ''}`,
+      actor: text(p.email),
+    }),
+  },
+  {
+    event: 'RFQ.supplier_quoted', to: 'document_owner',
+    build: (p) => ({
+      kind: 'System Notification',
+      message: `${text(p.supplierName) ?? 'A supplier'} sent quote ${text(p.quoteNumber) ?? ''}${Number(p.revision) > 1 ? ` (revision ${Number(p.revision)})` : ''} for ${text(p.number) ?? 'the RFQ'}`.replace(/\s+/g, ' '),
+      actor: who(p.contactName, p.supplierName),
+    }),
+  },
+  {
+    event: 'RFQ.supplier_declined', to: 'document_owner',
+    build: (p) => ({
+      kind: 'System Notification',
+      message: `${text(p.supplierName) ?? 'A supplier'} declined to quote for ${text(p.number) ?? 'the RFQ'}${text(p.reason) ? `: ${text(p.reason)}` : ''}`,
+      actor: who(p.contactName, p.supplierName),
+    }),
+  },
+];

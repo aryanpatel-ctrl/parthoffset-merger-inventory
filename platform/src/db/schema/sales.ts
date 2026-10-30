@@ -74,6 +74,8 @@ export const ordersReceived = pgTable('orders_received', {
   unique('orders_received_tenant_id').on(t.tenantId, t.id),
   index('orders_received_client').on(t.tenantId, t.clientId),
   index('orders_received_artwork').on(t.tenantId, t.artworkNumber),
+  // The dashboard's orders per day
+  index('orders_received_date').on(t.tenantId, t.orderDate),
   check('orders_received_quantity', sql`${t.quantity} > 0`),
   check('orders_received_etc', sql`${t.etcDays} between 1 and 99`),
   foreignKey({ name: 'orders_received_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),

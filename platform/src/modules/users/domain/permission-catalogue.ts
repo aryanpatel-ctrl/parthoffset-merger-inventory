@@ -94,6 +94,15 @@ export const RIGHTS: RightDef[] = [
   own('Inventory', 'quotationReview_approve', 'Choose suppliers on a quotation review you sent'),
   own('Inventory', 'grn_qc', 'Record the QC of goods you received'),
   own('Inventory', 'stockAdjustment_approve', 'Approve your own stock adjustments'),
+  ...rights('Dispatch', [
+    ['dispatch_read', 'See dispatches'], ['dispatch_create', 'Make dispatches and dispatch them'],
+    ['dispatch_update', 'Edit dispatches (a dispatched one: its transport only)'], ['dispatch_delete', 'Cancel dispatches'],
+    ['shippingLabel_read', 'See and print shipping labels'], ['shippingLabel_create', 'Make shipping labels'],
+    ['shippingLabel_update', 'Edit shipping labels'], ['shippingLabel_delete', 'Withdraw shipping labels (kept, read only)'],
+  ]),
+  ...rights('Dashboard', [
+    ['dashboard_read', "Open the dashboard (each figure also needs its document's own read right)"],
+  ]),
 ];
 
 const BY_KEY = new Map(RIGHTS.map((r) => [r.key, r]));

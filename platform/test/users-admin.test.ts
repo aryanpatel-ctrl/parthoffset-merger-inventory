@@ -316,7 +316,7 @@ describe('roles', () => {
 
   test('the catalogue of rights for the role screens (role_read)', async () => {
     const res = await as(t.admin).get('/permissions');
-    expect(res.body.data.map((m: { module: string }) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory']);
+    expect(res.body.data.map((m: { module: string }) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory', 'Dispatch', 'Dashboard']);
     const inventory = res.body.data.find((m: { module: string }) => m.module === 'Inventory').rights;
     expect(inventory.find((r: { key: string }) => r.key === 'materialRequisition_approve_own')).toEqual({ key: 'materialRequisition_approve_own', module: 'Inventory', label: 'Review your own MRs', base: 'materialRequisition_approve' });
     expect((await as(t.ravi).get('/permissions')).status).toBe(403);

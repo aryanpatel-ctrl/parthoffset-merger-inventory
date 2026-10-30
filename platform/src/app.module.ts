@@ -5,9 +5,12 @@ import { CoreModule } from './core/core.module';
 import { ArtworkModule } from './modules/artwork/artwork.module';
 import { AuthGuard } from './modules/auth/auth.guard';
 import { AuthModule } from './modules/auth/auth.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { DispatchModule } from './modules/dispatch/dispatch.module';
 import { HealthController } from './modules/health/health.controller';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { MastersModule } from './modules/masters/masters.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ProcessStepsModule } from './modules/process-steps/process-steps.module';
 import { ProductionModule } from './modules/production/production.module';
 import { SalesModule } from './modules/sales/sales.module';
@@ -20,7 +23,10 @@ export class AppModule {
   static forRoot(env: Env): DynamicModule {
     return {
       module: AppModule,
-      imports: [CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, InventoryModule, ProductionModule, ProcessStepsModule],
+      imports: [
+        CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, InventoryModule,
+        ProductionModule, ProcessStepsModule, DispatchModule, DashboardModule, NotificationsModule,
+      ],
       controllers: [HealthController, ...(env.TEST_MODE === 'true' ? [TestModeController] : [])],
       providers: [
         // Every route needs a signed-in user unless it is marked @Public()

@@ -4,6 +4,7 @@
  * here until it is added to src/modules/users/domain/permission-catalogue.ts.
  */
 import { describe, expect, test } from 'vitest';
+import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { TOOL_KINDS } from '../../src/modules/masters/domain/production-masters';
 import { PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
 import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
@@ -37,6 +38,10 @@ const DERIVED: Record<string, string[]> = {
   // An approval step's right (an approval rule names it), and its "_own" for your own document
   'core/workflow/workflow.service.ts: step.permission': stepPermissions,
   'core/workflow/workflow.service.ts: `${step.permission}_own`': stepPermissions.map((p) => `${p}_own`),
+  // The dashboard's figures: each needs its document's own read right (an order stage, a status figure, a process step kind)
+  'modules/dashboard/dashboard.service.ts: p.right': PIPELINE.map((p) => p.right),
+  'modules/dashboard/dashboard.service.ts: right': STATUS_FIGURES.map((f) => f.right),
+  'modules/dashboard/dashboard.service.ts: `${k.right}_read`': PROCESS_KINDS.map((k) => `${k.right}_read`),
   // Not checks of their own: the right a route's @RequirePermission names (read above), and comparing two people's grants
   'modules/auth/auth.guard.ts: needed': [],
   'core/authz/grants.ts: t.permission': [],
@@ -84,7 +89,7 @@ describe('the permission catalogue', () => {
 
   test('by module: an "_own" right right after its base right; nothing lost', () => {
     const modules = catalogueByModule();
-    expect(modules.map((m) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory']);
+    expect(modules.map((m) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory', 'Dispatch', 'Dashboard']);
     const inventory = modules.find((m) => m.module === 'Inventory')!.rights.map((r) => r.key);
     expect(inventory.slice(inventory.indexOf('grn_qc'), inventory.indexOf('grn_qc') + 2)).toEqual(['grn_qc', 'grn_qc_own']);
     expect(modules.find((m) => m.module === 'Inventory')!.rights.find((r) => r.key === 'grn_qc')).toMatchObject({ own: 'grn_qc_own' });
