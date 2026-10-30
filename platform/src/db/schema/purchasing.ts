@@ -217,8 +217,10 @@ export const quotationReviews = pgTable('quotation_reviews', {
   rfqId: uuid('rfq_id').notNull(),
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id').notNull(),
-  // The comparison the reviewer decides on, as it was sent (point-in-time)
+  // The comparison the reviewer decides on, as it was sent (point-in-time); sent back and sent again, the same
+  // review takes the next version (as the current app: CS-2026-0002 version 2), the earlier ones kept as they were
   comparison: jsonb('comparison').notNull(),
+  version: integer('version').notNull().default(1),
   sentBy: uuid('sent_by'),
   sentForPoAt: timestamp('sent_for_po_at', { withTimezone: true }),
   sentForPoBy: uuid('sent_for_po_by'),
@@ -227,6 +229,24 @@ export const quotationReviews = pgTable('quotation_reviews', {
   unique('quotation_reviews_tenant_id').on(t.tenantId, t.id),
   foreignKey({ name: 'quotation_reviews_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'quotation_reviews_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }),
+]);
+
+/** A review's earlier versions, as each was sent back: its comparison, what had been chosen, the remark (append-only) */
+export const quotationReviewVersions = pgTable('quotation_review_versions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  reviewId: uuid('review_id').notNull(),
+  version: integer('version').notNull(),
+  comparison: jsonb('comparison').notNull(),
+  awards: jsonb('awards').notNull(),
+  sentBy: uuid('sent_by'),
+  sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
+  sentBackBy: uuid('sent_back_by'),
+  sentBackAt: timestamp('sent_back_at', { withTimezone: true }).notNull().defaultNow(),
+  remark: text('remark').notNull(),
+}, (t) => [
+  uniqueIndex('quotation_review_versions_no').on(t.reviewId, t.version),
+  foreignKey({ name: 'quotation_review_versions_review_fk', columns: [t.tenantId, t.reviewId], foreignColumns: [quotationReviews.tenantId, quotationReviews.id] }),
 ]);
 
 /** The reviewer's choice: this much of the RFQ line from this supplier's quote (stock units) */

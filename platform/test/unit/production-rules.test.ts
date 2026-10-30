@@ -9,15 +9,18 @@ import {
 } from '../../src/modules/production/domain/production-rules';
 
 describe('sheets', () => {
-  test('printing sheets = ceil(Σ production ÷ Σ UPS), per batch when the row is in batches', () => {
-    // Two artworks ganged: 10,000 at 4 UPS and 6,000 at 2 UPS → 16,000 ÷ 6 = 2,666.67 → 2,667
-    expect(sheetQuantityOf([{ ups: 4, productionQty: 10000 }, { ups: 2, productionQty: 6000 }])).toBe(2667);
+  test('printing sheets = the most any position needs, ceil(production ÷ UPS), per batch when the row is in batches', () => {
+    // Two artworks ganged: 10,000 at 4 UPS needs 2,500 sheets, 6,000 at 2 UPS needs 3,000: the sheet runs 3,000
+    expect(sheetQuantityOf([{ ups: 4, productionQty: 10000 }, { ups: 2, productionQty: 6000 }])).toBe(3000);
+    // The owner's example: 10,000 at 4 UPS with 6,000 at 1 UPS needs 6,000 (the current form's Σ ÷ Σ said 3,200)
+    expect(sheetQuantityOf([{ ups: 4, productionQty: 10000 }, { ups: 1, productionQty: 6000 }])).toBe(6000);
     const rows = [
       { ups: 4, productionQty: 10000, batches: [] },
       { ups: 3, productionQty: 5000, batches: [{ ups: 1, productionQty: 2000 }, { ups: 2, productionQty: 3000 }] },
     ];
     expect(positionsOf(rows)).toEqual([{ ups: 4, productionQty: 10000, batches: [] }, { ups: 1, productionQty: 2000 }, { ups: 2, productionQty: 3000 }]);
-    expect(sheetQuantityOf(positionsOf(rows))).toBe(Math.ceil(15000 / 7));
+    // 2,500 / 2,000 / 1,500 sheets: 2,500
+    expect(sheetQuantityOf(positionsOf(rows))).toBe(2500);
     expect(sheetQuantityOf([])).toBe(0);
   });
 

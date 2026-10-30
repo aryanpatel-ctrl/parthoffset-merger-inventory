@@ -369,15 +369,20 @@ export const sendForReview = async (t, rfq) => {
   return res.body.data;
 };
 
-/** The review history across the RFQ's reviews up to this one, in the current app's words */
+/**
+ * The review history across the RFQ's reviews up to this one, in the current app's words. A review sent back and sent
+ * again is the same review in its next version (as the current app)
+ */
 const reviewHistory = async (t, rfqId, upTo) => {
   const out = [];
-  for (const [i, r] of (await reviewsOf(t, rfqId)).entries()) {
-    const version = i + 1;
+  for (const r of await reviewsOf(t, rfqId)) {
+    let version = 1;
     for (const e of await t.api.ok.get(`/documents/${r.id}/changes`)) {
+      const fields = (e.changes || []).map((c) => c.field);
       if (e.action === 'create') out.push({ step: 'sent_for_review', version, remark: null });
-      else if (e.action === 'update' && out.at(-1)?.step !== 'selected') out.push({ step: 'selected', version, remark: null });
       else if (e.action === 'transition' && statusTo(e) === 'sent_back') out.push({ step: 'sent_back', version, remark: e.reason || null });
+      else if (e.action === 'transition' && statusTo(e) === 'pending') { version += 1; out.push({ step: 'sent_for_review', version, remark: null }); }
+      else if (e.action === 'update' && !fields.includes('version') && out.at(-1)?.step !== 'selected') out.push({ step: 'selected', version, remark: null });
     }
     if (r.id === upTo) break;
   }
@@ -388,8 +393,8 @@ const reviewHistory = async (t, rfqId, upTo) => {
 export const csFacts = async (t, review) => {
   const cs = await t.api.ok.get(csPath(review));
   const rfq = await t.api.ok.get(rfqPath(cs.rfqId));
-  const reviews = await reviewsOf(t, cs.rfqId);
-  const version = reviews.findIndex((r) => r.id === cs.id) + 1;
+  // Sent back and sent again, a review keeps its number and counts its version (as the current app)
+  const version = cs.version;
   const quotes = new Map(rfq.quotes.map((q) => [q.id, q]));
   const names = new Map(rfq.suppliers.map((s) => [s.supplierId, s.name]));
   const offered = [...new Set(cs.comparison.lines.flatMap((l) => l.offers.map((o) => o.quoteId)))].map((id) => quotes.get(id));

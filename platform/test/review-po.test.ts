@@ -77,19 +77,25 @@ describe('quotation review', () => {
     expect(await mrFigures(mr.id)).toEqual([[0, 3000, 0], [0, 5, 0]]);
   });
 
-  test('only a reviewer chooses; the one who sent it needs the _own right; send back reopens the RFQ for a revised quote and a new review', async () => {
+  test('only a reviewer chooses; the one who sent it needs the _own right; sent back, the RFQ takes a revised quote and the same review comes back as its version 2', async () => {
     const { rfq, review, paper } = await toReview();
     const asBuyer = await http().post(`/admin/quotation-reviews/${review.id}/lines/${paper.id}/award`).set('Authorization', `Bearer ${s.t.users.nita.token}`).send({ choices: [{ supplierId: s.t.local }] });
     expect([asBuyer.status, asBuyer.body.message]).toEqual([403, 'You do not have the right to do this (quotationReview_approve)']);
 
     expect(await refusal(s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, '')))).toBe(`A reason is required to send back ${review.number}`);
+    await award(review.id, paper.id, [{ supplierId: s.t.local }]);
     await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, 'ask Shree to beat 9.00 a sheet'));
     expect((await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).status).toBe('sent');
-    await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, rate: 8.8, gstPercent: 12 }] });
-    const second = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
-    expect(second.number).toMatch(/^CS-\d{4}-0002$/);
-    expect(second.comparison.lines[0].offers[0]).toMatchObject({ supplierName: 'Shree Paper Mart', taxablePerStockUnit: 8.8 });
     expect(await refusal(award(review.id, paper.id, [{ supplierId: s.t.local }]))).toBe(`${review.number} is sent back`);
+    await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, rate: 8.8, gstPercent: 12 }] });
+    // The same review (its number kept, as the current app), its version 2 on the revised quotes; version 1 kept as
+    // it was sent back, with what had been chosen and the remark; the choices start again
+    const second = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
+    expect([second.id, second.number, second.version, second.status, second.awards]).toEqual([review.id, review.number, 2, 'pending', []]);
+    expect(second.comparison.lines[0].offers[0]).toMatchObject({ supplierName: 'Shree Paper Mart', taxablePerStockUnit: 8.8 });
+    expect(second.earlierVersions.map((v) => [v.version, v.remark, v.awards.map((a) => a.supplierId), v.comparison.lines[0].offers[0].taxablePerStockUnit]))
+      .toEqual([[1, 'ask Shree to beat 9.00 a sheet', [s.t.local], 9]]);
+    expect((await s.inT((ctx) => app.get(DocumentService).flow(ctx, rfq.id))).filter((f) => f.docType === 'QR').map((f) => f.label)).toEqual([review.number]);
   });
 
   test('a quote no longer valid stops the PO; nothing chosen stops it too', async () => {
@@ -176,7 +182,9 @@ describe('purchase orders', () => {
     expect((await mrFigures(mr.id))[0]).toEqual([0, 0, 3000]);
     const earlier = async (by = 'nita') => http().get(`/admin/rfqs/earlier-quotes/${mr.lines[0].id}`).set('Authorization', `Bearer ${s.t.users[by].token}`);
     const offered = (await earlier()).body.data;
-    expect(offered.map((o: { supplierName: string; rate: number; uom: string; taxablePerStockUnit: number }) => [o.supplierName, o.rate, o.uom, o.taxablePerStockUnit])).toEqual([['Shree Paper Mart', 9, 'Sheets', 9], ['Gujarat Board House', 9.2, 'Sheets', 9.2]]);
+    // Both still offered; the supplier whose PO was cancelled is marked with it
+    expect(offered.map((o: { supplierName: string; rate: number; uom: string; taxablePerStockUnit: number; cancelledPo: string | null }) => [o.supplierName, o.rate, o.uom, o.taxablePerStockUnit, o.cancelledPo]))
+      .toEqual([['Shree Paper Mart', 9, 'Sheets', 9, 'Draft PO'], ['Gujarat Board House', 9.2, 'Sheets', 9.2, null]]);
     expect(offered[0]).toMatchObject({ rfqNumber: expect.stringMatching(/^RFQ-/), validUntil: inDays(10), quantity: 3000, gstPercent: 12 });
     // A quote no longer valid is not offered
     await owner.query(`update quotes set valid_until = $1 where supplier_id = $2`, [inDays(-1), s.t.mumbai]);

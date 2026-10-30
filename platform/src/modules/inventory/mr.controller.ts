@@ -86,6 +86,17 @@ export class MrController {
     }));
   }
 
+  @Post(':id/close')
+  @RequirePermission('materialRequisition_update')
+  async close(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('MR closed', await this.run(who, async (ctx) => {
+      const mr = await this.mrs.get(ctx, id);
+      assertCan(who, 'materialRequisition_update', { companyId: mr.companyId, plantId: mr.plantId }, 'close this MR');
+      await this.mrs.close(ctx, id, body?.reason || '');
+      return this.view(ctx, id);
+    }));
+  }
+
   @Post(':id/issue')
   @RequirePermission('stock_post')
   async issue(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string }) {

@@ -49,22 +49,25 @@ export class InventoryModule implements OnModuleInit {
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['posted', 'reversed'], actions: { reverse: { from: ['posted'], to: 'reversed', requiresReason: true } } }),
     });
     // MRs: draft → submitted for approval → (some lines held: under review) → approved / rejected (editable and
-    // submitted again) → closed; a draft or rejected MR may be cancelled, an approved one too while nothing is issued
-    // to it and no RFQ / PO for it is open (the current app; SAP: a requisition deleted before it is ordered)
+    // submitted again) → fulfilled by itself once every approved line is issued (SAP: final issue), or closed by hand
+    // with a reason while no RFQ / PO for it is open; a draft or rejected MR may be cancelled, an approved one too
+    // while nothing is issued to it and no RFQ / PO for it is open (the current app; SAP: a requisition deleted
+    // before it is ordered)
     this.types.register({
       type: MR,
       label: 'MR',
       numberPattern: 'MR-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
-        closed: ['rejected', 'cancelled', 'closed'],
+        closed: ['rejected', 'cancelled', 'closed', 'fulfilled'],
         actions: {
           submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
           hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
           approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
           reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
           cancel: { from: ['draft', 'rejected', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
-          close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true },
+          close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
+          fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
         },
       }),
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] },
@@ -98,6 +101,8 @@ export class InventoryModule implements OnModuleInit {
         actions: {
           send_for_po: { from: ['pending'], to: 'sent_for_po', label: 'send for PO' },
           send_back: { from: ['pending'], to: 'sent_back', label: 'send back', requiresReason: true },
+          // The RFQ's revised quotes sent again: the same review, its next version
+          resend: { from: ['sent_back'], to: 'pending', label: 'send again' },
           cancel: { from: ['pending'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),

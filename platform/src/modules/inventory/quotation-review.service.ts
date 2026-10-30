@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, quotationReviews, quotes, reviewAwards, rfqLines } from '../../db/schema';
+import { companies, documents, quotationReviews, quotationReviewVersions, quotes, reviewAwards, rfqLines } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
@@ -22,7 +22,9 @@ type Comparison = Awaited<ReturnType<RfqService['comparison']>>;
  * Quotation review (comparative statement), as agreed 2026-10-25: the buyer's last RFQ step sends the quotes here;
  * the reviewer (a right of its own; not the person who sent it, unless they hold its "_own" right) chooses the
  * supplier of each line, one or split by quantity, on the comparison as it was sent (frozen), then sends for PO: one
- * draft PO per chosen supplier at the quoted rates. Or sends it back to the buyer with a remark (the RFQ reopens).
+ * draft PO per chosen supplier at the quoted rates. Or sends it back to the buyer with a remark (the RFQ reopens); sent
+ * again, it is the same review (its number kept, as the current app) in its next version, the earlier version kept
+ * as it was sent back (its comparison, what had been chosen, the remark).
  */
 @Injectable()
 export class QuotationReviewService {
@@ -34,10 +36,18 @@ export class QuotationReviewService {
     private readonly audit: AuditService,
   ) {}
 
-  /** The RFQ's last step and the review it opens, in one transaction */
+  /** The RFQ's last step and the review it opens (or, sent back before, its next version), in one transaction */
   async sendRfqForReview(ctx: Ctx, rfqId: string, actor?: Principal) {
     const rfq = await this.rfqs.sendForReview(ctx, rfqId, actor);
     const comparison = await this.rfqs.comparison(ctx, rfqId);
+    const [back] = await ctx.tx.select({ id: quotationReviews.id, version: quotationReviews.version }).from(quotationReviews)
+      .innerJoin(documents, eq(documents.id, quotationReviews.id)).where(and(eq(quotationReviews.rfqId, rfqId), eq(documents.status, 'sent_back'))).limit(1);
+    if (back) {
+      await ctx.tx.update(quotationReviews).set({ comparison, version: back.version + 1, sentBy: ctx.userId, createdAt: new Date() }).where(eq(quotationReviews.id, back.id));
+      await this.docs.transition(ctx, { id: back.id, action: 'resend' });
+      await this.audit.record(ctx, { docType: QR, docId: back.id, action: 'update', changes: [{ field: 'version', from: back.version, to: back.version + 1 }] });
+      return this.get(ctx, back.id);
+    }
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: QR, companyId: rfq.companyId, plantId: rfq.plantId, from: { id: rfqId, relation: 'reviewed_in' } });
     await ctx.tx.insert(quotationReviews).values({ id, tenantId: ctx.tenantId, rfqId, companyId: rfq.companyId, plantId: rfq.plantId, comparison, sentBy: ctx.userId });
@@ -132,6 +142,13 @@ export class QuotationReviewService {
   async sendBack(ctx: Ctx, actor: Principal, reviewId: string, remark: string) {
     const review = await this.pending(ctx, actor, reviewId);
     await this.docs.transition(ctx, { id: reviewId, action: 'send_back', reason: remark });
+    // This version kept as it was sent back; the choices start again on the next one
+    const [h] = await ctx.tx.select({ createdAt: quotationReviews.createdAt }).from(quotationReviews).where(eq(quotationReviews.id, reviewId));
+    await ctx.tx.insert(quotationReviewVersions).values({
+      tenantId: ctx.tenantId, reviewId, version: review.version, comparison: review.comparison, awards: review.awards, sentBy: review.sentBy, sentAt: h.createdAt,
+      sentBackBy: actor.userId, remark: remark.trim(),
+    });
+    await ctx.tx.delete(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
     await this.docs.transition(ctx, { id: review.rfqId, action: 'reopen', reason: remark });
     return this.get(ctx, reviewId);
   }
@@ -141,8 +158,10 @@ export class QuotationReviewService {
     const [h] = await ctx.tx.select().from(quotationReviews).where(eq(quotationReviews.id, reviewId)).limit(1);
     if (!h) throw new DomainError('Quotation review not found', 404);
     const awards = await ctx.tx.select().from(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
+    const earlier = await ctx.tx.select().from(quotationReviewVersions).where(eq(quotationReviewVersions.reviewId, reviewId)).orderBy(asc(quotationReviewVersions.version));
     return {
-      id: h.id, number: doc.label, status: doc.status, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentForPoAt: h.sentForPoAt,
+      id: h.id, number: doc.label, status: doc.status, version: h.version, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentAt: h.createdAt, sentForPoAt: h.sentForPoAt,
+      earlierVersions: earlier.map((v) => ({ version: v.version, sentBy: v.sentBy, sentAt: v.sentAt, sentBackBy: v.sentBackBy, sentBackAt: v.sentBackAt, remark: v.remark, awards: v.awards as { rfqLineId: string; supplierId: string; quantity: number }[], comparison: v.comparison as Comparison })),
       comparison: h.comparison as Comparison,
       awards: awards.map((a) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy })),
     };

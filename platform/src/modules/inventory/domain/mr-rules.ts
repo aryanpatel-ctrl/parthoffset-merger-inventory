@@ -48,8 +48,9 @@ export interface LineFigures {
 
 export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number }): LineFigures => {
   const toIssue = stillToIssue(l);
-  const available = reservesStock(type) ? f.reserved + f.free : 0;
-  const short = Math.max(0, toIssue - available);
+  // An advance MR shows the free stock (for information, as the current app) but buys its full quantity
+  const available = reservesStock(type) ? f.reserved + f.free : f.free;
+  const short = reservesStock(type) ? Math.max(0, toIssue - available) : toIssue;
   // A held line still needs what it asks, but nothing is bought for it until it is decided (the current app)
   const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - f.inRfq - f.onOrder);
   return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, toRfq };

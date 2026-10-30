@@ -28,7 +28,8 @@ describe('outcome and figures', () => {
     expect(stillToIssue({ ...base, decision: 'pending', approvedQty: null })).toBe(550);
     expect(stillToIssue({ ...base, decision: 'rejected' })).toBe(0);
     expect(lineFigures(base, 'job', { reserved: 200, free: 50, inRfq: 40, onOrder: 10 })).toEqual({ stillToIssue: 350, reserved: 200, free: 50, available: 250, short: 100, inRfq: 40, onOrder: 10, toRfq: 50 });
-    expect(lineFigures(base, 'advance', { reserved: 0, free: 50, inRfq: 0, onOrder: 0 })).toMatchObject({ available: 0, toRfq: 350 });
+    // An advance MR shows the free stock (for information) but buys its full quantity
+    expect(lineFigures(base, 'advance', { reserved: 0, free: 50, inRfq: 0, onOrder: 0 })).toMatchObject({ available: 50, toRfq: 350 });
   });
 });
 

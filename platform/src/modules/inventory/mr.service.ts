@@ -296,6 +296,7 @@ export class MrService {
   /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */
   async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string }, actor?: Principal) {
     const mr = await this.get(ctx, input.mrId);
+    if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
     const line = mr.lines.find((l) => l.id === input.lineId);
     if (!line) throw new DomainError('That line is not on this MR', 404);
@@ -312,7 +313,21 @@ export class MrService {
     }, { actor, forMrLineId: line.id });
     const issued = -posted.movements.reduce((t, m) => t + m.quantity, 0);
     await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${issued}` }).where(eq(mrLines.id, line.id));
+    // Every line decided and every approved one issued in full: the MR is fulfilled (SAP: final issue)
+    const after = await this.get(ctx, mr.id);
+    if (after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
+      await this.docs.transition(ctx, { id: mr.id, action: 'fulfil' });
+    }
     return { materialDocument: posted, mr: await this.get(ctx, mr.id) };
+  }
+
+  /**
+   * Closed by hand with a reason (an approved MR that will not be issued in full: the job needed less); refused while
+   * an RFQ or PO for it is open. What was issued stays issued; its reservations go to the next job
+   */
+  async close(ctx: Ctx, mrId: string, reason: string) {
+    await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
+    return this.get(ctx, mrId);
   }
 
   async get(ctx: Ctx, mrId: string) {
@@ -349,8 +364,8 @@ export class MrService {
     for (const l of mr.lines) {
       if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
       const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
-      // A cancelled, closed or rejected MR needs nothing more
-      const decision = (['cancelled', 'closed', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
+      // A cancelled, closed, fulfilled or rejected MR needs nothing more
+      const decision = (['cancelled', 'closed', 'fulfilled', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
       const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
       out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0 }) });
     }

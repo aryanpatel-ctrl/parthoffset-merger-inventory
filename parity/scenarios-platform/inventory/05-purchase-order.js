@@ -42,9 +42,11 @@ export const run = async (t) => {
   const completed = await t.api.patch(P, { deliveryDate: day(10), modeOfTransport: 'road' });
   const afterSubmit = await t.api.ok.get(P);
   t.fact('submitted', { complete: answer(completed), submit: absent(NO_SUBMIT), po: poFacts(afterSubmit), mrPaper: await mrPaper() });
-  t.check('a PO is numbered when submitted', /^PO-/.test(afterSubmit.number || ''), true);
+  // No submit step on the platform (owner decision): a draft PO has no number until it is sent
+  t.check('a PO has no number until it is sent', afterSubmit.number ?? null, null);
   const sent = await t.api.post(`${P}/send`, { via: 'manual' });
   const afterSend = await t.api.ok.get(P);
+  t.check('a PO is numbered when it is sent', /^PO-/.test(afterSend.number || ''), true);
   t.fact('sent', { answer: answer(sent), po: poFacts(afterSend), sentVia: afterSend.sentVia || null, mrPaper: await mrPaper() });
   t.check('the PO keeps the quotation\'s money once sent', [afterSend.taxableAmount, afterSend.cgstAmount, afterSend.sgstAmount, afterSend.totalAmount], [8000, 480, 480, 8960]);
 

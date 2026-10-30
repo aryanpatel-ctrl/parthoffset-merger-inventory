@@ -217,7 +217,7 @@ export class JobCardService {
     if (!(e.mrType === 'job' || (e.mrId && increases.has(e.mrId)))) return;
     const counted = [];
     for (const m of others.filter((x) => x.mrType === 'job' || increases.has(x.id))) {
-      counted.push({ number: m.number, sheets: await this.paperSheetsAsked(ctx, m.lines.map((l) => ({ itemId: l.itemId, sheets: askedOf(l, m.status === 'closed') }))) });
+      counted.push({ number: m.number, sheets: await this.paperSheetsAsked(ctx, m.lines.map((l) => ({ itemId: l.itemId, sheets: askedOf(l, ['closed', 'fulfilled'].includes(m.status)) }))) });
     }
     const mine = await this.paperSheetsAsked(ctx, e.lines.map((l) => ({ itemId: l.itemId, sheets: l.quantity })));
     checkPaperLimit({ card: card.number, paperSheets: card.paperSheets, others: counted, mine });
@@ -267,7 +267,7 @@ export class JobCardService {
     for (const n of needs) {
       const item = await this.items.get(ctx, n.itemId);
       const a = await this.reservations.allocation(ctx, n.itemId, card.plantId);
-      const mine = mrs.flatMap((m) => m.lines.filter((l) => l.itemId === n.itemId).map((l) => ({ l, closed: m.status === 'closed' })));
+      const mine = mrs.flatMap((m) => m.lines.filter((l) => l.itemId === n.itemId).map((l) => ({ l, closed: ['closed', 'fulfilled'].includes(m.status) })));
       const requested = roundTo(mine.reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3);
       const issued = roundTo(mine.reduce((t, x) => t + x.l.issuedQty, 0), 3);
       const reserved = roundTo(mine.reduce((t, x) => t + (a.reserved.get(x.l.id) ?? 0), 0), 3);

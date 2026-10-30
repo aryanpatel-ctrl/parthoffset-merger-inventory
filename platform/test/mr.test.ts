@@ -183,7 +183,15 @@ describe('reservations', () => {
     expect(done.mr.lines[0]).toMatchObject({ issuedQty: 600, stillToIssue: 0 });
     // Still waiting for review: its line can't be issued yet
     expect(await refusal(issue(pending.id, pending.lines[0].id, 10))).toBe(`${pending.number} is pending approval: stock is issued to an approved MR`);
-    expect(await refusal(issue(a.id, a.lines[0].id, 1))).toBe('Line 1 needs only 0 Sheets more (1 asked)');
+    // Everything approved issued: fulfilled by itself (SAP: final issue), nothing more goes to it
+    expect(done.mr.status).toBe('fulfilled');
+    expect(await refusal(issue(a.id, a.lines[0].id, 1))).toBe(`${a.number} is fulfilled: everything approved on it is issued`);
+    // B issued part and closed by hand with its reason (the job needed less): its reservation is free again
+    await issue(b.id, b.lines[0].id, 100);
+    expect(await refusal(inT((ctx) => mrs.close(ctx, b.id, 'no')))).toBe(`The reason to close ${b.number} needs at least 5 characters`);
+    const closed = await inT((ctx) => mrs.close(ctx, b.id, 'job ran with fewer sheets'));
+    expect([closed.status, closed.lines[0].issuedQty]).toEqual(['closed', 100]);
+    expect((await figures(b.id))[0]).toMatchObject({ stillToIssue: 0, reserved: 0, toRfq: 0 });
     expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
   });
 });

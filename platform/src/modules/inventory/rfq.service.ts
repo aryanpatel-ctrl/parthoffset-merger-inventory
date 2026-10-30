@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -329,7 +329,8 @@ export class RfqService {
   /**
    * An MR line's earlier quotes that still hold (current, valid today, from a supplier still invited, on an RFQ not
    * cancelled), cheapest per stock unit first: what the buyer sees when buying the line again, e.g. after its PO was
-   * cancelled (SAP keeps the earlier source on the requisition as a suggestion)
+   * cancelled (SAP keeps the earlier source on the requisition as a suggestion). A supplier whose PO for the line was
+   * cancelled is still offered, marked with that PO (owner decision 2026-10-30)
    */
   async earlierQuotes(ctx: Ctx, mrLineId: string, actor?: Principal) {
     const [line] = await ctx.tx.select({ plantId: materialRequisitions.plantId, companyId: materialRequisitions.companyId }).from(mrLines)
@@ -347,7 +348,11 @@ export class RfqService {
       for (const q of rfq.quotes.filter((x) => x.status === 'current' && invited.has(x.supplierId) && (x.validUntil as string) >= today)) {
         const ql = q.lines.find((x) => x.rfqLineId === a.rfqLineId);
         if (!ql) continue;
+        const cancelled = await ctx.tx.execute<{ number: string | null }>(sql`
+          select d.number from po_lines pl join purchase_orders po on po.id = pl.po_id join documents d on d.id = po.id
+          where pl.rfq_line_id = ${a.rfqLineId} and po.supplier_id = ${q.supplierId} and d.status = 'cancelled' order by d.created_at desc limit 1`);
         out.push({
+          cancelledPo: cancelled.rows.length ? (cancelled.rows[0].number ?? 'Draft PO') : null,
           rfqId: rfq.id, rfqNumber: rfq.number, quoteId: q.id, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate,
           discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent, deliveryDays: ql.deliveryDays, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
           taxablePerStockUnit: roundTo(ql.taxableAmount / (await this.items.toStockUnits(ctx, rl.itemId, ql.quantity, ql.uom)), 6), stockUom: rl.uom,

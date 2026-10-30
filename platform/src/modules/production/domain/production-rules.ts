@@ -3,8 +3,10 @@ import { DomainError } from '../../../core/domain-error';
 /**
  * Production rules (domain: no database), as the current app's Job Sheet form and Job Card service have them, with
  * the owner's decisions of 2026-10-30:
- *  - Job Sheet Quantity (printing sheets) = ceil(Σ production ÷ Σ UPS), production and UPS per batch when the order
- *    is in batches (the current form; the SOB service's copy of it)
+ *  - Job Sheet Quantity (printing sheets) = the most any position needs, ceil(its production ÷ its UPS), a position
+ *    being a row or each batch of a row in batches (owner decision 2026-10-30: the current form's ceil(Σ production ÷
+ *    Σ UPS) under-plans a sheet whose artworks need different counts: 10000 at 4 UPS with 6000 at 1 UPS needs 6000
+ *    sheets, not 3200)
  *  - paper sheets = ceil((job sheet quantity + wastage) ÷ paper cut), everywhere (the Job Card's formula; the Job
  *    Sheet service's ceil(quantity ÷ cut) + wastage is not used)
  *  - pending = the order's (or batch's) quantity less, on every other sheet not cancelled, the larger of what was
@@ -28,12 +30,9 @@ export const wholeOrZero = (value: unknown, what: string, max = MAX_PIECES): num
   return value;
 };
 
-/** Printing sheets for these positions (a row, or each batch of a row in batches): ceil(Σ production ÷ Σ UPS); 0 when empty */
-export const sheetQuantityOf = (positions: { ups: number; productionQty: number }[]): number => {
-  const ups = positions.reduce((t, p) => t + p.ups, 0);
-  const production = positions.reduce((t, p) => t + p.productionQty, 0);
-  return ups > 0 && production > 0 ? Math.ceil(production / ups) : 0;
-};
+/** Printing sheets for these positions (a row, or each batch of a row in batches): the most any one needs; 0 when empty */
+export const sheetQuantityOf = (positions: { ups: number; productionQty: number }[]): number =>
+  positions.reduce((most, p) => (p.ups > 0 && p.productionQty > 0 ? Math.max(most, Math.ceil(p.productionQty / p.ups)) : most), 0);
 
 type Position = { ups: number; productionQty: number };
 /** Where a sheet's rows are printed: each batch of a row in batches, else the row itself */

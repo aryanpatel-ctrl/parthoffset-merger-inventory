@@ -218,6 +218,20 @@
       "when": 1793345085712,
       "tag": "0030_job_sheets_job_cards_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1793346560615,
+      "tag": "0031_quotation_review_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793346561048,
+      "tag": "0032_quotation_review_versions_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

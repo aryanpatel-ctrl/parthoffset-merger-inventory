@@ -76,7 +76,7 @@ withdrawn, an approval reverted (its own right artWork_revert), cancelled (artWo
 it is open. Versions, decisions and reminders append-only; reading never writes.
 Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks of one or more orders on one paper
 (an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
-sheets until nothing is pending); printing sheets ceil(Σ production ÷ Σ UPS); production at most what is pending +
+sheets until nothing is pending); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
 setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
@@ -139,3 +139,11 @@ values, a new re-order MR for the job pointing at the original MR line, which is
 is derived); the goods back out of blocked stock once; finished (closed) when the goods are back with the supplier,
 the debit note is settled and the replacements are in, or when nothing is left to return. A PO hold stops only
 sending and new receipts. No manual debit notes.
+
+Owner decisions of 2026-10-30, built: an MR is fulfilled by itself once every approved line is issued (SAP: final
+issue) and may be closed by hand with a reason while no RFQ / PO for it is open, so its Job Card can complete; a
+quotation review sent back and sent again keeps its number in its next version, the earlier version kept as it was
+sent back; an earlier quote offered for buying again is marked with its supplier's cancelled PO; an advance MR shows
+the free stock but buys its full quantity. Kept as built: new batches don't join a pending sheet by themselves; the
+same right revokes a Job Card as cancels it; an MR's held lines are decided one by one; a second quote from a
+supplier is its revision.

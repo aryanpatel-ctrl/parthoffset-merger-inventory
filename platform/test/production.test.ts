@@ -152,8 +152,8 @@ describe('Job Sheets', () => {
     const b = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 6000 }, { name: 'B2', quantity: 4000 }] });
     const [b1, b2] = b.order.batches;
     const s1 = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }, { artworkId: b.aw, batches: [{ batchId: b1.id, ups: 2, productionQty: 6000 }] }]);
-    // 16,000 ÷ 6 UPS → 2,667 printing sheets; (2,667 + 100) ÷ 2 → 1,384 paper sheets
-    expect(s1).toMatchObject({ number: expect.stringMatching(new RegExp(`^JS-${year()}-0001$`)), status: 'pending', sheetQuantity: 2667, paperSheets: 1384, paperName: 'Art Card - 300 GSM - ITC' });
+    // The most a position needs: 10,000 at 4 UPS = 2,500, batch B1 6,000 at 2 UPS = 3,000 → 3,000; paper (3,000 + 100) ÷ 2
+    expect(s1).toMatchObject({ number: expect.stringMatching(new RegExp(`^JS-${year()}-0001$`)), status: 'pending', sheetQuantity: 3000, paperSheets: 1550, paperName: 'Art Card - 300 GSM - ITC' });
     expect(s1.rows.map((r) => [r.orderNumber, r.ups, r.productionQty, r.orderQuantity, r.pendingQty, r.batches.map((x) => [x.name, x.ups, x.productionQty, x.pendingQty])])).toEqual([
       [a.order.number, 4, 10000, 10000, 0, []], [b.order.number, 2, 6000, 10000, 4000, [['B1', 2, 6000, 0]]],
     ]);
@@ -187,7 +187,8 @@ describe('Job Sheets', () => {
     await inT((ctx) => sheets().cancel(ctx, s2.id, 'merged into another sheet'));
     expect((await inT((ctx) => sheets().get(ctx, s1.id))).rows[1].pendingQty).toBe(4000);
     const edited = await inT((ctx) => sheets().update(ctx, s1.id, { rows: [{ artworkId: b.aw, batches: [{ batchId: b1.id, ups: 2, productionQty: 6000 }, { batchId: b2.id, ups: 1, productionQty: 4000 }] }], reason: 'A printed alone' }));
-    expect([edited.sheetQuantity, edited.revision, edited.rows.map((r) => r.ups)]).toEqual([Math.ceil(10000 / 3), 2, [3]]);
+    // B1 6,000 at 2 UPS = 3,000 sheets, B2 4,000 at 1 UPS = 4,000: the sheet runs 4,000
+    expect([edited.sheetQuantity, edited.revision, edited.rows.map((r) => r.ups)]).toEqual([4000, 2, [3]]);
     expect((await inT((ctx) => app.get(DocumentService).flow(ctx, s1.id))).filter((f) => f.depth === -1).map((f) => f.id)).toEqual([b.aw]);
     expect((await owner.query(`select reason from change_log where doc_id = $1 and action = 'update'`, [s1.id])).rows.map((r) => r.reason)).toEqual(['A printed alone']);
   });

@@ -20,6 +20,12 @@ Card" makes them: 2,000 sheets + 1 Kg of each process ink).
 
 ## Status after the fixes (2026-10-30, after merging ArtWork, Job Sheet / Job Card)
 
+**Later the same day, after the owner's decisions:** every check passes on both targets; 21 unexplained differences,
+5 agreed. The review's number is kept on a re-send (version 2), deciding one held line, a second quote as a revision
+and "waiting for send" worked out live are intended changes; an advance MR shows its free stock. What is left: features
+not built (supplier quote link, quote numbers and landed totals, review flags and remarks, accepting a rejected line,
+stock adjustment with approval, MR purpose category and HSN, the MR remark from a real Job Card) and status names.
+
 Suspected platform bugs 1–6 are fixed on the platform, each with a test: a supplier that may not charge GST quotes at
 0% (1); an approved MR is cancelled while nothing is issued to it and no RFQ / PO for it is open, its stock then going
 to the next MR (2); a held line needs what it asks but has nothing to buy (3); a reason needs at least 5 characters
