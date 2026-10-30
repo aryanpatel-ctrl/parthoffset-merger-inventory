@@ -1,7 +1,8 @@
 /**
  * Stock reports on the database, through their routes, read from the stock ledger in SQL: stock aging now and as on
- * a day (a lot's age from its batch's first receipt or its first stock since it was last empty, whichever is older:
- * a transfer never makes old stock young; a reversed receipt doesn't count; held stock listed apart; the buckets,
+ * a day (a lot's age from its batch's first receipt or its oldest stock since it was last empty, whichever is older:
+ * a transfer never makes old stock young, and stock without batches keeps its age when moved, in part, together with
+ * younger stock, or back by a reversal; a reversed receipt doesn't count; held stock listed apart; the buckets,
  * totals, filters and paging), the stock balance now and at the end of a day grouped four ways, and the ledger check
  * (a balance that differs from its movements, a lot without a balance); each with its right and plants.
  */
@@ -13,7 +14,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { Ctx, DbService } from '../src/db/db.service';
-import { localToday } from '../src/modules/inventory/domain/posting-date';
+import { endOfLocalDay, localToday } from '../src/modules/inventory/domain/posting-date';
 import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { startApp } from './helpers';
@@ -149,6 +150,102 @@ describe('stock aging', () => {
     expect((await get('/admin/reports/stock-aging?bucket=1_2')).body.message).toBe('Bucket is one of: 0_30, 31_60, 61_90, 91_180, over_180');
     expect((await get(`/admin/reports/stock-aging?asOf=${localToday('Asia/Kolkata', new Date(Date.now() + 3 * 864e5))}`)).body.message).toBe('The "as on" date cannot be in the future');
     expect((await get('/admin/reports/stock-aging?itemType=gold')).body.message).toMatch(/^Item type is one of: paper, ink/);
+  });
+});
+
+/**
+ * Stock of an item kept without batches keeps its age when it is moved (owner decision 2026-10-30): the in leg of the
+ * transfer keeps the age its lot had (aged_from), and the report ages the lot from it
+ */
+describe('stock age survives moves', () => {
+  const transfer = (itemId: string, from: string, to: string, quantity: number, postingDate?: string) => post({ postingDate, lines: [{ movementType: 'transfer', itemId, storageLocationId: from, quantity, toStorageLocationId: to }] });
+  const opening = (itemId: string, at: string, quantity: number, rate: number, days: number, batch?: string) => post({ postingDate: daysAgo(days), lines: [{ movementType: 'opening', itemId, storageLocationId: at, quantity, rate, ...(batch ? { batch } : {}) }] });
+  const receivedAt = (days: number) => endOfLocalDay(daysAgo(days), 'Asia/Kolkata');
+
+  test('received 40 days ago and moved today: 40 days old in the new place (a move dated back too: as on a day before it, still in the old place)', async () => {
+    await opening(t.board, t.store, 50, 20, 40);
+    const moved = await transfer(t.board, t.store, t.production, 50);
+    expect(moved.movements.map((m) => [m.storageLocationId, m.quantity, m.agedFrom])).toEqual([[t.store, -50, null], [t.production, 50, receivedAt(40)]]);
+    expect(lotsOf(await aging())).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 50, 40, '31_60', false]]);
+    const [lot] = (await aging()).data;
+    expect([new Date(lot.since).getTime(), lot.value]).toEqual([receivedAt(40).getTime(), 1000]);
+
+    // Ink without batches, received 40 days ago, moved to Vapi with a date 5 days back
+    await opening(t.ink, t.store, 8, 400, 40);
+    await transfer(t.ink, t.store, t.vapiStore, 8, daysAgo(5));
+    expect(lotsOf(await aging(`?itemId=${t.ink}`))).toEqual([['Process Cyan', 'Vapi store', '', 'unrestricted', 8, 40, '31_60', false]]);
+    expect(lotsOf(await aging(`?itemId=${t.ink}&asOf=${daysAgo(10)}`))).toEqual([['Process Cyan', 'Main store', '', 'unrestricted', 8, 30, '0_30', false]]);
+    expect(lotsOf(await aging(`?itemId=${t.ink}&asOf=${daysAgo(3)}`))).toEqual([['Process Cyan', 'Vapi store', '', 'unrestricted', 8, 37, '31_60', false]]);
+  });
+
+  test('a part move: the part moved and the part left both keep the age, and so does stock moved on again', async () => {
+    await opening(t.board, t.store, 100, 20, 40);
+    await transfer(t.board, t.store, t.production, 30);
+    expect(lotsOf(await aging())).toEqual([
+      ['Corrugated board', 'Main store', '', 'unrestricted', 70, 40, '31_60', false],
+      ['Corrugated board', 'Press floor', '', 'unrestricted', 30, 40, '31_60', false],
+    ]);
+    // Moved on from the press floor to Vapi, and to quality stock there: still 40 days
+    await transfer(t.board, t.production, t.vapiStore, 10);
+    await post({ lines: [{ movementType: 'transfer', itemId: t.board, storageLocationId: t.vapiStore, quantity: 4, toStockType: 'quality' }] });
+    expect(lotsOf(await aging())).toEqual([
+      ['Corrugated board', 'Main store', '', 'unrestricted', 70, 40, '31_60', false],
+      ['Corrugated board', 'Press floor', '', 'unrestricted', 20, 40, '31_60', false],
+      ['Corrugated board', 'Vapi store', '', 'unrestricted', 6, 40, '31_60', false],
+      ['Corrugated board', 'Vapi store', '', 'quality', 4, 40, '31_60', true],
+    ]);
+    // A lot emptied and filled again today, then given moved stock: as old as the moved stock
+    await post({ lines: [{ movementType: 'issue', itemId: t.board, storageLocationId: t.production, quantity: 20 }] });
+    await opening(t.board, t.production, 5, 20, 0);
+    expect(lotsOf(await aging(`?location=${t.production}`))).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 5, 0, '0_30', false]]);
+    await transfer(t.board, t.store, t.production, 10);
+    expect(lotsOf(await aging(`?location=${t.production}`))).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 15, 40, '31_60', false]]);
+  });
+
+  test('two receipts of different ages moved together: the moved stock is as old as the older one', async () => {
+    await opening(t.board, t.store, 40, 20, 40);
+    await opening(t.board, t.store, 60, 25, 5);
+    // Part of it first: the store's age is its oldest stock, and the part moved takes it
+    await transfer(t.board, t.store, t.production, 50);
+    expect(lotsOf(await aging())).toEqual([
+      ['Corrugated board', 'Main store', '', 'unrestricted', 50, 40, '31_60', false],
+      ['Corrugated board', 'Press floor', '', 'unrestricted', 50, 40, '31_60', false],
+    ]);
+    // The rest, in one move: 100 on the press floor, 40 days old
+    const rest = await transfer(t.board, t.store, t.production, 50);
+    expect(rest.movements[1].agedFrom).toEqual(receivedAt(40));
+    expect(lotsOf(await aging())).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 100, 40, '31_60', false]]);
+  });
+
+  test('a reversed transfer: the stock goes back with the age it left with; where it had gone, the lot keeps only its own stock\'s age', async () => {
+    await opening(t.board, t.store, 100, 20, 40);
+    await opening(t.board, t.production, 10, 22, 3);
+    const moved = await transfer(t.board, t.store, t.production, 100);
+    expect(lotsOf(await aging())).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 110, 40, '31_60', false]]);
+    const back = await inT((ctx) => app.get(StockLedgerService).reverse(ctx, moved.id, 'Moved to the wrong place'));
+    expect(back.movements.map((m) => [m.storageLocationId, m.quantity, m.agedFrom])).toEqual([[t.production, -100, null], [t.store, 100, receivedAt(40)]]);
+    expect(lotsOf(await aging())).toEqual([
+      ['Corrugated board', 'Main store', '', 'unrestricted', 100, 40, '31_60', false],
+      ['Corrugated board', 'Press floor', '', 'unrestricted', 10, 3, '0_30', false],
+    ]);
+    // As on yesterday, before the move and its reversal: as it was
+    expect(lotsOf(await aging(`?asOf=${daysAgo(1)}`))).toEqual([
+      ['Corrugated board', 'Main store', '', 'unrestricted', 100, 39, '31_60', false],
+      ['Corrugated board', 'Press floor', '', 'unrestricted', 10, 2, '0_30', false],
+    ]);
+  });
+
+  test('batched stock is unchanged: it ages from its batch\'s first receipt, nothing is kept on the move', async () => {
+    await opening(t.ink, t.store, 10, 400, 40, 'INK-B');
+    const moved = await post({ lines: [{ movementType: 'transfer', itemId: t.ink, storageLocationId: t.store, batch: 'INK-B', quantity: 4, toStorageLocationId: t.production }] });
+    expect(moved.movements.map((m) => m.agedFrom)).toEqual([null, null]);
+    expect(lotsOf(await aging())).toEqual([
+      ['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 6, 40, '31_60', false],
+      ['Process Cyan', 'Press floor', 'INK-B', 'unrestricted', 4, 40, '31_60', false],
+    ]);
+    const back = await inT((ctx) => app.get(StockLedgerService).reverse(ctx, moved.id, 'Moved to the wrong place'));
+    expect(back.movements.map((m) => m.agedFrom)).toEqual([null, null]);
+    expect(lotsOf(await aging())).toEqual([['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 10, 40, '31_60', false]]);
   });
 });
 

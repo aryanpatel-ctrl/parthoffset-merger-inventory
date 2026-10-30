@@ -12,6 +12,7 @@ import { clients, companies, dispatches, dispatchLines, documents, ordersReceive
 import { localToday } from '../inventory/domain/posting-date';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { JobCardService } from '../production/job-card.service';
+import { DISPATCH, DISPATCHED_AS } from '../production/production-types';
 import { dateOf } from '../sales/domain/order-rules';
 import type { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
@@ -20,8 +21,8 @@ import {
   boxesOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
 } from './domain/dispatch-rules';
 
-/** The dispatch's document type */
-export const DSP = 'DSP';
+/** The dispatch's document type (named with production, which finds an order's dispatches through the flow) */
+export const DSP = DISPATCH;
 /** A dispatch has gone out (for the mailer and the notifications: the client's dispatch advice) */
 export const DSP_DISPATCHED = 'DSP.dispatched';
 export type Scope = 'all' | { companyIds: string[]; plantIds: string[] };
@@ -197,8 +198,8 @@ export class DispatchService {
 
   /** The flow follows the lines: order → dispatch for each order on it, and no longer for an order taken off */
   private async followFlow(ctx: Ctx, dispatchId: string, before: string[], after: string[]) {
-    for (const o of after.filter((x) => !before.includes(x))) await this.docs.link(ctx, { fromId: o, toId: dispatchId, relation: 'dispatched_as' });
-    for (const o of before.filter((x) => !after.includes(x))) await this.docs.unlink(ctx, { fromId: o, toId: dispatchId, relation: 'dispatched_as' });
+    for (const o of after.filter((x) => !before.includes(x))) await this.docs.link(ctx, { fromId: o, toId: dispatchId, relation: DISPATCHED_AS });
+    for (const o of before.filter((x) => !after.includes(x))) await this.docs.unlink(ctx, { fromId: o, toId: dispatchId, relation: DISPATCHED_AS });
   }
 
   /**
@@ -220,7 +221,7 @@ export class DispatchService {
     const poNo = head.poNo ?? (ordersOf.map((o) => o.poNo).filter((x): x is string => !!x).filter((x, i, a) => a.indexOf(x) === i).join(', ').slice(0, 200) || null);
     const shipToAddress = head.shipToAddress ?? ordersOf.map((o) => o.deliveryAddress ?? o.consigneeAddress).find((x) => !!x) ?? null;
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: DSP, companyId: plant.companyId, plantId: plant.id, from: { id: orderIds[0], relation: 'dispatched_as' } });
+    await this.docs.register(ctx, { id, docType: DSP, companyId: plant.companyId, plantId: plant.id, from: { id: orderIds[0], relation: DISPATCHED_AS } });
     await this.followFlow(ctx, id, [orderIds[0]], orderIds);
     await ctx.tx.insert(dispatches).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, ...head, poNo, shipToAddress, grossWeight: String(head.grossWeight), createdBy: ctx.userId,

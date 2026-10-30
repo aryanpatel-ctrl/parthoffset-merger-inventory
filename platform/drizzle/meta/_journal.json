@@ -351,6 +351,13 @@
       "when": 1793383120489,
       "tag": "0049_outbound_messages_files_links_reminders_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1793385565846,
+      "tag": "0050_stock_age_follows_moves",
+      "breakpoints": true
     }
   ]
 }

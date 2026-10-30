@@ -8,6 +8,16 @@ export const JC = JOB_CARD;
 export const ARTWORK = 'AW';
 export const ARTWORK_APPROVED = 'approved';
 export const SOB_TYPE = 'SOB';
+/** An order fully dispatched (sales closes it): never put on a Job Sheet until it is opened for dispatch again */
+export const ORDER_CLOSED = 'closed';
+/**
+ * The dispatch's document type (the dispatch module's, which reads production: named here, not imported) and the
+ * relation of the flow order → dispatch. A dispatch that is 'dispatched' has gone out (a draft has not, a cancelled
+ * one no longer counts)
+ */
+export const DISPATCH = 'DSP';
+export const DISPATCHED_AS = 'dispatched_as';
+export const DISPATCH_GONE = 'dispatched';
 
 /** A Job Sheet row's production may be this much above what is pending (the current form's + 5000) */
 export const MAX_OVER_ORDER = 'production.max_over_order';

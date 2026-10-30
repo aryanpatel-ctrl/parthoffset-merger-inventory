@@ -15,7 +15,8 @@ const ACTIVE = 1;
  * The in-app inbox (the current app's Notifications): written only by the handlers of business events (each runs
  * once per event, in the event's transaction) and by "mark read". Everyone reads and marks their own; a Super Admin,
  * as in the current app, sees everyone's (the unaddressed ones too), may narrow it to one user's (the current app's
- * user filter) and marks read what they see. Reading never writes.
+ * user filter) and marks read one they see. "Mark all read" marks only the caller's own, a Super Admin's too (owner
+ * decision 2026-10-30). Reading never writes.
  */
 @Injectable()
 export class NotificationsService {
@@ -75,7 +76,7 @@ export class NotificationsService {
     }))).onConflictDoNothing();
   }
 
-  /** The rows a user sees and may mark read: their own; a Super Admin everyone's (the current app's view) */
+  /** The rows a user sees and may mark read one at a time: their own; a Super Admin everyone's (the current app's view) */
   private visible(who: Principal) {
     return who.superAdmin ? undefined : eq(notifications.userId, who.userId);
   }
@@ -124,11 +125,12 @@ export class NotificationsService {
   }
 
   /**
-   * All those the caller sees marked read: a user's own, never another user's (the current app marks every user's,
-   * whoever asks); a Super Admin's everyone's, as the current app
+   * The caller's own marked read, for every user, a Super Admin too (owner decision 2026-10-30): never another user's,
+   * nor the unaddressed ones a Super Admin sees (the current app marks every user's, whoever asks). A Super Admin
+   * still sees everyone's and marks one of them read by itself
    */
   async markAllRead(ctx: Ctx, who: Principal) {
-    const done = await ctx.tx.update(notifications).set({ readAt: new Date() }).where(and(this.visible(who), isNull(notifications.readAt))).returning({ id: notifications.id });
+    const done = await ctx.tx.update(notifications).set({ readAt: new Date() }).where(and(eq(notifications.userId, who.userId), isNull(notifications.readAt))).returning({ id: notifications.id });
     return { marked: done.length };
   }
 }

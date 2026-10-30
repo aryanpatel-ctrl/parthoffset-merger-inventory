@@ -108,14 +108,16 @@ withdrawn, an approval reverted (its own right artWork_revert), cancelled (artWo
 it is open. Versions, decisions and reminders append-only; reading never writes.
 Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks of one or more orders on one paper
 (an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
-sheets until nothing is pending); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
+sheets until nothing is pending); a closed order (fully dispatched) is never put on a new sheet nor added to one until
+it is opened for dispatch again (owner decision 2026-10-30; a sheet that had it before keeps its row); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
 setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
 import, never used twice) from a complete sheet, one open card per sheet, keeping the figures of that moment (sheet
 quantity, wastage, paper cut, paper sheets = ceil((sheets + wastage) ÷ cut), rows, the SOBs' process); their SOBs and
-orders locked while one is open; complete and cancel only while no MR of it is open, revoke only while its sheet is
-unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
+orders locked while one is open; complete and cancel only while no MR of it is open, cancel never once an order it
+produces for has gone out on a dispatch (dispatched, not cancelled; found through the flow order → dispatch: cancel the
+dispatch first; owner decision 2026-10-30), revoke only while its sheet is unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
 sheets and 1 Kg per process colour (ink items from setting production.process_inks; a colour without one is said) and
 per Pantone ink; one main MR per card; its job MRs never ask more paper than the card's paper sheets (create, edit,
 submit; checked by production through an inventory hook); no MR on a cancelled or complete card. The material a card
@@ -146,7 +148,10 @@ issue, return from production, return to supplier, scrap, count differences, tra
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
 moving-average value per lot; never below zero (also for a back-dated posting, at every later movement; and a
 database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
-overselling by two people at once); rights by plant; ledger lines append-only.
+overselling by two people at once); rights by plant; ledger lines append-only. Stock moved out of a lot without a batch
+keeps its age (owner decision 2026-10-30): the transfer's in line keeps the age that lot had at the posting (aged_from:
+its oldest stock since it was last empty, in part moves and moves of stock of several ages too), and a reversed transfer
+puts the stock back with the age it left with.
 
 Batches, stock adjustments and counts built: a delivery's expiry is the supplier batch's (entered at the GRN), else the
 receipt date + the item's shelf life days, kept as received on the GRN line, on its batch (one batch, one expiry date;
@@ -284,8 +289,9 @@ caller may read that document in, left out (null) without the right. Notificatio
 business events (a client's ArtWork decision to its designer in the current app's words, with the product; a vendor
 opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; nobody to name:
 the Super Admins), once per event; unread count, mark read and mark all read on one's own (the current app's mark all
-read marks every user's); a Super Admin, as the current app, sees and marks everyone's, or one user's (userId /
-userFilter); reading never writes.
+read marks every user's); a Super Admin, as the current app, sees everyone's, or one user's (userId / userFilter), and
+marks one of them read, but mark all read marks only their own, as for everyone (owner decision 2026-10-30); reading
+never writes.
 
 Reports built (owner decisions of 2026-10-30), read from their owners' documents, never writing them; each route
 needs its right (the current app's downloads had none) and shows only the companies and plants where it is held.
@@ -305,7 +311,8 @@ until a dispatch document type exists. The Job Card track shows the sheet's proc
 aging (GET /admin/reports/stock-aging), the stock balance now or at the end of a day by item type, location, item or
 lot (GET /admin/reports/stock-balance; both inventoryReport_read) and the ledger check (GET /admin/reports/ledger-check;
 stock_read) are worked out in the database from the stock ledger (window functions and GROUP BY, no ledger row loaded
-into the app); a lot's age is the older of its batch's first receipt and its first stock since it was last empty, held
+into the app); a lot's age is the older of its batch's first receipt and its oldest stock since it was last empty (moved
+stock without a batch as old as it was where it came from, a reversed transfer's stock counted where it went back), held
 stock is listed apart (setting reports.stock_aging_retest_days flags old lots without an expiry date). Low stock stays
 the stock module's own list. The current app's other report pages are the documents' own lists with their filters
 (fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /

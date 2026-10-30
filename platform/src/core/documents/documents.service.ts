@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { documentLinks, documents } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
@@ -204,6 +204,20 @@ export class DocumentService {
       from steps s join documents d on d.id = s.id
       order by s.depth, d.created_at, d.number nulls last`);
     return res.rows.map((r) => ({ id: r.id, docType: r.doc_type, number: r.number, label: this.labelOf(r.doc_type, r.number), status: r.status, relation: r.relation, depth: Number(r.depth) }));
+  }
+
+  /**
+   * The documents made directly from these (depth 1) by one relation, each with the one it was made from: the
+   * dispatches of orders (order → dispatched_as → dispatch) without reading the whole flow of each
+   */
+  async successorsOf(ctx: Ctx, fromIds: string[], relation: string): Promise<(FlowEntry & { fromId: string })[]> {
+    const ids = [...new Set(fromIds)];
+    if (!ids.length) return [];
+    const rows = await ctx.tx.select({ fromId: documentLinks.fromId, id: documents.id, docType: documents.docType, number: documents.number, status: documents.status, relation: documentLinks.relation })
+      .from(documentLinks).innerJoin(documents, eq(documents.id, documentLinks.toId))
+      .where(and(inArray(documentLinks.fromId, ids), eq(documentLinks.relation, relation)))
+      .orderBy(documents.createdAt, documents.number);
+    return rows.map((r) => ({ ...r, label: this.labelOf(r.docType, r.number), depth: 1 }));
   }
 
   /**
