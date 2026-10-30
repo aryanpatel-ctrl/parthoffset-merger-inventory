@@ -274,11 +274,20 @@ describe('Job Cards', () => {
     expect(both.filter((x) => x === null)).toHaveLength(1);
     expect(both.find((x) => x !== null)).toMatch(new RegExp(`^${twice.sheet.number} already has Job Card JC-\\d{4}-\\d{4} \\(open\\)$`));
 
-    // The order sees the card (once) and refuses edits; Update Quantity still passes
+    // The order sees the card (once) and refuses edits; Update Quantity still passes; the SOB's process may still change
     const open = await inT((ctx) => app.get(DocumentService).openSuccessors(ctx, a.order.id));
     expect(open.filter((f) => f.docType === 'JC').map((f) => f.label)).toEqual([card.number]);
     expect(await refusal(inT((ctx) => flow().updateOrder(ctx, a.order.id, { poNo: 'X' })))).toBe(`${a.order.number} can't be edited: Job Card ${card.number} is open on it`);
-    expect(await refusal(inT((ctx) => app.get(SobService).update(ctx, a.sob.id, { comment: 'x' })))).toBe(`${a.sob.number} can't be edited: Job Card ${card.number} is open on ${a.order.number}`);
+    // The open card follows the SOB's new process (owner decision 2026-10-30), recorded on the card; while an MR of
+    // the card is open the SOB is not edited (its paper and inks were worked out from the process)
+    await inT((ctx) => app.get(SobService).update(ctx, a.sob.id, { front: { colors: { k: true } }, reason: 'client wants black only' }));
+    const followed = await inT((ctx) => cards().get(ctx, card.id));
+    expect(followed.process.colours).toMatchObject({ c: false, m: false, y: false, k: true });
+    expect((await owner.query(`select reason from change_log where doc_id = $1 and action = 'update' order by seq`, [card.id])).rows.map((r) => r.reason)).toEqual([`${a.sob.number} edited (front)`]);
+    const { mr: open1 } = await raiseMr(card.id);
+    expect(await refusal(inT((ctx) => app.get(SobService).update(ctx, a.sob.id, { comment: 'pack in fives' }))))
+      .toBe(`${a.sob.number} can't be edited while ${open1.number} (draft) of Job Card ${card.number} is open: its paper and inks were worked out from the process. Cancel or close the MR first`);
+    await inT((ctx) => app.get(MrService).cancel(ctx, open1.id, 'colours changed again'));
     expect(await refusal(inT((ctx) => sheets().reopen(ctx, sheet.id)))).toBe(`Can't reopen ${sheet.number}: Job Card ${card.number} (open) is made from it. Cancel it first.`);
     expect(await refusal(inT((ctx) => sheets().cancel(ctx, sheet.id, 'x')))).toBe(`Can't cancel ${sheet.number}: Job Card ${card.number} (open) is made from it. Cancel it first.`);
 

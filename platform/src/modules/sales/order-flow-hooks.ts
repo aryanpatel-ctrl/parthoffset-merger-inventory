@@ -9,6 +9,9 @@ export const JOB_CARD = 'JC';
 /** An SOB just completed: the ArtWork is made from it */
 export interface SobCompleted { sobId: string; sobNumber: string; orderId: string; orderNumber: string }
 
+/** An SOB's process edited: the open Job Cards made from it follow (or refuse while an MR of theirs is open) */
+export interface SobChanged { sobId: string; sobNumber: string; orderId: string; orderNumber: string; fields: string[] }
+
 /** An order's quantity changed (Update Quantity, or an order edit): the documents made from it follow */
 export interface QuantityChange {
   orderId: string;
@@ -27,16 +30,25 @@ type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 /**
  * Where the documents made from an order take part in its steps, in the same transaction (SAP: enhancement points;
  * the order flow calls them, each later module registers its own). ArtWork registers on SOB completion; the
- * ArtWork and the Job Sheet register on quantity changes. Business events (outbox) still announce the same steps to
- * anything that reacts later.
+ * ArtWork and the Job Sheet register on quantity changes; the Job Card on SOB edits. Business events (outbox) still
+ * announce the same steps to anything that reacts later.
  */
 @Injectable()
 export class OrderFlowHooks {
   private readonly sobCompleted: Handler<SobCompleted>[] = [];
   private readonly quantityChanged: Handler<QuantityChange>[] = [];
+  private readonly sobChanged: Handler<SobChanged>[] = [];
 
   onSobCompleted(handler: Handler<SobCompleted>): void {
     this.sobCompleted.push(handler);
+  }
+
+  onSobChanged(handler: Handler<SobChanged>): void {
+    this.sobChanged.push(handler);
+  }
+
+  async runSobChanged(ctx: Ctx, event: SobChanged): Promise<void> {
+    for (const h of this.sobChanged) await h(ctx, event);
   }
 
   onQuantityChanged(handler: Handler<QuantityChange>): void {

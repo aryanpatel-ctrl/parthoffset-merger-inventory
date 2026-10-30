@@ -199,3 +199,6 @@ sent back; an earlier quote offered for buying again is marked with its supplier
 the free stock but buys its full quantity. Kept as built: new batches don't join a pending sheet by themselves; the
 same right revokes a Job Card as cancels it; an MR's held lines are decided one by one; a second quote from a
 supplier is its revision.
+An SOB's process may be edited while a Job Card is open (owner decision 2026-10-30, as the current app's own edits
+reaching its own Job Card): the open card takes the new process and records it, refused while an MR of the card is
+open (its paper and inks were worked out from the process). The order itself stays unedited while a Job Card is open.

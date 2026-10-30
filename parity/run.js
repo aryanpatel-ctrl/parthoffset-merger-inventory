@@ -23,6 +23,8 @@ import { startPlatform } from './lib/platform.js';
 import { client } from './lib/client.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+/** JSON with every object's keys sorted */
+const stable = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 const flag = (name) => process.argv.includes(`--${name}`);
 const SETS = { default: 'scenarios', platform: 'scenarios-platform' };
@@ -57,8 +59,9 @@ const runOne = async (target, file) => {
     control: client({ ...target, baseUrl: target.control }),
     session,
     fact: (key, value) => { facts[key] = value === undefined ? null : JSON.parse(JSON.stringify(value)); },
+    // Equal by content, whatever the order of an object's keys (as compare.js compares facts)
     check: (name, actual, expected) => {
-      const ok = JSON.stringify(actual) === JSON.stringify(expected);
+      const ok = stable(actual) === stable(expected);
       checks.push({ name, ok, ...(ok ? {} : { actual, expected }) });
       return ok;
     },

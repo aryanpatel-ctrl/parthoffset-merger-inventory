@@ -17,6 +17,7 @@ import { MrService } from '../inventory/mr.service';
 import { ReservationService } from '../inventory/reservation.service';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
+import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { askedOf, checkPaperLimit, coloursOf, increaseOf, inkLinesOf, paperSheetsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
@@ -105,6 +106,35 @@ export class JobCardService {
 
   private async openMrs(ctx: Ctx, id: string) {
     return (await this.docs.openSuccessors(ctx, id)).filter((f) => f.docType === 'MR' && f.depth === 1);
+  }
+
+  /**
+   * An SOB's process edited (owner decision 2026-10-30): every open card made from it takes the new process of that
+   * SOB (its copy, and the colours its MR asks); refused while an MR of the card is open, as its paper and inks were
+   * worked out from the process (cancel or close the MR first). Each card records the change
+   */
+  async followSob(ctx: Ctx, e: SobChanged) {
+    const cards = (await this.docs.flow(ctx, e.sobId)).filter((f) => f.docType === JC && f.depth === 1 && f.status === 'open');
+    for (const c of cards) {
+      const [row] = await ctx.tx.select({ id: jobCards.id }).from(jobCards).where(eq(jobCards.id, c.id)).limit(1);
+      if (!row) continue;
+      const card = await this.locked(ctx, c.id);
+      const open = await this.openMrs(ctx, c.id);
+      if (open.length) {
+        throw new DomainError(`${e.sobNumber} can't be edited while ${open.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} of Job Card ${card.number} ${open.length > 1 ? 'are' : 'is'} open: its paper and inks were worked out from the process. Cancel or close the MR first`, 409);
+      }
+      const s = await this.sobs.get(ctx, e.sobId);
+      const sobs = card.process.sobs.map((x) => (x.sobId !== e.sobId ? x : {
+        sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
+        finishing: {
+          dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
+          backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
+        },
+      }));
+      const process: JobCardProcess = { sobs, colours: coloursOf(sobs.flatMap((x) => [x.front, x.back])) };
+      await ctx.tx.update(jobCards).set({ process, updatedAt: new Date() }).where(eq(jobCards.id, c.id));
+      await this.audit.record(ctx, { docType: JC, docId: c.id, action: 'update', changes: [{ field: 'process', from: card.process, to: process }], reason: `${e.sobNumber} edited (${e.fields.join(', ')})` });
+    }
   }
 
   /** Edited while open; its paper, wastage, cut, size and machine only while no MR of it is open (its notes always) */

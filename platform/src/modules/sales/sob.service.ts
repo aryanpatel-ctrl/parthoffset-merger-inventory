@@ -12,7 +12,7 @@ import type { PrintSide } from '../../db/schema/sales';
 import { optionalText } from '../masters/domain/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
 import { BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints } from './domain/order-rules';
-import { JOB_CARD, SOB } from './order-flow-hooks';
+import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
 
 export interface SobInput {
@@ -43,7 +43,9 @@ const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backTo
  * Sales order bookings (doc type SOB, SOB-{#} as the current app): made pending when an order is completed, one open
  * per order; the process (size, box style, each side's printing, finishing) is chosen here, the order's commercial
  * figures stay on the order (shown with it). Completed (the order flow makes the ArtWork then), back to pending or
- * cancelled only while nothing made from it is open. Not edited once a Job Card is open on its order.
+ * cancelled only while nothing made from it is open. Edited with a Job Card open too: the open card follows the new
+ * process, refused while an MR of the card is open (its paper and inks were worked out from the process; owner
+ * decision 2026-10-30, as the current app's own edits reaching its own Job Card).
  */
 @Injectable()
 export class SobService {
@@ -52,6 +54,7 @@ export class SobService {
     private readonly audit: AuditService,
     private readonly orders: OrdersService,
     private readonly options: ProcessOptionsService,
+    private readonly hooks: OrderFlowHooks,
   ) {}
 
   /** The order's SOB, pending (called by the order flow when the order is completed; the order is locked) */
@@ -86,12 +89,10 @@ export class SobService {
     }
   }
 
-  /** The process, edited (not once a Job Card is open on the order, nor on a cancelled SOB) */
+  /** The process, edited (not on a cancelled SOB); an open Job Card made from it follows (hook) */
   async update(ctx: Ctx, id: string, input: SobInput) {
     const { order, sob } = await this.locked(ctx, id);
     if (sob.status === 'cancelled') throw new DomainError(`${sob.number} is cancelled`, 409);
-    const cards = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === JOB_CARD);
-    if (cards.length) throw new DomainError(`${sob.number} can't be edited: Job Card ${cards.map((c) => c.label).join(', ')} is open on ${order.number}`, 409);
     const pick = <K extends keyof SobInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
     const boxStyle = optionalText(pick('boxStyle', sob.boxStyle), 'Box style', 40);
     if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) throw new DomainError(`The box style is one of: ${BOX_STYLES.join(', ')}`, 422);
@@ -118,6 +119,7 @@ export class SobService {
     if (!changes.length) return sob;
     await ctx.tx.update(salesOrderBookings).set({ ...after, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
     await this.audit.record(ctx, { docType: SOB, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    await this.hooks.runSobChanged(ctx, { sobId: id, sobNumber: sob.number as string, orderId: order.id, orderNumber: order.number as string, fields: changes.map((c) => c.field) });
     return this.get(ctx, id);
   }
 

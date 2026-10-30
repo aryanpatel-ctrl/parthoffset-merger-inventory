@@ -79,6 +79,7 @@ export class ProductionModule implements OnModuleInit {
       }),
     });
     this.orderFlow.onQuantityChanged((ctx, change) => this.sheets.followQuantity(ctx, change));
+    this.orderFlow.onSobChanged((ctx, e) => this.cards.followSob(ctx, e));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
   }
