@@ -340,7 +340,7 @@ export class RfqService {
     const qls = qs.length ? await ctx.tx.select().from(quoteLines).where(inArray(quoteLines.quoteId, qs.map((q) => q.id))) : [];
     const nameOf = new Map(invited.map((i) => [i.s.supplierId, i.name]));
     return {
-      id: head.id, number: doc.number, status: doc.status, companyId: head.companyId, plantId: head.plantId, paymentTerms: head.paymentTerms,
+      id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: head.plantId, paymentTerms: head.paymentTerms,
       deliveryTerms: head.deliveryTerms, quoteDeadline: head.quoteDeadline, validityDays: head.validityDays, remarks: head.remarks, sentAt: head.sentAt,
       lines: lines.map(({ line, itemName, uom }) => ({ id: line.id, lineNo: line.lineNo, mrLineId: line.mrLineId, itemId: line.itemId, itemName, uom, specification: line.specification, quantity: Number(line.quantity) })),
       suppliers: invited.map(({ s, name, code }) => ({ supplierId: s.supplierId, name, code, status: s.status, response: s.response, declineReason: s.declineReason, withdrawnReason: s.withdrawnReason })),

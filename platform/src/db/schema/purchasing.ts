@@ -279,6 +279,12 @@ export const purchaseOrders = pgTable('purchase_orders', {
   companySnapshot: jsonb('company_snapshot'),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   sentVia: text('sent_via'),
+  // On hold (e.g. the client's payment is pending): not sent or received against until resumed; the reason stays
+  // internal. Each hold and resume is in the change log
+  onHold: boolean('on_hold').notNull().default(false),
+  holdReason: text('hold_reason'),
+  heldAt: timestamp('held_at', { withTimezone: true }),
+  heldBy: uuid('held_by'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

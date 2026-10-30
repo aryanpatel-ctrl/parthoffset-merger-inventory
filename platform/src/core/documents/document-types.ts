@@ -11,6 +11,11 @@ export interface DocumentType {
   label: string;
   /** The default number pattern (a company may set its own in number_ranges) */
   numberPattern: string;
+  /**
+   * The lifecycle action that gives the number, for a type numbered late (a draft PO is numbered when sent, so a
+   * dropped draft never uses one); until then the document is "Draft <label>". Omitted: numbered when created
+   */
+  numberOn?: string;
   lifecycle: Lifecycle;
   /**
    * When the document goes through approval: the lifecycle actions the workflow uses (submit starts it; approve /
@@ -26,6 +31,7 @@ export class DocumentTypeRegistry {
   register(def: DocumentType): void {
     if (this.types.has(def.type)) throw new Error(`Document type ${def.type} is registered twice`);
     validatePattern(def.numberPattern);
+    if (def.numberOn && !def.lifecycle.actions[def.numberOn]) throw new Error(`${def.type}: numberOn '${def.numberOn}' is not in its lifecycle`);
     if (def.approval) {
       const missing = [def.approval.submit, def.approval.approve, def.approval.reject].filter((a) => !def.lifecycle.actions[a]);
       if (missing.length) throw new Error(`${def.type}: approval actions not in its lifecycle: ${missing.join(', ')}`);

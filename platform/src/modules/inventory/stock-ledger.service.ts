@@ -236,7 +236,7 @@ export class StockLedgerService {
         eq(stockBalances.storageLocationId, lot.storageLocationId), eq(stockBalances.itemId, lot.itemId), eq(stockBalances.batch, lot.batch), eq(stockBalances.stockType, lot.stockType),
       ));
     }
-    return { ...(await this.get(ctx, id)), number: registered.number };
+    return { ...(await this.get(ctx, id)), number: registered.label };
   }
 
   /**
@@ -272,7 +272,7 @@ export class StockLedgerService {
     const doc = await this.docs.get(ctx, materialDocId);
     const lines = await ctx.tx.select().from(stockMovements).where(eq(stockMovements.materialDocId, materialDocId)).orderBy(asc(stockMovements.lineNo));
     return {
-      id: head.id, number: doc.number, status: doc.status, companyId: head.companyId, plantId: doc.plantId, postingDate: head.postingDate, reason: head.reason,
+      id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: doc.plantId, postingDate: head.postingDate, reason: head.reason,
       reversalOf: head.reversalOf, referenceDocId: head.referenceDocId,
       movements: lines.map((m) => ({
         id: m.id, lineNo: m.lineNo, movementType: m.movementType, itemId: m.itemId, storageLocationId: m.storageLocationId, plantId: m.plantId,

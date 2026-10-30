@@ -93,23 +93,23 @@ export class InventoryModule implements OnModuleInit {
         },
       }),
     });
-    // POs: draft → sent (⇄ on hold) → partly received → received → closed; cancelled before anything is received
-    // and while no GRN (or a return made from one) is still open on it
+    // POs: draft (no number yet: "Draft PO") → sent (numbered now) → partly received → received → closed; cancelled
+    // before anything is received and while no GRN (or a return made from one) is still open on it. On hold is a flag
+    // on an open PO, not a status (it keeps its step, as the current app)
     this.types.register({
       type: PO,
       label: 'PO',
       numberPattern: 'PO-{YYYY}-{####}',
+      numberOn: 'send',
       lifecycle: defineLifecycle({
         initial: 'draft',
         closed: ['received', 'closed', 'cancelled'],
         actions: {
           send: { from: ['draft'], to: 'sent', label: 'send' },
-          hold: { from: ['sent'], to: 'on_hold', label: 'hold', requiresReason: true },
-          resume: { from: ['on_hold'], to: 'sent', label: 'resume' },
-          receive_part: { from: ['sent', 'on_hold', 'partially_received'], to: 'partially_received', label: 'receive' },
-          receive_all: { from: ['sent', 'on_hold', 'partially_received'], to: 'received', label: 'receive' },
+          receive_part: { from: ['sent', 'partially_received'], to: 'partially_received', label: 'receive' },
+          receive_all: { from: ['sent', 'partially_received'], to: 'received', label: 'receive' },
           close: { from: ['partially_received', 'received'], to: 'closed', label: 'close', requiresReason: true },
-          cancel: { from: ['draft', 'sent', 'on_hold'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
     });

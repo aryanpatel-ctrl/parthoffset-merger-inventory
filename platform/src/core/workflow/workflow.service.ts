@@ -78,18 +78,18 @@ export class WorkflowService {
     const request = res.rows[0];
     if (!request) throw new DomainError('Approval not found', 404);
     const doc = await this.docs.get(ctx, request.doc_id);
-    if (request.status !== 'pending') throw new DomainError(`${doc.number} is already ${request.status}`, 409);
+    if (request.status !== 'pending') throw new DomainError(`${doc.label} is already ${request.status}`, 409);
     const { approval, label } = this.types.get(doc.docType);
     if (!approval) throw new DomainError(`${label} documents do not go through approval`, 422);
     const step = request.steps[request.current_step];
     const org = { companyId: doc.companyId, plantId: doc.plantId };
-    assertCan(actor, step.permission, org, `decide "${step.label}" on ${doc.number}`);
+    assertCan(actor, step.permission, org, `decide "${step.label}" on ${doc.label}`);
     if ((request.submitted_by === actor.userId || doc.createdBy === actor.userId) && !can(actor, `${step.permission}_own`, org)) {
-      throw new DomainError(`${doc.number} is your own: deciding it needs the right ${step.permission}_own`, 403);
+      throw new DomainError(`${doc.label} is your own: deciding it needs the right ${step.permission}_own`, 403);
     }
     const earlier = await ctx.tx.select({ step: approvalDecisions.step }).from(approvalDecisions)
       .where(and(eq(approvalDecisions.requestId, requestId), eq(approvalDecisions.userId, actor.userId))).limit(1);
-    if (earlier.length) throw new DomainError(`You decided step ${earlier[0].step + 1} of ${doc.number}: "${step.label}" needs someone else`, 403);
+    if (earlier.length) throw new DomainError(`You decided step ${earlier[0].step + 1} of ${doc.label}: "${step.label}" needs someone else`, 403);
     return { request, doc, step, approval };
   }
 
@@ -103,16 +103,16 @@ export class WorkflowService {
     if (decision === 'reject') {
       await ctx.tx.update(approvalRequests).set({ status: 'rejected', decidedAt: new Date() }).where(eq(approvalRequests.id, requestId));
       await this.docs.transition(ctx, { id: doc.id, action: approval.reject, reason: comment });
-      return { status: 'rejected', document: doc.number };
+      return { status: 'rejected', document: doc.label };
     }
     if (!last) {
       await ctx.tx.update(approvalRequests).set({ currentStep: request.current_step + 1 }).where(eq(approvalRequests.id, requestId));
       await this.outbox.publish(ctx, { type: `${doc.docType}.approval_step`, docType: doc.docType, docId: doc.id, payload: { number: doc.number, approvedStep: step.label, nextStep: request.steps[request.current_step + 1].label } });
-      return { status: 'pending', document: doc.number, nextStep: request.steps[request.current_step + 1].label };
+      return { status: 'pending', document: doc.label, nextStep: request.steps[request.current_step + 1].label };
     }
     await ctx.tx.update(approvalRequests).set({ status: 'approved', decidedAt: new Date() }).where(eq(approvalRequests.id, requestId));
     await this.docs.transition(ctx, { id: doc.id, action: approval.approve });
-    return { status: 'approved', document: doc.number };
+    return { status: 'approved', document: doc.label };
   }
 
   /** The approvals waiting for this user: their current step is one they may decide (not their own without the right) */

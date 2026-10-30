@@ -39,7 +39,7 @@ export class DebitNoteService {
       unitValue: String(l.unitValue), taxableAmount: String(money.lines[i].amount), gstPercent: String(money.lines[i].gstPercent), cgstAmount: String(money.lines[i].cgstAmount),
       sgstAmount: String(money.lines[i].sgstAmount), igstAmount: String(money.lines[i].igstAmount), amount: String(round2(money.lines[i].amount + money.lines[i].gstAmount)),
     })));
-    return { id, number: registered.number };
+    return { id, number: registered.label };
   }
 
   /** Recorded settled (the supplier's credit note or payment): once, for the whole amount */
@@ -59,7 +59,7 @@ export class DebitNoteService {
     const lines = await ctx.tx.select({ l: debitNoteLines, itemName: items.name }).from(debitNoteLines).innerJoin(items, eq(items.id, debitNoteLines.itemId))
       .where(eq(debitNoteLines.debitNoteId, dnId)).orderBy(asc(debitNoteLines.lineNo));
     return {
-      id: h.id, number: doc.number, status: doc.status, companyId: h.companyId, plantId: h.plantId, returnId: h.returnId, poId: h.poId, supplierId: h.supplierId,
+      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, returnId: h.returnId, poId: h.poId, supplierId: h.supplierId,
       isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount), sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount),
       totalAmount: Number(h.totalAmount), supplierSnapshot: h.supplierSnapshot as Record<string, unknown>, settledAt: h.settledAt, settledBy: h.settledBy,
       settlementReference: h.settlementReference, settlementRemarks: h.settlementRemarks, createdBy: h.createdBy,

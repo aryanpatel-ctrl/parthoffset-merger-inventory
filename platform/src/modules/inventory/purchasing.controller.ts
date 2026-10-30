@@ -97,8 +97,8 @@ export class PoController {
 
   @Post(':id/resume')
   @RequirePermission('purchaseOrder_update')
-  async resume(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('PO resumed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.resume(ctx, id); }));
+  async resume(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { note?: string }) {
+    return ok('PO resumed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.resume(ctx, id, body?.note); }));
   }
 
   @Post(':id/cancel')

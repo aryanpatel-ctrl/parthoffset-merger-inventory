@@ -74,7 +74,7 @@ describe('GRN', () => {
 
     // A PO not sent yet
     const { po: unsent } = await s.sentPo('mumbai', { send: false });
-    expect(await refusal(create({ ...base, poId: unsent.id, lines: [{ poLineId: unsent.lines[0].id, quantity: 6 }] }))).toBe(`${unsent.number} is not sent yet: goods are received against a sent PO`);
+    expect(await refusal(create({ ...base, poId: unsent.id, lines: [{ poLineId: unsent.lines[0].id, quantity: 6 }] }))).toBe('Draft PO is not sent yet: goods are received against a sent PO');
   });
 
   test('never more than a line still has open (other GRNs not yet checked count, in stock units); counted ≠ challan needs a reason', async () => {

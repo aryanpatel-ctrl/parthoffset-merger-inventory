@@ -5,6 +5,7 @@ import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
 import { companies, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
@@ -17,6 +18,8 @@ import { poLineStatus, poReceiptAction } from './domain/receiving-rules';
 export const PO = 'PO';
 /** Modes of transport, as the current app's PO */
 export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'];
+/** The steps a PO can be held at (it keeps its step while held) */
+const HOLDABLE = ['draft', 'sent', 'partially_received'];
 
 export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
 
@@ -32,10 +35,10 @@ export interface PoUpdate {
 }
 
 /**
- * Purchase orders: made as drafts (from a quotation review: the quoted rates, units and the RFQ's terms are locked),
- * completed by the buyer (delivery date, mode of transport, charges; a line lowered, never raised above its award),
- * sent with the supplier's and our company's details frozen in it, held and resumed, cancelled before anything is
- * received. No approval and no supplier confirmation (user decisions).
+ * Purchase orders: made as drafts with no number yet (from a quotation review: the quoted rates, units and the RFQ's
+ * terms are locked), completed by the buyer (delivery date, mode of transport, charges; a line lowered, never raised
+ * above its award), numbered and sent with the supplier's and our company's details frozen in it, held and resumed at
+ * any open step, cancelled before anything is received. No approval and no supplier confirmation (user decisions).
  */
 @Injectable()
 export class PoService {
@@ -43,6 +46,7 @@ export class PoService {
     private readonly docs: DocumentService,
     private readonly items: ItemsService,
     private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
   ) {}
 
   /** A draft PO for one supplier from the reviewer's awards (called by the quotation review) */
@@ -124,10 +128,11 @@ export class PoService {
   /** Send to the supplier: needs its delivery date and mode of transport; the supplier's and our details are frozen now */
   async send(ctx: Ctx, poId: string, via: string, actor?: Principal) {
     const po = await this.get(ctx, poId);
-    if (actor) assertCan(actor, 'purchaseOrder_send', { companyId: po.companyId, plantId: po.plantId }, `send ${po.number}`);
+    if (actor) assertCan(actor, 'purchaseOrder_send', { companyId: po.companyId, plantId: po.plantId }, `send ${po.label}`);
     if (!['manual', 'email', 'whatsapp'].includes(via)) throw new DomainError('Send by manual, email or whatsapp', 422);
+    if (po.onHold) throw new DomainError(`${po.label} is on hold: resume it first`, 409);
     const missing = [!po.deliveryDate && 'a delivery date', !po.modeOfTransport && 'a mode of transport'].filter(Boolean);
-    if (missing.length) throw new DomainError(`${po.number} needs ${missing.join(' and ')} before it is sent`, 422);
+    if (missing.length) throw new DomainError(`${po.label} needs ${missing.join(' and ')} before it is sent`, 422);
     if ((po.deliveryDate as string) < (await this.today(ctx, po.companyId))) throw new DomainError(`The delivery date ${po.deliveryDate} has passed: set a new one`, 422);
     const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, po.supplierId));
     if (s.status !== 1) throw new DomainError(`${s.name} is inactive: a PO can't be sent to them`, 422);
@@ -141,22 +146,43 @@ export class PoService {
     return this.get(ctx, poId);
   }
 
+  /**
+   * Hold (e.g. the client's payment is pending) at any open step, a draft too: it keeps its step but is not sent or
+   * received against until resumed; its goods stay on order. A supplier that has the order is told (event
+   * PO.hold, notifySupplier); the reason stays internal
+   */
   async hold(ctx: Ctx, poId: string, reason: string) {
-    await this.docs.transition(ctx, { id: poId, action: 'hold', reason });
+    const po = await this.lock(ctx, poId);
+    const text = String(reason || '').trim();
+    if (po.onHold) throw new DomainError(`${po.label} is already on hold`, 409);
+    if (!HOLDABLE.includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: there is nothing left to hold`, 409);
+    if (text.length < 5) throw new DomainError('Give the reason for the hold (at least 5 characters)', 422);
+    await ctx.tx.update(purchaseOrders).set({ onHold: true, holdReason: text, heldAt: new Date(), heldBy: ctx.userId, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'on hold', from: false, to: true }], reason: text });
+    await this.outbox.publish(ctx, { type: 'PO.hold', docType: PO, docId: poId, payload: { number: po.number, notifySupplier: !!po.sentAt } });
     return this.get(ctx, poId);
   }
 
-  async resume(ctx: Ctx, poId: string) {
-    await this.docs.transition(ctx, { id: poId, action: 'resume' });
+  /** Resume a held PO: it goes on from its step; a supplier that has the order is told to go ahead (event PO.resume) */
+  async resume(ctx: Ctx, poId: string, note?: string) {
+    const po = await this.lock(ctx, poId);
+    if (!po.onHold) throw new DomainError(`${po.label} is not on hold`, 409);
+    await ctx.tx.update(purchaseOrders).set({ onHold: false, holdReason: null, heldAt: null, heldBy: null, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'on hold', from: true, to: false }], reason: note?.trim() || null });
+    await this.outbox.publish(ctx, { type: 'PO.resume', docType: PO, docId: poId, payload: { number: po.number, notifySupplier: !!po.sentAt } });
     return this.get(ctx, poId);
   }
 
-  /** Only before anything is received: its quantities stop counting as on order, so the MR's need comes back */
+  /**
+   * Only before anything is received (held or not: a cancel ends the hold): its quantities stop counting as on
+   * order, so the MR's need comes back
+   */
   async cancel(ctx: Ctx, poId: string, reason: string) {
     const po = await this.get(ctx, poId);
-    if (po.lines.some((l) => l.receivedStock > 0)) throw new DomainError(`${po.number} has goods received: it can't be cancelled (close it short instead)`, 409);
+    if (po.lines.some((l) => l.receivedStock > 0)) throw new DomainError(`${po.label} has goods received: it can't be cancelled (close it short instead)`, 409);
     await this.docs.transition(ctx, { id: poId, action: 'cancel', reason });
     await ctx.tx.update(poLines).set({ status: 'cancelled' }).where(eq(poLines.poId, poId));
+    if (po.onHold) await ctx.tx.update(purchaseOrders).set({ onHold: false, holdReason: null, heldAt: null, heldBy: null, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
     return this.get(ctx, poId);
   }
 
@@ -220,7 +246,7 @@ export class PoService {
     const lines = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom }).from(poLines)
       .innerJoin(items, eq(items.id, poLines.itemId)).where(eq(poLines.poId, poId)).orderBy(asc(poLines.lineNo));
     return {
-      id: h.id, number: doc.number, status: doc.status, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
+      id: h.id, number: doc.number, label: doc.label, status: doc.status, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
       source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
       modeOfTransport: h.modeOfTransport, remarks: h.remarks, isInterState: h.isInterState, discountPercent: Number(h.discountPercent),
       freightCharges: Number(h.freightCharges), packingCharges: Number(h.packingCharges), otherCharges: Number(h.otherCharges), taxableAmount: Number(h.taxableAmount),

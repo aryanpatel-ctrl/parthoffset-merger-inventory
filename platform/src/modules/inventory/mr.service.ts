@@ -268,7 +268,7 @@ export class MrService {
     // Covered by re-order MRs: derived from their lines, never stored on this one
     const cover = await this.procurement.reorderCover(ctx, lines.map((l) => l.line.id));
     return {
-      id: head.id, number: doc.number, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
+      id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
       lines: lines.map(({ line: l, itemCode, itemName, uom }) => {
         const state: LineState = { quantity: Number(l.quantity), decision: l.decision as LineDecision, approvedQty: n(l.approvedQty), issuedQty: Number(l.issuedQty), reorderedQty: cover.get(l.id) ?? 0 };

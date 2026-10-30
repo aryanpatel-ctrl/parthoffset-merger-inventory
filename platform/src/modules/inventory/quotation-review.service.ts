@@ -104,14 +104,22 @@ export class QuotationReviewService {
       const quote = rfq.quotes.find((q) => q.id === awards[0].quoteId) as (typeof rfq.quotes)[number];
       if ((quote.validUntil as string) < today) throw new DomainError(`The quote of ${quote.supplierName} was valid until ${quote.validUntil}: send it back to the buyer to have it extended`, 409);
       const [q] = await ctx.tx.select().from(quotes).where(eq(quotes.id, quote.id));
-      const lines = awards.map((a) => {
+      const lines = [];
+      let ordered = 0;
+      for (const a of awards) {
         const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId) as (typeof quote.lines)[number];
         const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
-        return { itemId: rl.itemId, mrLineId: rl.mrLineId, rfqLineId: rl.id, quantityStock: a.quantity, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent };
-      });
+        ordered += (a.quantity / (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom))) * ql.rate;
+        lines.push({ itemId: rl.itemId, mrLineId: rl.mrLineId, rfqLineId: rl.id, quantityStock: a.quantity, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent });
+      }
+      // The quote's charges go to this PO in proportion to what it orders of the quoted value, as the current app
+      // (all of them when everything quoted is ordered; a quarter when a quarter is)
+      const quoted = quote.lines.filter((l) => l.quantity > 0 && l.rate > 0).reduce((t, l) => t + l.quantity * l.rate, 0);
+      const share = quoted > 0 ? ordered / quoted : 1;
+      const chargeOf = (amount: string) => roundTo(Number(amount) * share, 2);
       poIds.push(await this.pos.createFromReview(ctx, {
         reviewId, rfqId: rfq.id, companyId: review.companyId, plantId: review.plantId, supplierId, paymentTerms: q.paymentTerms, isInterState: q.isInterState,
-        discountPercent: Number(q.discountPercent), freightCharges: Number(q.freightCharges), packingCharges: Number(q.packingCharges), otherCharges: Number(q.otherCharges), lines,
+        discountPercent: Number(q.discountPercent), freightCharges: chargeOf(q.freightCharges), packingCharges: chargeOf(q.packingCharges), otherCharges: chargeOf(q.otherCharges), lines,
       }));
     }
     await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });
@@ -134,7 +142,7 @@ export class QuotationReviewService {
     if (!h) throw new DomainError('Quotation review not found', 404);
     const awards = await ctx.tx.select().from(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
     return {
-      id: h.id, number: doc.number, status: doc.status, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentForPoAt: h.sentForPoAt,
+      id: h.id, number: doc.label, status: doc.status, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentForPoAt: h.sentForPoAt,
       comparison: h.comparison as Comparison,
       awards: awards.map((a) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy })),
     };

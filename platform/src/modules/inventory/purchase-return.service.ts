@@ -158,8 +158,8 @@ export class PurchaseReturnService {
     return { po, pr: await this.get(ctx, prId) };
   }
 
-  private assertPoNotHeld(po: { number: string; status: string }) {
-    if (po.status === 'on_hold') throw new DomainError(`${po.number} is on hold: resume it first`, 409);
+  private assertPoNotHeld(po: { number: string | null; onHold: boolean }) {
+    if (po.onHold) throw new DomainError(`${po.number} is on hold: resume it first`, 409);
   }
 
   /** What other GRNs not yet checked still claim on each PO line (stock units), with their numbers */
@@ -441,7 +441,7 @@ export class PurchaseReturnService {
       .where(eq(purchaseReturnLines.returnId, prId)).orderBy(asc(purchaseReturnLines.lineNo));
     const got = replaced ?? await this.replacements(ctx, h.poId);
     return {
-      id: h.id, number: doc.number, status: doc.status, companyId: h.companyId, plantId: h.plantId, grnId: h.grnId, grnNumber: grnDoc.number, poId: h.poId, poNumber: poDoc.number,
+      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, grnId: h.grnId, grnNumber: grnDoc.label, poId: h.poId, poNumber: poDoc.label,
       supplierId: h.supplierId, supplierName: s.name, isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount),
       sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount), totalAmount: Number(h.totalAmount), sentAt: h.sentAt, sentBy: h.sentBy, sentVia: h.sentVia,
       decision: h.decision, decisionAt: h.decisionAt, decisionBy: h.decisionBy, decisionRemarks: h.decisionRemarks, promisedDate: h.promisedDate,

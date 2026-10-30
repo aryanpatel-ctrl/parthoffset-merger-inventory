@@ -60,9 +60,9 @@ export class GrnService {
 
   /** Goods are received against a sent PO: not a draft, cancelled, on hold or complete one */
   private assertReceivable(po: Po) {
-    if (po.status === 'draft') throw new DomainError(`${po.number} is not sent yet: goods are received against a sent PO`, 409);
+    if (po.status === 'draft') throw new DomainError(`${po.label} is not sent yet: goods are received against a sent PO`, 409);
     if (po.status === 'cancelled') throw new DomainError(`${po.number} is cancelled: nothing can be received against it`, 409);
-    if (po.status === 'on_hold') throw new DomainError(`${po.number} is on hold: resume it first`, 409);
+    if (po.onHold) throw new DomainError(`${po.number} is on hold: resume it first`, 409);
     if (po.status !== 'sent' && po.status !== 'partially_received') throw new DomainError(`${po.number} is ${label(po.status)}: nothing more is expected on it`, 409);
   }
 
@@ -155,7 +155,7 @@ export class GrnService {
     const head = await this.header(ctx, po, input);
     const lines = await this.lineValues(ctx, po, input.lines);
     const id = randomUUID();
-    const { number } = await this.docs.register(ctx, { id, docType: GRN, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'received_as' } });
+    const { label: number } = await this.docs.register(ctx, { id, docType: GRN, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'received_as' } });
     await ctx.tx.insert(grns).values({ id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, poId: po.id, supplierId: po.supplierId, ...head, createdBy: ctx.userId });
     await this.insertLines(ctx, id, number, lines);
     return this.get(ctx, id);
@@ -267,7 +267,7 @@ export class GrnService {
     if ([grn.createdBy, grn.sentToQcBy].includes(actor.userId) && !can(actor, `${QC}_own`, org)) {
       throw new DomainError(`You received ${grn.number}: recording its QC needs the right ${QC}_own (the receiver is not the inspector)`, 403);
     }
-    if (po.status === 'on_hold') throw new DomainError(`${po.number} is on hold: resume it first`, 409);
+    if (po.onHold) throw new DomainError(`${po.number} is on hold: resume it first`, 409);
     const today = await this.today(ctx, grn.companyId);
     const inspectedOn = this.date(input.inspectedOn, 'The QC date', today) ?? today;
     if (inspectedOn < grn.receiptDate) throw new DomainError(`The QC of ${grn.number} can't be dated ${inspectedOn}: the goods were received on ${grn.receiptDate}`, 422);
@@ -340,7 +340,7 @@ export class GrnService {
       .where(eq(grnLines.grnId, grnId)).orderBy(asc(grnLines.lineNo));
     const [inspection] = await ctx.tx.select().from(grnInspections).where(eq(grnInspections.grnId, grnId)).limit(1);
     return {
-      id: h.id, number: doc.number, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poNumber: poDoc.number, supplierId: h.supplierId,
+      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poNumber: poDoc.label, supplierId: h.supplierId,
       supplierName: s.name, storageLocationId: h.storageLocationId, storageLocation: loc.name, receiptDate: h.receiptDate, challanNo: h.challanNo, challanDate: h.challanDate,
       vehicleNo: h.vehicleNo, lrNo: h.lrNo, remarks: h.remarks, createdBy: h.createdBy, sentToQcAt: h.sentToQcAt, sentToQcBy: h.sentToQcBy, receiptDocId: h.receiptDocId,
       reversalDocId: h.reversalDocId,

@@ -8,6 +8,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { AuditService } from '../src/core/audit/audit.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { MrService } from '../src/modules/inventory/mr.service';
 import { PoService } from '../src/modules/inventory/po.service';
@@ -65,10 +66,12 @@ describe('quotation review', () => {
     const shree = made.find((p) => p.supplierId === s.t.mumbai) as (typeof made)[number];
     const gujarat = made.find((p) => p.supplierId === s.t.local) as (typeof made)[number];
     // 2000 sheets by the Ream (as quoted): 4 Ream at 4500, IGST; terms from the RFQ, locked
-    expect(shree).toMatchObject({ number: expect.stringMatching(/^PO-\d{4}-000\d$/), status: 'draft', source: 'rfq', paymentTerms: 'net_30', termsLocked: true, isInterState: true, taxableAmount: 18000, igstAmount: 2160, totalAmount: 20160 });
+    // A draft has no number yet: "Draft PO" until it is sent (a dropped draft never uses one)
+    expect(shree).toMatchObject({ number: null, label: 'Draft PO', status: 'draft', source: 'rfq', paymentTerms: 'net_30', termsLocked: true, isInterState: true, taxableAmount: 18000, igstAmount: 2160, totalAmount: 20160 });
     expect(shree.lines.map((l) => [l.quantity, l.uom, l.quantityStock, l.rate, l.rateLocked])).toEqual([[4, 'Ream', 2000, 4500, true]]);
-    // 1000 sheets at 9.20 + 5 kg ink at 800, CGST + SGST, the quote's freight
-    expect(gujarat).toMatchObject({ isInterState: false, taxableAmount: 13200, cgstAmount: 912, sgstAmount: 912, freightCharges: 500, totalAmount: 15524 });
+    // 1000 sheets at 9.20 + 5 kg ink at 800, CGST + SGST; of the quote's 500 freight its share of the quoted value
+    // (13,200 of 31,600 = 208.86), as the current app
+    expect(gujarat).toMatchObject({ isInterState: false, taxableAmount: 13200, cgstAmount: 912, sgstAmount: 912, freightCharges: 208.86, totalAmount: 15232.86 });
     expect(await mrFigures(mr.id)).toEqual([[0, 3000, 0], [0, 5, 0]]);
   });
 
@@ -115,25 +118,57 @@ describe('purchase orders', () => {
     expect(lowered).toMatchObject({ taxableAmount: 22500, freightCharges: 750, totalAmount: 25950 });
     expect(await mrFigures(mr.id)).toEqual([[0, 2500, 500], [0, 0, 5]]);
 
-    expect(await refusal(send(poId))).toBe(`${po.number} needs a delivery date and a mode of transport before it is sent`);
+    expect(await refusal(send(poId))).toBe('Draft PO needs a delivery date and a mode of transport before it is sent');
     expect(await refusal(update(poId, { modeOfTransport: 'bullock cart' }))).toBe('Mode of transport is one of: road, rail, air, sea, courier, other');
     await update(poId, { deliveryDate: inDays(7), modeOfTransport: 'road' });
     const sent = await send(poId);
-    expect(sent).toMatchObject({ status: 'sent', sentVia: 'manual', supplierSnapshot: { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', city: 'Mumbai' }, companySnapshot: { legalName: 'Acme Cartons Pvt Ltd' } });
+    // Numbered when sent: the first PO number of the year (no draft used one)
+    expect(sent).toMatchObject({ number: expect.stringMatching(/^PO-\d{4}-0001$/), label: sent.number, status: 'sent', sentVia: 'manual', supplierSnapshot: { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', city: 'Mumbai' }, companySnapshot: { legalName: 'Acme Cartons Pvt Ltd' } });
     // The supplier is renamed later: the sent PO still shows what it was sent with
     await s.inT((ctx) => app.get(SuppliersService).update(ctx, s.t.mumbai, { name: 'Shree Paper Mart LLP', city: 'Thane' }));
     expect((await s.inT((ctx) => pos().get(ctx, poId))).supplierSnapshot).toMatchObject({ name: 'Shree Paper Mart', city: 'Mumbai' });
-    expect(await refusal(update(poId, { remarks: 'x' }))).toBe(`${po.number} is sent: only a draft PO is edited`);
+    expect(await refusal(update(poId, { remarks: 'x' }))).toBe(`${sent.number} is sent: only a draft PO is edited`);
+    const history = await s.inT((ctx) => app.get(AuditService).history(ctx, poId));
+    expect(history.find((h) => h.action === 'transition')?.changes).toEqual([{ field: 'status', from: 'draft', to: 'sent' }, { field: 'number', from: null, to: sent.number }]);
   });
 
-  test('hold and resume with a reason; cancel gives the need back to the MR', async () => {
+  const hold = (poId: string, reason: string) => s.inT((ctx) => pos().hold(ctx, poId, reason), 'nita');
+  const resume = (poId: string, note?: string) => s.inT((ctx) => pos().resume(ctx, poId, note), 'nita');
+  const events = async (poId: string) => (await owner.query(`select type, payload from outbox_events where doc_id = $1 and type in ('PO.hold', 'PO.resume') order by seq`, [poId])).rows;
+
+  test('held at any open step, a draft too, as a flag: it keeps its step, is not sent while held; the supplier is told only once it has the order', async () => {
     const { mr, poId } = await draftPo();
     await update(poId, { deliveryDate: inDays(7), modeOfTransport: 'road' });
-    await send(poId);
-    expect(await refusal(s.inT((ctx) => pos().hold(ctx, poId, '')))).toMatch(/^A reason is required to hold/);
-    expect((await s.inT((ctx) => pos().hold(ctx, poId, 'client payment pending'))).status).toBe('on_hold');
-    expect((await s.inT((ctx) => pos().resume(ctx, poId))).status).toBe('sent');
-    await s.inT((ctx) => pos().cancel(ctx, poId, 'job dropped by the client'));
+    expect(await refusal(hold(poId, 'no'))).toBe('Give the reason for the hold (at least 5 characters)');
+    const heldDraft = await hold(poId, 'client payment pending');
+    expect(heldDraft).toMatchObject({ status: 'draft', onHold: true, holdReason: 'client payment pending', heldBy: s.t.users.nita.id });
+    expect(await refusal(hold(poId, 'client payment pending'))).toBe('Draft PO is already on hold');
+    expect(await refusal(send(poId))).toBe('Draft PO is on hold: resume it first');
+    // Still on order on the MR while held
+    expect(await mrFigures(mr.id)).toEqual([[0, 3000, 0], [0, 0, 5]]);
+    expect(await resume(poId, 'payment received')).toMatchObject({ status: 'draft', onHold: false, holdReason: null });
+    expect(await refusal(resume(poId))).toBe('Draft PO is not on hold');
+
+    const sent = await send(poId);
+    await hold(poId, 'client payment pending');
+    expect(await s.inT((ctx) => pos().get(ctx, poId))).toMatchObject({ status: 'sent', onHold: true });
+    await resume(poId);
+    expect((await events(poId)).map((e) => [e.type, e.payload.number, e.payload.notifySupplier])).toEqual([
+      ['PO.hold', null, false], ['PO.resume', null, false], ['PO.hold', sent.number, true], ['PO.resume', sent.number, true],
+    ]);
+    // Each hold and resume in the change log, with its reason / note
+    const changes = (h: { changes: unknown }) => h.changes as { field: string; to: unknown }[];
+    const history = (await s.inT((ctx) => app.get(AuditService).history(ctx, poId))).filter((h) => changes(h).some((c) => c.field === 'on hold'));
+    expect(history.map((h) => [changes(h)[0].to, h.reason])).toEqual([[true, 'client payment pending'], [false, 'payment received'], [true, 'client payment pending'], [false, null]]);
+  });
+
+  test('cancelled while held: the hold ends with it and the need goes back to the MR; nothing is left to hold or resume', async () => {
+    const { mr, poId } = await draftPo();
+    await hold(poId, 'client payment pending');
+    const cancelled = await s.inT((ctx) => pos().cancel(ctx, poId, 'job dropped by the client'));
+    expect(cancelled).toMatchObject({ status: 'cancelled', onHold: false, number: null });
     expect(await mrFigures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
+    expect(await refusal(hold(poId, 'client payment pending'))).toBe('Draft PO is cancelled: there is nothing left to hold');
+    expect(await refusal(resume(poId))).toBe('Draft PO is not on hold');
   });
 });

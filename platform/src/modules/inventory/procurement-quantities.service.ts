@@ -5,7 +5,7 @@ import { Ctx } from '../../db/db.service';
 /** RFQ statuses whose lines still count as "in RFQ" for their MR lines */
 const OPEN_RFQ = ['draft', 'sent', 'sent_for_review'];
 /** PO statuses whose lines still count as "on order" (drafts included, as agreed for projected stock) */
-const OPEN_PO = ['draft', 'sent', 'on_hold', 'partially_received'];
+const OPEN_PO = ['draft', 'sent', 'partially_received'];
 /** Re-order MR statuses that cover nothing of their original line */
 export const CLOSED_REORDER = ['cancelled', 'rejected'];
 

@@ -158,7 +158,7 @@ describe('documents: lifecycle, flow, change documents, events', () => {
   test('register: number, first status, change document, event', async () => {
     const id = randomUUID();
     const d = await inTenant((ctx) => docs.register(ctx, { id, docType: 'TORDER', companyId, plantId }));
-    expect(d).toEqual({ id, number: 'OR-1', status: 'pending' });
+    expect(d).toEqual({ id, number: 'OR-1', label: 'OR-1', status: 'pending' });
     const history = await inTenant((ctx) => audit.history(ctx, id));
     expect(history.map((h) => [h.action, h.changes])).toEqual([['create', [{ field: 'status', from: null, to: 'pending' }, { field: 'number', from: null, to: 'OR-1' }]]]);
     expect((await owner.query(`select type, payload->>'number' as number from outbox_events where doc_id = $1`, [id])).rows).toEqual([{ type: 'TORDER.create', number: 'OR-1' }]);

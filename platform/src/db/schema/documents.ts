@@ -13,7 +13,8 @@ export const documents = pgTable('documents', {
   id: uuid('id').primaryKey(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   docType: text('doc_type').notNull(),
-  number: text('number').notNull(),
+  // Null until the action that numbers it, for a type numbered late (a draft PO gets its number when sent)
+  number: text('number'),
   status: text('status').notNull(),
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id'),
