@@ -81,17 +81,17 @@ describe('details', () => {
 });
 
 describe('sending', () => {
-  const vendor = { name: 'Ajanta Plates', email: 'orders@ajantaplates.in' };
+  const vendor = { name: 'Ajanta Plates', email: 'patelaryan2707+orders-ajantaplates-in@gmail.com' };
   test('to the vendor and / or typed emails, as ticked; someone must get it, and every one ticked has an email', () => {
-    expect(recipientsOf({ sendToVendor: true, vendor, sendToManual: true, manualEmails: ['cc@parth.in', 'orders@ajantaplates.in'] })).toEqual([
-      { email: 'orders@ajantaplates.in', kind: 'vendor' }, { email: 'cc@parth.in', kind: 'manual' },
+    expect(recipientsOf({ sendToVendor: true, vendor, sendToManual: true, manualEmails: ['hetnpatel2004+cc-parth-in@gmail.com', 'patelaryan2707+orders-ajantaplates-in@gmail.com'] })).toEqual([
+      { email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', kind: 'vendor' }, { email: 'hetnpatel2004+cc-parth-in@gmail.com', kind: 'manual' },
     ]);
-    expect(refusal(() => recipientsOf({ sendToVendor: false, vendor, sendToManual: false, manualEmails: ['a@b.in'] }))).toBe('Choose who it goes to: the vendor and / or manual emails');
+    expect(refusal(() => recipientsOf({ sendToVendor: false, vendor, sendToManual: false, manualEmails: ['patelaryan2707+a-b-in@gmail.com'] }))).toBe('Choose who it goes to: the vendor and / or manual emails');
     expect(refusal(() => recipientsOf({ sendToVendor: true, vendor: null, sendToManual: false, manualEmails: [] }))).toBe('Choose the vendor (a supplier with the tooling role)');
     // The current app marked it "Sent to Vendor" with no email gone out
     expect(refusal(() => recipientsOf({ sendToVendor: true, vendor: { name: 'Shiv Dies', email: null }, sendToManual: false, manualEmails: [] }))).toBe('Shiv Dies has no email: add it on the supplier, or send to a manual email instead');
     expect(refusal(() => recipientsOf({ sendToVendor: false, vendor: null, sendToManual: true, manualEmails: [] }))).toBe('Give the manual email (or untick it)');
-    expect(emailsOf('A@x.in, b@y.in; a@x.in')).toEqual(['a@x.in', 'b@y.in']);
+    expect(emailsOf('patelaryan2707+a-x-in@gmail.com, patelaryan2707+b-y-in@gmail.com; patelaryan2707+a-x-in@gmail.com')).toEqual(['patelaryan2707+a-x-in@gmail.com', 'patelaryan2707+b-y-in@gmail.com']);
     expect(refusal(() => emailsOf(['not-an-email']))).toBe('Not a valid manual email 1: not-an-email');
   });
 

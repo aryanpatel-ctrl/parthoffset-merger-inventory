@@ -36,7 +36,7 @@ let db: DbService;
 let t: { tenantId: string; companyId: string; plant: string; mode: string; client: string; product: string; users: Record<string, { id: string; token: string }> };
 
 const DRIVE = 'https://drive.google.com/file/d/1AbCdEf/view';
-const CLIENT = 'artwork@sunpharma.com';
+const CLIENT = 'hetnpatel2004+artwork-sunpharma-com@gmail.com';
 const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
 const inT = <T>(work: (ctx: Ctx) => Promise<T>, name = 'designer') => db.inContext({ tenantId: t.tenantId, userId: t.users[name].id }, work);
 const aws = () => app.get(ArtworkService);
@@ -153,10 +153,10 @@ describe('the client\'s approval', () => {
   test('sent: NVZ and the design first; one link per recipient, kept only as hashes; the client opens it (device bound) and approves, once', async () => {
     const { aw } = await toArtwork({ artworkNumber: 'PNT-40' });
     expect(await refusal(send(aw.id))).toBe('A-1 needs its NVZ before the design goes out');
-    await update(aw.id, { nvz: ['Batch No'], artworkEmail: 'Design@SunPharma.com', viewerEmails: ['qa@sunpharma.com', CLIENT] });
+    await update(aw.id, { nvz: ['Batch No'], artworkEmail: 'hetnpatel2004+design-sunpharma-com@gmail.com', viewerEmails: ['hetnpatel2004+qa-sunpharma-com@gmail.com', CLIENT] });
     expect(await refusal(send(aw.id, { driveLinks: [] }))).toBe('Give the design: its Google Drive links or page images');
     const sent = await send(aw.id);
-    expect(sent.links.map((l) => [l.email, l.kind])).toEqual([[CLIENT, 'client'], ['design@sunpharma.com', 'artwork'], ['qa@sunpharma.com', 'viewer']]);
+    expect(sent.links.map((l) => [l.email, l.kind])).toEqual([[CLIENT, 'client'], ['hetnpatel2004+design-sunpharma-com@gmail.com', 'artwork'], ['hetnpatel2004+qa-sunpharma-com@gmail.com', 'viewer']]);
     expect(sent.artwork).toMatchObject({ status: 'approval_pending', currentVersion: 1, nextReminder: 1, designerId: t.users.designer.id });
     expect(sent.artwork.versions.map((v) => [v.entryNo, v.versionNumber, v.kind, v.driveLinks, v.links.map((l) => [l.kind, l.opened])]))
       .toEqual([[1, 1, 'sent', [DRIVE], [['client', false], ['artwork', false], ['viewer', false]]]]);
@@ -205,7 +205,7 @@ describe('the client\'s approval', () => {
       // Approved: its NVZ is what was approved
       expect(await refusal(update(aw.id, { nvz: ['No'] }))).toBe("A-1 is approved: its NVZ can't change (revert the approval first)");
     } else {
-      expect([after.status, d.email, log.reason]).toEqual(['rejected', 'design@sunpharma.com', 'By design@sunpharma.com: wrong logo']);
+      expect([after.status, d.email, log.reason]).toEqual(['rejected', 'hetnpatel2004+design-sunpharma-com@gmail.com', 'By hetnpatel2004+design-sunpharma-com@gmail.com: wrong logo']);
     }
   });
 
@@ -245,7 +245,7 @@ describe('the client\'s approval', () => {
   });
 
   test('viewers see, never decide; wrong, unknown and expired links; the device lock, which no header gets past', async () => {
-    const { aw } = await ready({ viewerEmails: ['qa@sunpharma.com'], artworkEmail: 'design@sunpharma.com' });
+    const { aw } = await ready({ viewerEmails: ['hetnpatel2004+qa-sunpharma-com@gmail.com'], artworkEmail: 'hetnpatel2004+design-sunpharma-com@gmail.com' });
     const { links } = await send(aw.id);
     const viewer = tokenOf(links, 'viewer');
     const viewerDevice = await open(viewer);

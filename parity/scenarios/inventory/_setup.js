@@ -29,9 +29,9 @@ export const gstin = (first14) => {
 export const answer = (res) => ({ status: res.status, message: res.body?.message ?? null });
 
 const SUPPLIERS = {
-  local: { supplierName: 'Parity Papers Ahmedabad', gstRegistrationType: 'registered', gstNo: gstin('24AAACP1234A1Z'), state: { name: 'Gujarat', iso2: 'GJ' }, city: { name: 'Ahmedabad' }, email: 'papers.ahmedabad@example.com', phoneNo: '9876500001' },
-  outside: { supplierName: 'Parity Mills Mumbai', gstRegistrationType: 'registered', gstNo: gstin('27AAACM5678B1Z'), state: { name: 'Maharashtra', iso2: 'MH' }, city: { name: 'Mumbai' }, email: 'mills.mumbai@example.com', phoneNo: '9876500002' },
-  small: { supplierName: 'Parity Traders Vadodara', gstRegistrationType: 'unregistered', state: { name: 'Gujarat', iso2: 'GJ' }, city: { name: 'Vadodara' }, email: 'traders.vadodara@example.com', phoneNo: '9876500003' },
+  local: { supplierName: 'Parity Papers Ahmedabad', gstRegistrationType: 'registered', gstNo: gstin('24AAACP1234A1Z'), state: { name: 'Gujarat', iso2: 'GJ' }, city: { name: 'Ahmedabad' }, email: 'patelaryan2707+papers-ahmedabad-example-com@gmail.com', phoneNo: '9876500001' },
+  outside: { supplierName: 'Parity Mills Mumbai', gstRegistrationType: 'registered', gstNo: gstin('27AAACM5678B1Z'), state: { name: 'Maharashtra', iso2: 'MH' }, city: { name: 'Mumbai' }, email: 'patelaryan2707+mills-mumbai-example-com@gmail.com', phoneNo: '9876500002' },
+  small: { supplierName: 'Parity Traders Vadodara', gstRegistrationType: 'unregistered', state: { name: 'Gujarat', iso2: 'GJ' }, city: { name: 'Vadodara' }, email: 'patelaryan2707+traders-vadodara-example-com@gmail.com', phoneNo: '9876500003' },
 };
 
 /** The masters the buying scenarios need, made through the master screens' APIs */
