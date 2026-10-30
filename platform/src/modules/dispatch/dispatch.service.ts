@@ -203,13 +203,15 @@ export class DispatchService {
 
   /**
    * A new dispatch, draft (dispatchNow: dispatched at once, the current app's single save). The plant is its orders'
-   * (the first line's when not given); the PO number and ship-to address come from its orders when not typed
+   * (the first line's when not given); the PO number and ship-to address come from its orders when not typed.
+   * `authorize`: the caller's right for that company / plant, checked before anything of its orders is said
    */
-  async create(ctx: Ctx, input: DispatchInput & { dispatchNow?: boolean }) {
+  async create(ctx: Ctx, input: DispatchInput & { dispatchNow?: boolean }, authorize?: (org: { companyId: string; plantId: string }) => void) {
     const firstOrder = Array.isArray(input.lines) && input.lines[0]?.orderId ? await this.orders.get(ctx, idOf(input.lines[0].orderId, 'order of line 1')) : null;
     const plantId = input.plantId ? idOf(input.plantId, 'plant') : firstOrder?.plantId;
     if (!plantId) throw new DomainError('Give at least one line: the order and how many pieces go', 422);
     const plant = await this.plant(ctx, plantId);
+    authorize?.({ companyId: plant.companyId, plantId: plant.id });
     const head = await this.header(ctx, input, plant);
     await this.assertChallanFree(ctx, plant.companyId, head.challanNo);
     const lines = await this.checkLines(ctx, { plantId: plant.id, clientId: head.clientId }, input.lines);
@@ -239,15 +241,47 @@ export class DispatchService {
   }
 
   /**
-   * An edit. A draft: everything (its lines checked again, with the figures of now); dispatched: only the transport
-   * details (transporter, LR / docket, vehicle, e-way bill, boxes, gross weight), recorded; cancelled: nothing
+   * The fields of a dispatched dispatch this edit would change beyond its transport details (a field sent with the
+   * value it has already, as a whole-document save sends it, changes nothing)
+   */
+  private fixedChanges(input: DispatchInput, before: Awaited<ReturnType<DispatchService['get']>>): string[] {
+    const same = (parse: (v: unknown) => unknown, value: unknown, was: unknown) => {
+      try {
+        return parse(value) === parse(was);
+      } catch {
+        return false;
+      }
+    };
+    const fixed: [keyof DispatchInput, (v: unknown) => unknown, unknown][] = [
+      ['plantId', (v) => idOf(v, 'plant'), before.plantId],
+      ['clientId', (v) => idOf(v, 'client'), before.clientId],
+      ['challanNo', (v) => challanNoOf(v), before.challanNo],
+      ['challanDate', (v) => dateOf(v, 'The challan date'), before.challanDate],
+      ['dispatchType', (v) => optionalText(v, 'Dispatch type', 30) ?? 'standard', before.dispatchType],
+      ['poNo', (v) => optionalText(v, 'PO number', 200), before.poNo],
+      ['shipToAddress', (v) => optionalText(v, 'Ship-to address', 1000), before.shipToAddress],
+    ];
+    const changed = fixed.filter(([k, parse, was]) => input[k] !== undefined && !same(parse, input[k], was)).map(([k]) => k as string);
+    if (input.lines !== undefined) {
+      const triples = (lines: unknown) => JSON.stringify((Array.isArray(lines) ? lines : [null]).map((l: DispatchLineInput | null) => [l?.orderId ?? null, l?.batchId ?? null, l?.dispatchQty ?? null]));
+      if (triples(input.lines) !== triples(before.lines)) changed.push('lines');
+    }
+    return changed;
+  }
+
+  /**
+   * An edit. A draft: everything but its plant (its lines checked again, with the figures of now); dispatched: only
+   * the transport details (transporter, LR / docket, vehicle, e-way bill, boxes, gross weight), recorded; cancelled:
+   * nothing
    */
   async update(ctx: Ctx, id: string, input: DispatchInput) {
     const before = await this.locked(ctx, id);
     if (before.status === 'cancelled') throw new DomainError(`${before.number} is cancelled: it can't be edited`, 409);
     if (before.status === 'dispatched') {
-      const fixed = Object.keys(input).filter((k) => k !== 'reason' && input[k as keyof DispatchInput] !== undefined && !(TRANSPORT_FIELDS as readonly string[]).includes(k));
+      const fixed = this.fixedChanges(input, before);
       if (fixed.length) throw new DomainError(`${before.number} is dispatched: only its transport details change (${TRANSPORT_FIELDS.join(', ')}); to change ${fixed.join(', ')}, cancel it and save the challan again`, 409);
+    } else if (input.plantId !== undefined && input.plantId !== before.plantId) {
+      throw new DomainError(`${before.number} goes from ${before.plantName}, its orders' plant: that can't change`, 422);
     }
     const plant = await this.plant(ctx, before.plantId);
     const head = await this.header(ctx, input, plant, before);

@@ -16,7 +16,7 @@ const refused = (f: () => unknown) => {
   }
   return null;
 };
-const base = { companyName: 'Sun Pharma Ltd', senderCompanyName: 'Parth Offset', productName: 'Pantop 40 carton', shippingAddress: 'Mumbai', billingAddress: 'Kalol', quantity: 1050 };
+const base = { companyName: 'Acme Pharma Ltd', senderCompanyName: 'Parth Offset', productName: 'Demo 40 carton', shippingAddress: 'Mumbai', billingAddress: 'Sampleville', quantity: 1050 };
 
 describe('the label\'s fields', () => {
   test('required, with the current form\'s messages', () => {
@@ -76,6 +76,6 @@ describe('each box as the PDF prints it', () => {
     expect(shipperSizeText('30 * 20 X 15 cm')).toBe('30x20x15 Cm');
     expect([shipperSizeText(''), weightText(null)]).toEqual([null, null]);
     expect([weightText('12.5 kgs'), weightText('8')]).toEqual(['12.5 Kg', '8 Kg']);
-    expect(addressLine('Block no. 68/4, Nr. Gangotri Hotel,\nKhatraj Kalol Rd,\n\n Kalol')).toBe('Block no. 68/4, Nr. Gangotri Hotel, Khatraj Kalol Rd, Kalol');
+    expect(addressLine('Plot 12, Example Industrial Estate,\nRing Road,\n\n Sampleville')).toBe('Plot 12, Example Industrial Estate, Ring Road, Sampleville');
   });
 });

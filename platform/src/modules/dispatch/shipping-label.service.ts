@@ -46,31 +46,39 @@ export class ShippingLabelService {
     return p;
   }
 
-  /** Where a new label is (its plant: the dispatch's, or given) and what it starts from */
-  private async start(ctx: Ctx, input: ShippingLabelInput) {
+  /**
+   * Where a new label is (its plant: the dispatch's, or given) and what it starts from. `authorize`: the caller's
+   * right for that plant, checked before anything of the dispatch is said
+   */
+  private async start(ctx: Ctx, input: ShippingLabelInput, authorize?: (org: { companyId: string; plantId: string }) => void) {
     if (input.dispatchLineId) {
       const lineId = idOf(input.dispatchLineId, 'dispatch line');
       const [row] = await ctx.tx.execute<{ dispatch_id: string }>(sql`select dispatch_id from dispatch_lines where id = ${lineId}`).then((r) => r.rows);
       if (!row) throw new DomainError('Dispatch line not found', 404);
       const d = await this.dispatches.get(ctx, row.dispatch_id);
+      const plant = await this.plant(ctx, d.plantId);
+      authorize?.({ companyId: plant.companyId, plantId: plant.id });
       if (d.status !== 'dispatched') throw new DomainError(`Labels are filled from a dispatched dispatch: ${d.number} is ${d.status}`, 409);
       const line = d.lines.find((l) => l.id === lineId) as (typeof d.lines)[number];
-      const plant = await this.plant(ctx, d.plantId);
       return {
         plant, dispatchId: d.id, dispatchLineId: lineId,
         fields: { companyName: d.clientName, shippingAddress: d.shipToAddress, productName: line.productName, contact: line.batchNo, quantity: line.dispatchQty } as Partial<LabelInput>,
       };
     }
     if (!input.plantId) throw new DomainError('Which plant sends it? (plantId)', 422);
-    return { plant: await this.plant(ctx, idOf(input.plantId, 'plant')), dispatchId: null, dispatchLineId: null, fields: {} as Partial<LabelInput> };
+    const plant = await this.plant(ctx, idOf(input.plantId, 'plant'));
+    authorize?.({ companyId: plant.companyId, plantId: plant.id });
+    return { plant, dispatchId: null, dispatchLineId: null, fields: {} as Partial<LabelInput> };
   }
 
-  async create(ctx: Ctx, input: ShippingLabelInput) {
-    const s = await this.start(ctx, input);
+  async create(ctx: Ctx, input: ShippingLabelInput, authorize?: (org: { companyId: string; plantId: string }) => void) {
+    const s = await this.start(ctx, input, authorize);
     const { plantId: _p, dispatchLineId: _l, reason: _r, ...typed } = input;
     const v = checkLabel({ senderCompanyName: s.plant.legalName ?? s.plant.company, billingAddress: s.plant.address, ...s.fields, ...given(typed) });
+    // Delivered at the receiver's office unless said otherwise (the current app's default)
     const [row] = await ctx.tx.insert(shippingLabels).values({
-      tenantId: ctx.tenantId, companyId: s.plant.companyId, plantId: s.plant.id, dispatchId: s.dispatchId, dispatchLineId: s.dispatchLineId, ...v, createdBy: ctx.userId,
+      tenantId: ctx.tenantId, companyId: s.plant.companyId, plantId: s.plant.id, dispatchId: s.dispatchId, dispatchLineId: s.dispatchLineId, ...v,
+      deliveryAtType: v.deliveryAtType ?? 'office', createdBy: ctx.userId,
     }).returning({ id: shippingLabels.id });
     await this.audit.record(ctx, { docType: SHIPPING_LABEL, docId: row.id, action: 'create', changes: [{ field: 'totalBoxes', from: null, to: v.totalBoxes }] });
     return this.get(ctx, row.id);
@@ -93,7 +101,11 @@ export class ShippingLabelService {
     const merged = { nos: typed.nos === undefined ? before.nos : typed.nos, bundle: typed.bundle === undefined ? before.bundle : typed.bundle };
     const boxesFollow = typed.totalBoxes === undefined && [merged.nos, merged.bundle].every((x) => x !== null && x !== '')
       && (typed.nos !== undefined || typed.bundle !== undefined || typed.quantity !== undefined || typed.partialShipperHandling !== undefined);
-    const v = checkLabel({ ...before, ...(boxesFollow ? { totalBoxes: undefined } : {}), ...given(typed) });
+    // NOS or Bundle changed (both still given) without the packing: it is "<NOS> Nos x <Bundle> Bundle" again (the
+    // current form rewrites it); both cleared, the packing stays
+    const moved = (k: 'nos' | 'bundle') => typed[k] !== undefined && String(typed[k] ?? '') !== String(before[k] ?? '');
+    const packingFollows = typed.packing === undefined && [merged.nos, merged.bundle].every((x) => x !== null && x !== '') && (moved('nos') || moved('bundle'));
+    const v = checkLabel({ ...before, ...(boxesFollow ? { totalBoxes: undefined } : {}), ...(packingFollows ? { packing: undefined } : {}), ...given(typed) });
     const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...v }, [...FIELDS]);
     if (!changes.length) return this.get(ctx, id);
     await ctx.tx.update(shippingLabels).set({ ...v, updatedAt: new Date() }).where(eq(shippingLabels.id, id));

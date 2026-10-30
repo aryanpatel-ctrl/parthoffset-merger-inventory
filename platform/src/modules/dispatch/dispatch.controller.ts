@@ -40,11 +40,8 @@ export class DispatchController extends Base {
   @Post()
   @RequirePermission(`${DISPATCH}_create`)
   async create(@Auth() who: Principal, @Body() body: DispatchInput & { dispatchNow?: boolean }) {
-    const made = await this.run(who, async (ctx) => {
-      const d = await this.dispatches.create(ctx, body || {});
-      assertCan(who, `${DISPATCH}_create`, { companyId: d.companyId, plantId: d.plantId }, 'dispatch from this plant');
-      return d;
-    });
+    // The plant's right first: nothing of another plant's orders is said to someone who may not dispatch from it
+    const made = await this.run(who, (ctx) => this.dispatches.create(ctx, body || {}, (org) => assertCan(who, `${DISPATCH}_create`, org, 'dispatch from this plant')));
     return ok(made.status === 'dispatched' ? 'Dispatch created successfully' : 'Dispatch saved as draft', made);
   }
 
@@ -120,11 +117,7 @@ export class ShippingLabelController extends Base {
   @Post()
   @RequirePermission(`${LABEL}_create`)
   async create(@Auth() who: Principal, @Body() body: ShippingLabelInput) {
-    return ok('Shipping label created successfully', await this.run(who, async (ctx) => {
-      const l = await this.labels.create(ctx, body || {});
-      assertCan(who, `${LABEL}_create`, { companyId: l.companyId, plantId: l.plantId }, 'make shipping labels for this plant');
-      return l;
-    }));
+    return ok('Shipping label created successfully', await this.run(who, (ctx) => this.labels.create(ctx, body || {}, (org) => assertCan(who, `${LABEL}_create`, org, 'make shipping labels for this plant'))));
   }
 
   @Get()

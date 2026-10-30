@@ -5,8 +5,9 @@
  * plant, batches, repeats, beyond what was produced); dispatched in parts, the order closed once fully dispatched (no
  * more goes, no edit, no cancel), opened again when a dispatch is cancelled; an order in batches per batch, its
  * quantity never below what went, a batch on a dispatch never taken off, one only on a cancelled one cleared;
- * transport details only once dispatched; two dispatches of one order at once; rights by plant over HTTP; labels
- * filled from a dispatched line, their boxes and print data, edited, deleted and kept.
+ * transport details only once dispatched (a whole-document save changing only them is taken); two dispatches of one
+ * order at once; rights by plant over HTTP, checked before anything of another plant's orders is said; labels filled
+ * from a dispatched line, their boxes and print data, edited, deleted and kept.
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -40,11 +41,11 @@ let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
 let db: DbService;
 let t: {
-  tenantId: string; companyId: string; ahd: string; vapi: string; mode: string; client: string; cipla: string; product: string; product2: string; product3: string; ciplaProduct: string;
+  tenantId: string; companyId: string; ahd: string; vapi: string; mode: string; client: string; delta: string; product: string; product2: string; product3: string; deltaProduct: string;
   paper: string; users: Record<string, { id: string; token: string }>;
 };
 
-const PLANT_ADDRESS = 'Block no. 68/4, Nr. Gangotri Hotel,\nKhatraj Kalol Rd, Kalol, Gujarat 382722';
+const PLANT_ADDRESS = 'Plot 12, Example Industrial Estate,\nRing Road, Sampleville, Gujarat 380001';
 const gstin = (first14: string) => first14 + gstinCheckChar(first14);
 const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
 const inT = <T>(work: (ctx: Ctx) => Promise<T>, name = 'admin') => db.inContext({ tenantId: t.tenantId, userId: t.users[name].id }, work);
@@ -105,16 +106,16 @@ beforeEach(async () => {
     const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
     const mode = await app.get(OrderModesService).create(ctx, { name: 'EMail' });
     const clients = app.get(ClientsService);
-    const client = await clients.create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', addresses: [{ kind: 'office', address: '17 B Mahal Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' }] });
-    const cipla = await clients.create(ctx, { name: 'Cipla Ltd', gstin: gstin('27AAACC1450B1Z'), addresses: [{ kind: 'office', address: 'Mumbai Central', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400008' }] });
+    const client = await clients.create(ctx, { name: 'Acme Pharma Ltd', gstin: '27AAACA1234A1Z' + gstinCheckChar('27AAACA1234A1Z'), addresses: [{ kind: 'office', address: '17 B Example Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' }] });
+    const delta = await clients.create(ctx, { name: 'Delta Labs Ltd', gstin: gstin('27AAACD5678B1Z'), addresses: [{ kind: 'office', address: 'Mumbai Central', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400008' }] });
     const products = app.get(ProductsService);
     return {
-      companyId: c.id, ahd: ahd.id, vapi: vapi.id, mode: mode.id, client: client.id, cipla: cipla.id,
-      product: (await products.create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
-      product2: (await products.create(ctx, { name: 'Pantop 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
-      product3: (await products.create(ctx, { name: 'Pantop 10 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 7 })).id,
-      ciplaProduct: (await products.create(ctx, { name: 'Cipla 10 carton', categoryId: cat.id, clientId: cipla.id, gsm: 300, rate: 7 })).id,
-      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
+      companyId: c.id, ahd: ahd.id, vapi: vapi.id, mode: mode.id, client: client.id, delta: delta.id,
+      product: (await products.create(ctx, { name: 'Demo 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
+      product2: (await products.create(ctx, { name: 'Demo 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
+      product3: (await products.create(ctx, { name: 'Demo 10 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 7 })).id,
+      deltaProduct: (await products.create(ctx, { name: 'Delta 10 carton', categoryId: cat.id, clientId: delta.id, gsm: 300, rate: 7 })).id,
+      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'Demo Mill', widthIn: 20, lengthIn: 30 } })).id,
     };
   });
   const hash = await bcrypt.hash('pw', 4);
@@ -139,17 +140,17 @@ beforeEach(async () => {
 
 describe('a draft dispatch', () => {
   test('against an order: the figures each line keeps, the flow, the PO number and ship-to address from the order; the challan once per company', async () => {
-    const o = await produced({ poNo: 'PO-778', consigneeName: 'Sun Pharma Dewas', consigneeAddress: 'Plot 5, Industrial Area, Dewas' });
+    const o = await produced({ poNo: 'PO-778', consigneeName: 'Acme Pharma Dewas', consigneeAddress: 'Plot 5, Industrial Area, Dewas' });
     const d = await draft([{ orderId: o.order.id, dispatchQty: 4000 }], {
       challanNo: 'DC/101', vehicleNo: 'gj01ab1234', transporter: '-', eWayBillNo: '3412 5678 9012', boxesCount: 40, grossWeight: 152.5, lrDocketNo: 'LR 77',
     });
     expect(d).toMatchObject({
       number: expect.stringMatching(new RegExp(`^DSP-${year()}-0001$`)), status: 'draft', challanNo: 'DC/101', challanDate: localToday('Asia/Kolkata'), dispatchType: 'standard',
-      client: 'Sun Pharma Ltd', poNo: 'PO-778', shipToAddress: 'Plot 5, Industrial Area, Dewas', vehicleNo: 'GJ01AB1234', transporter: null, eWayBillNo: '341256789012',
+      client: 'Acme Pharma Ltd', poNo: 'PO-778', shipToAddress: 'Plot 5, Industrial Area, Dewas', vehicleNo: 'GJ01AB1234', transporter: null, eWayBillNo: '341256789012',
       boxesCount: 40, grossWeight: 152.5, plantName: 'Ahmedabad', totalQty: 4000,
     });
     expect(d.lines).toEqual([{
-      id: expect.any(String), lineNo: 1, orderId: o.order.id, orderNo: o.order.number, sobId: o.sob.id, sobNo: o.sob.number, batchId: null, batchNo: null, productName: 'Pantop 40 carton',
+      id: expect.any(String), lineNo: 1, orderId: o.order.id, orderNo: o.order.number, sobId: o.sob.id, sobNo: o.sob.number, batchId: null, batchNo: null, productName: 'Demo 40 carton',
       ordered: 10000, produced: 10500, alreadyDisp: 0, balance: 6000, dispatchQty: 4000, uom: 'PCS', status: 'Partial',
     }]);
     const docFlow = await inT((ctx) => app.get(DocumentService).flow(ctx, d.id));
@@ -168,13 +169,13 @@ describe('a draft dispatch', () => {
     const o = await produced();
     const [pending] = await inT((ctx) => app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product2, quantity: 500 }));
     const noCard = await order({ productId: t.product3 });
-    const cipla = await produced({ clientId: t.cipla, productId: t.ciplaProduct });
+    const delta = await produced({ clientId: t.delta, productId: t.deltaProduct });
     const batched = await order({ productId: t.product2, quantity: undefined, batchRequired: true, batches: [{ name: 'B1', quantity: 600 }] });
     const line = (orderId: string, dispatchQty = 100, batchId?: string) => ({ orderId, dispatchQty, ...(batchId ? { batchId } : {}) });
 
     expect(await refusal(draft([line(pending.id)]))).toBe(`Line 1: ${pending.number} is pending: an order is dispatched once it is complete (its SOB made)`);
     expect(await refusal(draft([line(noCard.order.id)]))).toBe(`Line 1: ${noCard.order.number}: nothing is produced for it yet (no Job Card)`);
-    expect(await refusal(draft([line(o.order.id), line(cipla.order.id)]))).toBe(`Line 2: ${cipla.order.number} is Cipla Ltd's, not this dispatch's client's`);
+    expect(await refusal(draft([line(o.order.id), line(delta.order.id)]))).toBe(`Line 2: ${delta.order.number} is Delta Labs Ltd's, not this dispatch's client's`);
     expect(await refusal(draft([line(o.order.id)], { plantId: t.vapi }))).toBe(`Line 1: ${o.order.number} is made at another plant: it is dispatched from there`);
     expect(await refusal(draft([line(o.order.id), line(o.order.id)]))).toBe('Line 2 repeats line 1 (the same order)');
     expect(await refusal(draft([line(batched.order.id)]))).toBe(`Line 1: ${batched.order.number} is in batches: say which batch goes (batchId)`);
@@ -208,7 +209,7 @@ describe('dispatching', () => {
     const closing = (await owner.query(`select reason from change_log where doc_id = $1 and changes @> '[{"field": "status", "to": "closed"}]'`, [o.order.id])).rows;
     expect(closing.map((r) => r.reason)).toEqual([`Fully dispatched (${d2.number}, challan DC/202)`]);
     const [event] = (await owner.query(`select payload from outbox_events where type = 'DSP.dispatched' and doc_id = $1`, [d2.id])).rows;
-    expect(event.payload).toMatchObject({ number: d2.number, challanNo: 'DC/202', clientName: 'Sun Pharma Ltd', closedOrders: [o.order.number], lines: [{ orderNumber: o.order.number, quantity: 6200, lineStatus: 'Completed (Extra)' }] });
+    expect(event.payload).toMatchObject({ number: d2.number, challanNo: 'DC/202', clientName: 'Acme Pharma Ltd', closedOrders: [o.order.number], lines: [{ orderNumber: o.order.number, quantity: 6200, lineStatus: 'Completed (Extra)' }] });
 
     // Closed: nothing more goes, no edit, no cancel
     expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 1 }]))).toBe(`Line 1: ${o.order.number} is fully dispatched (10200 of 10000)`);
@@ -259,7 +260,8 @@ describe('dispatching', () => {
     const edited = await inT((ctx) => dispatches().update(ctx, d.id, { lines: [{ orderId: o.order.id, dispatchQty: 1500 }, { orderId: other.order.id, dispatchQty: 500 }], boxesCount: 25 }));
     expect([edited.totalQty, edited.boxesCount, edited.lines.map((l) => l.orderNo)]).toEqual([2000, 25, [o.order.number, other.order.number]]);
     expect((await inT((ctx) => app.get(DocumentService).flow(ctx, d.id))).filter((f) => f.depth === -1).map((f) => f.id).sort()).toEqual([o.order.id, other.order.id].sort());
-    expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { clientId: t.cipla })))).toBe(`Line 1: ${o.order.number} is Sun Pharma Ltd's, not this dispatch's client's`);
+    expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { clientId: t.delta })))).toBe(`Line 1: ${o.order.number} is Acme Pharma Ltd's, not this dispatch's client's`);
+    expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { plantId: t.vapi })))).toBe(`${d.number} goes from Ahmedabad, its orders' plant: that can't change`);
     // Taken off again: the flow follows
     await inT((ctx) => dispatches().update(ctx, d.id, { lines: [{ orderId: o.order.id, dispatchQty: 1500 }] }));
     expect((await inT((ctx) => app.get(DocumentService).flow(ctx, d.id))).filter((f) => f.depth === -1).map((f) => f.id)).toEqual([o.order.id]);
@@ -272,6 +274,14 @@ describe('dispatching', () => {
     expect([rec.reason, rec.changes.map((c: { field: string }) => c.field)]).toEqual(['vehicle changed at the gate', ['lrDocketNo', 'vehicleNo', 'grossWeight']]);
     expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { challanNo: 'DC/999', lines: [] }))))
       .toBe(`${d.number} is dispatched: only its transport details change (transporter, lrDocketNo, vehicleNo, eWayBillNo, boxesCount, grossWeight); to change challanNo, lines, cancel it and save the challan again`);
+    // Saved back whole (as the current form saves the document): the fields it already has change nothing, the boxes do
+    const whole = await inT((ctx) => dispatches().get(ctx, d.id));
+    const resaved = await inT((ctx) => dispatches().update(ctx, d.id, { ...whole, boxesCount: 30 } as DispatchInput));
+    expect([resaved.boxesCount, resaved.challanNo, resaved.lines.map((l) => l.dispatchQty)]).toEqual([30, whole.challanNo, [1500]]);
+    const [last] = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update' order by seq desc limit 1`, [d.id])).rows;
+    expect(last.changes.map((c: { field: string }) => c.field)).toEqual(['boxesCount']);
+    expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { ...whole, challanNo: ' dc/999 ', lines: whole.lines.map((l) => ({ ...l, dispatchQty: 1400 })) } as DispatchInput))))
+      .toMatch(/to change challanNo, lines, cancel it/);
     expect(await refusal(inT((ctx) => dispatches().update(ctx, d.id, { eWayBillNo: '123' })))).toBe('An e-way bill number is 12 digits ("123")');
   });
 
@@ -298,6 +308,9 @@ describe('over HTTP', () => {
     // Another plant's order: refused, nothing kept
     const elsewhere = await http().post('/admin/dispatch').set(as('dispatcher')).send(body(v.order.id, 'DC/302'));
     expect([elsewhere.status, elsewhere.body]).toEqual([403, { status: false, message: 'You do not have the right to dispatch from this plant for this company / plant (dispatch_create)' }]);
+    // Refused for the plant first: nothing of that plant's order (what it produced) is said
+    const tooMuch = await http().post('/admin/dispatch').set(as('dispatcher')).send({ clientId: t.client, challanNo: 'DC/303', lines: [{ orderId: v.order.id, dispatchQty: 999999 }] });
+    expect([tooMuch.status, tooMuch.body.message]).toEqual([403, elsewhere.body.message]);
     expect((await owner.query(`select count(*)::int as n from documents where doc_type = 'DSP'`)).rows[0].n).toBe(1);
     const refused = await http().post('/admin/dispatch').set(as('dispatcher')).send(body(o.order.id, 'DC/301'));
     expect([refused.status, refused.body]).toEqual([409, { status: false, message: `Delivery Challan "DC/301" is already saved in the system (${made.body.data.number}).` }]);
@@ -334,13 +347,18 @@ describe('shipping labels', () => {
     expect([made.status, made.body.message]).toEqual([201, 'Shipping label created successfully']);
     const l = made.body.data;
     expect(l).toMatchObject({
-      companyName: 'Sun Pharma Ltd', shippingAddress: 'Dewas plant', productName: 'Pantop 20 carton', contact: 'SPL-2611', quantity: 4250, packing: '100 Nos x 5 Bundle', totalBoxes: 9,
-      senderCompanyName: 'Parth Offset Pvt Ltd', billingAddress: PLANT_ADDRESS, dispatchId: d.id, dispatchNumber: d.number, plantId: t.ahd, deleted: false,
+      companyName: 'Acme Pharma Ltd', shippingAddress: 'Dewas plant', productName: 'Demo 20 carton', contact: 'SPL-2611', quantity: 4250, packing: '100 Nos x 5 Bundle', totalBoxes: 9,
+      senderCompanyName: 'Parth Offset Pvt Ltd', billingAddress: PLANT_ADDRESS, dispatchId: d.id, dispatchNumber: d.number, plantId: t.ahd, deleted: false, deliveryAtType: 'office',
     });
+    // Another plant's dispatch line: refused for the plant first (nothing of that dispatch is said)
+    const v = await produced({ plantId: t.vapi, productId: t.product3 });
+    const vd = await draft([{ orderId: v.order.id, dispatchQty: 100 }]);
+    const theirs = await http().post('/admin/shipping-label').set(as('dispatcher')).send({ dispatchLineId: vd.lines[0].id });
+    expect([theirs.status, theirs.body.message]).toEqual([403, 'You do not have the right to make shipping labels for this plant for this company / plant (shippingLabel_create)']);
     const print = (await http().get(`/admin/shipping-label/${l.id}/print-data`).set(as('dispatcher'))).body.data;
     expect(print).toMatchObject({
       fileName: 'shipping_labels_9_boxes.pdf', pages: 2, layout: { perPage: 8, labelWidthMm: 95, labelHeightMm: 67 },
-      sender: { name: 'Parth Offset Pvt Ltd', address: 'Block no. 68/4, Nr. Gangotri Hotel, Khatraj Kalol Rd, Kalol, Gujarat 382722' }, receiver: { name: 'Sun Pharma Ltd', address: 'Dewas plant' },
+      sender: { name: 'Parth Offset Pvt Ltd', address: 'Plot 12, Example Industrial Estate, Ring Road, Sampleville, Gujarat 380001' }, receiver: { name: 'Acme Pharma Ltd', address: 'Dewas plant' },
       batchNo: 'SPL-2611', shipperSize: '30x20x15 Cm', netWt: '12 Kg', grossWt: '12.8 Kg', totalBoxes: 9,
     });
     expect([print.boxes.length, print.boxes[0], print.boxes[8]]).toEqual([9, { boxNo: 1, totalBoxes: 9, quantity: 500, quantityText: '500', packing: '100 Nos x 5 Bundle' },
@@ -350,8 +368,13 @@ describe('shipping labels', () => {
     const edited = await inT((ctx) => labels().update(ctx, l.id, { partialShipperHandling: 'add_to_last', reason: 'one carton less' }));
     expect(edited.totalBoxes).toBe(8);
     expect((await inT((ctx) => labels().printData(ctx, l.id))).boxes[7]).toMatchObject({ quantity: 750, quantityText: '700 + 50 = 750', packing: '100 Nos x 7 Bundle + 50 Box' });
-    expect((await inT((ctx) => labels().update(ctx, l.id, { nos: 250, bundle: 2 }))).totalBoxes).toBe(8);
+    // New NOS and Bundle: the shippers and the packing follow them (the current form rewrites the packing); a typed one stays
+    const repacked = await inT((ctx) => labels().update(ctx, l.id, { nos: 250, bundle: 2 }));
+    expect([repacked.totalBoxes, repacked.packing]).toEqual([8, '250 Nos x 2 Bundle']);
+    expect((await inT((ctx) => labels().update(ctx, l.id, { packing: '250 pcs a bundle', nos: '250' }))).packing).toBe('250 pcs a bundle');
     expect(await refusal(inT((ctx) => labels().update(ctx, l.id, { nos: null })))).toBe('Please provide both NOS and Bundle, or leave both empty.');
+    // Both cleared: the packing and the shippers stay as they were
+    expect(await inT(async (ctx) => { const x = await labels().update(ctx, l.id, { nos: null, bundle: null }); return [x.nos, x.packing, x.totalBoxes]; })).toEqual([null, '250 pcs a bundle', 8]);
     // Others: by plant; deleted: kept, read-only, in the deleted list
     expect((await http().get(`/admin/shipping-label/${l.id}`).set(as('vapi'))).status).toBe(403);
     expect((await http().get('/admin/shipping-label').set(as('vapi'))).body.data.pagination.total).toBe(0);
@@ -359,14 +382,14 @@ describe('shipping labels', () => {
     expect([gone.body.message, gone.body.data.deleted, gone.body.data.status]).toEqual(['Shipping label deleted successfully', true, 2]);
     expect(await refusal(inT((ctx) => labels().update(ctx, l.id, { netWt: '11' })))).toBe('This shipping label is deleted: it can\'t be edited');
     expect([(await http().get('/admin/shipping-label').set(as('dispatcher'))).body.data.pagination.total, (await http().get('/admin/shipping-label?status=deleted').set(as('dispatcher'))).body.data.pagination.total]).toEqual([0, 1]);
-    expect((await owner.query(`select action from change_log where doc_id = $1 order by seq`, [l.id])).rows.map((r) => r.action)).toEqual(['create', 'update', 'update', 'delete']);
+    expect((await owner.query(`select action from change_log where doc_id = $1 order by seq`, [l.id])).rows.map((r) => r.action)).toEqual(['create', 'update', 'update', 'update', 'update', 'delete']);
   });
 
   test('typed for a plant: its sender by default, the current form\'s checks', async () => {
-    expect(await refusal(inT((ctx) => labels().create(ctx, { companyName: 'Cipla Ltd' })))).toBe('Which plant sends it? (plantId)');
-    const l = await inT((ctx) => labels().create(ctx, { plantId: t.vapi, companyName: 'Cipla Ltd', productName: 'Cipla 10 carton', packing: 'Loose', quantity: '1200', totalBoxes: 3, shippingAddress: 'Mumbai Central' }));
+    expect(await refusal(inT((ctx) => labels().create(ctx, { companyName: 'Delta Labs Ltd' })))).toBe('Which plant sends it? (plantId)');
+    const l = await inT((ctx) => labels().create(ctx, { plantId: t.vapi, companyName: 'Delta Labs Ltd', productName: 'Delta 10 carton', packing: 'Loose', quantity: '1200', totalBoxes: 3, shippingAddress: 'Mumbai Central' }));
     expect([l.senderCompanyName, l.billingAddress, l.totalBoxes, l.quantity]).toEqual(['Parth Offset Pvt Ltd', 'GIDC, Vapi', 3, 1200]);
-    expect(await refusal(inT((ctx) => labels().create(ctx, { plantId: t.vapi, companyName: 'Cipla Ltd', productName: 'X', quantity: 10, shippingAddress: 'Y', nos: 10 })))).toBe('Please provide both NOS and Bundle, or leave both empty.');
-    expect((await http().get('/admin/shipping-label').set(as('vapi'))).body.data.data.map((r: { companyName: string }) => r.companyName)).toEqual(['Cipla Ltd']);
+    expect(await refusal(inT((ctx) => labels().create(ctx, { plantId: t.vapi, companyName: 'Delta Labs Ltd', productName: 'X', quantity: 10, shippingAddress: 'Y', nos: 10 })))).toBe('Please provide both NOS and Bundle, or leave both empty.');
+    expect((await http().get('/admin/shipping-label').set(as('vapi'))).body.data.data.map((r: { companyName: string }) => r.companyName)).toEqual(['Delta Labs Ltd']);
   });
 });
