@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { check, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
 import { items } from './masters';
@@ -89,4 +89,35 @@ export const stockBalances = pgTable('stock_balances', {
   check('stock_balances_not_negative', sql`${t.quantity} >= 0`),
   foreignKey({ name: 'stock_balances_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'stock_balances_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+]);
+
+/**
+ * Reorder levels (SAP: reorder point planning; ERPNext: item reorder; the current app's ItemReorderRule): one per item
+ * for the whole company, not per storage location (owner decision 2026-10-26), in the item's stock unit. When the
+ * item's projected stock is at or below the level, the low-stock list suggests buying the reorder quantity (more when
+ * even that leaves it at or below the level); nothing is bought by itself. A removed rule keeps its row (status
+ * deleted) for the history.
+ */
+export const itemReorderRules = pgTable('item_reorder_rules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  reorderLevel: numeric('reorder_level', { precision: 18, scale: 3 }).notNull(),
+  reorderQty: numeric('reorder_qty', { precision: 18, scale: 3 }).notNull(),
+  // Days a supplier needs: an MR made from the low-stock list is required by today + the longest of its items
+  leadTimeDays: integer('lead_time_days').notNull().default(7),
+  // active / deleted
+  status: text('status').notNull().default('active'),
+  createdBy: uuid('created_by'),
+  updatedBy: uuid('updated_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('item_reorder_rules_tenant_id').on(t.tenantId, t.id),
+  // One live rule per item and company
+  uniqueIndex('item_reorder_rules_one_per_item').on(t.tenantId, t.companyId, t.itemId).where(sql`${t.status} = 'active'`),
+  check('item_reorder_rules_figures', sql`${t.reorderLevel} > 0 and ${t.reorderQty} > 0 and ${t.leadTimeDays} between 0 and 365 and ${t.status} in ('active', 'deleted')`),
+  foreignKey({ name: 'item_reorder_rules_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'item_reorder_rules_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);

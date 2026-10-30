@@ -2,7 +2,7 @@
  * Platform version of scenarios/inventory/02: an advance-purchase MR (no Job Card; bought ahead, with its purpose)
  * buys its full quantity even with free stock on hand and reserves nothing; every line held first, decided later;
  * a Job Card MR made afterwards takes the free stock. Stock: 800 free sheets of the paper before the MR.
- * The platform keeps the purpose as text (no purpose category); a Sales Order MR is not one of its MR types.
+ * The purpose has its category and text, as the current app; a Sales Order MR is not one of the platform's MR types.
  */
 import {
   PAPER, day, masters, adjust, paperStock, freeStock, mrPath, getMr, decide, reviewSummary, sendForRfq, planOf, planLine,
@@ -17,23 +17,24 @@ export const run = async (t) => {
   const paper = (quantity) => ({ itemId: m.paper.id, quantity });
   const cyan = (quantity) => ({ itemId: m.ink['Process Cyan'].id, quantity });
   const header = { plantId: t.session.org.plantId, requiredBy: day(10) };
-  // The platform keeps the purpose as text only (the current app: a category and a text)
+  // A purpose category and its text, as the current app
   const purpose = 'the mill raises its price next month';
+  const purposeCategory = 'price_increase';
   const make = (body) => t.api.post('/material-requisitions', { ...header, ...body });
 
   // Refused: no purpose, a Sales Order MR (the factory buys after the Job Card), a past date, the same item twice
   t.fact('refusedAtCreate', {
     noPurpose: answer(await make({ mrType: 'advance', lines: [paper(1000)] })),
     salesOrder: answer(await make({ mrType: 'sales_order', lines: [paper(1000)] })),
-    pastRequiredDate: answer(await make({ mrType: 'advance', purpose, requiredBy: day(-1), lines: [paper(1000)] })),
-    sameItemTwice: answer(await make({ mrType: 'advance', purpose, lines: [paper(1000), paper(5)] })),
+    pastRequiredDate: answer(await make({ mrType: 'advance', purposeCategory, purpose, requiredBy: day(-1), lines: [paper(1000)] })),
+    sameItemTwice: answer(await make({ mrType: 'advance', purposeCategory, purpose, lines: [paper(1000), paper(5)] })),
   });
 
-  const made = await make({ mrType: 'advance', purpose, lines: [paper(1000), cyan(5)] });
+  const made = await make({ mrType: 'advance', purposeCategory, purpose, lines: [paper(1000), cyan(5)] });
   const mr = await getMr(t, made.body.data);
-  // origin: the platform's MR type; purpose category: none on the platform; HSN: not on the platform's MR line
+  // origin: the platform's MR type; the purpose category and each line's HSN (from the item master) as the current app
   t.fact('created', {
-    answer: answer(made), ...mrState(mr), origin: mr.mrType, purpose: null,
+    answer: answer(made), ...mrState(mr), origin: mr.mrType, purpose: mr.purposeCategory ?? null,
     lines: mr.lines.map((l) => ({ item: l.itemName, qty: l.quantity, unit: l.uom, hsn: l.hsnCode || null })),
   });
 

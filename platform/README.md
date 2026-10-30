@@ -125,6 +125,22 @@ held lines decided later); the figures each decision was made on frozen with it;
 sent when stock covers it); issued against their reservations. Change history and business events keep the order
 they happened in.
 
+Low stock and MR additions built (owner decisions of 2026-10-26, as the current app): an advance purchase says why it
+is bought ahead (price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, or other with its text)
+while setting mr.advance_purchase_purpose_required is on (the default); each MR line keeps its item's HSN code of the
+moment it was made; the same item + specification twice (spaces and case aside) refused on create, edit and submit;
+the requester accepts a rejected line of an approved MR (it stops waiting for them, never decided or bought again on
+that MR; materialRequisition_update). Reorder levels: one per item for the whole company (level, quantity, lead time
+0–365 days), set with the company's stock_update right, seen by its stock readers, removed with their history.
+Projected stock per company = usable stock + open PO lines (drafts too) + open RFQ lines + what MRs will still buy
+(advance and re-order lines, approved job lines short of stock) − what approved job lines need (held ones too); job
+MRs waiting for approval shown, not subtracted; the documents behind each figure; frozen with every review decision
+(atReview.projected / projection, without that MR) and shown live on the MR page. The low-stock list (at or below the
+level, furthest below first, what to buy: the reorder quantity, more when even that leaves it at or below the level),
+its count by severity for the dashboard badge (no emails), and ONE draft advance-purchase MR made from the items ticked
+(purpose reorder_level, required by today + the longest lead time), reviewed like any MR; one at a time per item. An
+advance or re-order line whose goods are received is not bought again.
+
 Money and RFQs built: the GST engine ported line for line from the current app and checked against it on 600 random
 documents (same rupees and paise). RFQs made from MR lines sent for RFQ (never more than still needed; the MR's "to
 RFQ" counts open RFQs, so a need is never asked twice); one set of payment terms per RFQ, copied into each quote;

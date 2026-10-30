@@ -21,6 +21,10 @@ export const materialRequisitions = pgTable('material_requisitions', {
   mrType: text('mr_type').notNull(),
   // The job it is for (any registered document: a Job Card once that module exists)
   jobDocId: uuid('job_doc_id'),
+  // An advance purchase's reason (the current app's purpose.category): price_increase / bulk_discount / safety_stock /
+  // long_lead_time / reorder_level (made from the low-stock list) / other (said in purpose)
+  purposeCategory: text('purpose_category'),
+  // Free text: the purpose note of an advance purchase, why a supplementary or re-order MR was raised
   purpose: text('purpose'),
   requiredBy: date('required_by'),
   remarks: text('remarks'),
@@ -53,13 +57,19 @@ export const mrLines = pgTable('mr_lines', {
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   entryQuantity: numeric('entry_quantity', { precision: 18, scale: 3 }).notNull(),
   entryUom: text('entry_uom').notNull(),
+  // The item's HSN code when the line was made (point in time: a later change on the item master leaves it)
+  hsnCode: text('hsn_code'),
   // pending / approved / held / rejected
   decision: text('decision').notNull().default('pending'),
   approvedQty: numeric('approved_qty', { precision: 18, scale: 3 }),
   decisionReason: text('decision_reason'),
   decidedBy: uuid('decided_by'),
   decidedAt: timestamp('decided_at', { withTimezone: true }),
-  // { available, toRfq, at }: the figures the decision was made on (they never change afterwards)
+  // A rejected line the requester accepted (the current app's rejectionAccepted): no longer waiting for them
+  rejectionAcceptedBy: uuid('rejection_accepted_by'),
+  rejectionAcceptedAt: timestamp('rejection_accepted_at', { withTimezone: true }),
+  // { available, toRfq, at, projected, projection }: the figures the decision was made on (they never change
+  // afterwards); projection: the item's projected stock without this MR at that moment (stock unit)
   atReview: jsonb('at_review'),
   issuedQty: numeric('issued_qty', { precision: 18, scale: 3 }).notNull().default('0'),
   // No longer read or written: what a re-order covers is derived from the re-order MR lines (parentLineId)

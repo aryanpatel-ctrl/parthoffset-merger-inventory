@@ -1,7 +1,9 @@
 /**
  * MRs on the database, with real users: making and editing, reservations (oldest job first, advance MRs reserve
  * nothing, only usable stock counts), line-by-line review with frozen figures, held lines decided later, send for
- * RFQ, cancel, issue against the line's own reservation, and outflows refused beyond free stock.
+ * RFQ, cancel, issue against the line's own reservation, and outflows refused beyond free stock; an advance
+ * purchase's purpose, the HSN code of each line, the same item twice, a rejection accepted by the requester, and the
+ * projected stock frozen with each decision.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -14,9 +16,10 @@ import { DocumentService } from '../src/core/documents/documents.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
-import { MrInput, MrService } from '../src/modules/inventory/mr.service';
+import { MrInput, MrService, PURPOSE_REQUIRED } from '../src/modules/inventory/mr.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { startApp } from './helpers';
@@ -66,7 +69,7 @@ beforeEach(async () => {
       store: (await loc(ahd.id, 'STORE', 'Main store')).id, floor: (await loc(ahd.id, 'FLOOR', 'Press floor', 'production')).id,
       qc: (await loc(ahd.id, 'QC', 'QC area', 'quarantine')).id, scrap: (await loc(ahd.id, 'SCRAP', 'Scrap yard', 'scrap')).id,
       vapiStore: (await loc(vapi.id, 'STORE', 'Vapi store')).id,
-      paper: (await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id,
+      paper: (await items.create(ctx, { itemType: 'paper', hsnCode: '4810', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id,
       ink: (await items.create(ctx, { itemType: 'ink', name: 'Process Cyan' })).id,
     };
   });
@@ -104,7 +107,7 @@ describe('making and editing an MR', () => {
     expect(flow.map((f) => [f.docType, f.relation])).toEqual([['MR', 'material_for']]);
 
     expect(await refusal(raise({ lines: [paperLine(10)] }))).toBe('A job MR is for a job: which one?');
-    expect(await refusal(raise({ mrType: 'advance', lines: [paperLine(10)] }))).toBe('An advance purchase needs its purpose');
+    expect(await refusal(raise({ mrType: 'advance', lines: [paperLine(10)] }))).toBe('An advance purchase needs its purpose: why is it bought ahead? (price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, other)');
     expect(await refusal(raise({ jobDocId: jobId, lines: [paperLine(10), paperLine(20)] }))).toBe('Line 2 repeats line 1 (same item and specification): change the quantity there instead');
     // The same item with another specification is a different line
     expect((await raise({ jobDocId: jobId, lines: [paperLine(10, { specification: '23x36' }), paperLine(20, { specification: '20x30' })] })).lines).toHaveLength(2);
@@ -142,7 +145,7 @@ describe('reservations', () => {
     const b = await raise({ jobDocId: await job(), requiredBy: day(3), lines: [paperLine(700)] });
     const c = await raise({ jobDocId: await job(), lines: [paperLine(200)] });
     const held = await raise({ jobDocId: await job(), requiredBy: day(1), lines: [paperLine(100)] });
-    const adv = await raise({ mrType: 'advance', purpose: 'bulk rate this month', lines: [paperLine(500)] });
+    const adv = await raise({ mrType: 'advance', purposeCategory: 'bulk_discount', purpose: 'bulk rate this month', lines: [paperLine(500)] });
     for (const mr of [a, b, c, held, adv]) await submit(mr.id);
     const draft = await raise({ jobDocId: await job(), lines: [paperLine(50)] });
     // Submitted, not approved yet: nothing reserved
@@ -272,5 +275,125 @@ describe('API and rights by plant', () => {
     expect((await api(`/${made.body.data.id}/submit`, {})).body.data.status).toBe('pending_approval');
     const vapi = await api('', { mrType: 'job', plantId: t.vapi, jobDocId: jobId, lines: [{ itemId: t.paper, quantity: 10 }] });
     expect([vapi.status, vapi.body.message]).toEqual([403, 'You do not have the right to raise an MR for this company / plant (materialRequisition_create)']);
+  });
+});
+
+describe('purpose, HSN and the same item twice', () => {
+  test('an advance purchase says why (a category; "other" with its text) while the plant\'s setting is on; only an advance purchase has one; changed while a draft, in its history', async () => {
+    const advance = (extra: Partial<MrInput>) => raise({ mrType: 'advance', lines: [paperLine(100)], ...extra });
+    expect(await refusal(advance({ purposeCategory: 'cheap' }))).toBe('The purpose category is one of: price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, other');
+    expect(await refusal(advance({ purposeCategory: 'other' }))).toBe('Purpose "other": say what it is in the purpose');
+    expect(await refusal(raise({ jobDocId: await job(), purposeCategory: 'bulk_discount', lines: [paperLine(1)] }))).toBe('Only an advance purchase has a purpose category');
+    const mr = await advance({ purposeCategory: 'other', purpose: 'trial run for a new client' });
+    expect([mr.purposeCategory, mr.purpose]).toEqual(['other', 'trial run for a new client']);
+    const edited = await inT((ctx) => mrs.update(ctx, mr.id, { purposeCategory: 'price_increase', purpose: 'mill price rise from 1 Nov' }), 'ravi');
+    expect([edited.purposeCategory, edited.purpose]).toEqual(['price_increase', 'mill price rise from 1 Nov']);
+    const change = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [mr.id])).rows[0].changes;
+    expect(change).toEqual([{ field: 'purposeCategory', from: 'other', to: 'price_increase' }, { field: 'purpose', from: 'trial run for a new client', to: 'mill price rise from 1 Nov' }]);
+    expect(await refusal(inT((ctx) => mrs.update(ctx, mr.id, { purposeCategory: null })))).toMatch(/^An advance purchase needs its purpose/);
+
+    // The setting off at Ahmedabad: no purpose needed there; Vapi still needs one
+    await inT((ctx) => app.get(SettingsService).set(ctx, PURPOSE_REQUIRED, false, { plantId: t.ahd }));
+    expect((await advance({})).purposeCategory).toBeNull();
+    expect(await refusal(raise({ mrType: 'advance', plantId: t.vapi, lines: [paperLine(1)] }))).toMatch(/^An advance purchase needs its purpose/);
+  });
+
+  test('each line keeps its item\'s HSN code of the moment it was made: a line kept by its id keeps it, a new line (or another item) takes the item\'s', async () => {
+    const items = app.get(ItemsService);
+    const mr = await raise({ jobDocId: await job(), lines: [paperLine(100), { itemId: t.ink, quantity: 2 }] });
+    expect(mr.lines.map((l) => l.hsnCode)).toEqual(['4810', null]);
+    await inT((ctx) => items.update(ctx, t.paper, { hsnCode: '48101900' }));
+    await inT((ctx) => items.update(ctx, t.ink, { hsnCode: '3215' }));
+    expect((await inT((ctx) => mrs.get(ctx, mr.id))).lines.map((l) => l.hsnCode)).toEqual(['4810', null]);
+    const edited = await inT((ctx) => mrs.update(ctx, mr.id, { lines: [paperLine(120, { id: mr.lines[0].id }), { itemId: t.ink, quantity: 3 }] }));
+    expect(edited.lines.map((l) => [l.quantity, l.hsnCode])).toEqual([[120, '4810'], [3, '3215']]);
+    const swapped = await inT((ctx) => mrs.update(ctx, mr.id, { lines: [{ id: edited.lines[0].id, itemId: t.ink, quantity: 1 }] }));
+    expect(swapped.lines.map((l) => [l.id, l.hsnCode])).toEqual([[edited.lines[0].id, '3215']]);
+  });
+
+  test('the same item + specification twice is refused on create, edit and submit, spaces and case aside', async () => {
+    const jobId = await job();
+    const repeat = 'Line 2 repeats line 1 (same item and specification): change the quantity there instead';
+    expect(await refusal(raise({ jobDocId: jobId, lines: [paperLine(10, { specification: 'Spare' }), paperLine(5, { specification: '  spare ' })] }))).toBe(repeat);
+    const mr = await raise({ jobDocId: jobId, lines: [paperLine(10, { specification: 'Spare' })] });
+    expect(await refusal(inT((ctx) => mrs.update(ctx, mr.id, { lines: [paperLine(10, { id: mr.lines[0].id, specification: 'Spare' }), paperLine(3, { specification: 'SPARE' })] })))).toBe(repeat);
+    // A line saved another way (the database's own index compares the text exactly): refused at submit
+    await owner.query(`insert into mr_lines (tenant_id, mr_id, line_no, item_id, specification, quantity, entry_quantity, entry_uom) values ($1, $2, 2, $3, 'spare', 4, 4, 'Sheets')`, [t.tenantId, mr.id, t.paper]);
+    expect(await refusal(submit(mr.id))).toBe(repeat);
+    expect((await inT((ctx) => mrs.get(ctx, mr.id))).status).toBe('draft');
+  });
+});
+
+describe('accepting a rejected line', () => {
+  const accept = (id: string, lineIds: string[], by = 'ravi') => inT((ctx) => mrs.acceptRejection(ctx, id, lineIds), by);
+
+  test('the requester accepts a rejected line of an approved MR: it stops waiting for them, once, with its history; it needs nothing and is never decided again', async () => {
+    await stock(500);
+    const mr = await raise({ jobDocId: await job(), lines: [paperLine(200), { itemId: t.ink, quantity: 2 }] });
+    await submit(mr.id);
+    const [paper, ink] = mr.lines.map((l) => l.id);
+    const reviewed = await review(mr.id, [{ lineId: paper, decision: 'approve' }, { lineId: ink, decision: 'reject', reason: 'ink in stock at the press' }]);
+    expect([reviewed.status, reviewed.rejectedOpen, reviewed.lines.map((l) => l.rejectionOpen)]).toEqual(['approved', 1, [false, true]]);
+    expect(await refusal(accept(mr.id, [paper]))).toBe('Line 1 (Art Card - 300 GSM - ITC) is not a rejected line waiting for you');
+
+    const done = await accept(mr.id, [ink]);
+    expect([done.status, done.rejectedOpen, done.lines[1].decision, done.lines[1].rejectionOpen, done.lines[1].rejectionAcceptedBy]).toEqual(['approved', 0, 'rejected', false, t.users.ravi.id]);
+    expect(done.lines[1].rejectionAcceptedAt).toBeInstanceOf(Date);
+    const last = (await owner.query(`select action, changes, reason, user_id from change_log where doc_id = $1 order by seq desc limit 1`, [mr.id])).rows[0];
+    expect(last).toEqual({ action: 'update', changes: [{ field: 'line 2', from: 'rejected', to: 'rejection accepted' }], reason: 'Rejection accepted: Process Cyan', user_id: t.users.ravi.id });
+    expect(await refusal(accept(mr.id, [ink]))).toBe('Line 2 (Process Cyan) is not a rejected line waiting for you');
+    expect(await refusal(review(mr.id, [{ lineId: ink, decision: 'approve' }]))).toBe('Line 2 is already rejected');
+    expect((await figures(mr.id))[1]).toMatchObject({ stillToIssue: 0, toRfq: 0 });
+    // Everything approved issued: fulfilled
+    const issued = await inT(async (ctx) => mrs.issue(ctx, { mrId: mr.id, lineId: paper, storageLocationId: t.store, quantity: 200 }, await who('ravi')), 'ravi');
+    expect(issued.mr.status).toBe('fulfilled');
+  });
+
+  test('only on an approved, open MR; an open rejection does not hold the MR from being fulfilled (nothing waits then); over the API with the MR update right', async () => {
+    await stock(100);
+    const all = await raise({ jobDocId: await job(), lines: [paperLine(10)] });
+    await submit(all.id);
+    await review(all.id, [{ lineId: all.lines[0].id, decision: 'reject', reason: 'job dropped' }]);
+    expect(await refusal(accept(all.id, [all.lines[0].id]))).toBe(`${all.number} is rejected: a rejection is accepted on an approved, open MR (a rejected MR is edited and submitted again)`);
+
+    const mr = await raise({ jobDocId: await job(), lines: [paperLine(50), { itemId: t.ink, quantity: 1 }] });
+    await submit(mr.id);
+    await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'approve' }, { lineId: mr.lines[1].id, decision: 'reject', reason: 'not this job' }]);
+    const api = (path: string, body: object, as = 'ravi') => http().post(`/admin/material-requisitions/${mr.id}${path}`).send(body).set('Authorization', `Bearer ${t.users[as].token}`);
+    const refused = await api('/accept-rejection', { lineIds: [mr.lines[1].id] }, 'meena');
+    expect([refused.status, refused.body.message]).toEqual([403, 'You do not have the right to do this (materialRequisition_update)']);
+    const accepted = await api('/accept-rejection', { lineIds: [mr.lines[1].id] });
+    expect(accepted.body).toMatchObject({ status: true, message: 'Rejection accepted', data: { rejectedOpen: 0, lines: [{ rejectionOpen: false }, { rejectionOpen: false, decision: 'rejected' }] } });
+
+    const open = await raise({ jobDocId: await job(), lines: [paperLine(50), { itemId: t.ink, quantity: 1 }] });
+    await submit(open.id);
+    await review(open.id, [{ lineId: open.lines[0].id, decision: 'approve' }, { lineId: open.lines[1].id, decision: 'reject', reason: 'not this job' }]);
+    const issued = await inT(async (ctx) => mrs.issue(ctx, { mrId: open.id, lineId: open.lines[0].id, storageLocationId: t.store, quantity: 50 }, await who('ravi')), 'ravi');
+    expect([issued.mr.status, issued.mr.rejectedOpen]).toEqual(['fulfilled', 0]);
+    expect(await refusal(accept(open.id, [open.lines[1].id]))).toMatch(/is fulfilled: a rejection is accepted on an approved, open MR/);
+  });
+});
+
+describe('projected stock at review', () => {
+  test('each decision keeps its item\'s projected stock without this MR as it was then; the MR page shows it live', async () => {
+    await stock(1000);
+    const other = await raise({ jobDocId: await job(), lines: [paperLine(300)] });
+    await submit(other.id);
+    await review(other.id, [{ lineId: other.lines[0].id, decision: 'approve' }]);
+    await raise({ mrType: 'advance', purposeCategory: 'bulk_discount', lines: [paperLine(500)] });
+    const mr = await raise({ jobDocId: await job(), lines: [paperLine(400), { itemId: t.ink, quantity: 2 }] });
+    await submit(mr.id);
+    const decided = await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'approve' }, { lineId: mr.lines[1].id, decision: 'hold' }]);
+    // 1000 on hand + 500 the advance MR still buys − 300 the other job needs (this MR left out)
+    const paperThen = { onHand: 1000, heldForMrs: 300, freeNow: 700, onOrder: 0, inRfq: 0, requested: 500, wanted: 300, waiting: 0, projected: 1200 };
+    expect(decided.lines[0].atReview).toMatchObject({ projected: 1200, projection: paperThen });
+    // The held line keeps the figures it was held on, projected too
+    expect(decided.lines[1].atReview).toMatchObject({ projected: 0, projection: { onHand: 0, projected: 0 } });
+
+    await stock(200);
+    const page = await http().get(`/admin/material-requisitions/${mr.id}`).set('Authorization', `Bearer ${t.users.ravi.token}`);
+    expect(page.body.data.lines[0].atReview).toMatchObject({ projected: 1200, projection: paperThen });
+    expect(page.body.data.lines[0].projected).toMatchObject({ onHand: 1200, heldForMrs: 700, requested: 500, wanted: 300, projected: 1400 });
+    expect(page.body.data.lines[0].projected.docs.wanted).toEqual([{ docId: other.id, number: other.number, qty: 300 }]);
   });
 });

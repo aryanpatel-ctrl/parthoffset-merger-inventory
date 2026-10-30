@@ -5,10 +5,13 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { MastersModule } from '../masters/masters.module';
 import { InventoryController } from './inventory.controller';
-import { MR, MrService } from './mr.service';
+import { MR, MrService, PURPOSE_REQUIRED } from './mr.service';
 import { MrController } from './mr.controller';
 import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
+import { ProjectedStockService } from './projected-stock.service';
+import { ReorderController } from './reorder.controller';
+import { ReorderService } from './reorder.service';
 import { QT, RFQ, RfqService } from './rfq.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
@@ -24,17 +27,18 @@ import { GRN, GrnService } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 
 /**
- * Inventory: the stock ledger (material documents, balances, valuation), reservations, material requisitions, buying
+ * Inventory: the stock ledger (material documents, balances, valuation), reservations, projected stock and reorder
+ * levels (the low-stock list), material requisitions, buying
  * (RFQs, quotation reviews, POs) and receiving (GRNs, QC, purchase returns, debit notes)
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  controllers: [InventoryController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
-    StockLedgerService, ReservationService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
+    StockLedgerService, ReservationService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
     PurchaseReturnService, DebitNoteService,
   ],
-  exports: [StockLedgerService, ReservationService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  exports: [StockLedgerService, ReservationService, ProjectedStockService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -45,6 +49,9 @@ export class InventoryModule implements OnModuleInit {
     });
     this.settings.define({ key: VALUE_INCLUDES_CHARGES, label: 'Stock is valued with the PO\'s freight, packing and other charges', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({
+      key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
     this.settings.define({
       key: QUOTE_LINK_GRACE_DAYS, label: 'A supplier\'s quote link works this many days after the RFQ\'s quote deadline (read-only after the deadline)', schema: z.number().int().min(0).max(365), default: 30, scopes: ['tenant', 'company'],
     });

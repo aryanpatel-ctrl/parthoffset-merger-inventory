@@ -3,9 +3,9 @@ import { sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 
 /** RFQ statuses whose lines still count as "in RFQ" for their MR lines */
-const OPEN_RFQ = ['draft', 'sent', 'sent_for_review'];
+export const OPEN_RFQ = ['draft', 'sent', 'sent_for_review'];
 /** PO statuses whose lines still count as "on order" (drafts included, as agreed for projected stock) */
-const OPEN_PO = ['draft', 'sent', 'partially_received'];
+export const OPEN_PO = ['draft', 'sent', 'partially_received'];
 /** Re-order MR statuses that cover nothing of their original line */
 export const CLOSED_REORDER = ['cancelled', 'rejected'];
 
@@ -33,6 +33,54 @@ export class ProcurementQuantitiesService {
       where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
       group by l.mr_line_id`);
     return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+  }
+
+  /** MR line → quantity received on its PO lines (stock units), on POs not cancelled */
+  async received(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>> {
+    if (!mrLineIds.length) return new Map();
+    const res = await ctx.tx.execute<{ mr_line_id: string; q: string }>(sql`
+      select l.mr_line_id, sum(l.received_stock) as q from po_lines l join documents d on d.id = l.po_id
+      where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled'
+      group by l.mr_line_id`);
+    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+  }
+
+  /**
+   * MR line → quantity ordered for it (stock units): its PO lines on POs not cancelled, received included, less what
+   * was closed short (an advance purchase's goods, once received, are free stock: they are not bought again)
+   */
+  async ordered(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>> {
+    if (!mrLineIds.length) return new Map();
+    const res = await ctx.tx.execute<{ mr_line_id: string; q: string }>(sql`
+      select l.mr_line_id, sum(greatest(0, l.quantity_stock - l.closed_short_stock)) as q from po_lines l join documents d on d.id = l.po_id
+      where l.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and l.status <> 'cancelled'
+      group by l.mr_line_id`);
+    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+  }
+
+  /**
+   * Per item, what the company's open POs still have to deliver (drafts included), by PO: [{ itemId, docId, number, q }]
+   * (a draft PO has no number yet)
+   */
+  async onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) {
+    if (!itemIds.length) return [];
+    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string }>(sql`
+      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q
+      from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
+      where p.company_id = ${companyId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
+      group by l.item_id, d.id, d.number order by d.number nulls last, d.id`);
+    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Number(r.q) }));
+  }
+
+  /** Per item, what the company's open RFQs ask, by RFQ: [{ itemId, docId, number, q }] */
+  async inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]) {
+    if (!itemIds.length) return [];
+    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string; q: string }>(sql`
+      select l.item_id, d.id as doc_id, d.number, sum(l.quantity) as q
+      from rfq_lines l join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id
+      where r.company_id = ${companyId} and l.item_id in ${itemIds} and d.status in ${OPEN_RFQ}
+      group by l.item_id, d.id, d.number order by d.number, d.id`);
+    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number, q: Number(r.q) }));
   }
 
   /**
