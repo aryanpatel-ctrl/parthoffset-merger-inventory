@@ -323,6 +323,20 @@
       "when": 1793381015198,
       "tag": "0045_dispatch_shipping_labels_notifications_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1793382573576,
+      "tag": "0046_job_sheet_pending_closures",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1793382574637,
+      "tag": "0047_job_sheet_pending_closures_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

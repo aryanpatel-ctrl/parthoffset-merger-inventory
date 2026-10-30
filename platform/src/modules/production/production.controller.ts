@@ -4,10 +4,8 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { JobCardInput, JobCardService } from './job-card.service';
-import { JobSheetInput, JobSheetService } from './job-sheet.service';
-
-type ListQuery = { q?: string; status?: string; page?: string; limit?: string };
+import { JobCardInput, JobCardListQuery, JobCardService } from './job-card.service';
+import { JobSheetInput, JobSheetListQuery, JobSheetService } from './job-sheet.service';
 
 /** The current app's rights: jobSheetPreparation_* for Job Sheets, jobcardgenerate_* for Job Cards; cancel is the _delete right */
 const SHEET = 'jobSheetPreparation';
@@ -44,9 +42,11 @@ export class JobSheetController extends Base {
     }));
   }
 
+  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId, orderId, artworkId */
+  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
   @RequirePermission(`${SHEET}_read`)
-  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+  async list(@Auth() who: Principal, @Query() query: JobSheetListQuery) {
     return ok('Job Sheets', await this.run(who, (ctx) => this.sheets.list(ctx, query)));
   }
 
@@ -104,9 +104,11 @@ export class JobCardController extends Base {
     }));
   }
 
+  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId, jobSheetId */
+  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
   @RequirePermission(`${CARD}_read`)
-  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+  async list(@Auth() who: Principal, @Query() query: JobCardListQuery) {
     return ok('Job Cards', await this.run(who, (ctx) => this.cards.list(ctx, query)));
   }
 

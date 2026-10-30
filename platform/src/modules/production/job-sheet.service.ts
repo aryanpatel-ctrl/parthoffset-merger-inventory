@@ -1,20 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobSheetBatches, jobSheetRows, jobSheets, plants } from '../../db/schema';
+import { documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
-import { checkProduction, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, SOB_TYPE } from './production-types';
 
@@ -53,6 +55,9 @@ type RowValue = {
   batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
 };
 
+/** The Job Sheet list's filters (the current app's Job Sheet report's) */
+export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string };
+
 /**
  * Job Sheets (doc type JS, JS-{YYYY}-{####}): the production plan that puts one or more artworks (orders, through
  * their SOBs and ArtWorks) on one paper and sheet size. Pending while it is planned (edited), complete once every
@@ -70,6 +75,7 @@ export class JobSheetService {
     private readonly orders: OrdersService,
     private readonly sobs: SobService,
     private readonly hooks: JobSheetHooks,
+    private readonly outbox: OutboxService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
@@ -104,6 +110,14 @@ export class JobSheetService {
     return { rows, batchesOf: (batchId: string) => batches.filter((b) => b.batchId === batchId) };
   }
 
+  /** What was closed by hand of an order ("Set to 0"): of the order (not in batches) and of each of its batches, signed */
+  private async closedOf(ctx: Ctx, orderId: string) {
+    const rows = await ctx.tx.select({ batchId: jobSheetPendingClosures.batchId, pendingQty: jobSheetPendingClosures.pendingQty }).from(jobSheetPendingClosures)
+      .where(eq(jobSheetPendingClosures.orderId, orderId));
+    const sum = (list: typeof rows) => list.reduce((t, r) => t + r.pendingQty, 0);
+    return { order: sum(rows.filter((r) => !r.batchId)), batchOf: (batchId: string | null) => (batchId ? sum(rows.filter((r) => r.batchId === batchId)) : 0) };
+  }
+
   /** The rows as they will be stored, each checked against its ArtWork, SOB and order, and what is still pending */
   private async rowValues(ctx: Ctx, sheet: { id: string | null; plantId: string }, input: JobSheetRowInput[] | undefined): Promise<RowValue[]> {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A Job Sheet needs at least one artwork (rows)', 422);
@@ -130,6 +144,7 @@ export class JobSheetService {
       seenOrders.set(order.id, i + 1);
       const what = `${at} (${aw.label})`;
       const elsewhere = await this.plannedElsewhere(ctx, order.id, sheet.id);
+      const closed = await this.closedOf(ctx, order.id);
       if (order.batchRequired) {
         if (r.ups !== undefined || r.productionQty !== undefined) throw new DomainError(`${what}: ${order.number} is in batches: give the UPS and production of each batch`, 422);
         if (!Array.isArray(r.batches) || !r.batches.length) throw new DomainError(`${what}: ${order.number} is in batches: plan at least one of them`, 422);
@@ -143,7 +158,7 @@ export class JobSheetService {
           const label = `${what}, batch ${batch.name}`;
           return {
             batchId, batchName: batch.name, ups: positiveWhole(b.ups, `${label}: the UPS`, UPS_MAX),
-            productionQty: checkProduction(b.productionQty, pendingOf(batch.quantity, elsewhere.batchesOf(batchId)), maxOver, label),
+            productionQty: checkProduction(b.productionQty, pendingOf(batch.quantity, elsewhere.batchesOf(batchId), closed.batchOf(batchId)), maxOver, label, closed.batchOf(batchId) !== 0),
           };
         });
         out.push({ artworkId, sobId: sob.id, orderId: order.id, ups: batches.reduce((t, b) => t + b.ups, 0), productionQty: batches.reduce((t, b) => t + b.productionQty, 0), batches });
@@ -151,7 +166,7 @@ export class JobSheetService {
         if (Array.isArray(r.batches) && r.batches.length) throw new DomainError(`${what}: ${order.number} is not in batches`, 422);
         out.push({
           artworkId, sobId: sob.id, orderId: order.id, ups: positiveWhole(r.ups, `${what}: the UPS`, UPS_MAX),
-          productionQty: checkProduction(r.productionQty, pendingOf(order.quantity, elsewhere.rows), maxOver, what), batches: [],
+          productionQty: checkProduction(r.productionQty, pendingOf(order.quantity, elsewhere.rows, closed.order), maxOver, what, closed.order !== 0), batches: [],
         });
       }
     }
@@ -354,6 +369,59 @@ export class JobSheetService {
     if (removed.length) await ctx.tx.update(jobSheetBatches).set({ batchId: null }).where(inArray(jobSheetBatches.batchId, removed));
   }
 
+  /**
+   * Set to 0 (the current app's Pending Qty report, by hand, with a reason): what is left of an order, or of one of its
+   * batches, is closed on its latest Job Sheet that is not cancelled. A shortfall is closed short (nothing more to
+   * plan), an excess written off; recorded on the sheet's change log and announced (JS.pending_closed). The order is
+   * locked: two closes, or a close and a quantity change, are taken one at a time. `expectedPendingQty`: the pending
+   * the person saw, which must still be it.
+   */
+  async closePending(ctx: Ctx, input: { jobSheetId?: string; orderId?: string; batchId?: string | null; reason?: unknown; expectedPendingQty?: unknown }) {
+    const sheetId = idOf(input.jobSheetId, 'Job Sheet');
+    const orderId = idOf(input.orderId, 'order');
+    // The order first, then the sheet: the order of an Update Quantity (order, then its sheets), so the two never deadlock
+    await ctx.tx.execute(sql`select id from orders_received where id = ${orderId} for update`);
+    const sheet = await this.locked(ctx, sheetId);
+    if (sheet.status === 'cancelled') throw new DomainError(`${sheet.number} is cancelled: close the pending on the order's latest Job Sheet`, 409);
+    const row = sheet.rows.find((r) => r.orderId === orderId);
+    if (!row) throw new DomainError(`${sheet.number} does not plan that order`, 422);
+    const order = await this.orders.get(ctx, orderId);
+    if (order.status === 'cancelled') throw new DomainError(`${order.number} is cancelled`, 409);
+    const reason = closeReasonOf(input.reason);
+    let batch: { id: string; name: string; quantity: number } | null = null;
+    if (order.batchRequired) {
+      if (!input.batchId) throw new DomainError(`${order.number} is in batches: which batch's pending is set to 0? (batchId)`, 422);
+      batch = order.batches.find((b) => b.id === input.batchId) ?? null;
+      if (!batch || !row.batches.some((b) => b.batchId === input.batchId)) throw new DomainError(`That batch of ${order.number} is not planned on ${sheet.number}`, 422);
+    } else if (input.batchId) {
+      throw new DomainError(`${order.number} is not in batches`, 422);
+    }
+    const what = `${order.number}${batch ? `, batch ${batch.name}` : ''}`;
+    // Only on its latest Job Sheet (the current app shows Set to 0 on the latest entry only)
+    const latest = await ctx.tx.select({ id: jobSheetRows.sheetId, number: documents.number }).from(jobSheetRows)
+      .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId))
+      .where(and(eq(jobSheetRows.orderId, orderId), ne(documents.status, 'cancelled'),
+        batch ? sql`exists (select 1 from job_sheet_batches b where b.row_id = ${jobSheetRows.id} and b.batch_id = ${batch.id})` : undefined))
+      .orderBy(desc(documents.createdAt), desc(documents.number)).limit(1);
+    if (latest[0] && latest[0].id !== sheet.id) throw new DomainError(`Set the pending of ${what} to 0 on ${latest[0].number}, its latest Job Sheet`, 409);
+    const planned = await this.plannedElsewhere(ctx, orderId, null);
+    const closed = await this.closedOf(ctx, orderId);
+    const quantity = batch ? batch.quantity : order.quantity;
+    const lines = batch ? planned.batchesOf(batch.id) : planned.rows;
+    const pendingQty = closingOf(remainingOf(quantity, lines, batch ? closed.batchOf(batch.id) : closed.order), what, input.expectedPendingQty);
+    const [closure] = await ctx.tx.insert(jobSheetPendingClosures).values({
+      tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, sheetId: sheet.id, orderId, batchId: batch?.id ?? null, batchName: batch?.name ?? null,
+      orderQty: quantity, producedQty: producedOf(lines), pendingQty, reason, closedBy: ctx.userId,
+    }).returning();
+    await this.audit.record(ctx, { docType: JS, docId: sheet.id, action: 'update', changes: [{ field: `pending ${what}`, from: pendingQty, to: 0 }], reason });
+    await this.outbox.publish(ctx, {
+      type: `${JS}.pending_closed`, docType: JS, docId: sheet.id,
+      payload: { number: sheet.number, orderId, orderNumber: order.number, batchId: batch?.id ?? null, batchName: batch?.name ?? null, pendingQty, reason },
+    });
+    const { tenantId: _t, ...rest } = closure;
+    return { closure: rest, sheet: await this.get(ctx, sheet.id) };
+  }
+
   /** The sheet with its rows; each row with its ArtWork, SOB and order now, and what of the order is still pending */
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
@@ -370,17 +438,19 @@ export class JobSheetService {
       // Pending after every sheet not cancelled, this one included (what is left to plan)
       const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty };
       const elsewhere = await this.plannedElsewhere(ctx, r.orderId, id);
+      const closed = await this.closedOf(ctx, r.orderId);
       out.push({
         id: r.id, lineNo: r.lineNo, artworkId: r.artworkId, artworkNumber: aw.label, artworkStatus: aw.status, sobId: r.sobId, sobNumber: sob.label, orderId: r.orderId,
         orderNumber: order.number as string, clientName: order.clientName, productName: order.productName, orderQuantity: order.quantity,
-        ups: r.ups, productionQty: r.productionQty, completedQty: r.completedQty,
-        pendingQty: pendingOf(order.quantity, [...elsewhere.rows, ...(counts ? [counts] : [])]),
+        ups: r.ups, productionQty: r.productionQty, completedQty: r.completedQty, closedQty: closed.order,
+        pendingQty: pendingOf(order.quantity, [...elsewhere.rows, ...(counts ? [counts] : [])], closed.order),
         batches: lines.filter((b) => b.rowId === r.id).map((b) => {
           const batch = order.batches.find((x) => x.id === b.batchId);
           const mine = doc.status === 'cancelled' ? [] : [{ productionQty: b.productionQty, completedQty: b.completedQty }];
           return {
             id: b.id, lineNo: b.lineNo, batchId: b.batchId, name: batch?.name ?? b.batchName, orderQuantity: batch?.quantity ?? null, ups: b.ups,
-            productionQty: b.productionQty, completedQty: b.completedQty, pendingQty: batch ? pendingOf(batch.quantity, [...(b.batchId ? elsewhere.batchesOf(b.batchId) : []), ...mine]) : 0,
+            productionQty: b.productionQty, completedQty: b.completedQty, closedQty: closed.batchOf(b.batchId),
+            pendingQty: batch ? pendingOf(batch.quantity, [...(b.batchId ? elsewhere.batchesOf(b.batchId) : []), ...mine], closed.batchOf(b.batchId)) : 0,
           };
         }),
       });
@@ -392,11 +462,22 @@ export class JobSheetService {
     };
   }
 
-  async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * The Job Sheets: searched, and filtered as the current app's Job Sheet report (the days they were made on, status:
+   * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
+   */
+  async list(ctx: Ctx, query: JobSheetListQuery) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const orderIds = idsOf(query.orderId, 'order');
+    const artworkIds = idsOf(query.artworkId, 'ArtWork');
     const where = and(
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      oneOf(documents.status, statusesOf(query.status)),
+      oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
+      oneOf(jobSheets.plantId, idsOf(query.plantId, 'plant')),
+      orderIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.order_id in ${orderIds})` : undefined,
+      artworkIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.artwork_id in ${artworkIds})` : undefined,
+      onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
     );
     const rows = await ctx.tx.select({

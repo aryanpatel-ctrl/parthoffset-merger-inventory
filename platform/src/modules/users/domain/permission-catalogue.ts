@@ -103,6 +103,13 @@ export const RIGHTS: RightDef[] = [
   ...rights('Dashboard', [
     ['dashboard_read', "Open the dashboard (each figure also needs its document's own read right)"],
   ]),
+  ...rights('Reports', [
+    ['pendingQty_read', 'See the Pending Qty report'],
+    ['pendingQtyReportUpdated_read', "See the Pending Qty report (the current app's second right for it)"],
+    ['pendingQty_update', 'Set a pending quantity to 0, with a reason'],
+    ['productWiseProgress_read', 'See Product-Wise Progress and the Job Card track'],
+    ['inventoryReport_read', 'See stock aging and stock balance'],
+  ]),
 ];
 
 const BY_KEY = new Map(RIGHTS.map((r) => [r.key, r]));

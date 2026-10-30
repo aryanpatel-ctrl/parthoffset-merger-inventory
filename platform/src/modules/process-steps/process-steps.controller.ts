@@ -8,10 +8,9 @@ import { toolRight } from '../masters/tooling-masters.controller';
 import { idOf } from '../masters/domain/fields';
 import { STEP_KINDS, StepKind, stepKindOf, stepRight } from './domain/process-step-rules';
 import { ProcessStepLinksService, ResponseInput } from './process-step-links.service';
-import { ProcessStepsService, ReviewInput, SendInput, StepEditInput, ToolRegistration } from './process-steps.service';
+import { ProcessStepListQuery, ProcessStepsService, ReviewInput, SendInput, StepEditInput, ToolRegistration } from './process-steps.service';
 
 type Action = 'create' | 'read' | 'update' | 'delete';
-type ListQuery = { kind?: string; status?: string; jobSheetId?: string; q?: string; page?: string; limit?: string };
 
 /**
  * Process steps: made from a Job Sheet per kind, listed, seen (rounds, links, responses, the designer's decisions,
@@ -56,9 +55,14 @@ export class ProcessStepsController {
     return ok(made.notes.length ? `${message}; ${made.notes.join('; ')}` : message, made);
   }
 
-  /** The kinds the user may read (?kind= for one) */
+  /**
+   * The kinds the user may read (?kind= for one): ?q, status (cancelled: the current app's Cancelled Records),
+   * fromDate / toDate (made on), sentFrom / sentTo (first sent: the Die Drawing report's sending date), jobSheetId,
+   * supplierId, artworkId, orderId, plantId
+   */
+  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
-  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+  async list(@Auth() who: Principal, @Query() query: ProcessStepListQuery) {
     const readable = (Object.keys(STEP_KINDS) as StepKind[]).filter((k) => can(who, stepRight(k, 'read')));
     const kinds = query.kind ? [stepKindOf(query.kind)] : readable;
     const missing = kinds.find((k) => !readable.includes(k)) ?? (kinds.length ? null : 'printing_plate');

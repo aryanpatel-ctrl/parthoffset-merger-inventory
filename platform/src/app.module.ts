@@ -13,6 +13,7 @@ import { MastersModule } from './modules/masters/masters.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ProcessStepsModule } from './modules/process-steps/process-steps.module';
 import { ProductionModule } from './modules/production/production.module';
+import { ReportsModule } from './modules/reports/reports.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { TestModeController } from './modules/test-mode/test-mode.controller';
 import { UsersModule } from './modules/users/users.module';
@@ -25,7 +26,7 @@ export class AppModule {
       module: AppModule,
       imports: [
         CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, InventoryModule,
-        ProductionModule, ProcessStepsModule, DispatchModule, DashboardModule, NotificationsModule,
+        ProductionModule, ProcessStepsModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule,
       ],
       controllers: [HealthController, ...(env.TEST_MODE === 'true' ? [TestModeController] : [])],
       providers: [

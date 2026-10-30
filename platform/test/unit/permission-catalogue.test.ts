@@ -7,6 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { TOOL_KINDS } from '../../src/modules/masters/domain/production-masters';
 import { PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
+import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
 import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
 import { catalogueByModule, isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
 import { roleRightsOf } from '../../src/modules/users/domain/user-rules';
@@ -42,8 +43,12 @@ const DERIVED: Record<string, string[]> = {
   'modules/dashboard/dashboard.service.ts: p.right': PIPELINE.map((p) => p.right),
   'modules/dashboard/dashboard.service.ts: right': STATUS_FIGURES.map((f) => f.right),
   'modules/dashboard/dashboard.service.ts: `${k.right}_read`': PROCESS_KINDS.map((k) => `${k.right}_read`),
-  // Not checks of their own: the right a route's @RequirePermission names (read above), and comparing two people's grants
-  'modules/auth/auth.guard.ts: needed': [],
+  // The Pending Qty report: any one of its rights, as the current app
+  'modules/reports/reports.controller.ts: PENDING_READ': PENDING_READ,
+  // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the
+  // rights a report passes for its plant scope (the ones its route names), and comparing two people's grants
+  'modules/auth/auth.guard.ts: p': [],
+  'modules/reports/report-scope.ts: r': [],
   'core/authz/grants.ts: t.permission': [],
   // Whether an editor holds the rights they put on a role (the rights given, not a check of a right)
   'modules/users/roles.service.ts: p': [],
@@ -89,7 +94,7 @@ describe('the permission catalogue', () => {
 
   test('by module: an "_own" right right after its base right; nothing lost', () => {
     const modules = catalogueByModule();
-    expect(modules.map((m) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory', 'Dispatch', 'Dashboard']);
+    expect(modules.map((m) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory', 'Dispatch', 'Dashboard', 'Reports']);
     const inventory = modules.find((m) => m.module === 'Inventory')!.rights.map((r) => r.key);
     expect(inventory.slice(inventory.indexOf('grn_qc'), inventory.indexOf('grn_qc') + 2)).toEqual(['grn_qc', 'grn_qc_own']);
     expect(modules.find((m) => m.module === 'Inventory')!.rights.find((r) => r.key === 'grn_qc')).toMatchObject({ own: 'grn_qc_own' });

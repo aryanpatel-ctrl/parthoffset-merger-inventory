@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { tenants } from './core';
+import { tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { plants } from './org';
@@ -202,4 +202,40 @@ export const jobCardIncreases = pgTable('job_card_increases', {
   foreignKey({ name: 'job_card_increases_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
   foreignKey({ name: 'job_card_increases_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'job_card_increases_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [documents.tenantId, documents.id] }),
+]);
+
+/**
+ * Pending quantities closed by hand (the current app's "Set to 0" on the Pending Qty report): what was left of an
+ * order, or of one of its batches, when someone closed it on its latest Job Sheet, and why. From then on the order's
+ * still to plan, its Job Sheets' pending and the report count from there: a shortfall is closed short, an excess
+ * written off. Append-only: a later order increase or a cancelled sheet shows its difference as pending again.
+ */
+export const jobSheetPendingClosures = pgTable('job_sheet_pending_closures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  // The Job Sheet it was closed on (its change log has the entry)
+  sheetId: uuid('sheet_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  // The order's batch (none: an order not in batches); no foreign key: a batch the order later drops keeps its history
+  batchId: uuid('batch_id'),
+  batchName: text('batch_name'),
+  // The figures it was closed on: the order's (batch's) quantity, what the sheets planned then, and the pending closed
+  orderQty: integer('order_qty').notNull(),
+  producedQty: integer('produced_qty').notNull(),
+  // Above 0: a shortfall closed short; below 0: an excess written off; never 0
+  pendingQty: integer('pending_qty').notNull(),
+  reason: text('reason').notNull(),
+  closedBy: uuid('closed_by'),
+  closedAt: timestamp('closed_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_sheet_pending_closures_tenant_id').on(t.tenantId, t.id),
+  index('job_sheet_pending_closures_order').on(t.tenantId, t.orderId),
+  check('job_sheet_pending_closures_qty', sql`${t.pendingQty} <> 0`),
+  check('job_sheet_pending_closures_reason', sql`length(btrim(${t.reason})) >= 5`),
+  foreignKey({ name: 'job_sheet_pending_closures_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
+  foreignKey({ name: 'job_sheet_pending_closures_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'job_sheet_pending_closures_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'job_sheet_pending_closures_by_fk', columns: [t.tenantId, t.closedBy], foreignColumns: [users.tenantId, users.id] }),
 ]);

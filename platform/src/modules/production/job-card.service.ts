@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -36,6 +37,11 @@ export interface JobCardInput {
 
 /** Changed only while no MR of the card is open (the MR asks the paper they give) */
 const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machineName'] as const;
+
+/** The Job Card list's filters (the current app's Job Card Scheduling report's) */
+export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; jobSheetId?: string };
+/** The Job Card Scheduling report's words: pending (not complete) is open */
+const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: 'open' };
 
 /**
  * Job Cards (doc type JC, JC-{YYYY}-{####}; a number may be typed for an import): made from a complete Job Sheet
@@ -440,12 +446,20 @@ export class JobCardService {
     return { ...rest, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases };
   }
 
-  async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * The Job Cards: searched, and filtered as the current app's Job Card Scheduling report (the days they were made on,
+   * status: open / complete / cancelled, the report's pending, completed and deleted too), by paper, plant or Job Sheet
+   */
+  async list(ctx: Ctx, query: JobCardListQuery) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
     const where = and(
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      oneOf(documents.status, statusesOf(query.status, JOB_CARD_STATUS_ALIASES)),
+      oneOf(jobCards.paperItemId, idsOf(query.paperItemId, 'paper')),
+      oneOf(jobCards.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(jobCards.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
+      onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`${jobCards.rows}::text ilike ${`%${q}%`}`) : undefined,
     );
     const rows = await ctx.tx.select({

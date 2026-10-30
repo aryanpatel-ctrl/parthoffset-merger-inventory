@@ -7,13 +7,11 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, Public, RequirePermission } from '../auth/auth.guard';
 import { idOf } from '../masters/domain/fields';
 import { ArtworkApprovalService, FeedbackInput } from './artwork-approval.service';
-import { ArtworkInput, ArtworkService, InternalApprovalInput, SendInput } from './artwork.service';
+import { ArtworkInput, ArtworkListQuery, ArtworkService, InternalApprovalInput, SendInput } from './artwork.service';
 
 /** The current app's rights: artWork_create / _read / _update; cancel is the _delete right; revert its own right */
 const RIGHT = 'artWork';
 const REVERT = 'artWork_revert';
-
-type ListQuery = { q?: string; status?: string; clientId?: string; sobId?: string; page?: string; limit?: string };
 
 /** ArtWorks: list, see (versions, links, decisions, reminders, flow), edit the details, send, remind, approve ourselves, withdraw, revert, cancel */
 @Controller('admin/art-work')
@@ -45,9 +43,11 @@ export class ArtworkController {
     }));
   }
 
+  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), clientId, productId, sobId, orderId, plantId */
+  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
   @RequirePermission(`${RIGHT}_read`)
-  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+  async list(@Auth() who: Principal, @Query() query: ArtworkListQuery) {
     return ok('ArtWorks', await this.run(who, (ctx) => this.artworks.list(ctx, query)));
   }
 

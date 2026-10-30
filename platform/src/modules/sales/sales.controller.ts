@@ -6,10 +6,8 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { BatchInput } from './domain/order-rules';
 import { OrderFlowService } from './order-flow.service';
-import { OrderInput, OrdersService } from './orders.service';
-import { SobInput, SobService } from './sob.service';
-
-type ListQuery = { q?: string; status?: string; clientId?: string; page?: string; limit?: string };
+import { OrderInput, OrderListQuery, OrdersService } from './orders.service';
+import { SobInput, SobListQuery, SobService } from './sob.service';
 
 /** The current app's rights: orderreceivedreport_* for orders, salesOrderBooking_* for SOBs; cancel is the _delete right */
 const ORDER = 'orderreceivedreport';
@@ -46,9 +44,11 @@ export class OrdersController extends Base {
     }));
   }
 
+  /** ?q, status (one or several; cancelled: the current app's Cancelled Records), fromDate / toDate (order date), clientId, productId, categoryId, paperTypeId, plantId */
+  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
   @RequirePermission(`${ORDER}_read`)
-  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+  async list(@Auth() who: Principal, @Query() query: OrderListQuery) {
     return ok('Orders received', await this.run(who, (ctx) => this.orders.list(ctx, query)));
   }
 
@@ -97,9 +97,11 @@ export class SobController extends Base {
     super(db, docs);
   }
 
+  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), clientId, productId, categoryId, orderId, plantId */
+  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
   @RequirePermission(`${BOOKING}_read`)
-  async list(@Auth() who: Principal, @Query() query: ListQuery) {
+  async list(@Auth() who: Principal, @Query() query: SobListQuery) {
     return ok('Sales order bookings', await this.run(who, (ctx) => this.sobs.list(ctx, query)));
   }
 

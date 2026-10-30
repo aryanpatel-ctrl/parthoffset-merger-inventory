@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -47,6 +48,11 @@ const label = (s: string) => s.replace(/_/g, ' ');
 
 /** What a link sent now is: who, which kind, where (raw token inside), until when */
 export interface SentLink { email: string; kind: TokenKind; linkPath: string; expiresAt: string }
+
+/** The ArtWork list's filters (the current app's ArtWork report's) */
+export type ArtworkListQuery = ListFilterQuery & { clientId?: string; productId?: string; sobId?: string; orderId?: string; plantId?: string };
+/** The ArtWork report's words for the statuses */
+const ARTWORK_STATUS_ALIASES = { ...STATUS_ALIASES, need_correction: 'correction_required' };
 
 /**
  * ArtWorks (doc type AW, A-{#} as the current app): the design approval of one SOB, made when the SOB is completed
@@ -363,15 +369,24 @@ export class ArtworkService {
     };
   }
 
-  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; sobId?: string; page?: string; limit?: string }) {
+  /**
+   * The ArtWorks: searched, and filtered as the current app's ArtWork report (the days they were made on, status:
+   * pending / approval_pending / approved / correction_required / rejected / cancelled, the report's need_correction
+   * and deleted too), by client, product, SOB, order or plant
+   */
+  async list(ctx: Ctx, query: ArtworkListQuery) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
     const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;
     const where = and(
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
-      query.clientId ? eq(ordersReceived.clientId, idOf(query.clientId, 'client')) : undefined,
-      query.sobId ? eq(artworks.sobId, idOf(query.sobId, 'SOB')) : undefined,
+      oneOf(documents.status, statusesOf(query.status, ARTWORK_STATUS_ALIASES)),
+      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
+      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
+      oneOf(artworks.sobId, idsOf(query.sobId, 'SOB')),
+      oneOf(artworks.orderId, idsOf(query.orderId, 'order')),
+      oneOf(artworks.plantId, idsOf(query.plantId, 'plant')),
+      onLocalDays(artworks.createdAt, artworks.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), sql`${sobNo} ilike ${`%${q}%`}`, sql`${orderNo} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`),
         ilike(artworks.clientArtworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
     );
