@@ -98,9 +98,10 @@ export class DocumentService {
 
   /**
    * Move a document by one of its lifecycle's actions: refused when not allowed from its status, when a reason is
-   * required and missing, or (for actions like cancel) while a document made from it is still open.
+   * required and missing, or (for actions like cancel) while a document made from it is still open. `payload`: more
+   * for its event '<type>.<action>' (how a PO was sent and to whom it is copied, for the mailer)
    */
-  async transition(ctx: Ctx, { id, action, reason }: { id: string; action: string; reason?: string }) {
+  async transition(ctx: Ctx, { id, action, reason, payload }: { id: string; action: string; reason?: string; payload?: Record<string, unknown> }) {
     const res = await ctx.tx.execute<{ doc_type: string; number: string | null; status: string; company_id: string }>(sql`select doc_type, number, status, company_id from documents where id = ${id} for update`);
     const doc = res.rows[0];
     if (!doc) throw new DomainError('Document not found', 404);
@@ -119,7 +120,7 @@ export class DocumentService {
     await ctx.tx.update(documents).set({ status: to, number, updatedAt: new Date() }).where(eq(documents.id, id));
     const changes = [{ field: 'status', from: doc.status, to }, ...(number !== doc.number ? [{ field: 'number', from: null, to: number }] : [])];
     await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: to === 'cancelled' ? 'cancel' : 'transition', changes, reason: reason ?? null });
-    await this.outbox.publish(ctx, { type: `${doc.doc_type}.${action}`, docType: doc.doc_type, docId: id, payload: { number, from: doc.status, to } });
+    await this.outbox.publish(ctx, { type: `${doc.doc_type}.${action}`, docType: doc.doc_type, docId: id, payload: { ...(payload ?? {}), number, from: doc.status, to, ...(reason ? { reason } : {}) } });
     return { id, number, status: to };
   }
 

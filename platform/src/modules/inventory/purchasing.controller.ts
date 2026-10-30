@@ -85,8 +85,8 @@ export class PoController {
 
   @Post(':id/send')
   @RequirePermission('purchaseOrder_send')
-  async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string }) {
-    return ok('PO sent', await this.run(who, (ctx) => this.pos.send(ctx, id, body?.via || 'manual', who)));
+  async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string; cc?: string[] }) {
+    return ok('PO sent', await this.run(who, (ctx) => this.pos.send(ctx, id, body?.via || 'manual', who, { cc: body?.cc })));
   }
 
   @Post(':id/hold')

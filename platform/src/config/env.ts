@@ -16,6 +16,52 @@ const schema = z.object({
   TEST_MODE: z.enum(['true', 'false']).default('false'),
   // Business events are processed every second in the background; tests turn it off and process them on demand
   OUTBOX_POLL: z.enum(['true', 'false']).default('true'),
+
+  // ---- The outside world (src/integration): every adapter is off ("disabled") until it is set up
+  // Where the public pages are (the links in emails and WhatsApp messages: https://erp.example.com)
+  PUBLIC_APP_URL: z.url().optional(),
+  // Email: disabled (nothing sent, each message recorded as not sent) / smtp; memory: tests only (kept in the process)
+  MAIL_TRANSPORT: z.enum(['disabled', 'smtp', 'memory']).default('disabled'),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  // true for port 465 (TLS from the start); false: STARTTLS on 587
+  SMTP_SECURE: z.enum(['true', 'false']).default('false'),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASSWORD: z.string().min(1).optional(),
+  // The sending address; the name shown is the company's own (per tenant)
+  MAIL_FROM_EMAIL: z.email().optional(),
+  // WhatsApp (Meta Cloud API, the approved templates): disabled / meta; memory: tests only
+  WHATSAPP_TRANSPORT: z.enum(['disabled', 'meta', 'memory']).default('disabled'),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().min(1).optional(),
+  WHATSAPP_ACCESS_TOKEN: z.string().min(1).optional(),
+  WHATSAPP_API_VERSION: z.string().min(1).default('v23.0'),
+  WHATSAPP_API_BASE: z.url().default('https://graph.facebook.com'),
+  WHATSAPP_TEMPLATE_LANGUAGE: z.string().min(2).default('en'),
+  // Files (attachments, the letterhead logo): disabled / disk (FILE_STORAGE_DIR) / cloudinary (private raw files)
+  FILE_STORAGE: z.enum(['disabled', 'disk', 'cloudinary']).default('disabled'),
+  FILE_STORAGE_DIR: z.string().min(1).optional(),
+  CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(),
+  CLOUDINARY_API_KEY: z.string().min(1).optional(),
+  CLOUDINARY_API_SECRET: z.string().min(1).optional(),
+  CLOUDINARY_FOLDER: z.string().min(1).default('parthoffset'),
+  // The largest file accepted, in MB (Cloudinary's free plan takes raw files up to 10 MB)
+  FILE_MAX_MB: z.coerce.number().positive().max(100).default(10),
+  // Scheduled reminders (PO on hold, overdue POs, ArtWorks): in-process, one runner per tenant at a time
+  SCHEDULER: z.enum(['true', 'false']).default('true'),
+  SCHEDULER_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+}).superRefine((env, issue) => {
+  const need = (when: boolean, keys: (keyof typeof env)[], why: string) => {
+    if (!when) return;
+    for (const key of keys) if (!env[key]) issue.addIssue({ code: 'custom', path: [key], message: `required when ${why}` });
+  };
+  need(env.MAIL_TRANSPORT === 'smtp', ['SMTP_HOST', 'MAIL_FROM_EMAIL'], 'MAIL_TRANSPORT=smtp');
+  need(env.WHATSAPP_TRANSPORT === 'meta', ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_ACCESS_TOKEN'], 'WHATSAPP_TRANSPORT=meta');
+  need(env.FILE_STORAGE === 'disk', ['FILE_STORAGE_DIR'], 'FILE_STORAGE=disk');
+  need(env.FILE_STORAGE === 'cloudinary', ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'], 'FILE_STORAGE=cloudinary');
+  // The in-memory test doubles never stand in for a real server
+  for (const key of ['MAIL_TRANSPORT', 'WHATSAPP_TRANSPORT'] as const) {
+    if (env[key] === 'memory' && env.NODE_ENV !== 'test') issue.addIssue({ code: 'custom', path: [key], message: 'memory is for the tests only (NODE_ENV=test)' });
+  }
 });
 
 export type Env = z.infer<typeof schema>;
