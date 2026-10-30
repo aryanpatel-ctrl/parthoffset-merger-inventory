@@ -110,6 +110,20 @@ describe('GRN', () => {
     expect(await reconcile()).toEqual([]);
   });
 
+  test('one supplier batch is in QC on one GRN at a time (each delivery\'s quality stock keeps its own value; cancelling takes out what it put in)', async () => {
+    const { po: a } = await s.sentPo('mumbai');
+    const { po: b } = await s.sentPo('local');
+    const first = await create({ poId: a.id, storageLocationId: s.t.store, lines: [{ poLineId: a.lines[0].id, quantity: 2, batch: 'B1' }] });
+    await sendToQc(first.id);
+    const second = await create({ poId: b.id, storageLocationId: s.t.store, lines: [{ poLineId: b.lines[0].id, quantity: 1000, batch: 'B1' }] });
+    expect(await refusal(sendToQc(second.id))).toBe(`Line 1: batch B1 of ${second.lines[0].itemName} is already in quality inspection at Main store on ${first.number}: give this delivery its own batch, or record that QC first`);
+    await qc(first.id, { lines: [{ lineId: first.lines[0].id, accepted: 1000 }] });
+    await sendToQc(second.id);
+    await s.inT(async (ctx) => grns().cancel(ctx, second.id, 'wrong PO', await s.who('sunil')), 'sunil');
+    expect(await balances(s.t.paper)).toEqual([['Main store', 'B1', 'unrestricted', 1000, 9000]]);
+    expect(await reconcile()).toEqual([]);
+  });
+
   test('cancelled before its QC: the posting into quality inspection is reversed and the PO line is open again', async () => {
     const { po: p, grn } = await received('mumbai');
     expect(await refusal(s.inT(async (ctx) => grns().cancel(ctx, grn.id, '', await s.who('sunil')), 'sunil'))).toBe(`A reason is required to cancel ${grn.number}`);

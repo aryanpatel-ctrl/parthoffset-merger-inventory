@@ -125,10 +125,10 @@ export class PurchaseReturnService {
   }
 
   /**
-   * After a delivery is checked (or a line closed short): returns of the PO waiting for their replacement close once
-   * nothing is owed any more
+   * After a delivery is checked (or a line closed short, or goods kept): returns of the PO waiting for their
+   * replacement close once nothing is owed any more, with `reason`
    */
-  async settleReplacements(ctx: Ctx, poId: string, why: string) {
+  async settleReplacements(ctx: Ctx, poId: string, reason: string) {
     const waiting = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).innerJoin(documents, eq(documents.id, purchaseReturns.id))
       .where(and(eq(purchaseReturns.poId, poId), eq(documents.status, 'replacement_pending')));
     if (!waiting.length) return [];
@@ -137,7 +137,7 @@ export class PurchaseReturnService {
     for (const { id } of waiting) {
       const pr = await this.get(ctx, id, replaced);
       if (pr.lines.every((l) => l.owed === 0)) {
-        await this.close(ctx, id, `replacement received (${why})`);
+        await this.close(ctx, id, reason);
         closed.push(pr.number);
       }
     }
@@ -237,17 +237,17 @@ export class PurchaseReturnService {
     await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: note });
     if (keep.size) await this.pos.receive(ctx, po.id, [...keep].map(([lineId, k]) => ({ lineId, quantity: k.quantity })), `${pr.number}: rejected goods kept after review`);
     if (scrapClose.length) await this.pos.closeShort(ctx, po.id, scrapClose, `${pr.number}: rejected goods scrapped after review`);
-    await this.afterChange(ctx, prId, po.id, 'nothing left to return after review');
+    await this.afterChange(ctx, prId, po.id, 'nothing left to return after review', `${po.number} has everything it ordered after the review of ${pr.number}`);
     return { purchaseReturn: await this.get(ctx, prId), materialDocument };
   }
 
   /** Reprice what is still to go back; close when nothing is; returns waiting on the PO may be complete now */
-  private async afterChange(ctx: Ctx, prId: string, poId: string, closeReason: string) {
+  private async afterChange(ctx: Ctx, prId: string, poId: string, closeReason: string, othersReason: string) {
     const pr = await this.get(ctx, prId);
     await ctx.tx.update(purchaseReturns).set({ ...this.price(pr.lines.map((l) => ({ quantity: l.toReturn, unitValue: l.unitValue, gstPercent: l.gstPercent })), pr.isInterState), updatedAt: new Date() })
       .where(eq(purchaseReturns.id, prId));
     if ((pr.status === 'draft' || pr.status === 'sent') && pr.lines.every((l) => l.toReturn === 0 && l.retestOpen === 0)) await this.close(ctx, prId, closeReason);
-    await this.settleReplacements(ctx, poId, closeReason);
+    await this.settleReplacements(ctx, poId, othersReason);
   }
 
   /**
@@ -283,7 +283,7 @@ export class PurchaseReturnService {
     if (postings.length) materialDocument = await this.ledger.post(ctx, { lines: postings, reference: { docId: prId }, reason: `${pr.number}: passed the retest${input.note?.trim() ? `: ${input.note.trim()}` : ''}` }, { fromDocument: true });
     await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: input.note?.trim() || null });
     if (passed.size) await this.pos.receive(ctx, po.id, [...passed].map(([lineId, p]) => ({ lineId, quantity: p.quantity })), `${pr.number}: rejected goods passed the retest`);
-    await this.afterChange(ctx, prId, po.id, 'nothing left to return after the retest');
+    await this.afterChange(ctx, prId, po.id, 'nothing left to return after the retest', `${po.number} has everything it ordered after the retest of ${pr.number}`);
     return { purchaseReturn: await this.get(ctx, prId), materialDocument };
   }
 
@@ -357,7 +357,7 @@ export class PurchaseReturnService {
     await ctx.tx.update(purchaseReturns).set({ debitNoteId: dn.id }).where(eq(purchaseReturns.id, prId));
     await this.docs.transition(ctx, { id: prId, action: 'choose_debit_note', reason: remarks || undefined });
     const reorderMrs = await this.reorder(ctx, pr, dn.number, debit.map((d) => ({ mrLineId: d.pl.mrLineId, itemId: d.line.itemId, quantity: d.quantity })), po.plantId);
-    await this.settleReplacements(ctx, po.id, `${pr.number} settled by debit note ${dn.number}`);
+    await this.settleReplacements(ctx, po.id, `${po.number} has everything it ordered after debit note ${dn.number}`);
     return { purchaseReturn: await this.get(ctx, prId), debitNote: dn, reorderMrs };
   }
 

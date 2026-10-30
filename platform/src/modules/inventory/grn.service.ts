@@ -212,6 +212,20 @@ export class GrnService {
     if (grn.status !== 'draft') throw new DomainError(`${grn.number} is ${label(grn.status)}: only a draft GRN is sent to QC`, 409);
     this.assertReceivable(po);
     await this.lineValues(ctx, po, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grnId);
+    // Each delivery's goods in quality inspection are a lot of their own (its value is its own, and cancelling it
+    // takes out exactly what it put in): a supplier batch another GRN still has in QC at this location is refused
+    const batched = grn.lines.filter((x) => x.supplierBatch).sort((x, y) => `${x.itemId}|${x.batch}`.localeCompare(`${y.itemId}|${y.batch}`));
+    for (const l of batched) {
+      // Two GRNs of different POs (different PO locks) sent at the same moment: one waits for the other here
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`qlot:${ctx.tenantId}:${grn.storageLocationId}:${l.itemId}:${l.batch}`}, 0))`);
+      const res = await ctx.tx.execute<{ number: string }>(sql`
+        select distinct d.number from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
+        where d.status = 'sent_to_qc' and g.id <> ${grnId} and g.storage_location_id = ${grn.storageLocationId} and gl.item_id = ${l.itemId} and gl.batch = ${l.batch}
+        order by d.number`);
+      if (res.rows.length) {
+        throw new DomainError(`Line ${l.lineNo}: batch ${l.batch} of ${l.itemName} is already in quality inspection at ${grn.storageLocation} on ${res.rows.map((r) => r.number).join(', ')}: give this delivery its own batch, or record that QC first`, 409);
+      }
+    }
     const posted = await this.ledger.post(ctx, {
       postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${po.number}, in quality inspection`,
       lines: grn.lines.map((l) => {
@@ -295,7 +309,7 @@ export class GrnService {
       });
     }
     // This delivery may replace goods an earlier return is waiting for (replacement counts last)
-    const replacementsClosed = await this.returns.settleReplacements(ctx, po.id, grn.number);
+    const replacementsClosed = await this.returns.settleReplacements(ctx, po.id, `replacement received (${grn.number})`);
     return { grn: await this.get(ctx, grnId), materialDocument: posted, purchaseReturnId, replacementsClosed };
   }
 
