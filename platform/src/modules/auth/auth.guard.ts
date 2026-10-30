@@ -11,9 +11,10 @@ export const Public = () => SetMetadata(IS_PUBLIC, true);
 const PERMISSION = 'permission';
 /**
  * The permission a route needs somewhere (for some company / plant). The service then checks it for the document's own
- * company and plant. The role named "Super Admin" holds them all, as in the current app.
+ * company and plant. The role named "Super Admin" holds them all, as in the current app. Several: any one of them is
+ * enough (the current app's reports accept any of their rights, e.g. artWork_read or pendingQty_read).
  */
-export const RequirePermission = (permission: string) => SetMetadata(PERMISSION, permission);
+export const RequirePermission = (permission: string | string[]) => SetMetadata(PERMISSION, permission);
 
 export type AuthedRequest = Request & { auth: Principal };
 
@@ -33,8 +34,9 @@ export class AuthGuard implements CanActivate {
     const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
     if (!token) throw new UnauthorizedException('Not signed in');
     req.auth = await this.auth.principal(token);
-    const needed = this.reflector.getAllAndOverride<string>(PERMISSION, [ctx.getHandler(), ctx.getClass()]);
-    if (needed && !can(req.auth, needed)) throw new ForbiddenException(`You do not have the right to do this (${needed})`);
+    const needed = this.reflector.getAllAndOverride<string | string[]>(PERMISSION, [ctx.getHandler(), ctx.getClass()]);
+    const anyOf = Array.isArray(needed) ? needed : needed ? [needed] : [];
+    if (anyOf.length && !anyOf.some((p) => can(req.auth, p))) throw new ForbiddenException(`You do not have the right to do this (${anyOf.join(' or ')})`);
     return true;
   }
 }

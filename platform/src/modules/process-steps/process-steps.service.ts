@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, notInArray, or, SQL, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -67,6 +68,11 @@ export type SheetRow = RowProcess & {
   artworkId: string; artworkNumber: string; sobId: string; sobNumber: string; orderId: string; orderNumber: string; productId: string; productName: string;
   clientName: string; designNumber: string | null; repeat: boolean; ups: number;
 };
+
+/** The process step list's filters (the current app's Foils, Emboss, Die Drawing, Printing Plate and Coating Plate reports') */
+export type ProcessStepListQuery = ListFilterQuery & { kind?: string; jobSheetId?: string; supplierId?: string; artworkId?: string; orderId?: string; plantId?: string; sentFrom?: string; sentTo?: string };
+/** The process approval reports' words: complete is done */
+const STEP_STATUS_ALIASES = { ...STATUS_ALIASES, complete: 'done', completed: 'done', done: 'done' };
 
 /**
  * Process steps (doc type PS, PS-{YYYY}-{####}): the five preparations of a Job Sheet in one document type, made from
@@ -590,14 +596,28 @@ export class ProcessStepsService {
   }
 
   /** The steps of the kinds the user may read: by kind, status, sheet, or a number / vendor / sheet number searched */
-  async list(ctx: Ctx, query: { kinds: StepKind[]; status?: string; jobSheetId?: string; q?: string; page?: string; limit?: string }) {
+  /**
+   * The steps of the kinds the user may read: by kind, status (the reports' complete is done, deleted cancelled), sheet,
+   * vendor, ArtWork, order or plant, the days they were made on (a die drawing's report: the days it was first sent),
+   * or a number / vendor / sheet number searched (the current app's five process approval reports)
+   */
+  async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[] }) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNo = sql`(select number from documents sd where sd.id = ${processSteps.sheetId})`;
+    const range = dateRangeOf(query);
+    const sentRange = dateRangeOf({ fromDate: query.sentFrom, toDate: query.sentTo });
+    const firstSent = sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${processSteps.id})`;
     const where = and(
       inArray(processSteps.kind, query.kinds.length ? query.kinds : ['-']),
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
-      query.jobSheetId ? eq(processSteps.sheetId, idOf(query.jobSheetId, 'Job Sheet')) : undefined,
+      oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)),
+      oneOf(processSteps.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
+      oneOf(processSteps.supplierId, idsOf(query.supplierId, 'supplier')),
+      oneOf(processSteps.artworkId, idsOf(query.artworkId, 'ArtWork')),
+      oneOf(processSteps.orderId, idsOf(query.orderId, 'order')),
+      oneOf(processSteps.plantId, idsOf(query.plantId, 'plant')),
+      onLocalDays(processSteps.createdAt, processSteps.companyId, range),
+      sentRange.from || sentRange.to ? and(sql`${firstSent} is not null`, onLocalDays(firstSent, processSteps.companyId, sentRange)) : undefined,
       q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNo} ilike ${`%${q}%`}`, ilike(suppliers.name, `%${q}%`)) : undefined,
     );
     const rows = await this.rowsList(ctx, where, [desc(documents.createdAt), desc(documents.number)], paging);

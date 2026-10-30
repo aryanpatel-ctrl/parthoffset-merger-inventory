@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -38,6 +39,9 @@ export interface SobInput {
 const FIELDS = ['sizeInMm', 'boxStyle', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
   'backToBackPesting', 'windowPesting', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
+
+/** The SOB list's filters (the current app's Sales Order Booking report's) */
+export type SobListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; orderId?: string; plantId?: string };
 
 /**
  * Sales order bookings (doc type SOB, SOB-{#} as the current app): made pending when an order is completed, one open
@@ -170,13 +174,23 @@ export class SobService {
     return { ...rest, number: doc.label, status: doc.status, order: await this.orders.get(ctx, h.orderId) };
   }
 
-  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; page?: string; limit?: string }) {
+  /**
+   * The SOBs: searched, and filtered as the current app's Sales Order Booking report (the days they were made on,
+   * status: pending / complete / cancelled, the report's completed and deleted too), by client, product, category,
+   * order or plant
+   */
+  async list(ctx: Ctx, query: SobListQuery) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
     const where = and(
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
-      query.clientId ? eq(ordersReceived.clientId, query.clientId) : undefined,
+      oneOf(documents.status, statusesOf(query.status)),
+      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
+      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
+      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
+      oneOf(salesOrderBookings.orderId, idsOf(query.orderId, 'order')),
+      oneOf(salesOrderBookings.plantId, idsOf(query.plantId, 'plant')),
+      onLocalDays(salesOrderBookings.createdAt, salesOrderBookings.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), sql`${orderDocs} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
     );
     const from = () => ctx.tx.select({

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -57,6 +58,9 @@ const FIXED_AFTER_COMPLETE = ['plantId', 'clientId', 'productId'] as const;
 const n = (v: string | null) => (v === null ? null : Number(v));
 const addressText = (a: { name: string | null; address: string; city: string | null; district: string | null; state: string | null; pincode: string | null; country: string }) =>
   [a.name, a.address, a.city, a.district, [a.state, a.pincode].filter(Boolean).join(' '), a.country === 'India' ? null : a.country].filter(Boolean).join(', ');
+
+/** The order list's filters (the current app's Order Received report's, and the Pending Qty report's category / paper type) */
+export type OrderListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; paperTypeId?: string; plantId?: string };
 
 /**
  * Orders received (doc type OR, OR-{#} as the current app): taken in pending, completed (its SOB is made then), back
@@ -321,12 +325,22 @@ export class OrdersService {
     };
   }
 
-  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; page?: string; limit?: string }) {
+  /**
+   * The orders received: searched, and filtered as the current app's Order Received report (order dates, status:
+   * pending / complete / cancelled, the report's completed and deleted too) and its Pending Qty report (category, paper
+   * type), by client, product or plant
+   */
+  async list(ctx: Ctx, query: OrderListQuery) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const where = and(
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
-      query.clientId ? eq(ordersReceived.clientId, query.clientId) : undefined,
+      oneOf(documents.status, statusesOf(query.status)),
+      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
+      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
+      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
+      oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
+      oneOf(ordersReceived.plantId, idsOf(query.plantId, 'plant')),
+      onDates(ordersReceived.orderDate, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
     );
     const base = () => ctx.tx.select({

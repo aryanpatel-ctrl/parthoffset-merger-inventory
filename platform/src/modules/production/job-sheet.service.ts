@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -53,6 +54,9 @@ type RowValue = {
   artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number;
   batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
 };
+
+/** The Job Sheet list's filters (the current app's Job Sheet report's) */
+export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string };
 
 /**
  * Job Sheets (doc type JS, JS-{YYYY}-{####}): the production plan that puts one or more artworks (orders, through
@@ -458,11 +462,22 @@ export class JobSheetService {
     };
   }
 
-  async list(ctx: Ctx, query: { q?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * The Job Sheets: searched, and filtered as the current app's Job Sheet report (the days they were made on, status:
+   * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
+   */
+  async list(ctx: Ctx, query: JobSheetListQuery) {
     const paging = parsePaging(query);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const orderIds = idsOf(query.orderId, 'order');
+    const artworkIds = idsOf(query.artworkId, 'ArtWork');
     const where = and(
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      oneOf(documents.status, statusesOf(query.status)),
+      oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
+      oneOf(jobSheets.plantId, idsOf(query.plantId, 'plant')),
+      orderIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.order_id in ${orderIds})` : undefined,
+      artworkIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.artwork_id in ${artworkIds})` : undefined,
+      onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
     );
     const rows = await ctx.tx.select({
