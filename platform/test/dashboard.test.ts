@@ -1,0 +1,214 @@
+/**
+ * The dashboard on the database: the order flow's pending and total per stage, orders per day, categories, order
+ * modes and top clients, the ArtWork split, process steps per kind, the inventory counts (MRs waiting for review,
+ * RFQs, POs open / overdue / on hold, GRNs in QC, low stock, adjustments) and dispatch (ready, drafts); each within
+ * the plants the caller may read that document in, left out without the right; behind dashboard_read; it never
+ * writes (a read-only transaction).
+ */
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { readOnly } from '../src/common/read-only';
+import { AccessService } from '../src/core/authz/access.service';
+import { DocumentService } from '../src/core/documents/documents.service';
+import { OrgService } from '../src/core/org/org.service';
+import { gstinCheckChar } from '../src/core/tax/gstin';
+import { Ctx, DbService } from '../src/db/db.service';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { DashboardService } from '../src/modules/dashboard/dashboard.service';
+import { localToday } from '../src/modules/inventory/domain/posting-date';
+import { ReorderService } from '../src/modules/inventory/reorder.service';
+import { CategoriesService } from '../src/modules/masters/categories.service';
+import { ClientsService } from '../src/modules/masters/clients.service';
+import { ItemsService } from '../src/modules/masters/items.service';
+import { OrderModesService } from '../src/modules/masters/order-modes.service';
+import { PaperTypesService } from '../src/modules/masters/paper-types.service';
+import { ProductsService } from '../src/modules/masters/products.service';
+import { SuppliersService } from '../src/modules/masters/suppliers.service';
+import { JobCardService } from '../src/modules/production/job-card.service';
+import { JobSheetService } from '../src/modules/production/job-sheet.service';
+import { OrderFlowService } from '../src/modules/sales/order-flow.service';
+import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
+import { SobService } from '../src/modules/sales/sob.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let db: DbService;
+let t: {
+  tenantId: string; companyId: string; ahd: string; vapi: string; email: string; courier: string; client: string; cipla: string; product: string; product2: string; ciplaProduct: string;
+  paper: string; supplier: string; users: Record<string, { id: string; token: string }>;
+};
+
+const inT = <T>(work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: t.tenantId, userId: t.users.admin.id }, work);
+const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
+const summary = async (name: string, query = '') => (await http().get(`/admin/dashboard/summary${query}`).set(as(name))).body;
+const today = () => localToday('Asia/Kolkata');
+const inDays = (d: number) => new Date(Date.now() + d * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+let numbers = 0;
+/** A document of another module, as it stands (its own tables aside: the dashboard counts the registry) */
+const doc = async (docType: string, status: string, plantId: string | null) => {
+  const id = randomUUID();
+  numbers += 1;
+  await owner.query(`insert into documents (id, tenant_id, doc_type, number, status, company_id, plant_id) values ($1, $2, $3, $4, $5, $6, $7)`, [id, t.tenantId, docType, `${docType}-T${numbers}`, status, t.companyId, plantId]);
+  return id;
+};
+const po = async (status: string, deliveryDate: string, onHold = false) => {
+  const id = await doc('PO', status, t.ahd);
+  await owner.query(`insert into purchase_orders (id, tenant_id, company_id, plant_id, supplier_id, source, payment_terms, is_inter_state, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, delivery_date, on_hold)
+    values ($1, $2, $3, $4, $5, 'manual', '30 days', false, 0, 0, 0, 0, 0, $6, $7)`, [id, t.tenantId, t.companyId, t.ahd, t.supplier, deliveryDate, onHold]);
+};
+const step = async (kind: string, status: string, sheetId: string) => {
+  const id = await doc('PS', status, t.ahd);
+  await owner.query(`insert into process_steps (id, tenant_id, company_id, plant_id, kind, sheet_id, details) values ($1, $2, $3, $4, $5, $6, '{}'::jsonb)`, [id, t.tenantId, t.companyId, t.ahd, kind, sheetId]);
+};
+const order = (input: Partial<OrderInput>) => inT(async (ctx) => (await app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.email, clientId: t.client, productId: t.product, quantity: 10000, ...input }))[0]);
+
+beforeAll(async () => {
+  ({ app, http } = await startApp());
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  db = app.get(DbService);
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+
+beforeEach(async () => {
+  await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
+  const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('parth', 'Parth Offset') returning id`)).rows;
+  const made = await db.inContext({ tenantId }, async (ctx) => {
+    const org = app.get(OrgService);
+    const c = await org.createCompany(ctx, { code: 'PARTH', name: 'Parth Offset', gstin: '24AAACP1234A1Z' + gstinCheckChar('24AAACP1234A1Z') });
+    const ahd = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad' });
+    const vapi = await org.createPlant(ctx, { companyId: c.id, code: 'VAPI', name: 'Vapi' });
+    const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Card' });
+    const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
+    const modes = app.get(OrderModesService);
+    const clients = app.get(ClientsService);
+    const address = { kind: 'office', address: 'Andheri', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' };
+    const client = await clients.create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', addresses: [address] });
+    const cipla = await clients.create(ctx, { name: 'Cipla Ltd', gstin: '27AAACC1450B1Z' + gstinCheckChar('27AAACC1450B1Z'), addresses: [address] });
+    const products = app.get(ProductsService);
+    return {
+      companyId: c.id, ahd: ahd.id, vapi: vapi.id, client: client.id, cipla: cipla.id,
+      email: (await modes.create(ctx, { name: 'EMail' })).id, courier: (await modes.create(ctx, { name: 'Courier' })).id,
+      product: (await products.create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
+      product2: (await products.create(ctx, { name: 'Pantop 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
+      ciplaProduct: (await products.create(ctx, { name: 'Cipla 10 carton', categoryId: cat.id, clientId: cipla.id, gsm: 300, rate: 7 })).id,
+      paper: (await app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
+      supplier: (await app.get(SuppliersService).create(ctx, { name: 'Shree Paper Mart', gstRegistrationType: 'unregistered' })).id,
+    };
+  });
+  const hash = await bcrypt.hash('pw', 4);
+  const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
+  const manager = ['dashboard_read', 'orderreceivedreport_read', 'salesOrderBooking_read', 'artWork_read', 'jobSheetPreparation_read', 'jobcardgenerate_read', 'materialRequisition_read',
+    'purchaseOrder_read', 'grn_read', 'dispatch_read', 'printingPlate_read', 'stock_read'];
+  const assignments: [string, string, string | null][] = [
+    ['admin', await role('Admin', ['*']), null],
+    ['manager', await role('AHD manager', manager), made.ahd],
+    ['store', await role('Vapi store', ['dashboard_read', 'materialRequisition_read']), made.vapi],
+    ['sales', await role('Sales', ['orderreceivedreport_read']), null],
+  ];
+  const users: Record<string, { id: string; token: string }> = {};
+  for (const [name, roleId, plantId] of assignments) {
+    const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [tenantId, name, hash])).rows;
+    await db.inContext({ tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: id, roleId, plantId }));
+    users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw', company: 'parth' })).body.accessToken };
+  }
+  t = { tenantId, ...made, users };
+
+  // An order made all the way to a complete Job Card (ready to dispatch); one pending at Ahmedabad, one at Vapi
+  const done = await order({ quantity: 10000 });
+  const sheetId = await inT(async (ctx) => {
+    const { sob } = await app.get(OrderFlowService).completeOrder(ctx, done.id);
+    await app.get(SobService).update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: false, y: false, k: true } } });
+    await app.get(OrderFlowService).completeSob(ctx, sob.id);
+    const aw = (await app.get(DocumentService).flow(ctx, sob.id)).find((f) => f.depth === 1 && f.docType === 'AW')?.id as string;
+    await ctx.tx.execute(`update documents set status = 'approved' where id = '${aw}'` as never);
+    const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 10000 }] });
+    await app.get(JobSheetService).complete(ctx, sheet.id);
+    const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
+    await app.get(JobCardService).complete(ctx, card.id);
+    return sheet.id;
+  });
+  await order({ productId: t.product2, quantity: 500 });
+  await order({ plantId: t.vapi, clientId: t.cipla, productId: t.ciplaProduct, orderModeId: t.courier, quantity: 700 });
+
+  // The other modules' documents as they stand
+  await doc('MR', 'pending_approval', t.ahd);
+  await doc('MR', 'pending_approval', t.ahd);
+  await doc('MR', 'under_review', t.vapi);
+  await doc('MR', 'approved', t.ahd);
+  await doc('RFQ', 'sent', t.ahd);
+  await doc('ADJ', 'pending_approval', t.ahd);
+  await doc('GRN', 'sent_to_qc', t.ahd);
+  await doc('GRN', 'draft', t.ahd);
+  await doc('DSP', 'draft', t.ahd);
+  await po('sent', inDays(-2));
+  await po('partially_received', inDays(3));
+  await po('sent', inDays(-5), true);
+  await po('received', inDays(-9));
+  await step('printing_plate', 'sent', sheetId);
+  await step('die_drawing', 'done', sheetId);
+  await step('coating_plate', 'cancelled', sheetId);
+  // A reorder level above what is in stock (none): low
+  await inT((ctx) => app.get(ReorderService).createRule(ctx, undefined, { companyId: t.companyId, itemId: t.paper, reorderLevel: 100, reorderQty: 500, leadTimeDays: 5 }));
+});
+
+describe('the dashboard summary', () => {
+  test('everything, for whoever reads every document', async () => {
+    const res = await summary('admin');
+    expect([res.status, res.message]).toEqual([true, 'Dashboard summary fetched successfully']);
+    expect(res.data).toMatchObject({
+      timeZone: 'Asia/Kolkata', today: today(),
+      pending: { orderReceived: 2, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 },
+      total: { orderReceived: 3, salesOrderBooking: 1, artwork: 1, jobsheet: 1, jobcard: 1 },
+      ordersDaily: [{ date: today(), received: 3, completed: 1 }],
+      categories: { labels: ['Box'], data: [3] },
+      orderModes: { labels: ['EMail', 'Courier'], data: [2, 1] },
+      topClients: [{ id: t.client, name: 'Sun Pharma Ltd', total: 10500 }, { id: t.cipla, name: 'Cipla Ltd', total: 700 }],
+      artworkStats: { labels: ['Pending', 'Sent for Approval', 'Complete'], data: [0, 0, 1] },
+      processApproval: {
+        labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'],
+        complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0],
+      },
+      inventory: {
+        mrWaitingForReview: 3, stockAdjustmentsPendingApproval: 1, rfqs: { open: 1, draft: 0, waitingForQuotes: 1, inQuotationReview: 0 }, quotationReviewsPending: 0,
+        purchaseOrders: { open: 2, overdue: 1, onHold: 1 }, grns: { inQc: 1, draft: 1 }, purchaseReturnsOpen: 0, lowStock: { total: 1, critical: 1, high: 0, medium: 0 },
+      },
+      dispatch: { readyToDispatch: 1, drafts: 1 },
+    });
+  });
+
+  test('each figure within the plants the caller may read it in; left out without the right; behind dashboard_read', async () => {
+    const m = (await summary('manager')).data;
+    expect([m.pending, m.total.orderReceived, m.ordersDaily, m.orderModes, m.topClients.map((c: { name: string }) => c.name)]).toEqual([
+      { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Sun Pharma Ltd'],
+    ]);
+    // Only the printing plate's right: the other kinds left out
+    expect(m.processApproval).toEqual({ labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'], complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null] });
+    expect(m.inventory).toEqual({
+      mrWaitingForReview: 2, stockAdjustmentsPendingApproval: null, rfqs: null, quotationReviewsPending: null, purchaseOrders: { open: 2, overdue: 1, onHold: 1 }, grns: { inQc: 1, draft: 1 },
+      purchaseReturnsOpen: null, lowStock: { total: 1, critical: 1, high: 0, medium: 0 },
+    });
+    expect(m.dispatch).toEqual({ readyToDispatch: 1, drafts: 1 });
+
+    const s = (await summary('store', '?tz=Mars/Base')).data;
+    expect([s.timeZone, s.pending.orderReceived, s.total.jobcard, s.ordersDaily, s.artworkStats, s.processApproval, s.inventory.mrWaitingForReview, s.inventory.purchaseOrders, s.inventory.lowStock, s.dispatch])
+      .toEqual(['Asia/Kolkata', null, null, null, null, null, 1, null, null, null]);
+    expect((await summary('admin', '?tz=Europe/London')).data.timeZone).toBe('Europe/London');
+    expect(await summary('sales')).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
+  });
+
+  test('never writes: a read-only transaction', async () => {
+    const state = async () => (await owner.query(`select (select count(*) from change_log) as c, (select count(*) from outbox_events) as o, (select max(updated_at)::text from documents) as d`)).rows[0];
+    const before = await state();
+    await summary('admin');
+    await summary('manager');
+    expect(await state()).toEqual(before);
+    const who = await app.get(AuthService).principal(t.users.admin.token);
+    const inReadOnly = await inT(async (ctx) => app.get(DashboardService).summary(await readOnly(ctx), who, {}));
+    expect(inReadOnly.inventory.lowStock).toEqual({ total: 1, critical: 1, high: 0, medium: 0 });
+  });
+});
