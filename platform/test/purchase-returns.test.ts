@@ -174,6 +174,39 @@ describe('the supplier\'s decision', () => {
     expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
   });
 
+  test('a debit note settled before the goods leave: the return stays open until they are sent back', async () => {
+    const { pr } = await rejected();
+    await send(pr.id);
+    const d = await decide(pr.id, 'debit_note');
+    const settled = await s.inT(async (ctx) => returns().settleDebitNote(ctx, await s.who('mohan'), d.debitNote?.id as string), 'mohan');
+    expect([settled.debitNote.status, settled.purchaseReturn.status, settled.purchaseReturn.debitNoteStatus]).toEqual(['settled', 'debit_note_raised', 'settled']);
+    const out = await dispatch(pr.id);
+    expect([out.purchaseReturn.status, out.purchaseReturn.closeReason]).toEqual(['closed', 'rejected goods sent back to Gujarat Board House']);
+  });
+
+  test('split per line: part replaced, part debited; finished only when the goods are back, the debit note settled and the replacement in', async () => {
+    const { mr, po, pr, lineId } = await rejected();
+    await send(pr.id);
+    const split = (lines: { lineId: string; replacement?: number; debitNote?: number }[], decision?: string) => s.inT(async (ctx) => returns().decide(ctx, await s.who('mohan'), pr.id, { decision, lines }), 'mohan');
+    expect(await refusal(split([{ lineId, replacement: 200, debitNote: 50 }]))).toBe('Line 1: 300 Sheets are owed: split them between replacement and debit note (250 given)');
+    expect(await refusal(split([]))).toBe('Say how line 1 is settled: every owed quantity is replaced or debited');
+    expect(await refusal(split([], 'debit_note'))).toBe('Give the decision for the whole return or per line, not both');
+    const d = await split([{ lineId, replacement: 200, debitNote: 100 }]);
+    expect(d.purchaseReturn).toMatchObject({ status: 'replacement_pending', decision: 'mixed', debitNoteStatus: 'raised', lines: [{ debited: 100, owed: 200 }] });
+    // 100 sheets at 8.74 = 874, CGST + SGST 6% each
+    expect(await s.inT((ctx) => app.get(DebitNoteService).get(ctx, d.debitNote?.id as string))).toMatchObject({ taxableAmount: 874, cgstAmount: 52.44, sgstAmount: 52.44, totalAmount: 978.88 });
+    // The PO: 100 closed short, 200 still open for the replacement; the re-order MR buys the 100
+    expect((await poOf(po.id)).lines[0]).toMatchObject({ receivedStock: 2700, closedShortStock: 100, status: 'partially_received' });
+    expect((await s.inT((ctx) => mrs().get(ctx, d.reorderMrs[0].id))).lines.map((l) => [l.quantity, l.parentLineId])).toEqual([[100, mr.lines[0].id]]);
+
+    await s.inT(async (ctx) => returns().settleDebitNote(ctx, await s.who('mohan'), d.debitNote?.id as string), 'mohan');
+    expect((await dispatch(pr.id)).purchaseReturn.status).toBe('replacement_pending');
+    const replacement = await receive(po.id, { lines: [{ poLineId: po.lines[0].id, quantity: 200 }] }, ([l]) => [{ lineId: l.id, accepted: 200 }]);
+    expect(replacement.replacementsClosed).toEqual([pr.number]);
+    expect(await get(pr.id)).toMatchObject({ status: 'closed', closeReason: `replacement received (${replacement.grn.number})`, lines: [{ debited: 100, replaced: 200, owed: 0, returned: 300 }] });
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
   test('replacement counts last: the quantity stays open on the PO; deliveries fill its normal balance first; the return closes when the replacement is in', async () => {
     const { mr, po } = await s.sentPo('mumbai');
     const line = po.lines[0];
@@ -215,7 +248,10 @@ describe('the supplier\'s decision', () => {
     await s.inT(async (ctx) => grns().recordQc(ctx, await s.who('qadir'), early.id, { lines: [{ lineId: early.lines[0].id, accepted: 300 }] }), 'qadir');
     expect((await get(pr.id)).lines[0]).toMatchObject({ replaced: 300, owed: 0 });
     const d = await decide(pr.id, 'debit_note');
-    expect([d.purchaseReturn.status, d.purchaseReturn.closeReason, d.debitNote, d.reorderMrs]).toEqual(['closed', 'the supplier already re-delivered everything: nothing to replace or debit', null, []]);
+    // Nothing owed, nothing debited: finished once the rejected goods are back with the supplier
+    expect([d.purchaseReturn.status, d.debitNote, d.reorderMrs]).toEqual(['replacement_pending', null, []]);
+    const out = await dispatch(pr.id);
+    expect([out.purchaseReturn.status, out.purchaseReturn.closeReason]).toEqual(['closed', 'rejected goods sent back to Gujarat Board House']);
   });
 
   test('re-order cover follows the re-order MR: a line approved for less covers only that; edited after a rejection it keeps its original line', async () => {

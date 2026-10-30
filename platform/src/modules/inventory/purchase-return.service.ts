@@ -13,7 +13,7 @@ import { DebitNoteService } from './debit-note.service';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
 import { openOnLine } from './domain/receiving-rules';
-import { allocateReplacements, checkRetest, checkReview, inBlocked, owed, ReturnLineState, ReviewLineInput, toReturn } from './domain/return-rules';
+import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, ReturnLineState, ReviewLineInput, SettlementLineInput, SettlementPart, toReturn } from './domain/return-rules';
 import { MrService } from './mr.service';
 import { PoService } from './po.service';
 import { StockLedgerService } from './stock-ledger.service';
@@ -23,7 +23,6 @@ const RESOLVE = 'purchaseReturn_resolve';
 const UPDATE = 'purchaseReturn_update';
 /** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked) */
 export const OPEN_GRN = ['draft', 'sent_to_qc'];
-const DECISIONS = ['replacement', 'debit_note'];
 const label = (s: string) => s.replace(/_/g, ' ');
 const q3 = (v: number) => roundTo(v, 3);
 
@@ -34,10 +33,10 @@ export interface RejectedLine { grnLineId: string; poLineId: string; itemId: str
  * agreed for the current app. Made by the QC (draft); a manager reviews each line first (keep: blocked → usable at
  * the value it entered, counts as received; retest: QC checks again, only before sending; scrap: written off, the PO
  * line closed short for it; the rest is returned); sent to the supplier (recorded as sent by hand); the supplier's
- * one decision for the whole return (replacement: stays open on the PO, the next deliveries replace it, counting
- * last; or debit note: the PO line closed short, a debit note and a NEW re-order MR for the job, the original MR
- * untouched); the goods go back out of blocked stock once. It closes when the replacement is in, the debit note is
- * settled, or nothing is left to return.
+ * decision, for the whole return or split per line (replacement: stays open on the PO, the next deliveries replace
+ * it, counting last; debit note: the PO line closed short, a debit note and a NEW re-order MR for the job, the
+ * original MR untouched); the goods go back out of blocked stock once. It closes when it is finished: the goods back
+ * with the supplier, the debit note settled and the replacements in; or when nothing is left to return.
  */
 @Injectable()
 export class PurchaseReturnService {
@@ -125,8 +124,8 @@ export class PurchaseReturnService {
   }
 
   /**
-   * After a delivery is checked (or a line closed short, or goods kept): returns of the PO waiting for their
-   * replacement close once nothing is owed any more, with `reason`
+   * After a delivery is checked (or a line closed short, goods kept, a decision recorded): returns of the PO waiting
+   * for their replacement close once they are finished (closeIfDone), with `reason`
    */
   async settleReplacements(ctx: Ctx, poId: string, reason: string) {
     const waiting = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).innerJoin(documents, eq(documents.id, purchaseReturns.id))
@@ -135,13 +134,24 @@ export class PurchaseReturnService {
     const replaced = await this.replacements(ctx, poId);
     const closed = [];
     for (const { id } of waiting) {
-      const pr = await this.get(ctx, id, replaced);
-      if (pr.lines.every((l) => l.owed === 0)) {
-        await this.close(ctx, id, reason);
-        closed.push(pr.number);
-      }
+      const number = await this.closeIfDone(ctx, id, reason, replaced);
+      if (number) closed.push(number);
     }
     return closed;
+  }
+
+  /**
+   * A return with the supplier's decision is finished (SAP / Dynamics 365: the return delivery and the credit are
+   * two steps, both done) when its goods are back with the supplier, its debit note (if any) is settled and nothing
+   * is owed any more (the replacements are in). Closed then, with `reason`; returns its number when it closed
+   */
+  private async closeIfDone(ctx: Ctx, prId: string, reason: string, replaced?: Map<string, number>): Promise<string | null> {
+    const pr = await this.get(ctx, prId, replaced);
+    if (pr.status !== 'replacement_pending' && pr.status !== 'debit_note_raised') return null;
+    if (pr.lines.some((l) => l.owed > 0 || q3(l.toReturn - l.returned) > 0)) return null;
+    if (pr.debitNoteStatus && pr.debitNoteStatus !== 'settled') return null;
+    await this.close(ctx, prId, reason);
+    return pr.number;
   }
 
   private async close(ctx: Ctx, prId: string, reason: string) {
@@ -295,62 +305,64 @@ export class PurchaseReturnService {
   }
 
   /**
-   * The supplier's one decision for the whole return, recorded by staff. Replacement: the quantity stays open on
-   * the PO and the next deliveries replace it (counting last). Debit note: the PO line is closed short for what is
-   * still owed, a debit note is raised for it and a new re-order MR (same job, pointing at the original MR line)
-   * buys it again. What the supplier already re-delivered is neither replaced again nor debited.
+   * The supplier's decision on what the return still owes, recorded by staff: all replaced, all debited, or per line
+   * split between the two (lines: [{ lineId, replacement, debitNote }]). Replaced: the quantity stays open on the PO
+   * and the next deliveries replace it (counting last). Debited: the PO line is closed short for it, a debit note is
+   * raised and a new re-order MR (same job, pointing at the original MR line) buys it again. What the supplier
+   * already re-delivered is neither replaced again nor debited. The return closes once the goods are back with the
+   * supplier, the debit note is settled and the replacements are in.
    */
-  async decide(ctx: Ctx, actor: Principal, prId: string, input: { decision?: string; promisedDate?: string | null; remarks?: string | null }) {
+  async decide(ctx: Ctx, actor: Principal, prId: string, input: { decision?: string; lines?: SettlementLineInput[] | null; promisedDate?: string | null; remarks?: string | null }) {
     const { po, pr } = await this.locked(ctx, prId);
     assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `record the supplier's decision on ${pr.number}`);
-    const decision = String(input.decision || '');
-    if (!DECISIONS.includes(decision)) throw new DomainError('The supplier\'s decision is replacement or debit_note', 422);
+    const { kind, parts } = checkSettlement(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, owed: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input);
     if (pr.status === 'draft') throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
     if (pr.status !== 'sent') throw new DomainError(pr.decision ? `${pr.number} already has the supplier's decision (${label(pr.decision)})` : `${pr.number} is ${label(pr.status)}`, 409);
     if (pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Part of ${pr.number} is being retested: record the retest result first`, 409);
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, pr.companyId));
     const today = localToday(company.timeZone);
     let promisedDate: string | null = null;
-    if (decision === 'replacement' && input.promisedDate) {
+    if (kind !== 'debit_note' && input.promisedDate) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(input.promisedDate) || Number.isNaN(Date.parse(`${input.promisedDate}T00:00:00Z`))) throw new DomainError(`The promised date is a date like ${today}`, 422);
       if (input.promisedDate < today) throw new DomainError(`The promised date can't be in the past (${input.promisedDate})`, 422);
       promisedDate = input.promisedDate;
     }
     const remarks = input.remarks?.trim() || null;
-    await ctx.tx.update(purchaseReturns).set({ decision, decisionAt: new Date(), decisionBy: actor.userId, decisionRemarks: remarks, promisedDate, updatedAt: new Date() })
+    await ctx.tx.update(purchaseReturns).set({ decision: kind, decisionAt: new Date(), decisionBy: actor.userId, decisionRemarks: remarks, promisedDate, updatedAt: new Date() })
       .where(eq(purchaseReturns.id, prId));
-    const owedLines = pr.lines.filter((l) => l.owed > 0);
-    if (!owedLines.length) {
-      await this.docs.transition(ctx, { id: prId, action: decision === 'replacement' ? 'choose_replacement' : 'choose_debit_note', reason: remarks || undefined });
-      await this.close(ctx, prId, 'the supplier already re-delivered everything: nothing to replace or debit');
+    const debitLines = pr.lines.filter((l) => (parts.get(l.id)?.debit ?? 0) > 0);
+    // Something still to come from the supplier (or nothing owed at all): waiting for its replacement; else the debit note
+    const action = kind === 'debit_note' && debitLines.length ? 'choose_debit_note' : 'choose_replacement';
+    if (!parts.size) {
+      await this.docs.transition(ctx, { id: prId, action, reason: remarks || undefined });
+      await this.closeIfDone(ctx, prId, 'the supplier already re-delivered everything: nothing to replace or debit');
       return { purchaseReturn: await this.get(ctx, prId), debitNote: null, reorderMrs: [] };
     }
-    if (decision === 'replacement') {
-      await this.docs.transition(ctx, { id: prId, action: 'choose_replacement', reason: remarks || undefined });
-      return { purchaseReturn: await this.get(ctx, prId), debitNote: null, reorderMrs: [] };
+    let dn: Awaited<ReturnType<DebitNoteService['raise']>> | null = null;
+    let reorderMrs: Awaited<ReturnType<PurchaseReturnService['reorder']>> = [];
+    if (debitLines.length) {
+      // A receipt still in progress on the line could be the replacement itself; it is checked first
+      const inGrns = await this.inOpenGrns(ctx, debitLines.map((l) => l.poLineId));
+      for (const l of debitLines) {
+        const open = inGrns.get(l.poLineId);
+        if (open) throw new DomainError(`${open.numbers.join(', ')} on ${po.number} for ${l.itemName} ${open.numbers.length > 1 ? 'are' : 'is'} not checked yet: finish its QC or cancel it before a debit note`, 409);
+      }
+      const debit = debitLines.map((l) => {
+        const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+        return { line: l, pl, quantity: Math.min((parts.get(l.id) as SettlementPart).debit, openOnLine(pl, 0)) };
+      }).filter((d) => d.quantity > 0);
+      if (!debit.length) throw new DomainError(`${po.number} has nothing open for these goods any more: nothing to debit`, 409);
+      dn = await this.debitNotes.raise(ctx, {
+        returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState,
+        lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.quantity, uom: d.line.uom, unitValue: d.line.unitValue, gstPercent: d.line.gstPercent })),
+      });
+      for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
+      await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity })), `${pr.number}: settled by debit note ${dn.number}`);
+      await ctx.tx.update(purchaseReturns).set({ debitNoteId: dn.id }).where(eq(purchaseReturns.id, prId));
+      reorderMrs = await this.reorder(ctx, pr, dn.number, debit.map((d) => ({ mrLineId: d.pl.mrLineId, itemId: d.line.itemId, quantity: d.quantity })), po.plantId);
     }
-
-    // Debit note: a receipt still in progress on the line could be the replacement itself; it is checked first
-    const inGrns = await this.inOpenGrns(ctx, owedLines.map((l) => l.poLineId));
-    for (const l of owedLines) {
-      const open = inGrns.get(l.poLineId);
-      if (open) throw new DomainError(`${open.numbers.join(', ')} on ${po.number} for ${l.itemName} ${open.numbers.length > 1 ? 'are' : 'is'} not checked yet: finish its QC or cancel it before a debit note`, 409);
-    }
-    const debit = owedLines.map((l) => {
-      const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
-      return { line: l, pl, quantity: Math.min(l.owed, openOnLine(pl, 0)) };
-    }).filter((d) => d.quantity > 0);
-    if (!debit.length) throw new DomainError(`${po.number} has nothing open for these goods any more: nothing to debit`, 409);
-    const dn = await this.debitNotes.raise(ctx, {
-      returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState,
-      lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.quantity, uom: d.line.uom, unitValue: d.line.unitValue, gstPercent: d.line.gstPercent })),
-    });
-    for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
-    await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity })), `${pr.number}: settled by debit note ${dn.number}`);
-    await ctx.tx.update(purchaseReturns).set({ debitNoteId: dn.id }).where(eq(purchaseReturns.id, prId));
-    await this.docs.transition(ctx, { id: prId, action: 'choose_debit_note', reason: remarks || undefined });
-    const reorderMrs = await this.reorder(ctx, pr, dn.number, debit.map((d) => ({ mrLineId: d.pl.mrLineId, itemId: d.line.itemId, quantity: d.quantity })), po.plantId);
-    await this.settleReplacements(ctx, po.id, `${po.number} has everything it ordered after debit note ${dn.number}`);
+    await this.docs.transition(ctx, { id: prId, action, reason: remarks || undefined });
+    await this.settleReplacements(ctx, po.id, dn ? `${po.number} has everything it ordered after debit note ${dn.number}` : `replacement agreed on ${pr.number}`);
     return { purchaseReturn: await this.get(ctx, prId), debitNote: dn, reorderMrs };
   }
 
@@ -409,16 +421,17 @@ export class PurchaseReturnService {
       dispatchDocId: doc.id, dispatchedBy: ctx.userId, updatedAt: new Date(),
     }).where(eq(purchaseReturns.id, prId));
     await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes: lines.map(({ l, quantity }) => ({ field: `line ${l.lineNo} sent back`, from: l.returned, to: q3(l.returned + quantity) })) });
+    await this.closeIfDone(ctx, prId, `rejected goods sent back to ${pr.supplierName}`);
     return { purchaseReturn: await this.get(ctx, prId), materialDocument: doc };
   }
 
-  /** The debit note recorded settled; its return closes */
+  /** The debit note recorded settled; its return closes when it is finished (its goods back with the supplier too) */
   async settleDebitNote(ctx: Ctx, actor: Principal | undefined, dnId: string, input: { reference?: string | null; remarks?: string | null } = {}) {
     const dn0 = await this.debitNotes.get(ctx, dnId);
     if (actor) assertCan(actor, 'debitNote_settle', { companyId: dn0.companyId, plantId: dn0.plantId }, `settle ${dn0.number}`);
     const { pr } = await this.locked(ctx, dn0.returnId);
     const dn = await this.debitNotes.settle(ctx, dnId, input);
-    if (pr.status === 'debit_note_raised') await this.close(ctx, pr.id, `debit note ${dn.number} settled`);
+    await this.closeIfDone(ctx, pr.id, `debit note ${dn.number} settled`);
     return { debitNote: dn, purchaseReturn: await this.get(ctx, pr.id) };
   }
 
@@ -438,7 +451,7 @@ export class PurchaseReturnService {
       supplierId: h.supplierId, supplierName: s.name, isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount),
       sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount), totalAmount: Number(h.totalAmount), sentAt: h.sentAt, sentBy: h.sentBy, sentVia: h.sentVia,
       decision: h.decision, decisionAt: h.decisionAt, decisionBy: h.decisionBy, decisionRemarks: h.decisionRemarks, promisedDate: h.promisedDate,
-      debitNoteId: h.debitNoteId, debitNoteNumber: dnDoc?.number ?? null, dispatchDate: h.dispatchDate, dispatchChallanNo: h.dispatchChallanNo, dispatchVehicleNo: h.dispatchVehicleNo,
+      debitNoteId: h.debitNoteId, debitNoteNumber: dnDoc?.number ?? null, debitNoteStatus: dnDoc?.status ?? null, dispatchDate: h.dispatchDate, dispatchChallanNo: h.dispatchChallanNo, dispatchVehicleNo: h.dispatchVehicleNo,
       dispatchLrNo: h.dispatchLrNo, dispatchDocId: h.dispatchDocId, closedAt: h.closedAt, closeReason: h.closeReason, createdBy: h.createdBy,
       lines: rows.map(({ l, itemName, uom, blockedLocation }) => {
         const state = this.stateOf(l);

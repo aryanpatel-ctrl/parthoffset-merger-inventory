@@ -134,3 +134,53 @@ export const allocateReplacements = (input: {
   }
   return got;
 };
+
+export const SETTLEMENTS = ['replacement', 'debit_note'] as const;
+export interface SettlementLineInput { lineId: string; replacement?: number; debitNote?: number }
+export interface SettlementPart { replacement: number; debit: number }
+
+/**
+ * The supplier's decision on what a return still owes: everything replaced, everything debited, or per line split
+ * between the two (SAP / Dynamics 365 settle a return by quantity: replace 6, credit 4). Every owed quantity is
+ * decided, exactly. kind: replacement / debit_note / mixed
+ */
+export const checkSettlement = (
+  lines: { id: string; lineNo: number; owed: number; uom: string; decimals: number }[],
+  input: { decision?: string; lines?: SettlementLineInput[] | null },
+): { kind: 'replacement' | 'debit_note' | 'mixed'; parts: Map<string, SettlementPart> } => {
+  const parts = new Map<string, SettlementPart>();
+  const owing = lines.filter((l) => l.owed > 0);
+  if (input.lines !== undefined && input.lines !== null) {
+    if (input.decision) throw new DomainError('Give the decision for the whole return or per line, not both', 422);
+    if (!Array.isArray(input.lines)) throw new DomainError('The lines are a list', 422);
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    for (const r of input.lines) {
+      const line = byId.get(r?.lineId);
+      if (!line) throw new DomainError('A decision is for a line that is not on this return', 422);
+      const at = `Line ${line.lineNo}`;
+      if (parts.has(line.id)) throw new DomainError(`${at} is given twice`, 422);
+      const part: SettlementPart = { replacement: 0, debit: 0 };
+      for (const [k, field, what] of [['replacement', 'replacement', 'to replace'], ['debit', 'debitNote', 'to debit']] as const) {
+        const v = r[field];
+        if (v === undefined || v === null) continue;
+        if (!(typeof v === 'number' && Number.isFinite(v) && v >= 0)) throw new DomainError(`${at}: the quantity ${what} must be 0 or more`, 422);
+        if (roundTo(v, line.decimals) !== v) throw new DomainError(`${at}: ${v} is not a quantity of ${line.uom} (${line.decimals ? `at most ${line.decimals} decimals` : 'whole numbers only'})`, 422);
+        part[k] = v;
+      }
+      if (q(part.replacement + part.debit) !== line.owed) {
+        throw new DomainError(`${at}: ${line.owed} ${line.uom} ${line.owed === 1 ? 'is' : 'are'} owed: split ${line.owed === 1 ? 'it' : 'them'} between replacement and debit note (${q(part.replacement + part.debit)} given)`, 422);
+      }
+      parts.set(line.id, part);
+    }
+    const missing = owing.filter((l) => !parts.has(l.id));
+    if (missing.length) throw new DomainError(`Say how line ${missing.map((l) => l.lineNo).join(', ')} ${missing.length > 1 ? 'are' : 'is'} settled: every owed quantity is replaced or debited`, 422);
+  } else {
+    const decision = String(input.decision || '');
+    if (!(SETTLEMENTS as readonly string[]).includes(decision)) throw new DomainError('The supplier\'s decision is replacement or debit_note', 422);
+    for (const l of owing) parts.set(l.id, decision === 'replacement' ? { replacement: l.owed, debit: 0 } : { replacement: 0, debit: l.owed });
+    if (!owing.length) return { kind: decision as 'replacement' | 'debit_note', parts };
+  }
+  const replaced = [...parts.values()].some((p) => p.replacement > 0);
+  const debited = [...parts.values()].some((p) => p.debit > 0);
+  return { kind: replaced && debited ? 'mixed' : debited ? 'debit_note' : 'replacement', parts };
+};

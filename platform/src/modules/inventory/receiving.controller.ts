@@ -4,7 +4,7 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { DebitNoteService } from './debit-note.service';
-import { ReviewLineInput } from './domain/return-rules';
+import { ReviewLineInput, SettlementLineInput } from './domain/return-rules';
 import { GrnInput, GrnService, QcInput } from './grn.service';
 import { PurchaseReturnService } from './purchase-return.service';
 
@@ -97,7 +97,7 @@ export class PurchaseReturnController {
 
   @Post(':id/decision')
   @RequirePermission('purchaseReturn_resolve')
-  async decide(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { decision?: string; promisedDate?: string; remarks?: string }) {
+  async decide(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { decision?: string; lines?: SettlementLineInput[]; promisedDate?: string; remarks?: string }) {
     return ok('Decision recorded', await run(this.db, who, (ctx) => this.returns.decide(ctx, who, id, body || {})));
   }
 

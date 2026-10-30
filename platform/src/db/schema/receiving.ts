@@ -121,8 +121,8 @@ export const grnInspectionLines = pgTable('grn_inspection_lines', {
 /**
  * Purchase returns (SAP: return delivery 122 + quality notification; Dynamics 365: return order): the goods a QC
  * rejected, made by the QC itself. A manager reviews them first (keep, retest, scrap, return), the return is sent to
- * the supplier, the supplier makes one decision for the whole return (replacement or debit note), the goods go back
- * out of blocked stock. Amounts: what is still to go back, at the PO line's taxable value per unit.
+ * the supplier, the supplier decides (replacement or debit note, for the whole return or split per line), the goods go
+ * back out of blocked stock; finished when the goods are back, the debit note settled and the replacements in. Amounts: what is still to go back, at the PO line's taxable value per unit.
  */
 export const purchaseReturns = pgTable('purchase_returns', {
   id: uuid('id').primaryKey(),
@@ -143,7 +143,7 @@ export const purchaseReturns = pgTable('purchase_returns', {
   sentAt: timestamp('sent_at', { withTimezone: true }),
   sentBy: uuid('sent_by'),
   sentVia: text('sent_via'),
-  // replacement / debit_note: the supplier's one decision, recorded by staff
+  // replacement / debit_note / mixed (split per line): the supplier's decision, recorded by staff
   decision: text('decision'),
   decisionAt: timestamp('decision_at', { withTimezone: true }),
   decisionBy: uuid('decision_by'),

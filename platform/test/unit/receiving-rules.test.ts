@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { checkQc, checkVariance, openOnLine, poLineStatus, poReceiptAction } from '../../src/modules/inventory/domain/receiving-rules';
-import { allocateReplacements, checkRetest, checkReview, inBlocked, owed, toReturn } from '../../src/modules/inventory/domain/return-rules';
+import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, toReturn } from '../../src/modules/inventory/domain/return-rules';
 
 describe('GRN lines', () => {
   test('counted ≠ challan needs one of the variance reasons; equal or no challan needs none', () => {
@@ -120,5 +120,25 @@ describe('replacement counts last', () => {
     });
     expect(got.get('R1')).toBe(200);
     expect(got.get('R2')).toBe(0);
+  });
+});
+
+describe('the supplier\'s settlement of a return', () => {
+  const lines = [{ id: 'a', lineNo: 1, owed: 300, uom: 'Sheets', decimals: 0 }, { id: 'b', lineNo: 2, owed: 0, uom: 'Kg', decimals: 3 }, { id: 'c', lineNo: 3, owed: 2.5, uom: 'Kg', decimals: 3 }];
+  test('the whole return one way: every owed line', () => {
+    const { kind, parts } = checkSettlement(lines, { decision: 'debit_note' });
+    expect([kind, [...parts]]).toEqual(['debit_note', [['a', { replacement: 0, debit: 300 }], ['c', { replacement: 0, debit: 2.5 }]]]);
+    expect(() => checkSettlement(lines, { decision: 'credit' })).toThrow("The supplier's decision is replacement or debit_note");
+  });
+  test('split per line, exactly what is owed; every owed line decided', () => {
+    const { kind, parts } = checkSettlement(lines, { lines: [{ lineId: 'a', replacement: 200, debitNote: 100 }, { lineId: 'c', replacement: 2.5 }] });
+    expect([kind, parts.get('a'), parts.get('c')]).toEqual(['mixed', { replacement: 200, debit: 100 }, { replacement: 2.5, debit: 0 }]);
+    expect(checkSettlement(lines, { lines: [{ lineId: 'a', replacement: 300 }, { lineId: 'c', replacement: 2.5 }] }).kind).toBe('replacement');
+    expect(() => checkSettlement(lines, { lines: [{ lineId: 'a', replacement: 300 }] })).toThrow('Say how line 3 is settled');
+    expect(() => checkSettlement(lines, { lines: [{ lineId: 'a', replacement: 300.5 }, { lineId: 'c', replacement: 2.5 }] })).toThrow('Line 1: 300.5 is not a quantity of Sheets');
+    expect(() => checkSettlement(lines, { lines: [{ lineId: 'a', replacement: -1, debitNote: 301 }] })).toThrow('Line 1: the quantity to replace must be 0 or more');
+    expect(() => checkSettlement(lines, { lines: [{ lineId: 'b', debitNote: 1 }] })).toThrow('Line 2: 0 Kg are owed');
+    expect(() => checkSettlement(lines, { lines: [{ lineId: 'a', debitNote: 300 }, { lineId: 'a', debitNote: 300 }] })).toThrow('Line 1 is given twice');
+    expect(() => checkSettlement(lines, { lines: [{ lineId: 'x' }] })).toThrow('A decision is for a line that is not on this return');
   });
 });
