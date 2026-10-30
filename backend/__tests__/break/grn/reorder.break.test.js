@@ -115,3 +115,33 @@ test('6.5 the re-order MR asks for exactly the debited quantity, in the PO unit,
   expect(await mrLine(mr)).toMatchObject({ poQty: 75, replacedQty: 20 });
   await k.step('6.5');
 });
+
+test('6.6 bought in Ream for an MR in Sheets: the re-order MR covers the debited Sheets on the original line, never bought twice', async () => {
+  const { A, B } = ctx;
+  ctx.seq += 1;
+  const paper = await k.models.Paper.create({ quality: `Break Ream MR ${ctx.seq}`, gsm: 300, stockUom: 'Sheets', purchaseUoms: [{ uom: 'Ream', conversionFactor: 500 }], status: 1 });
+  const itemName = `Break Ream MR ${ctx.seq} - 300 GSM`;
+  const mr = await A.ok.post('/inventory/material-requisition', {
+    origin: 'advance_purchase', purpose: { category: 'safety_stock', text: 'buffer' }, requestingDepartment: 'production', requiredDate: day(10),
+    items: [{ itemType: 'paper', item: idOf(paper), itemModel: 'Paper', itemName, quantity: 1000, unit: 'Sheets' }],
+  });
+  await A.ok.post(`/inventory/material-requisition/${mr._id}/submit`);
+  await B.ok.post(`/inventory/material-requisition/${mr._id}/approve`, { comment: 'approved for the test' });
+  await B.post(`/inventory/material-requisition/${mr._id}/send-for-rfq`);
+  const po = await A.ok.post('/inventory/purchase-order', {
+    supplier: idOf(ctx.supplier), materialRequisition: mr._id, expectedDeliveryDate: day(5),
+    items: [{ itemType: 'paper', item: idOf(paper), itemModel: 'Paper', itemName, quantity: 2, unit: 'Ream', rate: 2000, gstPercent: 12, hsnCode: '4810', mrItemIndex: 0 }],
+  });
+  await k.sendPo(po);
+  // 2 Ream (1,000 Sheets) received, 0.4 Ream (200 Sheets) rejected and settled by a debit note
+  const { pr } = await k.receive(await k.poOf(po), 2, 0.4);
+  await A.ok.post(`/inventory/purchase-return/${pr._id}/send-to-vendor`, { sendVia: 'manual' });
+  const d = await B.ok.post(`/inventory/purchase-return/${pr._id}/decision`, { type: 'debit_note' });
+  const re = await MaterialRequisition.findById(idOf(d.urgentRequisition)).lean();
+  expect([re.items[0].quantity, re.items[0].unit, re.items[0].conversionFactor]).toEqual([0.4, 'Ream', 500]);
+  // The original MR: it needs 800 (1,000 less the 200 the re-order covers, not 0.4) and has nothing left to buy (before:
+  // 999.6 needed and 199.6 to buy, the 200 Sheets bought twice)
+  const plan = await planOf(mr);
+  expect([plan.need, plan.toBuy]).toEqual([800, 0]);
+  await k.step('6.6');
+});
