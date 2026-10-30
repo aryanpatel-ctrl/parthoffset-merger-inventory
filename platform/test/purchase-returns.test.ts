@@ -259,7 +259,7 @@ describe('the supplier\'s decision', () => {
     await send(pr.id);
     const d = await decide(pr.id, 'debit_note');
     const reorder = await s.inT((ctx) => mrs().get(ctx, d.reorderMrs[0].id));
-    expect(await refusal(s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', plantId: s.t.ahd, purpose: 'stock', lines: [{ itemId: s.t.paper, quantity: 10, parentLineId: mr.lines[0].id }] }))))
+    expect(await refusal(s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', plantId: s.t.ahd, purposeCategory: 'safety_stock', purpose: 'stock', lines: [{ itemId: s.t.paper, quantity: 10, parentLineId: mr.lines[0].id }] }))))
       .toBe("Line 1: only a re-order MR replaces another MR's line");
     await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), reorder.id, [{ lineId: reorder.lines[0].id, decision: 'approve', quantity: 200, reason: '100 sheets found in stock' }]), 'meena');
     // Covers 200: the original line needs 100 again; the re-order MR buys its 200

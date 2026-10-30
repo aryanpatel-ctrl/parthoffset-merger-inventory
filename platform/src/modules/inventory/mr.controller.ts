@@ -5,24 +5,33 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { ReviewDecision } from './domain/mr-rules';
 import { MrInput, MrService } from './mr.service';
+import { ProjectedStockService } from './projected-stock.service';
 
-/** Material requisitions: raise, edit, submit, review line by line, send for RFQ, cancel, issue stock to them */
+/**
+ * Material requisitions: raise, edit, submit, review line by line, send for RFQ, accept a rejection, cancel, issue
+ * stock to them
+ */
 @Controller('admin/material-requisitions')
 export class MrController {
   constructor(
     private readonly db: DbService,
     private readonly mrs: MrService,
+    private readonly projected: ProjectedStockService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
   }
 
-  /** The MR with each line's live figures (the ones decisions were made on are in each line's atReview) */
+  /**
+   * The MR with each line's live figures and its item's projected stock without this MR (the ones decisions were made
+   * on are in each line's atReview)
+   */
   private async view(ctx: Ctx, id: string) {
     const mr = await this.mrs.get(ctx, id);
     const figures = await this.mrs.figures(ctx, id);
-    return { ...mr, lines: mr.lines.map((l) => ({ ...l, figures: figures.find((f) => f.lineId === l.id)?.figures })) };
+    const projected = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: id });
+    return { ...mr, lines: mr.lines.map((l) => ({ ...l, figures: figures.find((f) => f.lineId === l.id)?.figures, projected: projected.get(l.itemId) })) };
   }
 
   @Post()
@@ -73,6 +82,18 @@ export class MrController {
   @RequirePermission('materialRequisition_approve')
   async sendForRfq(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lineIds?: string[] }) {
     return ok('Sent for RFQ', await this.run(who, async (ctx) => { await this.mrs.sendForRfq(ctx, who, id, body?.lineIds); return this.view(ctx, id); }));
+  }
+
+  /** The requester accepts rejected lines of an approved MR: they stop waiting for them (nothing is bought for them) */
+  @Post(':id/accept-rejection')
+  @RequirePermission('materialRequisition_update')
+  async acceptRejection(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lineIds?: string[] }) {
+    return ok('Rejection accepted', await this.run(who, async (ctx) => {
+      const mr = await this.mrs.get(ctx, id);
+      assertCan(who, 'materialRequisition_update', { companyId: mr.companyId, plantId: mr.plantId }, 'accept a rejection on this MR');
+      await this.mrs.acceptRejection(ctx, id, body?.lineIds);
+      return this.view(ctx, id);
+    }));
   }
 
   @Post(':id/cancel')

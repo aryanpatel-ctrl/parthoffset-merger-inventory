@@ -336,7 +336,7 @@ describe('Job Cards', () => {
     const extra = await mr({ mrType: 'supplementary', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 500 }] });
     expect(extra.status).toBe('draft');
     // An advance purchase is not for a card; an MR is at the card's plant
-    expect(await refusal(mr({ mrType: 'advance', purpose: 'bulk', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 1 }] }))).toBe(`An advance purchase is not for a Job Card: raise it without ${card.number}`);
+    expect(await refusal(mr({ mrType: 'advance', purposeCategory: 'bulk_discount', purpose: 'bulk', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 1 }] }))).toBe(`An advance purchase is not for a Job Card: raise it without ${card.number}`);
     expect(await refusal(mr({ mrType: 'supplementary', plantId: t.vapi, jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 1 }] }))).toBe(`${card.number} is made at another plant: its MR is for that plant`);
 
     // Rejected (closed, so the card's paper may change), then submitted again: the limit is checked at submit
