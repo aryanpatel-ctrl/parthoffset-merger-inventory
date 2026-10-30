@@ -1,0 +1,469 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { AuditService } from '../../core/audit/audit.service';
+import { assertCan, can, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { priceTaxableLines, round2 } from '../../core/money/gst-engine';
+import { Ctx } from '../../db/db.service';
+import { companies, documents, grns, items, mrLines, plants, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
+import { UNITS } from '../masters/domain/units';
+import { DebitNoteService } from './debit-note.service';
+import { roundTo } from './domain/movement-types';
+import { localToday } from './domain/posting-date';
+import { openOnLine } from './domain/receiving-rules';
+import { allocateReplacements, checkRetest, checkReview, inBlocked, owed, ReturnLineState, ReviewLineInput, toReturn } from './domain/return-rules';
+import { MrService } from './mr.service';
+import { PoService } from './po.service';
+import { StockLedgerService } from './stock-ledger.service';
+
+export const PRET = 'PR';
+const RESOLVE = 'purchaseReturn_resolve';
+const UPDATE = 'purchaseReturn_update';
+/** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked) */
+export const OPEN_GRN = ['draft', 'sent_to_qc'];
+const DECISIONS = ['replacement', 'debit_note'];
+const label = (s: string) => s.replace(/_/g, ' ');
+const q3 = (v: number) => roundTo(v, 3);
+
+export interface RejectedLine { grnLineId: string; poLineId: string; itemId: string; rejected: number; reason: string; keepBatch: string }
+
+/**
+ * Purchase returns: the goods a QC rejected (SAP: blocked stock + return delivery; Dynamics 365: return order), as
+ * agreed for the current app. Made by the QC (draft); a manager reviews each line first (keep: blocked → usable at
+ * the value it entered, counts as received; retest: QC checks again, only before sending; scrap: written off, the PO
+ * line closed short for it; the rest is returned); sent to the supplier (recorded as sent by hand); the supplier's
+ * one decision for the whole return (replacement: stays open on the PO, the next deliveries replace it, counting
+ * last; or debit note: the PO line closed short, a debit note and a NEW re-order MR for the job, the original MR
+ * untouched); the goods go back out of blocked stock once. It closes when the replacement is in, the debit note is
+ * settled, or nothing is left to return.
+ */
+@Injectable()
+export class PurchaseReturnService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly pos: PoService,
+    private readonly ledger: StockLedgerService,
+    private readonly debitNotes: DebitNoteService,
+    private readonly mrs: MrService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** Made by a QC that rejected goods (in its transaction): priced at the PO lines' taxable value per stock unit */
+  async createFromQc(ctx: Ctx, input: {
+    grn: { id: string; number: string; companyId: string; plantId: string; poId: string; supplierId: string; storageLocationId: string };
+    seq: number; rejectLocationId: string; blockedBatch: string; lines: RejectedLine[];
+  }) {
+    const po = await this.pos.get(ctx, input.grn.poId);
+    const lines = input.lines.map((l) => {
+      const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+      return { ...l, unitValue: roundTo(pl.taxableAmount / pl.quantityStock, 6), gstPercent: pl.gstPercent };
+    });
+    const money = this.price(lines.map((l) => ({ quantity: l.rejected, unitValue: l.unitValue, gstPercent: l.gstPercent })), po.isInterState);
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: PRET, companyId: input.grn.companyId, plantId: input.grn.plantId, from: { id: input.grn.id, relation: 'rejected_goods' } });
+    await ctx.tx.insert(purchaseReturns).values({
+      id, tenantId: ctx.tenantId, companyId: input.grn.companyId, plantId: input.grn.plantId, grnId: input.grn.id, poId: input.grn.poId, supplierId: input.grn.supplierId,
+      raisedSeq: input.seq, isInterState: po.isInterState, ...money, createdBy: ctx.userId,
+    });
+    await ctx.tx.insert(purchaseReturnLines).values(lines.map((l, i) => ({
+      tenantId: ctx.tenantId, returnId: id, lineNo: i + 1, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, rejectedStock: String(l.rejected),
+      rejectionReason: l.reason, unitValue: String(l.unitValue), gstPercent: String(l.gstPercent), blockedLocationId: input.rejectLocationId, blockedBatch: input.blockedBatch,
+      keepLocationId: input.grn.storageLocationId, keepBatch: l.keepBatch,
+    })));
+    return id;
+  }
+
+  /** Amounts of what is (still) to go back, at the receipt values: the GST engine, as the PO */
+  private price(lines: { quantity: number; unitValue: number; gstPercent: number }[], isInterState: boolean) {
+    const m = priceTaxableLines(lines.map((l) => ({ amount: round2(l.quantity * l.unitValue), gstPercent: l.gstPercent })), { isInterState });
+    return { taxableAmount: String(m.subtotal), cgstAmount: String(m.cgstAmount), sgstAmount: String(m.sgstAmount), igstAmount: String(m.igstAmount), totalAmount: String(m.totalAmount) };
+  }
+
+  /**
+   * How much of each return line of a PO the supplier's later deliveries replaced (stock units), worked out every
+   * time from the QC'd deliveries ("replacement counts last"), never stored
+   */
+  async replacements(ctx: Ctx, poId: string): Promise<Map<string, number>> {
+    const po = await this.pos.get(ctx, poId);
+    const deliveries = await ctx.tx.execute<{ po_line_id: string; seq: string; received: string; rejected: string }>(sql`
+      select gl.po_line_id, gi.seq, gl.received_stock as received, gil.rejected_stock as rejected
+      from grn_inspection_lines gil
+      join grn_inspections gi on gi.id = gil.inspection_id
+      join grn_lines gl on gl.id = gil.grn_line_id
+      join grns g on g.id = gl.grn_id
+      where g.po_id = ${poId}`);
+    const claims = await ctx.tx.select({ l: purchaseReturnLines, raisedSeq: purchaseReturns.raisedSeq }).from(purchaseReturnLines)
+      .innerJoin(purchaseReturns, eq(purchaseReturns.id, purchaseReturnLines.returnId)).where(eq(purchaseReturns.poId, poId));
+    const out = new Map<string, number>();
+    for (const line of po.lines) {
+      const mine = claims.filter((c) => c.l.poLineId === line.id);
+      if (!mine.length) continue;
+      const byReturns = mine.reduce((t, c) => t + Number(c.l.debitedStock) + Number(c.l.scrapClosedStock), 0);
+      const got = allocateReplacements({
+        ordered: line.quantityStock,
+        closedByOthers: Math.max(0, q3(line.closedShortStock - byReturns)),
+        received: line.receivedStock,
+        closedShort: line.closedShortStock,
+        deliveries: deliveries.rows.filter((d) => d.po_line_id === line.id).map((d) => ({ seq: Number(d.seq), received: Number(d.received), rejected: Number(d.rejected) })),
+        claims: mine.map((c) => {
+          const state = this.stateOf(c.l);
+          return { key: c.l.id, raisedSeq: Number(c.raisedSeq), owedBefore: Math.max(0, q3(toReturn(state) - state.debited)) };
+        }),
+      });
+      for (const [k, v] of got) out.set(k, v);
+    }
+    return out;
+  }
+
+  private stateOf(l: typeof purchaseReturnLines.$inferSelect): ReturnLineState {
+    return {
+      rejected: Number(l.rejectedStock), kept: Number(l.keptStock), retestOpen: Number(l.retestStock), retestPassed: Number(l.retestPassedStock),
+      scrapped: Number(l.scrappedStock), returned: Number(l.returnedStock), debited: Number(l.debitedStock),
+    };
+  }
+
+  /**
+   * After a delivery is checked (or a line closed short): returns of the PO waiting for their replacement close once
+   * nothing is owed any more
+   */
+  async settleReplacements(ctx: Ctx, poId: string, why: string) {
+    const waiting = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).innerJoin(documents, eq(documents.id, purchaseReturns.id))
+      .where(and(eq(purchaseReturns.poId, poId), eq(documents.status, 'replacement_pending')));
+    if (!waiting.length) return [];
+    const replaced = await this.replacements(ctx, poId);
+    const closed = [];
+    for (const { id } of waiting) {
+      const pr = await this.get(ctx, id, replaced);
+      if (pr.lines.every((l) => l.owed === 0)) {
+        await this.close(ctx, id, `replacement received (${why})`);
+        closed.push(pr.number);
+      }
+    }
+    return closed;
+  }
+
+  private async close(ctx: Ctx, prId: string, reason: string) {
+    await this.docs.transition(ctx, { id: prId, action: 'close', reason });
+    await ctx.tx.update(purchaseReturns).set({ closedAt: new Date(), closeReason: reason, updatedAt: new Date() }).where(eq(purchaseReturns.id, prId));
+  }
+
+  /** The return and its PO locked, in that order after the PO (every path that moves a return's quantities) */
+  private async locked(ctx: Ctx, prId: string) {
+    const [head] = await ctx.tx.select({ poId: purchaseReturns.poId }).from(purchaseReturns).where(eq(purchaseReturns.id, prId)).limit(1);
+    if (!head) throw new DomainError('Purchase return not found', 404);
+    const po = await this.pos.lock(ctx, head.poId);
+    await ctx.tx.execute(sql`select id from purchase_returns where id = ${prId} for update`);
+    return { po, pr: await this.get(ctx, prId) };
+  }
+
+  private assertPoNotHeld(po: { number: string; status: string }) {
+    if (po.status === 'on_hold') throw new DomainError(`${po.number} is on hold: resume it first`, 409);
+  }
+
+  /** What other GRNs not yet checked still claim on each PO line (stock units), with their numbers */
+  private async inOpenGrns(ctx: Ctx, poLineIds: string[]) {
+    if (!poLineIds.length) return new Map<string, { quantity: number; numbers: string[] }>();
+    const res = await ctx.tx.execute<{ po_line_id: string; q: string; numbers: string }>(sql`
+      select gl.po_line_id, sum(gl.received_stock) as q, string_agg(distinct d.number, ', ') as numbers
+      from grn_lines gl join documents d on d.id = gl.grn_id
+      where gl.po_line_id in ${poLineIds} and d.status in ${OPEN_GRN}
+      group by gl.po_line_id`);
+    return new Map(res.rows.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers.split(', ') }]));
+  }
+
+  /**
+   * Kept goods (or goods that passed a retest) count as received: the PO line must still have room for them, after
+   * the GRNs still in progress on it
+   */
+  private async assertRoom(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>, wanted: Map<string, { lineNo: number; quantity: number }>) {
+    const inGrns = await this.inOpenGrns(ctx, [...wanted.keys()]);
+    for (const [poLineId, w] of wanted) {
+      const pl = po.lines.find((l) => l.id === poLineId) as (typeof po.lines)[number];
+      const open = inGrns.get(poLineId);
+      const room = openOnLine(pl, open?.quantity ?? 0);
+      if (q3(w.quantity - room) > 0) {
+        throw new DomainError(`Line ${w.lineNo}: only ${room} ${pl.stockUom} can be kept on ${po.number}${open ? ` (${open.quantity} ${pl.stockUom} are in ${open.numbers.join(', ')}, not checked yet)` : ''}`, 409);
+      }
+    }
+  }
+
+  /**
+   * The manager's review of rejected goods, per line: keep (use as is), retest (only before the return is sent),
+   * scrap; the rest stays to be returned. Before the supplier decides and before the goods go back
+   */
+  async review(ctx: Ctx, actor: Principal, prId: string, input: { lines?: ReviewLineInput[]; note?: string }) {
+    const { po, pr } = await this.locked(ctx, prId);
+    assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `review the rejected goods of ${pr.number}`);
+    const note = input.note?.trim();
+    if (!note) throw new DomainError('Write the review note: why the goods are kept, retested or scrapped', 422);
+    if (pr.dispatchDate) throw new DomainError(`The goods of ${pr.number} were already sent back to the supplier (${pr.dispatchDate}): they can't be reviewed any more`, 409);
+    if (pr.status !== 'draft' && pr.status !== 'sent') throw new DomainError(`${pr.number} is ${label(pr.status)}: rejected goods are reviewed before the supplier's decision`, 409);
+    this.assertPoNotHeld(po);
+    const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || [], {
+      retestAllowed: pr.status === 'draft', retestRefusal: `${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`,
+    });
+    const keep = new Map<string, { lineNo: number; quantity: number }>();
+    for (const [lineId, part] of chosen) {
+      const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
+      if (part.keep > 0) keep.set(l.poLineId, { lineNo: l.lineNo, quantity: part.keep });
+    }
+    await this.assertRoom(ctx, po, keep);
+
+    const postings = [];
+    const changes = [];
+    const scrapClose: { lineId: string; quantity: number; returnLineId: string }[] = [];
+    const inGrns = await this.inOpenGrns(ctx, [...chosen.keys()].map((id) => (pr.lines.find((l) => l.id === id) as (typeof pr.lines)[number]).poLineId));
+    for (const [lineId, part] of chosen) {
+      const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
+      if (part.keep > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: part.keep, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted' });
+      if (part.scrap > 0) {
+        postings.push({ movementType: 'scrap', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: part.scrap });
+        // The PO stops waiting for scrapped goods (never more than it still has open, after GRNs in progress)
+        const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+        const close = Math.min(part.scrap, Math.max(0, q3(openOnLine(pl, inGrns.get(l.poLineId)?.quantity ?? 0) - part.keep)));
+        if (close > 0) scrapClose.push({ lineId: l.poLineId, quantity: close, returnLineId: l.id });
+      }
+      await ctx.tx.update(purchaseReturnLines).set({
+        keptStock: sql`${purchaseReturnLines.keptStock} + ${part.keep}`, retestStock: sql`${purchaseReturnLines.retestStock} + ${part.retest}`,
+        scrappedStock: sql`${purchaseReturnLines.scrappedStock} + ${part.scrap}`,
+      }).where(eq(purchaseReturnLines.id, lineId));
+      changes.push({ field: `line ${l.lineNo}`, from: null, to: { keep: part.keep, retest: part.retest, scrap: part.scrap, uom: l.uom } });
+    }
+    let materialDocument = null;
+    if (postings.length) materialDocument = await this.ledger.post(ctx, { lines: postings, reference: { docId: prId }, reason: `${pr.number} review: ${note}` }, { fromDocument: true });
+    for (const c of scrapClose) await ctx.tx.update(purchaseReturnLines).set({ scrapClosedStock: sql`${purchaseReturnLines.scrapClosedStock} + ${c.quantity}` }).where(eq(purchaseReturnLines.id, c.returnLineId));
+    await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: note });
+    if (keep.size) await this.pos.receive(ctx, po.id, [...keep].map(([lineId, k]) => ({ lineId, quantity: k.quantity })), `${pr.number}: rejected goods kept after review`);
+    if (scrapClose.length) await this.pos.closeShort(ctx, po.id, scrapClose, `${pr.number}: rejected goods scrapped after review`);
+    await this.afterChange(ctx, prId, po.id, 'nothing left to return after review');
+    return { purchaseReturn: await this.get(ctx, prId), materialDocument };
+  }
+
+  /** Reprice what is still to go back; close when nothing is; returns waiting on the PO may be complete now */
+  private async afterChange(ctx: Ctx, prId: string, poId: string, closeReason: string) {
+    const pr = await this.get(ctx, prId);
+    await ctx.tx.update(purchaseReturns).set({ ...this.price(pr.lines.map((l) => ({ quantity: l.toReturn, unitValue: l.unitValue, gstPercent: l.gstPercent })), pr.isInterState), updatedAt: new Date() })
+      .where(eq(purchaseReturns.id, prId));
+    if ((pr.status === 'draft' || pr.status === 'sent') && pr.lines.every((l) => l.toReturn === 0 && l.retestOpen === 0)) await this.close(ctx, prId, closeReason);
+    await this.settleReplacements(ctx, poId, closeReason);
+  }
+
+  /**
+   * The retest result (Quality Check, grn_qc: the person who received the GRN needs grn_qc_own): of each line sent
+   * to retest, how much passed (into usable stock at the value it entered, counts as received) and failed (to go back)
+   */
+  async retestResult(ctx: Ctx, actor: Principal, prId: string, input: { lines?: { lineId: string; passed?: number; failed?: number }[]; note?: string }) {
+    const { po, pr } = await this.locked(ctx, prId);
+    const org = { companyId: pr.companyId, plantId: pr.plantId };
+    assertCan(actor, 'grn_qc', org, `record the retest of ${pr.number}`);
+    const [grn] = await ctx.tx.select({ createdBy: grns.createdBy, sentToQcBy: grns.sentToQcBy }).from(grns).where(eq(grns.id, pr.grnId));
+    if ([grn.createdBy, grn.sentToQcBy].includes(actor.userId) && !can(actor, 'grn_qc_own', org)) {
+      throw new DomainError(`You received ${pr.grnNumber}: recording the retest of its goods needs the right grn_qc_own`, 403);
+    }
+    if (!pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Nothing of ${pr.number} is waiting for a retest`, 409);
+    this.assertPoNotHeld(po);
+    const results = checkRetest(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, retestOpen: l.retestOpen, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || []);
+    const passed = new Map<string, { lineNo: number; quantity: number }>();
+    for (const [lineId, r] of results) {
+      const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
+      if (r.passed > 0) passed.set(l.poLineId, { lineNo: l.lineNo, quantity: r.passed });
+    }
+    await this.assertRoom(ctx, po, passed);
+    const postings = [];
+    const changes = [];
+    for (const [lineId, r] of results) {
+      const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
+      if (r.passed > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: r.passed, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted' });
+      await ctx.tx.update(purchaseReturnLines).set({ retestStock: '0', retestPassedStock: sql`${purchaseReturnLines.retestPassedStock} + ${r.passed}` }).where(eq(purchaseReturnLines.id, lineId));
+      changes.push({ field: `line ${l.lineNo} retest`, from: { waiting: l.retestOpen }, to: { passed: r.passed, failed: r.failed, uom: l.uom } });
+    }
+    let materialDocument = null;
+    if (postings.length) materialDocument = await this.ledger.post(ctx, { lines: postings, reference: { docId: prId }, reason: `${pr.number}: passed the retest${input.note?.trim() ? `: ${input.note.trim()}` : ''}` }, { fromDocument: true });
+    await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: input.note?.trim() || null });
+    if (passed.size) await this.pos.receive(ctx, po.id, [...passed].map(([lineId, p]) => ({ lineId, quantity: p.quantity })), `${pr.number}: rejected goods passed the retest`);
+    await this.afterChange(ctx, prId, po.id, 'nothing left to return after the retest');
+    return { purchaseReturn: await this.get(ctx, prId), materialDocument };
+  }
+
+  /** Sent to the supplier (recorded: sent by hand); after its retests are done */
+  async send(ctx: Ctx, actor: Principal | undefined, prId: string, input: { via?: string; note?: string } = {}) {
+    const { pr } = await this.locked(ctx, prId);
+    if (actor) assertCan(actor, UPDATE, { companyId: pr.companyId, plantId: pr.plantId }, `send ${pr.number}`);
+    const via = input.via || 'manual';
+    if (via !== 'manual') throw new DomainError('A return is recorded as sent by hand (manual) for now', 422);
+    const waiting = pr.lines.filter((l) => l.retestOpen > 0);
+    if (waiting.length) throw new DomainError(`Record the retest result of line ${waiting.map((l) => l.lineNo).join(', ')} first: ${pr.number} is sent once its retests are done`, 409);
+    await this.docs.transition(ctx, { id: prId, action: 'send', reason: input.note?.trim() || undefined });
+    await ctx.tx.update(purchaseReturns).set({ sentAt: new Date(), sentBy: ctx.userId, sentVia: via, updatedAt: new Date() }).where(eq(purchaseReturns.id, prId));
+    return this.get(ctx, prId);
+  }
+
+  /**
+   * The supplier's one decision for the whole return, recorded by staff. Replacement: the quantity stays open on
+   * the PO and the next deliveries replace it (counting last). Debit note: the PO line is closed short for what is
+   * still owed, a debit note is raised for it and a new re-order MR (same job, pointing at the original MR line)
+   * buys it again. What the supplier already re-delivered is neither replaced again nor debited.
+   */
+  async decide(ctx: Ctx, actor: Principal, prId: string, input: { decision?: string; promisedDate?: string | null; remarks?: string | null }) {
+    const { po, pr } = await this.locked(ctx, prId);
+    assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `record the supplier's decision on ${pr.number}`);
+    const decision = String(input.decision || '');
+    if (!DECISIONS.includes(decision)) throw new DomainError('The supplier\'s decision is replacement or debit_note', 422);
+    if (pr.status === 'draft') throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
+    if (pr.status !== 'sent') throw new DomainError(pr.decision ? `${pr.number} already has the supplier's decision (${label(pr.decision)})` : `${pr.number} is ${label(pr.status)}`, 409);
+    if (pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Part of ${pr.number} is being retested: record the retest result first`, 409);
+    this.assertPoNotHeld(po);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, pr.companyId));
+    const today = localToday(company.timeZone);
+    let promisedDate: string | null = null;
+    if (decision === 'replacement' && input.promisedDate) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(input.promisedDate) || Number.isNaN(Date.parse(`${input.promisedDate}T00:00:00Z`))) throw new DomainError(`The promised date is a date like ${today}`, 422);
+      if (input.promisedDate < today) throw new DomainError(`The promised date can't be in the past (${input.promisedDate})`, 422);
+      promisedDate = input.promisedDate;
+    }
+    const remarks = input.remarks?.trim() || null;
+    await ctx.tx.update(purchaseReturns).set({ decision, decisionAt: new Date(), decisionBy: actor.userId, decisionRemarks: remarks, promisedDate, updatedAt: new Date() })
+      .where(eq(purchaseReturns.id, prId));
+    const owedLines = pr.lines.filter((l) => l.owed > 0);
+    if (!owedLines.length) {
+      await this.docs.transition(ctx, { id: prId, action: decision === 'replacement' ? 'choose_replacement' : 'choose_debit_note', reason: remarks || undefined });
+      await this.close(ctx, prId, 'the supplier already re-delivered everything: nothing to replace or debit');
+      return { purchaseReturn: await this.get(ctx, prId), debitNote: null, reorderMrs: [] };
+    }
+    if (decision === 'replacement') {
+      await this.docs.transition(ctx, { id: prId, action: 'choose_replacement', reason: remarks || undefined });
+      return { purchaseReturn: await this.get(ctx, prId), debitNote: null, reorderMrs: [] };
+    }
+
+    // Debit note: a receipt still in progress on the line could be the replacement itself; it is checked first
+    const inGrns = await this.inOpenGrns(ctx, owedLines.map((l) => l.poLineId));
+    for (const l of owedLines) {
+      const open = inGrns.get(l.poLineId);
+      if (open) throw new DomainError(`${open.numbers.join(', ')} on ${po.number} for ${l.itemName} ${open.numbers.length > 1 ? 'are' : 'is'} not checked yet: finish its QC or cancel it before a debit note`, 409);
+    }
+    const debit = owedLines.map((l) => {
+      const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+      return { line: l, pl, quantity: Math.min(l.owed, openOnLine(pl, 0)) };
+    }).filter((d) => d.quantity > 0);
+    if (!debit.length) throw new DomainError(`${po.number} has nothing open for these goods any more: nothing to debit`, 409);
+    const dn = await this.debitNotes.raise(ctx, {
+      returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState,
+      lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.quantity, uom: d.line.uom, unitValue: d.line.unitValue, gstPercent: d.line.gstPercent })),
+    });
+    for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
+    await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity })), `${pr.number}: settled by debit note ${dn.number}`);
+    await ctx.tx.update(purchaseReturns).set({ debitNoteId: dn.id }).where(eq(purchaseReturns.id, prId));
+    await this.docs.transition(ctx, { id: prId, action: 'choose_debit_note', reason: remarks || undefined });
+    const reorderMrs = await this.reorder(ctx, pr, dn.number, debit.map((d) => ({ mrLineId: d.pl.mrLineId, itemId: d.line.itemId, quantity: d.quantity })), po.plantId);
+    await this.settleReplacements(ctx, po.id, `${pr.number} settled by debit note ${dn.number}`);
+    return { purchaseReturn: await this.get(ctx, prId), debitNote: dn, reorderMrs };
+  }
+
+  /**
+   * A NEW re-order MR per original MR for the debited quantity (same job, sent for review like any MR); each line
+   * points at the original MR line, which is never edited (what the re-order covers is derived from these lines)
+   */
+  private async reorder(ctx: Ctx, pr: { id: string; number: string; grnNumber: string }, dnNumber: string, lines: { mrLineId: string | null; itemId: string; quantity: number }[], plantId: string) {
+    const parents = lines.filter((l) => l.mrLineId).length
+      ? await ctx.tx.select({ id: mrLines.id, mrId: mrLines.mrId, specification: mrLines.specification }).from(mrLines).where(inArray(mrLines.id, lines.filter((l) => l.mrLineId).map((l) => l.mrLineId as string)))
+      : [];
+    const groups = new Map<string, { mrId: string | null; lines: { itemId: string; quantity: number; specification: string; parentLineId: string | null }[] }>();
+    for (const l of lines) {
+      const parent = parents.find((p) => p.id === l.mrLineId);
+      const key = parent?.mrId ?? 'none';
+      const g = groups.get(key) ?? { mrId: parent?.mrId ?? null, lines: [] };
+      const same = g.lines.find((x) => x.parentLineId === (parent?.id ?? null) && x.itemId === l.itemId);
+      if (same) same.quantity = q3(same.quantity + l.quantity);
+      else g.lines.push({ itemId: l.itemId, quantity: l.quantity, specification: parent?.specification ?? '', parentLineId: parent?.id ?? null });
+      groups.set(key, g);
+    }
+    const made = [];
+    for (const g of groups.values()) {
+      const original = g.mrId ? await this.mrs.get(ctx, g.mrId) : null;
+      const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).innerJoin(plants, eq(plants.companyId, companies.id)).where(eq(plants.id, plantId));
+      const today = localToday(company.timeZone);
+      const mr = await this.mrs.create(ctx, {
+        mrType: 'reorder', plantId: original?.plantId ?? plantId, jobDocId: original?.jobDocId ?? null,
+        requiredBy: original?.requiredBy && original.requiredBy >= today ? original.requiredBy : null,
+        purpose: `Re-order: rejected at QC on ${pr.grnNumber} (${pr.number}), supplier settled by debit note ${dnNumber}${original ? `; original ${original.number}` : ''}`,
+        lines: g.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, specification: l.specification, parentLineId: l.parentLineId })),
+      });
+      await this.docs.link(ctx, { fromId: pr.id, toId: mr.id, relation: 'reordered_as' });
+      if (original) await this.docs.link(ctx, { fromId: original.id, toId: mr.id, relation: 'reordered_as' });
+      await this.mrs.submit(ctx, mr.id);
+      made.push({ id: mr.id, number: mr.number });
+    }
+    return made;
+  }
+
+  /** The goods go back to the supplier, once: out of blocked stock (return to supplier); refused when nothing is left */
+  async dispatch(ctx: Ctx, actor: Principal | undefined, prId: string, input: { dispatchDate?: string; challanNo?: string; vehicleNo?: string; lrNo?: string } = {}) {
+    const { pr } = await this.locked(ctx, prId);
+    if (actor) assertCan(actor, UPDATE, { companyId: pr.companyId, plantId: pr.plantId }, `dispatch the goods of ${pr.number}`);
+    if (pr.status === 'draft') throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
+    if (pr.dispatchDate) throw new DomainError(`The goods of ${pr.number} were already sent back on ${pr.dispatchDate}`, 409);
+    const lines = pr.lines.map((l) => ({ l, quantity: Math.max(0, q3(l.toReturn - l.returned)) })).filter((x) => x.quantity > 0);
+    if (!lines.length) throw new DomainError(`Nothing is left to return on ${pr.number}`, 409);
+    const doc = await this.ledger.post(ctx, {
+      postingDate: input.dispatchDate, reference: { docId: prId }, idempotencyKey: `PR:${prId}:dispatch`, reason: `${pr.number}: rejected goods sent back to ${pr.supplierName}`,
+      lines: lines.map(({ l, quantity }) => ({ movementType: 'return_supplier', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity })),
+    }, { fromDocument: true });
+    for (const { l, quantity } of lines) await ctx.tx.update(purchaseReturnLines).set({ returnedStock: sql`${purchaseReturnLines.returnedStock} + ${quantity}` }).where(eq(purchaseReturnLines.id, l.id));
+    await ctx.tx.update(purchaseReturns).set({
+      dispatchDate: doc.postingDate, dispatchChallanNo: input.challanNo?.trim() || null, dispatchVehicleNo: input.vehicleNo?.trim() || null, dispatchLrNo: input.lrNo?.trim() || null,
+      dispatchDocId: doc.id, dispatchedBy: ctx.userId, updatedAt: new Date(),
+    }).where(eq(purchaseReturns.id, prId));
+    await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes: lines.map(({ l, quantity }) => ({ field: `line ${l.lineNo} sent back`, from: l.returned, to: q3(l.returned + quantity) })) });
+    return { purchaseReturn: await this.get(ctx, prId), materialDocument: doc };
+  }
+
+  /** The debit note recorded settled; its return closes */
+  async settleDebitNote(ctx: Ctx, actor: Principal | undefined, dnId: string, input: { reference?: string | null; remarks?: string | null } = {}) {
+    const dn0 = await this.debitNotes.get(ctx, dnId);
+    if (actor) assertCan(actor, 'debitNote_settle', { companyId: dn0.companyId, plantId: dn0.plantId }, `settle ${dn0.number}`);
+    const { pr } = await this.locked(ctx, dn0.returnId);
+    const dn = await this.debitNotes.settle(ctx, dnId, input);
+    if (pr.status === 'debit_note_raised') await this.close(ctx, pr.id, `debit note ${dn.number} settled`);
+    return { debitNote: dn, purchaseReturn: await this.get(ctx, pr.id) };
+  }
+
+  async get(ctx: Ctx, prId: string, replaced?: Map<string, number>) {
+    const doc = await this.docs.get(ctx, prId);
+    const [h] = await ctx.tx.select().from(purchaseReturns).where(eq(purchaseReturns.id, prId)).limit(1);
+    if (!h) throw new DomainError('Purchase return not found', 404);
+    const [grnDoc, poDoc] = await Promise.all([this.docs.get(ctx, h.grnId), this.docs.get(ctx, h.poId)]);
+    const [s] = await ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, h.supplierId));
+    const dnDoc = h.debitNoteId ? await this.docs.get(ctx, h.debitNoteId) : null;
+    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, uom: items.stockUom, blockedLocation: storageLocations.name }).from(purchaseReturnLines)
+      .innerJoin(items, eq(items.id, purchaseReturnLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, purchaseReturnLines.blockedLocationId))
+      .where(eq(purchaseReturnLines.returnId, prId)).orderBy(asc(purchaseReturnLines.lineNo));
+    const got = replaced ?? await this.replacements(ctx, h.poId);
+    return {
+      id: h.id, number: doc.number, status: doc.status, companyId: h.companyId, plantId: h.plantId, grnId: h.grnId, grnNumber: grnDoc.number, poId: h.poId, poNumber: poDoc.number,
+      supplierId: h.supplierId, supplierName: s.name, isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount),
+      sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount), totalAmount: Number(h.totalAmount), sentAt: h.sentAt, sentBy: h.sentBy, sentVia: h.sentVia,
+      decision: h.decision, decisionAt: h.decisionAt, decisionBy: h.decisionBy, decisionRemarks: h.decisionRemarks, promisedDate: h.promisedDate,
+      debitNoteId: h.debitNoteId, debitNoteNumber: dnDoc?.number ?? null, dispatchDate: h.dispatchDate, dispatchChallanNo: h.dispatchChallanNo, dispatchVehicleNo: h.dispatchVehicleNo,
+      dispatchLrNo: h.dispatchLrNo, dispatchDocId: h.dispatchDocId, closedAt: h.closedAt, closeReason: h.closeReason, createdBy: h.createdBy,
+      lines: rows.map(({ l, itemName, uom, blockedLocation }) => {
+        const state = this.stateOf(l);
+        const replacedQty = got.get(l.id) ?? 0;
+        return {
+          id: l.id, lineNo: l.lineNo, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName, uom, rejectionReason: l.rejectionReason,
+          rejected: state.rejected, kept: state.kept, retestOpen: state.retestOpen, retestPassed: state.retestPassed, scrapped: state.scrapped, returned: state.returned,
+          debited: state.debited, scrapClosed: Number(l.scrapClosedStock), replaced: replacedQty, toReturn: toReturn(state), inBlocked: inBlocked(state), owed: owed(state, replacedQty),
+          unitValue: Number(l.unitValue), gstPercent: Number(l.gstPercent), blockedLocationId: l.blockedLocationId, blockedLocation, blockedBatch: l.blockedBatch,
+          keepLocationId: l.keepLocationId, keepBatch: l.keepBatch,
+        };
+      }),
+    };
+  }
+
+  /** The return a GRN's QC made (null: nothing was rejected) */
+  async ofGrn(ctx: Ctx, grnId: string) {
+    const [row] = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(eq(purchaseReturns.grnId, grnId)).limit(1);
+    return row ? this.get(ctx, row.id) : null;
+  }
+}

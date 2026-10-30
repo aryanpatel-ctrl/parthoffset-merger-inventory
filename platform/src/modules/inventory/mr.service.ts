@@ -21,8 +21,11 @@ export const MR = 'MR';
 const APPROVE = 'materialRequisition_approve';
 const n = (v: string | null) => (v === null ? null : Number(v));
 
-/** A line; `id` when editing a line the MR already has (it keeps its identity), none for a new line */
-export interface MrLineInput { id?: string; itemId: string; quantity: number; uom?: string; specification?: string }
+/**
+ * A line; `id` when editing a line the MR already has (it keeps its identity), none for a new line. `parentLineId`:
+ * on a re-order MR, the original MR line it replaces goods for
+ */
+export interface MrLineInput { id?: string; itemId: string; quantity: number; uom?: string; specification?: string; parentLineId?: string | null }
 export interface MrInput {
   mrType?: string;
   plantId?: string;
@@ -76,9 +79,19 @@ export class MrService {
       const uom = unitOf(line.uom || item.stockUom);
       const quantity = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), UNITS[item.stockUom].decimals);
       if (quantity <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
-      out.push({ id: line.id, lineNo: i + 1, itemId: item.id, specification, quantity, entryQuantity: line.quantity, entryUom: uom });
+      out.push({ id: line.id, lineNo: i + 1, itemId: item.id, specification, quantity, entryQuantity: line.quantity, entryUom: uom, parentLineId: line.parentLineId ?? null });
     }
     return out;
+  }
+
+  /** Only a re-order MR's lines point at an original MR line, of the same item */
+  private async checkParents(ctx: Ctx, type: MrType, lines: { lineNo: number; itemId: string; parentLineId: string | null }[]) {
+    for (const l of lines.filter((x) => x.parentLineId)) {
+      if (type !== 'reorder') throw new DomainError(`Line ${l.lineNo}: only a re-order MR replaces another MR's line`, 422);
+      const [parent] = await ctx.tx.select({ itemId: mrLines.itemId }).from(mrLines).where(eq(mrLines.id, l.parentLineId as string)).limit(1);
+      if (!parent) throw new DomainError(`Line ${l.lineNo}: the MR line it replaces goods for was not found`, 404);
+      if (parent.itemId !== l.itemId) throw new DomainError(`Line ${l.lineNo}: a re-order is for the same item as the line it replaces goods for`, 422);
+    }
   }
 
   private checkHeader(type: MrType, input: MrInput, today: string) {
@@ -94,6 +107,7 @@ export class MrService {
     this.checkHeader(type, input, localToday(plant.timeZone));
     if (input.jobDocId) await this.docs.get(ctx, input.jobDocId);
     const lines = await this.lineValues(ctx, input.lines);
+    await this.checkParents(ctx, type, lines);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined });
     await ctx.tx.insert(materialRequisitions).values({
@@ -129,6 +143,10 @@ export class MrService {
       // A line sent with its id keeps it (its history and the screen's reference stay); lines left out are removed
       const own = new Set(mr.lines.map((l) => l.id));
       if (lines.some((l) => l.id && !own.has(l.id))) throw new DomainError('A line is not on this MR', 422);
+      // A line kept by its id keeps the original line it replaces goods for (a re-order MR edited after a rejection)
+      const parents = new Map(mr.lines.map((l) => [l.id, l.parentLineId]));
+      for (const l of lines) if (l.id && !l.parentLineId) l.parentLineId = parents.get(l.id) ?? null;
+      await this.checkParents(ctx, mr.mrType as MrType, lines);
       await ctx.tx.delete(mrLines).where(eq(mrLines.mrId, mrId));
       await ctx.tx.insert(mrLines).values(lines.map(({ id: given, ...l }) => ({ ...(given ? { id: given } : {}), tenantId: ctx.tenantId, mrId, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
     }
@@ -247,16 +265,18 @@ export class MrService {
     if (!head) throw new DomainError('MR not found', 404);
     const lines = await ctx.tx.select({ line: mrLines, itemCode: items.code, itemName: items.name, uom: items.stockUom })
       .from(mrLines).innerJoin(items, eq(items.id, mrLines.itemId)).where(eq(mrLines.mrId, mrId)).orderBy(asc(mrLines.lineNo));
+    // Covered by re-order MRs: derived from their lines, never stored on this one
+    const cover = await this.procurement.reorderCover(ctx, lines.map((l) => l.line.id));
     return {
       id: head.id, number: doc.number, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
       lines: lines.map(({ line: l, itemCode, itemName, uom }) => {
-        const state: LineState = { quantity: Number(l.quantity), decision: l.decision as LineDecision, approvedQty: n(l.approvedQty), issuedQty: Number(l.issuedQty), reorderedQty: Number(l.reorderedQty) };
+        const state: LineState = { quantity: Number(l.quantity), decision: l.decision as LineDecision, approvedQty: n(l.approvedQty), issuedQty: Number(l.issuedQty), reorderedQty: cover.get(l.id) ?? 0 };
         return {
           id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemCode, itemName, uom, specification: l.specification, quantity: state.quantity,
           entryQuantity: Number(l.entryQuantity), entryUom: l.entryUom, decision: state.decision, approvedQty: state.approvedQty, decisionReason: l.decisionReason,
           decidedBy: l.decidedBy, decidedAt: l.decidedAt, atReview: l.atReview as { available: number; toRfq: number; at: string } | null,
-          issuedQty: state.issuedQty, reorderedQty: state.reorderedQty, sentForRfqAt: l.sentForRfqAt,
+          issuedQty: state.issuedQty, reorderedQty: state.reorderedQty, parentLineId: l.parentLineId, sentForRfqAt: l.sentForRfqAt,
           stillToIssue: stillToIssue(state),
         };
       }),

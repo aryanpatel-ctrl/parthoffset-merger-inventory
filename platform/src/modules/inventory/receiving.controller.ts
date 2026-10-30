@@ -1,0 +1,135 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { ok } from '../../common/http';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { Ctx, DbService } from '../../db/db.service';
+import { Auth, RequirePermission } from '../auth/auth.guard';
+import { DebitNoteService } from './debit-note.service';
+import { ReviewLineInput } from './domain/return-rules';
+import { GrnInput, GrnService, QcInput } from './grn.service';
+import { PurchaseReturnService } from './purchase-return.service';
+
+const run = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+
+/** Goods receipts: create (draft), edit, send to QC, record the QC, cancel before QC */
+@Controller('admin/grns')
+export class GrnController {
+  constructor(
+    private readonly db: DbService,
+    private readonly grns: GrnService,
+  ) {}
+
+  @Post()
+  @RequirePermission('grn_create')
+  async create(@Auth() who: Principal, @Body() body: GrnInput) {
+    return ok('GRN saved as draft', await run(this.db, who, (ctx) => this.grns.create(ctx, body || {}, who)));
+  }
+
+  @Get(':id')
+  @RequirePermission('grn_read')
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('GRN', await run(this.db, who, async (ctx) => {
+      const grn = await this.grns.get(ctx, id);
+      assertCan(who, 'grn_read', { companyId: grn.companyId, plantId: grn.plantId }, 'see this GRN');
+      return grn;
+    }));
+  }
+
+  @Patch(':id')
+  @RequirePermission('grn_create')
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: GrnInput) {
+    return ok('GRN saved', await run(this.db, who, (ctx) => this.grns.update(ctx, id, body || {}, who)));
+  }
+
+  @Post(':id/send-to-qc')
+  @RequirePermission('grn_create')
+  async sendToQc(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Sent to QC', await run(this.db, who, (ctx) => this.grns.sendToQc(ctx, id, who)));
+  }
+
+  @Post(':id/qc')
+  @RequirePermission('grn_qc')
+  async qc(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: QcInput) {
+    return ok('QC recorded', await run(this.db, who, (ctx) => this.grns.recordQc(ctx, who, id, body || {})));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission('grn_create')
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('GRN cancelled', await run(this.db, who, (ctx) => this.grns.cancel(ctx, id, body?.reason || '', who)));
+  }
+}
+
+/** Purchase returns: material review, retest result, send, the supplier's decision, dispatch */
+@Controller('admin/purchase-returns')
+export class PurchaseReturnController {
+  constructor(
+    private readonly db: DbService,
+    private readonly returns: PurchaseReturnService,
+  ) {}
+
+  @Get(':id')
+  @RequirePermission('purchaseReturn_read')
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Purchase return', await run(this.db, who, async (ctx) => {
+      const pr = await this.returns.get(ctx, id);
+      assertCan(who, 'purchaseReturn_read', { companyId: pr.companyId, plantId: pr.plantId }, 'see this purchase return');
+      return pr;
+    }));
+  }
+
+  @Post(':id/review')
+  @RequirePermission('purchaseReturn_resolve')
+  async review(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lines?: ReviewLineInput[]; note?: string }) {
+    return ok('Review saved', await run(this.db, who, (ctx) => this.returns.review(ctx, who, id, body || {})));
+  }
+
+  @Post(':id/retest-result')
+  @RequirePermission('grn_qc')
+  async retest(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lines?: { lineId: string; passed?: number; failed?: number }[]; note?: string }) {
+    return ok('Retest recorded', await run(this.db, who, (ctx) => this.returns.retestResult(ctx, who, id, body || {})));
+  }
+
+  @Post(':id/send')
+  @RequirePermission('purchaseReturn_update')
+  async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string; note?: string }) {
+    return ok('Sent to the supplier', await run(this.db, who, (ctx) => this.returns.send(ctx, who, id, body || {})));
+  }
+
+  @Post(':id/decision')
+  @RequirePermission('purchaseReturn_resolve')
+  async decide(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { decision?: string; promisedDate?: string; remarks?: string }) {
+    return ok('Decision recorded', await run(this.db, who, (ctx) => this.returns.decide(ctx, who, id, body || {})));
+  }
+
+  @Post(':id/dispatch')
+  @RequirePermission('purchaseReturn_update')
+  async dispatch(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { dispatchDate?: string; challanNo?: string; vehicleNo?: string; lrNo?: string }) {
+    return ok('Goods sent back', await run(this.db, who, (ctx) => this.returns.dispatch(ctx, who, id, body || {})));
+  }
+}
+
+/** Debit notes (only from a return's decision): see one, record it settled */
+@Controller('admin/debit-notes')
+export class DebitNoteController {
+  constructor(
+    private readonly db: DbService,
+    private readonly debitNotes: DebitNoteService,
+    private readonly returns: PurchaseReturnService,
+  ) {}
+
+  @Get(':id')
+  @RequirePermission('debitNote_read')
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Debit note', await run(this.db, who, async (ctx) => {
+      const dn = await this.debitNotes.get(ctx, id);
+      assertCan(who, 'debitNote_read', { companyId: dn.companyId, plantId: dn.plantId }, 'see this debit note');
+      return dn;
+    }));
+  }
+
+  @Post(':id/settle')
+  @RequirePermission('debitNote_settle')
+  async settle(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reference?: string; remarks?: string }) {
+    return ok('Debit note settled', await run(this.db, who, (ctx) => this.returns.settleDebitNote(ctx, who, id, body || {})));
+  }
+}
