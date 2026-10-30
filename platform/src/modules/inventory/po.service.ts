@@ -7,10 +7,12 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
+import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
+import { itcEligible, landedLines } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
 import { poLineStatus, poReceiptAction } from './domain/receiving-rules';
@@ -18,6 +20,9 @@ import { poLineStatus, poReceiptAction } from './domain/receiving-rules';
 export const PO = 'PO';
 /** Modes of transport, as the current app's PO */
 export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'];
+/** Settings: stock valued with the PO's charges (freight, packing, other); GST on purchases claimed back (input tax credit) */
+export const VALUE_INCLUDES_CHARGES = 'stock.value_includes_po_charges';
+export const GST_INPUT_CREDIT = 'stock.gst_input_credit';
 /** The steps a PO can be held at (it keeps its step while held) */
 const HOLDABLE = ['draft', 'sent', 'partially_received'];
 
@@ -47,7 +52,26 @@ export class PoService {
     private readonly items: ItemsService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /**
+   * What each line's goods are worth in stock, per stock unit (landed cost, as the current app): its taxable value,
+   * its share of the PO's charges, and its GST when it can't be claimed back (the supplier as the PO was sent:
+   * composition, unregistered or overseas; or the setting says no input tax credit)
+   */
+  async landedRates(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>): Promise<Map<string, number>> {
+    const scope = { companyId: po.companyId, plantId: po.plantId };
+    const includeCharges = (await this.settings.get<boolean>(ctx, VALUE_INCLUDES_CHARGES, scope)).value;
+    const credit = (await this.settings.get<boolean>(ctx, GST_INPUT_CREDIT, scope)).value;
+    let registration = po.supplierSnapshot?.gstRegistrationType as string | undefined;
+    if (!registration) [{ registration }] = await ctx.tx.select({ registration: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, po.supplierId));
+    const live = po.lines.filter((l) => l.status !== 'cancelled');
+    const landed = landedLines(live.map((l) => ({ quantity: l.quantityStock, taxable: l.taxableAmount, gst: l.gstAmount })), {
+      charges: po.freightCharges + po.packingCharges + po.otherCharges, includeCharges, gstCreditable: credit && itcEligible(registration),
+    });
+    return new Map(live.map((l, i) => [l.id, landed[i].unitCost]));
+  }
 
   /** A draft PO for one supplier from the reviewer's awards (called by the quotation review) */
   async createFromReview(ctx: Ctx, input: {
@@ -139,7 +163,7 @@ export class PoService {
     const [c] = await ctx.tx.select().from(companies).where(eq(companies.id, po.companyId));
     await this.docs.transition(ctx, { id: poId, action: 'send' });
     await ctx.tx.update(purchaseOrders).set({
-      supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
+      supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, gstRegistrationType: s.gstRegistrationType, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
       companySnapshot: { name: c.name, legalName: c.legalName, gstin: c.gstin, stateCode: c.stateCode },
       sentAt: new Date(), sentVia: via, updatedAt: new Date(),
     }).where(eq(purchaseOrders.id, poId));

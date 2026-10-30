@@ -3,6 +3,7 @@
  * return line buckets, review and retest checks, and "replacement counts last".
  */
 import { describe, expect, test } from 'vitest';
+import { itcEligible, landedLines } from '../../src/modules/inventory/domain/landed-cost';
 import { checkQc, checkVariance, openOnLine, poLineStatus, poReceiptAction } from '../../src/modules/inventory/domain/receiving-rules';
 import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, toReturn } from '../../src/modules/inventory/domain/return-rules';
 
@@ -140,5 +141,23 @@ describe('the supplier\'s settlement of a return', () => {
     expect(() => checkSettlement(lines, { lines: [{ lineId: 'b', debitNote: 1 }] })).toThrow('Line 2: 0 Kg are owed');
     expect(() => checkSettlement(lines, { lines: [{ lineId: 'a', debitNote: 300 }, { lineId: 'a', debitNote: 300 }] })).toThrow('Line 1 is given twice');
     expect(() => checkSettlement(lines, { lines: [{ lineId: 'x' }] })).toThrow('A decision is for a line that is not on this return');
+  });
+});
+
+describe('landed cost (the current app\'s formula)', () => {
+  const lines = [{ quantity: 3000, taxable: 26220, gst: 3146.4 }, { quantity: 5, taxable: 3800, gst: 684 }];
+  test('charges shared by taxable value; GST left out while it is claimed back', () => {
+    expect(landedLines(lines, { charges: 500 })).toEqual([
+      { unitCost: 8.88557, total: 26656.71, chargeShare: 436.71, gstInCost: 0 },
+      { unitCost: 772.658228, total: 3863.29, chargeShare: 63.29, gstInCost: 0 },
+    ]);
+  });
+  test('GST in the cost when it can\'t be claimed back; charges left out when the setting says so; by quantity when nothing is taxable', () => {
+    expect(landedLines(lines, { charges: 500, gstCreditable: false })[0]).toEqual({ unitCost: 9.93437, total: 29803.11, chargeShare: 436.71, gstInCost: 3146.4 });
+    expect(landedLines(lines, { charges: 500, includeCharges: false }).map((l) => l.unitCost)).toEqual([8.74, 760]);
+    expect(landedLines([{ quantity: 30, taxable: 0, gst: 0 }, { quantity: 10, taxable: 0, gst: 0 }], { charges: 100 }).map((l) => l.chargeShare)).toEqual([75, 25]);
+  });
+  test('input tax credit from registered and SEZ suppliers only', () => {
+    expect(['registered', 'sez', 'composition', 'unregistered', 'overseas'].map(itcEligible)).toEqual([true, true, false, false, false]);
   });
 });

@@ -87,8 +87,9 @@ of transport, the supplier's and our details frozen at send, hold / resume with 
 GRNs, QC and purchase returns built: GRNs against a sent PO only (not a draft, cancelled or held one), their lines PO
 lines, never more than a line still has open (GRNs not yet checked count; no tolerance yet), a counted quantity that
 differs from the challan explained (variance reason); sent to QC into quality-inspection stock at a store location
-(batch: the supplier's, else the GRN number; one supplier batch in QC on one GRN at a time), valued at the PO line's
-taxable value per stock unit (GST out, discount in, charges not allocated yet); cancelled before QC with the posting
+(batch: the supplier's, else the GRN number; deliveries of one batch share its lot), valued at the PO line's landed
+cost per stock unit (discount in, its share of the PO's charges in, GST out while it is claimed back: settings
+stock.value_includes_po_charges, stock.gst_input_credit); cancelled before QC with the posting
 reversed, never after. The QC its own right (the receiver needs grn_qc_own), per line accepted + rejected = received,
 kept append-only: accepted goods usable and received on the PO (line and PO statuses follow), rejected goods blocked
 in the plant's quarantine (batch QC-<GRN>) and into a draft purchase return priced at the PO line's value with the PO's

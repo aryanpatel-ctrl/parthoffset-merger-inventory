@@ -44,7 +44,7 @@ const receive = async (poId: string, input: Omit<GrnInput, 'poId' | 'storageLoca
   await s.inT(async (ctx) => grns().sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
   return s.inT(async (ctx) => grns().recordQc(ctx, await s.who('qadir'), grn.id, { lines: result(grn.lines) }), 'qadir');
 };
-/** The local PO (paper 3000 at 8.74 after discount, ink 5) received in full; the QC rejects 300 sheets */
+/** The local PO (paper 3000 at 8.74 after discount, 8.88557 landed with its freight; ink 5) received in full; the QC rejects 300 sheets */
 const rejected = async () => {
   const { mr, po } = await s.sentPo('local');
   const done = await receive(po.id, { lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, ([paper, ink]) => [
@@ -75,8 +75,8 @@ describe('material review', () => {
     const res = await http().post(`/admin/purchase-returns/${pr.id}/review`).set(as('mohan')).send({ note: 'usable for inner cartons; the torn ones scrapped', lines: [{ lineId, keep: 50, scrap: 50, retest: 100 }] });
     expect([res.status, res.body.message]).toEqual([201, 'Review saved']);
     expect(res.body.data.purchaseReturn.lines[0]).toMatchObject({ rejected: 300, kept: 50, scrapped: 50, retestOpen: 100, toReturn: 100, inBlocked: 200, scrapClosed: 50 });
-    // Kept at 8.74 a sheet (its value in blocked stock), scrapped out of blocked stock
-    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2750, 24035], ['QC area', `QC-${grn.number}`, 'blocked', 200, 1748]]);
+    // Kept at its landed 8.88557 a sheet (its value in blocked stock), scrapped out of blocked stock
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2750, 24435.3175], ['QC area', `QC-${grn.number}`, 'blocked', 200, 1777.114]]);
     const p = await poOf(po.id);
     expect([p.lines[0].receivedStock, p.lines[0].closedShortStock, p.lines[0].status]).toEqual([2750, 50, 'partially_received']);
     // 200 still on order (to go back / retest); the 50 scrapped are needed again
@@ -96,7 +96,7 @@ describe('material review', () => {
     const done = await retest(pr.id, { lines: [{ lineId, passed: 60, failed: 40 }], note: 'GSM 298 on recheck' });
     expect(done.purchaseReturn.lines[0]).toMatchObject({ retestOpen: 0, retestPassed: 60, toReturn: 240, inBlocked: 240 });
     expect((await poOf(po.id)).lines[0].receivedStock).toBe(2760);
-    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2760, 24122.4], ['QC area', `QC-${grn.number}`, 'blocked', 240, 2097.6]]);
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2760, 24524.1732], ['QC area', `QC-${grn.number}`, 'blocked', 240, 2132.5368]]);
     expect(await refusal(retest(pr.id, { lines: [{ lineId, passed: 1 }] }))).toBe(`Nothing of ${pr.number} is waiting for a retest`);
 
     expect((await send(pr.id)).status).toBe('sent');
@@ -161,7 +161,7 @@ describe('the supplier\'s decision', () => {
     expect(out.materialDocument.movements.map((m) => [m.movementType, m.stockType, m.quantity])).toEqual([['return_supplier', 'blocked', -300]]);
     expect(out.purchaseReturn).toMatchObject({ dispatchChallanNo: 'RET-17', lines: [{ returned: 300, inBlocked: 0 }] });
     expect(await refusal(dispatch(pr.id))).toBe(`The goods of ${pr.number} were already sent back on ${out.purchaseReturn.dispatchDate}`);
-    expect(await balances(s.t.paper)).toEqual([['Main store', expect.stringMatching(/^GRN-/), 'unrestricted', 2700, 23598]]);
+    expect(await balances(s.t.paper)).toEqual([['Main store', expect.stringMatching(/^GRN-/), 'unrestricted', 2700, 23991.039]]);
 
     // Settled: the return closes
     const settled = await http().post(`/admin/debit-notes/${dn.id}/settle`).set(as('mohan')).send({ reference: 'CN-55', remarks: 'credit note received' });

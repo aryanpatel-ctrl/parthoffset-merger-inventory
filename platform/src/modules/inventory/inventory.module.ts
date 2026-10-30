@@ -10,7 +10,7 @@ import { MrController } from './mr.controller';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { RFQ, RfqService } from './rfq.service';
 import { RfqController } from './rfq.controller';
-import { PO, PoService } from './po.service';
+import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
 import { QR, QuotationReviewService } from './quotation-review.service';
 import { ReservationService } from './reservation.service';
@@ -37,6 +37,8 @@ export class InventoryModule implements OnModuleInit {
     this.settings.define({
       key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
     });
+    this.settings.define({ key: VALUE_INCLUDES_CHARGES, label: 'Stock is valued with the PO\'s freight, packing and other charges', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     // Material documents never block the documents they came from: their stock is handled by those documents
     // (cancelling a GRN reverses its posting)
     this.types.register({

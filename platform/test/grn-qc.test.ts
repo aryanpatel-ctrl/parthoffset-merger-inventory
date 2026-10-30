@@ -11,9 +11,10 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { DocumentService } from '../src/core/documents/documents.service';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { GrnInput, GrnService, QcInput } from '../src/modules/inventory/grn.service';
 import { MrService } from '../src/modules/inventory/mr.service';
-import { PoService } from '../src/modules/inventory/po.service';
+import { GST_INPUT_CREDIT, PoService, VALUE_INCLUDES_CHARGES } from '../src/modules/inventory/po.service';
 import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
@@ -96,12 +97,13 @@ describe('GRN', () => {
     expect(edited).toMatchObject({ vehicleNo: 'MH04XY9876', lines: [{ quantity: 6, receivedStock: 3000, batch: first.number, varianceReason: null }] });
   });
 
-  test('sent to QC: into quality inspection at the store, valued at the PO line\'s taxable value per stock unit (discount in, GST and freight out); the MR still sees it on order', async () => {
+  test('sent to QC: into quality inspection at the store, valued at the PO line\'s landed cost per stock unit (discount in, its share of the freight in, GST out); the MR still sees it on order', async () => {
     const { mr, po: p, grn } = await received('local');
     expect(grn).toMatchObject({ status: 'sent_to_qc', challanNo: 'DC-881', vehicleNo: 'GJ01AB1234' });
-    // Paper 3000 × 9.20 less 5% = 26220 (8.74 a sheet); ink 5 × 800 less 5% = 3800; freight 500 not in the value
-    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'quality', 3000, 26220]]);
-    expect(await balances(s.t.ink)).toEqual([['Main store', grn.number, 'quality', 5, 3800]]);
+    // Paper 3000 × 9.20 less 5% = 26220, ink 5 × 800 less 5% = 3800; the 500 freight shared by taxable value: paper
+    // 436.71 (26220 of 30020) → 8.88557 a sheet = 26656.71; ink 63.29 → 3863.29 (GST is claimed back: not in the value)
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'quality', 3000, 26656.71]]);
+    expect(await balances(s.t.ink)).toEqual([['Main store', grn.number, 'quality', 5, 3863.2911]]);
     expect((await po(p.id)).lines.map((l) => [l.receivedStock, l.status])).toEqual([[0, 'open'], [0, 'open']]);
     expect(await mrFigures(mr.id)).toEqual([[3000, 0], [5, 0]]);
     const flow = await s.inT((ctx) => app.get(DocumentService).flow(ctx, grn.id));
@@ -110,6 +112,18 @@ describe('GRN', () => {
     expect(await refusal(s.inT(async (ctx) => grns().update(ctx, grn.id, { remarks: 'x' }, await s.who('sunil')), 'sunil'))).toBe(`${grn.number} is sent to qc: only a draft GRN is edited`);
     expect(await refusal(sendToQc(grn.id))).toBe(`${grn.number} is sent to qc: only a draft GRN is sent to QC`);
     expect(await reconcile()).toEqual([]);
+  });
+
+  test('landed cost follows the company\'s settings: charges left out when it says so; GST in the value when it can\'t claim it back', async () => {
+    const set = (key: string, value: boolean) => s.inT((ctx) => app.get(SettingsService).set(ctx, key, value, { companyId: s.t.companyId }));
+    await set(VALUE_INCLUDES_CHARGES, false);
+    const { grn } = await received('local');
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'quality', 3000, 26220]]);
+    await set(VALUE_INCLUDES_CHARGES, true);
+    await set(GST_INPUT_CREDIT, false);
+    const { po: p } = await s.sentPo('local');
+    // (26220 + 436.71 freight + 12% GST 3146.40) / 3000
+    expect((await s.inT(async (ctx) => pos().landedRates(ctx, await pos().get(ctx, p.id)))).get(p.lines[0].id)).toBe(9.93437);
   });
 
   test('two deliveries of one supplier batch in QC together share its lot: what leaves it leaves at the lot\'s average; balances always equal their movements', async () => {
@@ -124,7 +138,7 @@ describe('GRN', () => {
     // The first accepted at the lot's average; the second cancelled takes what is left
     await qc(first.id, { lines: [{ lineId: first.lines[0].id, accepted: 1000 }] });
     await s.inT(async (ctx) => grns().cancel(ctx, second.id, 'wrong PO', await s.who('sunil')), 'sunil');
-    expect(await balances(s.t.paper)).toEqual([['Main store', 'B1', 'unrestricted', 1000, Math.round((worth as number) * 50) / 100]]);
+    expect(await balances(s.t.paper)).toEqual([['Main store', 'B1', 'unrestricted', 1000, Math.round((worth as number) * 5000) / 10000]]);
     expect(await reconcile()).toEqual([]);
   });
 
@@ -183,9 +197,9 @@ describe('QC', () => {
       { accepted: 2700, rejected: 300, reason: 'gsm_not_matching', note: 'measured 280', remarks: null },
       { accepted: 5, rejected: 0, reason: null, note: null, remarks: null },
     ]);
-    // Paper 2700 usable at 8.74 (23598), 300 blocked in the QC area (2622); ink 5 usable (3800); nothing left in quality
-    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2700, 23598], ['QC area', `QC-${grn.number}`, 'blocked', 300, 2622]]);
-    expect(await balances(s.t.ink)).toEqual([['Main store', grn.number, 'unrestricted', 5, 3800]]);
+    // Paper 2700 usable at its landed 8.88557 (23991.04), 300 blocked in the QC area (2665.67); nothing left in quality
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2700, 23991.039], ['QC area', `QC-${grn.number}`, 'blocked', 300, 2665.671]]);
+    expect(await balances(s.t.ink)).toEqual([['Main store', grn.number, 'unrestricted', 5, 3863.2911]]);
     expect(await reconcile()).toEqual([]);
     const after = await po(p.id);
     expect(after.status).toBe('partially_received');

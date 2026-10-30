@@ -214,7 +214,8 @@ export class GrnService {
 
   /**
    * Sent to QC: the goods are posted into quality inspection stock at the GRN's store location, valued at the PO
-   * line's taxable value per stock unit. Quantities are checked against the PO once more
+   * line's landed cost per stock unit (taxable value + its share of the PO's charges + GST that can't be claimed
+   * back). Quantities are checked against the PO once more
    */
   async sendToQc(ctx: Ctx, grnId: string, actor?: Principal) {
     const { po, grn } = await this.locked(ctx, grnId);
@@ -224,12 +225,10 @@ export class GrnService {
     await this.lineValues(ctx, po, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grnId);
     // Deliveries of the same supplier batch may be in quality inspection together: they share its lot, and what
     // leaves it (accepted, rejected, a cancelled GRN) leaves at the lot's moving average
+    const landed = await this.pos.landedRates(ctx, po);
     const posted = await this.ledger.post(ctx, {
       postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${po.number}, in quality inspection`,
-      lines: grn.lines.map((l) => {
-        const pl = po.lines.find((x) => x.id === l.poLineId) as Po['lines'][number];
-        return { movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom, rate: pl.taxableAmount / pl.quantityStock };
-      }),
+      lines: grn.lines.map((l) => ({ movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom, rate: landed.get(l.poLineId) as number })),
     }, { fromDocument: true });
     await this.docs.transition(ctx, { id: grnId, action: 'send_to_qc' });
     await ctx.tx.update(grns).set({ sentToQcAt: new Date(), sentToQcBy: ctx.userId, receiptDocId: posted.id, updatedAt: new Date() }).where(eq(grns.id, grnId));
