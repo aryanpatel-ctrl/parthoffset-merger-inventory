@@ -119,6 +119,9 @@ describe('quote links', () => {
     expect(await linkRow(old)).toMatchObject({ revoked_reason: 'replaced', replaced_by_id: (await linkRow(fresh)).id });
     expect((await events('RFQ.quote_link')).at(-1)).toMatchObject({ why: 'resent', supplierName: 'Gujarat Board House', linkPath: res.body.data.links[0].linkPath });
     expect(res.body.data.suppliers.find((x: { supplierId: string }) => x.supplierId === s.t.local).link).toMatchObject({ status: 'active', sentTimes: 2 });
+    // Not a link that would no longer work (the deadline passed longer ago than the grace days)
+    await owner.query('update rfqs set quote_deadline = $1 where id = $2', [inDays(-31), rfq.id]);
+    expect(await refusal(s.inT((ctx) => rfqs().resendLink(ctx, rfq.id, s.t.mumbai), 'nita'))).toBe(`The quote deadline ${inDays(-31)} passed more than 30 days ago: a new quote link would not work`);
     await s.inT((ctx) => rfqs().withdrawSupplier(ctx, rfq.id, s.t.local, 'no longer needed here'), 'nita');
     expect(await refusal(s.inT(async (ctx) => rfqs().resendLink(ctx, rfq.id, s.t.local, await s.who('nita')), 'nita'))).toBe('That supplier is not asked on this RFQ');
   });

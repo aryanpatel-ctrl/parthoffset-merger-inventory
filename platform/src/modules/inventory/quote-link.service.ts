@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { DomainError } from '../../core/domain-error';
 import { hashOf, newSecret } from '../../core/links/secrets';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
@@ -29,14 +30,18 @@ export class QuoteLinkService {
   private async expiryOf(ctx: Ctx, rfq: { companyId: string; plantId: string; quoteDeadline: string | null }) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
     const { value: grace } = await this.settings.get<number>(ctx, QUOTE_LINK_GRACE_DAYS, { companyId: rfq.companyId, plantId: rfq.plantId });
-    return linkExpiry(rfq.quoteDeadline as string, grace, c.timeZone);
+    return { expiresAt: linkExpiry(rfq.quoteDeadline as string, grace, c.timeZone), grace };
   }
 
-  /** A new live link for the supplier (its earlier one stopped first by the caller); `replaces`: the links it replaces */
+  /**
+   * A new live link for the supplier (its earlier one stopped first by the caller); `replaces`: the links it replaces.
+   * Refused when it would not work any more (the deadline passed longer ago than the grace days)
+   */
   async issue(ctx: Ctx, rfq: { id: string; companyId: string; plantId: string; quoteDeadline: string | null }, supplierId: string, replaces: string[] = []): Promise<SentQuoteLink> {
     const [s] = await ctx.tx.select({ name: suppliers.name, email: suppliers.email, contactEmail: suppliers.contactEmail }).from(suppliers).where(eq(suppliers.id, supplierId));
     const [t] = await ctx.tx.select({ code: tenants.code }).from(tenants).where(eq(tenants.id, ctx.tenantId));
-    const expiresAt = await this.expiryOf(ctx, rfq);
+    const { expiresAt, grace } = await this.expiryOf(ctx, rfq);
+    if (expiresAt.getTime() <= Date.now()) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} passed more than ${grace} days ago: a new quote link would not work`, 409);
     const secret = newSecret();
     const email = s.email || s.contactEmail || null;
     const [made] = await ctx.tx.insert(rfqSupplierLinks).values({ tenantId: ctx.tenantId, rfqId: rfq.id, supplierId, email, tokenHash: secret.hash, expiresAt, sentBy: ctx.userId }).returning({ id: rfqSupplierLinks.id });
@@ -54,7 +59,7 @@ export class QuoteLinkService {
 
   /** The RFQ's quote deadline moved: its live links work until the new deadline plus the grace days */
   async followDeadline(ctx: Ctx, rfq: { id: string; companyId: string; plantId: string; quoteDeadline: string | null }) {
-    await ctx.tx.update(rfqSupplierLinks).set({ expiresAt: await this.expiryOf(ctx, rfq) }).where(and(eq(rfqSupplierLinks.rfqId, rfq.id), isNull(rfqSupplierLinks.revokedAt)));
+    await ctx.tx.update(rfqSupplierLinks).set({ expiresAt: (await this.expiryOf(ctx, rfq)).expiresAt }).where(and(eq(rfqSupplierLinks.rfqId, rfq.id), isNull(rfqSupplierLinks.revokedAt)));
   }
 
   /** The link a raw token is (any state), or null; only a token's hash is ever looked up */
