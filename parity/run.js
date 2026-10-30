@@ -39,6 +39,8 @@ const runOne = async (target, file) => {
   const t = {
     api: client(target, session.token),
     approver: client(target, session.approver?.token || session.token),
+    // The public site, not signed in (paths from the site root, e.g. a supplier's quotation link /vendor-quote/api/…)
+    site: client({ ...target, baseUrl: target.baseUrl.replace(/\/admin$/, '') }),
     session,
     fact: (key, value) => { facts[key] = value === undefined ? null : JSON.parse(JSON.stringify(value)); },
     check: (name, actual, expected) => {

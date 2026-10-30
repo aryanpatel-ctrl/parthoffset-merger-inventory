@@ -3,12 +3,13 @@
  * The answer envelope is part of what both backends must share: { status, message, data }.
  *   api.get(path)            -> { status, body }      any answer, for scenarios that check refusals
  *   api.ok.get(path)         -> data                  fails the scenario on a refusal, with the server's message
+ * Without a token: a visitor who is not signed in (the supplier's quotation link).
  */
 export const client = (target, token) => {
   const call = async (method, path, body) => {
     const res = await fetch(`${target.baseUrl}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     let json = null;
