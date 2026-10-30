@@ -6,6 +6,10 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "old": "node run.js --target old",
-    "compare": "node compare.js results/old.json results/new.json"
+    "compare": "node compare.js results/old.json results/new.json",
+    "platform": "node run.js --target platform --set platform",
+    "compare:platform": "node compare.js results/old.json results/platform.json --answers refused --only inventory --json results/compare-inventory.json",
+    "parity:platform": "node run.js --target old --only inventory; node run.js --target platform --set platform; npm run compare:platform",
+    "stability:platform": "node run.js --target old --only inventory --name old-2; node run.js --target platform --set platform --name platform-2; node compare.js results/old.json results/old-2.json --only inventory && node compare.js results/platform.json results/platform-2.json"
   }
 }
