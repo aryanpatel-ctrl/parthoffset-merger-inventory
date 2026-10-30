@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
@@ -59,7 +59,10 @@ export class GrnController {
   }
 }
 
-/** Purchase returns: material review, retest result, send, the supplier's decision, dispatch */
+/**
+ * Purchase returns: material review, retest result, send (by email or by hand), email again, the supplier's decision,
+ * replacement reminders, dispatch
+ */
 @Controller('admin/purchase-returns')
 export class PurchaseReturnController {
   constructor(
@@ -89,10 +92,29 @@ export class PurchaseReturnController {
     return ok('Retest recorded', await run(this.db, who, (ctx) => this.returns.retestResult(ctx, who, id, body || {})));
   }
 
+  /** via: email (the default: the return notice to the supplier, with the note) or manual (recorded as sent by hand) */
   @Post(':id/send')
   @RequirePermission('purchaseReturn_update')
   async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string; note?: string }) {
     return ok('Sent to the supplier', await run(this.db, who, (ctx) => this.returns.send(ctx, who, id, body || {})));
+  }
+
+  /** The current app's "Email again": the return notice once more, to the supplier's email */
+  @Post(':id/resend')
+  @HttpCode(200)
+  @RequirePermission('purchaseReturn_update')
+  async resend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    const out = await run(this.db, who, (ctx) => this.returns.resend(ctx, who, id));
+    return ok(`Return queued to be emailed again to ${out.email}`, out);
+  }
+
+  /** The supplier reminded of the replacement it agreed to (not again within 10 minutes) */
+  @Post(':id/remind')
+  @HttpCode(200)
+  @RequirePermission('purchaseReturn_update')
+  async remind(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    const out = await run(this.db, who, (ctx) => this.returns.remindReplacement(ctx, who, id));
+    return ok(`Reminder queued for ${out.email}`, out);
   }
 
   @Post(':id/decision')

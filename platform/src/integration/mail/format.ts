@@ -31,6 +31,12 @@ export const dayTime = (v: Date | string | null | undefined, timeZone = 'Asia/Ko
 export const num = (v: unknown): string => (Number(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** 49790.5 → "₹49,790.50" */
 export const inr = (v: unknown): string => `₹${num(v)}`;
+/** How long something lasts, from minutes: 60 → "1 hour", 4320 → "72 hours", 30 → "30 minutes" */
+export const duration = (minutes: number): string => {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  if (m >= 60 && m % 60 === 0) return `${m / 60} hour${m === 60 ? '' : 's'}`;
+  return `${m} minute${m === 1 ? '' : 's'}`;
+};
 /** A quantity as it is (no forced decimals): 3000 → "3,000", 2.5 → "2.5" */
 export const qty = (v: unknown): string => (Number(v) || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
 

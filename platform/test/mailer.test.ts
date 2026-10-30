@@ -4,8 +4,9 @@
  * retried by the outbox, a permanent one not; one recipient's failure never holds another; the withdrawn supplier
  * told where it was reached, never why; the buyer's alert when a supplier quotes; the PO emailed with its PDF and
  * CC, or on WhatsApp with the approved template (the email instead when WhatsApp can't reach the supplier); hold,
- * resume, cancel where the PO reached the supplier; a PO stopped before its message went out; the message log and
- * its tenant isolation.
+ * resume, cancel where the PO reached the supplier; a PO stopped before its message went out; the purchase return
+ * notice, its update after a review and the replacement reminder, without a link; the welcome and reset emails with a
+ * link to set the password, never a password; the message log and its tenant isolation.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ import { SettingsService } from '../src/core/settings/settings.service';
 import { DbService } from '../src/db/db.service';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { InMemoryWhatsApp, WHATSAPP_TRANSPORT } from '../src/integration/whatsapp/whatsapp-transport';
-import { OutboxService } from '../src/core/events/outbox.service';
+import { PasswordsService } from '../src/modules/auth/passwords.service';
 import { DebitNoteService } from '../src/modules/inventory/debit-note.service';
 import { GrnService } from '../src/modules/inventory/grn.service';
 import { PoService } from '../src/modules/inventory/po.service';
@@ -423,22 +424,231 @@ describe('debit notes', () => {
   });
 });
 
+const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
+const returns = () => app.get(PurchaseReturnService);
+/** The local PO received in full; the QC rejects 300 sheets of paper (reason Other, with its note): its draft return */
+const rejectedReturn = async () => {
+  const { po } = await s.sentPo('local');
+  const grns = app.get(GrnService);
+  const grn = await s.inT(async (ctx) => grns.create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, await s.who('sunil')), 'sunil');
+  await s.inT(async (ctx) => grns.sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
+  const qc = await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), grn.id, { lines: [{ lineId: grn.lines[0].id, rejected: 300, reason: 'other', note: 'Torn edges on the top sheets' }, { lineId: grn.lines[1].id, accepted: 5 }] }), 'qadir');
+  await drain();
+  mail.clear();
+  const pr = await s.inT((ctx) => returns().get(ctx, qc.purchaseReturnId as string));
+  return { po, grn, pr };
+};
+const sendReturn = (prId: string, input: { via?: string; note?: string } = {}) => s.inT(async (ctx) => returns().send(ctx, await s.who('mohan'), prId, input), 'mohan');
+/** Nothing to open in it: no link at all but the sender's mailto (the supplier answers by email; staff record its choice) */
+const noLink = (m: { html: string; text: string }) => {
+  expect(m.html).not.toMatch(/href="(?!mailto:)/);
+  expect(m.text).not.toMatch(/https?:\/\//);
+  expect(m.html + m.text).not.toContain(BASE);
+};
+
+describe('purchase returns', () => {
+  test('sent by email (the default): the current app\'s return notice on the letterhead, to the supplier only, without a link; sent once, never twice', async () => {
+    const { po, grn, pr } = await rejectedReturn();
+    const sent = await sendReturn(pr.id, { note: 'Please collect them from our Ahmedabad store' });
+    expect(sent).toMatchObject({ status: 'sent', sentVia: 'email' });
+    expect(mail.sent).toEqual([]);
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.cc])).toEqual([[GBH, []]]);
+    const m = mail.sent[0];
+    expect(m.subject).toBe(`Goods rejected: Purchase Return ${pr.number} (PO ${po.number}) from Acme Cartons`);
+    expect(m.from).toEqual({ name: 'Acme Cartons', address: 'patelaryan2707+erp@gmail.com' });
+    for (const piece of ['PURCHASE RETURN', pr.number, po.number as string, grn.number, 'Gujarat Board House', pr.lines[0].itemName, '300 Sheets', 'Other: Torn edges on the top sheets', 'CGST', 'SGST',
+      'Please collect them from our Ahmedabad store', 'Please reply to this email with your choice', '5 Ring Road, Ahmedabad 380015']) expect(m.html).toContain(piece);
+    expect(m.text).toContain('Please reply with your choice: replacement goods (with the date we can expect them), or a debit note.');
+    expect(m.html).not.toContain('Choose Replacement or Debit Note');
+    noLink(m);
+    expect((await log()).filter((r) => r.purpose === 'purchase_return').map((r) => [r.recipient, r.cc, r.status])).toEqual([[GBH, [], 'sent']]);
+    // Run again (the events done, or forced to run again): nothing more goes out
+    await drain();
+    await owner.query(`update outbox_events set status = 'pending' where type in ('PR.send', 'MESSAGE.deliver')`);
+    await owner.query(`delete from event_handler_runs where handler in ('outbound.plan', 'outbound.deliver')`);
+    await drain();
+    expect(mail.sent).toHaveLength(1);
+    expect((await log()).filter((r) => r.purpose === 'purchase_return')).toHaveLength(1);
+  });
+
+  test('by hand: no email; by email only to a supplier with an email address', async () => {
+    const { pr } = await rejectedReturn();
+    await owner.query(`update suppliers set contact_email = null where id = $1`, [s.t.local]);
+    expect(await refusal(sendReturn(pr.id, { via: 'email' }))).toBe('Gujarat Board House has no email address in the supplier master');
+    expect((await sendReturn(pr.id, { via: 'manual' })).sentVia).toBe('manual');
+    await drain();
+    expect(mail.sent).toEqual([]);
+    expect((await log()).filter((r) => r.purpose.startsWith('purchase_return'))).toEqual([]);
+  });
+
+  test('Email again; reviewed after sending: the supplier told what it is (no longer) asked to take back, where the notice reached it', async () => {
+    const { po, pr } = await rejectedReturn();
+    await sendReturn(pr.id);
+    await drain();
+    mail.clear();
+    const again = await http().post(`/admin/purchase-returns/${pr.id}/resend`).set(as('mohan')).send({});
+    expect([again.status, again.body.message]).toEqual([200, `Return queued to be emailed again to ${GBH}`]);
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([[GBH, `Goods rejected: Purchase Return ${pr.number} (PO ${po.number}) from Acme Cartons`]]);
+    noLink(mail.sent[0]);
+
+    mail.clear();
+    const lineId = pr.lines[0].id;
+    const item = pr.lines[0].itemName;
+    await s.inT(async (ctx) => returns().review(ctx, await s.who('mohan'), pr.id, { note: 'usable for inner cartons; the torn ones scrapped', lines: [{ lineId, keep: 100, scrap: 50 }] }), 'mohan');
+    await drain();
+    expect(mail.sent.map((m) => m.to)).toEqual([GBH]);
+    const update = mail.sent[0];
+    expect(update.text).toContain(`Note: Updated: after our review we keep part of the rejected goods (100 Sheets ${item} kept (use as is), 50 Sheets ${item} scrapped). Only the quantities below are to be returned.`);
+    expect(update.text).toContain(`${item}: 150 Sheets rejected`);
+    noLink(update);
+    // The rest kept too: nothing is to go back (the return closes)
+    mail.clear();
+    const closed = await s.inT(async (ctx) => returns().review(ctx, await s.who('mohan'), pr.id, { note: 'the shade is fine for this job', lines: [{ lineId, keep: 150 }] }), 'mohan');
+    expect(closed.purchaseReturn.status).toBe('closed');
+    await drain();
+    expect(mail.sent.map((m) => m.to)).toEqual([GBH]);
+    expect(mail.sent[0].text).toContain(`Note: Updated: after our review we keep the rejected goods (150 Sheets ${item} kept (use as is)). Nothing is to be returned; please disregard this return.`);
+    expect((await log()).filter((r) => r.purpose.startsWith('purchase_return')).map((r) => [r.purpose, r.recipient, r.status])).toEqual([
+      ['purchase_return', GBH, 'sent'], ['purchase_return', GBH, 'sent'], ['purchase_return_update', GBH, 'sent'], ['purchase_return_update', GBH, 'sent'],
+    ]);
+    // Closed: Email again stays possible (as the current app), a reminder is not
+    expect((await http().post(`/admin/purchase-returns/${pr.id}/remind`).set(as('mohan')).send({})).body.message).toBe(`${pr.number} is not waiting for a replacement`);
+  });
+
+  test('a review of a return sent by hand, or not sent yet, emails nobody', async () => {
+    const { pr } = await rejectedReturn();
+    await s.inT(async (ctx) => returns().review(ctx, await s.who('mohan'), pr.id, { note: 'some are fine', lines: [{ lineId: pr.lines[0].id, keep: 10 }] }), 'mohan');
+    await sendReturn(pr.id, { via: 'manual' });
+    await s.inT(async (ctx) => returns().review(ctx, await s.who('mohan'), pr.id, { note: 'a few more are fine', lines: [{ lineId: pr.lines[0].id, keep: 10 }] }), 'mohan');
+    await drain();
+    expect(mail.sent).toEqual([]);
+    expect((await http().post(`/admin/purchase-returns/${pr.id}/resend`).set(as('mohan')).send({})).status).toBe(200);
+    await drain();
+    expect(mail.sent.map((m) => m.to)).toEqual([GBH]);
+  });
+
+  test('the replacement reminder: only while the replacement is awaited, not while the PO is on hold, not again within 10 minutes; overdue after the promised date; no link; not sent once the replacement is in', async () => {
+    const { po, pr } = await rejectedReturn();
+    await sendReturn(pr.id, { via: 'manual' });
+    const remind = () => http().post(`/admin/purchase-returns/${pr.id}/remind`).set(as('mohan')).send({});
+    expect((await remind()).body.message).toBe(`${pr.number} is not waiting for a replacement`);
+    await s.inT(async (ctx) => returns().decide(ctx, await s.who('mohan'), pr.id, { decision: 'replacement', promisedDate: inDays(3) }), 'mohan');
+    const res = await remind();
+    expect([res.status, res.body.message]).toEqual([200, `Reminder queued for ${GBH}`]);
+    expect((await remind()).body.message).toBe('A reminder was sent a few minutes ago');
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([[GBH, `Reminder: replacement for ${pr.number}`]]);
+    const m = mail.sent[0];
+    for (const piece of ['REPLACEMENT REMINDER', 'STILL TO COME', '300 Sheets', 'This is a friendly reminder.', 'Gujarat Board House', pr.lines[0].itemName]) expect(m.html).toContain(piece);
+    expect(m.text).toContain('Still to come: 300 Sheets');
+    noLink(m);
+
+    // 11 minutes later, after the promised date: overdue
+    await owner.query(`update outbox_events set created_at = created_at - interval '11 minutes' where type = 'PR.replacement_reminder'`);
+    await owner.query(`update purchase_returns set promised_date = $2 where id = $1`, [pr.id, inDays(-1)]);
+    mail.clear();
+    expect((await remind()).status).toBe(200);
+    await drain();
+    expect(mail.sent.map((m) => m.subject)).toEqual([`Overdue: replacement for ${pr.number}`]);
+    expect(mail.sent[0].html).toContain('REPLACEMENT OVERDUE');
+    expect(mail.sent[0].text).toContain('We have not received them yet.');
+
+    // On hold: refused until resumed
+    await owner.query(`update outbox_events set created_at = created_at - interval '11 minutes' where type = 'PR.replacement_reminder'`);
+    await s.inT((ctx) => pos().hold(ctx, po.id, 'Client payment pending'), 'nita');
+    expect((await remind()).body.message).toBe(`${po.number} is on hold: the supplier is not asked for the replacement until it is resumed`);
+    await s.inT((ctx) => pos().resume(ctx, po.id), 'nita');
+
+    // A reminder still waiting when the replacement is in (and the goods went back): not sent
+    await s.inT(async (ctx) => returns().dispatch(ctx, await s.who('mohan'), pr.id, { challanNo: 'RET-1' }), 'mohan');
+    mail.clear();
+    mail.failNext(1, { to: GBH });
+    expect((await remind()).status).toBe(200);
+    await drain();
+    const grns = app.get(GrnService);
+    const again = await s.inT(async (ctx) => grns.create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: [{ poLineId: po.lines[0].id, quantity: 300 }] }, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.sendToQc(ctx, again.id, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), again.id, { lines: [{ lineId: again.lines[0].id, accepted: 300 }] }), 'qadir');
+    expect((await s.inT((ctx) => returns().get(ctx, pr.id))).status).toBe('closed');
+    await dueNow();
+    await drain();
+    expect(mail.sent).toEqual([]);
+    expect((await log()).filter((r) => r.purpose === 'return_replacement_reminder').map((r) => [r.status, r.last_error])).toEqual([
+      ['sent', null], ['sent', null], ['skipped', 'The return is not waiting for a replacement any more'],
+    ]);
+  });
+});
+
 describe('account emails', () => {
-  test('welcome with the sign-in details, and the password reset link, to the user\'s own email on the letterhead', async () => {
-    const outbox = app.get(OutboxService);
-    const nita = s.t.users.nita.id;
-    await s.inT((ctx) => outbox.publish(ctx, { type: 'USER.welcome', docType: 'USER', docId: nita, payload: { userId: nita, password: 'Temp@1234' } }));
-    await s.inT((ctx) => outbox.publish(ctx, { type: 'USER.password_reset', docType: 'USER', docId: nita, payload: { userId: nita, resetPath: '/admin/resetpassword/0123abcd' } }));
+  const SHUBH = 'patelaryan2707+shubh@gmail.com';
+  const MEENA = 'patelaryan2707+meena@gmail.com';
+  const LINK = new RegExp(`${BASE.replace(/\./g, '\\.')}(/admin/resetpassword/acme/[0-9a-f]{64})`);
+
+  test('a new user: the welcome email with a link to set the password, never the password (in no event, message row, change, log or email); the link works once', async () => {
+    await owner.query(`update roles set permissions = array_cat(permissions, '{user_create,user_read,messageLog_read}') where name = 'nita role'`);
+    const create = (body: object) => http().post('/admin/users').set(as('nita')).send(body);
+    const made = (await create({ name: 'Shubh Dave', email: SHUBH })).body.data;
+    const given = (await create({ name: 'Meena', userName: 'meena.store', email: MEENA, password: 'Given#Pass1' })).body.data;
+    // The administrator is shown the temporary password once (in the answer only)
+    expect([made.temporaryPassword.length, given.temporaryPassword]).toEqual([12, 'Given#Pass1']);
     await drain();
-    expect(mail.to(NITA).map((m) => m.subject)).toEqual(['Welcome to Acme Cartons ERP - Your Account Credentials', 'Password Reset Request - Acme Cartons ERP']);
-    const [welcome, reset] = mail.to(NITA);
-    for (const piece of ['ACCOUNT CREATED', 'nita', 'Temp@1234', `${BASE}/admin/sign-in`, '5 Ring Road, Ahmedabad 380015']) expect(welcome.html).toContain(piece);
-    expect(reset.html).toContain(`${BASE}/admin/resetpassword/0123abcd`);
-    expect(reset.text).toContain('valid for 1 hour');
-    // A user without an email: recorded, not sent
-    await s.inT((ctx) => outbox.publish(ctx, { type: 'USER.welcome', docType: 'USER', docId: s.t.users.ravi.id, payload: { userId: s.t.users.ravi.id, password: 'Temp@1234' } }));
+    expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([[SHUBH, 'Welcome to Acme Cartons ERP - Set Your Password'], [MEENA, 'Welcome to Acme Cartons ERP - Set Your Password']]);
+    const welcome = mail.to(SHUBH)[0];
+    for (const piece of ['ACCOUNT CREATED', made.userName, 'Set your password', 'This link works once and is valid for 72 hours', '5 Ring Road, Ahmedabad 380015']) expect(welcome.html).toContain(piece);
+    const link = (LINK.exec(welcome.text) as RegExpExecArray)[1];
+    expect(welcome.html).toContain(`${BASE}${link}`);
+    expect(welcome.text).toContain(`Username: ${made.userName}`);
+    expect(welcome.html + welcome.text).not.toMatch(/Password:/);
+
+    // No password anywhere it could be read again: events, the message rows and log, the change log, the emails
+    const messageLog = await http().get('/admin/messages').set(as('nita'));
+    expect(messageLog.status).toBe(200);
+    const stored = JSON.stringify([
+      (await owner.query('select * from outbox_events')).rows, (await owner.query('select * from outbound_messages')).rows,
+      (await owner.query('select * from change_log')).rows, (await owner.query('select * from users')).rows, messageLog.body,
+    ]);
+    for (const password of [made.temporaryPassword, given.temporaryPassword]) {
+      expect(stored).not.toContain(password);
+      for (const m of mail.sent) expect(m.subject + m.html + m.text).not.toContain(password);
+    }
+
+    // The link from the email sets the password once; the temporary password is then no more
+    const token = link.split('/').pop();
+    const reset = () => http().post('/admin/auth/reset-password').send({ token, password: 'Mine#Pass1' });
+    expect((await reset()).status).toBe(200);
+    expect((await http().post('/admin/auth/login').send({ userName: made.userName, password: 'Mine#Pass1' })).body.message).toBe('Login successful');
+    expect((await reset()).body).toEqual({ status: false, message: 'Invalid reset token' });
+    // Meena's link expires
+    const meenaToken = (LINK.exec(mail.to(MEENA)[0].text) as RegExpExecArray)[1].split('/').pop();
+    await owner.query(`update password_tokens set expires_at = now() - interval '1 minute' where user_id = $1`, [given.id]);
+    expect((await http().post('/admin/auth/reset-password').send({ token: meenaToken, password: 'Mine#Pass1' })).body.message).toBe('Reset token has expired');
+    // Sent once each
     await drain();
-    expect((await log()).filter((r) => r.purpose === 'welcome').map((r) => [r.recipient, r.status, r.last_error]).sort()).toEqual([['-', 'skipped', 'No email address'], [NITA, 'sent', null]]);
+    expect(mail.sent).toHaveLength(2);
+  });
+
+  test('forgot password: the reset email with its link, valid for the setting\'s time; a link replaced before its email went out is not sent; no email: recorded, not sent', async () => {
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, 'auth.reset_link_valid_minutes', 30));
+    const forgot = () => http().post('/admin/auth/forgot-password').send({ email: NITA });
+    await forgot();
+    await forgot();
+    await drain();
+    expect(mail.to(NITA).map((m) => m.subject)).toEqual(['Password Reset Request - Acme Cartons ERP']);
+    const reset = mail.to(NITA)[0];
+    expect(reset.text).toContain('valid for 30 minutes');
+    expect(reset.html).toContain('This link is valid for 30 minutes');
+    const link = (LINK.exec(reset.text) as RegExpExecArray)[1];
+    const [, second] = (await owner.query(`select payload from outbox_events where type = 'USER.password_reset' order by seq`)).rows.map((r) => r.payload.linkPath);
+    expect(link).toBe(second);
+    expect((await log()).filter((r) => r.purpose === 'password_reset').map((r) => [r.recipient, r.status, r.last_error])).toEqual([
+      [NITA, 'skipped', 'Its link was stopped before the message went out'], [NITA, 'sent', null],
+    ]);
+    // A user without an email (made before emails were required): recorded, not sent
+    await s.inT((ctx) => app.get(PasswordsService).issueLink(ctx, { id: s.t.users.ravi.id }, 'welcome'));
+    await drain();
+    expect((await log()).filter((r) => r.purpose === 'welcome').map((r) => [r.recipient, r.status, r.last_error])).toEqual([['-', 'skipped', 'No email address']]);
   });
 });
 

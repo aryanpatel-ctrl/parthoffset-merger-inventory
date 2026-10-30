@@ -14,8 +14,12 @@ import { attemptKey } from './domain/lockout';
 import { checkNewPassword, HASH_ROUNDS } from './domain/passwords';
 import { LockoutService } from './lockout.service';
 
-/** The mailer's event for a password link (reset or welcome): the raw link is only in it */
-export const PASSWORD_LINK = 'USER.password_link';
+/**
+ * The mailer's events for a password link: a new user's welcome, a forgotten password's reset. Payload { userId,
+ * linkPath, expiresAt, validMinutes }: the raw link is only in it, and never a password (owner decision 2026-10-30)
+ */
+export const USER_WELCOME = 'USER.welcome';
+export const USER_PASSWORD_RESET = 'USER.password_reset';
 export const RESET_SENT = 'If the account exists, a reset email was sent';
 const ACTIVE = 1;
 const MAX_TEXT = 1024;
@@ -73,8 +77,11 @@ export class PasswordsService {
       .where(and(eq(passwordTokens.userId, userId), isNull(passwordTokens.usedAt), isNull(passwordTokens.withdrawnAt)));
   }
 
-  /** A one-time link to set the password, for the mailer (event); earlier unused links of the user stop */
-  async issueLink(ctx: Ctx, user: { id: string; userName: string; name: string; email: string }, purpose: LinkPurpose): Promise<{ linkPath: string; expiresAt: Date }> {
+  /**
+   * A one-time link to set the password, for the mailer (event USER.welcome or USER.password_reset, with the link and
+   * never a password); earlier unused links of the user stop
+   */
+  async issueLink(ctx: Ctx, user: { id: string }, purpose: LinkPurpose): Promise<{ linkPath: string; expiresAt: Date }> {
     const minutes = purpose === 'reset'
       ? (await this.settings.get<number>(ctx, 'auth.reset_link_valid_minutes')).value
       : (await this.settings.get<number>(ctx, 'auth.welcome_link_valid_hours')).value * 60;
@@ -85,8 +92,8 @@ export class PasswordsService {
     const [tenant] = await ctx.tx.select({ code: tenants.code }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1);
     const linkPath = resetLinkPath(tenant.code, secret.raw);
     await this.outbox.publish(ctx, {
-      type: PASSWORD_LINK, docType: 'USER', docId: user.id,
-      payload: { purpose, userName: user.userName, name: user.name, email: user.email, linkPath, expiresAt: expiresAt.toISOString() },
+      type: purpose === 'welcome' ? USER_WELCOME : USER_PASSWORD_RESET, docType: 'USER', docId: user.id,
+      payload: { userId: user.id, linkPath, expiresAt: expiresAt.toISOString(), validMinutes: minutes },
     });
     return { linkPath, expiresAt };
   }
@@ -103,9 +110,8 @@ export class PasswordsService {
     if (!tenant) return RESET_SENT;
     await this.lockout.hit(tenant.id, 'reset', attemptKey(meta.ip));
     await this.db.inContext({ tenantId: tenant.id }, async (ctx) => {
-      const found = await ctx.tx.select({ id: users.id, userName: users.userName, name: users.name, email: users.email }).from(users)
-        .where(and(sql`lower(${users.email}) = ${email}`, eq(users.status, ACTIVE)));
-      for (const u of found) await this.issueLink(ctx, { ...u, email: u.email as string }, 'reset');
+      const found = await ctx.tx.select({ id: users.id }).from(users).where(and(sql`lower(${users.email}) = ${email}`, eq(users.status, ACTIVE)));
+      for (const u of found) await this.issueLink(ctx, u, 'reset');
     });
     return RESET_SENT;
   }

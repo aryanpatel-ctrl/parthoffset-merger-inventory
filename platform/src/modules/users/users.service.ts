@@ -45,10 +45,10 @@ const AUDITED = ['name', 'userName', 'email', 'phone', 'departmentId', 'designat
 
 /**
  * Users: created with a temporary password (given or made up, shown once to the administrator, changed at the first
- * login) and a welcome link for the mailer; edited; deactivated (never deleted: their history stays theirs), which
- * ends their sessions; a temporary password set again by an administrator; sessions seen and ended. What could hand
- * an account over or shut it out (user name, email, password, status) is changed only by someone who holds every
- * right the user holds, as far.
+ * login; never emailed or stored as it is) and a welcome email with a link to set their own password; edited;
+ * deactivated (never deleted: their history stays theirs), which ends their sessions; a temporary password set again
+ * by an administrator; sessions seen and ended. What could hand an account over or shut it out (user name, email,
+ * password, status) is changed only by someone who holds every right the user holds, as far.
  */
 @Injectable()
 export class UsersService {
@@ -120,7 +120,8 @@ export class UsersService {
     const after = { name, userName, email, phone, departmentId: department?.id ?? null, designationId: designation?.id ?? null };
     await this.audit.record(ctx, { docType: DOC, docId: row.id, action: 'create', changes: diff({}, Object.fromEntries(Object.entries(after).filter(([, v]) => v !== null)), AUDITED) });
     for (const g of grants) await this.access.assignRole(ctx, { userId: row.id, ...g }, actor);
-    await this.passwords.issueLink(ctx, { id: row.id, userName, name, email }, 'welcome');
+    // The welcome email: a link to set the password (never the password itself)
+    await this.passwords.issueLink(ctx, { id: row.id }, 'welcome');
     return { ...(await this.get(ctx, row.id)), temporaryPassword: password };
   }
 

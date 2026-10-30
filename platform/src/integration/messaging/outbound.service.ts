@@ -8,7 +8,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { hashOf } from '../../core/links/secrets';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx, DbService } from '../../db/db.service';
-import { artworkTokens, companies, outboundMessages, processStepTokens, purchaseOrders, documents, rfqSupplierLinks } from '../../db/schema';
+import { artworkTokens, companies, outboundMessages, passwordTokens, processStepTokens, purchaseOrders, documents, rfqSupplierLinks } from '../../db/schema';
 import { CompanyProfileService } from '../company-profile.service';
 import { WHATSAPP_MONTHLY_LIMIT } from '../integration-settings';
 import { EmailContent } from '../mail/email-templates';
@@ -23,8 +23,11 @@ export const MESSAGE_DELIVER = 'MESSAGE.deliver';
 
 /** What a message attaches: the PO's PDF (made when it is sent, from the PO's frozen data) or the company logo */
 export type AttachmentSpec = { kind: 'po_pdf'; poId: string } | { kind: 'logo'; fileId: string };
-/** A private link the message carries: it is not sent once the link was stopped (the supplier withdrawn …) */
-export type LinkCheck = { kind: 'rfq' | 'artwork' | 'process_step'; linkPath: string };
+/**
+ * A private link the message carries: it is not sent once the link was stopped (the supplier withdrawn …; a password
+ * link used, or replaced by a newer one, the user's email changed or the user deactivated)
+ */
+export type LinkCheck = { kind: 'rfq' | 'artwork' | 'process_step' | 'password'; linkPath: string };
 
 interface Common {
   /** null: nobody to send to (the reason in skip) */
@@ -42,11 +45,13 @@ export type Planned = PlannedEmail | PlannedWhatsApp;
 
 export const PO_ORDER = 'po_order';
 export const RFQ_INVITATION = 'rfq_invitation';
+export const PURCHASE_RETURN = 'purchase_return';
+export const RETURN_REPLACEMENT_REMINDER = 'return_replacement_reminder';
 /** Every kind of message the mailer and WhatsApp send (a message of another purpose is refused: a programming error) */
 export const MESSAGE_PURPOSES = [
   RFQ_INVITATION, 'rfq_reminder', 'rfq_withdrawn', 'rfq_response_alert',
   PO_ORDER, 'po_hold_notice', 'po_resume_notice', 'po_hold_reminder', 'po_cancel_notice', 'po_delivery_reminder',
-  'debit_note', 'welcome', 'password_reset',
+  PURCHASE_RETURN, 'purchase_return_update', RETURN_REPLACEMENT_REMINDER, 'debit_note', 'welcome', 'password_reset',
   'artwork_link', 'artwork_reminder', 'artwork_sent_alert', 'artwork_decision_alert', 'artwork_decision_copy',
   'process_step_link', 'process_step_response_alert', 'process_step_review',
 ] as const;
@@ -57,6 +62,7 @@ export const MESSAGE_PURPOSES = [
 export const FOLLOWS: Record<string, string> = {
   po_hold_notice: PO_ORDER, po_resume_notice: PO_ORDER, po_hold_reminder: PO_ORDER, po_cancel_notice: PO_ORDER, po_delivery_reminder: PO_ORDER,
   rfq_withdrawn: RFQ_INVITATION,
+  purchase_return_update: PURCHASE_RETURN,
 };
 
 type Row = typeof outboundMessages.$inferSelect;
@@ -251,10 +257,21 @@ export class OutboundService {
   private async stopReason(ctx: Ctx, row: Row, payload: DeliverPayload): Promise<string | null> {
     if (payload.link) {
       const token = payload.link.linkPath.split('/').filter(Boolean).pop() as string;
-      const table = { rfq: rfqSupplierLinks, artwork: artworkTokens, process_step: processStepTokens }[payload.link.kind];
-      const [l] = await ctx.tx.select({ revokedAt: table.revokedAt }).from(table).where(eq(table.tokenHash, hashOf(token))).limit(1);
-      if (!l) return 'Its link is not known any more';
-      if (l.revokedAt) return 'Its link was stopped before the message went out';
+      if (payload.link.kind === 'password') {
+        const [l] = await ctx.tx.select({ usedAt: passwordTokens.usedAt, withdrawnAt: passwordTokens.withdrawnAt }).from(passwordTokens).where(eq(passwordTokens.tokenHash, hashOf(token))).limit(1);
+        if (!l) return 'Its link is not known any more';
+        if (l.usedAt || l.withdrawnAt) return 'Its link was stopped before the message went out';
+      } else {
+        const table = { rfq: rfqSupplierLinks, artwork: artworkTokens, process_step: processStepTokens }[payload.link.kind];
+        const [l] = await ctx.tx.select({ revokedAt: table.revokedAt }).from(table).where(eq(table.tokenHash, hashOf(token))).limit(1);
+        if (!l) return 'Its link is not known any more';
+        if (l.revokedAt) return 'Its link was stopped before the message went out';
+      }
+    }
+    // A replacement reminder that waited: not once the replacement is in (or the return was settled otherwise)
+    if (row.docType === 'PR' && row.purpose === RETURN_REPLACEMENT_REMINDER && row.docId) {
+      const [d] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, row.docId));
+      if (d?.status !== 'replacement_pending') return 'The return is not waiting for a replacement any more';
     }
     if (row.docType === 'RFQ' && row.purpose === RFQ_INVITATION) {
       const [d] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, row.docId as string));

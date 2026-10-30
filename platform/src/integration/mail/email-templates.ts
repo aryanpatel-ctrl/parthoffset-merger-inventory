@@ -579,6 +579,73 @@ const returnItems = (lines: ReturnLine[]) => L.table(
   ]),
 );
 const returnText = (lines: ReturnLine[]) => lines.map((l, n) => `${n + 1}. ${l.itemName}: ${qty(l.quantity)} ${l.uom} rejected (${l.reason}), value ${inr(l.taxableAmount)}`).join('\n');
+const returnTotals = (r: Pick<DebitNoteFacts, 'taxableAmount' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'isInterState' | 'totalAmount'>) => L.totals([
+  ['Value of goods', inr(r.taxableAmount)],
+  ...gstRows(r).map(([label, v]) => [label, inr(v)] as [string, string]),
+], ['Total', inr(r.totalAmount)]);
+
+/** A purchase return as its emails show it: each line with what is to go back, its reason and its value before GST */
+export interface ReturnFacts {
+  number: string; date: Date | string; poNumber: string; grnNumber: string; promisedDate: string | null; supplier: SupplierParty; lines: ReturnLine[];
+  taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
+}
+
+/**
+ * The return notice to the supplier (the current app's returnNotice): what was rejected and why; it tells us
+ * replacement or debit note. Without the current app's choice link: the supplier answers us and staff record its
+ * choice. `note`: the sender's note, or what our review changed after the return was sent
+ */
+export const purchaseReturnNotice = (x: Ctx, { pr, note, buyer }: { pr: ReturnFacts; note: string | null; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const subject = `Goods rejected: Purchase Return ${pr.number} (PO ${pr.poNumber}) from ${c.name}`;
+  const html = L.page({
+    title: subject,
+    preheader: `Goods against PO ${pr.poNumber} did not pass our quality check - please choose replacement or debit note`,
+    company: c,
+    heading: 'Purchase Return',
+    meta: [['Return No.', pr.number], ['Date', day(pr.date, x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      returnParties(c, pr.supplier),
+      L.facts([{ label: 'PO No.', value: pr.poNumber }, { label: 'Goods receipt', value: pr.grnNumber }, { label: 'Return value', value: inr(pr.totalAmount), alert: true }]),
+      L.intro(pr.supplier.name, `Part of your delivery against purchase order ${L.b(pr.poNumber)} did not pass our quality check. The goods below will be returned to you.`),
+      note ? L.note('Note', esc(note)) : '',
+      returnItems(pr.lines),
+      returnTotals(pr),
+      L.note('Please tell us how you will settle this', `Send ${L.b('replacement')} goods (with the date we can expect them), or accept a ${L.b('debit note')} for ${esc(inr(pr.totalAmount))}. Please reply to this email with your choice.`),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${pr.supplier.name},\n\nPart of your delivery against PO ${pr.poNumber} did not pass our quality check (return ${pr.number}).\n\n${returnText(pr.lines)}\n\nTotal: ${inr(pr.totalAmount)}\n${note ? `Note: ${note}\n` : ''}\nPlease reply with your choice: replacement goods (with the date we can expect them), or a debit note.\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+/**
+ * The replacement reminder (the current app's replacementReminder): "Overdue" once the promised date has passed;
+ * `stillToCome`: what the supplier still owes ("250 Sheets"). Without the current app's link to the return page
+ */
+export const replacementReminder = (x: Ctx, { pr, late, stillToCome, buyer }: { pr: ReturnFacts; late: boolean; stillToCome: string; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const promised = pr.promisedDate ? day(pr.promisedDate, x.timeZone) : null;
+  const subject = `${late ? 'Overdue' : 'Reminder'}: replacement for ${pr.number}`;
+  const html = L.page({
+    title: subject,
+    preheader: promised ? `Replacement goods for ${pr.number} were promised by ${promised}` : `Replacement goods for ${pr.number} are still to come`,
+    company: c,
+    heading: late ? 'Replacement Overdue' : 'Replacement Reminder',
+    meta: [['Return No.', pr.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      returnParties(c, pr.supplier),
+      L.facts([{ label: 'Return No.', value: pr.number }, { label: 'Promised by', value: promised ?? '-', alert: late }, { label: 'Still to come', value: stillToCome }]),
+      L.intro(pr.supplier.name, `You agreed to send replacement goods for return ${L.b(pr.number)}${promised ? ` by ${L.b(promised)}` : ''}. ${late ? 'We have not received them yet.' : 'This is a friendly reminder.'}`),
+      returnItems(pr.lines),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${pr.supplier.name},\n\nReplacement goods for return ${pr.number} ${promised ? `were promised by ${promised}` : 'are still to come'}. ${late ? 'We have not received them yet.' : 'This is a reminder.'}\n\n${returnText(pr.lines)}\n\nStill to come: ${stillToCome}\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
 
 /** The debit note raised for rejected goods the supplier will not replace */
 export const debitNoteNotice = (x: Ctx, { dn, buyer }: { dn: DebitNoteFacts; buyer: L.Signer | null }): EmailContent => {
@@ -596,10 +663,7 @@ export const debitNoteNotice = (x: Ctx, { dn, buyer }: { dn: DebitNoteFacts; buy
       L.facts([{ label: 'Return No.', value: dn.returnNumber }, { label: 'PO No.', value: dn.poNumber || '' }, { label: 'Debit note amount', value: inr(dn.totalAmount), alert: true }]),
       L.intro(dn.supplier.name, `As agreed for return ${L.b(dn.returnNumber)}, we have raised the debit note below. Please issue a matching credit note; we will adjust it against your next invoice or payment.`),
       returnItems(dn.lines),
-      L.totals([
-        ['Value of goods', inr(dn.taxableAmount)],
-        ...gstRows(dn).map(([label, v]) => [label, inr(v)] as [string, string]),
-      ], ['Total', inr(dn.totalAmount)]),
+      returnTotals(dn),
       L.signOff({ buyer, company: c }),
     ].join(''),
   });
@@ -609,11 +673,14 @@ export const debitNoteNotice = (x: Ctx, { dn, buyer }: { dn: DebitNoteFacts; buy
 
 // ------------------------------------------------------------------ user accounts (the current app's utils/emailService.js)
 
-/** A new user's sign-in details (the current app's welcome email) */
-export const welcome = (x: Ctx, { name, userName, password, loginUrl }: { name: string | null; userName: string; password: string; loginUrl: string }): EmailContent => {
+/**
+ * A new user's welcome (the current app's welcome email) with a "Set your password" link instead of the sign-in
+ * credentials (owner decision 2026-10-30: a password is never emailed). `validFor`: how long the link works ("72 hours")
+ */
+export const welcome = (x: Ctx, { name, userName, url, validFor }: { name: string | null; userName: string; url: string; validFor: string }): EmailContent => {
   const c = x.company;
   const app = `${c.name} ERP`;
-  const subject = `Welcome to ${app} - Your Account Credentials`;
+  const subject = `Welcome to ${app} - Set Your Password`;
   const html = L.page({
     title: subject,
     preheader: `Your ${app} account is ready`,
@@ -622,25 +689,25 @@ export const welcome = (x: Ctx, { name, userName, password, loginUrl }: { name: 
     meta: [['Account', 'New user'], ['Date', day(new Date(), x.timeZone)]],
     footerNote: 'This email contains sign-in details meant only for you.',
     body: [
-      L.intro('', `Hello ${L.b(name || userName)},<br>Welcome to the ${L.b(app)} platform. Your account has been created and is ready to use. Your sign-in credentials are given below.`),
-      L.summary('Sign-in credentials', [{ label: 'Username', value: userName }, { label: 'Password', value: password }]),
-      L.note('Security', 'Please keep these credentials confidential and change your password after your first sign-in. Do not share them with anyone.'),
-      L.button(loginUrl, 'Portal Login', { showLink: false }),
+      L.intro('', `Hello ${L.b(name || userName)},<br>Welcome to the ${L.b(app)} platform. Your account has been created and is ready to use. Your username is given below: set your password with the button to sign in.`),
+      L.summary('Sign-in details', [{ label: 'Username', value: userName }]),
+      L.note('Security', `This link works once and is valid for ${esc(validFor)}. Do not share it with anyone. If it has expired, use Forgot password on the sign-in page.`),
+      L.button(url, 'Set your password'),
       L.closing(`Regards,<br>${L.b(app)}`),
     ].join(''),
   });
-  const text = `Hello ${name || userName},\n\nWelcome to ${app}. Your account is ready.\n\nUsername: ${userName}\nPassword: ${password}\n\nSign in: ${loginUrl}\nPlease change your password after your first sign-in.\n\n${app}`;
+  const text = `Hello ${name || userName},\n\nWelcome to ${app}. Your account is ready.\n\nUsername: ${userName}\nSet your password (the link works once, valid for ${validFor}):\n${url}\n\n${app}`;
   return { subject, html, text };
 };
 
-/** The link to set a new password (the current app's: valid for 1 hour) */
-export const passwordReset = (x: Ctx, { name, resetUrl }: { name: string | null; resetUrl: string }): EmailContent => {
+/** The link to set a new password (the current app's reset email); `validFor`: how long it works ("1 hour") */
+export const passwordReset = (x: Ctx, { name, resetUrl, validFor }: { name: string | null; resetUrl: string; validFor: string }): EmailContent => {
   const c = x.company;
   const app = `${c.name} ERP`;
   const subject = `Password Reset Request - ${app}`;
   const html = L.page({
     title: subject,
-    preheader: `Reset your ${app} password (link valid for 1 hour)`,
+    preheader: `Reset your ${app} password (link valid for ${validFor})`,
     company: c,
     heading: 'Password Reset',
     meta: [['Account', name || ''], ['Date', day(new Date(), x.timeZone)]],
@@ -648,10 +715,10 @@ export const passwordReset = (x: Ctx, { name, resetUrl }: { name: string | null;
     body: [
       L.intro('', `Hello ${L.b(name || '')},<br>You asked to reset the password of your ${L.b(app)} account. Use the button below to set a new password.`),
       L.button(resetUrl, 'Reset Password'),
-      L.note('Note', 'This link is valid for 1 hour. If you did not ask for a password reset, please ignore this email: your password stays as it is.'),
+      L.note('Note', `This link is valid for ${esc(validFor)}. If you did not ask for a password reset, please ignore this email: your password stays as it is.`),
       L.closing(`Regards,<br>${L.b(app)}`),
     ].join(''),
   });
-  const text = `Hello ${name || ''},\n\nYou asked to reset the password of your ${app} account. Set a new password here (valid for 1 hour):\n${resetUrl}\n\nIf you did not ask for this, ignore this email.\n\n${app}`;
+  const text = `Hello ${name || ''},\n\nYou asked to reset the password of your ${app} account. Set a new password here (valid for ${validFor}):\n${resetUrl}\n\nIf you did not ask for this, ignore this email.\n\n${app}`;
   return { subject, html, text };
 };

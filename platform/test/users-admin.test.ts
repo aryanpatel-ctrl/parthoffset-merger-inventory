@@ -89,9 +89,9 @@ describe('users', () => {
     });
     expect(made.temporaryPassword).toHaveLength(12);
     expect(JSON.stringify(made)).not.toMatch(/passwordHash|password_hash/);
-    // The welcome link goes to the mailer; never the password
-    const events = (await owner.query(`select type, doc_id, payload from outbox_events where type = 'USER.password_link'`)).rows;
-    expect(events).toEqual([{ type: 'USER.password_link', doc_id: made.id, payload: expect.objectContaining({ purpose: 'welcome', userName: made.userName, email: 'patelaryan2707+shubh@gmail.com', byUserId: ids.admin }) }]);
+    // The welcome link goes to the mailer (USER.welcome); never the password
+    const events = (await owner.query(`select type, doc_id, payload from outbox_events where type like 'USER.%'`)).rows;
+    expect(events).toEqual([{ type: 'USER.welcome', doc_id: made.id, payload: { userId: made.id, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\/[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 72 * 60, byUserId: ids.admin } }]);
     expect(JSON.stringify(events)).not.toContain(made.temporaryPassword);
     expect(new Date(events[0].payload.expiresAt).getTime() - Date.now()).toBeGreaterThan(71 * 3600000);
     expect((await login(made.userName, made.temporaryPassword)).body.requirePasswordChange).toBe(true);

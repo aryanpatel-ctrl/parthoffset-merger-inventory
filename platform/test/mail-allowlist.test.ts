@@ -16,7 +16,9 @@ import { BLOCKED_MESSAGE, mailboxOf } from '../src/integration/mail/mail-guard';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { MESSAGE_PURPOSES, OutboundService } from '../src/integration/messaging/outbound.service';
 import { WHATSAPP_OFF, WHATSAPP_TRANSPORT, WhatsAppTransport } from '../src/integration/whatsapp/whatsapp-transport';
+import { GrnService } from '../src/modules/inventory/grn.service';
 import { PoService } from '../src/modules/inventory/po.service';
+import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
@@ -143,6 +145,33 @@ describe('the business flows', () => {
     expect(mail.sent).toEqual([]);
     expect((await log(`purpose = 'po_hold_notice'`)).map((r) => [r.recipient, r.status, r.last_error])).toEqual([[SHREE, 'skipped', BLOCKED_MESSAGE]]);
     onlyAllowedWentOut();
+  });
+
+  test('purchase return: its notice only to the supplier, and only to an allowed address; to a blocked one recorded as not sent, never tried again', async () => {
+    const { po } = await s.sentPo('local');
+    const grns = app.get(GrnService);
+    const grn = await s.inT(async (ctx) => grns.create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
+    const qc = await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), grn.id, { lines: [{ lineId: grn.lines[0].id, rejected: 300, reason: 'gsm_not_matching' }, { lineId: grn.lines[1].id, accepted: 5 }] }), 'qadir');
+    const prId = qc.purchaseReturnId as string;
+    await drain();
+    mail.clear();
+    // Gujarat Board House's address is allowed (a +tag of the allowed mailbox): sent, to it alone
+    await s.inT(async (ctx) => app.get(PurchaseReturnService).send(ctx, await s.who('mohan'), prId, { via: 'email' }), 'mohan');
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.cc])).toEqual([[GBH, []]]);
+    // Its address now a blocked one: emailed again, it is recorded as not sent and never tried again
+    const blocked = 'hetnpatel2004+gbh@gmail.com';
+    await owner.query(`update suppliers set contact_email = $2 where id = $1`, [s.t.local, blocked]);
+    mail.clear();
+    expect((await http().post(`/admin/purchase-returns/${prId}/resend`).set('Authorization', `Bearer ${s.t.users.mohan.token}`).send({})).status).toBe(200);
+    await drain();
+    await dueNow();
+    await drain();
+    expect(mail.sent).toEqual([]);
+    expect((await log(`doc_type = 'PR'`)).map((r) => [r.purpose, r.recipient, r.cc, r.blocked_recipients, r.status, r.attempts, r.last_error])).toEqual([
+      ['purchase_return', GBH, [], [], 'sent', 1, null], ['purchase_return', blocked, [], [blocked], 'skipped', 0, BLOCKED_MESSAGE],
+    ]);
   });
 
   test('the allowed list is applied again just before sending: a message queued for an address no longer allowed is not sent and not retried', async () => {

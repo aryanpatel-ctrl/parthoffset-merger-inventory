@@ -1,12 +1,15 @@
 /**
  * The outside world's rules without a database or any network: the email allowlist (the current app's mailGuard),
  * the settings and their defaults (everything off), the WhatsApp switch, Meta's request as the adapter would send it
- * (to a fake fetch only), the approved templates' shapes, phone numbers, which failures are worth another try.
+ * (to a fake fetch only), the approved templates' shapes, phone numbers, which failures are worth another try; the
+ * account emails (a link, never a password) and the return emails (no link).
  */
 import ExcelJS from 'exceljs';
 import { describe, expect, inject, test } from 'vitest';
 import { loadEnv } from '../../src/config/env';
 import { toXlsx, XLSX_MAX_ROWS, XlsxColumn, xlsxFileName } from '../../src/integration/excel/xlsx';
+import * as T from '../../src/integration/mail/email-templates';
+import { duration } from '../../src/integration/mail/format';
 import { guardRecipients, mailboxOf } from '../../src/integration/mail/mail-guard';
 import { isTemporary } from '../../src/integration/mail/mail-transport';
 import * as W from '../../src/integration/whatsapp/whatsapp-templates';
@@ -37,6 +40,45 @@ describe('the email allowlist', () => {
     expect(guardRecipients({ to: 'hetnpatel2004@gmail.com', cc: ['patelaryan2707@gmail.com'] }, [])).toEqual({
       to: ['hetnpatel2004@gmail.com'], cc: ['patelaryan2707@gmail.com'], bcc: [], blocked: [], nobody: false,
     });
+  });
+});
+
+describe('the account and return emails', () => {
+  const x: T.Ctx = { company: { name: 'Acme Cartons', address: '5 Ring Road, Ahmedabad 380015', email: 'patelaryan2707+purchase@gmail.com' }, timeZone: 'Asia/Kolkata' };
+  const URL = 'https://erp.example.test/admin/resetpassword/acme/' + 'a'.repeat(64);
+
+  test('how long a link works, in words', () => {
+    expect([duration(60), duration(72 * 60), duration(30), duration(90), duration(1)]).toEqual(['1 hour', '72 hours', '30 minutes', '90 minutes', '1 minute']);
+  });
+
+  test('the welcome: the user name and a "Set your password" link with its validity, no credentials; the reset: its validity', () => {
+    const w = T.welcome(x, { name: 'Shubh Dave', userName: 'shubh', url: URL, validFor: '72 hours' });
+    expect(w.subject).toBe('Welcome to Acme Cartons ERP - Set Your Password');
+    for (const piece of ['Shubh Dave', 'shubh', 'Set your password', `href="${URL}"`, 'valid for 72 hours']) expect(w.html).toContain(piece);
+    expect(w.text).toBe(`Hello Shubh Dave,\n\nWelcome to Acme Cartons ERP. Your account is ready.\n\nUsername: shubh\nSet your password (the link works once, valid for 72 hours):\n${URL}\n\nAcme Cartons ERP`);
+    expect(w.html + w.text).not.toMatch(/Password:|credentials are given/i);
+    const r = T.passwordReset(x, { name: 'shubh', resetUrl: URL, validFor: '30 minutes' });
+    expect(r.html).toContain('This link is valid for 30 minutes');
+    expect(r.text).toContain(`Set a new password here (valid for 30 minutes):\n${URL}`);
+  });
+
+  test('the return notice and the replacement reminder carry no link (the supplier answers by email)', () => {
+    const pr: T.ReturnFacts = {
+      number: 'PR-2026-0001', date: '2026-10-30', poNumber: 'PO-2026-0001', grnNumber: 'GRN-2026-0001', promisedDate: null,
+      supplier: { name: 'Gujarat Board House', city: 'Ahmedabad' }, lines: [{ itemName: 'Art Card', quantity: 300, uom: 'Sheets', reason: 'GSM not matching', rate: 8.74, gstPercent: 12, taxableAmount: 2622 }],
+      taxableAmount: 2622, cgstAmount: 157.32, sgstAmount: 157.32, igstAmount: 0, isInterState: false, totalAmount: 2936.64,
+    };
+    const buyer = { name: 'Mohan', email: 'patelaryan2707+mohan@gmail.com' };
+    for (const m of [T.purchaseReturnNotice(x, { pr, note: null, buyer }), T.replacementReminder(x, { pr, late: false, stillToCome: '300 Sheets', buyer })]) {
+      expect(m.html).not.toMatch(/href="(?!mailto:)/);
+      expect(m.text).not.toMatch(/https?:\/\//);
+    }
+    const n = T.purchaseReturnNotice(x, { pr, note: null, buyer });
+    expect(n.html).toContain('Please reply to this email with your choice');
+    expect(n.html).toContain('₹2,936.64');
+    // No promised date: still due, never "by -"
+    expect(T.replacementReminder(x, { pr, late: false, stillToCome: '300 Sheets', buyer }).text).toContain('Replacement goods for return PR-2026-0001 are still to come. This is a reminder.');
+    expect(T.replacementReminder(x, { pr: { ...pr, promisedDate: '2026-10-29' }, late: true, stillToCome: '300 Sheets', buyer }).subject).toBe('Overdue: replacement for PR-2026-0001');
   });
 });
 

@@ -1,37 +1,34 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { StoredEvent } from '../../core/events/event-dispatcher';
+import { round2 } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { artworks, companies, documents, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
+import { artworks, companies, documents, grnInspectionLines, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
+import { USER_PASSWORD_RESET, USER_WELCOME } from '../../modules/auth/passwords.service';
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
+import { localToday } from '../../modules/inventory/domain/posting-date';
 import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
 import { PoService } from '../../modules/inventory/po.service';
-import { PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
+import { PR_REPLACEMENT_REMINDER, PR_RESEND, PR_REVIEWED, PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
 import { RfqService } from '../../modules/inventory/rfq.service';
 import { STEP_KINDS, StepKind } from '../../modules/process-steps/domain/process-step-rules';
 import { CompanyProfile, CompanyProfileService } from '../company-profile.service';
 import { AlertSetting, MAIL_ALERTS, MAIL_REPLY_TO } from '../integration-settings';
 import * as T from '../mail/email-templates';
+import { duration, qty } from '../mail/format';
 import { Signer } from '../mail/letterhead';
 import { PoViewLinkService } from '../po-view-links.service';
 import * as W from '../whatsapp/whatsapp-templates';
-import { AttachmentSpec, OutboundService, Planned, PO_ORDER, RFQ_INVITATION } from './outbound.service';
+import { AttachmentSpec, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_INVITATION } from './outbound.service';
 import { ReminderPayload, RFQ_REMINDER, RFQ_REMINDER_PURPOSE } from './rfq-reminders.service';
 
 /** The business events the mailer turns into messages, and the ones it publishes itself */
 export const PO_RESEND = 'PO.resend';
 export const PO_HOLD_REMINDER = 'PO.hold_reminder';
 export const PO_DELIVERY_REMINDER = 'PO.delivery_reminder';
-/**
- * Account emails, for the module that makes users and resets passwords (none on the platform yet): USER.welcome
- * { userId, password } (the current app's welcome email with the sign-in details), USER.password_reset
- * { userId, resetPath } (the link to set a new password, valid for 1 hour). docId: the user.
- */
-export const USER_WELCOME = 'USER.welcome';
-export const USER_PASSWORD_RESET = 'USER.password_reset';
 
 const NO_URL = 'The public address for links (PUBLIC_APP_URL) is not set, so the link could not be sent';
 const termsLabel = (value: string | null | undefined) => PAYMENT_TERMS.find((t) => t.value === value)?.label ?? value ?? null;
@@ -51,8 +48,12 @@ type Po = Awaited<ReturnType<PoService['get']>>;
  *  - PO: emailed (PDF attached, CC as given, the supplier's PO link) or sent on WhatsApp (PDF, the approved
  *    template; by email instead when WhatsApp can't reach the supplier); hold, resume, cancel and the reminders go
  *    where the PO reached it, to the address it was sent to (the delivery reminder with the order's CC).
+ *  - Purchase return: the notice to the address the return gave (the supplier master's email; sent by email, or again
+ *    by hand), no link (staff record the supplier's choice); a review after sending, where the notice reached it;
+ *    the replacement reminder to the supplier's email.
  *  - Debit note: the supplier's email (the master's), as soon as it is raised.
- *  - Accounts: the user's own email (welcome with the sign-in details, the password reset link).
+ *  - Accounts: the user's own email (welcome with a link to set the password, the password reset link); never a
+ *    password.
  *  - ArtWork: each recipient its own link (and reminders); the artwork alert list hears it went out and the
  *    client's decision; the client a copy of its decision.
  *  - Process steps: each recipient its link; the designer and the alert list hear the vendor's answer; the round's
@@ -86,6 +87,10 @@ export class NotificationPlanner {
     [PO_HOLD_REMINDER]: (ctx, e) => this.poNotice(ctx, e, 'reminder'),
     'PO.cancel': (ctx, e) => this.poCancelled(ctx, e),
     [PO_DELIVERY_REMINDER]: (ctx, e) => this.poDeliveryReminder(ctx, e),
+    'PR.send': (ctx, e) => this.returnNotice(ctx, e),
+    [PR_RESEND]: (ctx, e) => this.returnNotice(ctx, e),
+    [PR_REVIEWED]: (ctx, e) => this.returnReviewed(ctx, e),
+    [PR_REPLACEMENT_REMINDER]: (ctx, e) => this.replacementReminder(ctx, e),
     'DN.create': (ctx, e) => this.debitNote(ctx, e),
     [USER_WELCOME]: (ctx, e) => this.account(ctx, e, 'welcome'),
     [USER_PASSWORD_RESET]: (ctx, e) => this.account(ctx, e, 'password_reset'),
@@ -351,6 +356,76 @@ export class NotificationPlanner {
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }
 
+  // ------------------------------------------------------------------ purchase returns
+
+  /**
+   * The return as its emails show it: the PO's frozen supplier, each line with what is still to go back at its
+   * receipt value, the QC's reason (and its note); signed by whoever did it, else the buyer who sent the RFQ
+   */
+  private async returnContext(ctx: Ctx, e: StoredEvent) {
+    const pr = await this.returns.get(ctx, e.docId as string);
+    const po = await this.pos.get(ctx, pr.poId);
+    const profile = await this.profiles.of(ctx, pr.companyId, po.companySnapshot);
+    const s = await this.supplier(ctx, pr.supplierId);
+    const [rfq] = po.rfqId ? await ctx.tx.select({ sentBy: rfqs.sentBy }).from(rfqs).where(eq(rfqs.id, po.rfqId)) : [];
+    const buyer = (await this.user(ctx, (e.payload as Payload).byUserId)) ?? (await this.user(ctx, rfq?.sentBy));
+    const [doc] = await ctx.tx.select({ createdAt: documents.createdAt }).from(documents).where(eq(documents.id, pr.id));
+    const notes = new Map(pr.lines.length
+      ? (await ctx.tx.select({ grnLineId: grnInspectionLines.grnLineId, note: grnInspectionLines.rejectionNote }).from(grnInspectionLines)
+        .where(inArray(grnInspectionLines.grnLineId, pr.lines.map((l) => l.grnLineId)))).map((r) => [r.grnLineId, r.note])
+      : []);
+    const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;
+    const facts: T.ReturnFacts = {
+      number: pr.number, date: doc.createdAt, poNumber: pr.poNumber, grnNumber: pr.grnNumber, promisedDate: pr.promisedDate,
+      supplier: { name: str(copy.name) || s.name, address: str(copy.address), city: str(copy.city), pincode: str(copy.pincode), gstin: str(copy.gstin) },
+      lines: pr.lines.map((l) => ({
+        itemName: l.itemName, quantity: l.toReturn, uom: l.uom, rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: round2(l.toReturn * l.unitValue),
+        reason: [REJECTION_REASONS[l.rejectionReason] || l.rejectionReason, notes.get(l.grnLineId)].filter(Boolean).join(': ') || '-',
+      })),
+      taxableAmount: pr.taxableAmount, cgstAmount: pr.cgstAmount, sgstAmount: pr.sgstAmount, igstAmount: pr.igstAmount, isInterState: pr.isInterState, totalAmount: pr.totalAmount,
+    };
+    return { pr, s, profile, buyer, facts, replyTo: await this.replyTo(ctx, pr.companyId, buyer) };
+  }
+
+  /** Sent by email (PR.send with via email) or emailed again (PR.resend): the notice to the address the return gave */
+  private async returnNotice(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { via?: string; email?: string | null; note?: string | null };
+    if (e.type === 'PR.send' && p.via !== 'email') return;
+    const { pr, s, profile, buyer, facts, replyTo } = await this.returnContext(ctx, e);
+    await this.outbound.queue(ctx, e, pr.companyId, [{
+      channel: 'email', to: str(p.email), recipientKind: 'supplier', partyId: s.id, purpose: PURCHASE_RETURN, replyTo, attachments: this.logo(profile),
+      content: T.purchaseReturnNotice(this.x(profile), { pr: facts, note: str(p.note), buyer }),
+    }]);
+  }
+
+  /** Reviewed after it was sent: the supplier told what it is (no longer) asked to take back, where the notice reached it */
+  private async returnReviewed(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { sentBefore?: boolean; summary?: string[]; toReturn?: boolean };
+    if (!p.sentBefore) return;
+    const { pr, s, profile, buyer, facts, replyTo } = await this.returnContext(ctx, e);
+    const what = (Array.isArray(p.summary) ? p.summary.map(String) : []).join(', ');
+    const note = p.toReturn
+      ? `Updated: after our review we keep part of the rejected goods (${what}). Only the quantities below are to be returned.`
+      : `Updated: after our review we keep the rejected goods (${what}). Nothing is to be returned; please disregard this return.`;
+    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, pr.id, s.id, PURCHASE_RETURN)).filter((r) => r.channel === 'email').map((r) => ({
+      channel: 'email' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'purchase_return_update', replyTo, attachments: this.logo(profile),
+      content: T.purchaseReturnNotice(this.x(profile), { pr: facts, note, buyer }),
+    }));
+    await this.outbound.queue(ctx, e, pr.companyId, planned);
+  }
+
+  /** The replacement is due (or late, once the promised date has passed): to the address the return gave */
+  private async replacementReminder(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { email?: string | null };
+    const { pr, s, profile, buyer, facts, replyTo } = await this.returnContext(ctx, e);
+    const late = !!pr.promisedDate && pr.promisedDate < localToday(profile.timeZone);
+    const stillToCome = pr.lines.filter((l) => l.owed > 0).map((l) => `${qty(l.owed)} ${l.uom}`).join(', ') || '-';
+    await this.outbound.queue(ctx, e, pr.companyId, [{
+      channel: 'email', to: str(p.email), recipientKind: 'supplier', partyId: s.id, purpose: RETURN_REPLACEMENT_REMINDER, replyTo, attachments: this.logo(profile),
+      content: T.replacementReminder(this.x(profile), { pr: facts, late, stillToCome, buyer }),
+    }]);
+  }
+
   // ------------------------------------------------------------------ debit notes
 
   /** Raised (the supplier settles rejected goods by debit note): the supplier is sent it, as the current app */
@@ -381,9 +456,13 @@ export class NotificationPlanner {
 
   // ------------------------------------------------------------------ accounts
 
-  /** Users are the tenant's (no company): on its first company's letterhead */
+  /**
+   * Users are the tenant's (no company): on its first company's letterhead. Welcome and reset carry the one-time link
+   * to set a password (never a password: owner decision 2026-10-30); a link stopped meanwhile (used, replaced by a
+   * newer one, the email changed, the user deactivated) is not sent
+   */
   private async account(ctx: Ctx, e: StoredEvent, what: 'welcome' | 'password_reset') {
-    const p = e.payload as Payload & { userId?: string; password?: string; resetPath?: string };
+    const p = e.payload as Payload & { userId?: string; linkPath?: string; validMinutes?: number };
     const userId = str(p.userId) || e.docId;
     if (!userId) return;
     const [u] = await ctx.tx.select({ id: users.id, userName: users.userName, name: users.name, email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
@@ -391,16 +470,16 @@ export class NotificationPlanner {
     const [c] = await ctx.tx.select({ id: companies.id }).from(companies).where(eq(companies.status, 1)).orderBy(asc(companies.createdAt)).limit(1);
     if (!c) return;
     const profile = await this.profiles.of(ctx, c.id);
-    const base: Omit<Planned, 'channel' | 'content'> = { to: u.email, recipientKind: 'user', partyId: u.id, purpose: what };
-    if (what === 'welcome') {
-      const url = this.url('/admin/sign-in');
-      await this.outbound.queue(ctx, e, c.id, [{ ...base, channel: 'email', skip: url ? (p.password ? null : 'No password to send') : NO_URL, attachments: this.logo(profile),
-        content: T.welcome(this.x(profile), { name: u.name, userName: u.userName, password: String(p.password ?? ''), loginUrl: url ?? '' }) }]);
-    } else {
-      const url = this.url(str(p.resetPath));
-      await this.outbound.queue(ctx, e, c.id, [{ ...base, channel: 'email', skip: url ? null : NO_URL, attachments: this.logo(profile),
-        content: T.passwordReset(this.x(profile), { name: u.userName || u.name, resetUrl: url ?? '' }) }]);
-    }
+    const linkPath = str(p.linkPath);
+    const url = this.url(linkPath);
+    const validFor = duration(Number(p.validMinutes) || 0);
+    const content = what === 'welcome'
+      ? T.welcome(this.x(profile), { name: u.name, userName: u.userName, url: url ?? '', validFor })
+      : T.passwordReset(this.x(profile), { name: u.userName || u.name, resetUrl: url ?? '', validFor });
+    await this.outbound.queue(ctx, e, c.id, [{
+      channel: 'email', to: u.email, recipientKind: 'user', partyId: u.id, purpose: what, content, attachments: this.logo(profile),
+      skip: !linkPath ? 'No link to send' : url ? null : NO_URL, ...(linkPath ? { link: { kind: 'password' as const, linkPath } } : {}),
+    }]);
   }
 
   // ------------------------------------------------------------------ ArtWork

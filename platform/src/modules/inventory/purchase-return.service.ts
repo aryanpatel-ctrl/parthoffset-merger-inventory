@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
 import { priceTaxableLines, round2 } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, grns, items, mrLines, plants, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
+import { companies, documents, grns, items, mrLines, outboxEvents, plants, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { DebitNoteService } from './debit-note.service';
 import { roundTo } from './domain/movement-types';
@@ -19,8 +20,20 @@ import { PoService } from './po.service';
 import { StockLedgerService } from './stock-ledger.service';
 
 export const PRET = 'PR';
+/**
+ * The mailer's events of a return (the current app's return emails, without its supplier link: staff record the
+ * supplier's choice). PR.send (the lifecycle's) with { via, email, note }: emailed when via is 'email'; PR.resend
+ * { email }: the notice again ("Email again"); PR.reviewed { sentBefore, summary, toReturn }: a review, told to the
+ * supplier (when it was sent) where its notice reached it; PR.replacement_reminder { email }: the replacement is due
+ */
+export const PR_RESEND = 'PR.resend';
+export const PR_REVIEWED = 'PR.reviewed';
+export const PR_REPLACEMENT_REMINDER = 'PR.replacement_reminder';
+/** A replacement reminder by hand is refused within this time of the last one (the current app's 10 minutes) */
+export const REMINDER_GAP_MS = 10 * 60 * 1000;
 const RESOLVE = 'purchaseReturn_resolve';
 const UPDATE = 'purchaseReturn_update';
+const SEND_VIA = ['email', 'manual'];
 /** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked) */
 export const OPEN_GRN = ['draft', 'sent_to_qc'];
 const label = (s: string) => s.replace(/_/g, ' ');
@@ -36,7 +49,8 @@ export interface RejectedLine { grnLineId: string; poLineId: string; itemId: str
  * decision, for the whole return or split per line (replacement: stays open on the PO, the next deliveries replace
  * it, counting last; debit note: the PO line closed short, a debit note and a NEW re-order MR for the job, the
  * original MR untouched); the goods go back out of blocked stock once. It closes when it is finished: the goods back
- * with the supplier, the debit note settled and the replacements in; or when nothing is left to return.
+ * with the supplier, the debit note settled and the replacements in; or when nothing is left to return. The supplier
+ * is emailed the return (sent by email; again by hand), what a review changed after that, and replacement reminders.
  */
 @Injectable()
 export class PurchaseReturnService {
@@ -47,7 +61,16 @@ export class PurchaseReturnService {
     private readonly debitNotes: DebitNoteService,
     private readonly mrs: MrService,
     private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
   ) {}
+
+  /** Where a return's emails go: the supplier master's email, else its contact's (the current app's) */
+  private async supplierEmail(ctx: Ctx, pr: { supplierId: string; supplierName: string }): Promise<string> {
+    const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail }).from(suppliers).where(eq(suppliers.id, pr.supplierId));
+    const email = (s?.email || s?.contactEmail || '').trim();
+    if (!email) throw new DomainError(`${pr.supplierName} has no email address in the supplier master`, 422);
+    return email;
+  }
 
   /** Made by a QC that rejected goods (in its transaction): priced at the PO lines' taxable value per stock unit */
   async createFromQc(ctx: Ctx, input: {
@@ -218,6 +241,8 @@ export class PurchaseReturnService {
 
     const postings = [];
     const changes = [];
+    // In the current app's words, for the supplier's update ("100 Sheets Art Card kept (use as is)")
+    const summary: string[] = [];
     const scrapClose: { lineId: string; quantity: number; returnLineId: string }[] = [];
     const inGrns = await this.inOpenGrns(ctx, [...chosen.keys()].map((id) => (pr.lines.find((l) => l.id === id) as (typeof pr.lines)[number]).poLineId));
     for (const [lineId, part] of chosen) {
@@ -235,6 +260,9 @@ export class PurchaseReturnService {
         scrappedStock: sql`${purchaseReturnLines.scrappedStock} + ${part.scrap}`,
       }).where(eq(purchaseReturnLines.id, lineId));
       changes.push({ field: `line ${l.lineNo}`, from: null, to: { keep: part.keep, retest: part.retest, scrap: part.scrap, uom: l.uom } });
+      if (part.keep > 0) summary.push(`${part.keep} ${l.uom} ${l.itemName} kept (use as is)`);
+      if (part.scrap > 0) summary.push(`${part.scrap} ${l.uom} ${l.itemName} scrapped`);
+      if (part.retest > 0) summary.push(`${part.retest} ${l.uom} ${l.itemName} sent to retest`);
     }
     let materialDocument = null;
     if (postings.length) materialDocument = await this.ledger.post(ctx, { lines: postings, reference: { docId: prId }, reason: `${pr.number} review: ${note}` }, { fromDocument: true });
@@ -243,7 +271,10 @@ export class PurchaseReturnService {
     if (keep.size) await this.pos.receive(ctx, po.id, [...keep].map(([lineId, k]) => ({ lineId, quantity: k.quantity })), `${pr.number}: rejected goods kept after review`);
     if (scrapClose.length) await this.pos.closeShort(ctx, po.id, scrapClose, `${pr.number}: rejected goods scrapped after review`);
     await this.afterChange(ctx, prId, po.id, 'nothing left to return after review', `${po.number} has everything it ordered after the review of ${pr.number}`);
-    return { purchaseReturn: await this.get(ctx, prId), materialDocument };
+    const after = await this.get(ctx, prId);
+    // The supplier already has the return: told what it is (no longer) asked to take back, where the notice reached it
+    await this.outbox.publish(ctx, { type: PR_REVIEWED, docType: PRET, docId: prId, payload: { number: pr.number, sentBefore: pr.status === 'sent', summary, toReturn: after.lines.some((l) => l.toReturn > 0) } });
+    return { purchaseReturn: after, materialDocument };
   }
 
   /** Reprice what is still to go back; close when nothing is; returns waiting on the PO may be complete now */
@@ -291,17 +322,51 @@ export class PurchaseReturnService {
     return { purchaseReturn: await this.get(ctx, prId), materialDocument };
   }
 
-  /** Sent to the supplier (recorded: sent by hand); after its retests are done */
+  /**
+   * Sent to the supplier, after its retests are done: by email (the default, as the current app: the return notice to
+   * the supplier's email, event PR.send; the supplier answers us and staff record its choice), or recorded as sent by
+   * hand (manual)
+   */
   async send(ctx: Ctx, actor: Principal | undefined, prId: string, input: { via?: string; note?: string } = {}) {
     const { pr } = await this.locked(ctx, prId);
     if (actor) assertCan(actor, UPDATE, { companyId: pr.companyId, plantId: pr.plantId }, `send ${pr.number}`);
-    const via = input.via || 'manual';
-    if (via !== 'manual') throw new DomainError('A return is recorded as sent by hand (manual) for now', 422);
+    const via = input.via || 'email';
+    if (!SEND_VIA.includes(via)) throw new DomainError('Send the return by email, or record it as sent by hand (manual)', 422);
     const waiting = pr.lines.filter((l) => l.retestOpen > 0);
     if (waiting.length) throw new DomainError(`Record the retest result of line ${waiting.map((l) => l.lineNo).join(', ')} first: ${pr.number} is sent once its retests are done`, 409);
-    await this.docs.transition(ctx, { id: prId, action: 'send', reason: input.note?.trim() || undefined });
+    const note = input.note?.trim() || null;
+    const email = via === 'email' && pr.status === 'draft' ? await this.supplierEmail(ctx, pr) : null;
+    await this.docs.transition(ctx, { id: prId, action: 'send', reason: note || undefined, payload: { via, email, note } });
     await ctx.tx.update(purchaseReturns).set({ sentAt: new Date(), sentBy: ctx.userId, sentVia: via, updatedAt: new Date() }).where(eq(purchaseReturns.id, prId));
     return this.get(ctx, prId);
+  }
+
+  /** The return notice emailed again (the current app's "Email again"), once it was sent; the return is not changed */
+  async resend(ctx: Ctx, actor: Principal, prId: string) {
+    const pr = await this.get(ctx, prId);
+    assertCan(actor, UPDATE, { companyId: pr.companyId, plantId: pr.plantId }, `email ${pr.number} again`);
+    if (!pr.sentAt) throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
+    const email = await this.supplierEmail(ctx, pr);
+    await this.outbox.publish(ctx, { type: PR_RESEND, docType: PRET, docId: prId, payload: { number: pr.number, email } });
+    return { purchaseReturn: pr.number, email };
+  }
+
+  /**
+   * The supplier reminded of the replacement it agreed to (the current app's remindReplacement): only while the return
+   * waits for it, not while its PO is on hold, not again within 10 minutes; to the supplier's email
+   */
+  async remindReplacement(ctx: Ctx, actor: Principal, prId: string) {
+    const { po, pr } = await this.locked(ctx, prId);
+    assertCan(actor, UPDATE, { companyId: pr.companyId, plantId: pr.plantId }, `remind the supplier of ${pr.number}`);
+    if (pr.status !== 'replacement_pending') throw new DomainError(`${pr.number} is not waiting for a replacement`, 409);
+    if (po.onHold) throw new DomainError(`${po.label} is on hold: the supplier is not asked for the replacement until it is resumed`, 409);
+    const [last] = await ctx.tx.select({ at: outboxEvents.createdAt }).from(outboxEvents)
+      .where(and(eq(outboxEvents.type, PR_REPLACEMENT_REMINDER), eq(outboxEvents.docId, prId), gte(outboxEvents.createdAt, new Date(Date.now() - REMINDER_GAP_MS))))
+      .orderBy(desc(outboxEvents.createdAt)).limit(1);
+    if (last) throw new DomainError('A reminder was sent a few minutes ago', 409);
+    const email = await this.supplierEmail(ctx, pr);
+    await this.outbox.publish(ctx, { type: PR_REPLACEMENT_REMINDER, docType: PRET, docId: prId, payload: { number: pr.number, email } });
+    return { purchaseReturn: pr.number, email };
   }
 
   /**
