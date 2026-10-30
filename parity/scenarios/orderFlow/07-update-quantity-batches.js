@@ -2,7 +2,7 @@
  * Problem 6 (open): Update Quantity does not check the new total against the batches. Today's behaviour (facts).
  */
 import { idOf, rowsOf } from '../../lib/client.js';
-import { masters } from './_chain.js';
+import { masters, answer } from './_chain.js';
 
 export const title = 'Update Quantity 100 → 16,000 with batches 50 + 50 left as they are';
 
@@ -28,6 +28,6 @@ export const run = async (t) => {
   const orderAfter = await t.api.ok.get(`/order-received/${idOf(order)}`);
   const sum = (bs) => (bs || []).reduce((s, b) => s + Number(b.qty || 0), 0);
   t.fact('updateQuantity', {
-    status: res.status, sobTotal: after.totalQuantity, sobBatches: sum(after.batches), orderTotal: orderAfter.totalQuantity, orderBatches: sum(orderAfter.batches),
+    ...answer(res), sobTotal: after.totalQuantity, sobBatches: sum(after.batches), orderTotal: orderAfter.totalQuantity, orderBatches: sum(orderAfter.batches),
   });
 };

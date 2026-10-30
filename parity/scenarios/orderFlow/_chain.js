@@ -9,6 +9,8 @@ export const front = () => ({ colors: { c: true, m: true, y: true, k: true, pant
 export const back = () => ({ colors: { c: false, m: false, y: false, k: false, pantone: false }, pantoneInkCodes: [] });
 export const blackOnly = () => ({ colors: { c: false, m: false, y: false, k: true, pantone: false }, pantoneInkCodes: [] });
 const IMG = 'https://res.cloudinary.com/demo/image/upload/sample.jpg';
+/** An answer as a fact: its code and message (compare.js --answers refused counts it only as refused or not) */
+export const answer = (res) => ({ status: res.status, message: res.body?.message ?? null });
 
 /** The masters an order needs (created through their APIs, as the master screens do) */
 export const masters = async ({ api }) => {

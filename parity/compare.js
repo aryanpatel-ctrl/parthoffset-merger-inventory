@@ -2,7 +2,8 @@
  * Compares the facts of two runs (normally the current app and the new platform):
  *   node compare.js results/old.json results/new.json
  *   node compare.js results/old.json results/platform.json --answers refused --json results/compare-inventory.json
- * Every fact must be equal, except the agreed changes listed in intended-changes.json:
+ * Every fact must be equal (objects whatever the order of their keys), except the agreed changes listed in
+ * intended-changes.json:
  *   [{ "scenario": "orderFlow/…", "fact": "…", "problem": "5", "note": "what is fixed", "expected": <the new value> }]
  *   An entry may name a part of the fact, "path": "mrPaper.inRfq" ("*" for any key or list position), when only that
  *   part changed on purpose; "expected" is then the new value there.
@@ -49,7 +50,9 @@ const normalise = (v) => {
   }
   return isAnswer ? { refused: v.status >= 400, ...out } : out;
 };
-const eq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+/** Same value, whatever the order of an object's keys (two backends build their objects in their own order) */
+const canonical = (v) => (Array.isArray(v) ? v.map(canonical) : isObject(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v);
+const eq = (x, y) => JSON.stringify(canonical(x)) === JSON.stringify(canonical(y));
 
 /** The parts where x and y differ, as paths (lists of keys / positions); a list of another length differs whole */
 const diffPaths = (x, y, at = []) => {
@@ -73,7 +76,8 @@ const covering = (id, fact, leaf, newFact) => intended.find((c) => {
     if (parts[i] !== '*' && parts[i] !== String(leaf[i])) return false;
     concrete.push(leaf[i]);
   }
-  return eq(normalise(valueAt(newFact, concrete)), normalise(c.expected));
+  // Read on the fact as compared (normalised): a path may end in an answer's "refused"
+  return eq(valueAt(normalise(newFact), concrete), normalise(c.expected));
 });
 
 const checksOf = (s) => (s ? { passed: s.checks.filter((c) => c.ok).length, total: s.checks.length, failed: s.checks.filter((c) => !c.ok).map((c) => c.name), error: s.error || null } : null);

@@ -9,6 +9,7 @@
  *   --set <name>: which scenario set: the current app's API (default, scenarios/) or the platform's (platform:
  *   scenarios-platform/, the same business steps, check names and fact keys through the platform's own API)
  *   --no-build: with --target platform, start the last build
+ *   --port <n>: the port to start the target on (else PARITY_OLD_PORT / PARITY_PLATFORM_PORT, else 4204 / 4300)
  *
  * Each scenario starts from an empty, freshly seeded database (POST <control>/reset). It records
  *   checks: business rules that must hold on every target (a failed check fails the run)
@@ -72,10 +73,11 @@ const runOne = async (target, file) => {
 };
 
 const main = async () => {
+  // Ports: --port, else PARITY_OLD_PORT / PARITY_PLATFORM_PORT (two kits running side by side), else 4204 / 4300
   const target = arg('target') === 'old'
-    ? await startOld({ port: Number(arg('port') || 4204) })
+    ? await startOld({ port: Number(arg('port') || process.env.PARITY_OLD_PORT || 4204) })
     : arg('target') === 'platform'
-      ? await startPlatform({ port: Number(arg('port') || 4300), build: !flag('no-build') })
+      ? await startPlatform({ port: Number(arg('port') || process.env.PARITY_PLATFORM_PORT || 4300), build: !flag('no-build') })
       : await remote({ name: arg('name') || 'new', baseUrl: arg('base'), control: arg('control') });
   const name = arg('name') || target.name;
   const only = arg('only');

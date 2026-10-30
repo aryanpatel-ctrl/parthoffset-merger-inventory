@@ -4,7 +4,7 @@
  *  C an MR can be raised on a completed Job Card.
  */
 import { idOf, rowsOf } from '../../lib/client.js';
-import { masters, orderToArtWork, jobSheetOf, jobCardOf } from './_chain.js';
+import { masters, orderToArtWork, jobSheetOf, jobCardOf, answer } from './_chain.js';
 
 export const title = 'Cancelled order completed; SOB cancel without cascade; MR on a completed Job Card';
 
@@ -23,7 +23,7 @@ export const run = async (t) => {
   // by-order answers with the SOB itself (one document), not a list
   const found = await t.api.get(`/sales-order-booking/by-order/${idOf(order)}`);
   const sob = rowsOf(found.body?.data)[0] || found.body?.data;
-  t.fact('cancelledOrderCompleted', { cancel: cancel.status, complete: complete.status, sobCreated: !!sob?.sobNo });
+  t.fact('cancelledOrderCompleted', { cancel: answer(cancel), complete: answer(complete), sobCreated: !!sob?.sobNo });
 
   // B: SOB cancelled with its ArtWork, Job Sheet and Job Card active
   const b = await orderToArtWork(t, m);
@@ -31,7 +31,7 @@ export const run = async (t) => {
   const card = await jobCardOf(t, sheet);
   const sobCancel = await t.api.put(`/sales-order-booking/${idOf(b.sob)}`, { status: 3, editReasons: 'Order Cancel', cancelReason: 'parity' });
   t.fact('sobCancelled', {
-    cancel: sobCancel.status,
+    cancel: answer(sobCancel),
     order: (await t.api.ok.get(`/order-received/${idOf(b.order)}`)).status,
     artWork: (await t.api.ok.get(`/art-work/${idOf(b.artWork)}`)).status,
     jobSheet: (await t.api.ok.get(`/job-sheet-preparation/${idOf(sheet)}`)).status,
@@ -44,5 +44,5 @@ export const run = async (t) => {
   const cCard = await jobCardOf(t, cSheet);
   const done = await t.api.put(`/job-card-generate/${idOf(cCard)}/complete`, {});
   const mr = await t.api.post(`/inventory/material-requisition/simple-from-job-card/${idOf(cCard)}`, {});
-  t.fact('mrOnCompletedCard', { complete: done.status, mr: mr.status });
+  t.fact('mrOnCompletedCard', { complete: answer(done), mr: answer(mr) });
 };
