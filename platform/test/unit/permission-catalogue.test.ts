@@ -1,0 +1,100 @@
+/**
+ * The permission catalogue is exactly what the platform checks: the code is read (test/permission-scan.ts) and every
+ * right it checks must be listed, and every right listed must be checked somewhere. A new right in the code fails
+ * here until it is added to src/modules/users/domain/permission-catalogue.ts.
+ */
+import { describe, expect, test } from 'vitest';
+import { TOOL_KINDS } from '../../src/modules/masters/domain/production-masters';
+import { PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
+import { STEP_KINDS } from '../../src/modules/process-steps/domain/process-step-rules';
+import { catalogueByModule, isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
+import { roleRightsOf } from '../../src/modules/users/domain/user-rules';
+import { scanPermissions } from '../permission-scan';
+
+const kindRights = (rights: string[], actions: string[]) => rights.flatMap((r) => actions.map((a) => `${r}_${a}`));
+const optionRights = kindRights(Object.keys(PROCESS_OPTION_KINDS), ['create', 'read', 'update']);
+const toolRights = kindRights(Object.values(TOOL_KINDS).map((k) => k.right), ['create', 'read', 'update']);
+const stepRights = kindRights(Object.values(STEP_KINDS).map((k) => k.right), ['create', 'read', 'update', 'delete']);
+
+const { sites, stepPermissions } = scanPermissions();
+
+/**
+ * Checks whose right is not written in the code: what each stands for. A new one fails the test until it is named
+ * here (and its rights are in the catalogue).
+ */
+const DERIVED: Record<string, string[]> = {
+  // A right of a production option kind: coating_create, lamination_read …
+  'modules/masters/production-masters.controller.ts: permission': optionRights,
+  'modules/masters/production-masters.controller.ts: `${k}_read`': optionRights,
+  // A right of a tool kind: offsetDie_read …
+  'modules/masters/tooling-masters.controller.ts: permission': toolRights,
+  'modules/masters/tooling-masters.controller.ts: toolRight(k, \'read\')': toolRights,
+  'modules/process-steps/process-steps.controller.ts: toolRight(toolKind, \'create\')': toolRights,
+  // A right of a process step kind: printingPlate_update, dieDrawing_delete …
+  'modules/process-steps/process-steps.controller.ts: stepRight(kind, action)': stepRights,
+  'modules/process-steps/process-steps.controller.ts: stepRight(kind, \'create\')': stepRights,
+  'modules/process-steps/process-steps.controller.ts: stepRight(k, \'read\')': stepRights,
+  // An approval step's right (an approval rule names it), and its "_own" for your own document
+  'core/workflow/workflow.service.ts: step.permission': stepPermissions,
+  'core/workflow/workflow.service.ts: `${step.permission}_own`': stepPermissions.map((p) => `${p}_own`),
+  // Not checks of their own: the right a route's @RequirePermission names (read above), and comparing two people's grants
+  'modules/auth/auth.guard.ts: needed': [],
+  'core/authz/grants.ts: t.permission': [],
+  // Whether an editor holds the rights they put on a role (the rights given, not a check of a right)
+  'modules/users/roles.service.ts: p': [],
+};
+
+const unresolved = sites.filter((s) => !s.values);
+const keyOf = (s: { file: string; text: string }) => `${s.file}: ${s.text}`;
+const checked = new Set([
+  ...sites.flatMap((s) => s.values ?? []),
+  ...unresolved.flatMap((s) => DERIVED[keyOf(s)] ?? []),
+]);
+
+describe('the permission catalogue', () => {
+  test('the code is read: the rights of routes, services and helpers are found', () => {
+    expect(sites.length).toBeGreaterThan(150);
+    for (const right of ['materialRequisition_read', 'orderreceivedreport_update', 'grn_qc_own', 'stock_update', 'stockAdjustment_approve', 'user_impersonate', 'audit_read']) expect(checked).toContain(right);
+    expect(stepPermissions).toEqual(expect.arrayContaining(['materialRequisition_approve', 'stockAdjustment_approve']));
+  });
+
+  test('every check the code makes is worked out, or named in DERIVED (with what it stands for)', () => {
+    expect(unresolved.map(keyOf).filter((k) => !(k in DERIVED))).toEqual([]);
+    // And DERIVED names only checks that still exist
+    expect(Object.keys(DERIVED).filter((k) => !unresolved.some((s) => keyOf(s) === k))).toEqual([]);
+  });
+
+  test('every right the platform checks is in the catalogue', () => {
+    expect([...checked].filter((p) => !isKnownRight(p)).sort()).toEqual([]);
+  });
+
+  test('the catalogue lists only rights the platform checks', () => {
+    expect(RIGHTS.map((r) => r.key).filter((k) => !checked.has(k)).sort()).toEqual([]);
+  });
+
+  test('each right once, a module and words for it; an "_own" right names the right it goes with, which is listed', () => {
+    const keys = RIGHTS.map((r) => r.key);
+    expect(keys.length).toBe(new Set(keys).size);
+    expect(RIGHTS.filter((r) => !r.module || !r.label)).toEqual([]);
+    const own = RIGHTS.filter((r) => r.key.endsWith('_own'));
+    expect(own.map((r) => [r.key, r.base])).toEqual(own.map((r) => [r.key, r.key.replace(/_own$/, '')]));
+    expect(own.filter((r) => !isKnownRight(r.base as string))).toEqual([]);
+    expect(own.map((r) => r.key).sort()).toEqual(['grn_qc_own', 'materialRequisition_approve_own', 'quotationReview_approve_own', 'stockAdjustment_approve_own']);
+  });
+
+  test('by module: an "_own" right right after its base right; nothing lost', () => {
+    const modules = catalogueByModule();
+    expect(modules.map((m) => m.module)).toEqual(['Administration', 'Masters', 'Sales', 'Production', 'Inventory']);
+    const inventory = modules.find((m) => m.module === 'Inventory')!.rights.map((r) => r.key);
+    expect(inventory.slice(inventory.indexOf('grn_qc'), inventory.indexOf('grn_qc') + 2)).toEqual(['grn_qc', 'grn_qc_own']);
+    expect(modules.find((m) => m.module === 'Inventory')!.rights.find((r) => r.key === 'grn_qc')).toMatchObject({ own: 'grn_qc_own' });
+    expect(modules.flatMap((m) => m.rights).length).toBe(RIGHTS.length);
+  });
+
+  test("a role's rights: known ones only, never '*', once each", () => {
+    expect(roleRightsOf([' stock_read', 'stock_read', 'grn_qc'])).toEqual(['grn_qc', 'stock_read']);
+    expect(() => roleRightsOf(['*'])).toThrow('Every right ("*") comes only with the role named Super Admin');
+    expect(() => roleRightsOf(['stock_read', 'stock_fly', 7])).toThrow('Not a right the platform checks: stock_fly, 7 (the list: GET /admin/permissions)');
+    expect(() => roleRightsOf('stock_read')).toThrow("A role's rights are a list of right names");
+  });
+});

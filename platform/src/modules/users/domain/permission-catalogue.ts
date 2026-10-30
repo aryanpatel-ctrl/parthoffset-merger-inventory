@@ -1,0 +1,116 @@
+import { TOOL_KINDS } from '../../masters/domain/production-masters';
+import { PROCESS_OPTION_KINDS } from '../../masters/process-options.service';
+import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
+
+/**
+ * The rights the platform checks (domain: no database), for the role screens: each with its module and what it
+ * allows, and an "_own" right with the right it goes with (acting on your own document: approving the MR you raised,
+ * reviewing the quotation you sent, the QC of goods you received, approving your own stock adjustment). The names are
+ * the current app's. A test reads the code and fails when a right is checked that is not listed here, or listed
+ * but never checked (test/unit/permission-catalogue.test.ts). The rights of production options, tools and process
+ * steps come from their kinds, so a new kind brings its rights.
+ * '*' is not a right: the role named Super Admin holds every one.
+ */
+export interface RightDef {
+  key: string;
+  module: string;
+  label: string;
+  /** An "_own" right: the right it goes with (needed as well) */
+  base?: string;
+}
+
+type Action = 'create' | 'read' | 'update' | 'delete';
+const VERB: Record<Action, string> = { read: 'See', create: 'Create', update: 'Edit', delete: 'Cancel' };
+
+const rights = (module: string, list: [key: string, label: string][]): RightDef[] => list.map(([key, label]) => ({ key, module, label }));
+const kindRights = (module: string, right: string, label: string, actions: Action[]): RightDef[] => actions
+  .map((a) => ({ key: `${right}_${a}`, module, label: `${VERB[a]} ${label}` }));
+const own = (module: string, base: string, label: string): RightDef => ({ key: `${base}_own`, module, label, base });
+
+export const RIGHTS: RightDef[] = [
+  ...rights('Administration', [
+    ['org_manage', 'Manage companies, plants and storage locations'],
+    ['settings_manage', 'Change settings'],
+    ['workflow_manage', 'Set approval rules'],
+    ['access_manage', 'Give and take away roles (only rights you hold yourself)'],
+    ['user_read', 'See users and their sessions'],
+    ['user_create', 'Create users'],
+    ['user_update', 'Edit users, deactivate them, set temporary passwords, end their sessions'],
+    ['user_impersonate', 'Act as another user (never one with rights you do not hold)'],
+    ['role_read', 'See roles and the list of rights'],
+    ['role_create', 'Create roles'],
+    ['role_update', 'Edit and deactivate roles'],
+    ['department_read', 'See departments'],
+    ['department_create', 'Create departments'],
+    ['department_update', 'Edit and deactivate departments'],
+    ['designation_read', 'See designations'],
+    ['designation_create', 'Create designations'],
+    ['designation_update', 'Edit and deactivate designations'],
+    ['audit_read', "See who changed what (everyone's changes)"],
+  ]),
+  ...rights('Masters', [
+    ['item_read', 'See items'], ['item_create', 'Create items'], ['item_update', 'Edit items'],
+    ['supplier_read', 'See suppliers'], ['supplier_create', 'Create suppliers'], ['supplier_update', 'Edit suppliers'],
+    ['paperType_read', 'See paper types'], ['paperType_create', 'Create paper types'], ['paperType_update', 'Edit paper types'],
+    ['category_read', 'See categories'], ['category_create', 'Create categories'], ['category_update', 'Edit categories'],
+    ['orderMode_read', 'See order modes'], ['orderMode_create', 'Create order modes'], ['orderMode_update', 'Edit order modes'],
+    ['client_read', 'See clients'], ['client_create', 'Create clients'], ['client_update', 'Edit clients'],
+    ['product_read', 'See products'], ['product_create', 'Create products'], ['product_update', 'Edit products'],
+    ['machine_read', 'See machines'], ['machine_create', 'Create machines'], ['machine_update', 'Edit machines'],
+  ]),
+  ...Object.entries(PROCESS_OPTION_KINDS).flatMap(([kind, label]) => kindRights('Masters', kind, `${label.toLowerCase()}s`, ['read', 'create', 'update'])),
+  ...Object.values(TOOL_KINDS).flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),
+  ...rights('Sales', [
+    ['orderreceivedreport_read', 'See orders received'], ['orderreceivedreport_create', 'Take orders'],
+    ['orderreceivedreport_update', 'Edit and complete orders'], ['orderreceivedreport_delete', 'Cancel orders'],
+    ['salesOrderBooking_read', 'See SOBs'], ['salesOrderBooking_update', 'Edit and complete SOBs, update quantities'], ['salesOrderBooking_delete', 'Cancel SOBs'],
+    ['artWork_read', 'See ArtWorks'], ['artWork_create', 'Make ArtWorks'], ['artWork_update', 'Send ArtWorks and record decisions'],
+    ['artWork_delete', 'Cancel ArtWorks'], ['artWork_revert', 'Revert an ArtWork approval'],
+  ]),
+  ...rights('Production', [
+    ['jobSheetPreparation_read', 'See Job Sheets'], ['jobSheetPreparation_create', 'Plan Job Sheets'],
+    ['jobSheetPreparation_update', 'Edit and complete Job Sheets'], ['jobSheetPreparation_delete', 'Cancel Job Sheets'],
+    ['jobcardgenerate_read', 'See Job Cards'], ['jobcardgenerate_create', 'Make Job Cards'],
+    ['jobcardgenerate_update', 'Edit and complete Job Cards'], ['jobcardgenerate_delete', 'Cancel and revoke Job Cards'],
+  ]),
+  ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
+  ...rights('Inventory', [
+    ['stock_read', 'See stock'], ['stock_post', 'Post stock movements'], ['stock_update', 'Set reorder levels'],
+    ['materialRequisition_read', 'See MRs'], ['materialRequisition_create', 'Raise MRs'], ['materialRequisition_update', 'Edit, submit, cancel and close MRs'],
+    ['materialRequisition_approve', 'Review MRs and send them for RFQ'],
+    ['rfq_read', 'See RFQs'], ['rfq_create', 'Make RFQs'], ['rfq_send', 'Send RFQs and quote links'], ['rfq_quote', 'Record quotes'],
+    ['quotationReview_read', 'See quotation reviews'], ['quotationReview_approve', 'Choose suppliers in quotation reviews'],
+    ['purchaseOrder_read', 'See POs'], ['purchaseOrder_update', 'Edit, hold and cancel POs'], ['purchaseOrder_send', 'Send POs'],
+    ['grn_read', 'See GRNs'], ['grn_create', 'Receive goods (GRNs)'], ['grn_qc', 'Record QC, retests and expiry extensions'],
+    ['purchaseReturn_read', 'See purchase returns'], ['purchaseReturn_update', 'Send purchase returns'], ['purchaseReturn_resolve', "Review rejected goods, record the supplier's decision"],
+    ['debitNote_read', 'See debit notes'], ['debitNote_settle', 'Settle debit notes'],
+    ['stockAdjustment_read', 'See stock adjustments'], ['stockAdjustment_create', 'Make stock adjustments'], ['stockAdjustment_update', 'Edit, submit and cancel stock adjustments'],
+    ['stockAdjustment_approve', 'Approve stock adjustments'], ['stockAdjustment_post', 'Post approved stock adjustments'],
+    ['inventoryAudit_read', 'See stock counts'], ['inventoryAudit_create', 'Start stock counts'], ['inventoryAudit_update', 'Count and submit stock counts'],
+    ['inventoryAudit_approve', 'Complete stock counts and make their adjustment'],
+  ]),
+  own('Inventory', 'materialRequisition_approve', 'Review your own MRs'),
+  own('Inventory', 'quotationReview_approve', 'Choose suppliers on a quotation review you sent'),
+  own('Inventory', 'grn_qc', 'Record the QC of goods you received'),
+  own('Inventory', 'stockAdjustment_approve', 'Approve your own stock adjustments'),
+];
+
+const BY_KEY = new Map(RIGHTS.map((r) => [r.key, r]));
+
+export const isKnownRight = (key: string): boolean => BY_KEY.has(key);
+export const rightOf = (key: string): RightDef | undefined => BY_KEY.get(key);
+
+/** The catalogue by module (in the order above), each right with its "_own" right next to it */
+export const catalogueByModule = () => {
+  const modules: { module: string; rights: (RightDef & { own?: string })[] }[] = [];
+  for (const r of RIGHTS.filter((x) => !x.base)) {
+    let group = modules.find((m) => m.module === r.module);
+    if (!group) modules.push(group = { module: r.module, rights: [] });
+    group.rights.push({ ...r, own: BY_KEY.get(`${r.key}_own`)?.base === r.key ? `${r.key}_own` : undefined });
+  }
+  for (const r of RIGHTS.filter((x) => x.base)) {
+    const group = modules.find((m) => m.module === r.module) as (typeof modules)[number];
+    group.rights.splice(group.rights.findIndex((x) => x.key === r.base) + 1, 0, r);
+  }
+  return modules;
+};
