@@ -118,9 +118,9 @@ beforeEach(async () => {
       pantone: (await items.create(ctx, { itemType: 'ink', name: 'Pantone 186 C' })).id,
       dripOff: (await options.create(ctx, { kind: 'coating', name: 'Drip Off' })).id,
       varnish: (await options.create(ctx, { kind: 'coating', name: 'Gloss Varnish' })).id,
-      ajanta: (await sup.create(ctx, { name: 'Ajanta Plates', ...unregistered, email: 'orders@ajantaplates.in', roles: ['tooling'] })).id,
+      ajanta: (await sup.create(ctx, { name: 'Ajanta Plates', ...unregistered, email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', roles: ['tooling'] })).id,
       shiv: (await sup.create(ctx, { name: 'Shiv Dies', ...unregistered, roles: ['tooling'] })).id,
-      shree: (await sup.create(ctx, { name: 'Shree Paper Mart', ...unregistered, email: 'sales@shree.in' })).id,
+      shree: (await sup.create(ctx, { name: 'Shree Paper Mart', ...unregistered, email: 'patelaryan2707+sales-shree-in@gmail.com' })).id,
       machine: (await app.get(MachinesService).create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing', plateType: 'CTP', plateLengthMm: 790, plateWidthMm: 1030, gripperMm: 10 })).id,
     };
   });
@@ -268,16 +268,16 @@ describe('sent to the vendor', () => {
 
     // The vendor without an email still makes it: sent to a typed email (the current app's names)
     const viaCc = await inT((ctx) => steps().send(ctx, plate.id, {
-      supplierId: t.shiv, emailRecipients: { sendToVendor: false, sendToManual: true, manualEmail: 'prepress@parthoffset.in' }, plateFileUrl: DRIVE, fileName: 'JS front.cdr', plateRequirements: 'CTP, 0.3 mm',
+      supplierId: t.shiv, emailRecipients: { sendToVendor: false, sendToManual: true, manualEmail: 'hetnpatel2004+prepress-parthoffset-in@gmail.com' }, plateFileUrl: DRIVE, fileName: 'JS front.cdr', plateRequirements: 'CTP, 0.3 mm',
     }));
-    expect(viaCc.links.map((l) => [l.email, l.kind])).toEqual([['prepress@parthoffset.in', 'manual']]);
+    expect(viaCc.links.map((l) => [l.email, l.kind])).toEqual([['hetnpatel2004+prepress-parthoffset-in@gmail.com', 'manual']]);
     expect(viaCc.step).toMatchObject({ status: 'sent', plateStatus: 'Sent to Vendor', currentRound: 1, supplier: { name: 'Shiv Dies' }, fileUrl: DRIVE, fileName: 'JS front.cdr', requirements: 'CTP, 0.3 mm', designerId: t.users.admin.id });
     // Sent again to the vendor and a CC: the next round, the earlier link withdrawn
-    const sent = await send(plate.id, { emailRecipients: { sendToManual: true, manualEmail: 'cc@parthoffset.in' }, requirements: 'Gripper 10 mm' });
-    expect(sent.links.map((l) => [l.email, l.kind, l.linkPath.startsWith('/public/process-step/parth/')])).toEqual([['orders@ajantaplates.in', 'vendor', true], ['cc@parthoffset.in', 'manual', true]]);
+    const sent = await send(plate.id, { emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+cc-parthoffset-in@gmail.com' }, requirements: 'Gripper 10 mm' });
+    expect(sent.links.map((l) => [l.email, l.kind, l.linkPath.startsWith('/public/process-step/parth/')])).toEqual([['patelaryan2707+orders-ajantaplates-in@gmail.com', 'vendor', true], ['hetnpatel2004+cc-parthoffset-in@gmail.com', 'manual', true]]);
     const step = sent.step;
     expect([step.currentRound, step.rounds.map((r) => [r.roundNo, r.supplierName, r.latest, r.links.map((l) => [l.email, l.revokedReason])])]).toEqual([2, [
-      [1, 'Shiv Dies', false, [['prepress@parthoffset.in', 'withdrawn']]], [2, 'Ajanta Plates', true, [['orders@ajantaplates.in', null], ['cc@parthoffset.in', null]]],
+      [1, 'Shiv Dies', false, [['hetnpatel2004+prepress-parthoffset-in@gmail.com', 'withdrawn']]], [2, 'Ajanta Plates', true, [['patelaryan2707+orders-ajantaplates-in@gmail.com', null], ['hetnpatel2004+cc-parthoffset-in@gmail.com', null]]],
     ]]);
     // What went out is kept as it was (point in time): the machine, the sheet, the plates
     expect(step.rounds[1].snapshot).toMatchObject({
@@ -324,13 +324,13 @@ describe('the vendor\'s tracking page', () => {
     const a = await order();
     const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
     const plate = await one(sheet.id, 'printing_plate');
-    const { links } = await send(plate.id, { emailRecipients: { sendToManual: true, manualEmail: 'cc@parthoffset.in' }, requirements: 'CTP plates' });
+    const { links } = await send(plate.id, { emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+cc-parthoffset-in@gmail.com' }, requirements: 'CTP plates' });
     const page = await view(tokenOf(links));
     expect([page.status, page.body.message]).toEqual([200, 'Process step']);
     expect(page.body.data).toMatchObject({
       number: plate.number, kind: 'printing_plate', kindLabel: 'Printing Plate', status: 'viewed', plateStatus: 'Viewed',
       request: { round: 1, vendorName: 'Ajanta Plates', fileUrl: PDF, requirements: 'CTP plates', sheetNumber: sheet.number, machine: { name: 'Heidelberg CD 102' }, products: [{ productName: 'Pantop 40 carton' }] },
-      link: { email: 'orders@ajantaplates.in', kind: 'vendor', canRespond: true, whyNot: null }, responses: [], review: null,
+      link: { email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', kind: 'vendor', canRespond: true, whyNot: null }, responses: [], review: null,
     });
     const writes = async () => [
       await count('select count(*)::int as n from change_log'), await count('select count(*)::int as n from outbox_events'),
@@ -351,13 +351,13 @@ describe('the vendor\'s tracking page', () => {
     const res = await respond(tokenOf(links), { answer: 'needs change', message: 'Gripper side unclear: confirm 10 mm', attachmentUrl: 'https://files.example/marked.pdf' });
     expect([res.status, res.body.message, res.body.data.status, res.body.data.responses.map((r: { answer: string }) => r.answer)]).toEqual([200, 'Response sent', 'responded', ['needs_change']]);
     const cc = await respond(tokenOf(links, 'manual'), { answer: 'ready', message: '10 mm confirmed' });
-    expect([cc.body.data.status, cc.body.data.responses.map((r: { email: string }) => r.email)]).toEqual(['responded', ['orders@ajantaplates.in', 'cc@parthoffset.in']]);
+    expect([cc.body.data.status, cc.body.data.responses.map((r: { email: string }) => r.email)]).toEqual(['responded', ['patelaryan2707+orders-ajantaplates-in@gmail.com', 'hetnpatel2004+cc-parthoffset-in@gmail.com']]);
     const step = await get(plate.id);
     expect([step.plateStatus, step.rounds[0].responses.map((r) => [r.answer, r.message, r.attachmentUrl])]).toEqual(['Vendor Response Received', [
       ['needs_change', 'Gripper side unclear: confirm 10 mm', 'https://files.example/marked.pdf'], ['ready', '10 mm confirmed', null],
     ]]);
     expect((await owner.query(`select payload from outbox_events where type = 'PS.response' order by created_at`)).rows.map((r) => [r.payload.answer, r.payload.email, r.payload.notifyInternal]))
-      .toEqual([['needs_change', 'orders@ajantaplates.in', true], ['ready', 'cc@parthoffset.in', true]]);
+      .toEqual([['needs_change', 'patelaryan2707+orders-ajantaplates-in@gmail.com', true], ['ready', 'hetnpatel2004+cc-parthoffset-in@gmail.com', true]]);
     // Rounds, responses and decisions are never changed by the app
     for (const table of ['process_step_responses', 'process_step_rounds', 'process_step_reviews']) {
       expect(await refusal(inT((ctx) => ctx.tx.execute(`update ${table} set tenant_id = tenant_id` as never)))).toMatch(/permission denied/);
@@ -382,7 +382,7 @@ describe('done, the designer\'s decision, cancel', () => {
 
     const die = await one(sheet.id, 'die_drawing');
     const decide = (input: Record<string, unknown>) => inT((ctx) => steps().review(ctx, die.id, input), 'designer');
-    const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: DRIVE, fileName: 'die.cdr', emailRecipients: { sendToManual: true, manualEmail: 'cc@parthoffset.in' } }), 'designer');
+    const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: DRIVE, fileName: 'die.cdr', emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+cc-parthoffset-in@gmail.com' } }), 'designer');
     expect(await refusal(decide({ action: 'Approved' }))).toBe(`The designer decides on ${die.number} only after the vendor's response (it is sent)`);
     expect(await refusal(inT((ctx) => steps().markDone(ctx, die.id, {})))).toBe(`A die drawing is finished by the designer's approval after the vendor's response, not marked done (${die.number})`);
     await respond(tokenOf(sent.links), { answer: 'ready', message: 'Drawing attached', attachmentUrl: 'https://files.example/die-v1.pdf' });
@@ -390,7 +390,7 @@ describe('done, the designer\'s decision, cancel', () => {
     const corrected = await decide({ action: 'Need Corrections', comments: 'Tuck flap 2 mm longer', fileUrl: 'https://files.example/die-marked.pdf' });
     expect([corrected.status, corrected.plateStatus, corrected.rounds[0].review]).toEqual(['correction_required', 'Need Corrections', expect.objectContaining({ decision: 'correction_required', comments: 'Tuck flap 2 mm longer', decidedBy: t.users.designer.id })]);
     const event = (await owner.query(`select payload from outbox_events where type = 'PS.designer_action'`)).rows[0].payload;
-    expect([event.decision, event.comments, event.recipients]).toEqual(['correction_required', 'Tuck flap 2 mm longer', [{ email: 'orders@ajantaplates.in', kind: 'vendor' }, { email: 'cc@parthoffset.in', kind: 'manual' }]]);
+    expect([event.decision, event.comments, event.recipients]).toEqual(['correction_required', 'Tuck flap 2 mm longer', [{ email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', kind: 'vendor' }, { email: 'hetnpatel2004+cc-parthoffset-in@gmail.com', kind: 'manual' }]]);
     // The vendor sees the decision; answers come with the corrected request's new link
     expect((await view(tokenOf(sent.links))).body.data).toMatchObject({ review: { decision: 'correction_required', comments: 'Tuck flap 2 mm longer' }, link: { canRespond: false } });
     expect((await respond(tokenOf(sent.links))).body.message).toBe(`The designer asked for corrections on ${die.number}: the corrected request comes with a new link`);
@@ -411,7 +411,7 @@ describe('done, the designer\'s decision, cancel', () => {
     await respond(tokenOf(first.links));
     expect(await refusal(inT((ctx) => steps().review(ctx, die.id, { action: 'Rejected', comments: 'no' })))).toBe(`The reason to reject ${die.number} needs at least 5 characters`);
     expect((await inT((ctx) => steps().review(ctx, die.id, { action: 'Rejected', comments: 'Wrong board thickness' }))).status).toBe('rejected');
-    const other = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Om Dies', gstRegistrationType: 'unregistered', email: 'om@dies.in', roles: ['tooling'] }));
+    const other = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Om Dies', gstRegistrationType: 'unregistered', email: 'patelaryan2707+om-dies-in@gmail.com', roles: ['tooling'] }));
     const second = await send(die.id, { supplierId: other.id, fileUrl: 'https://files.example/die.pdf' });
     expect([second.step.status, second.step.supplier?.name]).toEqual(['sent', 'Om Dies']);
     const cancelled = await cancel(die.id, 'client changed the box');
