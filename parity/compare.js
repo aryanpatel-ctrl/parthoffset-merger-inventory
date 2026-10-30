@@ -1,18 +1,29 @@
 /**
  * Compares the facts of two runs (normally the current app and the new platform):
  *   node compare.js results/old.json results/new.json
- * Every fact must be equal, except the agreed bug fixes listed in intended-changes.json:
+ *   node compare.js results/old.json results/platform.json --answers refused --json results/compare-inventory.json
+ * Every fact must be equal, except the agreed changes listed in intended-changes.json:
  *   [{ "scenario": "orderFlow/…", "fact": "…", "problem": "5", "note": "what is fixed", "expected": <the new value> }]
- * An intended change passes only when the new value is the agreed one.
+ *   An entry may name a part of the fact, "path": "mrPaper.inRfq" ("*" for any key or list position), when only that
+ *   part changed on purpose; "expected" is then the new value there.
+ * An intended change passes only when the new value is the agreed one; any other difference is reported, part by
+ * part (path: old → new).
+ *   --answers refused   an answer { status, message } counts only as refused (4xx) or not: the platform answers with
+ *                       its own messages and codes (409 / 422 / 403 where the current app says 400; owner decision)
+ *   --only <text>       only the scenarios whose id contains the text
+ *   --json <file>       also writes the comparison, scenario by scenario, as JSON
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const [aFile, bFile] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const opt = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
+const files = args.filter((x, i) => !x.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
+const [aFile, bFile] = files;
 if (!aFile || !bFile) {
-  console.error('Usage: node compare.js results/old.json results/new.json');
+  console.error('Usage: node compare.js results/old.json results/new.json [--answers refused] [--only <text>] [--json <file>]');
   process.exit(2);
 }
 const load = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -21,26 +32,94 @@ const b = load(bFile);
 const intended = fs.existsSync(path.join(here, 'intended-changes.json'))
   ? JSON.parse(fs.readFileSync(path.join(here, 'intended-changes.json'), 'utf8'))
   : [];
+const byRefusal = opt('answers') === 'refused';
+const only = opt('only');
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** { status: <number>, message, …rest } → { refused, …rest } */
+const normalise = (v) => {
+  if (!byRefusal) return v;
+  if (Array.isArray(v)) return v.map(normalise);
+  if (!isObject(v)) return v;
+  const out = {};
+  const isAnswer = typeof v.status === 'number' && 'message' in v;
+  for (const [k, x] of Object.entries(v)) {
+    if (isAnswer && (k === 'status' || k === 'message')) continue;
+    out[k] = normalise(x);
+  }
+  return isAnswer ? { refused: v.status >= 400, ...out } : out;
+};
 const eq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+
+/** The parts where x and y differ, as paths (lists of keys / positions); a list of another length differs whole */
+const diffPaths = (x, y, at = []) => {
+  if (eq(x, y)) return [];
+  if (isObject(x) && isObject(y)) return [...new Set([...Object.keys(x), ...Object.keys(y)])].flatMap((k) => diffPaths(x[k], y[k], [...at, k]));
+  if (Array.isArray(x) && Array.isArray(y) && x.length === y.length) return x.flatMap((v, i) => diffPaths(v, y[i], [...at, i]));
+  return [at];
+};
+const valueAt = (v, p) => p.reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), v);
+const show = (p) => (p.length ? p.join('.') : '(whole fact)');
+const short = (v) => { const s = JSON.stringify(v); return s === undefined ? 'undefined' : (s.length > 160 ? `${s.slice(0, 157)}…` : s); };
+
+/** The intended change that covers this part of the fact (its new value being the agreed one), if any */
+const covering = (id, fact, leaf, newFact) => intended.find((c) => {
+  if (c.scenario !== id || c.fact !== fact) return false;
+  if (!c.path) return eq(normalise(newFact), normalise(c.expected));
+  const parts = c.path.split('.');
+  if (parts.length > leaf.length) return false;
+  const concrete = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i] !== '*' && parts[i] !== String(leaf[i])) return false;
+    concrete.push(leaf[i]);
+  }
+  return eq(normalise(valueAt(newFact, concrete)), normalise(c.expected));
+});
+
+const checksOf = (s) => (s ? { passed: s.checks.filter((c) => c.ok).length, total: s.checks.length, failed: s.checks.filter((c) => !c.ok).map((c) => c.name), error: s.error || null } : null);
 
 let differences = 0;
 let allowed = 0;
+const report = [];
 const byId = new Map(b.scenarios.map((s) => [s.id, s]));
-for (const sa of a.scenarios) {
+for (const sa of a.scenarios.filter((s) => !only || s.id.includes(only))) {
   const sb = byId.get(sa.id);
+  const entry = { id: sa.id, checks: { [a.target]: checksOf(sa), [b.target]: checksOf(sb) }, facts: { equal: 0, intended: 0, differing: 0 }, intended: [], differences: [] };
+  report.push(entry);
   if (!sb) { console.log(`MISSING  ${sa.id}: not run on ${b.target}`); differences += 1; continue; }
-  const keys = new Set([...Object.keys(sa.facts), ...Object.keys(sb.facts)]);
+  const keys = [...new Set([...Object.keys(sa.facts), ...Object.keys(sb.facts)])];
   for (const key of keys) {
-    if (eq(sa.facts[key], sb.facts[key])) continue;
-    const change = intended.find((c) => c.scenario === sa.id && c.fact === key);
-    if (change && eq(sb.facts[key], change.expected)) {
+    const x = normalise(sa.facts[key]);
+    const y = normalise(sb.facts[key]);
+    if (eq(x, y)) { entry.facts.equal += 1; continue; }
+    const leaves = diffPaths(x, y);
+    const open = [];
+    const notes = new Set();
+    for (const leaf of leaves) {
+      const c = covering(sa.id, key, leaf, sb.facts[key]);
+      if (c) notes.add(c.note || c.problem || 'intended');
+      else open.push(leaf);
+    }
+    if (!open.length) {
       allowed += 1;
-      console.log(`fixed    ${sa.id} · ${key} (problem ${change.problem}): ${JSON.stringify(sa.facts[key])} → ${JSON.stringify(sb.facts[key])}`);
+      entry.facts.intended += 1;
+      entry.intended.push({ fact: key, paths: leaves.map(show), notes: [...notes] });
+      console.log(`intended ${sa.id} · ${key}: ${[...notes].join('; ')}`);
       continue;
     }
     differences += 1;
-    console.log(`DIFFERS  ${sa.id} · ${key}\n         ${a.target}: ${JSON.stringify(sa.facts[key])}\n         ${b.target}: ${JSON.stringify(sb.facts[key])}`);
+    entry.facts.differing += 1;
+    entry.differences.push({
+      fact: key, intendedParts: leaves.length - open.length, intendedNotes: [...notes],
+      paths: open.map((p) => ({ path: show(p), [a.target]: valueAt(x, p) ?? null, [b.target]: valueAt(y, p) ?? null })),
+    });
+    console.log(`DIFFERS  ${sa.id} · ${key}${leaves.length > open.length ? ` (${leaves.length - open.length} part(s) intended)` : ''}`);
+    for (const p of open) console.log(`         ${show(p)}: ${a.target} ${short(valueAt(x, p))} → ${b.target} ${short(valueAt(y, p))}`);
   }
 }
-console.log(`\n${a.scenarios.length} scenarios compared: ${differences} unexpected difference(s), ${allowed} agreed fix(es).`);
+if (opt('json')) {
+  fs.mkdirSync(path.dirname(path.resolve(opt('json'))), { recursive: true });
+  fs.writeFileSync(opt('json'), JSON.stringify({ a: a.target, b: b.target, answersByRefusal: byRefusal, scenarios: report }, null, 1));
+}
+console.log(`\n${report.length} scenarios compared: ${differences} unexpected difference(s), ${allowed} agreed change(s).`);
 process.exit(differences ? 1 : 0);

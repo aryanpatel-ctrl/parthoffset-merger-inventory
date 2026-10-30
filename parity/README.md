@@ -12,6 +12,32 @@ node run.js --name new --base http://localhost:4300/admin --control http://local
 node compare.js results/old.json results/new.json
 ```
 
+### The platform (inventory)
+
+```bash
+cd parity
+npm run parity:platform      # current app (inventory) → results/old.json; platform → results/platform.json; compare
+npm run stability:platform   # both again (old-2, platform-2), each compared exactly with its first run
+```
+
+`node run.js --target platform --set platform` builds the platform (`tsc`, into the git-ignored `platform/dist`; add
+`--no-build` to start the last build), creates the app's role if missing and a throwaway database
+`parity_<pid>_<time>_test` on the **local** PostgreSQL (`TEST_ADMIN_DATABASE_URL`, default
+`postgres://localhost:5432/postgres`), applies the migrations, starts it in test mode (`TEST_MODE=true`,
+`OUTBOX_POLL=false`: no business events run, nothing is sent; a fresh JWT secret; no `.env` is read), runs the set,
+stops it and drops the database (`lib/platform.js`). `--set platform` picks `scenarios-platform/`: the same business
+steps, check names and fact keys through the platform's own API; how its answers are put in the current app's shapes
+is at the top of `scenarios-platform/inventory/_setup.js`. `--name <name>` names the result file.
+
+`npm run compare:platform` compares with `--answers refused` (an answer counts only as refused or not: the platform
+answers with its own messages and 409 / 422 / 403 codes, owner decision) and writes `results/compare-inventory.json`;
+the findings are in `results/compare-inventory.md`. Intended changes may name a part of a fact (`"path"`, `*` for any
+key or position); every other differing part is printed as `path: old → new`.
+
+Test mode extras the platform scenarios use (test mode only): `POST /__test/job-card { sobId }` (a Job Card stand-in:
+production is not built) and `GET /__test/allocation?itemId=&plantId=` (the reservation service's figures: the platform
+has no free-stock endpoint yet).
+
 `--only <text>` runs the scenarios whose id (`folder/file`) contains the text. Nothing here touches a real database:
 each scenario starts from an empty, freshly seeded one (`POST <control>/reset`), and its facts do not depend on which
 scenarios ran before it.
@@ -52,5 +78,7 @@ A difference passes only when it is listed there and the new value is the agreed
 | `inventory/04` | Quotation review: send back → version 2 → one supplier; split by quantity; draft POs (no number, quotation rates, locked terms, freight share); PO money = quotation money |
 | `inventory/05` | PO: required fields, number on submit, sent (manual), hold / resume (draft and sent), cancel, award released back to the MR; MR on order / to RFQ after each |
 | `inventory/06` | Reservations: Job Card MR keeps its stock, adjusting away more than free refused, cancel hands the stock to the next MR |
+
+`scenarios-platform/inventory/01–06` are the same six on the platform's API.
 
 Files starting with `_` are shared steps, not scenarios.

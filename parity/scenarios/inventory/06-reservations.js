@@ -59,7 +59,7 @@ export const run = async (t) => {
     short: answer(cancelShort), answer: answer(cancel), a: mrState(await getMr(t, a)), stock: afterCancel, paperB: planB.find((p) => p.item === PAPER),
     decisionsB: decisionsOf(bNow), oneMoreSheet: await adjust(t, [paperStock(m, -1, 'OPEN-P1')], { type: 'decrease', reasonCode: 'damaged', reason: 'one sheet torn' }),
   });
-  t.check('a cancelled MR keeps nothing; the next MR takes it', afterCancel.reservedFor.map((h) => h.qty), [2000]);
+  t.check('a cancelled MR keeps nothing; the next MR takes it', afterCancel.reservedFor.map((h) => [h.mr, h.qty]), [[b.requisitionNo, 2000]]);
   t.check('the figures saved with B\'s decision do not move', decisionsOf(bNow), atReviewB);
   t.check('reserved + free = on hand, reserved never above on hand', consistent(afterCancel), true);
   t.check('no MR figure is below zero', negatives(planB), []);

@@ -1,12 +1,18 @@
-import { Controller, Get, HttpCode, NotFoundException, Post } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Body, Controller, Get, HttpCode, NotFoundException, Post, Query } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
-import { sql } from 'drizzle-orm';
 import { DbService } from '../../db/db.service';
 import { roles, tenants, userRoles, users } from '../../db/schema';
+import { DocumentTypeRegistry } from '../../core/documents/document-types';
+import { DocumentService } from '../../core/documents/documents.service';
+import { defineLifecycle } from '../../core/documents/lifecycle';
+import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { Public } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
+import { ReservationService } from '../inventory/reservation.service';
 import { OrderModesService } from '../masters/order-modes.service';
+import { JOB_CARD } from '../sales/order-flow-hooks';
 
 /**
  * Test mode only (TEST_MODE=true): the control endpoints the parity tests use, the same as the current app's
@@ -14,18 +20,36 @@ import { OrderModesService } from '../masters/order-modes.service';
  *   GET  /__test/session -> { token, approver: { token }, org: { companyId, plantId, storeId } }
  *   POST /__test/reset   -> empties every table, seeds one tenant (company, plant, store, two Super Admins, the
  *                           standard order modes)
+ * and two for the inventory parity scenarios (parity/scenarios-platform), for what the platform has not built yet:
+ *   POST /__test/job-card { sobId? }          -> { id, number }: a Job Card stand-in (production is not built), an
+ *                                                open JC document at the seeded plant, made from the SOB when given;
+ *                                                what a job MR points at (jobDocId)
+ *   GET  /__test/allocation?itemId=&plantId=  -> the reservation service's figures for an item at a plant (usable
+ *                                                on hand, free, each approved job MR line's reservation with its MR
+ *                                                number): what the current app's MR form reads from
+ *                                                /inventory/material-requisition/free-stock, which the platform has no
+ *                                                endpoint for yet
  * Refused on any database whose name does not end in "_test", whatever the setting says.
  */
 @Controller('__test')
 export class TestModeController {
-  private session: unknown = null;
+  private session: { token: string; org: { companyId: string; plantId: string; storeId: string } } & Record<string, unknown> | null = null;
+  private tenantId: string | null = null;
 
   constructor(
     private readonly db: DbService,
     private readonly auth: AuthService,
     private readonly org: OrgService,
     private readonly orderModes: OrderModesService,
+    private readonly types: DocumentTypeRegistry,
+    private readonly docs: DocumentService,
+    private readonly reservations: ReservationService,
   ) {}
+
+  private seeded() {
+    if (!this.session || !this.tenantId) throw new DomainError('Reset first (POST /__test/reset)', 409);
+    return { session: this.session, tenantId: this.tenantId };
+  }
 
   private async assertTestDatabase(): Promise<void> {
     const name = await this.db.databaseName();
@@ -65,6 +89,7 @@ export class TestModeController {
       return { users: made, org: { companyId: company.id, plantId: plant.id, storeId: store.id } };
     });
     const [admin, approver] = seeded.users;
+    this.tenantId = tenant.id;
     this.session = {
       token: await this.auth.sign(admin.id, tenant.id, admin.tokenVersion, 'access'),
       user: { id: admin.id, name: admin.name },
@@ -72,5 +97,34 @@ export class TestModeController {
       org: seeded.org,
     };
     return this.session;
+  }
+
+  @Public()
+  @Post('job-card')
+  @HttpCode(200)
+  async jobCard(@Body() body: { sobId?: string }) {
+    await this.assertTestDatabase();
+    const { session, tenantId } = this.seeded();
+    // The same stand-in the platform's own order tests use, until production registers the real Job Card
+    if (!this.types.has(JOB_CARD)) {
+      this.types.register({ type: JOB_CARD, label: 'Job Card', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+    }
+    return this.db.inContext({ tenantId }, async (ctx) => {
+      const id = randomUUID();
+      const made = await this.docs.register(ctx, {
+        id, docType: JOB_CARD, companyId: session.org.companyId, plantId: session.org.plantId, from: body?.sobId ? { id: body.sobId, relation: 'produced_by' } : undefined,
+      });
+      return { id, number: made.label };
+    });
+  }
+
+  @Public()
+  @Get('allocation')
+  async allocation(@Query() q: { itemId?: string; plantId?: string }) {
+    await this.assertTestDatabase();
+    const { session, tenantId } = this.seeded();
+    if (!q.itemId) throw new DomainError('Which item? (itemId)', 422);
+    const a = await this.db.inContext({ tenantId }, (ctx) => this.reservations.allocation(ctx, q.itemId as string, q.plantId || session.org.plantId));
+    return { onHand: a.onHand, free: a.free, reserved: a.demands.map((d) => ({ lineId: d.lineId, number: d.number, quantity: a.reserved.get(d.lineId) ?? 0 })) };
   }
 }
