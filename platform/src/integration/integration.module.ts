@@ -6,6 +6,8 @@ import { ArtworkModule } from '../modules/artwork/artwork.module';
 import { InventoryModule } from '../modules/inventory/inventory.module';
 import { CompanyProfileService } from './company-profile.service';
 import { FILE_STORE, fileStoreFor } from './files/file-store';
+import { FilesController } from './files/files.controller';
+import { FilesService } from './files/files.service';
 import { INTEGRATION_SETTINGS } from './integration-settings';
 import { MAIL_TRANSPORT, mailTransportFor } from './mail/mail-transport';
 import { MessagesController, PublicPoController } from './messaging/messages.controller';
@@ -25,12 +27,12 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
  */
 @Module({
   imports: [InventoryModule, ArtworkModule],
-  controllers: [MessagesController, PublicPoController],
+  controllers: [MessagesController, PublicPoController, FilesController],
   providers: [
     { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },
     { provide: WHATSAPP_TRANSPORT, inject: [ENV], useFactory: (env: Env) => whatsAppTransportFor(env) },
     { provide: FILE_STORE, inject: [ENV], useFactory: (env: Env) => fileStoreFor(env) },
-    CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService,
+    CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService, FilesService,
   ],
   exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService],
 })
