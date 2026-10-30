@@ -30,6 +30,15 @@ const schema = z.object({
   SMTP_PASSWORD: z.string().min(1).optional(),
   // The sending address; the name shown is the company's own (per tenant)
   MAIL_FROM_EMAIL: z.email().optional(),
+  // Test servers: emails go only to these addresses (comma-separated; a "+tag" of one counts as it); every other
+  // address is dropped and an email left with nobody is not sent. Not set (the real factory): no change
+  MAIL_ALLOWED_RECIPIENTS: z.string().optional().transform((v, issue) => {
+    const list = [...new Set(String(v ?? '').split(',').map((a) => a.trim().toLowerCase()).filter(Boolean))];
+    for (const a of list) if (!z.email().safeParse(a).success) issue.addIssue({ code: 'custom', message: `not an email address: ${a}` });
+    return list;
+  }),
+  // The WhatsApp switch: off unless "true" (nothing reaches Meta, each message recorded as not sent with the reason)
+  WHATSAPP_ENABLED: z.enum(['true', 'false']).default('false'),
   // WhatsApp (Meta Cloud API, the approved templates): disabled / meta; memory: tests only
   WHATSAPP_TRANSPORT: z.enum(['disabled', 'meta', 'memory']).default('disabled'),
   WHATSAPP_PHONE_NUMBER_ID: z.string().min(1).optional(),
@@ -46,8 +55,9 @@ const schema = z.object({
   CLOUDINARY_FOLDER: z.string().min(1).default('parthoffset'),
   // The largest file accepted, in MB (Cloudinary's free plan takes raw files up to 10 MB)
   FILE_MAX_MB: z.coerce.number().positive().max(100).default(10),
-  // Scheduled reminders (PO on hold, overdue POs, ArtWorks): in-process, one runner per tenant at a time
-  SCHEDULER: z.enum(['true', 'false']).default('true'),
+  // Scheduled reminders (the RFQ's automatic reminder, POs on hold): off unless "true"; each reminder is claimed in
+  // the database first, so several servers never send one twice
+  SCHEDULER: z.enum(['true', 'false']).default('false'),
   SCHEDULER_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
 }).superRefine((env, issue) => {
   const need = (when: boolean, keys: (keyof typeof env)[], why: string) => {

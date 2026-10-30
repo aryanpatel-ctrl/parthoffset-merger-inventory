@@ -7,6 +7,7 @@ import { ArtworkModule } from './modules/artwork/artwork.module';
 import { AuthController } from './modules/auth/auth.controller';
 import { AuthGuard } from './modules/auth/auth.guard';
 import { AuthService } from './modules/auth/auth.service';
+import { IntegrationModule } from './integration/integration.module';
 import { HealthController } from './modules/health/health.controller';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { MastersModule } from './modules/masters/masters.module';
@@ -21,7 +22,7 @@ export class AppModule {
   static forRoot(env: Env): DynamicModule {
     return {
       module: AppModule,
-      imports: [CoreModule.forRoot(env), JwtModule.register({ secret: env.JWT_SECRET }), MastersModule, SalesModule, ArtworkModule, InventoryModule, ProductionModule, ProcessStepsModule],
+      imports: [CoreModule.forRoot(env), JwtModule.register({ secret: env.JWT_SECRET }), MastersModule, SalesModule, ArtworkModule, InventoryModule, ProductionModule, ProcessStepsModule, IntegrationModule],
       controllers: [HealthController, AuthController, ...(env.TEST_MODE === 'true' ? [TestModeController] : [])],
       providers: [
         AuthService,

@@ -33,6 +33,9 @@ export const outboundMessages = pgTable('outbound_messages', {
   recipientKind: text('recipient_kind').notNull(),
   partyId: uuid('party_id'),
   cc: text('cc').array().notNull().default(sql`'{}'::text[]`),
+  // The addresses (to / cc) this server's allowed list (MAIL_ALLOWED_RECIPIENTS) kept the email from; what went out
+  // is the rest (a cc becomes the "to" when the "to" was dropped)
+  blockedRecipients: text('blocked_recipients').array().notNull().default(sql`'{}'::text[]`),
   // Email: its subject; WhatsApp: the template's name
   subject: text('subject').notNull(),
   // The files attached (names only)
@@ -118,7 +121,7 @@ export const sharedDocumentLinks = pgTable('shared_document_links', {
  */
 export const scheduledReminders = pgTable('scheduled_reminders', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  // po_hold / po_overdue / artwork
+  // rfq_auto (the RFQ's one automatic reminder before its deadline) / po_hold / po_overdue / artwork
   kind: text('kind').notNull(),
   docId: uuid('doc_id').notNull(),
   cycle: text('cycle').notNull(),
@@ -127,5 +130,5 @@ export const scheduledReminders = pgTable('scheduled_reminders', {
   eventId: uuid('event_id'),
 }, (t) => [
   primaryKey({ columns: [t.tenantId, t.kind, t.docId, t.cycle, t.reminderNo] }),
-  check('scheduled_reminders_kind', sql`${t.kind} in ('po_hold', 'po_overdue', 'artwork')`),
+  check('scheduled_reminders_kind', sql`${t.kind} in ('rfq_auto', 'po_hold', 'po_overdue', 'artwork')`),
 ]);

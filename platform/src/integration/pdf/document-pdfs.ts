@@ -1,0 +1,139 @@
+import { day, inWords, qty, TRANSPORT_LABELS } from '../mail/format';
+import { Letterhead } from '../mail/letterhead';
+import { clean, GREY, PAGE, PdfWriter, plain } from './pdf-writer';
+
+/**
+ * The PO, RFQ and debit note as PDFs (A4, on the letterhead), each a plain function of the document's data as it
+ * was frozen: the PO's supplier and company copies from when it was sent, its lines (never edited once sent), the
+ * debit note's amounts and supplier copy from when it was raised. Layout of the PO follows the current app's
+ * poPdf.service.js.
+ */
+
+export interface Party { name: string; code?: string | null; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null; phone?: string | null; email?: string | null }
+export interface Logo { content: Buffer; mimeType: string }
+
+const partyLines = (p: Party): { t: string; b?: boolean }[] => [
+  { t: p.name, b: true },
+  ...(p.address ? [{ t: p.address }] : []),
+  ...([p.city, p.state, p.pincode].filter(Boolean).length ? [{ t: [p.city, p.state, p.pincode].filter(Boolean).join(', ') }] : []),
+  ...(p.gstin ? [{ t: `GSTIN: ${p.gstin}` }] : []),
+  ...(p.phone || p.email ? [{ t: [p.phone, p.email].filter(Boolean).join('  |  ') }] : []),
+];
+
+/** The GST lines: IGST for another state, CGST + SGST for ours */
+const gstRows = (d: { isInterState: boolean; igstAmount: number; cgstAmount: number; sgstAmount: number }): [string, number][] => (d.isInterState || d.igstAmount > 0
+  ? [['IGST', d.igstAmount]]
+  : [['CGST', d.cgstAmount], ['SGST', d.sgstAmount]]);
+
+// ------------------------------------------------------------------ PO
+
+export interface PoPdfData {
+  company: Letterhead; logo: Logo | null; timeZone: string;
+  number: string | null; draft: boolean; date: Date; supplier: Party;
+  deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransport: string | null; requisitions: string[]; rfqNumber: string | null;
+  lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number }[];
+  subtotal: number; discountAmount: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean;
+  freightCharges: number; packingCharges: number; otherCharges: number; totalAmount: number; remarks: string | null;
+  onHold: boolean; cancelled: boolean;
+}
+
+export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
+  const label = d.number || 'DRAFT';
+  const w = await PdfWriter.create(`Purchase Order ${label}`, d.company.name, d.date);
+  await w.letterhead(d.company, d.logo, 'PURCHASE ORDER', d.draft ? 'DRAFT (not sent)' : label, `Date: ${day(d.date, d.timeZone)}`, { draft: d.draft });
+  if (d.cancelled || d.onHold) {
+    w.text(d.cancelled ? 'CANCELLED: please do not dispatch' : 'ON HOLD: please do not dispatch until we tell you to go ahead', PAGE.margin, w.y, { size: 10, bold: true, color: GREY });
+    w.y -= 16;
+  }
+  w.blocks('SUPPLIER', partyLines(d.supplier), 'ORDER DETAILS', [
+    ['Delivery by', day(d.deliveryDate, d.timeZone)],
+    ['Payment terms', d.paymentTermsLabel || '-'],
+    ...(d.modeOfTransport ? [['Transport', TRANSPORT_LABELS[d.modeOfTransport] || d.modeOfTransport] as [string, string]] : []),
+    ...(d.requisitions.length ? [['Requisition', d.requisitions.join(', ')] as [string, string]] : []),
+    ...(d.rfqNumber ? [['RFQ', d.rfqNumber] as [string, string]] : []),
+  ]);
+  if (d.company.address) {
+    w.text('Deliver to', PAGE.margin, w.y, { size: 9, color: GREY });
+    w.y -= 12;
+    for (const l of w.wrap(`${d.company.name}, ${d.company.address}`, w.width, 9)) { w.text(l, PAGE.margin, w.y); w.y -= 12; }
+    w.y -= 8;
+  }
+  w.table([
+    { key: '#', w: 20 }, { key: 'Item', w: 190 }, { key: 'HSN', w: 46 }, { key: 'Qty', w: 50, align: 'right' }, { key: 'Unit', w: 38 },
+    { key: 'Rate', w: 56, align: 'right' }, { key: 'GST %', w: 34, align: 'right' }, { key: 'Amount', w: w.width - 434, align: 'right' },
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.hsnCode || '-', qty(l.quantity), l.uom, plain(l.rate), String(l.gstPercent), plain(l.taxableAmount)] })));
+  w.totals([
+    ['Subtotal', d.subtotal],
+    ...(d.discountAmount > 0 ? [['Discount', -d.discountAmount] as [string, number]] : []),
+    ['Taxable value', d.taxableAmount],
+    ...gstRows(d),
+    ...(d.freightCharges > 0 ? [['Freight', d.freightCharges] as [string, number]] : []),
+    ...(d.packingCharges > 0 ? [['Packing', d.packingCharges] as [string, number]] : []),
+    ...(d.otherCharges > 0 ? [['Other charges', d.otherCharges] as [string, number]] : []),
+  ], ['Grand Total', d.totalAmount]);
+  w.paragraph(`Amount in words: ${inWords(d.totalAmount)}`);
+  w.y -= 8;
+  w.notes([
+    ...(d.remarks ? [['Special instructions', d.remarks] as [string, string]] : []),
+    ['Please note', `Quote our PO number on your invoice and delivery challan. Goods are accepted subject to inspection at our store.`],
+  ]);
+  w.signature(d.company.name);
+  return w.save(`${clean(label)}  |  This is a computer generated purchase order.`);
+};
+
+// ------------------------------------------------------------------ RFQ
+
+export interface RfqPdfData {
+  company: Letterhead; logo: Logo | null; timeZone: string;
+  number: string; draft: boolean; date: Date; supplier: Party | null; quoteDeadline: string | null; paymentTermsLabel: string | null;
+  deliveryTerms: string | null; validityDays: number | null; remarks: string | null;
+  lines: { itemName: string; specification: string | null; quantity: number; uom: string }[];
+}
+
+export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
+  const w = await PdfWriter.create(`Request for Quotation ${d.number}`, d.company.name, d.date);
+  await w.letterhead(d.company, d.logo, 'REQUEST FOR QUOTATION', d.draft ? `${d.number} (DRAFT)` : d.number, `Date: ${day(d.date, d.timeZone)}`, { draft: d.draft });
+  w.blocks(d.supplier ? 'VENDOR' : 'TO', d.supplier ? partyLines(d.supplier) : [{ t: 'All invited suppliers', b: true }], 'TERMS', [
+    ['Quotation due by', day(d.quoteDeadline, d.timeZone)],
+    ['Payment terms', d.paymentTermsLabel || '-'],
+    ...(d.validityDays ? [['Valid for', `${d.validityDays} days`] as [string, string]] : []),
+  ]);
+  w.table([{ key: '#', w: 24 }, { key: 'Item', w: 300 }, { key: 'Qty', w: 90, align: 'right' }, { key: 'Unit', w: w.width - 414 }],
+    d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, qty(l.quantity), l.uom], sub: l.specification || undefined })));
+  w.notes([
+    ...(d.deliveryTerms ? [['Delivery terms', d.deliveryTerms] as [string, string]] : []),
+    ...(d.remarks ? [['Instructions from the buyer', d.remarks] as [string, string]] : []),
+    ['Please note', 'Please quote your best rates, GST and delivery time for each item on the payment terms above, before the due date. This request is not an order.'],
+  ]);
+  w.signature(d.company.name);
+  return w.save(`${clean(d.number)}  |  This is a computer generated request for quotation.`);
+};
+
+// ------------------------------------------------------------------ debit note
+
+export interface DebitNotePdfData {
+  company: Letterhead; logo: Logo | null; timeZone: string;
+  number: string; date: Date; supplier: Party; poNumber: string | null; returnNumber: string | null; settled: boolean; settlementReference: string | null;
+  lines: { itemName: string; quantity: number; uom: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
+  taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
+}
+
+export const debitNotePdf = async (d: DebitNotePdfData): Promise<Buffer> => {
+  const w = await PdfWriter.create(`Debit Note ${d.number}`, d.company.name, d.date);
+  await w.letterhead(d.company, d.logo, 'DEBIT NOTE', d.number, `Date: ${day(d.date, d.timeZone)}`);
+  w.blocks('SUPPLIER', partyLines(d.supplier), 'AGAINST', [
+    ...(d.poNumber ? [['Purchase order', d.poNumber] as [string, string]] : []),
+    ...(d.returnNumber ? [['Purchase return', d.returnNumber] as [string, string]] : []),
+    ['Status', d.settled ? `Settled${d.settlementReference ? ` (${d.settlementReference})` : ''}` : 'Open'],
+  ]);
+  w.table([
+    { key: '#', w: 20 }, { key: 'Item', w: 200 }, { key: 'Qty', w: 56, align: 'right' }, { key: 'Unit', w: 38 }, { key: 'Value', w: 60, align: 'right' },
+    { key: 'GST %', w: 40, align: 'right' }, { key: 'Taxable', w: w.width - 414, align: 'right' },
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, qty(l.quantity), l.uom, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
+  w.totals([['Taxable value', d.taxableAmount], ...gstRows(d)], ['Total debit', d.totalAmount]);
+  w.paragraph(`Amount in words: ${inWords(d.totalAmount)}`);
+  w.y -= 8;
+  w.notes([['Please note', 'We have debited your account with the amount above for the goods returned to you against the purchase order shown. Please send us your credit note or adjust it in your next bill.']]);
+  w.signature(d.company.name);
+  return w.save(`${clean(d.number)}  |  This is a computer generated debit note.`);
+};

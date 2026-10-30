@@ -1,0 +1,657 @@
+import { day, dayTime, esc, inr, num, qty } from './format';
+import * as L from './letterhead';
+
+/**
+ * Every email's content: subject, HTML on the letterhead and a plain-text version. The wording is the current app's
+ * (rfqEmail.templates.js, poEmail.templates.js, the ArtWork and process-approval mails) where it had one; the
+ * company is always the tenant's own. Plain functions of their input (no database), so each is tested on its own.
+ */
+
+export interface EmailContent { subject: string; html: string; text: string }
+export interface Ctx { company: L.Letterhead; timeZone: string }
+
+const PERSONAL = 'This link is issued to your company only. Please do not forward this email.';
+const NO_FORWARD = 'Please do not forward this email.';
+const internalFooter = (c: L.Letterhead) => `Internal notification. Not for distribution outside ${c.name}.`;
+const regards = (signer: string | null | undefined, c: L.Letterhead) => `Regards,\n${signer || 'Purchase Team'}\n${c.name}`;
+
+// ------------------------------------------------------------------ RFQ (the current app's rfqEmail.templates.js)
+
+export interface RfqLine { itemName: string; specification?: string | null; quantity: number; uom: string }
+export interface RfqFacts { number: string; date: Date | string; quoteDeadline: string | null; paymentTermsLabel: string | null; deliveryTerms?: string | null; lines: RfqLine[] }
+export interface SupplierParty { name: string; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null }
+
+const rfqParties = (c: L.Letterhead, supplier: SupplierParty) => L.parties(
+  { title: 'Vendor', name: supplier.name, lines: L.addressLines(supplier) },
+  { title: 'Deliver to', name: c.name, lines: [c.address] },
+);
+const rfqItems = (lines: RfqLine[]) => L.table(
+  [{ label: 'Sr.', align: 'center', width: 52 }, { label: 'Item description' }, { label: 'Specification', width: '26%', hide: true }, { label: 'Qty', align: 'right', width: 90 }, { label: 'UOM', align: 'center', width: 80 }],
+  lines.map((l, i) => [
+    `<span style="color:${L.COLORS.muted};">${i + 1}</span>`,
+    `<span style="font-weight:500;">${esc(l.itemName)}</span>`,
+    `<span style="color:${L.COLORS.muted};">${esc(l.specification || '-')}</span>`,
+    `<span style="font-weight:500;">${esc(qty(l.quantity))}</span>`,
+    `<span style="color:${L.COLORS.muted};">${esc(l.uom)}</span>`,
+  ]),
+  { totalLabel: 'Total line items', total: String(lines.length) },
+);
+const textItems = (lines: RfqLine[]) => lines.map((l, i) => `${i + 1}. ${l.itemName}${l.specification ? ` (${l.specification})` : ''}: ${qty(l.quantity)} ${l.uom}`).join('\n');
+
+/** The RFQ to a supplier, with its own quote link (sent, a supplier added later, or the link sent again) */
+export const rfqInvitation = (x: Ctx, { rfq, supplier, url, buyer }: { rfq: RfqFacts; supplier: SupplierParty; url: string; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const deadline = day(rfq.quoteDeadline, x.timeZone);
+  const subject = `Request for Quotation ${rfq.number} from ${c.name}`;
+  const n = rfq.lines.length;
+  const html = L.page({
+    title: `Request for Quotation ${rfq.number}`,
+    preheader: `${rfq.number} - ${n} item${n === 1 ? '' : 's'} - quotation required by ${deadline}`,
+    company: c,
+    heading: 'Request for Quotation',
+    meta: [['RFQ No.', rfq.number], ['Date', day(rfq.date, x.timeZone)]],
+    footerNote: PERSONAL,
+    body: [
+      rfqParties(c, supplier),
+      L.facts([
+        { label: 'Requested by', value: buyer?.name || '' },
+        { label: 'Payment terms', value: rfq.paymentTermsLabel || '' },
+        { label: 'Quotation due by', value: deadline, alert: true },
+      ]),
+      L.intro(supplier.name, 'Please quote your best rates for the items listed below. The quotation must be submitted online before the due date shown above.'),
+      rfqItems(rfq.lines),
+      rfq.deliveryTerms ? L.note('Delivery terms', esc(rfq.deliveryTerms)) : '',
+      L.note('Instructions for vendor', `1. Use the link below to open your quotation page.<br>
+          2. Enter item rates, GST and delivery time. Please quote on the payment terms shown above.<br>
+          3. You may revise the quotation until the due date. If you are unable to supply these items, you can decline on the same page.`),
+      L.button(url, 'Submit Quotation'),
+      L.signOff({ buyer, company: c, about: 'this request' }),
+    ].join(''),
+  });
+  const text = [
+    `Dear ${supplier.name},`,
+    '',
+    `${c.name} invites you to quote for RFQ ${rfq.number}. Please submit before ${deadline}.`,
+    rfq.paymentTermsLabel ? `Payment terms: ${rfq.paymentTermsLabel} (please quote on these terms)` : null,
+    '',
+    textItems(rfq.lines),
+    '',
+    `Submit your quotation: ${url}`,
+    '',
+    regards(buyer?.name, c),
+  ].filter((l) => l !== null).join('\n');
+  return { subject, html, text };
+};
+
+/** A supplier that has not answered yet is reminded (by hand, or the automatic one before the deadline) */
+export const rfqReminder = (x: Ctx, { rfq, supplier, url, buyer }: { rfq: RfqFacts; supplier: SupplierParty; url: string; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const deadline = day(rfq.quoteDeadline, x.timeZone);
+  const subject = `Reminder: quotation for ${rfq.number} due ${deadline}`;
+  const html = L.page({
+    title: `Reminder: quotation for ${rfq.number}`,
+    preheader: `Reminder - we have not yet received your quotation for ${rfq.number}`,
+    company: c,
+    heading: 'Quotation Reminder',
+    meta: [['RFQ No.', rfq.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: PERSONAL,
+    body: [
+      rfqParties(c, supplier),
+      L.facts([
+        { label: 'Requested by', value: buyer?.name || '' },
+        { label: 'Payment terms', value: rfq.paymentTermsLabel || '' },
+        { label: 'Quotation due by', value: deadline, alert: true },
+      ]),
+      L.intro(supplier.name, `This is a reminder that we have not yet received your quotation for ${L.b(rfq.number)}. Please submit it before the due date shown above.`),
+      rfqItems(rfq.lines),
+      L.note('Note', 'If you are unable to supply these items, please let us know on the same quotation page so that we can plan accordingly.'),
+      L.button(url, 'Submit Quotation'),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${supplier.name},\n\nReminder: we have not yet received your quotation for ${rfq.number}. Deadline: ${deadline}.\n\n${textItems(rfq.lines)}\n\nSubmit your quotation: ${url}\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+/** The buyer no longer needs a quotation from this supplier (the reason stays internal) */
+export const rfqWithdrawn = (x: Ctx, { number, supplier, buyer }: { number: string; supplier: SupplierParty; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const subject = `${number}: quotation no longer needed`;
+  const html = L.page({
+    title: subject,
+    preheader: `${number} - quotation no longer needed, no action required`,
+    company: c,
+    heading: 'RFQ Withdrawn',
+    meta: [['RFQ No.', number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: `This is an automated notice from the ${c.name} purchase system.`,
+    body: [
+      rfqParties(c, supplier),
+      L.facts([{ label: 'RFQ No.', value: number }, { label: 'Status', value: 'Withdrawn', alert: true }]),
+      L.intro(supplier.name, `We no longer need your quotation for ${L.b(number)}. Please disregard our earlier request. ${L.b('No action is required from you.')}`),
+      L.paragraph('Thank you for your time. We look forward to working with you on our future requirements.'),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${supplier.name},\n\nWe no longer need your quotation for ${number}. Please disregard our earlier request; no action is needed from you.\n\nThank you for your time.\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+/** Internal alert to the buyer when a supplier submits, revises or declines */
+export const buyerResponseAlert = (x: Ctx, { number, supplierName, action, total, reason, quoteNumber }: { number: string; supplierName: string; action: 'submitted' | 'revised' | 'declined'; total?: number | null; reason?: string | null; quoteNumber?: string | null }): EmailContent => {
+  const c = x.company;
+  const what = action === 'declined' ? 'declined to quote' : action === 'revised' ? 'revised its quotation' : 'submitted a quotation';
+  const subject = `${supplierName} ${what} for ${number}`;
+  const amount = total !== null && total !== undefined ? inr(total) : '';
+  const response = action === 'declined' ? 'Declined' : action === 'revised' ? 'Revised' : 'Submitted';
+  const html = L.page({
+    title: subject,
+    preheader: `${subject}${amount ? ` - ${amount}` : ''}`,
+    company: c,
+    heading: 'Supplier Response',
+    meta: [['RFQ No.', number], ['Received', dayTime(new Date(), x.timeZone)]],
+    footerNote: internalFooter(c),
+    body: [
+      L.intro('', `${L.b(supplierName)} ${esc(what)} for ${L.b(number)}.`),
+      L.summary('Response summary', [
+        { label: 'Supplier', value: supplierName },
+        { label: 'RFQ No.', value: number },
+        { label: 'Quotation', value: quoteNumber || '' },
+        { label: 'Response', value: response, tone: action === 'declined' ? 'bad' : 'good' },
+        { label: 'Quoted total', value: amount },
+        { label: 'Reason', value: reason || '' },
+      ]),
+      amount ? L.note('Note', 'The quoted total includes GST and the charges entered by the supplier. Open the RFQ to compare it with the other quotations.') : '',
+      L.closing('This is an internal notification generated by the purchase system.'),
+    ].join(''),
+  });
+  const text = `${supplierName} ${what} for ${number}.${amount ? `\nTotal: ${amount}` : ''}${reason ? `\nReason: ${reason}` : ''}\n\n${c.name}`;
+  return { subject, html, text };
+};
+
+// ------------------------------------------------------------------ PO (the current app's poEmail.templates.js)
+
+export interface PoLine { itemName: string; specification?: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number; amount: number }
+export interface PoFacts {
+  number: string; sentAt: Date | string | null; deliveryDate: string | null; paymentTermsLabel: string | null; totalAmount: number; taxableAmount: number;
+  cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; freightCharges: number; packingCharges: number; otherCharges: number;
+  remarks?: string | null; lines: PoLine[]; supplier: SupplierParty;
+}
+
+const poParties = (c: L.Letterhead, po: PoFacts) => L.parties(
+  { title: 'Supplier', name: po.supplier.name, lines: L.addressLines(po.supplier) },
+  { title: 'Deliver to', name: c.name, lines: [c.address] },
+);
+const poLinesTable = (po: PoFacts) => L.table(
+  [{ label: 'Sr.', align: 'center', width: 52, hide: true }, { label: 'Item description' }, { label: 'Qty', align: 'right', width: 90 }, { label: 'Rate (₹)', align: 'right', width: 90 }, { label: 'GST', align: 'center', width: 60, hide: true }, { label: 'Amount (₹)', align: 'right', width: 110 }],
+  po.lines.map((l, i) => [
+    String(i + 1),
+    `<span style="font-weight:500;">${esc(l.itemName)}</span>${l.specification ? `<br><span style="font-size:12px;color:${L.COLORS.soft};">${esc(l.specification)}</span>` : ''}`,
+    `<span style="font-weight:500;">${esc(qty(l.quantity))}</span> <span style="color:${L.COLORS.muted};">${esc(l.uom)}</span>`,
+    esc(num(l.rate)),
+    `${esc(l.gstPercent)}%`,
+    `<span style="font-weight:600;">${esc(num(l.taxableAmount))}</span>`,
+  ]),
+);
+/** The GST lines: IGST for another state, CGST + SGST for ours */
+export const gstRows = (po: Pick<PoFacts, 'isInterState' | 'igstAmount' | 'cgstAmount' | 'sgstAmount'>): [string, number][] => (po.isInterState || po.igstAmount > 0
+  ? [['IGST', po.igstAmount]]
+  : [['CGST', po.cgstAmount], ['SGST', po.sgstAmount]]);
+const poTotals = (po: PoFacts) => L.totals([
+  ['Taxable value', inr(po.taxableAmount)],
+  ...gstRows(po).map(([label, v]) => [label, inr(v)] as [string, string]),
+  ...(po.freightCharges > 0 ? [['Freight', inr(po.freightCharges)] as [string, string]] : []),
+  ...(po.packingCharges > 0 ? [['Packing', inr(po.packingCharges)] as [string, string]] : []),
+  ...(po.otherCharges > 0 ? [['Other charges', inr(po.otherCharges)] as [string, string]] : []),
+], ['Grand total', inr(po.totalAmount)]);
+
+/** The order itself (PDF attached); resend: sent again ("Reminder: …") */
+export const poOrder = (x: Ctx, { po, url, buyer, resend = false, note }: { po: PoFacts; url: string | null; buyer: L.Signer | null; resend?: boolean; note?: string | null }): EmailContent => {
+  const c = x.company;
+  const subject = `${resend ? 'Reminder: ' : ''}Purchase Order ${po.number} from ${c.name}`;
+  const deliverBy = day(po.deliveryDate, x.timeZone);
+  const html = L.page({
+    title: subject,
+    preheader: `Purchase Order ${po.number} - total ${inr(po.totalAmount)} - please supply by ${deliverBy}`,
+    company: c,
+    heading: 'Purchase Order',
+    meta: [['PO No.', po.number], ['Date', day(po.sentAt || new Date(), x.timeZone)]],
+    footerNote: url ? PERSONAL : NO_FORWARD,
+    body: [
+      poParties(c, po),
+      L.facts([
+        { label: 'Requested by', value: buyer?.name || '' },
+        { label: 'Payment terms', value: po.paymentTermsLabel || '' },
+        { label: 'Deliver by', value: deliverBy },
+        { label: 'PO total', value: inr(po.totalAmount) },
+      ]),
+      L.intro(po.supplier.name, `${resend ? 'As a reminder, please' : 'Please'} supply the items below as per our purchase order. The PO is also attached to this email as a PDF.`),
+      note ? L.note(`Message from ${buyer?.name || 'the buyer'}`, esc(note)) : '',
+      poLinesTable(po),
+      poTotals(po),
+      po.remarks ? L.note('Special instructions', esc(po.remarks)) : '',
+      L.note('Instructions', `Please supply by ${L.b(deliverBy)}. If you cannot, please call us so that we can plan. Quote ${L.b(po.number)} on your invoice and delivery challan.`),
+      url ? L.button(url, 'View Order') : '',
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = [
+    `Dear ${po.supplier.name},`,
+    '',
+    `Purchase Order ${po.number} from ${c.name} (PDF attached).`,
+    note ? `Message from ${buyer?.name || 'the buyer'}: ${note}` : null,
+    `Deliver by: ${deliverBy}`,
+    '',
+    ...po.lines.map((l, i) => `${i + 1}. ${l.itemName}: ${qty(l.quantity)} ${l.uom} x ${inr(l.rate)} (GST ${l.gstPercent}%) = ${inr(l.amount)}`),
+    '',
+    `Grand total: ${inr(po.totalAmount)}`,
+    po.paymentTermsLabel ? `Payment terms: ${po.paymentTermsLabel}` : '',
+    '',
+    url ? `View the order: ${url}` : null,
+    `Please supply by ${deliverBy}. Quote ${po.number} on your invoice and delivery challan.`,
+    '',
+    regards(buyer?.name, c),
+  ].filter((l) => l !== null).join('\n');
+  return { subject, html, text };
+};
+
+/** The PO was cancelled after it had been sent */
+export const poCancelled = (x: Ctx, { po, reason, buyer }: { po: PoFacts; reason: string | null; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const subject = `Cancelled: Purchase Order ${po.number} from ${c.name}`;
+  const html = L.page({
+    title: subject,
+    preheader: `Purchase Order ${po.number} has been cancelled - please do not dispatch`,
+    company: c,
+    heading: 'Purchase Order Cancelled',
+    meta: [['PO No.', po.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      poParties(c, po),
+      L.facts([{ label: 'PO No.', value: po.number }, { label: 'PO total', value: inr(po.totalAmount) }, { label: 'Status', value: 'Cancelled', alert: true }]),
+      L.intro(po.supplier.name, `Purchase Order ${L.b(po.number)} has been ${L.b('cancelled')}. Please do not dispatch these items.`),
+      reason ? L.note('Reason', esc(reason)) : '',
+      L.paragraph('If the goods are already on the way, please contact us so that we can arrange their return or adjustment.'),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${po.supplier.name},\n\nPurchase Order ${po.number} has been cancelled. Please do not dispatch these items.${reason ? `\nReason: ${reason}` : ''}\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+export type HoldKind = 'held' | 'reminder' | 'resumed';
+const HOLD_TEXT: Record<HoldKind, { heading: string; subject: string; status: string; line: (n: string) => string; plain: (n: string) => string }> = {
+  held: { heading: 'Purchase Order On Hold', subject: 'On hold', status: 'On hold', line: (n) => `Purchase Order ${n} is ${L.b('on hold')} for now. Please do not dispatch these items until we tell you to go ahead.`, plain: (n) => `Purchase Order ${n} is on hold for now. Please do not dispatch these items until we tell you to go ahead.` },
+  reminder: { heading: 'Purchase Order Still On Hold', subject: 'Still on hold', status: 'On hold', line: (n) => `A reminder: Purchase Order ${n} is still ${L.b('on hold')}. Please do not dispatch these items until we tell you to go ahead.`, plain: (n) => `A reminder: Purchase Order ${n} is still on hold. Please do not dispatch these items until we tell you to go ahead.` },
+  resumed: { heading: 'Purchase Order Resumed', subject: 'Resumed', status: 'Open', line: (n) => `Purchase Order ${n} is ${L.b('no longer on hold')}. Please go ahead with it as agreed.`, plain: (n) => `Purchase Order ${n} is no longer on hold. Please go ahead with it as agreed.` },
+};
+/** A PO the supplier has was put on hold / is still on hold / was resumed (the reason for the hold is internal) */
+export const poHoldNotice = (x: Ctx, { po, kind, since, buyer }: { po: PoFacts; kind: HoldKind; since?: Date | string | null; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const t = HOLD_TEXT[kind];
+  const sinceText = kind === 'reminder' && since ? day(since, x.timeZone) : null;
+  const subject = `${t.subject}: Purchase Order ${po.number} from ${c.name}`;
+  const html = L.page({
+    title: subject,
+    preheader: t.plain(po.number),
+    company: c,
+    heading: t.heading,
+    meta: [['PO No.', po.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      poParties(c, po),
+      L.facts([{ label: 'PO No.', value: po.number }, { label: 'Status', value: t.status, alert: kind !== 'resumed' }, { label: 'On hold since', value: sinceText || '' }]),
+      L.intro(po.supplier.name, t.line(L.b(po.number))),
+      kind !== 'resumed' ? L.paragraph('If the goods are already on the way, please contact us.') : '',
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${po.supplier.name},\n\n${t.plain(po.number)}${sinceText ? `\nOn hold since: ${sinceText}` : ''}\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+/** The PO's delivery date has passed and goods are still due */
+export const poDeliveryReminder = (x: Ctx, { po, dueDate, daysLate, pending, buyer }: { po: PoFacts; dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[]; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const dueText = day(dueDate, x.timeZone);
+  const lines = pending.slice(0, 8);
+  const late = daysLate ? ` (${daysLate} day${daysLate === 1 ? '' : 's'} ago)` : '';
+  const subject = `Delivery reminder: Purchase Order ${po.number} from ${c.name}`;
+  const html = L.page({
+    title: subject,
+    preheader: `Purchase Order ${po.number} was due on ${dueText} - items not received yet`,
+    company: c,
+    heading: 'Delivery Reminder',
+    meta: [['PO No.', po.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      poParties(c, po),
+      L.facts([{ label: 'PO No.', value: po.number }, { label: 'Was due on', value: dueText, alert: true }, { label: 'Days late', value: daysLate ? String(daysLate) : '' }]),
+      L.intro(po.supplier.name, `Purchase Order ${L.b(po.number)} was due on ${L.b(dueText)}${late} and the items below have not reached us yet. Please send them, or tell us the new delivery date.`),
+      lines.length ? L.table(
+        [{ label: 'Item description' }, { label: 'Still to come', align: 'right', width: 140 }],
+        lines.map((l) => [`<span style="font-weight:500;">${esc(l.itemName)}</span>`, `${esc(qty(l.quantity))} <span style="color:${L.COLORS.muted};">${esc(l.uom)}</span>`]),
+      ) : '',
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${po.supplier.name},\n\nPurchase Order ${po.number} was due on ${dueText}${late} and these items have not reached us yet. Please send them, or tell us the new delivery date.\n${lines.map((l) => `- ${l.itemName}: ${qty(l.quantity)} ${l.uom}`).join('\n')}\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+// ------------------------------------------------------------------ ArtWork (the current app's artWork.service.js mails)
+
+export interface ArtworkFacts { number: string; artworkNumber: string | null; productName: string; clientName: string; version: number }
+const awSubject = (a: ArtworkFacts) => (a.artworkNumber ? `Artwork Approval [${a.artworkNumber}] - ${a.productName}` : `Artwork Approval Required - ${a.productName}`);
+const awMeta = (a: ArtworkFacts, x: Ctx): [string, string][] => [['ArtWork', a.number], ['Version', `V${a.version}`], ['Date', day(new Date(), x.timeZone)]];
+const studio = (c: L.Letterhead) => L.closing(`Best regards,<br>${L.b(`${c.name} Team`)}`);
+
+/** The design to a recipient with its own approval link (client, artwork email or viewer) */
+export const artworkLink = (x: Ctx, { aw, recipientName, url, viewer }: { aw: ArtworkFacts; recipientName: string; url: string; viewer: boolean }): EmailContent => {
+  const c = x.company;
+  const subject = awSubject(aw);
+  const sentAt = dayTime(new Date(), x.timeZone);
+  const html = L.page({
+    title: subject,
+    preheader: `The artwork for ${aw.productName} (version ${aw.version}) is ready for review`,
+    company: c,
+    heading: 'Artwork Approval Required',
+    meta: awMeta(aw, x),
+    footerNote: PERSONAL,
+    body: [
+      L.intro(recipientName, `The artwork for ${L.b(aw.productName)} is ready for review.`),
+      L.summary('Revision details', [
+        { label: 'Artwork No.', value: aw.artworkNumber || '' },
+        { label: 'Version', value: String(aw.version) },
+        { label: 'Action required', value: viewer ? 'For your information (view only)' : 'Please check the updated design and provide your approval or feedback.' },
+        { label: 'Sent at', value: sentAt },
+      ]),
+      L.button(url, viewer ? 'View the Artwork' : 'Review & Provide Feedback'),
+      viewer ? '' : L.paragraph('<i>You can draw directly on the artwork to mark any corrections.</i>'),
+      studio(c),
+    ].join(''),
+  });
+  const text = `Dear ${recipientName},\n\nThe artwork for ${aw.productName} (Version ${aw.version}) is ready for your review.\n\nPlease review and provide your feedback by opening the link below:\n${url}\n\nBest regards,\n${c.name} Team`;
+  return { subject, html, text };
+};
+
+/** The internal team: the design went to the client */
+export const artworkSentInternal = (x: Ctx, { aw, recipients, driveLinks }: { aw: ArtworkFacts; recipients: string[]; driveLinks: string[] }): EmailContent => {
+  const c = x.company;
+  const subject = awSubject(aw);
+  const html = L.page({
+    title: subject,
+    preheader: `The artwork for ${aw.productName} has been sent to ${aw.clientName}`,
+    company: c,
+    heading: 'Artwork Sent to Client',
+    meta: awMeta(aw, x),
+    footerNote: internalFooter(c),
+    body: [
+      L.intro('Internal Team', `The artwork for ${L.b(aw.productName)} has been sent to the client (${L.b(aw.clientName)}) for review.`),
+      L.summary('Sent', [{ label: 'Version', value: String(aw.version) }, { label: 'To', value: recipients.join(', ') }]),
+      driveLinks.length ? L.note('Artwork files (view only)', driveLinks.map((l) => `<a href="${esc(l)}" style="color:${L.COLORS.brand};">${esc(l)}</a>`).join('<br>')) : '',
+      L.closing('This is an automated notification.'),
+    ].join(''),
+  });
+  const text = `Dear Internal Team,\n\nThe artwork for ${aw.productName} has been sent to the client (${aw.clientName}) for review.\n\nVersion: ${aw.version}\nTo: ${recipients.join(', ')}${driveLinks.length ? `\n\nFiles:\n${driveLinks.join('\n')}` : ''}\n\n${c.name}`;
+  return { subject, html, text };
+};
+
+/** Reminder N (1 to 5) while the client has not decided */
+export const artworkReminder = (x: Ctx, { aw, reminderNo, recipientName, url }: { aw: ArtworkFacts; reminderNo: number; recipientName: string; url: string }): EmailContent => {
+  const c = x.company;
+  const awNo = aw.artworkNumber || aw.number;
+  const subject = `Reminder #${reminderNo}: Pending Approval for Artwork ${awNo} - ${aw.productName}`;
+  const html = L.page({
+    title: subject,
+    preheader: `We have not received your decision on the artwork for ${aw.productName} yet`,
+    company: c,
+    heading: `Artwork Approval Reminder #${reminderNo}`,
+    meta: awMeta(aw, x),
+    footerNote: PERSONAL,
+    body: [
+      L.intro(recipientName, `This is reminder regarding the artwork approval for ${L.b(aw.productName)} (Artwork No: ${L.b(awNo)}, Version: ${L.b(`V${aw.version}`)}).<br>We have not received your decision or feedback yet. Please review the artwork and provide your feedback so we can proceed with production without delay.`),
+      L.summary('Pending approval', [
+        { label: 'Artwork No.', value: awNo },
+        { label: 'Product', value: aw.productName },
+        { label: 'Version', value: String(aw.version) },
+        { label: 'Reminder sent at', value: dayTime(new Date(), x.timeZone) },
+      ]),
+      L.button(url, 'Review & Provide Feedback'),
+      studio(c),
+    ].join(''),
+  });
+  const text = `Dear ${recipientName},\n\nThis is reminder #${reminderNo} regarding the artwork approval for ${aw.productName} (Artwork No: ${awNo}, Version: V${aw.version}).\n\nWe have not received your decision or feedback yet. Please review the artwork and provide your feedback by opening the link below:\n${url}\n\nBest regards,\n${c.name} Team`;
+  return { subject, html, text };
+};
+
+const DECISION_LABEL: Record<string, string> = { approved: 'Approve', correction_required: 'Need Correction', rejected: 'Reject' };
+export const decisionLabel = (d: string) => DECISION_LABEL[d] || d;
+
+/** The internal team: the client decided */
+export const artworkDecisionInternal = (x: Ctx, { aw, decision, notes, by, signature, marks }: { aw: ArtworkFacts; decision: string; notes: string | null; by: string; signature: string | null; marks: number }): EmailContent => {
+  const c = x.company;
+  const subject = `Re: ${awSubject(aw)}`;
+  const label = decisionLabel(decision);
+  const html = L.page({
+    title: subject,
+    preheader: `Artwork feedback received: ${label}`,
+    company: c,
+    heading: 'Artwork Feedback Received',
+    meta: awMeta(aw, x),
+    footerNote: internalFooter(c),
+    body: [
+      L.intro('', `The client ${L.b(aw.clientName)} has reviewed the artwork for ${L.b(aw.productName)}.`),
+      L.summary('Feedback', [
+        { label: 'Decision', value: label, tone: decision === 'approved' ? 'good' : 'bad' },
+        { label: 'Notes', value: notes || '' },
+        { label: 'Marks on the design', value: marks ? String(marks) : '' },
+        { label: 'By', value: by },
+        { label: 'Authorised signature', value: signature || '' },
+        { label: 'Action time', value: dayTime(new Date(), x.timeZone) },
+      ]),
+      L.closing('This is an automated notification.'),
+    ].join(''),
+  });
+  const text = `Feedback Received for Artwork ${aw.artworkNumber || aw.number} - ${aw.productName} (Version ${aw.version}).\nClient Decision: ${label}${notes ? `\nNotes: ${notes}` : ''}\nClient: ${aw.clientName}\n\n${c.name} Team`;
+  return { subject, html, text };
+};
+
+/** The client's own copy of the decision they sent */
+export const artworkDecisionConfirmation = (x: Ctx, { aw, decision, notes, recipientName }: { aw: ArtworkFacts; decision: string; notes: string | null; recipientName: string }): EmailContent => {
+  const c = x.company;
+  const subject = `Re: ${awSubject(aw)}`;
+  const label = decisionLabel(decision);
+  const html = L.page({
+    title: subject,
+    preheader: 'Your feedback has been received',
+    company: c,
+    heading: 'Feedback Submitted',
+    meta: awMeta(aw, x),
+    footerNote: NO_FORWARD,
+    body: [
+      L.intro(recipientName, `Thank you for reviewing the artwork for ${L.b(aw.productName)}. Your feedback has been received.`),
+      L.summary('Your feedback', [{ label: 'Your decision', value: label, tone: decision === 'approved' ? 'good' : 'bad' }, { label: 'Notes', value: notes || '' }]),
+      L.paragraph('Our team will process your feedback shortly.'),
+      studio(c),
+    ].join(''),
+  });
+  const text = `Dear ${recipientName},\n\nThank you for reviewing the artwork for ${aw.productName}. Your feedback has been received.\n\nYour Decision: ${label}${notes ? `\nNotes: ${notes}` : ''}\n\nOur team will process your feedback shortly.\n\nBest regards,\n${c.name} Team`;
+  return { subject, html, text };
+};
+
+// ------------------------------------------------------------------ process steps (the current app's process-approval mails)
+
+export interface StepFacts { number: string; kindLabel: string; sheetNumber: string | null; products: string[]; sobNumbers: string[] }
+const stepSubject = (s: StepFacts) => `${s.kindLabel} Details - ${s.sheetNumber || s.number}`;
+
+/** The request to the vendor (or a typed address) with its tracking link */
+export const processStepLink = (x: Ctx, { step, vendorName, url, fileName, requirements }: { step: StepFacts; vendorName: string; url: string; fileName: string | null; requirements: string | null }): EmailContent => {
+  const c = x.company;
+  const subject = stepSubject(step);
+  const sob = step.sobNumbers.filter(Boolean).join(', ');
+  const products = step.products.filter(Boolean).join(', ') || 'Product';
+  const html = L.page({
+    title: subject,
+    preheader: `${step.kindLabel} details for ${products}`,
+    company: c,
+    heading: `${step.kindLabel} Details`,
+    meta: [['Step', step.number], ['Job Sheet', step.sheetNumber || ''], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: PERSONAL,
+    body: [
+      L.intro(vendorName, `Please find the ${esc(step.kindLabel)} details for ${L.b(products)}${sob ? ` - SOB ${esc(sob)}` : ''}.`),
+      requirements ? L.note('Requirements', esc(requirements).replace(/\r?\n/g, '<br>')) : '',
+      L.button(url, fileName ? `Open ${fileName}` : 'Open the File'),
+      L.paragraph('Use the same page to tell us when it is ready, or what needs to change.'),
+      L.signOff({ company: c, department: 'Production Department', buyer: { name: `${c.name} Team` } }),
+    ].join(''),
+  });
+  const text = `Dear ${vendorName},\n\nPlease find the ${step.kindLabel} details for ${products}${sob ? ` - SOB ${sob}` : ''}.${requirements ? `\n\nRequirements:\n${requirements}` : ''}\n\nFile link: ${url}\n\nRegards,\n${c.name} Team`;
+  return { subject, html, text };
+};
+
+/** The internal team: the vendor answered */
+export const processStepResponseInternal = (x: Ctx, { step, from, answer, message }: { step: StepFacts; from: string; answer: string; message: string }): EmailContent => {
+  const c = x.company;
+  const ready = answer === 'ready';
+  const subject = `Re: ${stepSubject(step)}`;
+  const html = L.page({
+    title: subject,
+    preheader: `${from}: ${ready ? 'Ready' : 'Needs a change'}`,
+    company: c,
+    heading: 'Vendor Response',
+    meta: [['Step', step.number], ['Job Sheet', step.sheetNumber || ''], ['Received', dayTime(new Date(), x.timeZone)]],
+    footerNote: internalFooter(c),
+    body: [
+      L.summary('Response', [{ label: 'From', value: from }, { label: 'Answer', value: ready ? 'Ready' : 'Needs a change', tone: ready ? 'good' : 'bad' }, { label: 'Message', value: message }]),
+      L.closing('This is an automated notification.'),
+    ].join(''),
+  });
+  const text = `${from} answered on ${step.kindLabel} ${step.number} (${step.sheetNumber || ''}): ${ready ? 'Ready' : 'Needs a change'}.\n${message}\n\n${c.name}`;
+  return { subject, html, text };
+};
+
+const REVIEW_LABEL: Record<string, string> = { approved: 'Approved', rejected: 'Rejected', correction_required: 'Corrections Required' };
+/** The designer's decision on a die drawing, to the round's recipients */
+export const processStepDesignerAction = (x: Ctx, { step, vendorName, decision, comments, fileUrl }: { step: StepFacts; vendorName: string; decision: string; comments: string | null; fileUrl: string | null }): EmailContent => {
+  const c = x.company;
+  const label = REVIEW_LABEL[decision] || decision;
+  const subject = `Re: ${stepSubject(step)}`;
+  const html = L.page({
+    title: subject,
+    preheader: `${step.kindLabel}: ${label}`,
+    company: c,
+    heading: `${step.kindLabel} ${label}`,
+    meta: [['Step', step.number], ['Job Sheet', step.sheetNumber || ''], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      L.intro(vendorName, `Our designer has reviewed the ${esc(step.kindLabel)} you sent: ${L.b(label)}.`),
+      comments ? L.note('Comments', esc(comments).replace(/\r?\n/g, '<br>')) : '',
+      fileUrl ? L.button(fileUrl, 'Open the Marked File', { showLink: true }) : '',
+      L.signOff({ company: c, department: 'Production Department', buyer: { name: `${c.name} Team` } }),
+    ].join(''),
+  });
+  const text = `Dear ${vendorName},\n\nOur designer has reviewed the ${step.kindLabel} you sent: ${label}.${comments ? `\n\nComments:\n${comments}` : ''}${fileUrl ? `\n\nFile: ${fileUrl}` : ''}\n\nRegards,\n${c.name} Team`;
+  return { subject, html, text };
+};
+
+// ------------------------------------------------------------------ purchase returns (the current app's returnEmail.templates.js)
+
+export interface ReturnLine { itemName: string; quantity: number; uom: string; reason: string; rate: number; gstPercent: number; taxableAmount: number }
+export interface DebitNoteFacts {
+  number: string; date: Date | string; returnNumber: string; poNumber: string | null; supplier: SupplierParty; lines: ReturnLine[];
+  taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
+}
+
+/** SUPPLIER (as the debit note has it) / RETURN FROM (us) */
+const returnParties = (c: L.Letterhead, supplier: SupplierParty) => L.parties(
+  { title: 'Supplier', name: supplier.name, lines: L.addressLines(supplier) },
+  { title: 'Return from', name: c.name, lines: [c.address] },
+);
+/** SR. / ITEM / REJECTED / REASON / VALUE (₹, before GST) */
+const returnItems = (lines: ReturnLine[]) => L.table(
+  [{ label: 'Sr.', align: 'center', width: 52, hide: true }, { label: 'Item description' }, { label: 'Rejected', align: 'right', width: 100 }, { label: 'Reason', hide: true }, { label: 'Value (₹)', align: 'right', width: 110 }],
+  lines.map((l, i) => [
+    String(i + 1),
+    `<span style="font-weight:500;">${esc(l.itemName)}</span><br><span style="font-size:12px;color:${L.COLORS.soft};">@ ${esc(inr(l.rate))} · GST ${esc(l.gstPercent)}%</span>`,
+    `<span style="font-weight:500;">${esc(`${qty(l.quantity)} ${l.uom}`)}</span>`,
+    `<span style="color:${L.COLORS.red};">${esc(l.reason)}</span>`,
+    `<span style="font-weight:600;">${esc(num(l.taxableAmount))}</span>`,
+  ]),
+);
+const returnText = (lines: ReturnLine[]) => lines.map((l, n) => `${n + 1}. ${l.itemName}: ${qty(l.quantity)} ${l.uom} rejected (${l.reason}), value ${inr(l.taxableAmount)}`).join('\n');
+
+/** The debit note raised for rejected goods the supplier will not replace */
+export const debitNoteNotice = (x: Ctx, { dn, buyer }: { dn: DebitNoteFacts; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const subject = `Debit Note ${dn.number} for ${inr(dn.totalAmount)} (return ${dn.returnNumber}) from ${c.name}`;
+  const html = L.page({
+    title: subject,
+    preheader: `Debit Note ${dn.number} for ${inr(dn.totalAmount)} against return ${dn.returnNumber}`,
+    company: c,
+    heading: 'Debit Note',
+    meta: [['Debit Note No.', dn.number], ['Date', day(dn.date, x.timeZone)]],
+    footerNote: NO_FORWARD,
+    body: [
+      returnParties(c, dn.supplier),
+      L.facts([{ label: 'Return No.', value: dn.returnNumber }, { label: 'PO No.', value: dn.poNumber || '' }, { label: 'Debit note amount', value: inr(dn.totalAmount), alert: true }]),
+      L.intro(dn.supplier.name, `As agreed for return ${L.b(dn.returnNumber)}, we have raised the debit note below. Please issue a matching credit note; we will adjust it against your next invoice or payment.`),
+      returnItems(dn.lines),
+      L.totals([
+        ['Value of goods', inr(dn.taxableAmount)],
+        ...gstRows(dn).map(([label, v]) => [label, inr(v)] as [string, string]),
+      ], ['Total', inr(dn.totalAmount)]),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${dn.supplier.name},\n\nDebit Note ${dn.number} for ${inr(dn.totalAmount)} (return ${dn.returnNumber}).\n\n${returnText(dn.lines)}\n\nPlease issue a matching credit note.\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+// ------------------------------------------------------------------ user accounts (the current app's utils/emailService.js)
+
+/** A new user's sign-in details (the current app's welcome email) */
+export const welcome = (x: Ctx, { name, userName, password, loginUrl }: { name: string | null; userName: string; password: string; loginUrl: string }): EmailContent => {
+  const c = x.company;
+  const app = `${c.name} ERP`;
+  const subject = `Welcome to ${app} - Your Account Credentials`;
+  const html = L.page({
+    title: subject,
+    preheader: `Your ${app} account is ready`,
+    company: c,
+    heading: 'Account Created',
+    meta: [['Account', 'New user'], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: 'This email contains sign-in details meant only for you.',
+    body: [
+      L.intro('', `Hello ${L.b(name || userName)},<br>Welcome to the ${L.b(app)} platform. Your account has been created and is ready to use. Your sign-in credentials are given below.`),
+      L.summary('Sign-in credentials', [{ label: 'Username', value: userName }, { label: 'Password', value: password }]),
+      L.note('Security', 'Please keep these credentials confidential and change your password after your first sign-in. Do not share them with anyone.'),
+      L.button(loginUrl, 'Portal Login', { showLink: false }),
+      L.closing(`Regards,<br>${L.b(app)}`),
+    ].join(''),
+  });
+  const text = `Hello ${name || userName},\n\nWelcome to ${app}. Your account is ready.\n\nUsername: ${userName}\nPassword: ${password}\n\nSign in: ${loginUrl}\nPlease change your password after your first sign-in.\n\n${app}`;
+  return { subject, html, text };
+};
+
+/** The link to set a new password (the current app's: valid for 1 hour) */
+export const passwordReset = (x: Ctx, { name, resetUrl }: { name: string | null; resetUrl: string }): EmailContent => {
+  const c = x.company;
+  const app = `${c.name} ERP`;
+  const subject = `Password Reset Request - ${app}`;
+  const html = L.page({
+    title: subject,
+    preheader: `Reset your ${app} password (link valid for 1 hour)`,
+    company: c,
+    heading: 'Password Reset',
+    meta: [['Account', name || ''], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: 'This email contains a sign-in link meant only for you.',
+    body: [
+      L.intro('', `Hello ${L.b(name || '')},<br>You asked to reset the password of your ${L.b(app)} account. Use the button below to set a new password.`),
+      L.button(resetUrl, 'Reset Password'),
+      L.note('Note', 'This link is valid for 1 hour. If you did not ask for a password reset, please ignore this email: your password stays as it is.'),
+      L.closing(`Regards,<br>${L.b(app)}`),
+    ].join(''),
+  });
+  const text = `Hello ${name || ''},\n\nYou asked to reset the password of your ${app} account. Set a new password here (valid for 1 hour):\n${resetUrl}\n\nIf you did not ask for this, ignore this email.\n\n${app}`;
+  return { subject, html, text };
+};

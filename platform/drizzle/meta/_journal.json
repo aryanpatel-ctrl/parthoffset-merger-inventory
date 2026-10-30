@@ -302,6 +302,13 @@
       "when": 1793357256869,
       "tag": "0042_outbound_messages_files_links_reminders_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1793378106215,
+      "tag": "0043_outbound_blocked_rfq_auto_reminders",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,51 @@
+import { Module, OnModuleInit } from '@nestjs/common';
+import { ENV, Env } from '../config/env';
+import { EventDispatcher } from '../core/events/event-dispatcher';
+import { SettingsService } from '../core/settings/settings.service';
+import { ArtworkModule } from '../modules/artwork/artwork.module';
+import { InventoryModule } from '../modules/inventory/inventory.module';
+import { CompanyProfileService } from './company-profile.service';
+import { FILE_STORE, fileStoreFor } from './files/file-store';
+import { INTEGRATION_SETTINGS } from './integration-settings';
+import { MAIL_TRANSPORT, mailTransportFor } from './mail/mail-transport';
+import { MessagesController, PublicPoController } from './messaging/messages.controller';
+import { NotificationPlanner } from './messaging/notification-planner';
+import { MESSAGE_DELIVER, OutboundService } from './messaging/outbound.service';
+import { PoResendService } from './messaging/po-resend.service';
+import { RfqReminderService } from './messaging/rfq-reminders.service';
+import { DocumentPdfService } from './pdf/document-pdf.service';
+import { PoViewLinkService } from './po-view-links.service';
+import { SchedulerService } from './scheduler/scheduler.service';
+import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-transport';
+
+/**
+ * The outside world (the integration layer): the mailer and WhatsApp from business events, the documents' PDFs, the
+ * supplier's PO page. Every adapter is chosen by the environment and off until it is set up. It reacts to other
+ * modules' events and reads their records; it writes only its own.
+ */
+@Module({
+  imports: [InventoryModule, ArtworkModule],
+  controllers: [MessagesController, PublicPoController],
+  providers: [
+    { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },
+    { provide: WHATSAPP_TRANSPORT, inject: [ENV], useFactory: (env: Env) => whatsAppTransportFor(env) },
+    { provide: FILE_STORE, inject: [ENV], useFactory: (env: Env) => fileStoreFor(env) },
+    CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService,
+  ],
+  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService],
+})
+export class IntegrationModule implements OnModuleInit {
+  constructor(
+    private readonly settings: SettingsService,
+    private readonly events: EventDispatcher,
+    private readonly planner: NotificationPlanner,
+    private readonly outbound: OutboundService,
+  ) {}
+
+  onModuleInit(): void {
+    for (const def of INTEGRATION_SETTINGS) this.settings.define(def);
+    // Each business event: its messages recorded (in its transaction); each message: sent by its own event
+    for (const [type, plan] of Object.entries(this.planner.plans)) this.events.on(type, 'outbound.plan', plan);
+    this.events.on(MESSAGE_DELIVER, 'outbound.deliver', (ctx, e) => this.outbound.deliver(ctx, e));
+  }
+}

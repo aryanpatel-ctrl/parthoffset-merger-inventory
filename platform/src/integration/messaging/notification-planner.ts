@@ -1,0 +1,512 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { asc, eq, sql } from 'drizzle-orm';
+import { ENV, Env } from '../../config/env';
+import { StoredEvent } from '../../core/events/event-dispatcher';
+import { SettingsService } from '../../core/settings/settings.service';
+import { Ctx } from '../../db/db.service';
+import { artworks, companies, documents, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
+import { DebitNoteService } from '../../modules/inventory/debit-note.service';
+import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
+import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
+import { PoService } from '../../modules/inventory/po.service';
+import { PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
+import { RfqService } from '../../modules/inventory/rfq.service';
+import { STEP_KINDS, StepKind } from '../../modules/process-steps/domain/process-step-rules';
+import { CompanyProfile, CompanyProfileService } from '../company-profile.service';
+import { AlertSetting, MAIL_ALERTS, MAIL_REPLY_TO } from '../integration-settings';
+import * as T from '../mail/email-templates';
+import { Signer } from '../mail/letterhead';
+import { PoViewLinkService } from '../po-view-links.service';
+import * as W from '../whatsapp/whatsapp-templates';
+import { AttachmentSpec, OutboundService, Planned, PO_ORDER, RFQ_INVITATION } from './outbound.service';
+import { ReminderPayload, RFQ_REMINDER, RFQ_REMINDER_PURPOSE } from './rfq-reminders.service';
+
+/** The business events the mailer turns into messages, and the ones it publishes itself */
+export const PO_RESEND = 'PO.resend';
+export const PO_HOLD_REMINDER = 'PO.hold_reminder';
+export const PO_DELIVERY_REMINDER = 'PO.delivery_reminder';
+/**
+ * Account emails, for the module that makes users and resets passwords (none on the platform yet): USER.welcome
+ * { userId, password } (the current app's welcome email with the sign-in details), USER.password_reset
+ * { userId, resetPath } (the link to set a new password, valid for 1 hour). docId: the user.
+ */
+export const USER_WELCOME = 'USER.welcome';
+export const USER_PASSWORD_RESET = 'USER.password_reset';
+
+const NO_URL = 'The public address for links (PUBLIC_APP_URL) is not set, so the link could not be sent';
+const termsLabel = (value: string | null | undefined) => PAYMENT_TERMS.find((t) => t.value === value)?.label ?? value ?? null;
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+type Payload = Record<string, unknown>;
+type Supplier = typeof suppliers.$inferSelect;
+type Po = Awaited<ReturnType<PoService['get']>>;
+
+/**
+ * Turns each business event into the messages it calls for (the current app's emails and WhatsApp messages), on the
+ * company's letterhead, and hands them to the outbound service, in the event's own transaction. It only reads other
+ * modules' records (through their services or tables); what it writes are its own (the message log, the PO links).
+ * Who gets what follows the current app:
+ *  - RFQ: the invited supplier gets its quote link (and WhatsApp when it agreed); reminded where it was reached, with
+ *    the same link (by hand: the full RFQ email when it was never reached); withdrawn: told no quote is needed, where
+ *    it was reached, never why; quoted / declined: the buyer who sent it and the purchase alert list.
+ *  - PO: emailed (PDF attached, CC as given, the supplier's PO link) or sent on WhatsApp (PDF, the approved
+ *    template; by email instead when WhatsApp can't reach the supplier); hold, resume, cancel and the reminders go
+ *    where the PO reached it, to the address it was sent to (the delivery reminder with the order's CC).
+ *  - Debit note: the supplier's email (the master's), as soon as it is raised.
+ *  - Accounts: the user's own email (welcome with the sign-in details, the password reset link).
+ *  - ArtWork: each recipient its own link (and reminders); the artwork alert list hears it went out and the
+ *    client's decision; the client a copy of its decision.
+ *  - Process steps: each recipient its link; the designer and the alert list hear the vendor's answer; the round's
+ *    recipients hear the designer's decision on a die drawing.
+ */
+@Injectable()
+export class NotificationPlanner {
+  constructor(
+    private readonly settings: SettingsService,
+    private readonly profiles: CompanyProfileService,
+    private readonly outbound: OutboundService,
+    private readonly pos: PoService,
+    private readonly rfqs: RfqService,
+    private readonly debitNotes: DebitNoteService,
+    private readonly returns: PurchaseReturnService,
+    private readonly poLinks: PoViewLinkService,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  /** event type → how it is planned */
+  readonly plans: Record<string, (ctx: Ctx, e: StoredEvent) => Promise<void>> = {
+    'RFQ.quote_link': (ctx, e) => this.rfqLink(ctx, e),
+    [RFQ_REMINDER]: (ctx, e) => this.rfqReminder(ctx, e),
+    'RFQ.supplier_withdrawn': (ctx, e) => this.rfqWithdrawn(ctx, e),
+    'RFQ.supplier_quoted': (ctx, e) => this.rfqResponse(ctx, e, 'quoted'),
+    'RFQ.supplier_declined': (ctx, e) => this.rfqResponse(ctx, e, 'declined'),
+    'PO.send': (ctx, e) => this.poOrder(ctx, e, false),
+    [PO_RESEND]: (ctx, e) => this.poOrder(ctx, e, true),
+    'PO.hold': (ctx, e) => this.poNotice(ctx, e, 'held'),
+    'PO.resume': (ctx, e) => this.poNotice(ctx, e, 'resumed'),
+    [PO_HOLD_REMINDER]: (ctx, e) => this.poNotice(ctx, e, 'reminder'),
+    'PO.cancel': (ctx, e) => this.poCancelled(ctx, e),
+    [PO_DELIVERY_REMINDER]: (ctx, e) => this.poDeliveryReminder(ctx, e),
+    'DN.create': (ctx, e) => this.debitNote(ctx, e),
+    [USER_WELCOME]: (ctx, e) => this.account(ctx, e, 'welcome'),
+    [USER_PASSWORD_RESET]: (ctx, e) => this.account(ctx, e, 'password_reset'),
+    'AW.send_link': (ctx, e) => this.artworkLinks(ctx, e, false),
+    'AW.reminder': (ctx, e) => this.artworkLinks(ctx, e, true),
+    'AW.decision': (ctx, e) => this.artworkDecision(ctx, e),
+    'PS.send_link': (ctx, e) => this.stepLinks(ctx, e),
+    'PS.response': (ctx, e) => this.stepResponse(ctx, e),
+    'PS.designer_action': (ctx, e) => this.stepReview(ctx, e),
+  };
+
+  // ------------------------------------------------------------------ shared
+
+  private url(linkPath: string | null | undefined): string | null {
+    if (!linkPath || !this.env.PUBLIC_APP_URL) return null;
+    return `${this.env.PUBLIC_APP_URL.replace(/\/+$/, '')}${linkPath}`;
+  }
+
+  private x(profile: CompanyProfile): T.Ctx {
+    return { company: profile.letterhead, timeZone: profile.timeZone };
+  }
+
+  /** The logo goes with an email only when emails can't load it from a public address */
+  private logo(profile: CompanyProfile): AttachmentSpec[] {
+    return profile.logoFileId && !profile.logoIsUrl ? [{ kind: 'logo', fileId: profile.logoFileId }] : [];
+  }
+
+  private async user(ctx: Ctx, id: unknown): Promise<Signer | null> {
+    if (typeof id !== 'string') return null;
+    const [u] = await ctx.tx.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, id)).limit(1);
+    return u ?? null;
+  }
+
+  private async replyTo(ctx: Ctx, companyId: string, buyer: Signer | null): Promise<string | null> {
+    const { value } = await this.settings.get<string | null>(ctx, MAIL_REPLY_TO, { companyId });
+    return value || buyer?.email || null;
+  }
+
+  private async alerts(ctx: Ctx, companyId: string | null, area: keyof AlertSetting): Promise<string[]> {
+    const { value } = await this.settings.get<AlertSetting>(ctx, MAIL_ALERTS, companyId ? { companyId } : {});
+    return value[area] ?? [];
+  }
+
+  private async supplier(ctx: Ctx, id: string): Promise<Supplier> {
+    const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, id));
+    return s;
+  }
+
+  /** WhatsApp only to a supplier that agreed to it (null: not on WhatsApp at all) */
+  private waOf(s: Supplier): { to: string | null; skip: string | null } | null {
+    const consent = s.whatsappConsent as { given?: boolean } | null;
+    if (!consent?.given) return null;
+    return { to: s.whatsappNumber, skip: s.whatsappNumber ? null : 'No WhatsApp number in the supplier master' };
+  }
+
+  private party(s: { name: string; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null }): T.SupplierParty {
+    return { name: s.name, address: s.address, city: s.city, state: s.state, pincode: s.pincode, gstin: s.gstin };
+  }
+
+  private internal(to: string[], purpose: string, content: T.EmailContent, attachments: AttachmentSpec[]): Planned[] {
+    return [...new Set(to.map((t) => t.toLowerCase()))].map((address) => ({ channel: 'email' as const, to: address, recipientKind: 'internal', purpose, content, attachments }));
+  }
+
+  // ------------------------------------------------------------------ RFQ
+
+  private async rfqHead(ctx: Ctx, rfqId: string) {
+    const [r] = await ctx.tx.select({ companyId: rfqs.companyId, sentAt: rfqs.sentAt, sentBy: rfqs.sentBy }).from(rfqs).where(eq(rfqs.id, rfqId));
+    return r;
+  }
+
+  private async rfqLink(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { number: string; supplierId: string; email: string | null; linkPath: string; quoteDeadline: string | null; paymentTerms: string | null; deliveryTerms: string | null; lines: T.RfqLine[] };
+    const rfq = await this.rfqHead(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const s = await this.supplier(ctx, p.supplierId);
+    const buyer = await this.user(ctx, p.byUserId ?? rfq.sentBy);
+    const url = this.url(p.linkPath);
+    const link = { kind: 'rfq' as const, linkPath: p.linkPath };
+    const planned: Planned[] = [{
+      channel: 'email', to: p.email, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip: url ? null : NO_URL,
+      content: T.rfqInvitation(this.x(profile), {
+        rfq: { number: p.number, date: rfq.sentAt ?? new Date(), quoteDeadline: p.quoteDeadline, paymentTermsLabel: termsLabel(p.paymentTerms), deliveryTerms: p.deliveryTerms, lines: p.lines },
+        supplier: this.party(s), url: url ?? '', buyer,
+      }),
+      replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile),
+    }];
+    const wa = this.waOf(s);
+    if (wa) {
+      planned.push({
+        channel: 'whatsapp', to: wa.to, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip: wa.skip || (url ? null : NO_URL),
+        message: W.rfqRequest({ supplierName: s.name, companyName: profile.letterhead.name, number: p.number, lines: p.lines, quoteDeadline: p.quoteDeadline, linkPath: p.linkPath, timeZone: profile.timeZone }),
+      });
+    }
+    await this.outbound.queue(ctx, e, rfq.companyId, planned);
+  }
+
+  /** The RFQ as its messages show it (asked in the unit the suppliers quote in) */
+  private rfqFacts(rfq: Awaited<ReturnType<RfqService['get']>>): T.RfqFacts {
+    return {
+      number: rfq.number, date: rfq.sentAt ?? new Date(), quoteDeadline: rfq.quoteDeadline, paymentTermsLabel: termsLabel(rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms,
+      lines: rfq.lines.map((l) => ({ itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom })),
+    };
+  }
+
+  /**
+   * Each supplier reminded where its RFQ reached it (sent), with its own live link: email and / or WhatsApp. By hand,
+   * a supplier never reached (or reached only on WhatsApp, which can't be used now) gets the full RFQ email instead;
+   * the automatic reminder only goes where it was reached
+   */
+  private async rfqReminder(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as unknown as ReminderPayload & { byUserId?: string };
+    const rfq = await this.rfqs.get(ctx, e.docId as string);
+    const head = await this.rfqHead(ctx, rfq.id);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const buyer = (await this.user(ctx, p.byUserId)) ?? (await this.user(ctx, head.sentBy));
+    const facts = this.rfqFacts(rfq);
+    const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
+    const planned: Planned[] = [];
+    for (const r of p.reminders) {
+      const s = await this.supplier(ctx, r.supplierId);
+      const url = this.url(r.linkPath);
+      const link = { kind: 'rfq' as const, linkPath: r.linkPath };
+      const skip = url ? null : NO_URL;
+      const reached = (await this.outbound.reachedChannels(ctx, rfq.id, s.id, RFQ_INVITATION)).filter((x) => x.status === 'sent');
+      const byEmail = reached.find((x) => x.channel === 'email');
+      const byWhatsApp = reached.find((x) => x.channel === 'whatsapp');
+      let whatsAppFails = false;
+      if (byWhatsApp) {
+        const wa: Planned = { channel: 'whatsapp', to: byWhatsApp.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip, message: W.rfqReminder({ supplierName: s.name, number: rfq.number, quoteDeadline: rfq.quoteDeadline, linkPath: r.linkPath, timeZone: profile.timeZone }) };
+        whatsAppFails = !!(await this.outbound.skipReason(ctx, wa));
+        planned.push(wa);
+      }
+      if (byEmail) {
+        planned.push({ channel: 'email', to: byEmail.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip, replyTo, attachments: this.logo(profile),
+          content: T.rfqReminder(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
+      } else if (!p.automatic && (!byWhatsApp || whatsAppFails)) {
+        planned.push({ channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip, replyTo, attachments: this.logo(profile),
+          content: T.rfqInvitation(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
+      }
+    }
+    await this.outbound.queue(ctx, e, rfq.companyId, planned);
+  }
+
+  private async rfqWithdrawn(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { number: string; supplierId: string; notifySupplier?: boolean };
+    if (p.notifySupplier === false) return;
+    const rfq = await this.rfqHead(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const s = await this.supplier(ctx, p.supplierId);
+    const buyer = await this.user(ctx, p.byUserId ?? rfq.sentBy);
+    const planned: Planned[] = [];
+    for (const r of await this.outbound.reachedChannels(ctx, e.docId as string, s.id, RFQ_INVITATION)) {
+      if (r.channel === 'email') {
+        planned.push({ channel: 'email', to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'rfq_withdrawn', content: T.rfqWithdrawn(this.x(profile), { number: p.number, supplier: this.party(s), buyer }), replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile) });
+      } else {
+        planned.push({ channel: 'whatsapp', to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'rfq_withdrawn', message: W.rfqWithdrawn({ supplierName: s.name, number: p.number }) });
+      }
+    }
+    await this.outbound.queue(ctx, e, rfq.companyId, planned);
+  }
+
+  private async rfqResponse(ctx: Ctx, e: StoredEvent, what: 'quoted' | 'declined') {
+    const p = e.payload as Payload & { number: string; supplierName: string; quoteNumber?: string; revision?: number; totalAmount?: number; reason?: string };
+    const rfq = await this.rfqHead(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const buyer = await this.user(ctx, rfq.sentBy);
+    const action = what === 'declined' ? 'declined' : (p.revision ?? 1) > 1 ? 'revised' : 'submitted';
+    const content = T.buyerResponseAlert(this.x(profile), { number: p.number, supplierName: p.supplierName, action, total: what === 'quoted' ? p.totalAmount : null, reason: p.reason ?? null, quoteNumber: p.quoteNumber ?? null });
+    const to = [...(buyer?.email ? [buyer.email] : []), ...(await this.alerts(ctx, rfq.companyId, 'purchase'))];
+    await this.outbound.queue(ctx, e, rfq.companyId, this.internal(to, 'rfq_response_alert', content, this.logo(profile)));
+  }
+
+  // ------------------------------------------------------------------ PO
+
+  /** The PO as its messages show it: its frozen supplier copy, its lines and amounts */
+  private poFacts(po: Po): T.PoFacts {
+    const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;
+    return {
+      number: po.number as string, sentAt: po.sentAt, deliveryDate: po.deliveryDate, paymentTermsLabel: termsLabel(po.paymentTerms), totalAmount: po.totalAmount, taxableAmount: po.taxableAmount,
+      cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount, isInterState: po.isInterState, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges,
+      remarks: po.remarks,
+      lines: po.lines.filter((l) => l.status !== 'cancelled').map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount, amount: l.amount })),
+      supplier: { name: str(copy.name) || po.supplierName, address: str(copy.address), city: str(copy.city), pincode: str(copy.pincode), gstin: str(copy.gstin) },
+    };
+  }
+
+  private async poContext(ctx: Ctx, e: StoredEvent) {
+    const po = await this.pos.get(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, po.companyId, po.companySnapshot);
+    const s = await this.supplier(ctx, po.supplierId);
+    const [rfq] = po.rfqId ? await ctx.tx.select({ sentBy: rfqs.sentBy }).from(rfqs).where(eq(rfqs.id, po.rfqId)) : [];
+    // Signed by whoever did it (the event's user), else the buyer who sent its RFQ
+    const buyer = (await this.user(ctx, (e.payload as Payload).byUserId)) ?? (await this.user(ctx, rfq?.sentBy));
+    return { po, profile, s, buyer, facts: this.poFacts(po), replyTo: await this.replyTo(ctx, po.companyId, buyer) };
+  }
+
+  /**
+   * Sent (or sent again): by email with the PDF and CC, or on WhatsApp with the PDF (the approved po_order template;
+   * the email instead when WhatsApp can't reach the supplier, as the current app); the supplier's PO link in both
+   */
+  private async poOrder(ctx: Ctx, e: StoredEvent, resend: boolean) {
+    const p = e.payload as Payload & { via?: string; cc?: string[]; note?: string | null };
+    const via = p.via ?? 'manual';
+    if (via === 'manual') return;
+    const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
+    const linkPath = this.env.PUBLIC_APP_URL ? await this.poLinks.issue(ctx, po.id, s.id) : null;
+    const url = this.url(linkPath);
+    const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;
+    // The address the PO was frozen with at send, else the contact's
+    const emailTo = str(copy.email) || s.contactEmail;
+    const pdf: AttachmentSpec = { kind: 'po_pdf', poId: po.id };
+    const emailed = resend && (await this.outbound.reached(ctx, po.id, 'email', s.id, PO_ORDER)).some((r) => r.status === 'sent');
+    const email = (cc: string[]): Planned => ({
+      channel: 'email', to: emailTo, recipientKind: 'supplier', partyId: s.id, purpose: PO_ORDER, cc, replyTo,
+      content: T.poOrder(this.x(profile), { po: facts, url, buyer, resend: emailed, note: p.note ?? null }), attachments: [pdf, ...this.logo(profile)],
+    });
+    const planned: Planned[] = [];
+    if (via === 'email') planned.push(email(p.cc ?? []));
+    else {
+      const wa = this.waOf(s);
+      const message: Planned = {
+        channel: 'whatsapp', to: wa?.to ?? null, recipientKind: 'supplier', partyId: s.id, purpose: PO_ORDER, document: pdf,
+        skip: !wa ? `${s.name} has not agreed to WhatsApp messages` : wa.skip || (linkPath ? null : NO_URL),
+        message: W.poOrder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, totalAmount: po.totalAmount, deliveryDate: po.deliveryDate, note: p.note ?? null, linkPath: linkPath ?? '/-/-', timeZone: profile.timeZone }),
+      };
+      planned.push(message);
+      if (await this.outbound.skipReason(ctx, message)) planned.push(email([]));
+    }
+    await this.outbound.queue(ctx, e, po.companyId, planned);
+  }
+
+  /** Held / resumed / still held: where the PO reached the supplier, to the address it went to (never the reason) */
+  private async poNotice(ctx: Ctx, e: StoredEvent, kind: T.HoldKind) {
+    const p = e.payload as Payload & { notifySupplier?: boolean; heldAt?: string };
+    if (p.notifySupplier === false) return;
+    const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
+    const purpose = { held: 'po_hold_notice', resumed: 'po_resume_notice', reminder: 'po_hold_reminder' }[kind];
+    const since = p.heldAt ?? po.heldAt;
+    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
+      ? { channel: 'email' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose, replyTo, content: T.poHoldNotice(this.x(profile), { po: facts, kind, since, buyer }), attachments: this.logo(profile) }
+      : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose, message: W.poHoldNotice({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, kind, since, timeZone: profile.timeZone }) }));
+    await this.outbound.queue(ctx, e, po.companyId, planned);
+  }
+
+  private async poCancelled(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { from?: string; reason?: string };
+    if (p.from === 'draft') return;
+    const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
+    const reason = p.reason ?? null;
+    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
+      ? { channel: 'email' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_cancel_notice', replyTo, content: T.poCancelled(this.x(profile), { po: facts, reason, buyer }), attachments: this.logo(profile) }
+      : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_cancel_notice', message: W.poCancelled({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, reason }) }));
+    await this.outbound.queue(ctx, e, po.companyId, planned);
+  }
+
+  /** Goods still due after the delivery date (the scheduler's event): where the PO reached, the email with its CC */
+  private async poDeliveryReminder(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[] };
+    const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
+    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
+      ? { channel: 'email' as const, to: r.recipient, cc: r.cc, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', replyTo, content: T.poDeliveryReminder(this.x(profile), { po: facts, dueDate: p.dueDate, daysLate: p.daysLate, pending: p.pending, buyer }), attachments: this.logo(profile) }
+      : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', message: W.poDeliveryReminder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, dueDate: p.dueDate, timeZone: profile.timeZone }) }));
+    await this.outbound.queue(ctx, e, po.companyId, planned);
+  }
+
+  // ------------------------------------------------------------------ debit notes
+
+  /** Raised (the supplier settles rejected goods by debit note): the supplier is sent it, as the current app */
+  private async debitNote(ctx: Ctx, e: StoredEvent) {
+    const dn = await this.debitNotes.get(ctx, e.docId as string);
+    const pr = await this.returns.get(ctx, dn.returnId);
+    const po = await this.pos.get(ctx, dn.poId);
+    const profile = await this.profiles.of(ctx, dn.companyId, po.companySnapshot);
+    const s = await this.supplier(ctx, dn.supplierId);
+    const [rfq] = po.rfqId ? await ctx.tx.select({ sentBy: rfqs.sentBy }).from(rfqs).where(eq(rfqs.id, po.rfqId)) : [];
+    const buyer = (await this.user(ctx, (e.payload as Payload).byUserId)) ?? (await this.user(ctx, rfq?.sentBy));
+    const [doc] = await ctx.tx.select({ createdAt: documents.createdAt }).from(documents).where(eq(documents.id, dn.id));
+    const copy = dn.supplierSnapshot ?? {};
+    const facts: T.DebitNoteFacts = {
+      number: dn.number, date: doc.createdAt, returnNumber: pr.number, poNumber: pr.poNumber,
+      supplier: { name: str(copy.name) || s.name, address: str(copy.address), city: str(copy.city), state: str(copy.state), pincode: str(copy.pincode), gstin: str(copy.gstin) },
+      lines: dn.lines.map((l) => {
+        const code = pr.lines.find((x) => x.id === l.returnLineId)?.rejectionReason ?? null;
+        return { itemName: l.itemName, quantity: l.quantity, uom: l.uom, reason: (code && REJECTION_REASONS[code]) || code || '-', rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount };
+      }),
+      taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
+    };
+    await this.outbound.queue(ctx, e, dn.companyId, [{
+      channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: 'debit_note',
+      replyTo: await this.replyTo(ctx, dn.companyId, buyer), attachments: this.logo(profile), content: T.debitNoteNotice(this.x(profile), { dn: facts, buyer }),
+    }]);
+  }
+
+  // ------------------------------------------------------------------ accounts
+
+  /** Users are the tenant's (no company): on its first company's letterhead */
+  private async account(ctx: Ctx, e: StoredEvent, what: 'welcome' | 'password_reset') {
+    const p = e.payload as Payload & { userId?: string; password?: string; resetPath?: string };
+    const userId = str(p.userId) || e.docId;
+    if (!userId) return;
+    const [u] = await ctx.tx.select({ id: users.id, userName: users.userName, name: users.name, email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
+    if (!u) return;
+    const [c] = await ctx.tx.select({ id: companies.id }).from(companies).where(eq(companies.status, 1)).orderBy(asc(companies.createdAt)).limit(1);
+    if (!c) return;
+    const profile = await this.profiles.of(ctx, c.id);
+    const base: Omit<Planned, 'channel' | 'content'> = { to: u.email, recipientKind: 'user', partyId: u.id, purpose: what };
+    if (what === 'welcome') {
+      const url = this.url('/admin/sign-in');
+      await this.outbound.queue(ctx, e, c.id, [{ ...base, channel: 'email', skip: url ? (p.password ? null : 'No password to send') : NO_URL, attachments: this.logo(profile),
+        content: T.welcome(this.x(profile), { name: u.name, userName: u.userName, password: String(p.password ?? ''), loginUrl: url ?? '' }) }]);
+    } else {
+      const url = this.url(str(p.resetPath));
+      await this.outbound.queue(ctx, e, c.id, [{ ...base, channel: 'email', skip: url ? null : NO_URL, attachments: this.logo(profile),
+        content: T.passwordReset(this.x(profile), { name: u.userName || u.name, resetUrl: url ?? '' }) }]);
+    }
+  }
+
+  // ------------------------------------------------------------------ ArtWork
+
+  private async artworkHead(ctx: Ctx, id: string) {
+    const [a] = await ctx.tx.select({ companyId: artworks.companyId, orderId: artworks.orderId }).from(artworks).where(eq(artworks.id, id));
+    const [o] = await ctx.tx.select({ clientId: ordersReceived.clientId }).from(ordersReceived).where(eq(ordersReceived.id, a.orderId));
+    return { ...a, clientId: o?.clientId ?? null };
+  }
+
+  private awFacts(p: Payload): T.ArtworkFacts {
+    return { number: String(p.number), artworkNumber: str(p.artworkNumber), productName: str(p.productName) || 'Artwork', clientName: str(p.clientName) || 'Client', version: Number(p.version) || 1 };
+  }
+
+  private async artworkLinks(ctx: Ctx, e: StoredEvent, reminder: boolean) {
+    const p = e.payload as Payload & { recipients: { email: string; kind: string; linkPath: string }[]; reminderNo?: number; driveLinks?: string[] };
+    const head = await this.artworkHead(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, head.companyId);
+    const aw = this.awFacts(p);
+    const planned: Planned[] = p.recipients.map((r) => {
+      const url = this.url(r.linkPath);
+      const recipientName = r.kind === 'viewer' ? 'Viewer' : aw.clientName;
+      return {
+        channel: 'email' as const, to: r.email, recipientKind: r.kind, partyId: r.kind === 'client' ? head.clientId : null, purpose: reminder ? 'artwork_reminder' : 'artwork_link',
+        link: { kind: 'artwork' as const, linkPath: r.linkPath }, skip: url ? null : NO_URL, attachments: this.logo(profile),
+        content: reminder
+          ? T.artworkReminder(this.x(profile), { aw, reminderNo: Number(p.reminderNo), recipientName, url: url ?? '' })
+          : T.artworkLink(this.x(profile), { aw, recipientName, url: url ?? '', viewer: r.kind === 'viewer' }),
+      };
+    });
+    if (!reminder) {
+      const content = T.artworkSentInternal(this.x(profile), { aw, recipients: p.recipients.map((r) => r.email), driveLinks: Array.isArray(p.driveLinks) ? p.driveLinks.map(String) : [] });
+      planned.push(...this.internal(await this.alerts(ctx, head.companyId, 'artwork'), 'artwork_sent_alert', content, this.logo(profile)));
+    }
+    await this.outbound.queue(ctx, e, head.companyId, planned);
+  }
+
+  private async artworkDecision(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { decision: string; email: string; clientName?: string | null; notes?: string | null; marks?: number; confirmTo?: string | null };
+    const head = await this.artworkHead(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, head.companyId);
+    // The order's figures (client and product) for the subject, as the ArtWork shows them
+    const [o] = await ctx.tx.select({ artworkNumber: ordersReceived.artworkNumber }).from(ordersReceived).where(eq(ordersReceived.id, head.orderId));
+    const names = await this.orderNames(ctx, head.orderId);
+    const aw: T.ArtworkFacts = { number: String(p.number), artworkNumber: o?.artworkNumber ?? null, productName: names.productName, clientName: names.clientName, version: Number(p.version) || 1 };
+    const planned = this.internal(await this.alerts(ctx, head.companyId, 'artwork'), 'artwork_decision_alert',
+      T.artworkDecisionInternal(this.x(profile), { aw, decision: p.decision, notes: p.notes ?? null, by: p.email, signature: p.clientName ?? null, marks: Number(p.marks) || 0 }), this.logo(profile));
+    if (p.confirmTo) {
+      planned.push({ channel: 'email', to: p.confirmTo, recipientKind: 'client', partyId: head.clientId, purpose: 'artwork_decision_copy', attachments: this.logo(profile),
+        content: T.artworkDecisionConfirmation(this.x(profile), { aw, decision: p.decision, notes: p.notes ?? null, recipientName: aw.clientName }) });
+    }
+    await this.outbound.queue(ctx, e, head.companyId, planned);
+  }
+
+  private async orderNames(ctx: Ctx, orderId: string): Promise<{ clientName: string; productName: string }> {
+    const res = await ctx.tx.execute<{ client: string | null; product: string | null }>(sql`
+      select c.name as client, p.name as product from orders_received o
+      left join clients c on c.id = o.client_id left join products p on p.id = o.product_id where o.id = ${orderId}`);
+    return { clientName: res.rows[0]?.client || 'Client', productName: res.rows[0]?.product || 'Artwork' };
+  }
+
+  // ------------------------------------------------------------------ process steps
+
+  private async stepHead(ctx: Ctx, id: string, round?: number) {
+    const [st] = await ctx.tx.select({ companyId: processSteps.companyId, kind: processSteps.kind, designerId: processSteps.designerId, supplierId: processSteps.supplierId }).from(processSteps).where(eq(processSteps.id, id));
+    const rounds = await ctx.tx.select({ roundNo: processStepRounds.roundNo, snapshot: processStepRounds.snapshot }).from(processStepRounds).where(eq(processStepRounds.stepId, id)).orderBy(asc(processStepRounds.roundNo));
+    const r = rounds.find((x) => x.roundNo === round) ?? rounds[rounds.length - 1];
+    const snap = (r?.snapshot ?? {}) as { sheetNumber?: string; rows?: { productName?: string; sobNumber?: string }[] };
+    return { ...st, kindLabel: STEP_KINDS[st.kind as StepKind]?.label ?? st.kind, sheetNumber: snap.sheetNumber ?? null, products: (snap.rows ?? []).map((x) => x.productName ?? ''), sobNumbers: (snap.rows ?? []).map((x) => x.sobNumber ?? '') };
+  }
+
+  private async stepLinks(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { round: number; vendorName?: string | null; fileName?: string | null; requirements?: string | null; recipients: { email: string; kind: string; linkPath: string }[] };
+    const head = await this.stepHead(ctx, e.docId as string, p.round);
+    const profile = await this.profiles.of(ctx, head.companyId);
+    const step: T.StepFacts = { number: String(p.number), kindLabel: head.kindLabel, sheetNumber: str(p.sheetNumber) ?? head.sheetNumber, products: Array.isArray(p.products) ? p.products.map(String) : head.products, sobNumbers: Array.isArray(p.sobNumbers) ? p.sobNumbers.map(String) : head.sobNumbers };
+    const planned: Planned[] = p.recipients.map((r) => {
+      const url = this.url(r.linkPath);
+      return {
+        channel: 'email' as const, to: r.email, recipientKind: r.kind, partyId: r.kind === 'vendor' ? head.supplierId : null, purpose: 'process_step_link',
+        link: { kind: 'process_step' as const, linkPath: r.linkPath }, skip: url ? null : NO_URL, attachments: this.logo(profile),
+        content: T.processStepLink(this.x(profile), { step, vendorName: (r.kind === 'vendor' && p.vendorName) || 'Sir / Madam', url: url ?? '', fileName: p.fileName ?? null, requirements: p.requirements ?? null }),
+      };
+    });
+    await this.outbound.queue(ctx, e, head.companyId, planned);
+  }
+
+  private async stepResponse(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { round: number; email: string; answer: string; message: string };
+    const head = await this.stepHead(ctx, e.docId as string, p.round);
+    const profile = await this.profiles.of(ctx, head.companyId);
+    const designer = await this.user(ctx, head.designerId);
+    const to = [...(designer?.email ? [designer.email] : []), ...(await this.alerts(ctx, head.companyId, 'processSteps'))];
+    const step: T.StepFacts = { number: String(p.number), kindLabel: head.kindLabel, sheetNumber: head.sheetNumber, products: head.products, sobNumbers: head.sobNumbers };
+    await this.outbound.queue(ctx, e, head.companyId, this.internal(to, 'process_step_response_alert', T.processStepResponseInternal(this.x(profile), { step, from: p.email, answer: p.answer, message: p.message }), this.logo(profile)));
+  }
+
+  private async stepReview(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { round: number; decision: string; comments?: string | null; fileUrl?: string | null; vendorName?: string | null; recipients: { email: string; kind: string }[] };
+    const head = await this.stepHead(ctx, e.docId as string, p.round);
+    const profile = await this.profiles.of(ctx, head.companyId);
+    const step: T.StepFacts = { number: String(p.number), kindLabel: head.kindLabel, sheetNumber: str(p.sheetNumber) ?? head.sheetNumber, products: head.products, sobNumbers: head.sobNumbers };
+    const planned: Planned[] = [...new Map(p.recipients.map((r) => [r.email, r])).values()].map((r) => ({
+      channel: 'email' as const, to: r.email, recipientKind: r.kind, partyId: r.kind === 'vendor' ? head.supplierId : null, purpose: 'process_step_review', attachments: this.logo(profile),
+      content: T.processStepDesignerAction(this.x(profile), { step, vendorName: (r.kind === 'vendor' && p.vendorName) || 'Sir / Madam', decision: p.decision, comments: p.comments ?? null, fileUrl: p.fileUrl ?? null }),
+    }));
+    await this.outbound.queue(ctx, e, head.companyId, planned);
+  }
+}
