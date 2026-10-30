@@ -1,0 +1,158 @@
+import { Injectable } from '@nestjs/common';
+import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { companies, plants, shippingLabels } from '../../db/schema';
+import { idOf, optionalText } from '../masters/domain/fields';
+import { DispatchService, Scope } from './dispatch.service';
+import { addressLine, checkLabel, LABEL_LAYOUT, labelBoxes, LabelInput, shipperSizeText, weightText } from './domain/shipping-label-rules';
+
+/** Change documents of shipping labels (not a numbered document: a print record, as the current app's) */
+export const SHIPPING_LABEL = 'SHIPPING_LABEL';
+const ACTIVE = 1;
+const DELETED = 2;
+const FIELDS = ['companyName', 'senderCompanyName', 'contact', 'productName', 'packing', 'quantity', 'nos', 'bundle', 'shipperDimension', 'netWt', 'grossWt', 'shippingAddress',
+  'deliveryAtType', 'consigneeName', 'consigneeAddress', 'consigneeGst', 'billingAddress', 'totalBoxes', 'partialShipperHandling'] as const;
+
+export interface ShippingLabelInput extends LabelInput {
+  plantId?: string;
+  /** Filled from this line of a dispatched dispatch (its client, ship-to address, product, batch and pieces) */
+  dispatchLineId?: string;
+  reason?: string;
+}
+
+const given = (input: object) => Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as Partial<LabelInput>;
+
+/**
+ * Shipping labels (the current app's Shipping Label): typed, or filled from a dispatched dispatch's line and then
+ * typed; the sender is the plant's company and address unless typed. Edited and deleted (kept, read-only, as the
+ * current app's deleted tab), each change recorded. The print data (each box's quantity and packing, the layout) is
+ * what the PDF renders.
+ */
+@Injectable()
+export class ShippingLabelService {
+  constructor(
+    private readonly audit: AuditService,
+    private readonly dispatches: DispatchService,
+  ) {}
+
+  private async plant(ctx: Ctx, plantId: string) {
+    const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, address: plants.address, company: companies.name, legalName: companies.legalName })
+      .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
+    if (!p) throw new DomainError('Plant not found', 404);
+    return p;
+  }
+
+  /** Where a new label is (its plant: the dispatch's, or given) and what it starts from */
+  private async start(ctx: Ctx, input: ShippingLabelInput) {
+    if (input.dispatchLineId) {
+      const lineId = idOf(input.dispatchLineId, 'dispatch line');
+      const [row] = await ctx.tx.execute<{ dispatch_id: string }>(sql`select dispatch_id from dispatch_lines where id = ${lineId}`).then((r) => r.rows);
+      if (!row) throw new DomainError('Dispatch line not found', 404);
+      const d = await this.dispatches.get(ctx, row.dispatch_id);
+      if (d.status !== 'dispatched') throw new DomainError(`Labels are filled from a dispatched dispatch: ${d.number} is ${d.status}`, 409);
+      const line = d.lines.find((l) => l.id === lineId) as (typeof d.lines)[number];
+      const plant = await this.plant(ctx, d.plantId);
+      return {
+        plant, dispatchId: d.id, dispatchLineId: lineId,
+        fields: { companyName: d.clientName, shippingAddress: d.shipToAddress, productName: line.productName, contact: line.batchNo, quantity: line.dispatchQty } as Partial<LabelInput>,
+      };
+    }
+    if (!input.plantId) throw new DomainError('Which plant sends it? (plantId)', 422);
+    return { plant: await this.plant(ctx, idOf(input.plantId, 'plant')), dispatchId: null, dispatchLineId: null, fields: {} as Partial<LabelInput> };
+  }
+
+  async create(ctx: Ctx, input: ShippingLabelInput) {
+    const s = await this.start(ctx, input);
+    const { plantId: _p, dispatchLineId: _l, reason: _r, ...typed } = input;
+    const v = checkLabel({ senderCompanyName: s.plant.legalName ?? s.plant.company, billingAddress: s.plant.address, ...s.fields, ...given(typed) });
+    const [row] = await ctx.tx.insert(shippingLabels).values({
+      tenantId: ctx.tenantId, companyId: s.plant.companyId, plantId: s.plant.id, dispatchId: s.dispatchId, dispatchLineId: s.dispatchLineId, ...v, createdBy: ctx.userId,
+    }).returning({ id: shippingLabels.id });
+    await this.audit.record(ctx, { docType: SHIPPING_LABEL, docId: row.id, action: 'create', changes: [{ field: 'totalBoxes', from: null, to: v.totalBoxes }] });
+    return this.get(ctx, row.id);
+  }
+
+  private async row(ctx: Ctx, id: string) {
+    const [h] = await ctx.tx.select().from(shippingLabels).where(eq(shippingLabels.id, id)).limit(1);
+    if (!h) throw new DomainError('Shipping label record not found', 404);
+    return h;
+  }
+
+  /** An edit: checked as a whole again (NOS and Bundle, the shippers); not once deleted */
+  async update(ctx: Ctx, id: string, input: ShippingLabelInput) {
+    await ctx.tx.execute(sql`select id from shipping_labels where id = ${id} for update`);
+    const before = await this.row(ctx, id);
+    if (before.status !== ACTIVE) throw new DomainError('This shipping label is deleted: it can\'t be edited', 409);
+    const { plantId: _p, dispatchLineId: _l, reason, ...typed } = input;
+    // Quantity, NOS, Bundle or the leftover's handling changed without the shippers: with NOS and Bundle they are
+    // worked out again
+    const merged = { nos: typed.nos === undefined ? before.nos : typed.nos, bundle: typed.bundle === undefined ? before.bundle : typed.bundle };
+    const boxesFollow = typed.totalBoxes === undefined && [merged.nos, merged.bundle].every((x) => x !== null && x !== '')
+      && (typed.nos !== undefined || typed.bundle !== undefined || typed.quantity !== undefined || typed.partialShipperHandling !== undefined);
+    const v = checkLabel({ ...before, ...(boxesFollow ? { totalBoxes: undefined } : {}), ...given(typed) });
+    const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...v }, [...FIELDS]);
+    if (!changes.length) return this.get(ctx, id);
+    await ctx.tx.update(shippingLabels).set({ ...v, updatedAt: new Date() }).where(eq(shippingLabels.id, id));
+    await this.audit.record(ctx, { docType: SHIPPING_LABEL, docId: id, action: 'update', changes, reason: optionalText(reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  /** Deleted: kept, read-only (the current app's soft delete) */
+  async remove(ctx: Ctx, id: string, reason?: string) {
+    await ctx.tx.execute(sql`select id from shipping_labels where id = ${id} for update`);
+    const before = await this.row(ctx, id);
+    if (before.status === DELETED) throw new DomainError('This shipping label is already deleted', 409);
+    await ctx.tx.update(shippingLabels).set({ status: DELETED, updatedAt: new Date() }).where(eq(shippingLabels.id, id));
+    await this.audit.record(ctx, { docType: SHIPPING_LABEL, docId: id, action: 'delete', changes: [{ field: 'status', from: before.status, to: DELETED }], reason: optionalText(reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  async get(ctx: Ctx, id: string) {
+    const { tenantId: _t, ...rest } = await this.row(ctx, id);
+    const dispatchNumber = rest.dispatchId ? (await ctx.tx.execute<{ number: string }>(sql`select number from documents where id = ${rest.dispatchId}`)).rows[0]?.number ?? null : null;
+    return { ...rest, dispatchNumber, deleted: rest.status === DELETED };
+  }
+
+  /**
+   * What the PDF prints (the read model the PDF renders): the layout (95 × 67 mm, 8 to an A4 page), sender and
+   * receiver with their addresses on one line, product, batch, shipper size and weights as printed, and every box
+   * ("Box n of N") with its own quantity and packing
+   */
+  async printData(ctx: Ctx, id: string) {
+    const l = await this.row(ctx, id);
+    const boxes = labelBoxes({ quantity: l.quantity, nos: l.nos, bundle: l.bundle, packing: l.packing, totalBoxes: l.totalBoxes, partialShipperHandling: l.partialShipperHandling });
+    return {
+      id: l.id, fileName: `shipping_labels_${l.totalBoxes}_boxes.pdf`, layout: LABEL_LAYOUT, pages: Math.ceil(l.totalBoxes / LABEL_LAYOUT.perPage),
+      sender: { name: l.senderCompanyName, address: addressLine(l.billingAddress) },
+      receiver: { name: l.companyName, address: addressLine(l.shippingAddress) },
+      productName: l.productName, batchNo: l.contact, shipperSize: shipperSizeText(l.shipperDimension), netWt: weightText(l.netWt), grossWt: weightText(l.grossWt),
+      quantity: l.quantity, totalBoxes: l.totalBoxes, boxes,
+    };
+  }
+
+  /** Labels of the caller's plants, newest first: active (default), deleted, or all; searched as the current list */
+  async list(ctx: Ctx, query: { q?: string; status?: string; dispatchId?: string; page?: string; limit?: string }, scope: Scope) {
+    const paging = parsePaging(query);
+    if (scope !== 'all' && !scope.companyIds.length && !scope.plantIds.length) return paged([], 0, paging);
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const where = and(
+      scope === 'all' ? undefined
+        : sql`(${scope.companyIds.length ? sql`${shippingLabels.companyId} in ${scope.companyIds}` : sql`false`} or ${scope.plantIds.length ? sql`${shippingLabels.plantId} in ${scope.plantIds}` : sql`false`})`,
+      query.status === 'all' ? undefined : eq(shippingLabels.status, query.status === 'deleted' ? DELETED : ACTIVE),
+      query.dispatchId ? eq(shippingLabels.dispatchId, idOf(query.dispatchId, 'dispatch')) : undefined,
+      q ? or(ilike(shippingLabels.companyName, `%${q}%`), ilike(shippingLabels.contact, `%${q}%`), ilike(shippingLabels.productName, `%${q}%`), ilike(shippingLabels.packing, `%${q}%`),
+        sql`${shippingLabels.quantity}::text = ${q}`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: shippingLabels.id, companyName: shippingLabels.companyName, contact: shippingLabels.contact, productName: shippingLabels.productName, packing: shippingLabels.packing,
+      quantity: shippingLabels.quantity, totalBoxes: shippingLabels.totalBoxes, dispatchId: shippingLabels.dispatchId, plantId: shippingLabels.plantId, status: shippingLabels.status,
+      createdBy: shippingLabels.createdBy, createdAt: shippingLabels.createdAt,
+    }).from(shippingLabels).where(where).orderBy(desc(shippingLabels.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(shippingLabels).where(where);
+    return paged(rows, total, paging);
+  }
+}

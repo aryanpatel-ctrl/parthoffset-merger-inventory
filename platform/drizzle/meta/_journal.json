@@ -288,6 +288,20 @@
       "when": 1793356188978,
       "tag": "0040_stock_adjustments_counts_batches_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1793357879823,
+      "tag": "0041_dispatch_shipping_labels_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1793357891460,
+      "tag": "0042_dispatch_shipping_labels_notifications_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

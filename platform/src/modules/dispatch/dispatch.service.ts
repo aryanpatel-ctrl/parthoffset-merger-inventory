@@ -1,0 +1,449 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
+import { Ctx } from '../../db/db.service';
+import { clients, companies, dispatches, dispatchLines, documents, ordersReceived, plants, products } from '../../db/schema';
+import { localToday } from '../inventory/domain/posting-date';
+import { idOf, optionalText } from '../masters/domain/fields';
+import { JobCardService } from '../production/job-card.service';
+import { dateOf } from '../sales/domain/order-rules';
+import type { QuantityChange } from '../sales/order-flow-hooks';
+import { OrdersService } from '../sales/orders.service';
+import { SobService } from '../sales/sob.service';
+import {
+  boxesOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
+} from './domain/dispatch-rules';
+
+/** The dispatch's document type */
+export const DSP = 'DSP';
+/** A dispatch has gone out (for the mailer and the notifications: the client's dispatch advice) */
+export const DSP_DISPATCHED = 'DSP.dispatched';
+export type Scope = 'all' | { companyIds: string[]; plantIds: string[] };
+
+export interface DispatchLineInput { orderId?: string; batchId?: string | null; dispatchQty?: number }
+export interface DispatchInput {
+  plantId?: string;
+  clientId?: string;
+  challanNo?: string;
+  challanDate?: string;
+  dispatchType?: string | null;
+  poNo?: string | null;
+  shipToAddress?: string | null;
+  transporter?: string | null;
+  lrDocketNo?: string | null;
+  vehicleNo?: string | null;
+  eWayBillNo?: string | null;
+  boxesCount?: number;
+  grossWeight?: number;
+  lines?: DispatchLineInput[];
+  reason?: string;
+}
+
+type Order = Awaited<ReturnType<OrdersService['get']>>;
+const HEADER_FIELDS = ['challanNo', 'challanDate', 'dispatchType', 'clientId', 'poNo', 'shipToAddress', 'transporter', 'lrDocketNo', 'vehicleNo', 'eWayBillNo', 'boxesCount', 'grossWeight'] as const;
+const key = (orderId: string, batchId: string | null) => `${orderId}:${batchId ?? ''}`;
+const scopeSql = (scope: Scope) => (scope === 'all' ? sql`true`
+  : sql`(${scope.companyIds.length ? sql`${documents.companyId} in ${scope.companyIds}` : sql`false`} or ${scope.plantIds.length ? sql`${documents.plantId} in ${scope.plantIds}` : sql`false`})`);
+
+/**
+ * Dispatches (doc type DSP, DSP-{YYYY}-{####}): the current app's delivery challans recorded against orders. A draft
+ * is saved and edited; dispatched, its lines count against their orders (the figures it was checked on kept with each
+ * line) and an order fully dispatched is closed by sales; cancelled with a reason (a dispatched one gives its pieces
+ * back and opens its closed orders again). Only the transport details change once dispatched. Each order (batch):
+ * nothing once fully dispatched, never beyond what its Job Cards produce. No finished goods stock is posted (the
+ * current app keeps none).
+ */
+@Injectable()
+export class DispatchService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly orders: OrdersService,
+    private readonly sobs: SobService,
+    private readonly cards: JobCardService,
+  ) {}
+
+  private async plant(ctx: Ctx, plantId: string) {
+    const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, name: plants.name, address: plants.address, timeZone: companies.timeZone })
+      .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
+    if (!p) throw new DomainError('Plant not found', 404);
+    return p;
+  }
+
+  /**
+   * What these orders stand at: what their Job Cards produce and what dispatched dispatches took (drafts don't
+   * count), per order and per batch. `except`: a dispatch left out (the one being checked)
+   */
+  async figures(ctx: Ctx, orderIds: string[], except?: string) {
+    const production = await this.cards.productionOf(ctx, orderIds);
+    const rows = orderIds.length ? await ctx.tx.select({ orderId: dispatchLines.orderId, batchId: dispatchLines.batchId, qty: sql<number>`sum(${dispatchLines.quantity})::int` })
+      .from(dispatchLines).innerJoin(documents, eq(documents.id, dispatchLines.dispatchId))
+      .where(and(inArray(dispatchLines.orderId, orderIds), eq(documents.status, 'dispatched'), except ? ne(dispatchLines.dispatchId, except) : undefined))
+      .groupBy(dispatchLines.orderId, dispatchLines.batchId) : [];
+    const dispatched = new Map(rows.map((r) => [key(r.orderId, r.batchId), r.qty]));
+    return {
+      produced: (orderId: string, batchId: string | null) => {
+        const p = production.get(orderId);
+        return !p ? 0 : batchId ? p.batches.get(batchId) ?? 0 : p.total;
+      },
+      dispatched: (orderId: string, batchId: string | null) => dispatched.get(key(orderId, batchId)) ?? 0,
+      cards: (orderId: string) => production.get(orderId)?.cards ?? [],
+    };
+  }
+
+  /** The order's positions (itself, or each batch) with what was ordered, produced and dispatched */
+  private positions(order: Order, f: Awaited<ReturnType<DispatchService['figures']>>) {
+    const of = (batchId: string | null, ordered: number) => ({ ordered, produced: f.produced(order.id, batchId), dispatched: f.dispatched(order.id, batchId) });
+    return order.batchRequired ? order.batches.map((b) => ({ batchId: b.id, name: b.name, ...of(b.id, b.quantity) })) : [{ batchId: null, name: null, ...of(null, order.quantity) }];
+  }
+
+  private fully(order: Order, f: Awaited<ReturnType<DispatchService['figures']>>) {
+    return dispatchStatusOf(this.positions(order, f)) === 'fully_dispatched';
+  }
+
+  /**
+   * The lines checked against their orders, as they stand now: each an order of this client and plant, complete (its
+   * SOB made), in batches per batch; nothing for an order (batch) fully dispatched, never more than produced
+   */
+  private async checkLines(ctx: Ctx, head: { plantId: string; clientId: string }, input: DispatchLineInput[] | undefined, dispatchId?: string) {
+    if (!Array.isArray(input) || !input.length) throw new DomainError('Give at least one line: the order and how many pieces go', 422);
+    if (input.length > MAX_LINES) throw new DomainError(`At most ${MAX_LINES} lines on one dispatch`, 422);
+    const parsed = input.map((l, i) => ({
+      orderId: idOf(l?.orderId, `order of line ${i + 1}`),
+      batchId: l?.batchId ? idOf(l.batchId, `batch of line ${i + 1}`) : null,
+      quantity: dispatchQtyOf(l?.dispatchQty, i + 1),
+    }));
+    parsed.forEach((p, i) => {
+      const j = parsed.findIndex((x) => x.orderId === p.orderId && x.batchId === p.batchId);
+      if (j < i) throw new DomainError(`Line ${i + 1} repeats line ${j + 1} (the same order${p.batchId ? ' and batch' : ''})`, 422);
+    });
+    const orders = new Map<string, Order>();
+    const sobs = new Map<string, Awaited<ReturnType<SobService['openOfOrder']>>>();
+    for (const id of new Set(parsed.map((p) => p.orderId))) {
+      orders.set(id, await this.orders.get(ctx, id));
+      sobs.set(id, await this.sobs.openOfOrder(ctx, id));
+    }
+    const f = await this.figures(ctx, [...orders.keys()], dispatchId);
+    return parsed.map((p, i) => {
+      const o = orders.get(p.orderId) as Order;
+      const at = `Line ${i + 1}`;
+      if (o.status === 'cancelled' || o.status === 'pending') throw new DomainError(`${at}: ${o.number} is ${o.status}: an order is dispatched once it is complete (its SOB made)`, 409);
+      if (o.plantId !== head.plantId) throw new DomainError(`${at}: ${o.number} is made at another plant: it is dispatched from there`, 422);
+      if (o.clientId !== head.clientId) throw new DomainError(`${at}: ${o.number} is ${o.clientName}'s, not this dispatch's client's`, 422);
+      let batch: Order['batches'][number] | null = null;
+      if (o.batchRequired) {
+        if (!p.batchId) throw new DomainError(`${at}: ${o.number} is in batches: say which batch goes (batchId)`, 422);
+        batch = o.batches.find((b) => b.id === p.batchId) ?? null;
+        if (!batch) throw new DomainError(`${at}: that batch is not one of ${o.number}'s`, 422);
+      } else if (p.batchId) {
+        throw new DomainError(`${at}: ${o.number} is not in batches`, 422);
+      }
+      const figures = checkLine(`${at}: ${o.number}${batch ? ` batch ${batch.name}` : ''}`, p.quantity, {
+        ordered: batch ? batch.quantity : o.quantity, produced: f.produced(o.id, p.batchId), dispatched: f.dispatched(o.id, p.batchId),
+      });
+      const sob = sobs.get(o.id);
+      return { order: o, sobId: sob?.id ?? null, sobNumber: sob?.number ?? null, batchId: p.batchId, batchName: batch?.name ?? null, quantity: p.quantity, figures };
+    });
+  }
+
+  /** The challan number may be saved once per company (letter case aside) while not cancelled; checked with it locked */
+  private async assertChallanFree(ctx: Ctx, companyId: string, challanNo: string, exceptId?: string) {
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`challan:${ctx.tenantId}:${companyId}:${challanNo.toLowerCase()}`}, 0))`);
+    const [other] = await ctx.tx.select({ number: documents.number }).from(dispatches).innerJoin(documents, eq(documents.id, dispatches.id))
+      .where(and(eq(dispatches.companyId, companyId), sql`lower(${dispatches.challanNo}) = lower(${challanNo})`, isNull(dispatches.cancelledAt), exceptId ? ne(dispatches.id, exceptId) : undefined)).limit(1);
+    if (other) throw new DomainError(`Delivery Challan "${challanNo}" is already saved in the system (${other.number}).`, 409);
+  }
+
+  /** The header's values, checked (`before`: the dispatch being edited) */
+  private async header(ctx: Ctx, input: DispatchInput, plant: { timeZone: string }, before?: Awaited<ReturnType<DispatchService['get']>>) {
+    const pick = <K extends keyof DispatchInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
+    const clientId = idOf(pick('clientId', before?.clientId), 'client');
+    if (clientId !== before?.clientId) {
+      const [c] = await ctx.tx.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).limit(1);
+      if (!c) throw new DomainError('Client not found', 404);
+    }
+    const challanNo = challanNoOf(pick('challanNo', before?.challanNo));
+    const challanDate = dateOf(pick('challanDate', before?.challanDate ?? localToday(plant.timeZone)), 'The challan date') as string;
+    if (challanDate !== before?.challanDate) checkChallanDate(challanDate, localToday(plant.timeZone));
+    const vehicle = transportText(pick('vehicleNo', before?.vehicleNo ?? null), 'Vehicle number', 20);
+    return {
+      challanNo, challanDate, clientId,
+      dispatchType: optionalText(pick('dispatchType', before?.dispatchType ?? null), 'Dispatch type', 30) ?? 'standard',
+      poNo: optionalText(pick('poNo', before?.poNo ?? null), 'PO number', 200),
+      shipToAddress: optionalText(pick('shipToAddress', before?.shipToAddress ?? null), 'Ship-to address', 1000),
+      transporter: transportText(pick('transporter', before?.transporter ?? null), 'Transporter', 100),
+      lrDocketNo: transportText(pick('lrDocketNo', before?.lrDocketNo ?? null), 'LR / docket number', 50),
+      vehicleNo: vehicle ? vehicle.toUpperCase() : null,
+      eWayBillNo: eWayBillOf(pick('eWayBillNo', before?.eWayBillNo ?? null)),
+      boxesCount: boxesOf(pick('boxesCount', before?.boxesCount ?? 0)),
+      grossWeight: grossWeightOf(pick('grossWeight', before?.grossWeight ?? 0)),
+    };
+  }
+
+  private async saveLines(ctx: Ctx, dispatchId: string, lines: Awaited<ReturnType<DispatchService['checkLines']>>) {
+    await ctx.tx.delete(dispatchLines).where(eq(dispatchLines.dispatchId, dispatchId));
+    await ctx.tx.insert(dispatchLines).values(lines.map((l, i) => ({
+      tenantId: ctx.tenantId, dispatchId, lineNo: i + 1, orderId: l.order.id, sobId: l.sobId, batchId: l.batchId, batchName: l.batchName, productName: l.order.productName,
+      quantity: l.quantity, ...l.figures,
+    })));
+  }
+
+  /** The flow follows the lines: order → dispatch for each order on it, and no longer for an order taken off */
+  private async followFlow(ctx: Ctx, dispatchId: string, before: string[], after: string[]) {
+    for (const o of after.filter((x) => !before.includes(x))) await this.docs.link(ctx, { fromId: o, toId: dispatchId, relation: 'dispatched_as' });
+    for (const o of before.filter((x) => !after.includes(x))) await this.docs.unlink(ctx, { fromId: o, toId: dispatchId, relation: 'dispatched_as' });
+  }
+
+  /**
+   * A new dispatch, draft (dispatchNow: dispatched at once, the current app's single save). The plant is its orders'
+   * (the first line's when not given); the PO number and ship-to address come from its orders when not typed
+   */
+  async create(ctx: Ctx, input: DispatchInput & { dispatchNow?: boolean }) {
+    const firstOrder = Array.isArray(input.lines) && input.lines[0]?.orderId ? await this.orders.get(ctx, idOf(input.lines[0].orderId, 'order of line 1')) : null;
+    const plantId = input.plantId ? idOf(input.plantId, 'plant') : firstOrder?.plantId;
+    if (!plantId) throw new DomainError('Give at least one line: the order and how many pieces go', 422);
+    const plant = await this.plant(ctx, plantId);
+    const head = await this.header(ctx, input, plant);
+    await this.assertChallanFree(ctx, plant.companyId, head.challanNo);
+    const lines = await this.checkLines(ctx, { plantId: plant.id, clientId: head.clientId }, input.lines);
+    const orderIds = [...new Set(lines.map((l) => l.order.id))];
+    const ordersOf = [...new Map(lines.map((l) => [l.order.id, l.order])).values()];
+    const poNo = head.poNo ?? (ordersOf.map((o) => o.poNo).filter((x): x is string => !!x).filter((x, i, a) => a.indexOf(x) === i).join(', ').slice(0, 200) || null);
+    const shipToAddress = head.shipToAddress ?? ordersOf.map((o) => o.deliveryAddress ?? o.consigneeAddress).find((x) => !!x) ?? null;
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: DSP, companyId: plant.companyId, plantId: plant.id, from: { id: orderIds[0], relation: 'dispatched_as' } });
+    await this.followFlow(ctx, id, [orderIds[0]], orderIds);
+    await ctx.tx.insert(dispatches).values({
+      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, ...head, poNo, shipToAddress, grossWeight: String(head.grossWeight), createdBy: ctx.userId,
+    });
+    await this.saveLines(ctx, id, lines);
+    return input.dispatchNow ? this.dispatch(ctx, id) : this.get(ctx, id);
+  }
+
+  /** Lock the dispatch row: its edits and steps are taken one at a time (then its orders, in a fixed order) */
+  async locked(ctx: Ctx, id: string) {
+    const res = await ctx.tx.execute(sql`select id from dispatches where id = ${id} for update`);
+    if (!res.rows.length) throw new DomainError('Dispatch not found', 404);
+    return this.get(ctx, id);
+  }
+
+  private async lockOrders(ctx: Ctx, orderIds: string[]) {
+    for (const o of [...new Set(orderIds)].sort()) await this.orders.lock(ctx, o);
+  }
+
+  /**
+   * An edit. A draft: everything (its lines checked again, with the figures of now); dispatched: only the transport
+   * details (transporter, LR / docket, vehicle, e-way bill, boxes, gross weight), recorded; cancelled: nothing
+   */
+  async update(ctx: Ctx, id: string, input: DispatchInput) {
+    const before = await this.locked(ctx, id);
+    if (before.status === 'cancelled') throw new DomainError(`${before.number} is cancelled: it can't be edited`, 409);
+    if (before.status === 'dispatched') {
+      const fixed = Object.keys(input).filter((k) => k !== 'reason' && input[k as keyof DispatchInput] !== undefined && !(TRANSPORT_FIELDS as readonly string[]).includes(k));
+      if (fixed.length) throw new DomainError(`${before.number} is dispatched: only its transport details change (${TRANSPORT_FIELDS.join(', ')}); to change ${fixed.join(', ')}, cancel it and save the challan again`, 409);
+    }
+    const plant = await this.plant(ctx, before.plantId);
+    const head = await this.header(ctx, input, plant, before);
+    if (head.challanNo.toLowerCase() !== before.challanNo.toLowerCase()) await this.assertChallanFree(ctx, before.companyId, head.challanNo, id);
+    const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...head }, [...HEADER_FIELDS]);
+    if (before.status === 'draft') {
+      const lineInput = input.lines ?? before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty }));
+      const lines = await this.checkLines(ctx, { plantId: before.plantId, clientId: head.clientId }, lineInput, id);
+      const was = before.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty }));
+      const now = lines.map((l) => ({ orderId: l.order.id, batchId: l.batchId, dispatchQty: l.quantity }));
+      if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'lines', from: was, to: now });
+      await this.saveLines(ctx, id, lines);
+      await this.followFlow(ctx, id, [...new Set(before.lines.map((l) => l.orderId))], [...new Set(now.map((l) => l.orderId))]);
+    }
+    await ctx.tx.update(dispatches).set({ ...head, grossWeight: String(head.grossWeight), ...(before.status === 'draft' ? { figuresAt: new Date() } : {}), updatedAt: new Date() }).where(eq(dispatches.id, id));
+    if (changes.length) await this.audit.record(ctx, { docType: DSP, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Dispatched: its lines checked again with its orders locked (another dispatch of them waits), each keeping the
+   * figures of this moment; its orders now fully dispatched are closed (sales closes them); announced (event)
+   */
+  async dispatch(ctx: Ctx, id: string) {
+    const d = await this.locked(ctx, id);
+    if (d.status !== 'draft') throw new DomainError(`Can't dispatch ${d.number}: it is ${d.status}`, 409);
+    await this.lockOrders(ctx, d.lines.map((l) => l.orderId));
+    const lines = await this.checkLines(ctx, { plantId: d.plantId, clientId: d.clientId }, d.lines.map((l) => ({ orderId: l.orderId, batchId: l.batchId, dispatchQty: l.dispatchQty })), id);
+    for (const [i, l] of lines.entries()) await ctx.tx.update(dispatchLines).set(l.figures).where(eq(dispatchLines.id, d.lines[i].id));
+    await this.docs.transition(ctx, { id, action: 'dispatch' });
+    const now = new Date();
+    await ctx.tx.update(dispatches).set({ dispatchedAt: now, figuresAt: now, updatedAt: now }).where(eq(dispatches.id, id));
+    const orderIds = [...new Set(lines.map((l) => l.order.id))];
+    const f = await this.figures(ctx, orderIds);
+    const closed: string[] = [];
+    for (const o of orderIds) {
+      const order = await this.orders.get(ctx, o);
+      if (order.status === 'complete' && this.fully(order, f)) {
+        await this.orders.close(ctx, o, `Fully dispatched (${d.number}, challan ${d.challanNo})`);
+        closed.push(order.number as string);
+      }
+    }
+    await this.outbox.publish(ctx, {
+      type: DSP_DISPATCHED, docType: DSP, docId: id,
+      payload: {
+        number: d.number, challanNo: d.challanNo, challanDate: d.challanDate, clientId: d.clientId, clientName: d.clientName, poNo: d.poNo, vehicleNo: d.vehicleNo, transporter: d.transporter,
+        lrDocketNo: d.lrDocketNo, eWayBillNo: d.eWayBillNo, lines: lines.map((l) => ({ orderNumber: l.order.number, batchName: l.batchName, productName: l.order.productName, quantity: l.quantity, lineStatus: l.figures.lineStatus })),
+        closedOrders: closed,
+      },
+    });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Cancelled with a reason: a draft at any time; a dispatched one gives its pieces back to its orders, and an order
+   * it had closed is opened for dispatch again (sales opens it)
+   */
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    const d = await this.locked(ctx, id);
+    const orderIds = [...new Set(d.lines.map((l) => l.orderId))];
+    await this.lockOrders(ctx, orderIds);
+    await this.docs.transition(ctx, { id, action: 'cancel', reason });
+    await ctx.tx.update(dispatches).set({ cancelledAt: new Date(), cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(dispatches.id, id));
+    if (d.status === 'dispatched') {
+      const f = await this.figures(ctx, orderIds);
+      for (const o of orderIds) {
+        const order = await this.orders.get(ctx, o);
+        if (order.status === 'closed' && !this.fully(order, f)) await this.orders.reopenForDispatch(ctx, o, `${d.number} cancelled: ${reason.trim()}`);
+      }
+    }
+    return this.get(ctx, id);
+  }
+
+  /**
+   * An order's quantity changed (the sales hook, with the order locked): never below what has been dispatched (a
+   * batch never below its own, a batch with dispatched pieces or on a draft never taken off); a closed order whose
+   * quantity grew is opened for dispatch again, one lowered to what has gone is closed
+   */
+  async followQuantity(ctx: Ctx, change: QuantityChange) {
+    const order = await this.orders.get(ctx, change.orderId);
+    const f = await this.figures(ctx, [order.id]);
+    const went = (batchId: string | null) => f.dispatched(order.id, batchId);
+    const numbers = async (batchId: string | null, status?: string) => (await ctx.tx.select({ number: documents.number }).from(dispatchLines).innerJoin(documents, eq(documents.id, dispatchLines.dispatchId))
+      .where(and(eq(dispatchLines.orderId, order.id), batchId ? eq(dispatchLines.batchId, batchId) : isNull(dispatchLines.batchId), status ? eq(documents.status, status) : ne(documents.status, 'cancelled'))))
+      .map((r) => r.number).join(', ');
+    if (!order.batchRequired && went(null) > change.to) throw new DomainError(`${order.number} can't go below ${went(null)} pieces: that much is dispatched (${await numbers(null, 'dispatched')})`, 409);
+    for (const b of change.batches) {
+      if (went(b.id) > b.to) throw new DomainError(`${order.number} batch ${b.name} can't go below ${went(b.id)} pieces: that much is dispatched (${await numbers(b.id, 'dispatched')})`, 409);
+    }
+    for (const b of change.removedBatches) {
+      const on = await numbers(b.id);
+      if (on) throw new DomainError(`${order.number} batch ${b.name} can't be taken off: it is on ${on}`, 409);
+      // Only cancelled dispatches still name it: their lines keep the batch's name, not its id
+      await ctx.tx.update(dispatchLines).set({ batchId: null }).where(and(eq(dispatchLines.orderId, order.id), eq(dispatchLines.batchId, b.id)));
+    }
+    const full = this.fully(order, f);
+    if (order.status === 'closed' && !full) await this.orders.reopenForDispatch(ctx, order.id, `Quantity ${change.from} → ${change.to}: more to dispatch`);
+    if (order.status === 'complete' && full) await this.orders.close(ctx, order.id, `Fully dispatched after the quantity change ${change.from} → ${change.to}`);
+  }
+
+  /**
+   * An order's dispatch status, live: ordered, produced (its Job Cards), dispatched, still to go and what went beyond,
+   * per batch for an order in batches, and its dispatches (drafts and cancelled ones shown, not counted)
+   */
+  async orderStatus(ctx: Ctx, orderId: string) {
+    const order = await this.orders.get(ctx, orderId);
+    const f = await this.figures(ctx, [order.id]);
+    const positions = this.positions(order, f);
+    const sum = (k: 'ordered' | 'produced' | 'dispatched') => positions.reduce((t, p) => t + p[k], 0);
+    const all = { ordered: sum('ordered'), dispatched: sum('dispatched') };
+    const list = await ctx.tx.select({
+      id: dispatches.id, number: documents.number, status: documents.status, challanNo: dispatches.challanNo, challanDate: dispatches.challanDate,
+      batchName: dispatchLines.batchName, dispatchQty: dispatchLines.quantity, lineStatus: dispatchLines.lineStatus,
+    }).from(dispatchLines).innerJoin(dispatches, eq(dispatches.id, dispatchLines.dispatchId)).innerJoin(documents, eq(documents.id, dispatches.id))
+      .where(eq(dispatchLines.orderId, order.id)).orderBy(asc(dispatches.challanDate), asc(documents.createdAt));
+    return {
+      orderId: order.id, orderNumber: order.number, status: order.status, clientId: order.clientId, clientName: order.clientName, productName: order.productName, poNo: order.poNo,
+      plantId: order.plantId, companyId: order.companyId, ordered: all.ordered, produced: order.batchRequired ? sum('produced') : f.produced(order.id, null), dispatched: all.dispatched,
+      ...pendingOf(all), dispatchStatus: dispatchStatusOf(positions), jobCards: f.cards(order.id),
+      batches: order.batchRequired ? positions.map((p) => ({ batchId: p.batchId, name: p.name, ordered: p.ordered, produced: p.produced, dispatched: p.dispatched, ...pendingOf(p) })) : [],
+      dispatches: list,
+    };
+  }
+
+  /**
+   * Orders that can be dispatched now (the form's order list): complete, of the caller's plants, with something still
+   * to go and produced for it; per order (and batch) what is ordered, produced, dispatched and still to go
+   */
+  async openOrders(ctx: Ctx, query: { clientId?: string; plantId?: string; q?: string }, scope: Scope) {
+    if (scope !== 'all' && !scope.companyIds.length && !scope.plantIds.length) return [];
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const rows = await ctx.tx.select({ id: ordersReceived.id }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+      .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
+      .where(and(
+        eq(documents.status, 'complete'), scopeSql(scope),
+        query.clientId ? eq(ordersReceived.clientId, idOf(query.clientId, 'client')) : undefined,
+        query.plantId ? eq(ordersReceived.plantId, idOf(query.plantId, 'plant')) : undefined,
+        q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+      )).orderBy(asc(ordersReceived.orderDate), asc(documents.createdAt)).limit(200);
+    const f = await this.figures(ctx, rows.map((r) => r.id));
+    const out = [];
+    for (const { id } of rows) {
+      const order = await this.orders.get(ctx, id);
+      const positions = this.positions(order, f).map((p) => ({ ...p, ...pendingOf(p), canGo: p.dispatched < p.ordered ? Math.max(0, p.produced - p.dispatched) : 0 }));
+      if (!positions.some((p) => p.canGo > 0)) continue;
+      out.push({
+        orderId: order.id, orderNumber: order.number, orderDate: order.orderDate, poNo: order.poNo, clientId: order.clientId, clientName: order.clientName, productName: order.productName,
+        deliveryAddress: order.deliveryAddress, batchRequired: order.batchRequired, positions,
+      });
+    }
+    return out;
+  }
+
+  async get(ctx: Ctx, id: string) {
+    const doc = await this.docs.get(ctx, id);
+    const [h] = await ctx.tx.select().from(dispatches).where(eq(dispatches.id, id)).limit(1);
+    if (!h) throw new DomainError('Dispatch not found', 404);
+    const [names] = await ctx.tx.select({ client: clients.name, plant: plants.name }).from(dispatches).innerJoin(clients, eq(clients.id, dispatches.clientId))
+      .innerJoin(plants, eq(plants.id, dispatches.plantId)).where(eq(dispatches.id, id));
+    const lines = await ctx.tx.select({
+      line: dispatchLines, orderNo: sql<string>`(select number from documents od where od.id = ${dispatchLines.orderId})`,
+      sobNo: sql<string | null>`(select number from documents sd where sd.id = ${dispatchLines.sobId})`,
+    }).from(dispatchLines).where(eq(dispatchLines.dispatchId, id)).orderBy(asc(dispatchLines.lineNo));
+    const { tenantId: _t, grossWeight, ...rest } = h;
+    return {
+      ...rest, number: doc.label, status: doc.status, grossWeight: Number(grossWeight), client: names.client, clientName: names.client, plantName: names.plant,
+      totalQty: lines.reduce((t, l) => t + l.line.quantity, 0),
+      lines: lines.map(({ line: l, orderNo, sobNo }) => ({
+        id: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo, sobId: l.sobId, sobNo, batchId: l.batchId, batchNo: l.batchName, productName: l.productName,
+        ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus,
+      })),
+    };
+  }
+
+  /** Dispatches of the caller's plants, newest first; searched by number, challan, client, PO, vehicle, transporter, LR */
+  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; page?: string; limit?: string }, scope: Scope) {
+    const paging = parsePaging(query);
+    if (scope !== 'all' && !scope.companyIds.length && !scope.plantIds.length) return paged([], 0, paging);
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const where = and(
+      scopeSql(scope),
+      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      query.clientId ? eq(dispatches.clientId, idOf(query.clientId, 'client')) : undefined,
+      q ? or(ilike(documents.number, `%${q}%`), ilike(dispatches.challanNo, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(dispatches.poNo, `%${q}%`),
+        ilike(dispatches.vehicleNo, `%${q}%`), ilike(dispatches.transporter, `%${q}%`), ilike(dispatches.lrDocketNo, `%${q}%`)) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: dispatches.id, number: documents.number, status: documents.status, challanNo: dispatches.challanNo, challanDate: dispatches.challanDate, clientId: dispatches.clientId,
+      client: clients.name, poNo: dispatches.poNo, vehicleNo: dispatches.vehicleNo, transporter: dispatches.transporter, lrDocketNo: dispatches.lrDocketNo, plantId: dispatches.plantId,
+      dispatchedAt: dispatches.dispatchedAt, createdAt: dispatches.createdAt,
+      totalQty: sql<number>`(select coalesce(sum(quantity), 0)::int from dispatch_lines dl where dl.dispatch_id = ${dispatches.id})`,
+      orders: sql<string[]>`(select coalesce(array_agg(distinct od.number), '{}') from dispatch_lines dl join documents od on od.id = dl.order_id where dl.dispatch_id = ${dispatches.id})`,
+    }).from(dispatches).innerJoin(documents, eq(documents.id, dispatches.id)).innerJoin(clients, eq(clients.id, dispatches.clientId))
+      .where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(dispatches).innerJoin(documents, eq(documents.id, dispatches.id))
+      .innerJoin(clients, eq(clients.id, dispatches.clientId)).where(where);
+    return paged(rows, total, paging);
+  }
+}
