@@ -8,6 +8,8 @@ import { DomainError } from '../../../core/domain-error';
  *  - per-line review (2026-10-22): approve (or approve less, with a reason), hold, reject (with a reason); any line
  *    approved → the MR is approved; only holds → under review; every line rejected → rejected
  *  - reservations: job (and supplementary) MRs reserve usable stock, oldest submission first
+ *  - an advance purchase says why it is bought ahead (2026-10-16), the same item + specification never twice on one
+ *    MR (2026-10-26), a rejected line accepted by the requester (2026-10-23)
  */
 export const MR_TYPES = ['job', 'advance', 'supplementary', 'reorder'] as const;
 export type MrType = (typeof MR_TYPES)[number];
@@ -110,4 +112,90 @@ export const mrOutcome = (decisions: LineDecision[]): 'approved' | 'under_review
   if (decisions.some((d) => d === 'pending')) return null;
   if (decisions.some((d) => d === 'held')) return 'under_review';
   return 'rejected';
+};
+
+/**
+ * Why an advance purchase is bought ahead (the current app's purpose categories): reorder_level is the one an MR made
+ * from the low-stock list carries; "other" says what it is in the purpose text
+ */
+export const PURPOSE_CATEGORIES = ['price_increase', 'bulk_discount', 'safety_stock', 'long_lead_time', 'reorder_level', 'other'] as const;
+export type PurposeCategory = (typeof PURPOSE_CATEGORIES)[number];
+export const PURPOSE_LABELS: Record<PurposeCategory, string> = {
+  price_increase: 'Price increase expected', bulk_discount: 'Bulk discount', safety_stock: 'Safety stock', long_lead_time: 'Long lead time', reorder_level: 'Reorder level', other: 'Other',
+};
+
+/**
+ * An MR's purpose category, checked: only an advance purchase has one; it needs one when the company's setting says
+ * so (mr.advance_purchase_purpose_required, on by default, as the current app); "other" needs its text
+ */
+export const checkPurpose = (type: MrType, category: string | null | undefined, text: string | null | undefined, required: boolean): PurposeCategory | null => {
+  const c = typeof category === 'string' ? category.trim() : category ?? null;
+  if (type !== 'advance') {
+    if (c) throw new DomainError('Only an advance purchase has a purpose category', 422);
+    return null;
+  }
+  if (!c) {
+    if (required) throw new DomainError(`An advance purchase needs its purpose: why is it bought ahead? (${PURPOSE_CATEGORIES.join(', ')})`, 422);
+    return null;
+  }
+  if (!PURPOSE_CATEGORIES.includes(c as PurposeCategory)) throw new DomainError(`The purpose category is one of: ${PURPOSE_CATEGORIES.join(', ')}`, 422);
+  if (c === 'other' && !text?.trim()) throw new DomainError('Purpose "other": say what it is in the purpose', 422);
+  return c as PurposeCategory;
+};
+
+/** A specification as two lines are compared by: spaces and case aside, "23" and "23.00" the same (the current app) */
+export const specificationKey = (specification: string | null | undefined): string => {
+  const t = String(specification ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return t !== '' && Number.isFinite(Number(t)) ? String(Number(t)) : t;
+};
+
+/**
+ * The same item + specification twice (owner decision 2026-10-26: refused on create, edit and submit, so an item's
+ * need, reservation, RFQ and PO sit on one line): the first repeat, with the line it repeats; null when none
+ */
+export const repeatedLine = (lines: { lineNo: number; itemId: string; specification: string | null }[]): { lineNo: number; repeats: number } | null => {
+  const first = new Map<string, number>();
+  for (const l of lines) {
+    const key = `${l.itemId}|${specificationKey(l.specification)}`;
+    const seen = first.get(key);
+    if (seen !== undefined) return { lineNo: l.lineNo, repeats: seen };
+    first.set(key, l.lineNo);
+  }
+  return null;
+};
+
+export const assertNoRepeatedLine = (lines: { lineNo: number; itemId: string; specification: string | null }[]): void => {
+  const r = repeatedLine(lines);
+  if (r) throw new DomainError(`Line ${r.lineNo} repeats line ${r.repeats} (same item and specification): change the quantity there instead`, 422);
+};
+
+/**
+ * A rejected line waiting for its requester (the current app's isRejectedOpen): rejected, not accepted, on an MR still
+ * open (approved). It needs nothing either way; accepting it only says the requester has seen it
+ */
+export const rejectionOpen = (line: { decision: LineDecision; rejectionAcceptedAt: Date | string | null }, mrStatus: string): boolean =>
+  mrStatus === 'approved' && line.decision === 'rejected' && !line.rejectionAcceptedAt;
+
+/**
+ * The lines whose rejection the requester accepts (the current app's "Accept rejection", 2026-10-23): on an approved,
+ * open MR (a wholly rejected MR is edited and submitted again instead), each a rejected line not accepted yet, once
+ */
+export const checkAcceptRejection = (
+  mr: { number: string; status: string; lines: { id: string; lineNo: number; itemName: string; decision: LineDecision; rejectionAcceptedAt: Date | string | null }[] },
+  lineIds: unknown,
+) => {
+  if (mr.status !== 'approved') {
+    throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: a rejection is accepted on an approved, open MR (a rejected MR is edited and submitted again)`, 409);
+  }
+  if (!Array.isArray(lineIds) || lineIds.length === 0) throw new DomainError('Choose the rejected lines to accept', 422);
+  const byId = new Map(mr.lines.map((l) => [l.id, l]));
+  const chosen: typeof mr.lines = [];
+  for (const id of lineIds) {
+    const line = byId.get(String(id));
+    if (!line) throw new DomainError(`A line is not on ${mr.number}`, 422);
+    if (chosen.includes(line)) throw new DomainError(`Line ${line.lineNo} is given twice`, 422);
+    if (!rejectionOpen(line, mr.status)) throw new DomainError(`Line ${line.lineNo} (${line.itemName}) is not a rejected line waiting for you`, 409);
+    chosen.push(line);
+  }
+  return chosen;
 };
