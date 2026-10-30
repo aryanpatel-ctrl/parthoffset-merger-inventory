@@ -243,7 +243,7 @@ export const poFacts = (po) => ({
   source: po.source?.kind || null, interState: !!po.isInterState, transport: po.modeOfTransport || null,
   lines: (po.items || []).map((l) => ({
     item: l.itemName, qty: l.quantity, unit: l.unit, factor: l.conversionFactor, rate: l.rate, gstPercent: l.gstPercent,
-    taxable: l.taxableAmount, cgst: l.cgstAmount, sgst: l.sgstAmount, igst: l.igstAmount, total: l.totalAmount,
+    taxable: l.taxableAmount, cgst: l.cgstAmount, sgst: l.sgstAmount, igst: l.igstAmount, total: l.amount,
   })),
   taxable: po.taxableAmount, cgst: po.cgstAmount, sgst: po.sgstAmount, igst: po.igstAmount, gst: po.totalGstAmount,
   charges: { freight: po.freightCharges || 0, packing: po.packingCharges || 0, other: po.otherCharges || 0 }, total: po.totalAmount,
