@@ -105,7 +105,12 @@ export class BatchService {
       changed = true;
       records = await this.records(ctx, companyId, keys);
     }
-    return changed ? this.records(ctx, companyId, keys) : records;
+    const out = changed ? await this.records(ctx, companyId, keys) : records;
+    // The batches' state holds until the posting is saved: a retest deciding one of them waits for it (or the posting
+    // waits for the retest and sees its decision)
+    const roots = [...new Set([...out.values()].map((r) => r.rootId))].sort();
+    if (roots.length) await ctx.tx.execute(sql`select id from stock_batches where id in ${roots} order by id for share`);
+    return roots.length ? this.records(ctx, companyId, keys) : out;
   }
 
   /** A batch's own expiry date and status changed (a retest or an extension), with its change document */

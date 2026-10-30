@@ -206,6 +206,26 @@ describe('retest and extend expiry', () => {
     expect(kept.materialDocument?.movements.map((m) => [m.batch, m.stockType, m.quantity, m.expiryDate])).toEqual([[`QC-${grn.number}`, 'blocked', -300, inDays(90)], ['MILL-77', 'unrestricted', 300, inDays(90)]]);
   });
 
+  test('a retest that fails and an issue at the same moment: the issue comes before the block or is refused, never after it', async () => {
+    await opening('C-1', 10, inDays(30));
+    const mr = await jobMr(6);
+    for (let round = 0; round < 3; round += 1) {
+      const [issued, failed] = await Promise.allSettled([
+        s.inT(async (ctx) => app.get(MrService).issue(ctx, { mrId: mr.id, lineId: mr.lines[0].id, storageLocationId: s.t.store, batch: 'C-1', quantity: 2 }, await s.who('ravi')), 'ravi'),
+        retest({ batch: 'C-1', result: 'fail', notes: 'skin formed on the ink' }),
+      ]);
+      expect(failed.status).toBe('fulfilled');
+      const blocked = (await lots()).filter((l) => l[2] === 'blocked').reduce((t, l) => t + (l[3] as number), 0);
+      const unrestricted = (await lots()).filter((l) => l[2] === 'unrestricted').reduce((t, l) => t + (l[3] as number), 0);
+      if (issued.status === 'rejected') expect((issued.reason as Error).message).toMatch(/failed its retest: it is blocked|Not enough stock/);
+      expect(unrestricted).toBe(0);
+      expect(blocked + (await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0].issuedQty).toBe(10);
+      await retest({ batch: 'C-1', result: 'pass', newExpiryDate: inDays(30), notes: 'retested, in spec' });
+      await post({ lines: [{ movementType: 'transfer', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', stockType: 'blocked', quantity: blocked, toStockType: 'unrestricted' }] });
+    }
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
   test('through the API: the batches with their expiry and stock by the caller\'s plants; a retest by the QC inspector', async () => {
     await opening('C-1', 10, inDays(-1));
     const token = s.t.users.qadir.token;
