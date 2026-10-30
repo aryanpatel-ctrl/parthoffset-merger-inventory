@@ -1,0 +1,137 @@
+import { Injectable } from '@nestjs/common';
+import { and, eq, sql } from 'drizzle-orm';
+import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
+import { isSecret } from '../../core/links/secrets';
+import { Ctx, DbService } from '../../db/db.service';
+import { companies, rfqSupplierLinks, suppliers, tenants } from '../../db/schema';
+import { chargesGst } from './domain/landed-cost';
+import { PAYMENT_TERMS } from './domain/payment-terms';
+import { localToday } from './domain/posting-date';
+import { checkLinkDecline, checkLinkQuote, LinkQuoteInput, linkUsable, pageState } from './domain/quote-rules';
+import { QuoteLinkService } from './quote-link.service';
+import { RFQ, RfqService } from './rfq.service';
+
+/** Business events for the buyer's alert (the current app's buyer email when a supplier answers on its link) */
+export const RFQ_SUPPLIER_QUOTED = 'RFQ.supplier_quoted';
+export const RFQ_SUPPLIER_DECLINED = 'RFQ.supplier_declined';
+
+// One answer for a wrong, unknown, expired, withdrawn or replaced link, and for an RFQ that no longer takes quotes
+const NOT_VALID = 'This quotation link is not valid: it may have been replaced by a newer one. Please contact the buyer.';
+const DEADLINE_PASSED = 'The deadline for this RFQ has passed: your quote can no longer be sent or changed. Please contact the buyer if you still want to quote.';
+
+type Link = typeof rfqSupplierLinks.$inferSelect;
+type Rfq = Awaited<ReturnType<RfqService['get']>>;
+
+/**
+ * A supplier's quote page (public: no sign-in; the link is the key), as the current app's quotation link: the link
+ * names the company and carries a token whose SHA-256 is looked up. The supplier sees our company, the RFQ's number,
+ * deadline, lines and our payment terms (locked), and its own quote, never another supplier's or anything internal
+ * (the MR, the landed values, a removal's reason). It quotes (a second quote is its revision) or declines with a
+ * reason, through the RFQ's own rules, until the deadline; after it the page is read-only. No device lock: a
+ * supplier's staff may share the link.
+ */
+@Injectable()
+export class SupplierQuotePageService {
+  constructor(
+    private readonly db: DbService,
+    private readonly rfqs: RfqService,
+    private readonly links: QuoteLinkService,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  /**
+   * Runs `work` for the link's company, link and RFQ (one transaction), or refuses the link. `write`: the RFQ's
+   * document row is locked first, so the buyer's steps (withdraw, send again, send for review) and this one take turns
+   */
+  private async forLink<T>(company: string, rawToken: string, work: (ctx: Ctx, link: Link, rfq: Rfq) => Promise<T>, write = false): Promise<T> {
+    if (!isSecret(rawToken) || typeof company !== 'string' || company.length > 50) throw new DomainError(NOT_VALID, 404);
+    const [tenant] = await this.db.db.select({ id: tenants.id }).from(tenants).where(and(eq(tenants.code, company), eq(tenants.status, 1))).limit(1);
+    if (!tenant) throw new DomainError(NOT_VALID, 404);
+    return this.db.inContext({ tenantId: tenant.id }, async (ctx) => {
+      const found = await this.links.byToken(ctx, rawToken);
+      if (!found) throw new DomainError(NOT_VALID, 404);
+      if (write) await ctx.tx.execute(sql`select id from documents where id = ${found.rfqId} for update`);
+      const link = write ? ((await this.links.byToken(ctx, rawToken)) as Link) : found;
+      const rfq = await this.rfqs.get(ctx, link.rfqId);
+      const supplier = rfq.suppliers.find((s) => s.supplierId === link.supplierId);
+      if (!linkUsable(link, rfq.status, supplier?.status ?? null, new Date())) throw new DomainError(NOT_VALID, 404);
+      return work(ctx, link, rfq);
+    });
+  }
+
+  private async today(ctx: Ctx, rfq: Rfq) {
+    const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
+    return localToday(c.timeZone);
+  }
+
+  /** The page (the first visit through a link is recorded: the only thing reading writes) */
+  async view(company: string, rawToken: string) {
+    return this.forLink(company, rawToken, async (ctx, link, rfq) => {
+      await this.links.opened(ctx, link.id);
+      return this.page(ctx, link, rfq);
+    });
+  }
+
+  /** The supplier's quote, or its revision, recorded by the RFQ's own rules as coming from its link */
+  async quote(company: string, rawToken: string, input: LinkQuoteInput) {
+    return this.forLink(company, rawToken, async (ctx, link, rfq) => {
+      const today = await this.today(ctx, rfq);
+      if (pageState(rfq.quoteDeadline as string, today) !== 'open') throw new DomainError(DEADLINE_PASSED, 409);
+      const { contactName, ...quote } = checkLinkQuote(input || {}, rfq.lines.map((l) => l.id), today);
+      const after = await this.rfqs.recordQuote(ctx, rfq.id, { supplierId: link.supplierId, ...quote }, undefined, { linkId: link.id, contactName });
+      const q = after.quotes.find((x) => x.supplierId === link.supplierId && x.status === 'current') as Rfq['quotes'][number];
+      const supplier = after.suppliers.find((s) => s.supplierId === link.supplierId) as Rfq['suppliers'][number];
+      await this.links.opened(ctx, link.id);
+      await this.outbox.publish(ctx, {
+        type: RFQ_SUPPLIER_QUOTED, docType: RFQ, docId: rfq.id,
+        payload: { number: rfq.number, supplierId: link.supplierId, supplierName: supplier.name, quoteNumber: q.number, revision: q.revision, totalAmount: q.totalAmount, contactName, notifyInternal: true, confirmTo: link.email },
+      });
+      return this.page(ctx, link, after);
+    }, true);
+  }
+
+  /** The supplier can't quote: its reason (refused once it has sent a quote, as the RFQ's own decline) */
+  async decline(company: string, rawToken: string, input: { reason?: unknown; contactName?: unknown }) {
+    return this.forLink(company, rawToken, async (ctx, link, rfq) => {
+      if (pageState(rfq.quoteDeadline as string, await this.today(ctx, rfq)) !== 'open') throw new DomainError(DEADLINE_PASSED, 409);
+      const { reason, contactName } = checkLinkDecline(input || {});
+      const supplier = rfq.suppliers.find((s) => s.supplierId === link.supplierId) as Rfq['suppliers'][number];
+      if (supplier.response === 'quoted') throw new DomainError('You have already sent a quote: you can revise it, or ask the buyer to remove it', 409);
+      const after = await this.rfqs.declineQuote(ctx, rfq.id, link.supplierId, reason);
+      await this.links.opened(ctx, link.id);
+      await this.outbox.publish(ctx, { type: RFQ_SUPPLIER_DECLINED, docType: RFQ, docId: rfq.id, payload: { number: rfq.number, supplierId: link.supplierId, supplierName: supplier.name, reason, contactName, notifyInternal: true } });
+      return this.page(ctx, link, after);
+    }, true);
+  }
+
+  /** What the supplier sees: our company, the RFQ (lines in the unit it quotes in, our terms locked), its own answer and quote */
+  private async page(ctx: Ctx, link: Link, rfq: Rfq) {
+    const [company] = await ctx.tx.select({ name: companies.name, legalName: companies.legalName, gstin: companies.gstin, stateCode: companies.stateCode }).from(companies).where(eq(companies.id, rfq.companyId));
+    const [s] = await ctx.tx.select({ name: suppliers.name, registration: suppliers.gstRegistrationType, stateCode: suppliers.stateCode, country: suppliers.country }).from(suppliers).where(eq(suppliers.id, link.supplierId));
+    const state = pageState(rfq.quoteDeadline as string, await this.today(ctx, rfq));
+    const answer = rfq.suppliers.find((x) => x.supplierId === link.supplierId) as Rfq['suppliers'][number];
+    const q = rfq.quotes.find((x) => x.supplierId === link.supplierId && x.status === 'current');
+    return {
+      state, stateMessage: state === 'open' ? null : DEADLINE_PASSED, canSubmit: state === 'open', canDecline: state === 'open' && answer.response !== 'quoted',
+      company: { name: company.name, legalName: company.legalName, gstin: company.gstin },
+      supplier: { name: s.name },
+      rfq: {
+        number: rfq.number, quoteDeadline: rfq.quoteDeadline, deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays,
+        // Ours: the supplier quotes on them and can't change them
+        paymentTerms: rfq.paymentTerms, paymentTermsLabel: PAYMENT_TERMS.find((p) => p.value === rfq.paymentTerms)?.label ?? null, paymentTermsLocked: true,
+        lines: rfq.lines.map((l) => ({ rfqLineId: l.id, lineNo: l.lineNo, itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom })),
+      },
+      // How its GST will be worked out (a supplier that may not charge GST quotes at 0%)
+      gst: { chargesGst: chargesGst(s.registration), isInterState: s.country !== 'India' || (!!company.stateCode && !!s.stateCode && company.stateCode !== s.stateCode) },
+      response: { status: answer.response, declineReason: answer.response === 'declined' ? answer.declineReason : null },
+      quote: q ? {
+        number: q.number, revision: q.revision, source: q.source, contactName: q.contactName, submittedAt: q.createdAt, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
+        discountPercent: q.discountPercent, freightCharges: q.freightCharges, packingCharges: q.packingCharges, otherCharges: q.otherCharges,
+        taxableAmount: q.taxableAmount, cgstAmount: q.cgstAmount, sgstAmount: q.sgstAmount, igstAmount: q.igstAmount, totalAmount: q.totalAmount,
+        lines: q.lines.map((l) => ({ rfqLineId: l.rfqLineId, quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: l.discountPercent, deliveryDays: l.deliveryDays, taxableAmount: l.taxableAmount, gstAmount: l.gstAmount, amount: l.amount })),
+      } : null,
+      link: { expiresAt: link.expiresAt },
+    };
+  }
+}

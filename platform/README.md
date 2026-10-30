@@ -110,9 +110,26 @@ Money and RFQs built: the GST engine ported line for line from the current app a
 documents (same rupees and paise). RFQs made from MR lines sent for RFQ (never more than still needed; the MR's "to
 RFQ" counts open RFQs, so a need is never asked twice); one set of payment terms per RFQ, copied into each quote;
 sent with suppliers, terms and a deadline; suppliers added (a new deadline when it passed), withdrawn, added back;
-quotes in any of the item's units (never more than asked), IGST for another state, CGST + SGST for ours, revisions
-kept, removed with a reason, declines; compared per stock unit, cheapest first; sent for quotation review (no more
-quotes after); cancelled RFQs give the need back.
+quotes in the unit the RFQ line asks in (never more than asked), IGST for another state, CGST + SGST for ours, GST 0%
+from a supplier that may not charge it, revisions kept, removed with a reason, declines; sent for quotation review
+(no more quotes after); cancelled RFQs give the need back.
+
+Supplier quote page built (owner decisions 2026-10-30): sent, each invited supplier gets one quote link (a supplier
+added later too), kept only as a SHA-256 hash; the raw link is in the sender's answer and the mailer's event
+(RFQ.quote_link: no email is sent here). It works until the quote deadline plus setting rfq.quote_link_grace_days
+(30), and only while the RFQ waits for quotes: a withdrawn supplier's link stops (RFQ.supplier_withdrawn, never the
+reason), the buyer may send it again (rfq_send; the earlier one stops), in quotation review it answers 404 until sent
+back, and cancelled or closed every link stops for good. The page (/api/public/supplier-quote/<company>/<token>, no
+device lock) shows our company, the RFQ's number, deadline and lines in the unit asked, our payment terms locked and
+the supplier's own quote, nothing of another supplier or internal; the supplier answers every line (quoted or not
+available), a rate above 0 and delivery days, valid up to a year, recorded through the RFQ's own rules as from the
+link (source supplier_link; a second quote is its revision), or declines with a reason (not once it has quoted);
+after the deadline the page is read-only; a wrong, expired, withdrawn or replaced link gets the same 404. Every quote
+is a document QT-{YYYY}-{####} made from the RFQ; its revisions keep the number, a removed quote is done (the next one
+is a new number). Each quote keeps its landed value as recorded (taxable + its charges by taxable value + GST that
+can't be claimed back: stock.gst_input_credit and the supplier's registration); the comparison and the review order
+offers on landed cost per stock unit (taxable, then the name, break a tie), and mark per supplier complete (every
+line for all it asks) and lowest (cheapest landed among complete quotes, once two are in).
 
 Quotation review and POs built: the review (CS) opens with the RFQ's last step, its comparison frozen; only a
 reviewer chooses (the one who sent it needs the "_own" right), per line, one supplier or split, never beyond what

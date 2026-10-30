@@ -1,12 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth, RequirePermission } from '../auth/auth.guard';
+import { Auth, Public, RequirePermission } from '../auth/auth.guard';
+import { LinkQuoteInput } from './domain/quote-rules';
 import { QuotationReviewService } from './quotation-review.service';
 import { QuoteInput, RfqInput, RfqService } from './rfq.service';
+import { SupplierQuotePageService } from './supplier-quote-page.service';
 
-/** RFQs: make from MR lines, send, suppliers, quotes, the comparison, send for quotation review, cancel */
+/** RFQs: make from MR lines, send (a quote link per supplier), suppliers, quotes, the comparison, send for quotation review, cancel */
 @Controller('admin/rfqs')
 export class RfqController {
   constructor(
@@ -69,6 +71,13 @@ export class RfqController {
     return ok('Supplier added', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_send'); return this.rfqs.addSupplier(ctx, id, body?.supplierId, body?.newDeadline); }));
   }
 
+  /** The supplier's quote link sent again: a new one, the earlier one stopped */
+  @Post(':id/suppliers/:supplierId/resend-link')
+  @RequirePermission('rfq_send')
+  async resendLink(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('supplierId', ParseUUIDPipe) supplierId: string) {
+    return ok('Quote link sent again', await this.run(who, (ctx) => this.rfqs.resendLink(ctx, id, supplierId, who)));
+  }
+
   @Post(':id/suppliers/:supplierId/withdraw')
   @RequirePermission('rfq_send')
   async withdraw(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('supplierId', ParseUUIDPipe) supplierId: string, @Body() body: { reason?: string }) {
@@ -104,5 +113,31 @@ export class RfqController {
   @RequirePermission('rfq_create')
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('RFQ cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_create'); return this.rfqs.cancel(ctx, id, body?.reason || ''); }));
+  }
+}
+
+/** A supplier's quote page (no sign-in: the link is the key; the company's code in the path) */
+@Controller('api/public/supplier-quote')
+export class PublicSupplierQuoteController {
+  constructor(private readonly pages: SupplierQuotePageService) {}
+
+  @Public()
+  @Get(':company/:token')
+  async view(@Param('company') company: string, @Param('token') token: string) {
+    return ok('Request for quotation', await this.pages.view(company, token));
+  }
+
+  @Public()
+  @Post(':company/:token/quote')
+  @HttpCode(200)
+  async quote(@Param('company') company: string, @Param('token') token: string, @Body() body: LinkQuoteInput) {
+    return ok('Thank you: your quote has been sent', await this.pages.quote(company, token, body || {}));
+  }
+
+  @Public()
+  @Post(':company/:token/decline')
+  @HttpCode(200)
+  async decline(@Param('company') company: string, @Param('token') token: string, @Body() body: { reason?: unknown; contactName?: unknown }) {
+    return ok('Thank you for letting us know', await this.pages.decline(company, token, body || {}));
   }
 }

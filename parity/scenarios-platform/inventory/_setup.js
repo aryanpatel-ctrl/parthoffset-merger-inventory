@@ -27,6 +27,12 @@
  *   - quotation review (CS) facts from the frozen comparison, its awards and the RFQ's quotes; its version = how many
  *     times the RFQ was sent for review (a review sent back is closed, the next one is a new review document)
  *   - quote revisions counted from 0 (the platform's revision 1 is the current app's revision 0)
+ *   - a quote's number is its quote document's (QT-{YYYY}-{####}, kept by its revisions), its landed total the one
+ *     kept with it; where it came from: source supplier_link → 'vendor_link', buyer → 'manual'
+ *   - the supplier's quotation link: the one the RFQ's send answered with (the platform keeps only its hash, so the
+ *     link can't be fetched again as the current app's GET /:id/suppliers/:entry/link does); its page and quote at
+ *     /api/public/supplier-quote/<company>/<token>, lines by RFQ line id (the current app: by line index)
+ *   - a review's per-supplier landed total, complete and lowest from its frozen comparison
  * Steps the platform does not have are recorded as { notOnPlatform: why }.
  */
 import { idOf, rowsOf } from '../../lib/client.js';
@@ -302,11 +308,18 @@ export const rfqBody = (mr, lines, suppliers, extra = {}) => ({
 });
 export const rfqPath = (rfq) => `/rfqs/${idOf(rfq.id || rfq)}`;
 
-/** An RFQ made and sent (the platform sends nothing itself: the buyer shares it) */
+/** An RFQ made and sent (the platform sends nothing itself: the links go to the mailer and come back to the buyer) */
 export const sentRfq = async (t, mr, lines, suppliers, extra = {}) => {
   const rfq = await t.api.ok.post('/rfqs', rfqBody(mr, lines, suppliers, extra));
   await t.api.ok.post(`${rfqPath(rfq)}/send`);
   return t.api.ok.get(rfqPath(rfq));
+};
+
+/** A supplier's quotation link from a send's answer: the public page's path for it on the site (not signed in) */
+export const supplierLinkPath = (sent, supplier) => {
+  const link = sent.body.data.links.find((l) => l.supplierId === supplier.id);
+  const [company, token] = link.linkPath.split('/').slice(-2);
+  return `/api/public/supplier-quote/${company}/${token}`;
 };
 
 /** A quote as the purchase team enters it: lines [{ itemName, quotedQty, unit, rate, gstPercent, deliveryDays? }] */
@@ -337,14 +350,17 @@ export const quoteOk = async (t, rfq, supplier, lines, extra = {}) => {
 const gstOfQuote = (q) => r2(q.cgstAmount + q.sgstAmount + q.igstAmount);
 
 /**
- * The money of a quote as the platform priced it (no quote numbers, no landed total on a quote). Revisions: the
+ * The money of a quote as the platform priced it, its number and the landed total kept with it. Revisions: the
  * platform counts the first quote as revision 1, the current app as revision 0 (shown here from 0)
  */
 export const quoteFacts = (q) => ({
-  quote: null, interState: !!q.isInterState, terms: q.paymentTerms || null, revision: q.revision - 1,
+  quote: q.number, interState: !!q.isInterState, terms: q.paymentTerms || null, revision: q.revision - 1,
   lines: q.lines.map((l) => ({ item: l.itemName, qty: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxable: l.taxableAmount, gst: l.gstAmount, total: l.amount })),
-  taxable: q.taxableAmount, gst: gstOfQuote(q), charges: r2(q.totalAmount - q.taxableAmount - gstOfQuote(q)), total: q.totalAmount, landed: null,
+  taxable: q.taxableAmount, gst: gstOfQuote(q), charges: r2(q.totalAmount - q.taxableAmount - gstOfQuote(q)), total: q.totalAmount, landed: q.landedAmount,
 });
+
+/** Where a quote came from, in the current app's words */
+export const viaOf = (q) => (q.source === 'supplier_link' ? 'vendor_link' : 'manual');
 
 const reviewsOf = async (t, rfqId) => (await t.api.ok.get(`/documents/${rfqId}/flow`)).flow
   .filter((f) => f.docType === 'QR').sort((a, b) => String(a.number).localeCompare(String(b.number)));
@@ -389,7 +405,10 @@ const reviewHistory = async (t, rfqId, upTo) => {
   return out;
 };
 
-/** The frozen comparison of a review: per line every quote, per supplier its quote's totals (sorted by supplier) */
+/**
+ * The frozen comparison of a review: per line every quote, per supplier its quote's totals, landed total, complete
+ * and lowest (sorted by supplier)
+ */
 export const csFacts = async (t, review) => {
   const cs = await t.api.ok.get(csPath(review));
   const rfq = await t.api.ok.get(rfqPath(cs.rfqId));
@@ -397,7 +416,6 @@ export const csFacts = async (t, review) => {
   const version = cs.version;
   const quotes = new Map(rfq.quotes.map((q) => [q.id, q]));
   const names = new Map(rfq.suppliers.map((s) => [s.supplierId, s.name]));
-  const offered = [...new Set(cs.comparison.lines.flatMap((l) => l.offers.map((o) => o.quoteId)))].map((id) => quotes.get(id));
   return {
     cs: cs.number, status: cs.status, version, split: cs.comparison.lines.some((l) => cs.awards.filter((a) => a.rfqLineId === l.rfqLineId).length > 1),
     selected: [...new Set(cs.awards.map((a) => names.get(a.supplierId)))].sort(),
@@ -411,9 +429,9 @@ export const csFacts = async (t, review) => {
         })).sort((a, b) => a.supplier.localeCompare(b.supplier)),
       };
     }),
-    suppliers: offered.map((q) => ({
-      supplier: q.supplierName, taxable: q.taxableAmount, gst: gstOfQuote(q), charges: r2(q.totalAmount - q.taxableAmount - gstOfQuote(q)), total: q.totalAmount,
-      landed: null, complete: null, lowest: null, terms: q.paymentTerms || null,
+    suppliers: cs.comparison.suppliers.map((x) => ({
+      supplier: x.supplierName, taxable: x.taxableAmount, gst: x.gstAmount, charges: x.charges, total: x.totalAmount,
+      landed: x.landedAmount, complete: x.complete, lowest: x.lowest, terms: x.paymentTerms || null,
     })).sort((a, b) => a.supplier.localeCompare(b.supplier)),
     history: await reviewHistory(t, cs.rfqId, cs.id),
   };

@@ -134,7 +134,7 @@ export class QuotationReviewService {
     }
     await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });
     await ctx.tx.update(quotationReviews).set({ sentForPoAt: new Date(), sentForPoBy: actor.userId }).where(eq(quotationReviews.id, reviewId));
-    await this.docs.transition(ctx, { id: rfq.id, action: 'close' });
+    await this.rfqs.close(ctx, rfq.id);
     return { review: await this.get(ctx, reviewId), poIds };
   }
 

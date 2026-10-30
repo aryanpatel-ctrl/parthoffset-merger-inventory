@@ -1,13 +1,13 @@
 /**
  * Platform version of scenarios/inventory/03: RFQ from the MR lines sent for RFQ, the paper asked by the Ream (the MR
- * counts it in Sheets), our payment terms on the RFQ, sent; quotes from a supplier in our state, one in another
- * state and an unregistered one; a correction and the supplier's own revision; a quote removed with a reason; sent
- * for Quotation Review. The platform has no supplier quotation link (the supplier's revision is entered by the
- * purchase team, as a new revision) and no correction in place (a correction is a new revision too).
+ * counts it in Sheets), our payment terms on the RFQ, sent (a quotation link per supplier); quotes from a supplier in
+ * our state, one in another state and an unregistered one; a correction and the supplier's own revision through its
+ * link; a quote removed with a reason; sent for Quotation Review. The platform has no correction in place (a
+ * correction is a new revision of the same quote, its number kept).
  */
 import {
   PAPER, masters, mrSentForRfq, paperRfqLine, rfqBody, rfqPath, quoteOk, recordQuote, currentQuote, quoteFacts, rfqFacts,
-  planOf, planLine, sendForReview, csFacts, waitingRows, negatives, answer, absent,
+  planOf, planLine, sendForReview, csFacts, waitingRows, negatives, answer, supplierLinkPath, viaOf, day,
 } from './_setup.js';
 
 export const title = 'RFQ: paper in Ream, payment terms, 3 quotations (CGST+SGST / IGST / no GST), correction, supplier revision, removal, send for review';
@@ -59,12 +59,18 @@ export const run = async (t) => {
   // The correction (rate given on the phone): a new revision on the platform
   const fixed = await recordQuote(t, rfq, outside, line(1925, { deliveryDays: 4 }));
   const corrected = currentQuote(await t.api.ok.get(R), outside);
-  // The supplier's own revision: no supplier link on the platform; the purchase team enters it (another revision)
-  const revised = await recordQuote(t, rfq, outside, [{ itemName: PAPER, quotedQty: 4, unit: 'Ream', rate: 1900, gstPercent: 12, deliveryDays: 6 }]);
+  // The supplier's own revision through its link (the one the send answered with); it asks for advance payment: our terms stay
+  const link = supplierLinkPath(sent, outside);
+  const page = await t.site.get(link);
+  const revised = await t.site.post(`${link}/quote`, {
+    validUntil: day(20), contactName: 'Sales desk', paymentTerms: 'advance',
+    lines: [{ rfqLineId: rfq.lines[0].id, quantity: 4, rate: 1900, gstPercent: 12, deliveryDays: 6 }],
+  });
   const afterRevision = currentQuote(await t.api.ok.get(R), outside);
   t.fact('correction', { answer: answer(fixed), quote: quoteFacts(corrected) });
   t.fact('supplierLink', {
-    page: absent('no supplier quotation link'), revise: answer(revised), quote: quoteFacts(afterRevision), via: null,
+    page: { status: page.status, state: page.body?.data?.state ?? null, canSubmit: page.body?.data?.canSubmit ?? null, terms: page.body?.data?.rfq?.paymentTerms ?? null, termsLabel: page.body?.data?.rfq?.paymentTermsLabel ?? null },
+    revise: answer(revised), quote: quoteFacts(afterRevision), via: viaOf(afterRevision),
   });
   t.check('the supplier\'s revision keeps our payment terms', afterRevision.paymentTerms, 'net_45');
 
