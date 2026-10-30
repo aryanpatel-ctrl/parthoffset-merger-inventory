@@ -77,6 +77,7 @@ const main = async () => {
     target.stop();
   }
   const file = path.join(here, 'results', `${target.name}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ target: target.name, ranAt: new Date().toISOString(), scenarios: results }, null, 1));
   const failed = results.filter((r) => r.error || r.checks.some((c) => !c.ok));
   console.log(`\n${results.length} scenarios, ${failed.length} failed → ${path.relative(process.cwd(), file)}`);
