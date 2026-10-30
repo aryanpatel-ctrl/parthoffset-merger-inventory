@@ -3,7 +3,8 @@
  * clash; an order's figures from its product, its batches adding up to its quantity, its dates; a rate or GSM change
  * recorded on the product (new orders only); completed → its SOB; a cancelled order goes nowhere; nothing cancelled
  * or reopened while a document made from it is open; the SOB's process checked against the production options; an
- * SOB completed → its ArtWork (hook); Update Quantity with batches (hook, event); no edits once a Job Card is open.
+ * SOB completed → its ArtWork (the ArtWork module's hook); Update Quantity with batches (hook, event); no edits once a
+ * Job Card is open.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -41,8 +42,6 @@ let t: {
 };
 const sobsCompleted: SobCompleted[] = [];
 const quantityChanges: QuantityChange[] = [];
-/** When set, the ArtWork stand-in made on SOB completion (an open document made from the SOB) */
-let makeArtwork = false;
 
 const gstin = (first14: string) => first14 + gstinCheckChar(first14);
 const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
@@ -62,15 +61,10 @@ beforeAll(async () => {
   owner = new Pool({ connectionString: inject('ownerUrl') });
   db = app.get(DbService);
   const types = app.get(DocumentTypeRegistry);
-  // Stand-ins for the documents later modules make: an ArtWork from an SOB, a Job Card on an order
-  if (!types.has('TAW')) types.register({ type: 'TAW', label: 'ArtWork', numberPattern: 'TAW-{#}', lifecycle: defineLifecycle({ initial: 'pending', closed: ['cancelled'], actions: { cancel: { from: ['pending'], to: 'cancelled' } } }) });
+  // A stand-in for the document a later module makes: a Job Card on an order
   if (!types.has('JC')) types.register({ type: 'JC', label: 'Job Card', numberPattern: 'JC-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
   const hooks = app.get(OrderFlowHooks);
-  hooks.onSobCompleted(async (ctx, e) => {
-    sobsCompleted.push(e);
-    const sob = await app.get(SobService).get(ctx, e.sobId);
-    if (makeArtwork) await app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'TAW', companyId: sob.companyId, plantId: sob.plantId, from: { id: e.sobId, relation: 'designed_as' } });
-  });
+  hooks.onSobCompleted(async (_ctx, e) => { sobsCompleted.push(e); });
   hooks.onQuantityChanged(async (_ctx, e) => { quantityChanges.push(e); });
 });
 afterAll(async () => { await app.close(); await owner.end(); });
@@ -79,7 +73,6 @@ beforeEach(async () => {
   await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
   sobsCompleted.length = 0;
   quantityChanges.length = 0;
-  makeArtwork = false;
   const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('parth', 'Parth Offset') returning id`)).rows;
   const made = await db.inContext({ tenantId }, async (ctx) => {
     const org = app.get(OrgService);
@@ -239,13 +232,12 @@ describe('sales order bookings', () => {
     const history = await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update' order by seq`, [sob.id]);
     expect(history.rows.map((r) => [r.changes.map((c: { field: string }) => c.field).sort(), r.reason])).toEqual([[['front', 'processSide'], null], [['back', 'bindingId', 'boxStyle', 'dieCut', 'sizeInMm'], 'as the client\'s spec sheet']]);
 
-    makeArtwork = true;
     const completed = await inT((ctx) => flow().completeSob(ctx, sob.id));
     expect([completed.status, completed.completedAt !== null]).toEqual(['complete', true]);
     expect(sobsCompleted).toEqual([{ sobId: sob.id, sobNumber: 'SOB-1', orderId: sob.orderId, orderNumber: 'OR-1' }]);
-    // The ArtWork is open: the SOB can't go back to pending nor be cancelled until it is dealt with
-    expect(await refusal(inT((ctx) => sobs().reopen(ctx, sob.id)))).toBe("Can't reopen SOB-1: TAW-1 (pending) is still open. Deal with it first.");
-    expect(await refusal(inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled')))).toBe("Can't cancel SOB-1: TAW-1 (pending) is still open. Deal with it first.");
+    // Its ArtWork is made and open: the SOB can't go back to pending nor be cancelled until it is dealt with
+    expect(await refusal(inT((ctx) => sobs().reopen(ctx, sob.id)))).toBe("Can't reopen SOB-1: A-1 (pending) is still open. Deal with it first.");
+    expect(await refusal(inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled')))).toBe("Can't cancel SOB-1: A-1 (pending) is still open. Deal with it first.");
   });
 
   test('Update Quantity: a reason; one batch takes the new quantity, several are each given and add up to it; the documents made from the order follow (hook) and it is announced (event)', async () => {

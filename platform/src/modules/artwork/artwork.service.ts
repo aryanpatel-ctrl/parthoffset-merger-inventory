@@ -1,0 +1,390 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
+import { paged, parsePaging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { diff } from '../../core/audit/diff';
+import { DocumentTypeRegistry } from '../../core/documents/document-types';
+import { DocumentService } from '../../core/documents/documents.service';
+import { nextStatus } from '../../core/documents/lifecycle';
+import { DomainError } from '../../core/domain-error';
+import { OutboxService } from '../../core/events/outbox.service';
+import { SettingsService } from '../../core/settings/settings.service';
+import { Ctx } from '../../db/db.service';
+import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, products, tenants, users } from '../../db/schema';
+import { idOf, optionalText } from '../masters/domain/fields';
+import { ClientsService } from '../masters/clients.service';
+import { SobService } from '../sales/sob.service';
+import { checkDesign, checkNvz, checkReminder, checkRevisions, emailOf, hasDesign, MAX_REMINDERS, nextVersion, recipientsOf, TokenKind } from './domain/artwork-rules';
+import { linkPathOf, newSecret } from './domain/tokens';
+
+export const AW = 'AW';
+export const ARTWORK_LINK_DAYS = 'artwork.link_valid_days';
+/** Business events a mailer sends from (the raw links are only in these and in the sender's answer) */
+export const AW_SEND_LINK = 'AW.send_link';
+export const AW_REMINDER = 'AW.reminder';
+export const AW_DECISION = 'AW.decision';
+
+export interface ArtworkInput {
+  clientArtworkNumber?: string | null;
+  nvz?: string[];
+  otherNvz?: string | null;
+  extraNotes?: string | null;
+  comment?: string | null;
+  correctionRevisions?: unknown[];
+  artworkEmail?: string | null;
+  viewerEmails?: string[];
+  designerId?: string | null;
+  reason?: string;
+}
+
+export interface DesignInput { driveLinks?: unknown; pages?: unknown; imageUrl?: unknown }
+export interface SendInput extends DesignInput { attachmentRequired?: boolean; artworkEmail?: string | null; viewerEmails?: string[]; designerId?: string | null }
+export interface InternalApprovalInput extends DesignInput { note?: string | null }
+
+const FIELDS = ['clientArtworkNumber', 'nvz', 'otherNvz', 'extraNotes', 'comment', 'correctionRevisions', 'artworkEmail', 'viewerEmails', 'designerId'] as const;
+const label = (s: string) => s.replace(/_/g, ' ');
+
+/** What a link sent now is: who, which kind, where (raw token inside), until when */
+export interface SentLink { email: string; kind: TokenKind; linkPath: string; expiresAt: string }
+
+/**
+ * ArtWorks (doc type AW, A-{#} as the current app): the design approval of one SOB, made when the SOB is completed
+ * (the order flow's hook), one open per SOB. The design goes out to the client as a version (Google Drive links, page
+ * images), one link per recipient; the client decides on the latest one through the public approval page (see
+ * ArtworkApprovalService), or we approve the final revision ourselves; a link withdrawn, an approval reverted or the
+ * ArtWork cancelled are steps of their own. The design number and the order's figures are the order's (read here,
+ * never copied). No email is sent here: business events carry what a mailer needs.
+ */
+@Injectable()
+export class ArtworkService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly types: DocumentTypeRegistry,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly settings: SettingsService,
+    private readonly sobs: SobService,
+    private readonly clients: ClientsService,
+  ) {}
+
+  /** The SOB's ArtWork, pending (called by the order flow when the SOB is completed; the order and SOB are locked) */
+  async createForSob(ctx: Ctx, sobId: string) {
+    const sob = await this.sobs.get(ctx, sobId);
+    const open = (await this.docs.openSuccessors(ctx, sobId)).filter((f) => f.docType === AW);
+    if (open.length) throw new DomainError(`${sob.number} already has ${open[0].label}`, 409);
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: AW, companyId: sob.companyId, plantId: sob.plantId, from: { id: sobId, relation: 'designed_as' } });
+    await ctx.tx.insert(artworks).values({ id, tenantId: ctx.tenantId, companyId: sob.companyId, plantId: sob.plantId, sobId, orderId: sob.orderId, createdBy: ctx.userId });
+    return this.get(ctx, id);
+  }
+
+  /** A new ArtWork for a completed SOB that has none open (its earlier one was cancelled) */
+  async create(ctx: Ctx, sobId: string) {
+    const { sob } = await this.sobs.locked(ctx, sobId);
+    if (sob.status !== 'complete') throw new DomainError(`${sob.number} is ${label(sob.status)}: its ArtWork is made when it is complete`, 409);
+    return this.createForSob(ctx, sobId);
+  }
+
+  /** The ArtWork's row, its document, its entries (oldest first, each with whether it is decided) */
+  private async state(ctx: Ctx, id: string) {
+    const [row] = await ctx.tx.select().from(artworks).where(eq(artworks.id, id)).limit(1);
+    if (!row) throw new DomainError('ArtWork not found', 404);
+    const doc = await this.docs.get(ctx, id);
+    const decided = new Set((await ctx.tx.select({ versionId: artworkDecisions.versionId }).from(artworkDecisions).where(eq(artworkDecisions.artworkId, id))).map((d) => d.versionId));
+    const entries = (await ctx.tx.select().from(artworkVersions).where(eq(artworkVersions.artworkId, id)).orderBy(asc(artworkVersions.entryNo)))
+      .map((e) => ({ ...e, decided: decided.has(e.id) }));
+    return { row, doc, entries, latest: entries.at(-1) ?? null };
+  }
+
+  /** Steps on an ArtWork are taken one at a time: its row locked */
+  private async locked(ctx: Ctx, id: string) {
+    const res = await ctx.tx.execute(sql`select id from artworks where id = ${id} for update`);
+    if (!res.rows.length) throw new DomainError('ArtWork not found', 404);
+    return this.state(ctx, id);
+  }
+
+  /** Refused now, before anything is written, when the lifecycle does not allow the step from its status */
+  private allowed(st: Awaited<ReturnType<ArtworkService['state']>>, action: string) {
+    nextStatus(this.types.get(AW).lifecycle, st.doc.status, action, st.doc.label);
+  }
+
+  private async tenantCode(ctx: Ctx) {
+    const [t] = await ctx.tx.select({ code: tenants.code }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1);
+    return t.code;
+  }
+
+  private async checkUsers(ctx: Ctx, ids: (string | null)[], what: string) {
+    const wanted = [...new Set(ids.filter((x): x is string => !!x))];
+    if (!wanted.length) return;
+    const found = new Set((await ctx.tx.select({ id: users.id }).from(users).where(inArray(users.id, wanted))).map((u) => u.id));
+    const missing = wanted.find((u) => !found.has(u));
+    if (missing) throw new DomainError(`${what}: there is no user ${missing}`, 422);
+  }
+
+  private emailsOf(value: unknown, what: string): string[] {
+    if (!Array.isArray(value)) throw new DomainError(`${what} are a list of emails`, 422);
+    return [...new Set(value.map((v, i) => emailOf(v, `${what} ${i + 1}`)).filter((v): v is string => !!v))];
+  }
+
+  private designerOf(value: unknown): string | null {
+    return value === null || value === '' ? null : idOf(value, 'designer');
+  }
+
+  /** The details: the client's design code, NVZ, notes, the designers' revisions, who the next link goes to */
+  async update(ctx: Ctx, id: string, input: ArtworkInput) {
+    const { row, doc } = await this.locked(ctx, id);
+    if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is cancelled`, 409);
+    const after: Record<(typeof FIELDS)[number], unknown> = { ...row };
+    if (input.clientArtworkNumber !== undefined) after.clientArtworkNumber = optionalText(input.clientArtworkNumber, 'The client\'s artwork number', 50);
+    if (input.nvz !== undefined || input.otherNvz !== undefined) {
+      const raw = input.nvz === undefined ? row.nvz : input.nvz;
+      // Other NVZ goes with "Other": cleared when Other is taken off and no text is given
+      const other = input.otherNvz !== undefined ? input.otherNvz : Array.isArray(raw) && raw.includes('Other') ? row.otherNvz : null;
+      const checked = checkNvz(raw, other);
+      after.nvz = checked.nvz;
+      after.otherNvz = checked.otherNvz;
+      if (doc.status === 'approved' && diff(row, after, ['nvz', 'otherNvz']).length) throw new DomainError(`${doc.label} is approved: its NVZ can't change (revert the approval first)`, 409);
+    }
+    if (input.extraNotes !== undefined) after.extraNotes = optionalText(input.extraNotes, 'Extra notes', 500);
+    if (input.comment !== undefined) after.comment = optionalText(input.comment, 'Comment', 1000);
+    if (input.correctionRevisions !== undefined) {
+      const revisions = checkRevisions(input.correctionRevisions);
+      await this.checkUsers(ctx, revisions.map((r) => r.designerId), 'The revisions\' designer');
+      after.correctionRevisions = revisions;
+    }
+    if (input.artworkEmail !== undefined) after.artworkEmail = emailOf(input.artworkEmail, 'artwork email');
+    if (input.viewerEmails !== undefined) after.viewerEmails = this.emailsOf(input.viewerEmails, 'Viewer emails');
+    if (input.designerId !== undefined) {
+      after.designerId = this.designerOf(input.designerId);
+      await this.checkUsers(ctx, [after.designerId as string | null], 'The designer');
+    }
+    const changes = diff(row, after, [...FIELDS]);
+    if (!changes.length) return this.get(ctx, id);
+    await ctx.tx.update(artworks).set({ ...Object.fromEntries(FIELDS.map((f) => [f, after[f]])), updatedAt: new Date() }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Send the design to the client (the current app's Send Link): a new entry (version + 1 once the latest has a
+   * decision, else another entry of the same version), one link per recipient (client, artwork email, viewers) valid
+   * for the company's days, then waiting for the client (approval pending). Sent again while waiting: the earlier
+   * link is withdrawn first. The links come back to the sender and in the event; only their hashes are kept.
+   */
+  async sendLink(ctx: Ctx, id: string, input: SendInput) {
+    let st = await this.locked(ctx, id);
+    if (st.doc.status === 'approval_pending') {
+      await this.withdrawLocked(ctx, st, 'Sent again: the earlier link is withdrawn');
+      st = await this.state(ctx, id);
+    }
+    this.allowed(st, 'send');
+    const { row, doc, entries, latest } = st;
+    if (!row.nvz.length) throw new DomainError(`${doc.label} needs its NVZ before the design goes out`, 422);
+    const design = checkDesign(input);
+    if (!design.driveLinks.length && !design.pages.length) throw new DomainError('Give the design: its Google Drive links or page images', 422);
+    if (input.attachmentRequired !== undefined && typeof input.attachmentRequired !== 'boolean') throw new DomainError('attachmentRequired is true or false', 422);
+    const artworkEmail = input.artworkEmail === undefined ? row.artworkEmail : emailOf(input.artworkEmail, 'artwork email');
+    const viewerEmails = input.viewerEmails === undefined ? row.viewerEmails : this.emailsOf(input.viewerEmails, 'Viewer emails');
+    const designerId = input.designerId === undefined ? row.designerId ?? ctx.userId : this.designerOf(input.designerId);
+    await this.checkUsers(ctx, [designerId], 'The designer');
+    const sob = await this.sobs.get(ctx, row.sobId);
+    const client = await this.clients.get(ctx, sob.order.clientId);
+    const recipients = recipientsOf({ clientEmail: client.email, artworkEmail, viewerEmails });
+
+    const versionNumber = nextVersion(latest);
+    const entryNo = entries.length + 1;
+    const [entry] = await ctx.tx.insert(artworkVersions).values({
+      tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'sent', ...design, attachmentRequired: input.attachmentRequired ?? false, designerId, createdBy: ctx.userId,
+    }).returning({ id: artworkVersions.id });
+    const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
+    const expiresAt = new Date(Date.now() + days * 864e5);
+    const issued = recipients.map((r) => ({ ...r, secret: newSecret() }));
+    await ctx.tx.insert(artworkTokens).values(issued.map((r) => ({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, kind: r.kind, email: r.email, tokenHash: r.secret.hash, expiresAt })));
+    const after = { ...row, currentVersion: versionNumber, artworkEmail, viewerEmails, designerId };
+    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, artworkEmail, viewerEmails, designerId, updatedAt: new Date() }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, {
+      docType: AW, docId: id, action: 'update',
+      changes: [...diff(row, after, ['currentVersion', 'artworkEmail', 'viewerEmails', 'designerId']), { field: 'sent', from: null, to: { version: versionNumber, entryNo, recipients: recipients.map((r) => `${r.email} (${r.kind})`) } }],
+    });
+    await this.docs.transition(ctx, { id, action: 'send' });
+
+    const code = await this.tenantCode(ctx);
+    const links: SentLink[] = issued.map((r) => ({ email: r.email, kind: r.kind, linkPath: linkPathOf(code, r.secret.raw), expiresAt: expiresAt.toISOString() }));
+    await this.outbox.publish(ctx, {
+      type: AW_SEND_LINK, docType: AW, docId: id,
+      payload: {
+        number: doc.label, version: versionNumber, entryNo, versionId: entry.id, artworkNumber: sob.order.artworkNumber, clientName: sob.order.clientName, productName: sob.order.productName,
+        ...design, attachmentRequired: input.attachmentRequired ?? false, recipients: links, notifyInternal: true,
+      },
+    });
+    return { artwork: await this.get(ctx, id), links };
+  }
+
+  /**
+   * Reminders 1 to 5, in order, while the client has not decided on the version sent (the current app's reminders;
+   * a new entry starts again at 1). Each recipient's link is replaced by a new one, bound to the device the old one
+   * was, valid again for the company's days; the old one stops working.
+   */
+  async sendReminder(ctx: Ctx, id: string, input: { reminderNo?: unknown }) {
+    const { row, doc, latest } = await this.locked(ctx, id);
+    if (doc.status !== 'approval_pending' || !latest || latest.kind !== 'sent' || latest.decided) {
+      throw new DomainError(`Reminders go only while ${doc.label} waits for the client's decision on the version sent (it is ${label(doc.status)})`, 409);
+    }
+    const sent = (await ctx.tx.select({ n: artworkReminders.reminderNo }).from(artworkReminders).where(eq(artworkReminders.versionId, latest.id))).map((r) => r.n);
+    if (sent.length >= MAX_REMINDERS) throw new DomainError(`All ${MAX_REMINDERS} reminders have been sent for version ${latest.versionNumber}`, 409);
+    const n = checkReminder(input.reminderNo ?? sent.length + 1, sent);
+    const live = await ctx.tx.select().from(artworkTokens).where(and(eq(artworkTokens.versionId, latest.id), isNull(artworkTokens.revokedAt))).orderBy(asc(artworkTokens.createdAt));
+    const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
+    const expiresAt = new Date(Date.now() + days * 864e5);
+    const code = await this.tenantCode(ctx);
+    const links: SentLink[] = [];
+    for (const old of live) {
+      const secret = newSecret();
+      const [made] = await ctx.tx.insert(artworkTokens).values({
+        tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, kind: old.kind, email: old.email, tokenHash: secret.hash, expiresAt, deviceHash: old.deviceHash, deviceBoundAt: old.deviceBoundAt,
+      }).returning({ id: artworkTokens.id });
+      await ctx.tx.update(artworkTokens).set({ revokedAt: new Date(), revokedReason: 'replaced', replacedById: made.id }).where(eq(artworkTokens.id, old.id));
+      links.push({ email: old.email, kind: old.kind as TokenKind, linkPath: linkPathOf(code, secret.raw), expiresAt: expiresAt.toISOString() });
+    }
+    await ctx.tx.insert(artworkReminders).values({ tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, reminderNo: n, recipients: links.map((l) => l.email), sentBy: ctx.userId });
+    await ctx.tx.update(artworks).set({ updatedAt: new Date() }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', changes: [{ field: 'reminder', from: sent.length ? Math.max(...sent) : null, to: n }] });
+    const sob = await this.sobs.get(ctx, row.sobId);
+    await this.outbox.publish(ctx, {
+      type: AW_REMINDER, docType: AW, docId: id,
+      payload: {
+        number: doc.label, version: latest.versionNumber, entryNo: latest.entryNo, versionId: latest.id, reminderNo: n, artworkNumber: sob.order.artworkNumber,
+        clientName: sob.order.clientName, productName: sob.order.productName, sentAt: latest.createdAt.toISOString(), recipients: links, notifyInternal: true,
+      },
+    });
+    return { artwork: await this.get(ctx, id), reminderNo: n, links };
+  }
+
+  /**
+   * Approved by us as the final revision, without the client (the current app's Mark as Final Revision while not
+   * sent): from pending or after a correction; the NVZ said and the final design given; kept as its own entry
+   */
+  async approveInternal(ctx: Ctx, id: string, input: InternalApprovalInput) {
+    const st = await this.locked(ctx, id);
+    this.allowed(st, 'approve_internal');
+    const { row, doc, entries, latest } = st;
+    if (!row.nvz.length) throw new DomainError(`${doc.label} needs its NVZ before it is approved`, 422);
+    const design = checkDesign(input);
+    if (!hasDesign(design)) throw new DomainError('Give the final design: its image, Google Drive links or page images', 422);
+    const note = optionalText(input.note, 'Note', 500);
+    const versionNumber = nextVersion(latest);
+    const entryNo = entries.length + 1;
+    const [entry] = await ctx.tx.insert(artworkVersions).values({
+      tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'internal', ...design, designerId: row.designerId, note, createdBy: ctx.userId,
+    }).returning({ id: artworkVersions.id });
+    await ctx.tx.insert(artworkDecisions).values({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, decision: 'approved', notes: note, decidedBy: ctx.userId });
+    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, approvedAt: new Date(), updatedAt: new Date() }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, {
+      docType: AW, docId: id, action: 'update',
+      changes: [...diff(row, { ...row, currentVersion: versionNumber }, ['currentVersion']), { field: 'approvedInternally', from: null, to: { version: versionNumber, entryNo } }],
+    });
+    await this.docs.transition(ctx, { id, action: 'approve_internal', reason: note ?? undefined });
+    return this.get(ctx, id);
+  }
+
+  private async revoke(ctx: Ctx, where: SQL, reason: string) {
+    await ctx.tx.update(artworkTokens).set({ revokedAt: new Date(), revokedReason: reason }).where(and(where, isNull(artworkTokens.revokedAt)));
+  }
+
+  private async withdrawLocked(ctx: Ctx, st: Awaited<ReturnType<ArtworkService['state']>>, reason: string) {
+    await this.docs.transition(ctx, { id: st.row.id, action: 'withdraw', reason });
+    if (st.latest) await this.revoke(ctx, eq(artworkTokens.versionId, st.latest.id), 'withdrawn');
+    await ctx.tx.update(artworks).set({ updatedAt: new Date() }).where(eq(artworks.id, st.row.id));
+  }
+
+  /** The link sent is withdrawn (the current app's cancel approval while waiting): back to pending, its links stop */
+  async withdraw(ctx: Ctx, id: string, reason: string) {
+    await this.withdrawLocked(ctx, await this.locked(ctx, id), reason);
+    return this.get(ctx, id);
+  }
+
+  /** An approval taken back (the current app's revert / cancel approval of an approved one): waiting again, decisions kept */
+  async revert(ctx: Ctx, id: string, reason: string) {
+    await this.locked(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'revert', reason });
+    await ctx.tx.update(artworks).set({ approvedAt: null, updatedAt: new Date() }).where(eq(artworks.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** Cancelled with a reason while nothing made from it is open (its Job Sheets cancelled first); every link stops */
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    await this.locked(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'cancel', reason });
+    await this.revoke(ctx, eq(artworkTokens.artworkId, id), 'cancelled');
+    await ctx.tx.update(artworks).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(artworks.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** The open ArtWork of an SOB (null: none, or only cancelled ones); the Job Sheet reads its status (approved) */
+  async openOfSob(ctx: Ctx, sobId: string) {
+    const rows = await ctx.tx.select({ id: artworks.id }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
+      .where(and(eq(artworks.sobId, sobId), sql`${documents.status} <> 'cancelled'`)).limit(1);
+    return rows.length ? this.get(ctx, rows[0].id) : null;
+  }
+
+  /** The ArtWork with its SOB and order (their figures are theirs), every entry with its links, decision and reminders, and its flow. Reads only */
+  async get(ctx: Ctx, id: string) {
+    const { row, doc, entries, latest } = await this.state(ctx, id);
+    const sob = await this.sobs.get(ctx, row.sobId);
+    const tokens = await ctx.tx.select().from(artworkTokens).where(eq(artworkTokens.artworkId, id)).orderBy(asc(artworkTokens.createdAt));
+    const decisions = await ctx.tx.select().from(artworkDecisions).where(eq(artworkDecisions.artworkId, id));
+    const reminders = await ctx.tx.select().from(artworkReminders).where(eq(artworkReminders.artworkId, id)).orderBy(asc(artworkReminders.reminderNo));
+    const { tenantId: _t, ...rest } = row;
+    const { order } = sob;
+    const latestReminders = latest ? reminders.filter((r) => r.versionId === latest.id).length : 0;
+    const waiting = doc.status === 'approval_pending' && !!latest && latest.kind === 'sent' && !latest.decided;
+    return {
+      ...rest, number: doc.label, status: doc.status,
+      sob: { id: sob.id, number: sob.number, status: sob.status, sizeInMm: sob.sizeInMm, boxStyle: sob.boxStyle, processSide: sob.processSide },
+      order: {
+        id: order.id, number: order.number, status: order.status, clientId: order.clientId, clientName: order.clientName, productId: order.productId, productName: order.productName,
+        artworkKind: order.artworkKind, artworkNumber: order.artworkNumber, quantity: order.quantity, gsm: order.gsm, poNo: order.poNo, batches: order.batches,
+      },
+      versions: entries.map((e) => {
+        const d = decisions.find((x) => x.versionId === e.id);
+        const { tenantId: _et, artworkId: _ea, decided: _ed, ...entry } = e;
+        return {
+          ...entry, latest: e.id === latest?.id,
+          links: tokens.filter((tk) => tk.versionId === e.id).map((tk) => ({
+            id: tk.id, kind: tk.kind, email: tk.email, expiresAt: tk.expiresAt, opened: !!tk.deviceBoundAt, openedAt: tk.deviceBoundAt, revokedAt: tk.revokedAt, revokedReason: tk.revokedReason,
+          })),
+          decision: d ? { decision: d.decision, email: d.email, clientName: d.clientName, notes: d.notes, annotations: d.annotations, attachmentUrl: d.attachmentUrl, decidedBy: d.decidedBy, decidedAt: d.decidedAt } : null,
+          reminders: reminders.filter((r) => r.versionId === e.id).map((r) => ({ reminderNo: r.reminderNo, recipients: r.recipients, sentBy: r.sentBy, sentAt: r.sentAt })),
+        };
+      }),
+      nextReminder: waiting && latestReminders < MAX_REMINDERS ? latestReminders + 1 : null,
+      flow: await this.docs.flow(ctx, id),
+    };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; sobId?: string; page?: string; limit?: string }) {
+    const paging = parsePaging(query);
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
+    const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;
+    const where = and(
+      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      query.clientId ? eq(ordersReceived.clientId, idOf(query.clientId, 'client')) : undefined,
+      query.sobId ? eq(artworks.sobId, idOf(query.sobId, 'SOB')) : undefined,
+      q ? or(ilike(documents.number, `%${q}%`), sql`${sobNo} ilike ${`%${q}%`}`, sql`${orderNo} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`),
+        ilike(artworks.clientArtworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: artworks.id, number: documents.number, status: documents.status, sobId: artworks.sobId, sobNumber: sql<string>`${sobNo}`, orderId: artworks.orderId, orderNumber: sql<string>`${orderNo}`,
+      artworkNumber: ordersReceived.artworkNumber, clientArtworkNumber: artworks.clientArtworkNumber, clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity,
+      currentVersion: artworks.currentVersion, approvedAt: artworks.approvedAt, createdAt: artworks.createdAt,
+    }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id)).innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId))
+      .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
+      .where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
+      .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
+      .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
+    return paged(rows, total, paging);
+  }
+}

@@ -1,0 +1,407 @@
+/**
+ * ArtWorks on the database: made when the SOB is completed (A-1, one open per SOB, the SOB and order wait for it);
+ * the design sent with one link per recipient, kept only as hashes; the client's decision through the public page
+ * (approve, need correction → the next version, reject), once, on the latest entry, never by a viewer, only from the
+ * device that first opened the link (no header gets past); wrong, expired, withdrawn and replaced links; reminders 1
+ * to 5 in order; approved by us without the client; withdraw, revert, cancel; rights per step; a GET writes nothing.
+ */
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { DocumentTypeRegistry } from '../src/core/documents/document-types';
+import { DocumentService } from '../src/core/documents/documents.service';
+import { defineLifecycle } from '../src/core/documents/lifecycle';
+import { DomainError } from '../src/core/domain-error';
+import { OrgService } from '../src/core/org/org.service';
+import { gstinCheckChar } from '../src/core/tax/gstin';
+import { Ctx, DbService } from '../src/db/db.service';
+import { ArtworkInput, ArtworkService, SendInput, SentLink } from '../src/modules/artwork/artwork.service';
+import { hashOf, newSecret } from '../src/modules/artwork/domain/tokens';
+import { CategoriesService } from '../src/modules/masters/categories.service';
+import { ClientsService } from '../src/modules/masters/clients.service';
+import { OrderModesService } from '../src/modules/masters/order-modes.service';
+import { PaperTypesService } from '../src/modules/masters/paper-types.service';
+import { ProductsService } from '../src/modules/masters/products.service';
+import { OrderFlowService } from '../src/modules/sales/order-flow.service';
+import { OrdersService } from '../src/modules/sales/orders.service';
+import { SobService } from '../src/modules/sales/sob.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let db: DbService;
+let t: { tenantId: string; companyId: string; plant: string; mode: string; client: string; product: string; users: Record<string, { id: string; token: string }> };
+
+const DRIVE = 'https://drive.google.com/file/d/1AbCdEf/view';
+const CLIENT = 'artwork@sunpharma.com';
+const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?: Error }) => (e instanceof DomainError ? e.message : e.cause?.message || e.message));
+const inT = <T>(work: (ctx: Ctx) => Promise<T>, name = 'designer') => db.inContext({ tenantId: t.tenantId, userId: t.users[name].id }, work);
+const aws = () => app.get(ArtworkService);
+const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
+const count = async (sql: string, params: unknown[] = []) => (await owner.query(sql, params)).rows[0].n as number;
+
+const update = (id: string, input: ArtworkInput) => inT((ctx) => aws().update(ctx, id, input));
+const send = (id: string, input: SendInput = {}) => inT((ctx) => aws().sendLink(ctx, id, { driveLinks: [DRIVE], ...input }));
+const remind = (id: string, reminderNo?: number) => inT((ctx) => aws().sendReminder(ctx, id, { reminderNo }));
+const get = (id: string) => inT((ctx) => aws().get(ctx, id));
+const tokenOf = (links: SentLink[], kind: string) => (links.find((l) => l.kind === kind) as SentLink).linkPath.split('/').at(-1) as string;
+
+/** The public page, as the client's browser calls it (a device id, when the browser has one) */
+const view = (token: string, device?: string | null, company = 'parth') => {
+  const r = http().get(`/api/public/art-work/${company}/${token}`);
+  return device ? r.set('X-Device-Id', device) : r;
+};
+const decide = (token: string, device: string | null, body: Record<string, unknown>) => {
+  const r = http().post(`/api/public/art-work/parth/${token}/decision`);
+  return (device ? r.set('X-Device-Id', device) : r).send(body);
+};
+/** Opened on a new device: the id the page gave it */
+const open = async (token: string, device?: string) => {
+  const res = await view(token, device);
+  expect(res.status).toBe(200);
+  return res.headers['x-device-id'] as string;
+};
+
+/** An order taken and completed, its SOB said and completed: its ArtWork */
+const toArtwork = async (input: Record<string, unknown> = {}) => inT(async (ctx) => {
+  const [order] = await app.get(OrdersService).create(ctx, { plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 10000, ...input });
+  const { sob } = await app.get(OrderFlowService).completeOrder(ctx, order.id);
+  await app.get(SobService).update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true } } });
+  await app.get(OrderFlowService).completeSob(ctx, sob.id);
+  return { order, sob, aw: (await aws().openOfSob(ctx, sob.id)) as Awaited<ReturnType<ArtworkService['get']>> };
+}, 'admin');
+
+/** An ArtWork with its NVZ, ready to go out */
+const ready = async (input: ArtworkInput = {}) => {
+  const made = await toArtwork();
+  await update(made.aw.id, { nvz: ['Batch No'], ...input });
+  return made;
+};
+
+beforeAll(async () => {
+  ({ app, http } = await startApp());
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  db = app.get(DbService);
+  // A stand-in for the Job Sheet a later module makes from an approved ArtWork
+  const types = app.get(DocumentTypeRegistry);
+  if (!types.has('TJS')) types.register({ type: 'TJS', label: 'Job Sheet', numberPattern: 'TJS-{#}', lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+
+beforeEach(async () => {
+  await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
+  const [{ id: tenantId }] = (await owner.query(`insert into tenants (code, name) values ('parth', 'Parth Offset') returning id`)).rows;
+  const made = await db.inContext({ tenantId }, async (ctx) => {
+    const org = app.get(OrgService);
+    const c = await org.createCompany(ctx, { code: 'PARTH', name: 'Parth Offset', gstin: '24AAACP1234A1Z' + gstinCheckChar('24AAACP1234A1Z') });
+    const plant = await org.createPlant(ctx, { companyId: c.id, code: 'AHD', name: 'Ahmedabad' });
+    const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Card' });
+    const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
+    const mode = await app.get(OrderModesService).create(ctx, { name: 'EMail' });
+    const office = { kind: 'office', address: '17 B Mahal Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' };
+    const client = await app.get(ClientsService).create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', email: CLIENT, addresses: [office] });
+    const product = await app.get(ProductsService).create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 });
+    return { companyId: c.id, plant: plant.id, mode: mode.id, client: client.id, product: product.id };
+  });
+  const hash = await bcrypt.hash('pw', 4);
+  const roles: Record<string, string[]> = {
+    designer: ['artWork_read', 'artWork_update', 'artWork_create'],
+    reader: ['artWork_read'],
+    reverter: ['artWork_read', 'artWork_revert'],
+    admin: ['*'],
+  };
+  const users: Record<string, { id: string; token: string }> = {};
+  for (const [name, perms] of Object.entries(roles)) {
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows;
+    const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [tenantId, name, hash])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, id, roleId]);
+    users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw', company: 'parth' })).body.accessToken };
+  }
+  t = { tenantId, ...made, users };
+});
+
+describe('made from the SOB', () => {
+  test('A-1, pending, when its SOB is completed, in the flow; one open per SOB; the SOB and order wait for it; a new one once it is cancelled', async () => {
+    const { order, sob, aw } = await toArtwork({ artworkNumber: 'PNT-40' });
+    expect([aw.number, aw.status, aw.currentVersion, aw.versions, aw.sob.number, aw.order.number, aw.order.artworkNumber, aw.nextReminder]).toEqual(['A-1', 'pending', 0, [], 'SOB-1', 'OR-1', 'PNT-40', null]);
+    expect(aw.flow.map((f) => [f.label, f.relation, f.depth])).toEqual([['OR-1', 'booked_as', -2], ['SOB-1', 'designed_as', -1]]);
+    expect((await inT((ctx) => app.get(DocumentService).flow(ctx, order.id))).map((f) => [f.label, f.depth])).toEqual([['SOB-1', 1], ['A-1', 2]]);
+    expect(await count(`select count(*)::int as n from outbox_events where type = 'AW.create'`)).toBe(1);
+    expect(await refusal(inT((ctx) => aws().create(ctx, sob.id)))).toBe('SOB-1 already has A-1');
+    // Nothing it was made from goes back while it is open
+    expect(await refusal(inT((ctx) => app.get(SobService).cancel(ctx, sob.id, 'client cancelled')))).toBe("Can't cancel SOB-1: A-1 (pending) is still open. Deal with it first.");
+    expect(await refusal(inT((ctx) => app.get(OrdersService).cancel(ctx, order.id, 'client cancelled')))).toBe("Can't cancel OR-1: SOB-1 (complete), A-1 (pending) are still open. Deal with them first.");
+
+    expect(await refusal(inT((ctx) => aws().cancel(ctx, aw.id, ' ')))).toBe('A reason is required to cancel A-1');
+    expect((await inT((ctx) => aws().cancel(ctx, aw.id, 'design to be redone from scratch'))).status).toBe('cancelled');
+    // A new one by hand for the completed SOB (its right: artWork_create); not for an SOB still pending
+    const again = await http().post('/admin/art-work').set(as('designer')).send({ sobId: sob.id });
+    expect([again.status, again.body.message, again.body.data.number, again.body.data.status]).toEqual([201, 'ArtWork made', 'A-2', 'pending']);
+    expect((await http().post('/admin/art-work').set(as('reader')).send({ sobId: sob.id })).body.message).toBe('You do not have the right to do this (artWork_create)');
+    const pending = await inT(async (ctx) => {
+      const [o] = await app.get(OrdersService).create(ctx, { plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 500 });
+      return (await app.get(OrderFlowService).completeOrder(ctx, o.id)).sob;
+    });
+    expect(await refusal(inT((ctx) => aws().create(ctx, pending.id)))).toBe('SOB-2 is pending: its ArtWork is made when it is complete');
+  });
+});
+
+describe('the client\'s approval', () => {
+  test('sent: NVZ and the design first; one link per recipient, kept only as hashes; the client opens it (device bound) and approves, once', async () => {
+    const { aw } = await toArtwork({ artworkNumber: 'PNT-40' });
+    expect(await refusal(send(aw.id))).toBe('A-1 needs its NVZ before the design goes out');
+    await update(aw.id, { nvz: ['Batch No'], artworkEmail: 'Design@SunPharma.com', viewerEmails: ['qa@sunpharma.com', CLIENT] });
+    expect(await refusal(send(aw.id, { driveLinks: [] }))).toBe('Give the design: its Google Drive links or page images');
+    const sent = await send(aw.id);
+    expect(sent.links.map((l) => [l.email, l.kind])).toEqual([[CLIENT, 'client'], ['design@sunpharma.com', 'artwork'], ['qa@sunpharma.com', 'viewer']]);
+    expect(sent.artwork).toMatchObject({ status: 'approval_pending', currentVersion: 1, nextReminder: 1, designerId: t.users.designer.id });
+    expect(sent.artwork.versions.map((v) => [v.entryNo, v.versionNumber, v.kind, v.driveLinks, v.links.map((l) => [l.kind, l.opened])]))
+      .toEqual([[1, 1, 'sent', [DRIVE], [['client', false], ['artwork', false], ['viewer', false]]]]);
+    // Only the hashes are kept: no table holds a token (the links are in the sender's answer and the mailer's event)
+    const raws = sent.links.map((l) => l.linkPath.split('/').at(-1) as string);
+    expect((await owner.query('select token_hash from artwork_tokens order by created_at')).rows.map((r) => r.token_hash).sort()).toEqual(raws.map(hashOf).sort());
+    for (const raw of raws) {
+      expect(await count(`select count(*)::int as n from artwork_tokens t where t::text like $1`, [`%${raw}%`])).toBe(0);
+      expect(await count(`select count(*)::int as n from change_log c where c::text like $1`, [`%${raw}%`])).toBe(0);
+    }
+    const [event] = (await owner.query(`select payload from outbox_events where type = 'AW.send_link'`)).rows;
+    expect(event.payload).toMatchObject({ number: 'A-1', version: 1, entryNo: 1, artworkNumber: 'PNT-40', productName: 'Pantop 40 carton', driveLinks: [DRIVE], notifyInternal: true, attachmentRequired: false });
+    expect(event.payload.recipients).toEqual(sent.links);
+    expect(sent.links[0].linkPath).toBe(`/public/art-work/approval/parth/${raws[0]}`);
+
+    // The client opens it: the page shows the design and the order's figures (no rate); the device is bound
+    const page = await view(raws[0]);
+    const device = page.headers['x-device-id'];
+    expect([page.status, page.body.data.deviceId === device, page.headers['set-cookie'][0]]).toEqual([200, true, expect.stringMatching(new RegExp(`^aw_device=${device}; .*HttpOnly`))]);
+    expect(page.body.data).toMatchObject({ number: 'A-1', status: 'approval_pending', artworkNumber: 'PNT-40', productName: 'Pantop 40 carton', quantity: 10000, gsm: 300, nvz: ['Batch No'],
+      link: { kind: 'client', email: CLIENT, version: 1, viewer: false, latest: true, canDecide: true, whyNot: null }, design: { version: 1, driveLinks: [DRIVE] }, decision: null });
+    expect(page.body.data.rate).toBeUndefined();
+    expect((await get(aw.id)).versions[0].links[0].opened).toBe(true);
+
+    // The client and the artwork email decide at the same moment: one decision only
+    const design = await open(raws[1]);
+    const both = await Promise.all([
+      decide(raws[0], device, { decision: 'Approve', clientName: 'Ravi Shah', notes: 'looks good' }),
+      decide(raws[1], design, { decision: 'Reject', notes: 'wrong logo' }),
+    ]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    const won = both.find((r) => r.status === 200) as (typeof both)[number];
+    expect(both.find((r) => r.status === 409)?.body.message).toBe('This version has already been decided');
+    const after = await get(aw.id);
+    expect(after.status).toBe(won.body.data.status);
+    expect(await count('select count(*)::int as n from artwork_decisions')).toBe(1);
+    expect((await decide(raws[0], device, { decision: 'Approve' })).body).toEqual({ status: false, message: 'This version has already been decided' });
+
+    // Who decided, in the change log and the mailer's event
+    const d = after.versions[0].decision as NonNullable<(typeof after.versions)[number]['decision']>;
+    const [log] = (await owner.query(`select reason from change_log where doc_id = $1 and action = 'transition' order by seq desc limit 1`, [aw.id])).rows;
+    const [decided] = (await owner.query(`select payload from outbox_events where type = 'AW.decision'`)).rows;
+    if (d.decision === 'approved') {
+      expect([after.status, after.approvedAt !== null, d.email, d.clientName, log.reason]).toEqual(['approved', true, CLIENT, 'Ravi Shah', `By ${CLIENT} (Ravi Shah): looks good`]);
+      expect(decided.payload).toMatchObject({ decision: 'approved', email: CLIENT, confirmTo: CLIENT, version: 1, kind: 'client' });
+      // Approved: its NVZ is what was approved
+      expect(await refusal(update(aw.id, { nvz: ['No'] }))).toBe("A-1 is approved: its NVZ can't change (revert the approval first)");
+    } else {
+      expect([after.status, d.email, log.reason]).toEqual(['rejected', 'design@sunpharma.com', 'By design@sunpharma.com: wrong logo']);
+    }
+  });
+
+  test('Need Correction: the next version goes out and is approved; the earlier link only shows its own version', async () => {
+    const { aw } = await ready();
+    const first = await send(aw.id, { pages: [{ pageNumber: 1, imageUrl: 'https://cdn.example.com/a1-p1.jpg' }] });
+    const v1 = tokenOf(first.links, 'client');
+    const device = await open(v1);
+    const asked = await decide(v1, device, { decision: 'Need Correction', notes: 'logo bigger', annotations: [{ page: 1, path: 'M0 0 L9 9' }], clientAttachments: ['https://cdn.example.com/marked.pdf'] });
+    expect([asked.status, asked.body.data.status, asked.body.data.decision]).toEqual([200, 'correction_required', expect.objectContaining({ decision: 'correction_required', notes: 'logo bigger', attachmentUrl: 'https://cdn.example.com/marked.pdf' })]);
+    expect((await get(aw.id)).nextReminder).toBeNull();
+
+    const second = await send(aw.id, { driveLinks: ['https://drive.google.com/file/d/2NewOne/view'] });
+    expect(second.artwork.versions.map((v) => [v.entryNo, v.versionNumber, v.decision?.decision ?? null])).toEqual([[1, 1, 'correction_required'], [2, 2, null]]);
+    expect([second.artwork.currentVersion, second.artwork.status]).toEqual([2, 'approval_pending']);
+    // The earlier link: its own version, read only
+    const old = await view(v1, device);
+    expect([old.status, old.body.data.design.version, old.body.data.link.canDecide, old.body.data.link.whyNot]).toEqual([200, 1, false, 'This link is no longer active: a newer one has been sent for this ArtWork']);
+    expect((await decide(v1, device, { decision: 'Approve' })).body.message).toBe('This link is no longer active: a newer one has been sent for this ArtWork');
+    // The new link, opened in the same browser: the device it already has is bound
+    const v2 = tokenOf(second.links, 'client');
+    expect(await open(v2, device)).toBe(device);
+    const ok = await decide(v2, device, { decision: 'Approved' });
+    expect([ok.body.data.status, ok.body.data.versions.map((v: { version: number; decision: string }) => [v.version, v.decision])]).toEqual(['approved', [[1, 'correction_required'], [2, 'approved']]]);
+  });
+
+  test('rejected: sent again as the next version (not approved by us from there)', async () => {
+    const { aw } = await ready();
+    const first = await send(aw.id, { attachmentRequired: true });
+    const token = tokenOf(first.links, 'client');
+    const device = await open(token);
+    expect((await decide(token, device, { decision: 'Approve' })).body.message).toBe('Attach the signed copy of the design before approving it');
+    expect((await decide(token, device, { decision: 'Reject', notes: 'wrong product' })).body.data.status).toBe('rejected');
+    expect(await refusal(inT((ctx) => aws().approveInternal(ctx, aw.id, { imageUrl: 'https://cdn.example.com/final.jpg' })))).toBe("Can't approve internally A-1: it is rejected");
+    const again = await send(aw.id);
+    expect([again.artwork.status, again.artwork.currentVersion]).toEqual(['approval_pending', 2]);
+  });
+
+  test('viewers see, never decide; wrong, unknown and expired links; the device lock, which no header gets past', async () => {
+    const { aw } = await ready({ viewerEmails: ['qa@sunpharma.com'], artworkEmail: 'design@sunpharma.com' });
+    const { links } = await send(aw.id);
+    const viewer = tokenOf(links, 'viewer');
+    const viewerDevice = await open(viewer);
+    const seen = await view(viewer, viewerDevice);
+    expect(seen.body.data.link).toMatchObject({ viewer: true, canDecide: false, whyNot: 'Viewers can see the design but not decide on it' });
+    const refused = await decide(viewer, viewerDevice, { decision: 'Approve' });
+    expect([refused.status, refused.body]).toEqual([403, { status: false, message: 'Viewers can see the design but not decide on it' }]);
+
+    for (const [token, company] of [[newSecret().raw, 'parth'], ['abc', 'parth'], [tokenOf(links, 'client'), 'bravo']]) {
+      const res = await view(token, null, company);
+      expect([res.status, res.body.message]).toEqual([404, 'This approval link is not valid']);
+    }
+
+    const client = tokenOf(links, 'client');
+    expect((await decide(client, null, { decision: 'Approve' })).body.message).toBe('Open the approval link first');
+    const device = await open(client);
+    const elsewhere = 'This approval link can only be used on the device that first opened it';
+    expect([(await view(client)).status, (await view(client)).body.message]).toEqual([403, elsewhere]);
+    // A signed-in user's token is no way past it (the current app let any Authorization header through)
+    expect((await view(client).set(as('admin'))).body.message).toBe(elsewhere);
+    expect((await decide(client, null, { decision: 'Approve' }).set(as('admin'))).body.message).toBe(elsewhere);
+    expect((await decide(client, newSecret().raw, { decision: 'Approve' })).body.message).toBe(elsewhere);
+    // The device as the browser keeps it (the cookie the page set)
+    const viaCookie = await http().post(`/api/public/art-work/parth/${client}/decision`).set('Cookie', `aw_device=${device}`).send({ decision: 'Approve' });
+    expect([viaCookie.status, viaCookie.body.data.status]).toEqual([200, 'approved']);
+
+    await owner.query(`update artwork_tokens set expires_at = now() - interval '1 minute' where token_hash = $1`, [hashOf(tokenOf(links, 'artwork'))]);
+    expect((await view(tokenOf(links, 'artwork'))).body).toEqual({ status: false, message: 'This approval link has expired: ask for a new one' });
+  });
+});
+
+describe('reminders', () => {
+  test('1 to 5 in order while the client has not decided; each replaces the links, on the same device; a new version starts again', async () => {
+    const { aw } = await ready();
+    expect(await refusal(remind(aw.id))).toBe("Reminders go only while A-1 waits for the client's decision on the version sent (it is pending)");
+    const sent = await send(aw.id);
+    let client = tokenOf(sent.links, 'client');
+    const device = await open(client);
+    expect(await refusal(remind(aw.id, 2))).toBe("Reminder 2 can't be sent before Reminder 1");
+    const first = await remind(aw.id);
+    expect([first.reminderNo, first.links.length, first.artwork.nextReminder]).toEqual([1, 1, 2]);
+    // The earlier link stops; the new one works only on the device the old one was bound to
+    expect((await view(client, device)).body.message).toBe('This link was replaced by the one in the latest reminder: use that one');
+    client = tokenOf(first.links, 'client');
+    expect((await view(client)).body.message).toBe('This approval link can only be used on the device that first opened it');
+    expect((await view(client, device)).status).toBe(200);
+    expect(await refusal(remind(aw.id, 1))).toBe('Reminder 1 has already been sent');
+    for (const n of [2, 3, 4, 5]) client = tokenOf((await remind(aw.id, n)).links, 'client');
+    expect(await refusal(remind(aw.id))).toBe('All 5 reminders have been sent for version 1');
+    expect((await owner.query(`select payload from outbox_events where type = 'AW.reminder' order by seq`)).rows.map((r) => [r.payload.reminderNo, r.payload.version])).toEqual([[1, 1], [2, 1], [3, 1], [4, 1], [5, 1]]);
+    expect(await refusal(db.inContext({ tenantId: t.tenantId }, (ctx) => ctx.tx.execute('update artwork_reminders set reminder_no = 1' as never)))).toMatch(/permission denied/);
+
+    expect((await decide(client, device, { decision: 'Need Correction' })).body.data.status).toBe('correction_required');
+    expect(await refusal(remind(aw.id))).toBe("Reminders go only while A-1 waits for the client's decision on the version sent (it is correction required)");
+    const v2 = await send(aw.id);
+    expect(v2.artwork.nextReminder).toBe(1);
+    expect((await remind(aw.id)).reminderNo).toBe(1);
+  });
+});
+
+describe('our own steps', () => {
+  test('approved by us without the client: from pending or after a correction, with the NVZ and the final design; never while waiting', async () => {
+    const { aw } = await toArtwork();
+    const internal = (id: string, input: Record<string, unknown>) => inT((ctx) => aws().approveInternal(ctx, id, input));
+    expect(await refusal(internal(aw.id, { imageUrl: 'https://cdn.example.com/final.jpg' }))).toBe('A-1 needs its NVZ before it is approved');
+    await update(aw.id, { nvz: ['Other'], otherNvz: 'Top flap' });
+    expect(await refusal(internal(aw.id, {}))).toBe('Give the final design: its image, Google Drive links or page images');
+    const done = await internal(aw.id, { imageUrl: 'https://cdn.example.com/final.jpg', note: 'approved on the phone by Ravi' });
+    expect([done.status, done.currentVersion, done.approvedAt !== null]).toEqual(['approved', 1, true]);
+    expect(done.versions.map((v) => [v.kind, v.versionNumber, v.decision?.decision, v.decision?.decidedBy, v.links])).toEqual([['internal', 1, 'approved', t.users.designer.id, []]]);
+    expect((await owner.query(`select reason from change_log where doc_id = $1 and action = 'transition'`, [aw.id])).rows.map((r) => r.reason)).toEqual(['approved on the phone by Ravi']);
+
+    const other = await ready();
+    const { links } = await send(other.aw.id);
+    expect(await refusal(internal(other.aw.id, { imageUrl: 'https://cdn.example.com/final.jpg' }))).toBe("Can't approve internally A-2: it is approval pending");
+    const token = tokenOf(links, 'client');
+    await decide(token, await open(token), { decision: 'Need Correction' });
+    const fixed = await internal(other.aw.id, { driveLinks: [DRIVE] });
+    expect(fixed.versions.map((v) => [v.entryNo, v.versionNumber, v.kind, v.decision?.decision])).toEqual([[1, 1, 'sent', 'correction_required'], [2, 2, 'internal', 'approved']]);
+  });
+
+  test('withdraw (back to pending, the links stop), sent again under the same version, revert an approval, cancel only once nothing made from it is open', async () => {
+    const { aw } = await ready();
+    const first = await send(aw.id);
+    const device = await open(tokenOf(first.links, 'client'));
+    expect(await refusal(inT((ctx) => aws().withdraw(ctx, aw.id, '')))).toBe('A reason is required to withdraw the link of A-1');
+    expect((await inT((ctx) => aws().withdraw(ctx, aw.id, 'wrong file sent'))).status).toBe('pending');
+    expect((await view(tokenOf(first.links, 'client'), device)).body.message).toBe('This link was withdrawn: a new one will be sent');
+    // Not decided: the same version again, as another entry; sent once more while waiting: the earlier link withdrawn first
+    const second = await send(aw.id);
+    const third = await send(aw.id);
+    expect(third.artwork.versions.map((v) => [v.entryNo, v.versionNumber, v.links.map((l) => l.revokedReason)])).toEqual([[1, 1, ['withdrawn']], [2, 1, ['withdrawn']], [3, 1, [null]]]);
+    expect((await owner.query(`select reason from change_log where doc_id = $1 and action = 'transition' order by seq`, [aw.id])).rows.map((r) => r.reason))
+      .toEqual([null, 'wrong file sent', null, 'Sent again: the earlier link is withdrawn', null]);
+    expect((await view(tokenOf(second.links, 'client'), device)).status).toBe(403);
+    const token = tokenOf(third.links, 'client');
+    expect(await open(token, device)).toBe(device);
+    await decide(token, device, { decision: 'Approve' });
+    expect(await refusal(inT((ctx) => aws().withdraw(ctx, aw.id, 'x')))).toBe("Can't withdraw the link of A-1: it is approved");
+
+    // Reverted: waiting again, the client's decision kept; the next send is the next version
+    expect(await refusal(inT((ctx) => aws().revert(ctx, aw.id, '')))).toBe('A reason is required to revert the approval of A-1');
+    const reverted = await inT((ctx) => aws().revert(ctx, aw.id, 'client changed the text on the phone'));
+    expect([reverted.status, reverted.approvedAt, reverted.versions[2].decision?.decision, reverted.nextReminder]).toEqual(['approval_pending', null, 'approved', null]);
+    expect(await refusal(remind(aw.id))).toBe("Reminders go only while A-1 waits for the client's decision on the version sent (it is approval pending)");
+    const next = await send(aw.id);
+    expect([next.artwork.currentVersion, next.artwork.versions.at(-1)?.entryNo]).toEqual([2, 4]);
+
+    // Cancelled only once the Job Sheet made from it is cancelled; every link stops
+    const jsId = randomUUID();
+    await inT((ctx) => app.get(DocumentService).register(ctx, { id: jsId, docType: 'TJS', companyId: t.companyId, plantId: t.plant, from: { id: aw.id, relation: 'prepared_as' } }));
+    expect(await refusal(inT((ctx) => aws().cancel(ctx, aw.id, 'order dropped')))).toBe("Can't cancel A-1: TJS-1 (open) is still open. Deal with it first.");
+    await inT((ctx) => app.get(DocumentService).transition(ctx, { id: jsId, action: 'cancel' }));
+    const cancelled = await inT((ctx) => aws().cancel(ctx, aw.id, 'order dropped'));
+    expect([cancelled.status, cancelled.cancelReason]).toEqual(['cancelled', 'order dropped']);
+    expect(await count(`select count(*)::int as n from artwork_tokens where artwork_id = $1 and revoked_at is null`, [aw.id])).toBe(0);
+    expect((await view(tokenOf(next.links, 'client'), device)).body.message).toBe('This ArtWork was cancelled');
+    expect(await refusal(send(aw.id))).toBe("Can't send A-1: it is cancelled");
+    expect(await refusal(update(aw.id, { comment: 'x' }))).toBe('A-1 is cancelled');
+  });
+});
+
+describe('over HTTP', () => {
+  test('rights per step (cancel: artWork_delete, revert: its own right), the details checked and logged, the list, and a GET writes nothing', async () => {
+    const { aw, sob } = await toArtwork({ artworkNumber: 'PNT-40' });
+    const url = `/admin/art-work/${aw.id}`;
+    expect((await http().post(`${url}/send-link`).set(as('reader')).send({ driveLinks: [DRIVE] })).body.message).toBe('You do not have the right to do this (artWork_update)');
+    expect((await http().patch(url).set(as('designer')).send({ nvz: ['Other'] })).body).toEqual({ status: false, message: 'Say what the other NVZ is (Other NVZ)' });
+    const edited = await http().patch(url).set(as('designer')).send({
+      nvz: ['Other'], otherNvz: 'Top flap', clientArtworkNumber: 'SUN-77', reason: 'from the client\'s brief',
+      correctionRevisions: [{ date: '2026-10-29', revisionNo: 1, designerId: t.users.designer.id, reason: 'barcode moved' }],
+    });
+    expect([edited.status, edited.body.data.clientArtworkNumber, edited.body.data.correctionRevisions[0].reason]).toEqual([200, 'SUN-77', 'barcode moved']);
+    expect((await http().patch(url).set(as('designer')).send({ correctionRevisions: [{ date: '2026-10-29', revisionNo: 1, designerId: randomUUID() }] })).body.message).toMatch(/^The revisions' designer: there is no user/);
+    const [log] = (await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update'`, [aw.id])).rows;
+    expect([log.changes.map((c: { field: string }) => c.field).sort(), log.reason]).toEqual([['clientArtworkNumber', 'correctionRevisions', 'nvz', 'otherNvz'], 'from the client\'s brief']);
+
+    const sent = await http().post(`${url}/send-link`).set(as('designer')).send({ driveLinks: [DRIVE] });
+    expect([sent.status, sent.body.message, sent.body.data.links.map((l: SentLink) => l.kind)]).toEqual([201, 'Sent to the client', ['client']]);
+    const token = tokenOf(sent.body.data.links, 'client');
+    await decide(token, await open(token), { decision: 'Approve' });
+    expect((await http().post(`${url}/revert`).set(as('designer')).send({ reason: 'x' })).body.message).toBe('You do not have the right to do this (artWork_revert)');
+    expect((await http().post(`${url}/cancel`).set(as('designer')).send({ reason: 'x' })).body.message).toBe('You do not have the right to do this (artWork_delete)');
+    const reverted = await http().post(`${url}/revert`).set(as('reverter')).send({ reason: 'client asked again' });
+    expect([reverted.status, reverted.body.data.status]).toEqual([201, 'approval_pending']);
+
+    // Reading writes nothing (the current app's GET /:id saved the ArtWork)
+    const before = await owner.query(`select (select count(*) from change_log)::int as logs, (select count(*) from outbox_events)::int as events, (select updated_at from artworks where id = $1) as at`, [aw.id]);
+    const got = await http().get(url).set(as('reader'));
+    expect([got.status, got.body.data.number, got.body.data.flow.map((f: { label: string }) => f.label), got.body.data.order.artworkNumber]).toEqual([200, 'A-1', ['OR-1', 'SOB-1'], 'PNT-40']);
+    expect(got.body.data.versions[0].links[0]).not.toHaveProperty('tokenHash');
+    const list = await http().get('/admin/art-work?q=SUN-77&status=approval_pending').set(as('reader'));
+    expect(list.body.data.data.map((r: { number: string; sobNumber: string; orderNumber: string; clientName: string }) => [r.number, r.sobNumber, r.orderNumber, r.clientName])).toEqual([['A-1', 'SOB-1', 'OR-1', 'Sun Pharma Ltd']]);
+    expect((await http().get('/admin/art-work?q=PNT-40&status=approved').set(as('reader'))).body.data.data).toEqual([]);
+    expect((await http().get(`/admin/art-work/by-sob/${sob.id}`).set(as('reader'))).body.data.id).toBe(aw.id);
+    const after = await owner.query(`select (select count(*) from change_log)::int as logs, (select count(*) from outbox_events)::int as events, (select updated_at from artworks where id = $1) as at`, [aw.id]);
+    expect(after.rows[0]).toEqual(before.rows[0]);
+  });
+});

@@ -1,0 +1,205 @@
+import { z } from 'zod';
+import { DomainError } from '../../../core/domain-error';
+import type { ArtworkPage, CorrectionRevision } from '../../../db/schema/artwork';
+
+/**
+ * ArtWork rules (domain: no database), as the current app's ArtWork form, send-link, reminder and client approval
+ * have them, with the fixes agreed for the platform: a decision only through a link that may decide, once, on the
+ * design that went out last; reminders 1 to 5 in order, only while the client has not decided.
+ */
+export const NVZ_OPTIONS = ['No', 'Batch No', 'Side Pesting', 'Bottom Pesting', 'Flap Overseal', 'Other'] as const;
+export const TOKEN_KINDS = ['client', 'artwork', 'viewer'] as const;
+export type TokenKind = (typeof TOKEN_KINDS)[number];
+export const DECISIONS = ['approved', 'correction_required', 'rejected'] as const;
+export type Decision = (typeof DECISIONS)[number];
+export const MAX_REMINDERS = 5;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+// The current app's check for a design link: a Google Drive file or folder, or a Google Docs / Sheets / Slides file
+const DRIVE = /^https?:\/\/((drive\.google\.com\/(file\/d\/|drive\/folders\/|drive\/u\/\d+\/folders\/|open))|(docs\.google\.com\/(document\/d\/|spreadsheets\/d\/|presentation\/d\/)))/i;
+const email = z.string().email();
+
+const text = (value: unknown, what: string, max: number): string | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new DomainError(`${what} must be text`, 422);
+  const t = value.trim();
+  if (t.length > max) throw new DomainError(`${what} is at most ${max} characters`, 422);
+  return t || null;
+};
+
+/** A web address (http or https), at most 2000 characters */
+export const urlOf = (value: unknown, what: string): string | null => {
+  const t = text(value, what, 2000);
+  if (!t) return null;
+  let u: URL;
+  try {
+    u = new URL(t);
+  } catch {
+    throw new DomainError(`${what} is not a web address: ${t}`, 422);
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new DomainError(`${what} is not a web address: ${t}`, 422);
+  return t;
+};
+
+/** An email, lower case */
+export const emailOf = (value: unknown, what: string): string | null => {
+  const t = text(value, what, 200);
+  if (t && !email.safeParse(t).success) throw new DomainError(`Not a valid ${what}: ${t}`, 422);
+  return t?.toLowerCase() ?? null;
+};
+
+/** The NVZ: at least one choice, each once; "No" stands alone; "Other" needs its text, and only then is there one */
+export const checkNvz = (nvz: unknown, otherNvz: unknown): { nvz: string[]; otherNvz: string | null } => {
+  if (!Array.isArray(nvz)) throw new DomainError(`The NVZ is a list of: ${NVZ_OPTIONS.join(', ')}`, 422);
+  const list = [...new Set(nvz.map((v) => (typeof v === 'string' ? v.trim() : v)))];
+  const wrong = list.find((v) => !(NVZ_OPTIONS as readonly unknown[]).includes(v));
+  if (wrong !== undefined) throw new DomainError(`The NVZ is one or more of: ${NVZ_OPTIONS.join(', ')} (not ${String(wrong)})`, 422);
+  if (!list.length) throw new DomainError('The NVZ is required: choose at least one (No when there is none)', 422);
+  if (list.includes('No') && list.length > 1) throw new DomainError('NVZ "No" can\'t be chosen with others', 422);
+  const other = text(otherNvz, 'Other NVZ', 100);
+  if (list.includes('Other') && !other) throw new DomainError('Say what the other NVZ is (Other NVZ)', 422);
+  if (!list.includes('Other') && other) throw new DomainError('Other NVZ is given only when the NVZ includes Other', 422);
+  // In the order of the choices, as the form shows them
+  return { nvz: NVZ_OPTIONS.filter((o) => list.includes(o)), otherNvz: other };
+};
+
+/** The designers' revisions (date, designer, revision number, reason), checked */
+export const checkRevisions = (list: unknown): CorrectionRevision[] => {
+  if (!Array.isArray(list)) throw new DomainError('The revisions are a list', 422);
+  if (list.length > 100) throw new DomainError('At most 100 revisions', 422);
+  return list.map((raw, i) => {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const at = `Revision ${i + 1}`;
+    const date = typeof r.date === 'string' ? r.date.trim() : '';
+    if (!DATE.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) throw new DomainError(`${at}: the date is a date like 2026-10-30`, 422);
+    const designerId = r.designerId === null || r.designerId === undefined || r.designerId === '' ? null : r.designerId;
+    if (designerId !== null && (typeof designerId !== 'string' || !UUID.test(designerId))) throw new DomainError(`${at}: not a valid designer id`, 422);
+    const revisionNo = r.revisionNo;
+    if (!(typeof revisionNo === 'number' && Number.isInteger(revisionNo) && revisionNo >= 0 && revisionNo <= 999)) throw new DomainError(`${at}: the revision number is a whole number from 0`, 422);
+    return { date, designerId: designerId === null ? null : (designerId as string).toLowerCase(), revisionNo, reason: text(r.reason, `${at}: the reason`, 500), otherReason: text(r.otherReason, `${at}: the other reason`, 100) };
+  });
+};
+
+/** The design as it goes out: Google Drive links, page images (each page once), a preview image */
+export const checkDesign = (input: { driveLinks?: unknown; pages?: unknown; imageUrl?: unknown }) => {
+  const links = input.driveLinks === undefined || input.driveLinks === null ? [] : input.driveLinks;
+  if (!Array.isArray(links)) throw new DomainError('The design links are a list', 422);
+  const driveLinks = [...new Set(links.map((l, i) => {
+    const u = urlOf(l, `Design link ${i + 1}`);
+    if (!u) throw new DomainError(`Design link ${i + 1} is empty`, 422);
+    if (!DRIVE.test(u)) throw new DomainError(`Design link ${i + 1} is not a Google Drive file or folder link: ${u}`, 422);
+    // Lower-case scheme, as the current app sends them
+    return u.replace(/^https?:/i, (m) => m.toLowerCase());
+  }))];
+  if (driveLinks.length > 50) throw new DomainError('At most 50 design links', 422);
+  const rawPages = input.pages === undefined || input.pages === null ? [] : input.pages;
+  if (!Array.isArray(rawPages)) throw new DomainError('The pages are a list', 422);
+  if (rawPages.length > 200) throw new DomainError('At most 200 pages', 422);
+  const seen = new Set<number>();
+  const pages: ArtworkPage[] = rawPages.map((raw, i) => {
+    const p = (raw ?? {}) as Record<string, unknown>;
+    const pageNumber = p.pageNumber;
+    if (!(typeof pageNumber === 'number' && Number.isInteger(pageNumber) && pageNumber > 0)) throw new DomainError(`Page ${i + 1}: the page number is a whole number from 1`, 422);
+    if (seen.has(pageNumber)) throw new DomainError(`Page ${pageNumber} is given twice`, 422);
+    seen.add(pageNumber);
+    const imageUrl = urlOf(p.imageUrl, `Page ${pageNumber}'s image`);
+    if (!imageUrl) throw new DomainError(`Page ${pageNumber} needs its image`, 422);
+    return { pageNumber, imageUrl };
+  }).sort((a, b) => a.pageNumber - b.pageNumber);
+  return { driveLinks, pages, imageUrl: urlOf(input.imageUrl, 'The design image') };
+};
+
+export const hasDesign = (d: { driveLinks: string[]; pages: ArtworkPage[]; imageUrl: string | null }) => d.driveLinks.length > 0 || d.pages.length > 0 || !!d.imageUrl;
+
+/**
+ * Who a link goes to: the client's own email (client), the typed artwork email when it is another (artwork), and the
+ * viewers who are neither (viewer: sees, never decides). Each email once. Someone must be able to decide.
+ */
+export const recipientsOf = ({ clientEmail, artworkEmail, viewerEmails }: { clientEmail: string | null; artworkEmail: string | null; viewerEmails: string[] }) => {
+  const list: { email: string; kind: TokenKind }[] = [];
+  const add = (e: string | null, kind: TokenKind) => {
+    const v = e?.trim().toLowerCase();
+    if (v && !list.some((r) => r.email === v)) list.push({ email: v, kind });
+  };
+  add(clientEmail, 'client');
+  add(artworkEmail, 'artwork');
+  for (const v of viewerEmails) add(v, 'viewer');
+  if (!list.some((r) => r.kind !== 'viewer')) throw new DomainError('Nobody can approve it: the client has no email and no artwork email is given', 422);
+  if (list.length > 20) throw new DomainError('At most 20 recipients', 422);
+  return list;
+};
+
+/** The version a new entry goes out as: 1 first; the next once the latest entry has a decision; else the same one */
+export const nextVersion = (latest: { versionNumber: number; decided: boolean } | null): number => {
+  if (!latest) return 1;
+  return latest.decided ? latest.versionNumber + 1 : latest.versionNumber;
+};
+
+/** The decision a client sends, in the current app's words or ours */
+export const decisionOf = (value: unknown): Decision => {
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (['approve', 'approved'].includes(v)) return 'approved';
+  if (['need correction', 'needs correction', 'correction', 'correction_required'].includes(v)) return 'correction_required';
+  if (['reject', 'rejected'].includes(v)) return 'rejected';
+  throw new DomainError('The decision is Approve, Need Correction or Reject', 422);
+};
+
+export interface LinkState {
+  kind: TokenKind;
+  revokedReason: string | null;
+  expiresAt: Date;
+  /** The link's entry is the latest one of the ArtWork, and that entry has no decision yet */
+  latest: boolean;
+  decided: boolean;
+}
+
+const REVOKED: Record<string, string> = {
+  withdrawn: 'This link was withdrawn: a new one will be sent',
+  replaced: 'This link was replaced by the one in the latest reminder: use that one',
+  cancelled: 'This ArtWork was cancelled',
+};
+
+/** A link may be opened: not withdrawn, replaced or cancelled, and not expired */
+export const checkOpen = (link: Pick<LinkState, 'revokedReason' | 'expiresAt'>, now: Date) => {
+  if (link.revokedReason) throw new DomainError(REVOKED[link.revokedReason] || 'This link is no longer active', 403);
+  if (link.expiresAt.getTime() <= now.getTime()) throw new DomainError('This approval link has expired: ask for a new one', 403);
+};
+
+/** Whether the link may decide now, else why not (null: it may) */
+export const whyNotDecide = (link: LinkState): string | null => {
+  if (link.kind === 'viewer') return 'Viewers can see the design but not decide on it';
+  if (!link.latest) return 'This link is no longer active: a newer one has been sent for this ArtWork';
+  if (link.decided) return 'This version has already been decided';
+  return null;
+};
+
+/** The client's feedback: notes, name, marks on the design (drawing data), one attachment (a link) */
+export const checkFeedback = (input: { notes?: unknown; clientName?: unknown; annotations?: unknown; attachmentUrl?: unknown; clientAttachments?: unknown }) => {
+  const annotations = input.annotations === undefined || input.annotations === null ? [] : input.annotations;
+  if (!Array.isArray(annotations)) throw new DomainError('The marks on the design (annotations) are a list', 422);
+  if (annotations.length > 200) throw new DomainError('At most 200 marks on the design', 422);
+  if (JSON.stringify(annotations).length > 200_000) throw new DomainError('The marks on the design are too large (200 KB at most)', 422);
+  let attachments: unknown[] = [];
+  if (input.clientAttachments !== undefined && input.clientAttachments !== null) {
+    if (!Array.isArray(input.clientAttachments)) throw new DomainError('The attachments are a list', 422);
+    attachments = input.clientAttachments;
+  }
+  if (input.attachmentUrl !== undefined && input.attachmentUrl !== null && input.attachmentUrl !== '') attachments = [input.attachmentUrl, ...attachments];
+  if (attachments.length > 1) throw new DomainError('Only one file can be attached', 422);
+  return {
+    notes: text(input.notes, 'Notes', 500),
+    clientName: text(input.clientName, 'Your name', 100),
+    annotations,
+    attachmentUrl: attachments.length ? urlOf(attachments[0], 'The attachment') : null,
+  };
+};
+
+/** Reminder n may go now: 1 to 5, each once, in order */
+export const checkReminder = (n: unknown, sent: number[]): number => {
+  if (!(typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= MAX_REMINDERS)) throw new DomainError(`The reminder is a number from 1 to ${MAX_REMINDERS}`, 422);
+  if (sent.includes(n)) throw new DomainError(`Reminder ${n} has already been sent`, 409);
+  const missing = Array.from({ length: n - 1 }, (_, i) => i + 1).find((i) => !sent.includes(i));
+  if (missing) throw new DomainError(`Reminder ${n} can't be sent before Reminder ${missing}`, 409);
+  return n;
+};
