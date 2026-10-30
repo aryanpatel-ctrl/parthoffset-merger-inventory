@@ -66,7 +66,8 @@ const main = async () => {
   const results = [];
   try {
     for (const file of scenarioFiles()) {
-      if (only && !file.includes(only)) continue;
+      // Matched on the scenario id (folder/file), never on the folders above the kit
+      if (only && !path.relative(path.join(here, 'scenarios'), file).includes(only)) continue;
       const r = await runOne(target, file);
       results.push(r);
       const bad = r.checks.filter((c) => !c.ok);

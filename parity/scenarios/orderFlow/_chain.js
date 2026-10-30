@@ -27,11 +27,15 @@ export const masters = async ({ api }) => {
   return { paperType, category, orderMode, client, product, paper };
 };
 
-let seq = 0;
+// The running number in the tags (PO-P1, AW-P1, JC-PAR-2) is counted per scenario (its t), so a scenario's facts are the
+// same whether it runs alone (--only) or after other scenarios
+const counters = new WeakMap();
+const nextSeq = (t) => { const n = (counters.get(t) || 0) + 1; counters.set(t, n); return n; };
+
 /** Order → complete → SOB complete → ArtWork complete. repeat: a repeat order with the same artwork number */
-export const orderToArtWork = async ({ api }, m, { artWorkNumber, repeat = false, foils = false, emboss = false, processFields = true, quantity = 10000 } = {}) => {
-  seq += 1;
-  const tag = `P${seq}`;
+export const orderToArtWork = async (t, m, { artWorkNumber, repeat = false, foils = false, emboss = false, processFields = true, quantity = 10000 } = {}) => {
+  const { api } = t;
+  const tag = `P${nextSeq(t)}`;
   const created = await api.ok.post('/order-received', {
     date: new Date(Date.now() - 60e3).toISOString(), poDate: new Date(Date.now() - 864e5).toISOString(), orderMode: idOf(m.orderMode),
     client: idOf(m.client), product: idOf(m.product), products: [idOf(m.product)], category: idOf(m.category), paperType: idOf(m.paperType),
@@ -65,11 +69,12 @@ export const rowOf = (m, { sob, artWork }, { foils = false, emboss = false, quan
 });
 
 /** A complete Job Sheet over these orders' artworks (no Job Card yet) */
-export const jobSheetOf = async ({ api }, m, orders, opts = {}) => {
-  seq += 1;
+export const jobSheetOf = async (t, m, orders, opts = {}) => {
+  const { api } = t;
+  const seq = nextSeq(t);
   const rows = orders.map((o) => rowOf(m, o, opts));
-  const production = rows.reduce((t, r) => t + r.productionQty, 0);
-  const ups = rows.reduce((t, r) => t + r.ups, 0);
+  const production = rows.reduce((sum, r) => sum + r.productionQty, 0);
+  const ups = rows.reduce((sum, r) => sum + r.ups, 0);
   const sheet = await api.ok.post('/job-sheet-preparation', {
     jobCardNo: `JC-PAR-${seq}`, category: idOf(m.category), paperType: idOf(m.paperType), paperTypes: [idOf(m.paperType)], artWork: orders.map((o) => idOf(o.artWork)),
     jobPaperSize: '23x36', jobSheetQuantity: String(Math.ceil(production / ups)), quality: 'Art Card', mill: 'ITC',
