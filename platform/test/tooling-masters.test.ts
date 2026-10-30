@@ -72,8 +72,8 @@ describe('supplier roles', () => {
   test('material unless said, tooling vendors by role; existing suppliers are material; at least one known role', async () => {
     const paper = (await as('buyer').post('/suppliers', { name: 'Shree Paper Mart', ...unregistered })).body.data;
     expect(paper.roles).toEqual(['material']);
-    const plates = (await as('buyer').post('/suppliers', { name: 'Ajanta Plates', ...unregistered, email: 'Orders@AjantaPlates.in', roles: ['tooling'] })).body.data;
-    expect([plates.roles, plates.email]).toEqual([['tooling'], 'orders@ajantaplates.in']);
+    const plates = (await as('buyer').post('/suppliers', { name: 'Ajanta Plates', ...unregistered, email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', roles: ['tooling'] })).body.data;
+    expect([plates.roles, plates.email]).toEqual([['tooling'], 'patelaryan2707+orders-ajantaplates-in@gmail.com']);
     const both = await as('buyer').patch(`/suppliers/${paper.id}`, { roles: ['tooling', 'material'] });
     expect(both.body.data.roles).toEqual(['material', 'tooling']);
     expect((await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [paper.id])).rows[0].changes).toEqual([{ field: 'roles', from: ['material'], to: ['material', 'tooling'] }]);
