@@ -1,0 +1,28 @@
+# Data move: the owner's rules
+
+Rules the data-move scripts (current app on MongoDB → this platform) must apply. Each one is an owner decision; the
+date says when it was made. A script that cannot apply a rule stops and names it; nothing is guessed.
+
+## Rights given to existing roles
+
+The platform checks rights the current app did not have. When roles are copied, these are added:
+
+| Rights | Given to | Why (decision) |
+|---|---|---|
+| `dispatch_read`, `dispatch_create`, `dispatch_update`, `dispatch_delete`, `shippingLabel_read`, `shippingLabel_create`, `shippingLabel_update`, `shippingLabel_delete` | every role that can open the Dispatch or Shipping Label screen in the current app today | the current app checks no right for them (2026-10-30, question 4) |
+| `user_pick` | every role | the user pickers on the PO and process forms list active users' names to anyone signed in today (2026-10-30, question 7) |
+| `pendingQty_update`, `productWiseProgress_read` | the roles the current app lets in by name: Admin and Super Admin | the current app checks the role name, not a right (2026-10-30, question 8) |
+
+Which role "can open" a screen is read from the current app's role permissions and menu settings at the time of the
+move, and the list is shown to the owner before it is applied.
+
+## Settings at go-live
+
+- `WHATSAPP_ENABLED=true` is set on purpose on the factory's server: WhatsApp is off unless it is set
+  (2026-10-30, question 15). Test servers keep it off.
+- `MAIL_ALLOWED_RECIPIENTS` is set on test servers only (the owner's two test addresses), never on the factory's.
+
+## Not carried over
+
+- The Stock Summary's "below reorder" filter: the low-stock list replaces it (2026-10-30, question 9).
+- The current app's order quantity / product rate / GSM alert emails: none are sent (2026-10-30, question 14).
