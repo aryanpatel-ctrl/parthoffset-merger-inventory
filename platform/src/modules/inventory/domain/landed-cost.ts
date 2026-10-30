@@ -24,5 +24,11 @@ export const landedLines = (
   });
 };
 
+/**
+ * Only a registered or SEZ supplier charges GST (and its GST is claimed back); a composition or unregistered supplier
+ * may not charge it, an overseas one bills none (IGST is paid at customs), as the current app's tax profile
+ */
+export const chargesGst = (gstRegistrationType: string | null | undefined): boolean => ['registered', 'sez'].includes(gstRegistrationType ?? 'registered');
+
 /** GST is claimed back (input tax credit) from a registered or SEZ supplier; not from composition, unregistered or overseas ones */
 export const itcEligible = (gstRegistrationType: string | null | undefined): boolean => ['registered', 'sez'].includes(gstRegistrationType ?? 'registered');

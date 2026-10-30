@@ -204,8 +204,10 @@ describe('review', () => {
     ]);
     expect(after.status).toBe('approved');
     expect(after.lines.map((l) => [l.decision, l.approvedQty])).toEqual([['approved', 500], ['held', null], ['rejected', null]]);
-    // At review: 700 asked, 400 reserved → 300 to buy. Now: 500 approved → 100 to buy. The decision keeps its 300
-    expect(after.lines[0].atReview).toMatchObject({ available: 400, toRfq: 300 });
+    // 700 asked, 400 in stock; approved 500 → 100 to buy, kept with the decision as the reviewer saw it decided (the
+    // current app's stockAtReview: the approved quantity against the stock); the held line keeps the need it was held on
+    expect(after.lines[0].atReview).toMatchObject({ available: 400, toRfq: 100 });
+    expect(after.lines[1].atReview).not.toBeNull();
     expect((await figures(mr.id))[0]).toMatchObject({ stillToIssue: 500, toRfq: 100 });
 
     expect(await refusal(review(mr.id, [{ lineId: paper, decision: 'reject', reason: 'x' }]))).toBe('Line 1 is already approved');
@@ -217,7 +219,7 @@ describe('review', () => {
     const mr = await raise({ jobDocId: await job(), lines: [paperLine(10), { itemId: t.ink, quantity: 1 }] });
     await submit(mr.id);
     expect((await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'hold' }, { lineId: mr.lines[1].id, decision: 'hold' }])).status).toBe('under_review');
-    expect((await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'reject', reason: 'x' }, { lineId: mr.lines[1].id, decision: 'reject', reason: 'y' }])).status).toBe('rejected');
+    expect((await review(mr.id, [{ lineId: mr.lines[0].id, decision: 'reject', reason: 'job dropped' }, { lineId: mr.lines[1].id, decision: 'reject', reason: 'not needed' }])).status).toBe('rejected');
 
     const kirans = await raise({ jobDocId: await job(), lines: [paperLine(10)] }, 'kiran');
     await submit(kirans.id, 'kiran');
@@ -230,7 +232,7 @@ describe('review', () => {
 });
 
 describe('send for RFQ and cancel', () => {
-  test('only lines with something to buy are sent; a covered MR has nothing to send; cancel only a draft or rejected MR', async () => {
+  test('only lines with something to buy are sent; a covered MR has nothing to send; an approved MR cancelled only with nothing issued', async () => {
     await stock(100);
     const covered = await raise({ jobDocId: await job(), lines: [paperLine(80)] });
     const short = await raise({ jobDocId: await job(), lines: [paperLine(300), { itemId: t.ink, quantity: 3 }] });
@@ -241,7 +243,12 @@ describe('send for RFQ and cancel', () => {
     expect(sent.lines.every((l) => l.sentForRfqAt)).toBe(true);
     expect(await refusal(sendFor(short.id))).toBe(`Nothing to buy on ${short.number}: no approved line is waiting to be sent`);
 
-    expect(await refusal(inT((ctx) => mrs.cancel(ctx, short.id, 'not needed')))).toBe(`Can't cancel ${short.number}: it is approved`);
+    // An approved MR is cancelled while nothing is issued to it and no RFQ for it is open (the current app); with
+    // stock issued it is closed instead
+    await inT(async (ctx) => mrs.issue(ctx, { mrId: covered.id, lineId: covered.lines[0].id, storageLocationId: t.store, quantity: 1 }, await who('ravi')), 'ravi');
+    expect(await refusal(inT((ctx) => mrs.cancel(ctx, covered.id, 'job dropped by the client')))).toBe(`${covered.number} has stock issued to it: close it instead (what was issued stays issued)`);
+    expect((await inT((ctx) => mrs.cancel(ctx, short.id, 'job dropped by the client'))).status).toBe('cancelled');
+    expect(await refusal(inT((ctx) => mrs.cancel(ctx, short.id, 'again')))).toMatch(/needs at least 5 characters|is cancelled/);
     const draft = await raise({ jobDocId: await job(), lines: [paperLine(5)] });
     expect(await refusal(inT((ctx) => mrs.cancel(ctx, draft.id, '')))).toBe(`A reason is required to cancel ${draft.number}`);
     expect((await inT((ctx) => mrs.cancel(ctx, draft.id, 'raised twice'))).status).toBe('cancelled');

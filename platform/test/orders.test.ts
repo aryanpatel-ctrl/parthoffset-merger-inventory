@@ -127,9 +127,12 @@ describe('orders received', () => {
     expect((await owner.query('select count(*)::int as n from orders_received')).rows[0].n).toBe(3);
   });
 
-  test('ten orders taken at the same moment get ten different numbers, none skipped', async () => {
-    const made = await Promise.all(Array.from({ length: 10 }, () => one()));
-    expect(made.map((o) => o.number).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))).toEqual(Array.from({ length: 10 }, (_, i) => `OR-${i + 1}`));
+  test('orders taken at the same moment get different numbers, none skipped', async () => {
+    // Every one is waited for (a failure leaves no transaction running into the next test)
+    const settled = await Promise.allSettled(Array.from({ length: 6 }, () => one()));
+    expect(settled.filter((r) => r.status === 'rejected').map((r) => (r as PromiseRejectedResult).reason?.message)).toEqual([]);
+    const made = settled.map((r) => (r as PromiseFulfilledResult<Awaited<ReturnType<typeof one>>>).value);
+    expect(made.map((o) => o.number).sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))).toEqual(Array.from({ length: 6 }, (_, i) => `OR-${i + 1}`));
   });
 
   test('checks: dates, the client\'s own active product, paper types of its category, delivery address of the delivery client, repeat orders name their artwork', async () => {

@@ -4,12 +4,14 @@ import { and, asc, eq, inArray, notInArray } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
+import { chargesGst } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
 import { paymentTermsOf } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
@@ -247,7 +249,9 @@ export class RfqService {
       priced.push({ rfqLineId: line.id, quantity, uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: l.discountPercent ?? 0, deliveryDays: l.deliveryDays ?? null });
     }
     const [company] = await ctx.tx.select({ stateCode: companies.stateCode }).from(companies).where(eq(companies.id, rfq.companyId));
-    const [supplier] = await ctx.tx.select({ stateCode: suppliers.stateCode, country: suppliers.country }).from(suppliers).where(eq(suppliers.id, input.supplierId));
+    const [supplier] = await ctx.tx.select({ stateCode: suppliers.stateCode, country: suppliers.country, registration: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, input.supplierId));
+    // A supplier that may not charge GST quotes at 0% on every line, whatever is typed (the current app)
+    if (!chargesGst(supplier.registration)) for (const p of priced) p.gstPercent = 0;
     // Another state (both GST states known), or another country: IGST; otherwise CGST + SGST
     const isInterState = supplier.country !== 'India' || (!!company.stateCode && !!supplier.stateCode && company.stateCode !== supplier.stateCode);
     const money = calculateDocument({ items: priced, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState });
@@ -287,6 +291,7 @@ export class RfqService {
   async removeQuote(ctx: Ctx, rfqId: string, supplierId: string, reason: string) {
     const rfq = await this.sentAndOpen(ctx, rfqId, 'a quote is removed');
     if (!reason?.trim()) throw new DomainError('A reason is required to remove a quote', 422);
+    if (reason.trim().length < MIN_REASON) throw new DomainError(`The reason to remove a quote needs at least ${MIN_REASON} characters`, 422);
     const s = rfq.suppliers.find((x) => x.supplierId === supplierId);
     const [q] = await ctx.tx.select({ id: quotes.id }).from(quotes).where(and(eq(quotes.rfqId, rfqId), eq(quotes.supplierId, supplierId), eq(quotes.status, 'current'))).limit(1);
     if (!s || !q) throw new DomainError('That supplier has no quote on this RFQ', 404);

@@ -180,7 +180,8 @@ export class MrService {
   /**
    * The reviewer's decisions, line by line (at the last approval step; an MR with held lines afterwards). The MR
    * follows: a line approved → approved; only holds → under review; all rejected → rejected. Each decided line keeps
-   * the figures it was decided on.
+   * the figures it was decided on: an approved or rejected line its figures with the decision made (approved less: to
+   * buy only for that), a held line the need it was held on (the current app).
    */
   async review(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[]) {
     const mr = await this.get(ctx, mrId);
@@ -216,10 +217,19 @@ export class MrService {
       const approvedQty = decision === 'approved' ? (d.quantity ?? line.quantity) : null;
       await ctx.tx.update(mrLines).set({
         decision, approvedQty: approvedQty === null ? null : String(approvedQty), decisionReason: d.reason?.trim() || null, decidedBy: actor.userId,
-        decidedAt: at, atReview: decision === 'held' ? null : { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString() },
+        decidedAt: at, atReview: decision === 'held' ? { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString() } : null,
       }).where(eq(mrLines.id, lineId));
       after.set(lineId, decision);
       changes.push({ field: `line ${line.lineNo}`, from: line.decision, to: approvedQty !== null && approvedQty !== line.quantity ? `approved ${approvedQty} of ${line.quantity}` : decision });
+    }
+    // The figures with the decisions made, for the approved and rejected lines
+    const decided = [...chosen].filter(([, d]) => d.decision !== 'hold').map(([lineId]) => lineId);
+    if (decided.length) {
+      const now = await this.figures(ctx, mrId);
+      for (const lineId of decided) {
+        const f = now.find((x) => x.lineId === lineId)?.figures;
+        await ctx.tx.update(mrLines).set({ atReview: { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString() } }).where(eq(mrLines.id, lineId));
+      }
     }
     const reasons = [...chosen.values()].filter((d) => d.reason?.trim()).map((d) => d.reason?.trim()).join('; ');
     await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: reasons || null });
@@ -245,7 +255,13 @@ export class MrService {
     return this.get(ctx, mrId);
   }
 
+  /**
+   * Cancelled with a reason: a draft or rejected MR, or an approved one while nothing is issued to it and no RFQ or
+   * PO for it is open (its reservations go to the next job; stock issued: close it instead)
+   */
   async cancel(ctx: Ctx, mrId: string, reason: string) {
+    const before = await this.get(ctx, mrId);
+    if (before.status === 'approved' && before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: close it instead (what was issued stays issued)`, 409);
     await this.docs.transition(ctx, { id: mrId, action: 'cancel', reason });
     const mr = await this.get(ctx, mrId);
     if (mr.jobDocId) {
@@ -333,7 +349,9 @@ export class MrService {
     for (const l of mr.lines) {
       if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
       const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
-      const state: LineState = { quantity: l.quantity, decision: l.decision as LineDecision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
+      // A cancelled, closed or rejected MR needs nothing more
+      const decision = (['cancelled', 'closed', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
+      const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
       out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0 }) });
     }
     return out;

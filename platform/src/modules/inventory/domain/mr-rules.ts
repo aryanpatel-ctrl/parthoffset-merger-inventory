@@ -50,7 +50,9 @@ export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; f
   const toIssue = stillToIssue(l);
   const available = reservesStock(type) ? f.reserved + f.free : 0;
   const short = Math.max(0, toIssue - available);
-  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, toRfq: Math.max(0, short - f.inRfq - f.onOrder) };
+  // A held line still needs what it asks, but nothing is bought for it until it is decided (the current app)
+  const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - f.inRfq - f.onOrder);
+  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, toRfq };
 };
 
 /** Usable stock given to the open demands in order (oldest submission first); what is left is free */

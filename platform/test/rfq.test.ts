@@ -162,6 +162,13 @@ describe('quotes', () => {
     expect(cmp.lines[0].offers.map((o) => [o.supplierName, o.taxablePerStockUnit, o.lowest])).toEqual([['Shree Paper Mart', 9, true], ['Gujarat Board House', 9.2, false]]);
   });
 
+  test('a supplier that may not charge GST (unregistered, composition, overseas) quotes at 0% on every line, whatever is typed', async () => {
+    const { rfq } = await sentRfq();
+    await owner.query(`update suppliers set gst_registration_type = 'unregistered', gstin = null where id = $1`, [t.local]);
+    const q = (await quote(rfq.id, { supplierId: t.local, validUntil: inDays(10), lines: [{ rfqLineId: rfq.lines[0].id, rate: 9.2, gstPercent: 12 }] })).quotes.find((x) => x.supplierId === t.local);
+    expect(q).toMatchObject({ taxableAmount: 27600, cgstAmount: 0, sgstAmount: 0, igstAmount: 0, totalAmount: 27600, lines: [{ gstPercent: 0 }] });
+  });
+
   test('checks: never more than the line asks, GST % required, only asked suppliers; a revision supersedes and keeps the earlier one', async () => {
     const { rfq } = await sentRfq();
     const line = rfq.lines[0].id;
@@ -215,6 +222,8 @@ describe('review and cancel', () => {
 
     const other = await sentRfq();
     expect(await toRfqOf(other.mr.id)).toEqual([[3000, 0], [0, 5]]);
+    // Its MR can't be cancelled while the RFQ is open
+    expect(await refusal(inT((ctx) => mrs.cancel(ctx, other.mr.id, 'client postponed the job')))).toBe(`Can't cancel ${other.mr.number}: ${other.rfq.number} (sent) is still open. Deal with it first.`);
     await inT((ctx) => rfqs.cancel(ctx, other.rfq.id, 'client postponed the job'));
     expect(await toRfqOf(other.mr.id)).toEqual([[0, 3000], [0, 5]]);
     expect(await toRfqOf(mr.id)).toEqual([[3000, 0], [0, 5]]);

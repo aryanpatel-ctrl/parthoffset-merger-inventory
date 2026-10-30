@@ -54,6 +54,8 @@ describe('lifecycle', () => {
   test('allowed moves', () => {
     expect(nextStatus(mr, 'draft', 'submit', 'MR-1')).toBe('pending_approval');
     expect(nextStatus(mr, 'approved', 'cancel', 'MR-1', 'job dropped')).toBe('cancelled');
+    // A reason says something: "no" is refused, as the current app
+    expect(() => nextStatus(mr, 'approved', 'cancel', 'MR-1', ' no ')).toThrow('The reason to cancel MR-1 needs at least 5 characters');
   });
 
   test('refusals say why', () => {

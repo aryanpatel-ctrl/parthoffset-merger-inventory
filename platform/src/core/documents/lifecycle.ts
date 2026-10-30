@@ -21,6 +21,9 @@ export interface Lifecycle {
   actions: Record<string, LifecycleAction>;
 }
 
+/** The shortest reason a step that needs one accepts */
+export const MIN_REASON = 5;
+
 export const defineLifecycle = (lifecycle: Lifecycle): Lifecycle => {
   const statuses = new Set([lifecycle.initial, ...Object.values(lifecycle.actions).flatMap((a) => [...a.from, a.to])]);
   const unknownClosed = lifecycle.closed.filter((s) => !statuses.has(s));
@@ -39,5 +42,7 @@ export const nextStatus = (lifecycle: Lifecycle, current: string, action: string
   const what = a.label || action;
   if (!a.from.includes(current)) throw new DomainError(`Can't ${what} ${documentLabel}: it is ${current.replace(/_/g, ' ')}`, 409);
   if (a.requiresReason && !reason?.trim()) throw new DomainError(`A reason is required to ${what} ${documentLabel}`, 422);
+  // A word or two that says something, as the current app ("no" is not a reason)
+  if (a.requiresReason && (reason as string).trim().length < MIN_REASON) throw new DomainError(`The reason to ${what} ${documentLabel} needs at least ${MIN_REASON} characters`, 422);
   return a.to;
 };

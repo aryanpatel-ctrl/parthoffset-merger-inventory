@@ -107,7 +107,15 @@ export class PoService {
 
   async update(ctx: Ctx, poId: string, input: PoUpdate) {
     const po = await this.get(ctx, poId);
-    if (po.status !== 'draft') throw new DomainError(`${po.number} is ${po.status.replace(/_/g, ' ')}: only a draft PO is edited`, 409);
+    if (po.status !== 'draft') throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a draft PO is edited`, 409);
+    // What the quote fixed is refused, not ignored (the current app): its payment terms and its rates
+    const asked = input as PoUpdate & { paymentTerms?: unknown; discountPercent?: unknown };
+    if (asked.paymentTerms !== undefined && po.termsLocked && asked.paymentTerms !== po.paymentTerms) throw new DomainError(`The payment terms of ${po.label} come from its RFQ (locked): they can't be changed on the PO`, 422);
+    if (asked.discountPercent !== undefined && po.termsLocked && asked.discountPercent !== po.discountPercent) throw new DomainError(`The discount of ${po.label} comes from the quote (locked)`, 422);
+    for (const change of (input.lines || []) as { lineId: string; rate?: unknown }[]) {
+      const line = po.lines.find((l) => l.id === change.lineId);
+      if (line && change.rate !== undefined && line.rateLocked && change.rate !== line.rate) throw new DomainError(`Line ${line.lineNo}: the rate comes from the quote (locked): it can't be changed on the PO`, 422);
+    }
     if (input.modeOfTransport && !TRANSPORT_MODES.includes(input.modeOfTransport)) throw new DomainError(`Mode of transport is one of: ${TRANSPORT_MODES.join(', ')}`, 422);
     const today = await this.today(ctx, po.companyId);
     if (input.deliveryDate && input.deliveryDate < today) throw new DomainError(`The delivery date can't be in the past (${input.deliveryDate})`, 422);

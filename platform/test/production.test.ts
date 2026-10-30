@@ -354,7 +354,7 @@ describe('Job Cards', () => {
     const { card } = await cardFor(a);
     const { mr: main } = await raiseMr(card.id);
     expect(await refusal(inT((ctx) => cards().complete(ctx, card.id)))).toBe(`Can't complete ${card.number}: ${main.number} (draft) is still open. Deal with it first.`);
-    expect(await refusal(inT((ctx) => cards().cancel(ctx, card.id, 'x')))).toBe(`Can't cancel ${card.number}: ${main.number} (draft) is still open. Deal with it first.`);
+    expect(await refusal(inT((ctx) => cards().cancel(ctx, card.id, 'job moved to Vapi')))).toBe(`Can't cancel ${card.number}: ${main.number} (draft) is still open. Deal with it first.`);
     expect(await refusal(inT((ctx) => cards().update(ctx, card.id, { wastage: 200, paperCut: 3 })))).toBe(`${card.number}'s wastage, paper cut can't change while ${main.number} (draft) is open: only its notes`);
     expect((await inT((ctx) => cards().update(ctx, card.id, { notes: 'run on night shift' }))).notes).toBe('run on night shift');
 

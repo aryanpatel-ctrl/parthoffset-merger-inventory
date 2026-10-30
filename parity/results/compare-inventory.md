@@ -17,6 +17,24 @@ rows (from the MR lines sent for RFQ) and the Job Card (test mode `POST /__test/
 platform has no ArtWork / Job Sheet / Job Card, so the job MR's lines are entered as the current app's "MR from Job
 Card" makes them: 2,000 sheets + 1 Kg of each process ink).
 
+
+## Status after the fixes (2026-10-30, after merging ArtWork, Job Sheet / Job Card)
+
+Suspected platform bugs 1–6 are fixed on the platform, each with a test: a supplier that may not charge GST quotes at
+0% (1); an approved MR is cancelled while nothing is issued to it and no RFQ / PO for it is open, its stock then going
+to the next MR (2); a held line needs what it asks but has nothing to buy (3); a reason needs at least 5 characters
+(4); the figures kept with a decision are those with the decision made, a held line's the need it was held on (5); a
+draft PO refuses changes to what its quote fixed, payment terms, discount and rates (6). Also found here and fixed: a
+cancelled, closed or rejected MR showed something still to buy.
+
+After them: 23 unexplained differences, 4 agreed changes. The platform's failing checks are now only the two owner
+decisions (04: a review sent back and sent again keeps its number as version 2; 05: a PO numbered at submit, the
+platform numbering at send). What is left is owner decisions (D1 deciding one held line, the review's number on a
+re-send, a second quote from the same supplier as a revision, RFQ / review statuses, "waiting for send" kept from the
+approval or derived), features the platform has not built (supplier quote link, quote numbers and landed totals,
+review flags and remarks, stock adjustment with approval, MR purpose category and HSN, an advance MR's free stock), and
+naming.
+
 ## Per scenario
 
 | Scenario | Checks: current app | Checks: platform | Facts equal | Intended | Unexplained |

@@ -123,6 +123,9 @@ describe('purchase orders', () => {
 
     expect(await refusal(send(poId))).toBe('Draft PO needs a delivery date and a mode of transport before it is sent');
     expect(await refusal(update(poId, { modeOfTransport: 'bullock cart' }))).toBe('Mode of transport is one of: road, rail, air, sea, courier, other');
+    // What the quote fixed is refused, not quietly ignored (the current app)
+    expect(await refusal(update(poId, { paymentTerms: 'net_60' } as never))).toBe('The payment terms of Draft PO come from its RFQ (locked): they can\'t be changed on the PO');
+    expect(await refusal(update(poId, { lines: [{ lineId: po.lines[0].id, quantity: 5, rate: 4000 }] } as never))).toBe('Line 1: the rate comes from the quote (locked): it can\'t be changed on the PO');
     await update(poId, { deliveryDate: inDays(7), modeOfTransport: 'road' });
     const sent = await send(poId);
     // Numbered when sent: the first PO number of the year (no draft used one)

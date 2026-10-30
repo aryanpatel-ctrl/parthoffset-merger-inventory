@@ -49,7 +49,8 @@ export class InventoryModule implements OnModuleInit {
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['posted', 'reversed'], actions: { reverse: { from: ['posted'], to: 'reversed', requiresReason: true } } }),
     });
     // MRs: draft → submitted for approval → (some lines held: under review) → approved / rejected (editable and
-    // submitted again) → closed; a draft or rejected MR may be cancelled
+    // submitted again) → closed; a draft or rejected MR may be cancelled, an approved one too while nothing is issued
+    // to it and no RFQ / PO for it is open (the current app; SAP: a requisition deleted before it is ordered)
     this.types.register({
       type: MR,
       label: 'MR',
@@ -62,7 +63,7 @@ export class InventoryModule implements OnModuleInit {
           hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
           approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
           reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
-          cancel: { from: ['draft', 'rejected'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          cancel: { from: ['draft', 'rejected', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true },
         },
       }),
