@@ -61,6 +61,22 @@ current form; delivery address copied; one product per order, several saved toge
 completed only when the process is said → its ArtWork (hook); nothing cancelled or reopened while a document made
 from it is open (a cancelled order can't be completed); no edits once a Job Card is open, except Update Quantity,
 whose batches add up to the new quantity and which reaches the documents made from the order (hook, event).
+Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks of one or more orders on one paper
+(an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
+sheets until nothing is pending); printing sheets ceil(Σ production ÷ Σ UPS); production at most what is pending +
+setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
+(a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
+planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
+import, never used twice) from a complete sheet, one open card per sheet, keeping the figures of that moment (sheet
+quantity, wastage, paper cut, paper sheets = ceil((sheets + wastage) ÷ cut), rows, the SOBs' process); their SOBs and
+orders locked while one is open; complete and cancel only while no MR of it is open, revoke only while its sheet is
+unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
+sheets and 1 Kg per process colour (ink items from setting production.process_inks; a colour without one is said) and
+per Pantone ink; one main MR per card; its job MRs never ask more paper than the card's paper sheets (create, edit,
+submit; checked by production through an inventory hook); no MR on a cancelled or complete card. The material a card
+needs is shown live (needed, asked, issued, on hand, reserved for it and for others, free, short), no stock statuses.
+The order increase: an open card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper,
+cancelling it takes the increase back.
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
