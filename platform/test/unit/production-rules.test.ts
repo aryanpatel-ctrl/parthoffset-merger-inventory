@@ -1,0 +1,94 @@
+/**
+ * Production rules without a database: the Job Sheet's printing sheets, the paper sheets (the owner's one formula),
+ * what is pending, the production limit, production following an order's new quantity, the paper an MR asks, the
+ * ink lines of an MR from a Job Card, and the order increase.
+ */
+import { describe, expect, test } from 'vitest';
+import {
+  askedOf, checkPaperLimit, checkProduction, coloursOf, followedProduction, increaseOf, inkLinesOf, paperSheetsOf, pendingOf, positionsOf, sheetQuantityOf,
+} from '../../src/modules/production/domain/production-rules';
+
+describe('sheets', () => {
+  test('printing sheets = ceil(Σ production ÷ Σ UPS), per batch when the row is in batches', () => {
+    // Two artworks ganged: 10,000 at 4 UPS and 6,000 at 2 UPS → 16,000 ÷ 6 = 2,666.67 → 2,667
+    expect(sheetQuantityOf([{ ups: 4, productionQty: 10000 }, { ups: 2, productionQty: 6000 }])).toBe(2667);
+    const rows = [
+      { ups: 4, productionQty: 10000, batches: [] },
+      { ups: 3, productionQty: 5000, batches: [{ ups: 1, productionQty: 2000 }, { ups: 2, productionQty: 3000 }] },
+    ];
+    expect(positionsOf(rows)).toEqual([{ ups: 4, productionQty: 10000, batches: [] }, { ups: 1, productionQty: 2000 }, { ups: 2, productionQty: 3000 }]);
+    expect(sheetQuantityOf(positionsOf(rows))).toBe(Math.ceil(15000 / 7));
+    expect(sheetQuantityOf([])).toBe(0);
+  });
+
+  test('paper sheets = ceil((printing sheets + wastage) ÷ paper cut), not ceil(sheets ÷ cut) + wastage', () => {
+    expect(paperSheetsOf({ sheetQuantity: 2667, wastage: 100, paperCut: 2 })).toBe(1384);
+    // The Job Sheet service's formula would give ceil(2667 / 2) + 100 = 1434
+    expect(paperSheetsOf({ sheetQuantity: 2667, wastage: 100, paperCut: 2 })).not.toBe(Math.ceil(2667 / 2) + 100);
+    expect(paperSheetsOf({ sheetQuantity: 1000, wastage: 0, paperCut: 1 })).toBe(1000);
+    expect(() => paperSheetsOf({ sheetQuantity: 1, wastage: 0, paperCut: 0 })).toThrow('The paper cut is a whole number, more than 0');
+  });
+});
+
+describe('pending and the production limit', () => {
+  test('pending = quantity − Σ max(completed, production) of the other sheets, never below 0', () => {
+    expect(pendingOf(10000, [])).toBe(10000);
+    expect(pendingOf(10000, [{ productionQty: 4000, completedQty: 0 }, { productionQty: 3000, completedQty: 3500 }])).toBe(2500);
+    expect(pendingOf(10000, [{ productionQty: 12000, completedQty: 0 }])).toBe(0);
+  });
+
+  test('production: a whole number, something pending, at most pending + the allowed extra', () => {
+    expect(checkProduction(7000, 2000, 5000, 'Row 1')).toBe(7000);
+    expect(() => checkProduction(7001, 2000, 5000, 'Row 1')).toThrow('Row 1: at most 7000 (2000 pending + 5000)');
+    expect(() => checkProduction(10, 0, 5000, 'Row 1')).toThrow('Row 1: nothing is pending (all of it is planned on other Job Sheets)');
+    expect(() => checkProduction(0, 100, 5000, 'Row 1')).toThrow('Row 1: the production quantity is a whole number, more than 0');
+    expect(() => checkProduction(1.5, 100, 5000, 'Row 1')).toThrow('a whole number');
+  });
+
+  test('after an order changes, production follows only where it was the old quantity (not planned by hand)', () => {
+    expect(followedProduction(10000, 10000, 16000)).toBe(16000);
+    expect(followedProduction(8000, 10000, 16000)).toBe(8000);
+    expect(followedProduction(500, null, 900)).toBe(500);
+  });
+});
+
+describe('MRs from a Job Card', () => {
+  test('what a line asks: rejected nothing, approved what was approved, undecided what it asks; a closed MR what was issued', () => {
+    const line = { quantity: 1000, decision: 'pending', approvedQty: null, issuedQty: 300 };
+    expect(askedOf(line, false)).toBe(1000);
+    expect(askedOf({ ...line, decision: 'approved', approvedQty: 800 }, false)).toBe(800);
+    expect(askedOf({ ...line, decision: 'rejected' }, false)).toBe(0);
+    expect(askedOf({ ...line, decision: 'approved', approvedQty: 800 }, true)).toBe(300);
+  });
+
+  test('the paper limit: together never more than the card\'s paper sheets, the refusal says how much is left', () => {
+    expect(() => checkPaperLimit({ card: 'JC-1', paperSheets: 1000, others: [], mine: 1000 })).not.toThrow();
+    expect(() => checkPaperLimit({ card: 'JC-1', paperSheets: 1000, others: [{ number: 'MR-1', sheets: 700 }], mine: 400 }))
+      .toThrow('JC-1 needs 1000 paper sheets. MR-1 already asks 700; this MR asks 400. Reduce it to 300 sheets, or raise a supplementary MR for wastage.');
+    expect(() => checkPaperLimit({ card: 'JC-1', paperSheets: 1000, others: [{ number: 'MR-1', sheets: 1000 }], mine: 1 }))
+      .toThrow('Raise a supplementary MR for wastage if more sheets are really needed.');
+    expect(() => checkPaperLimit({ card: 'JC-1', paperSheets: 1000, others: [{ number: 'MR-1', sheets: 5000 }], mine: 0 })).not.toThrow();
+  });
+
+  test('inks: 1 Kg per process colour on either side (its ink from the setting, skipped and said when none), 1 Kg per Pantone ink', () => {
+    const colours = coloursOf([
+      { colors: { c: true, m: true, y: false, k: false }, pantoneInkIds: ['p186'] },
+      { colors: { c: false, m: false, y: false, k: true }, pantoneInkIds: ['p186', 'p032'] },
+    ]);
+    expect(colours).toEqual({ c: true, m: true, y: false, k: true, pantoneInkIds: ['p186', 'p032'] });
+    const plan = inkLinesOf(colours, { c: 'cyan', m: 'magenta', y: 'yellow' });
+    expect(plan.lines).toEqual([
+      { itemId: 'cyan', quantity: 1, for: ['Cyan (C)'] }, { itemId: 'magenta', quantity: 1, for: ['Magenta (M)'] },
+      { itemId: 'p186', quantity: 1, for: ['Pantone'] }, { itemId: 'p032', quantity: 1, for: ['Pantone'] },
+    ]);
+    expect(plan.skipped).toEqual(['Black (K): no ink is set for it (setting production.process_inks)']);
+    // The same ink set for two colours: one line, both quantities
+    expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: [] }, { c: 'x', m: 'x' }).lines).toEqual([{ itemId: 'x', quantity: 2, for: ['Cyan (C)', 'Magenta (M)'] }]);
+  });
+
+  test('order increase: printing sheets + ceil(extra ÷ UPS), the wastage stays, the paper sheets follow', () => {
+    // 10,000 at 4 UPS → 2,500 sheets + 100 wastage, cut 2 → 1,300 paper sheets; +6,000 → +1,500 sheets → 2,050
+    expect(increaseOf({ sheetQuantity: 2500, wastage: 100, paperCut: 2, extra: 6000, ups: 4 })).toEqual({ extraSheets: 1500, sheetQuantity: 4000, paperSheets: 2050, extraPaper: 750 });
+    expect(increaseOf({ sheetQuantity: 2500, wastage: 100, paperCut: 2, extra: 1, ups: 4 })).toEqual({ extraSheets: 1, sheetQuantity: 2501, paperSheets: 1301, extraPaper: 1 });
+  });
+});
