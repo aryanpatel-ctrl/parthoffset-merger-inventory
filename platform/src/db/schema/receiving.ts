@@ -66,6 +66,10 @@ export const grnLines = pgTable('grn_lines', {
   // The supplier's batch as given ('' when none); the lot's batch: that, else the GRN number
   supplierBatch: text('supplier_batch').notNull().default(''),
   batch: text('batch').notNull(),
+  // The expiry the delivery came with (kept as received) and where it came from: supplier (entered), shelf_life
+  // (receipt date + the item's shelf life), batch (the batch already had it); null: it does not expire
+  expiryDate: date('expiry_date'),
+  expiryFrom: text('expiry_from'),
 }, (t) => [
   unique('grn_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('grn_lines_no').on(t.grnId, t.lineNo),

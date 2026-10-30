@@ -58,6 +58,8 @@ export const stockMovements = pgTable('stock_movements', {
   entryUom: text('entry_uom').notNull(),
   moment: timestamp('moment', { withTimezone: true }).notNull(),
   reversalOf: uuid('reversal_of'),
+  // The batch's expiry date when this was posted (kept as it was; the batch's own may change by a retest)
+  expiryDate: date('expiry_date'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   index('stock_movements_lot').on(t.tenantId, t.storageLocationId, t.itemId, t.batch, t.stockType, t.moment),

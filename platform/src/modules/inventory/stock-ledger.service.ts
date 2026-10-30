@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { SettingsService } from '../../core/settings/settings.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, items, materialDocuments, plants, stockBalances, stockMovements, storageLocations } from '../../db/schema';
+import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, storageLocations } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
+import { BatchRecord, BatchService } from './batch.service';
+import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
 import { movementTypeOf, roundTo, StockType, stockTypeOf } from './domain/movement-types';
 import { localToday, openPeriodFrom, postingMoment } from './domain/posting-date';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
@@ -31,6 +34,8 @@ export interface PostingLine {
   toStorageLocationId?: string;
   toStockType?: string;
   toBatch?: string;
+  /** A receipt's or opening stock's batch expiry date (a new batch takes it; a batch that has one must have the same) */
+  expiryDate?: string | null;
 }
 
 export interface PostingInput {
@@ -43,18 +48,24 @@ export interface PostingInput {
 }
 
 interface Lot { storageLocationId: string; itemId: string; batch: string; stockType: StockType }
-interface Leg { lot: Lot; plantId: string; usable: boolean; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string; reversalOf?: string; pairWith?: number; rateForEmptyLot?: number }
+interface Leg {
+  at: string; itemName: string; lot: Lot; plantId: string; usable: boolean; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string;
+  reversalOf?: string; pairWith?: number; rateForEmptyLot?: number; expiryDate?: string | null;
+}
 
 const isUsable = (kind: string, stockType: string) => stockType === 'unrestricted' && USABLE_KINDS.includes(kind);
 const lotKey = (l: Lot) => `${l.storageLocationId}|${l.itemId}|${l.batch}|${l.stockType}`;
 const MONEY = 4;
+const lotBatch = alias(stockBatches, 'lot_batch');
+const lotBatchRoot = alias(stockBatches, 'lot_batch_root');
 
 /**
  * The stock ledger: the only way stock changes. One posting is one material document in one transaction: its lines
  * are checked, the lots they touch are locked (in a fixed order, so two postings never deadlock), no lot may go
  * below zero (for a back-dated posting: at its date and at every later movement), values follow the lot's moving
  * average, and the balances change with the lines. Lines are never edited: a mistake is reversed, at the values it
- * was posted at.
+ * was posted at. Batches: a receipt's expiry date is kept on its batch; stock of an expired batch, or of one a failed
+ * retest blocked, is never issued nor moved into usable stock, and it is not usable stock (reservations, free stock).
  */
 @Injectable()
 export class StockLedgerService {
@@ -63,6 +74,7 @@ export class StockLedgerService {
     private readonly docs: DocumentService,
     private readonly reservations: ReservationService,
     private readonly settings: SettingsService,
+    private readonly batches: BatchService,
   ) {}
 
   /**
@@ -104,15 +116,18 @@ export class StockLedgerService {
       companyId = companyId ?? from.companyId;
       if (from.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
       const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType) };
+      const expiryDate = line.expiryDate ? checkDate(line.expiryDate, `${at}: the expiry date`) : null;
+      if (expiryDate && !(mt.direction === 'in' && mt.needsRate)) throw new DomainError(`${at}: an expiry date comes with a receipt or opening stock`, 422);
+      if (expiryDate && !lot.batch) throw new DomainError(`${at}: an expiry date belongs to a batch: give the batch`, 422);
       plantsUsed.add(from.plantId);
       if (options.actor) assertCan(options.actor, 'stock_post', { companyId: from.companyId, plantId: from.plantId }, 'post stock');
       const rate = line.rate === undefined || line.rate === null ? undefined : Number(line.rate);
       if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0)) throw new DomainError(`${at}: the rate must be 0 or more`, 422);
-      const base = { entryQuantity: line.quantity, entryUom: uom, movementType: line.movementType };
+      const base = { at, itemName: item.name, entryQuantity: line.quantity, entryUom: uom, movementType: line.movementType };
 
       if (mt.direction === 'in') {
         if (mt.needsRate && rate === undefined) throw new DomainError(`${at}: a ${mt.label.toLowerCase()} needs its rate`, 422);
-        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot.stockType), quantity: qty, value: mt.needsRate ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty });
+        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot.stockType), quantity: qty, value: mt.needsRate ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty, expiryDate });
       } else if (mt.direction === 'out') {
         legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot.stockType), quantity: -qty, value: null, entryQuantity: -line.quantity });
       } else {
@@ -129,8 +144,10 @@ export class StockLedgerService {
 
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId as string));
     const { postingDate, moment } = postingMoment(input.postingDate, company.timeZone, new Date(), await this.openFrom(ctx, companyId as string));
-    const today = postingDate === localToday(company.timeZone);
-    return this.write(ctx, { legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today, input, forMrLineId: options.forMrLineId });
+    const localDay = localToday(company.timeZone);
+    return this.write(ctx, {
+      legs, companyId: companyId as string, plantId: plantsUsed.size === 1 ? [...plantsUsed][0] : null, postingDate, moment, today: postingDate === localDay, localDay, checkBatches: true, input, forMrLineId: options.forMrLineId,
+    });
   }
 
   /**
@@ -148,6 +165,7 @@ export class StockLedgerService {
     const legOf = (m: (typeof doc.movements)[number]): Leg => {
       if (options.actor) assertCan(options.actor, 'stock_post', { companyId: doc.companyId, plantId: m.plantId }, 'post stock');
       return {
+        at: `Line ${m.lineNo}`, itemName: '',
         lot: { storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType as StockType },
         plantId: m.plantId, usable: isUsable(kinds.get(m.storageLocationId) as string, m.stockType), quantity: -m.quantity, value: -m.value, entryQuantity: -m.entryQuantity, entryUom: m.entryUom, movementType: m.movementType, reversalOf: m.id,
       };
@@ -167,7 +185,10 @@ export class StockLedgerService {
     }
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, doc.companyId));
     const { postingDate, moment } = postingMoment(undefined, company.timeZone);
-    const reversal = await this.write(ctx, { legs, companyId: doc.companyId, plantId: doc.plantId, postingDate, moment, today: true, input: { lines: [], reason, reference: { docId: doc.id } }, reversalOf: doc.id });
+    // A reversal puts the stock back where it was: the batch rules of a new movement are not asked again
+    const reversal = await this.write(ctx, {
+      legs, companyId: doc.companyId, plantId: doc.plantId, postingDate, moment, today: true, localDay: postingDate, checkBatches: false, input: { lines: [], reason, reference: { docId: doc.id } }, reversalOf: doc.id,
+    });
     await this.docs.transition(ctx, { id: doc.id, action: 'reverse', reason });
     return reversal;
   }
@@ -180,8 +201,36 @@ export class StockLedgerService {
     return loc;
   }
 
+  /**
+   * The batches of the legs (a receipt's expiry date kept, a new batch made from a known one following it), their rules
+   * for a new posting (`checkBatches`: the movement on its posting date), and what is usable stock today (not of an
+   * expired or blocked batch)
+   */
+  private async applyBatches(ctx: Ctx, w: { legs: Leg[]; companyId: string; postingDate: string; localDay: string; checkBatches: boolean }) {
+    const records = await this.batches.forPosting(ctx, w.companyId, w.legs.map((leg) => ({
+      at: leg.at, itemId: leg.lot.itemId, itemName: leg.itemName, batch: leg.lot.batch, expiryDate: leg.expiryDate ?? null,
+      fromBatch: leg.pairWith !== undefined ? w.legs[leg.pairWith].lot.batch : undefined,
+    })));
+    const recordOf = (lot: Lot): BatchRecord | null => (lot.batch ? records.get(`${lot.itemId}|${lot.batch}`) ?? null : null);
+    if (w.checkBatches) {
+      w.legs.forEach((leg, i) => {
+        if (leg.quantity >= 0) return;
+        const pair = w.legs.find((l) => l.pairWith === i);
+        const from = recordOf(leg.lot);
+        const into = pair ? recordOf(pair.lot) : null;
+        checkBatchMove({
+          at: leg.at, movementType: leg.movementType, itemName: leg.itemName, from: from?.state ?? null,
+          into: pair ? { usable: pair.usable, state: into?.state ?? null, batchChange: pair.lot.batch !== leg.lot.batch, sameRoot: !!from && !!into && from.rootId === into.rootId } : undefined,
+        }, w.postingDate);
+      });
+    }
+    for (const leg of w.legs) leg.usable = leg.usable && isUsableBatch(recordOf(leg.lot)?.state ?? null, w.localDay);
+    return recordOf;
+  }
+
   /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
-  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string }) {
+  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string }) {
+    const recordOf = await this.applyBatches(ctx, w);
     const lots = new Map(w.legs.map((l) => [lotKey(l.lot), l]));
     const balance = new Map<string, { quantity: number; value: number }>();
     for (const key of [...lots.keys()].sort()) {
@@ -242,7 +291,7 @@ export class StockLedgerService {
     await ctx.tx.insert(stockMovements).values(w.legs.map((leg, i) => ({
       tenantId: ctx.tenantId, materialDocId: id, lineNo: i + 1, movementType: leg.movementType, itemId: leg.lot.itemId, storageLocationId: leg.lot.storageLocationId,
       plantId: leg.plantId, companyId: w.companyId, batch: leg.lot.batch, stockType: leg.lot.stockType, quantity: String(leg.quantity), value: String(leg.value),
-      entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null,
+      entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null, expiryDate: recordOf(leg.lot)?.state.expiryDate ?? null,
     })));
     for (const [key, b] of balance) {
       const { lot } = lots.get(key) as Leg;
@@ -291,21 +340,29 @@ export class StockLedgerService {
       movements: lines.map((m) => ({
         id: m.id, lineNo: m.lineNo, movementType: m.movementType, itemId: m.itemId, storageLocationId: m.storageLocationId, plantId: m.plantId,
         batch: m.batch, stockType: m.stockType, quantity: Number(m.quantity), value: Number(m.value), entryQuantity: Number(m.entryQuantity), entryUom: m.entryUom,
+        expiryDate: m.expiryDate,
       })),
     };
   }
 
-  /** What is in stock: per lot, with item and location, its value and rate (filtered to what the caller may see) */
+  /**
+   * What is in stock: per lot, with item and location, its value and rate, its batch's expiry date and status and
+   * whether it is expired today (filtered to what the caller may see)
+   */
   async balances(ctx: Ctx, filter: { itemId?: string; plantId?: string; storageLocationId?: string; stockType?: string; scopes?: 'all' | { companyIds: string[]; plantIds: string[] } } = {}) {
     const scope = filter.scopes && filter.scopes !== 'all' ? filter.scopes : null;
     if (scope && !scope.companyIds.length && !scope.plantIds.length) return [];
     const rows = await ctx.tx.select({
       itemId: stockBalances.itemId, itemCode: items.code, itemName: items.name, uom: items.stockUom, storageLocationId: stockBalances.storageLocationId,
       location: storageLocations.name, plantId: stockBalances.plantId, companyId: stockBalances.companyId, batch: stockBalances.batch, stockType: stockBalances.stockType,
-      quantity: stockBalances.quantity, value: stockBalances.value,
+      quantity: stockBalances.quantity, value: stockBalances.value, expiryDate: lotBatchRoot.expiryDate, batchStatus: lotBatchRoot.status,
+      expired: sql<boolean>`coalesce(${lotBatchRoot.expiryDate} < (now() at time zone ${companies.timeZone})::date, false)`,
     }).from(stockBalances)
       .innerJoin(items, eq(items.id, stockBalances.itemId))
       .innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
+      .innerJoin(companies, eq(companies.id, stockBalances.companyId))
+      .leftJoin(lotBatch, and(eq(lotBatch.companyId, stockBalances.companyId), eq(lotBatch.itemId, stockBalances.itemId), eq(lotBatch.batch, stockBalances.batch)))
+      .leftJoin(lotBatchRoot, eq(lotBatchRoot.id, sql`coalesce(${lotBatch.parentId}, ${lotBatch.id})`))
       .where(and(
         sql`${stockBalances.quantity} > 0`,
         filter.itemId ? eq(stockBalances.itemId, filter.itemId) : undefined,

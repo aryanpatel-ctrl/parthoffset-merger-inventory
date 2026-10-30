@@ -12,7 +12,8 @@ export const USABLE_KINDS = ['store', 'production'];
 const RESERVING_STATUSES = ['pending_approval', 'under_review', 'approved'];
 
 /**
- * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant goes
+ * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant (not of
+ * an expired batch, nor of one a failed retest blocked: such stock covers no MR until a retest releases it) goes
  * to the approved, open job MR lines by the date the job needs it (the MR's required-by; none: after the dated ones),
  * then by approval time, as SAP / Dynamics 365 allocate by requirement date; a line not approved (pending, held,
  * rejected) reserves nothing. The rest is free. Anything that takes usable stock out (scrap,
@@ -21,11 +22,20 @@ const RESERVING_STATUSES = ['pending_approval', 'under_review', 'approved'];
  */
 @Injectable()
 export class ReservationService {
-  /** Usable stock per item and plant (key `item|plant`) */
+  /**
+   * Usable stock per item and plant (key `item|plant`): unrestricted, in a usable kind of location, of a batch that
+   * is usable and not expired (a batch made from another one follows it: its expiry date and status are the other's)
+   */
   private async onHandRows(ctx: Ctx, itemIds: string[], plantIds: string[]): Promise<Map<string, number>> {
     const res = await ctx.tx.execute<{ item_id: string; plant_id: string; q: string }>(sql`
-      select b.item_id, b.plant_id, coalesce(sum(b.quantity), 0) as q from stock_balances b join storage_locations l on l.id = b.storage_location_id
+      select b.item_id, b.plant_id, coalesce(sum(b.quantity), 0) as q
+      from stock_balances b
+      join storage_locations l on l.id = b.storage_location_id
+      join companies c on c.id = b.company_id
+      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
+      left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
       where b.item_id in ${itemIds} and b.plant_id in ${plantIds} and b.stock_type = 'unrestricted' and l.kind in ${USABLE_KINDS}
+        and (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))
       group by b.item_id, b.plant_id`);
     return new Map(res.rows.map((r) => [`${r.item_id}|${r.plant_id}`, Number(r.q)]));
   }

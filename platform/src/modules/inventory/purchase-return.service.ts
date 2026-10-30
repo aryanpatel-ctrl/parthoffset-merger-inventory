@@ -467,6 +467,20 @@ export class PurchaseReturnService {
     };
   }
 
+  /**
+   * What open purchase returns still hold in a blocked lot (to go back to the supplier, or waiting for its review or
+   * retest), in stock units, with their numbers: that stock is dealt with on the return, never adjusted away
+   */
+  async heldIn(ctx: Ctx, lot: { itemId: string; storageLocationId: string; batch: string }): Promise<{ quantity: number; numbers: string[] }> {
+    const res = await ctx.tx.execute<{ number: string; held: string }>(sql`
+      select d.number, sum(greatest(0, l.rejected_stock - l.kept_stock - l.retest_passed_stock - l.scrapped_stock - l.returned_stock)) as held
+      from purchase_return_lines l join purchase_returns r on r.id = l.return_id join documents d on d.id = r.id
+      where l.item_id = ${lot.itemId} and l.blocked_location_id = ${lot.storageLocationId} and l.blocked_batch = ${lot.batch} and d.status <> 'closed'
+      group by d.number order by d.number`);
+    const rows = res.rows.filter((r) => Number(r.held) > 0);
+    return { quantity: q3(rows.reduce((t, r) => t + Number(r.held), 0)), numbers: rows.map((r) => r.number) };
+  }
+
   /** The return a GRN's QC made (null: nothing was rejected) */
   async ofGrn(ctx: Ctx, grnId: string) {
     const [row] = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).where(eq(purchaseReturns.grnId, grnId)).limit(1);

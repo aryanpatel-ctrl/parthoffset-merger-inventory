@@ -24,6 +24,8 @@ export const items = pgTable('items', {
   rateUom: text('rate_uom'),
   minStock: numeric('min_stock', { precision: 18, scale: 3 }),
   reorderQty: numeric('reorder_qty', { precision: 18, scale: 3 }),
+  // How many days a delivery keeps from its receipt, when the supplier gives no expiry date (null: it does not expire)
+  shelfLifeDays: integer('shelf_life_days'),
   attributes: jsonb('attributes').notNull().default(sql`'{}'::jsonb`),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),

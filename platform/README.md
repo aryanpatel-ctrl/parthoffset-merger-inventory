@@ -116,6 +116,22 @@ moving-average value per lot; never below zero (also for a back-dated posting, a
 database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
 overselling by two people at once); rights by plant; ledger lines append-only.
 
+Batches, stock adjustments and counts built: a delivery's expiry is the supplier batch's (entered at the GRN), else the
+receipt date + the item's shelf life days, kept as received on the GRN line, on its batch (one batch, one expiry date;
+per company and item) and on every posting's lines; expired from the day after. An expired batch, or one a failed
+retest blocked, is never issued, never accepted at QC, never moved into usable stock and covers no MR (it is not
+usable stock); a batch made by moving stock out of another one follows it, and a batch change never gives stock a
+longer life. QC (grn_qc) retests a batch (pass: a new expiry date; fail: blocked, its usable stock moved to blocked
+stock even when an MR held it) or extends its expiry with a reason and the QC result, kept append-only. Stock
+adjustments (ADJ-{YYYY}-{####}, as the current app): the type gives the signs, valued at the lots (stock found in an
+empty lot at its rate); submitted to the approval workflow at their value (stockAdjustment_approve; your own needs
+stockAdjustment_approve_own); posted once approved (stockAdjustment_post) as count differences on their posting date,
+never below zero, a decrease only from free stock (the MRs holding it named) and never of goods a purchase return
+holds; edited after a rejection; cancelled with a reason, a posted one by reversing it; count differences come only
+from them. Stock counts (AUD-{YYYY}-{####}, the current app's inventory audits, backend only): a plant's scope, each
+lot in one open count, counted and recounted with the book quantity at that moment, reviewed, then one adjustment of
+counted − book at the count (later movements stay), no lot corrected twice.
+
 Reservations and MRs built: job MRs reserve usable stock oldest submission first (store and production locations,
 unrestricted stock only); scrap, transfers out of usable stock and count differences may take only free stock (the
 refusal names the MRs); an issue to an MR line may take its own reservation. MRs: job / advance / supplementary /
