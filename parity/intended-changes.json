@@ -1,1 +1,62 @@
-[]
+[
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "refusedIncomplete", "path": "submit",
+    "note": "no PO approval: the platform has no submit step (owner decision: no PO approval / no supplier PO confirmation)",
+    "expected": { "notOnPlatform": "no PO approval: no submit step (the PO is numbered when sent)" }
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "submitted", "path": "submit",
+    "note": "no PO approval: the platform has no submit step (owner decision: no PO approval / no supplier PO confirmation)",
+    "expected": { "notOnPlatform": "no PO approval: no submit step (the PO is numbered when sent)" }
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "submitted", "path": "po.po",
+    "note": "a draft PO has no number until it is sent, \"Draft PO\" (owner decision)",
+    "expected": null
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "submitted", "path": "po.status",
+    "note": "no PO approval: a completed PO stays a draft until it is sent (owner decision: no PO approval)",
+    "expected": "draft"
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "cancelled", "path": "mrPaper.inRfq",
+    "note": "a cancelled PO's need returns straight to the MR, not to the review (owner decision)",
+    "expected": 0
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "cancelled", "path": "mrPaper.toBuy",
+    "note": "a cancelled PO's need returns straight to the MR, not to the review (owner decision)",
+    "expected": 2000
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "cancelled", "path": "mrPaper.toRfq",
+    "note": "a cancelled PO's need returns straight to the MR, not to the review (owner decision)",
+    "expected": 2000
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "cancelled", "path": "review.actions",
+    "note": "no award to drop or re-award on the review after a cancelled PO: the need is back on the MR (owner decision)",
+    "expected": { "notOnPlatform": "the review answers with no actions summary" }
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "released", "path": "fallback.open",
+    "note": "no open award after a cancelled PO: the need is back on the MR (owner decision)",
+    "expected": { "notOnPlatform": "no open award: the cancelled PO's need is back on the MR" }
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "released", "path": "fallback.options",
+    "note": "buying it again offers the MR line's earlier quotes that still hold: both suppliers' (owner decision: with earlier valid quotes offered)",
+    "expected": 2
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "released", "path": "answer",
+    "note": "no award to release: the need is back on the MR (owner decision)",
+    "expected": { "notOnPlatform": "no award to release" }
+  },
+  {
+    "scenario": "inventory/05-purchase-order", "fact": "released", "path": "review",
+    "note": "the review stays sent for PO: nothing goes back to it after a cancelled PO (owner decision)",
+    "expected": "sent_for_po"
+  }
+]
