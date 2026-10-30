@@ -1,0 +1,2 @@
+ALTER TABLE "stock_movements" ADD COLUMN "aged_from" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "stock_movements" ADD CONSTRAINT "stock_movements_aged_from" CHECK ("stock_movements"."aged_from" is null or "stock_movements"."aged_from" <= "stock_movements"."moment");

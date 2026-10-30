@@ -135,7 +135,10 @@ issue, return from production, return to supplier, scrap, count differences, tra
 types and batches); lots by item × storage location × batch × stock type (unrestricted / quality / blocked);
 moving-average value per lot; never below zero (also for a back-dated posting, at every later movement; and a
 database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
-overselling by two people at once); rights by plant; ledger lines append-only.
+overselling by two people at once); rights by plant; ledger lines append-only. Stock moved out of a lot without a batch
+keeps its age (owner decision 2026-10-30): the transfer's in line keeps the age that lot had at the posting (aged_from:
+its oldest stock since it was last empty, in part moves and moves of stock of several ages too), and a reversed transfer
+puts the stock back with the age it left with.
 
 Batches, stock adjustments and counts built: a delivery's expiry is the supplier batch's (entered at the GRN), else the
 receipt date + the item's shelf life days, kept as received on the GRN line, on its batch (one batch, one expiry date;
@@ -289,7 +292,8 @@ until a dispatch document type exists. The Job Card track shows the sheet's proc
 aging (GET /admin/reports/stock-aging), the stock balance now or at the end of a day by item type, location, item or
 lot (GET /admin/reports/stock-balance; both inventoryReport_read) and the ledger check (GET /admin/reports/ledger-check;
 stock_read) are worked out in the database from the stock ledger (window functions and GROUP BY, no ledger row loaded
-into the app); a lot's age is the older of its batch's first receipt and its first stock since it was last empty, held
+into the app); a lot's age is the older of its batch's first receipt and its oldest stock since it was last empty (moved
+stock without a batch as old as it was where it came from, a reversed transfer's stock counted where it went back), held
 stock is listed apart (setting reports.stock_aging_retest_days flags old lots without an expiry date). Low stock stays
 the stock module's own list. The current app's other report pages are the documents' own lists with their filters
 (fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /

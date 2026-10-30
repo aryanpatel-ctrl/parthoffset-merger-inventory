@@ -51,6 +51,8 @@ interface Lot { storageLocationId: string; itemId: string; batch: string; stockT
 interface Leg {
   at: string; itemName: string; lot: Lot; plantId: string; usable: boolean; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string;
   reversalOf?: string; pairWith?: number; rateForEmptyLot?: number; expiryDate?: string | null;
+  /** A transfer's in leg: the age the stock brings (worked out at posting; a reversal's: the one it left with) */
+  agedFrom?: Date | null;
 }
 
 const isUsable = (kind: string, stockType: string) => stockType === 'unrestricted' && USABLE_KINDS.includes(kind);
@@ -175,9 +177,9 @@ export class StockLedgerService {
       const m = doc.movements[i];
       const next = doc.movements[i + 1];
       if (m.movementType === 'transfer' && m.quantity < 0 && next?.movementType === 'transfer' && next.quantity > 0 && next.lineNo === m.lineNo + 1) {
-        // A transfer reversed: out of where it went first, then back in with exactly that value
+        // A transfer reversed: out of where it went first, then back in with exactly that value and the age it left with
         legs.push(legOf(next));
-        legs.push({ ...legOf(m), value: null, pairWith: legs.length - 1 });
+        legs.push({ ...legOf(m), value: null, pairWith: legs.length - 1, agedFrom: next.agedFrom });
         i += 1;
       } else {
         legs.push(legOf(m));
@@ -248,6 +250,7 @@ export class StockLedgerService {
     // A posting dated today is placed when it holds its lots, not when it was asked for: one that waited behind
     // another comes after it in the ledger (else it would look back-dated against the one that went first)
     if (w.today) w.moment = new Date();
+    await this.ageMoves(ctx, w.legs, w.moment);
 
     const pending = new Map<string, number>();
     for (const leg of w.legs) {
@@ -292,6 +295,7 @@ export class StockLedgerService {
       tenantId: ctx.tenantId, materialDocId: id, lineNo: i + 1, movementType: leg.movementType, itemId: leg.lot.itemId, storageLocationId: leg.lot.storageLocationId,
       plantId: leg.plantId, companyId: w.companyId, batch: leg.lot.batch, stockType: leg.lot.stockType, quantity: String(leg.quantity), value: String(leg.value),
       entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null, expiryDate: recordOf(leg.lot)?.state.expiryDate ?? null,
+      agedFrom: leg.agedFrom ?? null,
     })));
     for (const [key, b] of balance) {
       const { lot } = lots.get(key) as Leg;
@@ -300,6 +304,48 @@ export class StockLedgerService {
       ));
     }
     return { ...(await this.get(ctx, id)), number: registered.label };
+  }
+
+  /**
+   * The age moved stock keeps (owner decision 2026-10-30): a transfer out of a lot without a batch brings the age that
+   * lot has at the posting's moment, as the stock aging report works it out: its oldest stock since it was last
+   * empty (each movement's own age: its aged-from date, else its moment), a transfer into it that was reversed
+   * leaving out (that stock went back), after this posting's earlier lines on the lot. Kept on the in leg; a
+   * reversal's in leg already has the age it left with. A batch's stock ages from its batch's first receipt (the
+   * report's rule), so nothing is kept for it
+   */
+  private async ageMoves(ctx: Ctx, legs: Leg[], moment: Date) {
+    for (const leg of legs) {
+      if (leg.pairWith === undefined || leg.agedFrom !== undefined) continue;
+      const from = legs[leg.pairWith];
+      if (from.lot.batch) {
+        leg.agedFrom = null;
+        continue;
+      }
+      const { lot } = from;
+      const res = await ctx.tx.execute<{ since: Date | string | null; balance: string | null }>(sql`
+        with mv as (
+          select coalesce(m.aged_from, m.moment) as since, m.quantity,
+                 (m.movement_type = 'transfer' and m.quantity > 0 and exists (select 1 from stock_movements r where r.reversal_of = m.id)) as reversed,
+                 sum(m.quantity) over w as bal, row_number() over w as rn
+          from stock_movements m
+          where m.storage_location_id = ${lot.storageLocationId} and m.item_id = ${lot.itemId} and m.batch = ${lot.batch} and m.stock_type = ${lot.stockType} and m.moment <= ${moment}
+          window w as (order by m.moment, m.created_at, m.material_doc_id, m.line_no)
+        ),
+        emptied as (select coalesce(max(rn) filter (where bal <= 0), 0) as rn from mv)
+        select (select min(since) from mv, emptied where mv.quantity > 0 and not mv.reversed and mv.rn > emptied.rn) as since,
+               (select bal from mv order by rn desc limit 1) as balance`);
+      let since: Date | null = res.rows[0].since ? new Date(res.rows[0].since) : null;
+      let balance = Number(res.rows[0].balance ?? 0);
+      // This posting's lines before the move, on the same lot (not in the ledger yet)
+      for (const earlier of legs.slice(0, leg.pairWith).filter((l) => lotKey(l.lot) === lotKey(lot))) {
+        balance = roundTo(balance + earlier.quantity, 3);
+        const own = earlier.agedFrom ?? moment;
+        if (earlier.quantity > 0) since = since && since < own ? since : own;
+        if (balance <= 0) since = null;
+      }
+      leg.agedFrom = since ?? moment;
+    }
   }
 
   /**
@@ -340,7 +386,7 @@ export class StockLedgerService {
       movements: lines.map((m) => ({
         id: m.id, lineNo: m.lineNo, movementType: m.movementType, itemId: m.itemId, storageLocationId: m.storageLocationId, plantId: m.plantId,
         batch: m.batch, stockType: m.stockType, quantity: Number(m.quantity), value: Number(m.value), entryQuantity: Number(m.entryQuantity), entryUom: m.entryUom,
-        expiryDate: m.expiryDate,
+        expiryDate: m.expiryDate, agedFrom: m.agedFrom,
       })),
     };
   }
