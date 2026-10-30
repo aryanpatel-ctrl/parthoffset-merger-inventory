@@ -10,6 +10,8 @@ import { MrController } from './mr.controller';
 import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { ProjectedStockService } from './projected-stock.service';
+import { ReorderController } from './reorder.controller';
+import { ReorderService } from './reorder.service';
 import { QT, RFQ, RfqService } from './rfq.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
@@ -25,15 +27,15 @@ import { GRN, GrnService } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 
 /**
- * Inventory: the stock ledger (material documents, balances, valuation), reservations, projected stock, material
- * requisitions, buying
+ * Inventory: the stock ledger (material documents, balances, valuation), reservations, projected stock and reorder
+ * levels (the low-stock list), material requisitions, buying
  * (RFQs, quotation reviews, POs) and receiving (GRNs, QC, purchase returns, debit notes)
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  controllers: [InventoryController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
-    StockLedgerService, ReservationService, ProjectedStockService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
+    StockLedgerService, ReservationService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
     PurchaseReturnService, DebitNoteService,
   ],
   exports: [StockLedgerService, ReservationService, ProjectedStockService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
