@@ -6,7 +6,7 @@ import { Pool } from 'pg';
 /** History the app may add to but never change or delete (change documents) */
 const APPEND_ONLY = ['change_log', 'approval_decisions', 'material_documents', 'stock_movements', 'grn_inspections', 'grn_inspection_lines', 'debit_note_lines',
   'artwork_versions', 'artwork_decisions', 'artwork_reminders', 'quotation_review_versions', 'process_step_rounds', 'process_step_responses', 'process_step_reviews',
-  'batch_inspections'];
+  'batch_inspections', 'job_sheet_pending_closures'];
 
 /**
  * Applies the migrations in drizzle/ as the database owner, then gives the app's own role (which row-level security

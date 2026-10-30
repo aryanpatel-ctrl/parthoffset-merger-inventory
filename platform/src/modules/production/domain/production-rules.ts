@@ -1,3 +1,4 @@
+import { MIN_REASON } from '../../../core/documents/lifecycle';
 import { DomainError } from '../../../core/domain-error';
 
 /**
@@ -10,8 +11,10 @@ import { DomainError } from '../../../core/domain-error';
  *  - paper sheets = ceil((job sheet quantity + wastage) ÷ paper cut), everywhere (the Job Card's formula; the Job
  *    Sheet service's ceil(quantity ÷ cut) + wastage is not used)
  *  - pending = the order's (or batch's) quantity less, on every other sheet not cancelled, the larger of what was
- *    produced and what is planned; production at most pending + production.max_over_order (the form's + 5000, now
- *    checked by the server too); nothing pending: nothing more to plan
+ *    produced and what is planned, and less what was closed by hand ("Set to 0"); production at most pending +
+ *    production.max_over_order (the form's + 5000, now checked by the server too); nothing pending: nothing more to plan
+ *  - Set to 0 (the current app's Pending Qty report): what is left of an order or batch, signed, is closed with a
+ *    reason of at least 5 characters, on its latest Job Sheet; a shortfall is closed short, an excess written off
  */
 export const DEFAULT_MAX_OVER_ORDER = 5000;
 const MAX_PIECES = 1_000_000_000;
@@ -44,13 +47,26 @@ export const paperSheetsOf = (f: { sheetQuantity: number; wastage: number; paper
   return Math.ceil((f.sheetQuantity + f.wastage) / f.paperCut);
 };
 
-/** What of an order (or one batch) is still to plan: its quantity less, per other active sheet, max(completed, production) */
-export const pendingOf = (quantity: number, elsewhere: { productionQty: number; completedQty: number }[]): number =>
-  Math.max(0, quantity - elsewhere.reduce((t, p) => t + Math.max(p.completedQty, p.productionQty), 0));
+type Planned = { productionQty: number; completedQty: number };
+/** What a sheet counts of an order (or batch): the larger of what it produced and what it plans */
+export const producedOf = (planned: Planned[]): number => planned.reduce((t, p) => t + Math.max(p.completedQty, p.productionQty), 0);
 
-/** A production quantity checked against what is pending: more than 0, something pending, at most pending + maxOver */
-export const checkProduction = (value: unknown, pending: number, maxOver: number, what: string): number => {
+/**
+ * What is left of an order (or one batch), signed: its quantity less what the active sheets count and what was closed
+ * by hand (below 0: more was planned than ordered)
+ */
+export const remainingOf = (quantity: number, planned: Planned[], closed = 0): number => quantity - closed - producedOf(planned);
+
+/** What of an order (or one batch) is still to plan: its quantity less, per other active sheet, max(completed, production), less what was closed by hand */
+export const pendingOf = (quantity: number, elsewhere: Planned[], closed = 0): number => Math.max(0, remainingOf(quantity, elsewhere, closed));
+
+/**
+ * A production quantity checked against what is pending: more than 0, something pending, at most pending + maxOver
+ * (`closed`: the order or batch had its pending closed by hand)
+ */
+export const checkProduction = (value: unknown, pending: number, maxOver: number, what: string, closed = false): number => {
   const qty = positiveWhole(value, `${what}: the production quantity`);
+  if (pending <= 0 && closed) throw new DomainError(`${what}: nothing is pending (planned on other Job Sheets, the rest closed by hand)`, 409);
   if (pending <= 0) throw new DomainError(`${what}: nothing is pending (all of it is planned on other Job Sheets)`, 409);
   if (qty > pending + maxOver) throw new DomainError(`${what}: at most ${pending + maxOver} (${pending} pending + ${maxOver})`, 422);
   return qty;
@@ -133,4 +149,24 @@ export const increaseOf = (f: { sheetQuantity: number; wastage: number; paperCut
   const before = paperSheetsOf(f);
   const after = paperSheetsOf({ ...f, sheetQuantity: f.sheetQuantity + extraSheets });
   return { extraSheets, sheetQuantity: f.sheetQuantity + extraSheets, paperSheets: after, extraPaper: after - before };
+};
+
+/** The reason a pending quantity is closed by hand: at least 5 characters (as every reason), at most 500 */
+export const closeReasonOf = (value: unknown): string => {
+  const reason = typeof value === 'string' ? value.trim() : '';
+  if (reason.length < MIN_REASON) throw new DomainError(`Why is the pending quantity set to 0? The reason needs at least ${MIN_REASON} characters`, 422);
+  if (reason.length > 500) throw new DomainError('The reason is at most 500 characters', 422);
+  return reason;
+};
+
+/**
+ * What a Set to 0 closes: what is left (never nothing); `expected`, the pending the person saw, must still be it
+ * (someone may have planned or closed it meanwhile)
+ */
+export const closingOf = (remaining: number, what: string, expected?: unknown): number => {
+  if (remaining === 0) throw new DomainError(`Nothing is pending on ${what}: it is already 0`, 409);
+  if (expected !== undefined && expected !== null && Number(expected) !== remaining) {
+    throw new DomainError(`The pending quantity of ${what} is now ${remaining} (not ${String(expected)}): look at it again before setting it to 0`, 409);
+  }
+  return remaining;
 };

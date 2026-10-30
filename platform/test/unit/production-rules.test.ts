@@ -1,11 +1,12 @@
 /**
  * Production rules without a database: the Job Sheet's printing sheets, the paper sheets (the owner's one formula),
- * what is pending, the production limit, production following an order's new quantity, the paper an MR asks, the
+ * what is pending (less what was closed by hand), the production limit, Set to 0's reason and figures, production following an order's new quantity, the paper an MR asks, the
  * ink lines of an MR from a Job Card, and the order increase.
  */
 import { describe, expect, test } from 'vitest';
 import {
-  askedOf, checkPaperLimit, checkProduction, coloursOf, followedProduction, increaseOf, inkLinesOf, paperSheetsOf, pendingOf, positionsOf, sheetQuantityOf,
+  askedOf, checkPaperLimit, checkProduction, closeReasonOf, closingOf, coloursOf, followedProduction, increaseOf, inkLinesOf, paperSheetsOf, pendingOf, positionsOf, producedOf,
+  remainingOf, sheetQuantityOf,
 } from '../../src/modules/production/domain/production-rules';
 
 describe('sheets', () => {
@@ -38,6 +39,31 @@ describe('pending and the production limit', () => {
     expect(pendingOf(10000, [])).toBe(10000);
     expect(pendingOf(10000, [{ productionQty: 4000, completedQty: 0 }, { productionQty: 3000, completedQty: 3500 }])).toBe(2500);
     expect(pendingOf(10000, [{ productionQty: 12000, completedQty: 0 }])).toBe(0);
+  });
+
+  test('what is left is signed and counts what was closed by hand: a shortfall closed short, an excess written off', () => {
+    const planned = [{ productionQty: 6000, completedQty: 0 }, { productionQty: 3000, completedQty: 3500 }];
+    expect(producedOf(planned)).toBe(9500);
+    expect(remainingOf(10000, planned)).toBe(500);
+    expect(remainingOf(10000, [{ productionQty: 10500, completedQty: 0 }])).toBe(-500);
+    // 500 closed short: nothing more to plan; an increase to 11,000 later is pending again (1,000)
+    expect(pendingOf(10000, planned, 500)).toBe(0);
+    expect(pendingOf(11000, planned, 500)).toBe(1000);
+    // 500 over written off (closed at −500): the order counts as 10,000 made, an increase to 11,000 leaves 1,000
+    expect(remainingOf(10000, [{ productionQty: 10500, completedQty: 0 }], -500)).toBe(0);
+    expect(pendingOf(11000, [{ productionQty: 10500, completedQty: 0 }], -500)).toBe(1000);
+    expect(() => checkProduction(10, 0, 5000, 'Row 1', true)).toThrow('Row 1: nothing is pending (planned on other Job Sheets, the rest closed by hand)');
+  });
+
+  test('Set to 0: a reason of at least 5 characters; something left to close; the pending the person saw is still it', () => {
+    expect(closeReasonOf('  Production Adjustment ')).toBe('Production Adjustment');
+    expect(() => closeReasonOf('ok')).toThrow('Why is the pending quantity set to 0? The reason needs at least 5 characters');
+    expect(() => closeReasonOf(undefined)).toThrow('at least 5 characters');
+    expect(() => closeReasonOf('x'.repeat(501))).toThrow('The reason is at most 500 characters');
+    expect(closingOf(4000, 'OR-12')).toBe(4000);
+    expect(closingOf(-500, 'OR-12', -500)).toBe(-500);
+    expect(() => closingOf(0, 'OR-12, batch B1')).toThrow('Nothing is pending on OR-12, batch B1: it is already 0');
+    expect(() => closingOf(3000, 'OR-12', 4000)).toThrow('The pending quantity of OR-12 is now 3000 (not 4000): look at it again before setting it to 0');
   });
 
   test('production: a whole number, something pending, at most pending + the allowed extra', () => {

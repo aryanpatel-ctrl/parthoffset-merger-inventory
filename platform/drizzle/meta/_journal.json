@@ -288,6 +288,20 @@
       "when": 1793356188978,
       "tag": "0040_stock_adjustments_counts_batches_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1793358776458,
+      "tag": "0041_job_sheet_pending_closures",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1793358782683,
+      "tag": "0042_job_sheet_pending_closures_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }
