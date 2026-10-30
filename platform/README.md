@@ -74,5 +74,20 @@ was quoted or asked; Send for PO checks the quotes are still valid and makes one
 units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review. POs: lowered
 (never raised above the award; the rest goes back to the MR), charges edited, sent only with a delivery date and mode
 of transport, the supplier's and our details frozen at send, hold / resume with a reason, cancelled before receipt
-(the need goes back). The MR's "on order" counts open PO lines less what was received. 116 tests.
-Next: GRN → QC → stock (quality inspection stock released / rejected) → purchase returns.
+(the need goes back). The MR's "on order" counts open PO lines less what was received and what was closed short.
+
+GRNs, QC and purchase returns built: GRNs against a sent PO only (not a draft, cancelled or held one), their lines PO
+lines, never more than a line still has open (GRNs not yet checked count; no tolerance yet), a counted quantity that
+differs from the challan explained (variance reason); sent to QC into quality-inspection stock at a store location
+(batch: the supplier's, else the GRN number; one supplier batch in QC on one GRN at a time), valued at the PO line's
+taxable value per stock unit (GST out, discount in, charges not allocated yet); cancelled before QC with the posting
+reversed, never after. The QC its own right (the receiver needs grn_qc_own), per line accepted + rejected = received,
+kept append-only: accepted goods usable and received on the PO (line and PO statuses follow), rejected goods blocked
+in the plant's quarantine (batch QC-<GRN>) and into a draft purchase return priced at the PO line's value with the PO's
+GST. The return: the manager's review first (keep: usable at the value it entered, received on the PO; retest: only
+before sending, recorded by an inspector; scrap: written off, the PO line closed short, so the MR needs it again);
+sent by hand; the supplier's one decision: replacement (stays open on the PO, later deliveries replace it counting
+last, it closes when the replacement is in) or debit note (the PO line closed short, a debit note at the receipt
+values, a new re-order MR for the job pointing at the original MR line, which is never edited: what a re-order covers
+is derived); the goods back out of blocked stock once; closed when the debit note is settled or nothing is left to
+return. No manual debit notes. 147 tests.

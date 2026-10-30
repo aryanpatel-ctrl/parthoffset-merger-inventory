@@ -13,13 +13,20 @@ import { PoController, QuotationReviewController } from './purchasing.controller
 import { QR, QuotationReviewService } from './quotation-review.service';
 import { ReservationService } from './reservation.service';
 import { MATDOC, StockLedgerService } from './stock-ledger.service';
+import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
+import { DebitNoteService, DN } from './debit-note.service';
+import { GRN, GrnService } from './grn.service';
+import { PRET, PurchaseReturnService } from './purchase-return.service';
 
-/** Inventory: the stock ledger (material documents, balances, valuation), reservations and material requisitions */
+/**
+ * Inventory: the stock ledger (material documents, balances, valuation), reservations, material requisitions, buying
+ * (RFQs, quotation reviews, POs) and receiving (GRNs, QC, purchase returns, debit notes)
+ */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, MrController, RfqController, QuotationReviewController, PoController],
-  providers: [StockLedgerService, ReservationService, MrService, ProcurementQuantitiesService, RfqService, PoService, QuotationReviewService],
-  exports: [StockLedgerService, ReservationService, MrService, RfqService, PoService, QuotationReviewService],
+  controllers: [InventoryController, MrController, RfqController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  providers: [StockLedgerService, ReservationService, MrService, ProcurementQuantitiesService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  exports: [StockLedgerService, ReservationService, MrService, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry) {}
@@ -87,6 +94,7 @@ export class InventoryModule implements OnModuleInit {
       }),
     });
     // POs: draft → sent (⇄ on hold) → partly received → received → closed; cancelled before anything is received
+    // and while no GRN (or a return made from one) is still open on it
     this.types.register({
       type: PO,
       label: 'PO',
@@ -101,9 +109,48 @@ export class InventoryModule implements OnModuleInit {
           receive_part: { from: ['sent', 'on_hold', 'partially_received'], to: 'partially_received', label: 'receive' },
           receive_all: { from: ['sent', 'on_hold', 'partially_received'], to: 'received', label: 'receive' },
           close: { from: ['partially_received', 'received'], to: 'closed', label: 'close', requiresReason: true },
-          cancel: { from: ['draft', 'sent', 'on_hold'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          cancel: { from: ['draft', 'sent', 'on_hold'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
+    });
+    // GRNs: draft (editable) → sent to QC (stock in quality inspection) → QC done; cancelled before the QC only
+    this.types.register({
+      type: GRN,
+      label: 'GRN',
+      numberPattern: 'GRN-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['qc_done', 'cancelled'],
+        actions: {
+          send_to_qc: { from: ['draft'], to: 'sent_to_qc', label: 'send to QC' },
+          record_qc: { from: ['sent_to_qc'], to: 'qc_done', label: 'record the QC of' },
+          cancel: { from: ['draft', 'sent_to_qc'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Purchase returns: draft (made by the QC; reviewed) → sent to the supplier → the supplier's decision
+    // (replacement expected / debit note raised) → closed; closed early when nothing is left to return
+    this.types.register({
+      type: PRET,
+      label: 'Purchase return',
+      numberPattern: 'PR-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['closed'],
+        actions: {
+          send: { from: ['draft'], to: 'sent', label: 'send' },
+          choose_replacement: { from: ['sent'], to: 'replacement_pending', label: 'record a replacement on' },
+          choose_debit_note: { from: ['sent'], to: 'debit_note_raised', label: 'record a debit note on' },
+          close: { from: ['draft', 'sent', 'replacement_pending', 'debit_note_raised'], to: 'closed', label: 'close' },
+        },
+      }),
+    });
+    // Debit notes: raised by a return's decision (never by hand) → settled
+    this.types.register({
+      type: DN,
+      label: 'Debit note',
+      numberPattern: 'DN-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'raised', closed: ['settled'], actions: { settle: { from: ['raised'], to: 'settled', label: 'settle' } } }),
     });
   }
 }

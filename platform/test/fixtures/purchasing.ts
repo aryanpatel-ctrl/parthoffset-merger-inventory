@@ -1,7 +1,7 @@
 /**
  * A ready buying setup for tests: one company in Gujarat with plants Ahmedabad (store, quarantine) and Vapi; paper
- * and ink items; suppliers in Maharashtra (IGST) and Gujarat (CGST + SGST); users with each buying role at Ahmedabad;
- * and helpers that walk an MR to a sent RFQ with quotes.
+ * and ink items; suppliers in Maharashtra (IGST) and Gujarat (CGST + SGST); users with each buying and receiving role
+ * at Ahmedabad; and helpers that walk an MR to a sent RFQ with quotes, or on to a sent PO.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -18,6 +18,8 @@ import { gstinCheckChar } from '../../src/core/tax/gstin';
 import { Ctx, DbService } from '../../src/db/db.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
 import { MrService } from '../../src/modules/inventory/mr.service';
+import { PoService } from '../../src/modules/inventory/po.service';
+import { QuotationReviewService } from '../../src/modules/inventory/quotation-review.service';
 import { QuoteInput, RfqService } from '../../src/modules/inventory/rfq.service';
 import { ItemsService } from '../../src/modules/masters/items.service';
 import { SuppliersService } from '../../src/modules/masters/suppliers.service';
@@ -31,6 +33,11 @@ const ROLES: Record<string, string[]> = {
   meena: ['materialRequisition_approve', 'materialRequisition_read'],
   nita: ['rfq_create', 'rfq_send', 'rfq_quote', 'rfq_read', 'purchaseOrder_read', 'purchaseOrder_update', 'purchaseOrder_send', 'quotationReview_read'],
   kavya: ['quotationReview_approve', 'quotationReview_read', 'purchaseOrder_read'],
+  // Receiving: the store keeper (who also holds the QC right, but not for his own receipts), the QC inspector, the
+  // purchase manager who reviews rejected goods and records the supplier's decision
+  sunil: ['grn_create', 'grn_read', 'grn_qc', 'purchaseOrder_read', 'stock_read', 'purchaseReturn_read'],
+  qadir: ['grn_qc', 'grn_read', 'purchaseReturn_read', 'stock_read'],
+  mohan: ['purchaseReturn_resolve', 'purchaseReturn_update', 'purchaseReturn_read', 'debitNote_settle', 'debitNote_read', 'grn_read', 'purchaseOrder_update', 'purchaseOrder_read'],
 };
 
 export const registerTestJob = (app: INestApplication) => {
@@ -91,5 +98,27 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
     return { mr, rfq: await inT((ctx) => rfqs.get(ctx, made2.id)) };
   };
   const quote = (rfqId: string, input: QuoteInput) => inT(async (ctx) => rfqs.recordQuote(ctx, rfqId, input, await who('nita')), 'nita');
-  return { t, inT, who, approvedMr, sentRfq, quote };
+
+  /**
+   * That MR bought on one sent PO (delivery in 7 days, by road). 'local' (default): Gujarat Board House, paper 3000
+   * Sheets at 9.20 and ink 5 Kg at 800, 5% discount, freight 500, CGST + SGST. 'mumbai': Shree Paper Mart, the
+   * paper only, 6 Ream at 4500, IGST (the ink stays with the MR). send: false leaves it a complete draft
+   */
+  const sentPo = async (supplier: 'local' | 'mumbai' = 'local', { send = true } = {}) => {
+    const { mr, rfq } = await sentRfq();
+    const [paper, ink] = rfq.lines;
+    if (supplier === 'local') await quote(rfq.id, { supplierId: made.local, validUntil: inDays(10), discountPercent: 5, freightCharges: 500, lines: [{ rfqLineId: paper.id, rate: 9.2, gstPercent: 12 }, { rfqLineId: ink.id, rate: 800, gstPercent: 18 }] });
+    else await quote(rfq.id, { supplierId: made.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, quantity: 6, uom: 'Ream', rate: 4500, gstPercent: 12 }] });
+    const reviews = app.get(QuotationReviewService);
+    const review = await inT(async (ctx) => reviews.sendRfqForReview(ctx, rfq.id, await who('nita')), 'nita');
+    const supplierId = supplier === 'local' ? made.local : made.mumbai;
+    await inT(async (ctx) => reviews.award(ctx, await who('kavya'), review.id, paper.id, [{ supplierId }]), 'kavya');
+    if (supplier === 'local') await inT(async (ctx) => reviews.award(ctx, await who('kavya'), review.id, ink.id, [{ supplierId }]), 'kavya');
+    const { poIds } = await inT(async (ctx) => reviews.sendForPo(ctx, await who('kavya'), review.id), 'kavya');
+    const pos = app.get(PoService);
+    const draft = await inT((ctx) => pos.update(ctx, poIds[0], { deliveryDate: inDays(7), modeOfTransport: 'road' }), 'nita');
+    const po = send ? await inT(async (ctx) => pos.send(ctx, poIds[0], 'manual', await who('nita')), 'nita') : draft;
+    return { mr, po };
+  };
+  return { t, inT, who, approvedMr, sentRfq, quote, sentPo };
 };

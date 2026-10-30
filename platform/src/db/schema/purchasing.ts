@@ -62,7 +62,11 @@ export const mrLines = pgTable('mr_lines', {
   // { available, toRfq, at }: the figures the decision was made on (they never change afterwards)
   atReview: jsonb('at_review'),
   issuedQty: numeric('issued_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // No longer read or written: what a re-order covers is derived from the re-order MR lines (parentLineId)
   reorderedQty: numeric('reordered_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  // A re-order MR's line: the original MR line it replaces goods for (that line is never edited; its cover is
+  // derived from these lines)
+  parentLineId: uuid('parent_line_id'),
   // Sent to buying (Send for RFQ) by the approver
   sentForRfqAt: timestamp('sent_for_rfq_at', { withTimezone: true }),
 }, (t) => [
@@ -70,8 +74,10 @@ export const mrLines = pgTable('mr_lines', {
   uniqueIndex('mr_lines_no').on(t.mrId, t.lineNo),
   uniqueIndex('mr_lines_item_spec').on(t.mrId, t.itemId, t.specification),
   index('mr_lines_item').on(t.tenantId, t.itemId),
+  index('mr_lines_parent').on(t.tenantId, t.parentLineId),
   foreignKey({ name: 'mr_lines_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }).onDelete('cascade'),
   foreignKey({ name: 'mr_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'mr_lines_parent_fk', columns: [t.tenantId, t.parentLineId], foreignColumns: [t.tenantId, t.id] }),
 ]);
 
 
@@ -303,8 +309,10 @@ export const poLines = pgTable('po_lines', {
   taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
   gstAmount: numeric('gst_amount', { precision: 18, scale: 2 }).notNull(),
   amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
-  // Received (stock units), kept by the GRNs
+  // Received (stock units: accepted at QC, kept or passed at a retest), kept by the GRNs and purchase returns
   receivedStock: numeric('received_stock', { precision: 18, scale: 3 }).notNull().default('0'),
+  // Closed short (stock units: a return's debit note or scrap); the ordered quantity itself is never edited
+  closedShortStock: numeric('closed_short_stock', { precision: 18, scale: 3 }).notNull().default('0'),
   // open / partially_received / received / closed_short / cancelled
   status: text('status').notNull().default('open'),
 }, (t) => [

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -12,6 +12,7 @@ import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
+import { poLineStatus, poReceiptAction } from './domain/receiving-rules';
 
 export const PO = 'PO';
 /** Modes of transport, as the current app's PO */
@@ -159,6 +160,53 @@ export class PoService {
     return this.get(ctx, poId);
   }
 
+  /**
+   * The PO locked for receiving (GRNs, QC, returns of one PO are checked and saved one at a time: a second request
+   * waits for the first to commit, then sees its quantities)
+   */
+  async lock(ctx: Ctx, poId: string) {
+    const res = await ctx.tx.execute(sql`select id from purchase_orders where id = ${poId} for update`);
+    if (!res.rows.length) throw new DomainError('PO not found', 404);
+    return this.get(ctx, poId);
+  }
+
+  /** Goods that count as received (accepted at QC, kept, passed a retest), in stock units; statuses follow */
+  async receive(ctx: Ctx, poId: string, lines: { lineId: string; quantity: number }[], why: string) {
+    return this.changeLines(ctx, poId, lines, 'receivedStock', why);
+  }
+
+  /**
+   * Closed short (a return's debit note or scrap), in stock units: the PO stops waiting for that quantity; the
+   * ordered quantity itself is not edited
+   */
+  async closeShort(ctx: Ctx, poId: string, lines: { lineId: string; quantity: number }[], why: string) {
+    return this.changeLines(ctx, poId, lines, 'closedShortStock', why);
+  }
+
+  private async changeLines(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], field: 'receivedStock' | 'closedShortStock', why: string) {
+    const po = await this.get(ctx, poId);
+    const audit = [];
+    for (const change of changes.filter((c) => c.quantity > 0)) {
+      const line = po.lines.find((l) => l.id === change.lineId);
+      if (!line) throw new DomainError(`That line is not on ${po.number}`, 422);
+      const before = line[field];
+      line[field] = roundTo(before + change.quantity, 3);
+      if (roundTo(line.receivedStock + line.closedShortStock - line.quantityStock, 3) > 0) {
+        throw new DomainError(`Line ${line.lineNo} of ${po.number} would get more than its ${line.quantityStock} ${line.stockUom} (received ${line.receivedStock}, closed short ${line.closedShortStock})`, 409);
+      }
+      const status = poLineStatus(line);
+      await ctx.tx.update(poLines).set({ [field]: String(line[field]), status }).where(eq(poLines.id, line.id));
+      audit.push({ field: `line ${line.lineNo} ${field === 'receivedStock' ? 'received' : 'closed short'}`, from: before, to: line[field] });
+      if (status !== line.status) audit.push({ field: `line ${line.lineNo} status`, from: line.status, to: status });
+      line.status = status;
+    }
+    if (!audit.length) return po;
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: audit, reason: why });
+    const action = poReceiptAction(po.status, po.lines.map((l) => l.status));
+    if (action) await this.docs.transition(ctx, { id: poId, action });
+    return this.get(ctx, poId);
+  }
+
   private async today(ctx: Ctx, companyId: string) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
     return localToday(c.timeZone);
@@ -181,7 +229,7 @@ export class PoService {
       lines: lines.map(({ l, itemName, stockUom }) => ({
         id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
         quantityStock: Number(l.quantityStock), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
-        taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), status: l.status,
+        taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock), status: l.status,
       })),
     };
   }

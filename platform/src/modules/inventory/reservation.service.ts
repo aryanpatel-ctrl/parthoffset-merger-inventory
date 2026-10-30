@@ -4,6 +4,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { allocate, stillToIssue } from './domain/mr-rules';
 import { roundTo } from './domain/movement-types';
+import { CLOSED_REORDER } from './procurement-quantities.service';
 
 /** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */
 export const USABLE_KINDS = ['store', 'production'];
@@ -27,11 +28,17 @@ export class ReservationService {
 
   /** Open job MR lines of the item at the plant, oldest submission first, with what each still needs */
   async demands(ctx: Ctx, itemId: string, plantId: string) {
+    // What the line's re-order MRs cover is derived from their lines (the original line is never edited)
     const res = await ctx.tx.execute<{ line_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
-      select l.id as line_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, l.reordered_qty
+      select l.id as line_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, coalesce(cover.q, 0) as reordered_qty
       from mr_lines l
       join material_requisitions m on m.id = l.mr_id
       join documents d on d.id = m.id
+      left join lateral (
+        select sum(case when c.decision = 'approved' then coalesce(c.approved_qty, c.quantity) else c.quantity end) as q
+        from mr_lines c join material_requisitions cm on cm.id = c.mr_id join documents cd on cd.id = cm.id
+        where c.parent_line_id = l.id and cm.mr_type = 'reorder' and cd.status not in ${CLOSED_REORDER} and c.decision <> 'rejected'
+      ) cover on true
       where l.item_id = ${itemId} and m.plant_id = ${plantId} and m.mr_type in ('job', 'supplementary')
         and d.status in ${RESERVING_STATUSES} and l.decision <> 'rejected'
       order by m.submitted_at, m.id, l.line_no`);

@@ -6,6 +6,8 @@ import { Ctx } from '../../db/db.service';
 const OPEN_RFQ = ['draft', 'sent', 'sent_for_review'];
 /** PO statuses whose lines still count as "on order" (drafts included, as agreed for projected stock) */
 const OPEN_PO = ['draft', 'sent', 'on_hold', 'partially_received'];
+/** Re-order MR statuses that cover nothing of their original line */
+export const CLOSED_REORDER = ['cancelled', 'rejected'];
 
 /**
  * How much of each MR line is in buying, read from the buying documents themselves (one owner per figure): in open
@@ -23,13 +25,28 @@ export class ProcurementQuantitiesService {
     return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
   }
 
-  /** MR line → quantity on order (stock units): open PO lines less what they received */
+  /** MR line → quantity on order (stock units): open PO lines less what they received and what was closed short */
   async onOrder(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>> {
     if (!mrLineIds.length) return new Map();
     const res = await ctx.tx.execute<{ mr_line_id: string; q: string }>(sql`
-      select l.mr_line_id, sum(l.quantity_stock - l.received_stock) as q from po_lines l join documents d on d.id = l.po_id
+      select l.mr_line_id, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q from po_lines l join documents d on d.id = l.po_id
       where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
       group by l.mr_line_id`);
     return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+  }
+
+  /**
+   * MR line → the part its re-order MRs cover (stock units). The original MR is never edited after a debit note:
+   * what a re-order covers is read from the re-order MR lines that point at it (a cancelled or rejected re-order
+   * MR covers nothing, a rejected line nothing, a line approved for less only that)
+   */
+  async reorderCover(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>> {
+    if (!mrLineIds.length) return new Map();
+    const res = await ctx.tx.execute<{ parent_line_id: string; q: string }>(sql`
+      select c.parent_line_id, sum(case when c.decision = 'approved' then coalesce(c.approved_qty, c.quantity) else c.quantity end) as q
+      from mr_lines c join material_requisitions m on m.id = c.mr_id join documents d on d.id = m.id
+      where c.parent_line_id in ${mrLineIds} and m.mr_type = 'reorder' and d.status not in ${CLOSED_REORDER} and c.decision <> 'rejected'
+      group by c.parent_line_id`);
+    return new Map(res.rows.map((r) => [r.parent_line_id, Number(r.q)]));
   }
 }

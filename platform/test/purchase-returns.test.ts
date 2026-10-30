@@ -1,0 +1,277 @@
+/**
+ * Purchase returns on the database, after a QC rejected goods: the manager's review before the supplier's decision
+ * (keep: blocked → usable at the value it entered and received on the PO; retest: only before sending, recorded by an
+ * inspector; scrap: written off and the PO line closed short, so the need goes back to the MR); sent by hand; the
+ * supplier's one decision: replacement (stays open on the PO, the next deliveries replace it counting last, the return
+ * closes when it is in) or debit note (PO line closed short, a debit note at the receipt values, a new re-order MR
+ * pointing at the original MR line, which is never edited: its cover is derived); dispatch out of blocked stock once;
+ * the settled debit note closes the return. The QC result never changes; two decisions at once: one wins.
+ */
+import type { INestApplication } from '@nestjs/common';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { DocumentService } from '../src/core/documents/documents.service';
+import { DebitNoteService } from '../src/modules/inventory/debit-note.service';
+import { ReviewLineInput } from '../src/modules/inventory/domain/return-rules';
+import { GrnInput, GrnService, QcInput } from '../src/modules/inventory/grn.service';
+import { MrService } from '../src/modules/inventory/mr.service';
+import { PoService } from '../src/modules/inventory/po.service';
+import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
+import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let s: Awaited<ReturnType<typeof buyingSetup>>;
+
+beforeAll(async () => {
+  ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme' }));
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  registerTestJob(app);
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+beforeEach(async () => { s = await buyingSetup(app, owner, http); });
+
+const grns = () => app.get(GrnService);
+const returns = () => app.get(PurchaseReturnService);
+const ledger = () => app.get(StockLedgerService);
+const mrs = () => app.get(MrService);
+const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
+const receive = async (poId: string, input: Omit<GrnInput, 'poId' | 'storageLocationId'>, result: (lines: { id: string }[]) => QcInput['lines']) => {
+  const grn = await s.inT(async (ctx) => grns().create(ctx, { poId, storageLocationId: s.t.store, ...input }, await s.who('sunil')), 'sunil');
+  await s.inT(async (ctx) => grns().sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
+  return s.inT(async (ctx) => grns().recordQc(ctx, await s.who('qadir'), grn.id, { lines: result(grn.lines) }), 'qadir');
+};
+/** The local PO (paper 3000 at 8.74 after discount, ink 5) received in full; the QC rejects 300 sheets */
+const rejected = async () => {
+  const { mr, po } = await s.sentPo('local');
+  const done = await receive(po.id, { lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, ([paper, ink]) => [
+    { lineId: paper.id, rejected: 300, reason: 'gsm_not_matching' }, { lineId: ink.id, accepted: 5 },
+  ]);
+  const pr = await get(done.purchaseReturnId as string);
+  return { mr, po, grn: done.grn, pr, lineId: pr.lines[0].id };
+};
+const get = (id: string) => s.inT((ctx) => returns().get(ctx, id));
+const review = (id: string, input: { lines?: ReviewLineInput[]; note?: string }, by = 'mohan') => s.inT(async (ctx) => returns().review(ctx, await s.who(by), id, input), by);
+const retest = (id: string, input: { lines?: { lineId: string; passed?: number; failed?: number }[]; note?: string }, by = 'qadir') => s.inT(async (ctx) => returns().retestResult(ctx, await s.who(by), id, input), by);
+const send = (id: string) => s.inT(async (ctx) => returns().send(ctx, await s.who('mohan'), id), 'mohan');
+const decide = (id: string, decision: string, extra: { promisedDate?: string; remarks?: string } = {}) => s.inT(async (ctx) => returns().decide(ctx, await s.who('mohan'), id, { decision, ...extra }), 'mohan');
+const dispatch = (id: string, input = {}) => s.inT(async (ctx) => returns().dispatch(ctx, await s.who('mohan'), id, input), 'mohan');
+const poOf = (id: string) => s.inT((ctx) => app.get(PoService).get(ctx, id));
+const balances = (itemId: string) => s.inT(async (ctx) => (await ledger().balances(ctx, { itemId })).map((b) => [b.location, b.batch, b.stockType, b.quantity, b.value]));
+const mrFigures = async (mrId: string) => (await s.inT((ctx) => mrs().figures(ctx, mrId))).map((f) => [f.figures.onOrder, f.figures.toRfq]);
+const qcOf = async (grnId: string) => (await s.inT((ctx) => grns().get(ctx, grnId))).lines.map((l) => l.qc && [l.qc.accepted, l.qc.rejected, l.qc.reason]);
+
+describe('material review', () => {
+  test('keep → usable at the value it entered, received on the PO; scrap → written off, the PO line closed short (the MR needs it again); the rest goes back; the QC result never changes', async () => {
+    const { mr, po, grn, pr, lineId } = await rejected();
+    const byBuyer = await http().post(`/admin/purchase-returns/${pr.id}/review`).set(as('kavya')).send({ note: 'x', lines: [{ lineId, keep: 1 }] });
+    expect([byBuyer.status, byBuyer.body.message]).toEqual([403, 'You do not have the right to do this (purchaseReturn_resolve)']);
+    expect(await refusal(review(pr.id, { lines: [{ lineId, keep: 50 }] }))).toBe('Write the review note: why the goods are kept, retested or scrapped');
+    expect(await refusal(review(pr.id, { note: 'x', lines: [{ lineId, keep: 200, scrap: 150 }] }))).toBe('Line 1: 350 Sheets is more than the 300 Sheets still to decide');
+
+    const res = await http().post(`/admin/purchase-returns/${pr.id}/review`).set(as('mohan')).send({ note: 'usable for inner cartons; the torn ones scrapped', lines: [{ lineId, keep: 50, scrap: 50, retest: 100 }] });
+    expect([res.status, res.body.message]).toEqual([201, 'Review saved']);
+    expect(res.body.data.purchaseReturn.lines[0]).toMatchObject({ rejected: 300, kept: 50, scrapped: 50, retestOpen: 100, toReturn: 100, inBlocked: 200, scrapClosed: 50 });
+    // Kept at 8.74 a sheet (its value in blocked stock), scrapped out of blocked stock
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2750, 24035], ['QC area', `QC-${grn.number}`, 'blocked', 200, 1748]]);
+    const p = await poOf(po.id);
+    expect([p.lines[0].receivedStock, p.lines[0].closedShortStock, p.lines[0].status]).toEqual([2750, 50, 'partially_received']);
+    // 200 still on order (to go back / retest); the 50 scrapped are needed again
+    expect((await mrFigures(mr.id))[0]).toEqual([200, 50]);
+    // Priced for what still goes back: 100 at 8.74
+    expect(await get(pr.id)).toMatchObject({ status: 'draft', taxableAmount: 874, cgstAmount: 52.44, sgstAmount: 52.44, totalAmount: 978.88 });
+    expect(await qcOf(grn.id)).toEqual([[2700, 300, 'gsm_not_matching'], [5, 0, null]]);
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
+  test('retest only before sending, recorded by an inspector (not the receiver without grn_qc_own): passed goods become usable and received, failed ones go back; sending waits for it', async () => {
+    const { po, grn, pr, lineId } = await rejected();
+    await review(pr.id, { note: 'recheck the GSM on 100 sheets', lines: [{ lineId, retest: 100 }] });
+    expect(await refusal(send(pr.id))).toBe(`Record the retest result of line 1 first: ${pr.number} is sent once its retests are done`);
+    expect(await refusal(retest(pr.id, { lines: [{ lineId, passed: 60, failed: 40 }] }, 'sunil'))).toBe(`You received ${grn.number}: recording the retest of its goods needs the right grn_qc_own`);
+    expect(await refusal(retest(pr.id, { lines: [{ lineId, passed: 60 }] }))).toBe('Line 1: passed (60) + failed (0) must be the 100 Sheets sent to retest');
+    const done = await retest(pr.id, { lines: [{ lineId, passed: 60, failed: 40 }], note: 'GSM 298 on recheck' });
+    expect(done.purchaseReturn.lines[0]).toMatchObject({ retestOpen: 0, retestPassed: 60, toReturn: 240, inBlocked: 240 });
+    expect((await poOf(po.id)).lines[0].receivedStock).toBe(2760);
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2760, 24122.4], ['QC area', `QC-${grn.number}`, 'blocked', 240, 2097.6]]);
+    expect(await refusal(retest(pr.id, { lines: [{ lineId, passed: 1 }] }))).toBe(`Nothing of ${pr.number} is waiting for a retest`);
+
+    expect((await send(pr.id)).status).toBe('sent');
+    expect(await refusal(review(pr.id, { note: 'again', lines: [{ lineId, retest: 10 }] })))
+      .toBe(`${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`);
+    expect(await qcOf(grn.id)).toEqual([[2700, 300, 'gsm_not_matching'], [5, 0, null]]);
+  });
+
+  test('nothing left after the review closes the return; a held PO stops the review; nothing to send back', async () => {
+    const { mr, po } = await s.sentPo('mumbai');
+    // Everything rejected: the PO is still only sent, so it can be held
+    const done = await receive(po.id, { lines: [{ poLineId: po.lines[0].id, quantity: 6 }] }, ([l]) => [{ lineId: l.id, rejected: 3000, reason: 'wrong_shade' }]);
+    const pr = await get(done.purchaseReturnId as string);
+    expect((await poOf(po.id)).status).toBe('sent');
+    await s.inT((ctx) => app.get(PoService).hold(ctx, po.id, 'client payment pending'));
+    expect(await refusal(review(pr.id, { note: 'shade is fine for this job', lines: [{ lineId: pr.lines[0].id, keep: 3000 }] }))).toBe(`${po.number} is on hold: resume it first`);
+    await s.inT((ctx) => app.get(PoService).resume(ctx, po.id));
+    const kept = await review(pr.id, { note: 'shade is fine for this job', lines: [{ lineId: pr.lines[0].id, keep: 3000 }] });
+    expect(kept.purchaseReturn).toMatchObject({ status: 'closed', closeReason: 'nothing left to return after review', totalAmount: 0 });
+    expect(await poOf(po.id)).toMatchObject({ status: 'received', lines: [{ receivedStock: 3000, status: 'received' }] });
+    expect(await mrFigures(mr.id)).toEqual([[0, 0], [0, 5]]);
+    expect(await refusal(dispatch(pr.id))).toBe(`Nothing is left to return on ${pr.number}`);
+    expect(await balances(s.t.paper)).toEqual([['Main store', done.grn.number, 'unrestricted', 3000, 27000]]);
+  });
+});
+
+describe('the supplier\'s decision', () => {
+  test('debit note: the PO line closed short, a debit note at the receipt values, a new re-order MR for the job pointing at the original MR line (never edited); dispatch once; settled closes the return', async () => {
+    const { mr, po, pr } = await rejected();
+    expect(await refusal(decide(pr.id, 'debit_note'))).toBe(`Send ${pr.number} to the supplier first`);
+    expect(await refusal(dispatch(pr.id))).toBe(`Send ${pr.number} to the supplier first`);
+    expect((await send(pr.id)).sentVia).toBe('manual');
+    expect(await refusal(decide(pr.id, 'credit'))).toBe("The supplier's decision is replacement or debit_note");
+    const before = (await owner.query(`select quantity, approved_qty, issued_qty, reordered_qty, decision, sent_for_rfq_at from mr_lines where mr_id = $1 order by line_no`, [mr.id])).rows;
+
+    const d = await decide(pr.id, 'debit_note', { remarks: 'agreed on the phone with Mr Shah' });
+    expect(d.purchaseReturn).toMatchObject({ status: 'debit_note_raised', decision: 'debit_note', debitNoteNumber: expect.stringMatching(/^DN-\d{4}-0001$/), lines: [{ debited: 300, owed: 0 }] });
+    const dn = await s.inT((ctx) => app.get(DebitNoteService).get(ctx, d.debitNote?.id as string));
+    // 300 sheets at 8.74 = 2622, CGST + SGST 6% each (same state, as the PO); the supplier as on the day
+    expect(dn).toMatchObject({ status: 'raised', taxableAmount: 2622, cgstAmount: 157.32, sgstAmount: 157.32, igstAmount: 0, totalAmount: 2936.64, supplierSnapshot: { name: 'Gujarat Board House' } });
+    expect(dn.lines.map((l) => [l.quantity, l.uom, l.unitValue, l.taxableAmount, l.amount])).toEqual([[300, 'Sheets', 8.74, 2622, 2936.64]]);
+    // The PO stops waiting for the 300: closed short (ordered quantity as it was); the PO has everything now
+    const p = await poOf(po.id);
+    expect([p.status, p.lines[0].quantityStock, p.lines[0].receivedStock, p.lines[0].closedShortStock, p.lines[0].status]).toEqual(['received', 3000, 2700, 300, 'closed_short']);
+
+    // The re-order MR: for the same job, 300 sheets, its line pointing at the original line; it goes for review
+    expect(d.reorderMrs).toHaveLength(1);
+    const reorder = await s.inT((ctx) => mrs().get(ctx, d.reorderMrs[0].id));
+    expect(reorder).toMatchObject({ mrType: 'reorder', status: 'pending_approval', jobDocId: mr.jobDocId, lines: [{ itemId: s.t.paper, quantity: 300, parentLineId: mr.lines[0].id }] });
+    // The original MR line is never written; what the re-order covers is derived from it
+    expect((await owner.query(`select quantity, approved_qty, issued_qty, reordered_qty, decision, sent_for_rfq_at from mr_lines where mr_id = $1 order by line_no`, [mr.id])).rows).toEqual(before);
+    const original = await s.inT((ctx) => mrs().get(ctx, mr.id));
+    expect([original.lines[0].reorderedQty, original.lines[0].stillToIssue]).toEqual([300, 2700]);
+    expect(await mrFigures(mr.id)).toEqual([[0, 0], [0, 0]]);
+    const docs = app.get(DocumentService);
+    expect((await s.inT((ctx) => docs.flow(ctx, mr.id))).filter((f) => f.docType === 'MR').map((f) => [f.number, f.relation, f.depth])).toContainEqual([reorder.number, 'reordered_as', 1]);
+    expect((await s.inT((ctx) => docs.flow(ctx, pr.id))).filter((f) => f.depth === 1).map((f) => [f.docType, f.relation]).sort()).toEqual([['DN', 'debited_as'], ['MR', 'reordered_as']]);
+    expect(await refusal(decide(pr.id, 'replacement'))).toBe(`${pr.number} already has the supplier's decision (debit note)`);
+    // No manual debit notes
+    expect((await http().post('/admin/debit-notes').set(as('mohan')).send({ returnId: pr.id })).status).toBe(404);
+
+    // The goods go back once, out of blocked stock
+    const out = await dispatch(pr.id, { challanNo: 'RET-17', vehicleNo: 'GJ01ZZ0001' });
+    expect(out.materialDocument.movements.map((m) => [m.movementType, m.stockType, m.quantity])).toEqual([['return_supplier', 'blocked', -300]]);
+    expect(out.purchaseReturn).toMatchObject({ dispatchChallanNo: 'RET-17', lines: [{ returned: 300, inBlocked: 0 }] });
+    expect(await refusal(dispatch(pr.id))).toBe(`The goods of ${pr.number} were already sent back on ${out.purchaseReturn.dispatchDate}`);
+    expect(await balances(s.t.paper)).toEqual([['Main store', expect.stringMatching(/^GRN-/), 'unrestricted', 2700, 23598]]);
+
+    // Settled: the return closes
+    const settled = await http().post(`/admin/debit-notes/${dn.id}/settle`).set(as('mohan')).send({ reference: 'CN-55', remarks: 'credit note received' });
+    expect([settled.status, settled.body.data.debitNote.status, settled.body.data.purchaseReturn.status, settled.body.data.purchaseReturn.closeReason]).toEqual([201, 'settled', 'closed', `debit note ${dn.number} settled`]);
+    expect(await refusal(s.inT(async (ctx) => returns().settleDebitNote(ctx, await s.who('mohan'), dn.id), 'mohan'))).toBe(`${dn.number} is already settled`);
+
+    // The re-order MR rejected: it covers nothing, so the original MR needs the 300 again
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), reorder.id, [{ lineId: reorder.lines[0].id, decision: 'reject', reason: 'job cut by the client' }]), 'meena');
+    expect(await mrFigures(mr.id)).toEqual([[0, 300], [0, 0]]);
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
+  test('replacement counts last: the quantity stays open on the PO; deliveries fill its normal balance first; the return closes when the replacement is in', async () => {
+    const { mr, po } = await s.sentPo('mumbai');
+    const line = po.lines[0];
+    const first = await receive(po.id, { lines: [{ poLineId: line.id, quantity: 2 }] }, ([l]) => [{ lineId: l.id, accepted: 800, rejected: 200, reason: 'physical_damage' }]);
+    const pr = await get(first.purchaseReturnId as string);
+    // IGST (Maharashtra): 200 at 9 = 1800 + 216
+    expect(pr).toMatchObject({ isInterState: true, taxableAmount: 1800, igstAmount: 216, totalAmount: 2016 });
+    await send(pr.id);
+    expect(await refusal(decide(pr.id, 'replacement', { promisedDate: inDays(-1) }))).toBe(`The promised date can't be in the past (${inDays(-1)})`);
+    const d = await decide(pr.id, 'replacement', { promisedDate: inDays(5) });
+    expect(d.purchaseReturn).toMatchObject({ status: 'replacement_pending', promisedDate: inDays(5), debitNoteId: null, lines: [{ owed: 200, replaced: 0 }] });
+    expect(await mrFigures(mr.id)).toEqual([[2200, 0], [0, 5]]);
+    await dispatch(pr.id);
+
+    // 1000 more: still the PO's normal balance, nothing replaced
+    await receive(po.id, { lines: [{ poLineId: line.id, quantity: 2 }] }, ([l]) => [{ lineId: l.id, accepted: 1000 }]);
+    expect((await get(pr.id))).toMatchObject({ status: 'replacement_pending', lines: [{ replaced: 0, owed: 200 }] });
+    expect(await refusal(s.inT(async (ctx) => grns().create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 2.6 }] }, await s.who('sunil')), 'sunil')))
+      .toBe(`Line 1: only 1200 Sheets are still open on ${po.number}`);
+    // 1200: the last 1000 of the normal balance, then the 200 replacement
+    const third = await receive(po.id, { lines: [{ poLineId: line.id, quantity: 2.4 }] }, ([l]) => [{ lineId: l.id, accepted: 1200 }]);
+    expect(third.replacementsClosed).toEqual([pr.number]);
+    expect(await get(pr.id)).toMatchObject({ status: 'closed', closeReason: `replacement received (${third.grn.number})`, lines: [{ replaced: 200, owed: 0, returned: 200 }] });
+    expect(await poOf(po.id)).toMatchObject({ status: 'received', lines: [{ receivedStock: 3000, closedShortStock: 0, status: 'received' }] });
+    expect(await mrFigures(mr.id)).toEqual([[0, 0], [0, 5]]);
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
+  test('a receipt still in progress on the line: keeping needs room on the PO, a debit note waits for its QC', async () => {
+    const { po, pr, lineId } = await rejected();
+    // The supplier already sent 300 more (a GRN not checked yet): it holds the PO line's open 300
+    const early = await s.inT(async (ctx) => grns().create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: [{ poLineId: po.lines[0].id, quantity: 300 }] }, await s.who('sunil')), 'sunil');
+    expect(await refusal(review(pr.id, { note: 'use for liners', lines: [{ lineId, keep: 50 }] })))
+      .toBe(`Line 1: only 0 Sheets can be kept on ${po.number} (300 Sheets are in ${early.number}, not checked yet)`);
+    await send(pr.id);
+    expect(await refusal(decide(pr.id, 'debit_note'))).toBe(`${early.number} on ${po.number} for ${pr.lines[0].itemName} is not checked yet: finish its QC or cancel it before a debit note`);
+    // Checked: those 300 are the replacement (beyond the PO's normal quantity); nothing is owed, nothing debited
+    await s.inT(async (ctx) => grns().sendToQc(ctx, early.id, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns().recordQc(ctx, await s.who('qadir'), early.id, { lines: [{ lineId: early.lines[0].id, accepted: 300 }] }), 'qadir');
+    expect((await get(pr.id)).lines[0]).toMatchObject({ replaced: 300, owed: 0 });
+    const d = await decide(pr.id, 'debit_note');
+    expect([d.purchaseReturn.status, d.purchaseReturn.closeReason, d.debitNote, d.reorderMrs]).toEqual(['closed', 'the supplier already re-delivered everything: nothing to replace or debit', null, []]);
+  });
+
+  test('re-order cover follows the re-order MR: a line approved for less covers only that; edited after a rejection it keeps its original line', async () => {
+    const { mr, pr } = await rejected();
+    await send(pr.id);
+    const d = await decide(pr.id, 'debit_note');
+    const reorder = await s.inT((ctx) => mrs().get(ctx, d.reorderMrs[0].id));
+    expect(await refusal(s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', plantId: s.t.ahd, purpose: 'stock', lines: [{ itemId: s.t.paper, quantity: 10, parentLineId: mr.lines[0].id }] }))))
+      .toBe("Line 1: only a re-order MR replaces another MR's line");
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), reorder.id, [{ lineId: reorder.lines[0].id, decision: 'approve', quantity: 200, reason: '100 sheets found in stock' }]), 'meena');
+    // Covers 200: the original line needs 100 again; the re-order MR buys its 200
+    expect(await mrFigures(mr.id)).toEqual([[0, 100], [0, 0]]);
+    expect(await mrFigures(reorder.id)).toEqual([[0, 200]]);
+
+    // A second re-order MR, rejected and edited: its line keeps pointing at the original line
+    const second = await s.inT((ctx) => mrs().create(ctx, { mrType: 'reorder', plantId: s.t.ahd, lines: [{ itemId: s.t.paper, quantity: 100, parentLineId: mr.lines[0].id }] }), 'ravi');
+    await s.inT((ctx) => mrs().submit(ctx, second.id), 'ravi');
+    expect(await mrFigures(mr.id)).toEqual([[0, 0], [0, 0]]);
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), second.id, [{ lineId: second.lines[0].id, decision: 'reject', reason: 'raise it for 80' }]), 'meena');
+    expect(await mrFigures(mr.id)).toEqual([[0, 100], [0, 0]]);
+    const edited = await s.inT((ctx) => mrs().update(ctx, second.id, { lines: [{ id: second.lines[0].id, itemId: s.t.paper, quantity: 80 }] }), 'ravi');
+    expect(edited.lines[0]).toMatchObject({ id: second.lines[0].id, quantity: 80, parentLineId: mr.lines[0].id });
+    await s.inT((ctx) => mrs().submit(ctx, second.id), 'ravi');
+    expect(await mrFigures(mr.id)).toEqual([[0, 20], [0, 0]]);
+  });
+
+  test('over HTTP, each step its own right: send and dispatch purchaseReturn_update, the decision purchaseReturn_resolve, the retest grn_qc, settling debitNote_settle', async () => {
+    const { pr } = await rejected();
+    const post = (name: string, path: string, body: object = {}) => http().post(`/admin/purchase-returns/${pr.id}/${path}`).set(as(name)).send(body);
+    expect((await post('qadir', 'send')).body.message).toBe('You do not have the right to do this (purchaseReturn_update)');
+    expect((await post('mohan', 'retest-result', { lines: [] })).body.message).toBe('You do not have the right to do this (grn_qc)');
+    const sent = await post('mohan', 'send', { via: 'email' });
+    expect([sent.status, sent.body.message]).toEqual([422, 'A return is recorded as sent by hand (manual) for now']);
+    expect((await post('mohan', 'send')).body.data.status).toBe('sent');
+    expect((await post('kavya', 'decision', { decision: 'debit_note' })).status).toBe(403);
+    const decided = await post('mohan', 'decision', { decision: 'debit_note' });
+    expect([decided.status, decided.body.message, decided.body.data.purchaseReturn.status]).toEqual([201, 'Decision recorded', 'debit_note_raised']);
+    expect((await post('qadir', 'dispatch')).status).toBe(403);
+    expect((await post('mohan', 'dispatch', { challanNo: 'RET-1' })).body.data.purchaseReturn.lines[0].returned).toBe(300);
+    const dnId = decided.body.data.debitNote.id;
+    expect((await http().get(`/admin/debit-notes/${dnId}`).set(as('sunil'))).body.message).toBe('You do not have the right to do this (debitNote_read)');
+    expect((await http().post(`/admin/debit-notes/${dnId}/settle`).set(as('qadir')).send({})).body.message).toBe('You do not have the right to do this (debitNote_settle)');
+    const seen = await http().get(`/admin/debit-notes/${dnId}`).set(as('mohan'));
+    expect([seen.status, seen.body.data.status, seen.body.data.totalAmount]).toEqual([200, 'raised', 2936.64]);
+  });
+
+  test('two managers record the decision at once: one wins, the other is told', async () => {
+    const { pr } = await rejected();
+    await send(pr.id);
+    const both = await Promise.allSettled([decide(pr.id, 'replacement'), decide(pr.id, 'debit_note')]);
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const after = await get(pr.id);
+    const lost = both.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(lost.reason.message).toBe(`${pr.number} already has the supplier's decision (${after.decision?.replace('_', ' ')})`);
+    expect((await owner.query(`select count(*)::int as n from debit_notes`)).rows[0].n).toBe(after.decision === 'debit_note' ? 1 : 0);
+  });
+});
