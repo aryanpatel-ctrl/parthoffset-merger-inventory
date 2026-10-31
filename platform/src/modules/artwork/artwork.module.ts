@@ -15,7 +15,7 @@ import { ARTWORK_LINK_DAYS, ArtworkService, AW } from './artwork.service';
   imports: [SalesModule, MastersModule],
   controllers: [ArtworkController, PublicArtworkController],
   providers: [ArtworkService, ArtworkApprovalService],
-  exports: [ArtworkService],
+  exports: [ArtworkService, ArtworkApprovalService],
 })
 export class ArtworkModule implements OnModuleInit {
   constructor(

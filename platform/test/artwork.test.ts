@@ -47,7 +47,9 @@ const update = (id: string, input: ArtworkInput) => inT((ctx) => aws().update(ct
 const send = (id: string, input: SendInput = {}) => inT((ctx) => aws().sendLink(ctx, id, { driveLinks: [DRIVE], ...input }));
 const remind = (id: string, reminderNo?: number) => inT((ctx) => aws().sendReminder(ctx, id, { reminderNo }));
 const get = (id: string) => inT((ctx) => aws().get(ctx, id));
-const tokenOf = (links: SentLink[], kind: string) => (links.find((l) => l.kind === kind) as SentLink).linkPath.split('/').at(-1) as string;
+/** The link's secret: the 64-hex token in its path's query (?company=…&token=…) */
+const secretOf = (linkPath: string) => (/[?&]token=([0-9a-f]{64})/.exec(linkPath) as RegExpExecArray)[1];
+const tokenOf = (links: SentLink[], kind: string) => secretOf((links.find((l) => l.kind === kind) as SentLink).linkPath);
 
 /** The public page, as the client's browser calls it (a device id, when the browser has one) */
 const view = (token: string, device?: string | null, company = 'parth') => {
@@ -161,7 +163,7 @@ describe('the client\'s approval', () => {
     expect(sent.artwork.versions.map((v) => [v.entryNo, v.versionNumber, v.kind, v.driveLinks, v.links.map((l) => [l.kind, l.opened])]))
       .toEqual([[1, 1, 'sent', [DRIVE], [['client', false], ['artwork', false], ['viewer', false]]]]);
     // Only the hashes are kept: no table holds a token (the links are in the sender's answer and the mailer's event)
-    const raws = sent.links.map((l) => l.linkPath.split('/').at(-1) as string);
+    const raws = sent.links.map((l) => secretOf(l.linkPath));
     expect((await owner.query('select token_hash from artwork_tokens order by created_at')).rows.map((r) => r.token_hash).sort()).toEqual(raws.map(hashOf).sort());
     for (const raw of raws) {
       expect(await count(`select count(*)::int as n from artwork_tokens t where t::text like $1`, [`%${raw}%`])).toBe(0);
@@ -170,7 +172,8 @@ describe('the client\'s approval', () => {
     const [event] = (await owner.query(`select payload from outbox_events where type = 'AW.send_link'`)).rows;
     expect(event.payload).toMatchObject({ number: 'A-1', version: 1, entryNo: 1, artworkNumber: 'PNT-40', productName: 'Pantop 40 carton', driveLinks: [DRIVE], notifyInternal: true, attachmentRequired: false });
     expect(event.payload.recipients).toEqual(sent.links);
-    expect(sent.links[0].linkPath).toBe(`/public/art-work/approval/parth/${raws[0]}`);
+    // The screens' page (/public/art-work/approval/<the ArtWork's 24-hex id>), the company and the secret in the query
+    expect(sent.links[0].linkPath).toBe(`/public/art-work/approval/${sent.artwork.id.replace(/-/g, '').slice(0, 24)}?company=parth&token=${raws[0]}`);
 
     // The client opens it: the page shows the design and the order's figures (no rate); the device is bound
     const page = await view(raws[0]);
