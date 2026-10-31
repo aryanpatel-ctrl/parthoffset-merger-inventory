@@ -109,7 +109,9 @@ it is open. Versions, decisions and reminders append-only; reading never writes.
 Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks of one or more orders on one paper
 (an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
 sheets until nothing is pending); a closed order (fully dispatched) is never put on a new sheet nor added to one until
-it is opened for dispatch again (owner decision 2026-10-30; a sheet that had it before keeps its row); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
+it is opened for dispatch again ("Reopen for dispatch" on the order, owner decisions 2026-10-30 and 2026-10-31; a sheet
+that had it before keeps its row, and while that sheet is pending its answer warns: warnings "OR-… is closed (fully
+dispatched)", as a client's duplicate GSTIN); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
 setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
@@ -150,8 +152,11 @@ moving-average value per lot; never below zero (also for a back-dated posting, a
 database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
 overselling by two people at once); rights by plant; ledger lines append-only. Stock moved out of a lot without a batch
 keeps its age (owner decision 2026-10-30): the transfer's in line keeps the age that lot had at the posting (aged_from:
-its oldest stock since it was last empty, in part moves and moves of stock of several ages too), and a reversed transfer
-puts the stock back with the age it left with.
+its oldest stock since it was last empty, in part moves and moves of stock of several ages too); out of a batch into
+another batch or into no batch, the batch's age (the older of its first receipt and its lot's oldest stock; into the
+same batch nothing is kept when its first receipt gives that age); every reversal of an out movement (a transfer, an
+issue, scrap, a count difference) puts the stock back with the age it left with (its lot's just before it left), and
+stock in that was reversed (a receipt too) no longer counts toward a lot's age (owner decisions 2026-10-31).
 
 Batches, stock adjustments and counts built: a delivery's expiry is the supplier batch's (entered at the GRN), else the
 receipt date + the item's shelf life days, kept as received on the GRN line, on its batch (one batch, one expiry date;
@@ -240,7 +245,9 @@ GST. The return: the manager's review first (keep: usable at the value it entere
 before sending, recorded by an inspector; scrap: written off, the PO line closed short, so the MR needs it again);
 sent to the supplier by email (the default: the current app's return notice to the supplier master's email, without
 its choice link, owner decision 2026-10-30: the supplier answers us and staff record its choice) or recorded as sent by
-hand; emailed again (POST /admin/purchase-returns/:id/resend); a review after sending tells the supplier what it is
+hand (POST /admin/purchase-returns/:id/send: `via`, or the current screens' `sendVia`, email or manual, email when
+neither says; both given and different: refused, owner decision 2026-10-31); emailed again (POST
+/admin/purchase-returns/:id/resend); a review after sending tells the supplier what it is
 (no longer) asked to take back, where the notice reached it; the supplier's decision, for the whole return or split
 per line: replacement (stays open on the PO,
 later deliveries replace it counting last) and / or debit note (the PO line closed short, a debit note at the receipt
@@ -270,7 +277,10 @@ edited as a whole (not its plant); dispatched (or dispatched at once, the curren
 the figures it was checked on (ordered, produced, dispatched before, balance, Open / Partial / Completed / Completed
 (Extra)), checked with its orders locked: nothing for an order (batch) fully dispatched, more than ordered only within
 what its Job Cards (not cancelled) produce. An order fully dispatched is closed (sales closes it: no edit, no cancel,
-no more dispatch) and opened again when a dispatch of it is cancelled or its quantity grows; Update Quantity never goes
+no more dispatch) and opened again when a dispatch of it is cancelled or its quantity grows, or by hand ("Reopen for
+dispatch", POST /admin/orders-received/:id/reopen-for-dispatch: orderreceivedreport_update for its plant and a reason
+of 5 characters or more, in its change log, event OR.reopen_dispatch; so it may go on a new Job Sheet, owner decision
+2026-10-31; a dispatch still takes only what is left of it); Update Quantity never goes
 below what went, and a batch on a dispatch is never taken off. Once dispatched only the transport details change (a
 whole-document save that changes nothing else is taken); cancelled with a reason (the current app's delete). The
 orders that can go now and one order's dispatch status (ordered, produced, dispatched, pending, per batch) are read
@@ -290,8 +300,9 @@ business events (a client's ArtWork decision to its designer in the current app'
 opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; nobody to name:
 the Super Admins), once per event; unread count, mark read and mark all read on one's own (the current app's mark all
 read marks every user's); a Super Admin, as the current app, sees everyone's, or one user's (userId / userFilter), and
-marks one of them read, but mark all read marks only their own, as for everyone (owner decision 2026-10-30); reading
-never writes.
+marks one of them read, but the unread count and mark all read take only their own, as for everyone, a Super Admin's
+own being theirs and the ones addressed to the Super Admins (nobody named) (owner decisions 2026-10-30, 2026-10-31);
+reading never writes.
 
 Reports built (owner decisions of 2026-10-30), read from their owners' documents, never writing them; each route
 needs its right (the current app's downloads had none) and shows only the companies and plants where it is held.
@@ -312,7 +323,8 @@ aging (GET /admin/reports/stock-aging), the stock balance now or at the end of a
 lot (GET /admin/reports/stock-balance; both inventoryReport_read) and the ledger check (GET /admin/reports/ledger-check;
 stock_read) are worked out in the database from the stock ledger (window functions and GROUP BY, no ledger row loaded
 into the app); a lot's age is the older of its batch's first receipt and its oldest stock since it was last empty (moved
-stock without a batch as old as it was where it came from, a reversed transfer's stock counted where it went back), held
+stock as old as it was where it came from, out of a batch too, stock put back by a reversal as old as it left with,
+stock in that was reversed not counted), held
 stock is listed apart (setting reports.stock_aging_retest_days flags old lots without an expiry date). Low stock stays
 the stock module's own list. The current app's other report pages are the documents' own lists with their filters
 (fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /

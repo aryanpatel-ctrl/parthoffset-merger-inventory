@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
@@ -15,8 +15,9 @@ const ACTIVE = 1;
  * The in-app inbox (the current app's Notifications): written only by the handlers of business events (each runs
  * once per event, in the event's transaction) and by "mark read". Everyone reads and marks their own; a Super Admin,
  * as in the current app, sees everyone's (the unaddressed ones too), may narrow it to one user's (the current app's
- * user filter) and marks read one they see. "Mark all read" marks only the caller's own, a Super Admin's too (owner
- * decision 2026-10-30). Reading never writes.
+ * user filter) and marks read one they see. A Super Admin's own are theirs and the ones addressed to the Super Admins
+ * (nobody named): their unread badge counts those, and their "mark all read" marks those (owner decisions 2026-10-30
+ * and 2026-10-31); never another user's. Reading never writes.
  */
 @Injectable()
 export class NotificationsService {
@@ -82,6 +83,14 @@ export class NotificationsService {
   }
 
   /**
+   * The caller's own: addressed to them; a Super Admin's also the ones addressed to the Super Admins (nobody named,
+   * owner decision 2026-10-31), never another user's
+   */
+  private own(who: Principal) {
+    return who.superAdmin ? or(eq(notifications.userId, who.userId), isNull(notifications.userId)) : eq(notifications.userId, who.userId);
+  }
+
+  /**
    * The inbox, newest first: the caller's own; a Super Admin's everyone's (all=true says the same), or one user's
    * (userId, or the current app's userFilter). Filters: unread only, the kind (type), the document type
    */
@@ -110,9 +119,12 @@ export class NotificationsService {
     return paged(rows.map((r) => ({ ...r, isRead: r.readAt !== null })), total, paging);
   }
 
-  /** How many of those the caller sees are unread (the current app's bell counts its unread list) */
+  /**
+   * How many of the caller's own are unread (the bell): a Super Admin's own and the Super Admins' (nobody named), not
+   * everyone's they may list (owner decision 2026-10-31)
+   */
   async unreadCount(ctx: Ctx, who: Principal) {
-    const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(notifications).where(and(this.visible(who), isNull(notifications.readAt)));
+    const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(notifications).where(and(this.own(who), isNull(notifications.readAt)));
     return { unread: n };
   }
 
@@ -125,12 +137,12 @@ export class NotificationsService {
   }
 
   /**
-   * The caller's own marked read, for every user, a Super Admin too (owner decision 2026-10-30): never another user's,
-   * nor the unaddressed ones a Super Admin sees (the current app marks every user's, whoever asks). A Super Admin
-   * still sees everyone's and marks one of them read by itself
+   * The caller's own marked read (owner decisions 2026-10-30 and 2026-10-31): never another user's (the current app
+   * marks every user's, whoever asks); a Super Admin's own include the ones addressed to the Super Admins (nobody
+   * named). A Super Admin still sees everyone's and marks one of them read by itself
    */
   async markAllRead(ctx: Ctx, who: Principal) {
-    const done = await ctx.tx.update(notifications).set({ readAt: new Date() }).where(and(eq(notifications.userId, who.userId), isNull(notifications.readAt))).returning({ id: notifications.id });
+    const done = await ctx.tx.update(notifications).set({ readAt: new Date() }).where(and(this.own(who), isNull(notifications.readAt))).returning({ id: notifications.id });
     return { marked: done.length };
   }
 }

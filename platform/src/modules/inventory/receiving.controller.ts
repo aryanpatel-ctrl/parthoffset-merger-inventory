@@ -92,10 +92,13 @@ export class PurchaseReturnController {
     return ok('Retest recorded', await run(this.db, who, (ctx) => this.returns.retestResult(ctx, who, id, body || {})));
   }
 
-  /** via: email (the default: the return notice to the supplier, with the note) or manual (recorded as sent by hand) */
+  /**
+   * via (or the current screens' sendVia, the same values; both given, they must agree): email (the default: the
+   * return notice to the supplier, with the note) or manual (recorded as sent by hand)
+   */
   @Post(':id/send')
   @RequirePermission('purchaseReturn_update')
-  async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string; note?: string }) {
+  async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string; sendVia?: string; note?: string }) {
     return ok('Sent to the supplier', await run(this.db, who, (ctx) => this.returns.send(ctx, who, id, body || {})));
   }
 

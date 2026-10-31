@@ -285,9 +285,17 @@ describe('the supplier\'s decision', () => {
     expect((await post('qadir', 'send')).body.message).toBe('You do not have the right to do this (purchaseReturn_update)');
     expect((await post('mohan', 'retest-result', { lines: [] })).body.message).toBe('You do not have the right to do this (grn_qc)');
     expect((await post('mohan', 'send', { via: 'fax' })).body.message).toBe('Send the return by email, or record it as sent by hand (manual)');
-    // By email (the default) only to a supplier with an email address
+    // The current screens' field sendVia says the same (owner decision 2026-10-31); both given, they must agree
+    expect((await post('mohan', 'send', { sendVia: 'fax' })).body.message).toBe('Send the return by email, or record it as sent by hand (manual)');
+    const both = await post('mohan', 'send', { via: 'manual', sendVia: 'email' });
+    expect([both.status, both.body]).toEqual([422, { status: false, message: 'via "manual" and sendVia "email" differ: say once how the return is sent (email or manual)' }]);
+    // By email (the default, or said by either field) only to a supplier with an email address
     expect((await post('mohan', 'send')).body).toEqual({ status: false, message: 'Gujarat Board House has no email address in the supplier master' });
-    expect((await post('mohan', 'send', { via: 'manual' })).body.data.status).toBe('sent');
+    expect((await post('mohan', 'send', { sendVia: 'email' })).body.message).toBe('Gujarat Board House has no email address in the supplier master');
+    expect((await post('mohan', 'send', { via: 'email', sendVia: 'email' })).body.message).toBe('Gujarat Board House has no email address in the supplier master');
+    expect((await get(pr.id)).status).toBe('draft');
+    const byHand = await post('mohan', 'send', { sendVia: 'manual' });
+    expect([byHand.status, byHand.body.data.status, byHand.body.data.sentVia]).toEqual([201, 'sent', 'manual']);
     expect((await post('mohan', 'resend')).body.message).toBe('Gujarat Board House has no email address in the supplier master');
     expect((await post('qadir', 'remind')).body.message).toBe('You do not have the right to do this (purchaseReturn_update)');
     expect((await post('mohan', 'remind')).body.message).toBe(`${pr.number} is not waiting for a replacement`);

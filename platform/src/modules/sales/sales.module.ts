@@ -24,7 +24,8 @@ export class SalesModule implements OnModuleInit {
     this.settings.define({ key: ORDER_MAX_DAYS_BACK, label: 'A new order may be dated this many days back', schema: z.number().int().min(0).max(366), default: 6, scopes: ['tenant', 'company'] });
     // Orders received: pending → complete (its SOB made) ⇄ back to pending while its SOB is cancelled; cancelled
     // while nothing made from it is open (a dispatch of it included). Fully dispatched it is closed (dispatch asks),
-    // back to complete when a dispatch of it is cancelled or its quantity grows. Numbered as the current app (OR-1201)
+    // back to complete when a dispatch of it is cancelled or its quantity grows, or by hand with a reason ("Reopen for
+    // dispatch", owner decision 2026-10-31). Numbered as the current app (OR-1201)
     this.types.register({
       type: OR,
       label: 'Order',
@@ -38,7 +39,7 @@ export class SalesModule implements OnModuleInit {
           reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresNoOpenSuccessors: true },
           cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           close: { from: ['complete'], to: 'closed', label: 'close' },
-          reopen_dispatch: { from: ['closed'], to: 'complete', label: 'reopen for dispatch' },
+          reopen_dispatch: { from: ['closed'], to: 'complete', label: 'reopen for dispatch', requiresReason: true },
         },
       }),
     });

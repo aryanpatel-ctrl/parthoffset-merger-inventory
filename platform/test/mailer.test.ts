@@ -472,6 +472,19 @@ describe('purchase returns', () => {
     expect((await log()).filter((r) => r.purpose === 'purchase_return')).toHaveLength(1);
   });
 
+  test('the current screens\' field sendVia (owner decision 2026-10-31): sendVia email sends the notice by email, as via does; both given and different, nothing is sent', async () => {
+    const { pr } = await rejectedReturn();
+    const send = (body: object) => http().post(`/admin/purchase-returns/${pr.id}/send`).set(as('mohan')).send(body);
+    expect((await send({ via: 'email', sendVia: 'manual' })).body).toEqual({ status: false, message: 'via "email" and sendVia "manual" differ: say once how the return is sent (email or manual)' });
+    await drain();
+    expect([mail.sent, (await s.inT((ctx) => returns().get(ctx, pr.id))).status]).toEqual([[], 'draft']);
+    const sent = await send({ sendVia: 'email', note: 'Please collect them from our Ahmedabad store' });
+    expect([sent.status, sent.body.data.status, sent.body.data.sentVia]).toEqual([201, 'sent', 'email']);
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject.startsWith(`Goods rejected: Purchase Return ${pr.number}`)])).toEqual([[GBH, true]]);
+    expect(mail.sent[0].html).toContain('Please collect them from our Ahmedabad store');
+  });
+
   test('by hand: no email; by email only to a supplier with an email address', async () => {
     const { pr } = await rejectedReturn();
     await owner.query(`update suppliers set contact_email = null where id = $1`, [s.t.local]);

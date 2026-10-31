@@ -126,6 +126,7 @@ beforeEach(async () => {
     ['dispatcher', await role('Dispatch', [...crud('dispatch'), ...crud('shippingLabel')]), made.ahd],
     ['vapi', await role('Vapi dispatch', ['dispatch_read', 'shippingLabel_read']), made.vapi],
     ['planner', await role('Planner', ['jobcardgenerate_read']), made.ahd],
+    ['vapiSales', await role('Vapi sales', ['orderreceivedreport_read', 'orderreceivedreport_update']), made.vapi],
   ];
   const users: Record<string, { id: string; token: string }> = {};
   for (const [name, roleId, plantId] of assignments) {
@@ -360,7 +361,7 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     await inT((ctx) => app.get(JobCardService).orderIncrease(ctx, undefined, jc.id, {}));
     const d = await send([{ orderId: o.order.id, dispatchQty: 2000 }]);
     expect((await orderOf(o.order.id)).status).toBe('closed');
-    const closed = `${o.order.number} is closed (fully dispatched): reopen it for dispatch first`;
+    const closed = `${o.order.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`;
 
     // Not on a new sheet (alone or with another order); not added to an existing one
     expect(await refusal(sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 100 }]))).toBe(closed);
@@ -383,6 +384,80 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     expect((await inT((ctx) => sheets().update(ctx, pending.id, { rows: [{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }] }))).rows.map((r) => r.orderNumber))
       .toEqual([other.order.number, o.order.number]);
     expect((await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 100 }])).rows.map((r) => r.orderNumber)).toEqual([o.order.number]);
+  });
+});
+
+describe('a closed order on a pending Job Sheet (owner decision 2026-10-31)', () => {
+  test('not refused: the sheet it was on before it closed keeps it, and the sheet\'s answer warns, naming the order; never on a complete sheet; gone once the order is reopened for dispatch', async () => {
+    const o = await order();
+    const other = await order({ productId: t.product2 });
+    const sheets = () => app.get(JobSheetService);
+    const sheetOf = (rows: JobSheetInput['rows']) => inT((ctx) => sheets().create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows }));
+    const before = await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 500 }]);
+    const both = await sheetOf([{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }]);
+    expect([before.warnings, both.warnings]).toEqual([[], []]);
+    const jc = await card([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], [o.aw]);
+    await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
+    expect((await orderOf(o.order.id)).status).toBe('closed');
+
+    const closed = `${o.order.number} is closed (fully dispatched)`;
+    const read = async (id: string) => {
+      const res = await http().get(`/admin/job-sheets/${id}`).set(as('admin'));
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body.data;
+    };
+    expect([(await read(before.id)).warnings, (await read(both.id)).warnings]).toEqual([[closed], [closed]]);
+    // Still edited (its row kept), the warning with the answer
+    const edited = await inT((ctx) => sheets().update(ctx, both.id, { notes: 'the closed one stays planned' }));
+    expect([edited.notes, edited.rows.map((r) => [r.orderNumber, r.productionQty]), edited.warnings]).toEqual(['the closed one stays planned', [[other.order.number, 2000], [o.order.number, 100]], [closed]]);
+    // A complete sheet (the Job Card's) has none
+    const cardSheet = (await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).sheetId;
+    expect(await read(cardSheet)).toMatchObject({ status: 'complete', warnings: [] });
+
+    // Reopened for dispatch: no warning
+    await inT((ctx) => app.get(OrdersService).reopenForDispatch(ctx, o.order.id, 'more pieces asked by the client'));
+    expect([(await read(before.id)).warnings, (await read(both.id)).warnings]).toEqual([[], []]);
+  });
+});
+
+describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
+  test('a closed order back to complete by hand: its right for the order\'s plant and a reason of 5 characters or more; in its change log, its event; it may go on a new Job Sheet again; a dispatch still takes only what is left of it', async () => {
+    // 10000 on a Job Card and dispatched; 2000 more asked: the card grows (the order increase), the 2000 go too and the
+    // order is closed again, with 2000 pieces no Job Sheet planned
+    const o = await order();
+    const jc = await card([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], [o.aw]);
+    await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
+    await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 12000, reason: 'client revised the PO' }));
+    await inT((ctx) => app.get(JobCardService).orderIncrease(ctx, undefined, jc.id, {}));
+    await send([{ orderId: o.order.id, dispatchQty: 2000 }]);
+    expect((await orderOf(o.order.id)).status).toBe('closed');
+    const sheetOf = () => inT((ctx) => app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: o.aw, ups: 4, productionQty: 2000 }] }));
+    expect(await refusal(sheetOf())).toBe(`${o.order.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`);
+
+    const reopen = (who: string, body: object) => http().post(`/admin/orders-received/${o.order.id}/reopen-for-dispatch`).set(as(who)).send(body);
+    const reason = 'the 2000 extra go on their own Job Sheet';
+    // Its right: the order's update right, for the order's plant; then the reason
+    const noRight = await reopen('dispatcher', { reason });
+    expect([noRight.status, noRight.body.message]).toEqual([403, 'You do not have the right to do this (orderreceivedreport_update)']);
+    const otherPlant = await reopen('vapiSales', { reason });
+    expect([otherPlant.status, otherPlant.body.message]).toEqual([403, `You do not have the right to work on ${o.order.number} for this company / plant (orderreceivedreport_update)`]);
+    expect((await reopen('admin', {})).body).toEqual({ status: false, message: `A reason is required to reopen for dispatch ${o.order.number}` });
+    expect((await reopen('admin', { reason: '  ok  ' })).body).toEqual({ status: false, message: `The reason to reopen for dispatch ${o.order.number} needs at least 5 characters` });
+    expect((await orderOf(o.order.id)).status).toBe('closed');
+
+    const done = await reopen('admin', { reason: `  ${reason} ` });
+    expect([done.status, done.body.message, done.body.data.status, done.body.data.number]).toEqual([201, 'Order reopened for dispatch', 'complete', o.order.number]);
+    const logged = (await owner.query(`select action, reason, user_id from change_log where doc_id = $1 and changes @> '[{"field": "status", "from": "closed", "to": "complete"}]' order by seq`, [o.order.id])).rows;
+    expect(logged.at(-1)).toEqual({ action: 'transition', reason, user_id: t.users.admin.id });
+    const events = (await owner.query(`select payload from outbox_events where type = 'OR.reopen_dispatch' and doc_id = $1 order by created_at`, [o.order.id])).rows;
+    expect(events.at(-1).payload).toEqual({ number: o.order.number, from: 'closed', to: 'complete', reason, byUserId: t.users.admin.id });
+    // Only a closed order
+    expect((await reopen('admin', { reason })).body).toEqual({ status: false, message: `Can't reopen for dispatch ${o.order.number}: it is complete` });
+
+    // It may go on a new Job Sheet again
+    expect((await sheetOf()).rows.map((r) => [r.orderNumber, r.productionQty])).toEqual([[o.order.number, 2000]]);
+    // A dispatch still takes only what is left of the order: every piece ordered went
+    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 100 }]))).toBe(`Line 1: ${o.order.number} is fully dispatched (12000 of 12000)`);
   });
 });
 

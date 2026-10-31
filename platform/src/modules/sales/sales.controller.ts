@@ -27,7 +27,7 @@ class Base {
   }
 }
 
-/** Orders received: take in (one or several products), edit, complete (its SOB is made), back to pending, cancel */
+/** Orders received: take in (one or several products), edit, complete (its SOB is made), back to pending, reopen for dispatch, cancel */
 @Controller('admin/orders-received')
 export class OrdersController extends Base {
   constructor(db: DbService, docs: DocumentService, private readonly orders: OrdersService, private readonly flow: OrderFlowService) {
@@ -81,6 +81,16 @@ export class OrdersController extends Base {
   @RequirePermission(`${ORDER}_update`)
   async reopen(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('Order back to pending', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.orders.reopen(ctx, id, body?.reason); }));
+  }
+
+  /**
+   * "Reopen for dispatch" (owner decision 2026-10-31): a closed (fully dispatched) order back to complete, with a reason
+   * of at least 5 characters, so it may go on a new Job Sheet or a new dispatch; its right is the order's update right
+   */
+  @Post(':id/reopen-for-dispatch')
+  @RequirePermission(`${ORDER}_update`)
+  async reopenForDispatch(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Order reopened for dispatch', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.orders.reopenForDispatch(ctx, id, typeof body?.reason === 'string' ? body.reason : ''); }));
   }
 
   @Post(':id/cancel')

@@ -51,11 +51,21 @@ interface Lot { storageLocationId: string; itemId: string; batch: string; stockT
 interface Leg {
   at: string; itemName: string; lot: Lot; plantId: string; usable: boolean; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string;
   reversalOf?: string; pairWith?: number; rateForEmptyLot?: number; expiryDate?: string | null;
-  /** A transfer's in leg: the age the stock brings (worked out at posting; a reversal's: the one it left with) */
+  /** An in leg's age: a transfer's (worked out at posting), an out leg's reversal (the age it left with); null: its own */
   agedFrom?: Date | null;
 }
 
 const isUsable = (kind: string, stockType: string) => stockType === 'unrestricted' && USABLE_KINDS.includes(kind);
+const olderOf = (a: Date | null, b: Date | null) => (a && b ? (a <= b ? a : b) : a ?? b);
+/**
+ * The age an in leg keeps: `since`, the age its stock brings; nothing (null) when it goes into its own batch and that
+ * batch's first receipt is that age (the stock aging report gives it there by itself); as old as the movement when
+ * nothing older is known
+ */
+const keptAge = (since: Date | null, batchSince: Date | null, sameBatch: boolean, moment: Date): Date | null => {
+  if (sameBatch && batchSince && since && batchSince.getTime() === since.getTime()) return null;
+  return since ?? moment;
+};
 const lotKey = (l: Lot) => `${l.storageLocationId}|${l.itemId}|${l.batch}|${l.stockType}`;
 const MONEY = 4;
 const lotBatch = alias(stockBatches, 'lot_batch');
@@ -250,7 +260,7 @@ export class StockLedgerService {
     // A posting dated today is placed when it holds its lots, not when it was asked for: one that waited behind
     // another comes after it in the ledger (else it would look back-dated against the one that went first)
     if (w.today) w.moment = new Date();
-    await this.ageMoves(ctx, w.legs, w.moment);
+    await this.ageMoves(ctx, w.companyId, w.legs, w.moment);
 
     const pending = new Map<string, number>();
     for (const leg of w.legs) {
@@ -307,45 +317,75 @@ export class StockLedgerService {
   }
 
   /**
-   * The age moved stock keeps (owner decision 2026-10-30): a transfer out of a lot without a batch brings the age that
-   * lot has at the posting's moment, as the stock aging report works it out: its oldest stock since it was last
-   * empty (each movement's own age: its aged-from date, else its moment), a transfer into it that was reversed
-   * leaving out (that stock went back), after this posting's earlier lines on the lot. Kept on the in leg; a
-   * reversal's in leg already has the age it left with. A batch's stock ages from its batch's first receipt (the
-   * report's rule), so nothing is kept for it
+   * The age stock brings into a lot, kept on its in leg (aged_from), as the stock aging report works ages out:
+   *  - a transfer's in leg: the age its stock had where it left, at the posting's moment and after this posting's
+   *    earlier lines there (owner decisions 2026-10-30 and 2026-10-31): out of a lot without a batch, that lot's age;
+   *    out of a batch, the batch's (its lot's age: the older of the batch's first receipt and the lot's oldest stock),
+   *    into another batch or into no batch too. Into the same batch, nothing is kept when the batch's first receipt
+   *    gives the stock that age where it goes (the report's rule)
+   *  - an out leg reversed (an issue, scrap, a count difference …; owner decision 2026-10-31): the stock comes back
+   *    with the age it left with, the lot's age just before that movement (nothing kept when the batch's first receipt
+   *    gives it). A reversed transfer's in leg already has it (the age it left with)
    */
-  private async ageMoves(ctx: Ctx, legs: Leg[], moment: Date) {
+  private async ageMoves(ctx: Ctx, companyId: string, legs: Leg[], moment: Date) {
     for (const leg of legs) {
-      if (leg.pairWith === undefined || leg.agedFrom !== undefined) continue;
-      const from = legs[leg.pairWith];
-      if (from.lot.batch) {
-        leg.agedFrom = null;
-        continue;
+      if (leg.agedFrom !== undefined || leg.quantity <= 0) continue;
+      if (leg.pairWith !== undefined) {
+        const from = legs[leg.pairWith];
+        const age = await this.lotAge(ctx, companyId, from.lot, { at: moment });
+        let since = age.lot;
+        let balance = age.balance;
+        // This posting's lines before the move, on the same lot (not in the ledger yet)
+        for (const earlier of legs.slice(0, leg.pairWith).filter((l) => lotKey(l.lot) === lotKey(from.lot))) {
+          balance = roundTo(balance + earlier.quantity, 3);
+          const own = earlier.agedFrom ?? moment;
+          if (earlier.quantity > 0) since = since && since < own ? since : own;
+          if (balance <= 0) since = null;
+        }
+        leg.agedFrom = keptAge(olderOf(age.batch, since), age.batch, !!from.lot.batch && leg.lot.batch === from.lot.batch, moment);
+      } else if (leg.reversalOf) {
+        const age = await this.lotAge(ctx, companyId, leg.lot, { before: leg.reversalOf });
+        leg.agedFrom = keptAge(olderOf(age.batch, age.lot), age.batch, !!leg.lot.batch, moment);
       }
-      const { lot } = from;
-      const res = await ctx.tx.execute<{ since: Date | string | null; balance: string | null }>(sql`
-        with mv as (
-          select coalesce(m.aged_from, m.moment) as since, m.quantity,
-                 (m.movement_type = 'transfer' and m.quantity > 0 and exists (select 1 from stock_movements r where r.reversal_of = m.id)) as reversed,
-                 sum(m.quantity) over w as bal, row_number() over w as rn
-          from stock_movements m
-          where m.storage_location_id = ${lot.storageLocationId} and m.item_id = ${lot.itemId} and m.batch = ${lot.batch} and m.stock_type = ${lot.stockType} and m.moment <= ${moment}
-          window w as (order by m.moment, m.created_at, m.material_doc_id, m.line_no)
-        ),
-        emptied as (select coalesce(max(rn) filter (where bal <= 0), 0) as rn from mv)
-        select (select min(since) from mv, emptied where mv.quantity > 0 and not mv.reversed and mv.rn > emptied.rn) as since,
-               (select bal from mv order by rn desc limit 1) as balance`);
-      let since: Date | null = res.rows[0].since ? new Date(res.rows[0].since) : null;
-      let balance = Number(res.rows[0].balance ?? 0);
-      // This posting's lines before the move, on the same lot (not in the ledger yet)
-      for (const earlier of legs.slice(0, leg.pairWith).filter((l) => lotKey(l.lot) === lotKey(lot))) {
-        balance = roundTo(balance + earlier.quantity, 3);
-        const own = earlier.agedFrom ?? moment;
-        if (earlier.quantity > 0) since = since && since < own ? since : own;
-        if (balance <= 0) since = null;
-      }
-      leg.agedFrom = since ?? moment;
     }
+  }
+
+  /**
+   * A lot's age at a point of the ledger (`at` a moment, or just `before` one of its movements), as the stock aging
+   * report shows it as on then: `lot` its oldest stock since it was last empty (each movement's own age: its
+   * aged_from, else its moment; stock that came in and was reversed by then not counted, a receipt as a transfer, owner
+   * decision 2026-10-31), `batch` its batch's first receipt (a receipt or opening stock not reversed by then; a batch
+   * made from another follows that one; none without a batch), `balance` its stock then
+   */
+  private async lotAge(ctx: Ctx, companyId: string, lot: Lot, point: { at: Date } | { before: string }) {
+    const upTo = (alias: string) => {
+      const a = sql.raw(alias);
+      return 'at' in point
+        ? sql`${a}.moment <= ${point.at}`
+        : sql`(${a}.moment, ${a}.created_at, ${a}.material_doc_id, ${a}.line_no) < (select x.moment, x.created_at, x.material_doc_id, x.line_no from stock_movements x where x.id = ${point.before})`;
+    };
+    const res = await ctx.tx.execute<{ lot_since: Date | string | null; batch_since: Date | string | null; balance: string | null }>(sql`
+      with mv as (
+        select coalesce(m.aged_from, m.moment) as since, m.quantity,
+               (m.quantity > 0 and exists (select 1 from stock_movements r where r.reversal_of = m.id and ${upTo('r')})) as reversed,
+               sum(m.quantity) over w as bal, row_number() over w as rn
+        from stock_movements m
+        where m.storage_location_id = ${lot.storageLocationId} and m.item_id = ${lot.itemId} and m.batch = ${lot.batch} and m.stock_type = ${lot.stockType} and ${upTo('m')}
+        window w as (order by m.moment, m.created_at, m.material_doc_id, m.line_no)
+      ),
+      emptied as (select coalesce(max(rn) filter (where bal <= 0), 0) as rn from mv),
+      root as (select coalesce(lb.parent_id, lb.id) as id from stock_batches lb where lb.company_id = ${companyId} and lb.item_id = ${lot.itemId} and lb.batch = ${lot.batch})
+      select (select min(since) from mv, emptied where mv.quantity > 0 and not mv.reversed and mv.rn > emptied.rn) as lot_since,
+             (select bal from mv order by rn desc limit 1) as balance,
+             (select min(rm.moment) from stock_movements rm
+                left join stock_batches rb on rb.company_id = rm.company_id and rb.item_id = rm.item_id and rb.batch = rm.batch
+               where ${lot.batch} <> '' and rm.company_id = ${companyId} and rm.item_id = ${lot.itemId}
+                 and (case when exists (select 1 from root) then coalesce(rb.parent_id, rb.id) = (select id from root) else rm.batch = ${lot.batch} end)
+                 and rm.movement_type in ('receipt', 'opening') and rm.reversal_of is null and ${upTo('rm')}
+                 and not exists (select 1 from stock_movements rr where rr.reversal_of = rm.id and ${upTo('rr')})) as batch_since`);
+    const row = res.rows[0];
+    const at = (v: Date | string | null) => (v ? new Date(v) : null);
+    return { lot: at(row.lot_since), batch: at(row.batch_since), balance: Number(row.balance ?? 0) };
   }
 
   /**

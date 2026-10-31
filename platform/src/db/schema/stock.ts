@@ -60,10 +60,10 @@ export const stockMovements = pgTable('stock_movements', {
   reversalOf: uuid('reversal_of'),
   // The batch's expiry date when this was posted (kept as it was; the batch's own may change by a retest)
   expiryDate: date('expiry_date'),
-  // The stock's age, for stock that came in by a transfer out of a lot without a batch (owner decision 2026-10-30):
-  // the age that lot had when the stock left it (its oldest stock since it was last empty), taken at posting and
-  // kept, so moved stock keeps its age; a reversed transfer puts the stock back with the age it left with. Empty:
-  // the stock is as old as this movement (a batch's age comes from its first receipt)
+  // The stock's age, for stock that came in by a transfer (owner decisions 2026-10-30 and 2026-10-31): the age the lot
+  // it left had then (out of a batch, the batch's), taken at posting and kept, so moved stock keeps its age; every
+  // reversal of an out movement (a transfer, an issue, scrap, a count difference …) puts the stock back with the age
+  // it left with. Empty: the stock is as old as this movement, or its own batch's first receipt gives it its age
   agedFrom: timestamp('aged_from', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

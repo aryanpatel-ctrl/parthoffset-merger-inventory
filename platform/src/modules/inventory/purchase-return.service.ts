@@ -34,6 +34,17 @@ export const REMINDER_GAP_MS = 10 * 60 * 1000;
 const RESOLVE = 'purchaseReturn_resolve';
 const UPDATE = 'purchaseReturn_update';
 const SEND_VIA = ['email', 'manual'];
+const given = (v: unknown) => v !== undefined && v !== null && v !== '';
+/**
+ * How a return is sent: `via`, or `sendVia` (the current screens' field name, owner decision 2026-10-31), with the
+ * same values; email when neither says. Both given and different: refused, nothing is guessed
+ */
+export const sendViaOf = (input: { via?: unknown; sendVia?: unknown }): unknown => {
+  if (given(input.via) && given(input.sendVia) && input.via !== input.sendVia) {
+    throw new DomainError(`via "${String(input.via)}" and sendVia "${String(input.sendVia)}" differ: say once how the return is sent (email or manual)`, 422);
+  }
+  return given(input.via) ? input.via : given(input.sendVia) ? input.sendVia : 'email';
+};
 /** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked) */
 export const OPEN_GRN = ['draft', 'sent_to_qc'];
 const label = (s: string) => s.replace(/_/g, ' ');
@@ -325,12 +336,12 @@ export class PurchaseReturnService {
   /**
    * Sent to the supplier, after its retests are done: by email (the default, as the current app: the return notice to
    * the supplier's email, event PR.send; the supplier answers us and staff record its choice), or recorded as sent by
-   * hand (manual)
+   * hand (manual). `via` or the current screens' `sendVia` says which (sendViaOf)
    */
-  async send(ctx: Ctx, actor: Principal | undefined, prId: string, input: { via?: string; note?: string } = {}) {
+  async send(ctx: Ctx, actor: Principal | undefined, prId: string, input: { via?: string; sendVia?: string; note?: string } = {}) {
     const { pr } = await this.locked(ctx, prId);
     if (actor) assertCan(actor, UPDATE, { companyId: pr.companyId, plantId: pr.plantId }, `send ${pr.number}`);
-    const via = input.via || 'email';
+    const via = sendViaOf(input) as string;
     if (!SEND_VIA.includes(via)) throw new DomainError('Send the return by email, or record it as sent by hand (manual)', 422);
     const waiting = pr.lines.filter((l) => l.retestOpen > 0);
     if (waiting.length) throw new DomainError(`Record the retest result of line ${waiting.map((l) => l.lineNo).join(', ')} first: ${pr.number} is sent once its retests are done`, 409);
