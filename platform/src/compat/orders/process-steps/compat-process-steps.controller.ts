@@ -1,0 +1,268 @@
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Type, UseFilters, UseInterceptors } from '@nestjs/common';
+import { inArray } from 'drizzle-orm';
+import { assertCan, Principal } from '../../../core/authz/authz';
+import { DocumentService } from '../../../core/documents/documents.service';
+import { Ctx, DbService } from '../../../db/db.service';
+import { jobSheets, machines, processSteps, suppliers, users } from '../../../db/schema';
+import { Auth, Public, RequirePermission } from '../../../modules/auth/auth.guard';
+import { STEP_KINDS, StepKind, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
+import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
+import { JS } from '../../../modules/production/production-types';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { platformId } from '../../compat-ids';
+import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInterceptor, oldOk } from '../../compat-http';
+import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
+import { oldPaging, ownedDoc, readAs, runAs } from '../orders-shared';
+import { changedDetails, detailsIn, idIn, OLD_KINDS, oldStep, reasonIn, StepView, statusesFor } from './step-shapes';
+
+type Doc = Record<string, unknown>;
+/** A list page this long or shorter is answered with whole steps; longer ones (the dashboard's counts) with list rows */
+const DETAILED = 100;
+const emptyPage = (p: { page: number; limit: number }) => ({ data: [], pagination: { total: 0, page: p.page, limit: p.limit, totalPages: 0, hasNextPage: false, hasPrevPage: p.page > 1 } });
+
+type PlatformStep = Awaited<ReturnType<ProcessStepsService['get']>>;
+
+/** A step's page as the shapes read it (step-shapes.ts StepView): the platform's step, its users' names */
+const viewOf = async (ctx: Ctx, s: PlatformStep): Promise<StepView> => {
+  const details = (s.details ?? {}) as unknown as StepView['details'];
+  const userIds = [s.designerId, ...JSON.stringify(details).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? []].filter((x): x is string => !!x);
+  const names = userIds.length ? await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [...new Set(userIds)])) : [];
+  const userNames = Object.fromEntries(names.map((u) => [u.id, u.name]));
+  return {
+    id: s.id, number: s.number, kind: s.kind as StepKind, status: s.status, currentRound: s.currentRound, cancelReason: s.cancelReason, createdAt: s.createdAt, updatedAt: s.updatedAt,
+    createdBy: s.createdBy, sheet: { id: s.sheet.id, number: s.sheet.number, jobSize: s.sheet.jobSize, status: s.sheet.status },
+    rows: s.rows.map((r) => ({ artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobNumber: r.sobNumber, productName: r.productName, clientName: r.clientName, ups: r.ups })),
+    artwork: s.artwork ? { id: s.artwork.id, number: s.artwork.number } : null,
+    supplier: s.supplier ? { id: s.supplier.id, name: s.supplier.name, email: s.supplier.email ?? null } : null,
+    machineName: s.machine?.name ?? null,
+    designer: s.designerId ? { id: s.designerId, name: userNames[s.designerId] ?? '' } : null,
+    details, fileUrl: s.fileUrl, requirements: s.requirements,
+    rounds: s.rounds.map((r) => ({
+      roundNo: r.roundNo, sentAt: r.sentAt, sentBy: r.sentBy, supplierName: r.supplierName, fileUrl: r.fileUrl, requirements: r.requirements,
+      links: r.links.map((l) => ({ kind: l.kind, email: l.email, openedAt: l.openedAt })), responses: r.responses, review: r.review,
+    })),
+    tool: s.tool ? { id: s.tool.id, code: s.tool.code } : null,
+    userNames, inks: {},
+  };
+};
+
+/** A list row as a StepView without its rounds (pages longer than DETAILED) */
+const rowView = (r: Doc): StepView => ({
+  id: r.id as string, number: r.number as string, kind: r.kind as StepKind, status: r.status as string, currentRound: Number(r.currentRound) || 0, cancelReason: (r.cancelReason as string) ?? null,
+  createdAt: r.createdAt as Date, updatedAt: r.updatedAt as Date, sheet: { id: r.sheetId as string, number: r.sheetNumber as string, jobSize: null },
+  rows: [], artwork: r.artworkId ? { id: r.artworkId as string, number: (r.artworkNumber as string) ?? '' } : null,
+  supplier: r.supplierId ? { id: r.supplierId as string, name: (r.supplierName as string) ?? '' } : null, machineName: (r.machineName as string) ?? null,
+  designer: r.designerId ? { id: r.designerId as string, name: '' } : null, details: (r.details ?? {}) as StepView['details'], fileUrl: (r.fileUrl as string) ?? null,
+  requirements: null, rounds: null, tool: r.toolId ? { id: r.toolId as string, code: (r.toolCode as string) ?? '' } : null, userNames: {}, inks: {},
+});
+
+/**
+ * One kind's Process Approval screen, as the current app's /admin/<printing-plate | coating-plate | die-drawing | foils
+ * | emboss> (backend/modules/process_approval): the list (its tabs' filter read by step-shapes.ts), make the kind's
+ * step(s) for a Job Sheet, the step, its edit (PUT: the details, vendor, machine, designer, a foils / emboss draft;
+ * status 3 cancels, the Cancelled Records' revoke reinstates), Send Plate, the Pending tab's cancel and (die drawing)
+ * the designer's decision. On the platform's ProcessStepsService, each kind under its own rights for the sheet's plant.
+ */
+const stepController = (kind: StepKind): Type => {
+  const k = OLD_KINDS[kind];
+  const right = STEP_KINDS[kind].right;
+  const NOT_FOUND = `${k.words} not found`;
+
+  @CompatController(k.path)
+  class CompatStepController {
+    constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly steps: ProcessStepsService) {}
+
+    /** The step of this kind, the caller holding the kind's right for its sheet's plant */
+    private async owned(ctx: Ctx, who: Principal, id: string, action: 'read' | 'update' | 'delete') {
+      const uuid = await platformId(ctx.tx, processSteps, id, NOT_FOUND);
+      const { kind: was, doc } = await this.steps.head(ctx, uuid);
+      if (was !== kind) throw new CompatError(404, NOT_FOUND);
+      assertCan(who, stepRight(kind, action), { companyId: doc.companyId, plantId: doc.plantId }, `work on ${doc.label}`);
+      return uuid;
+    }
+
+    private async doc(ctx: Ctx, uuid: string) {
+      return oldStep(await viewOf(ctx, await this.steps.get(ctx, uuid)));
+    }
+
+    /** The form's body as the platform's edit (only what changed): vendor, machine, designer, the kind's details, a draft */
+    private async editOf(ctx: Ctx, uuid: string, body: Doc) {
+      const before = await this.steps.get(ctx, uuid);
+      const input: Record<string, unknown> = {};
+      if (body.vendorName !== undefined) {
+        const ref = idIn(body.vendorName);
+        input.supplierId = ref ? await platformId(ctx.tx, suppliers, ref, 'Vendor not found') : null;
+      }
+      if (k.machineField && body[k.machineField] !== undefined) {
+        const ref = idIn(body[k.machineField]);
+        input.machineId = ref ? await platformId(ctx.tx, machines, ref, 'Machine not found').catch(() => null) : null;
+      }
+      if (body.designerName !== undefined) {
+        const ref = idIn(body.designerName);
+        input.designerId = ref && /^[0-9a-f]{24}$|^[0-9a-f-]{36}$/i.test(ref) ? await platformId(ctx.tx, users, ref, 'Designer not found') : before.designerId;
+      }
+      const details = changedDetails(before.details as never, detailsIn(kind, body, () => null));
+      if (details) input.details = details;
+      if ((kind === 'foils' || kind === 'emboss') && String(body[k.statusField] ?? '').toLowerCase() === 'draft') input.draft = true;
+      for (const f of ['supplierId', 'machineId', 'designerId'] as const) if (input[f] !== undefined && input[f] === (before as Record<string, unknown>)[f]) delete input[f];
+      const reason = reasonIn(body);
+      if (reason) input.reason = reason;
+      return input;
+    }
+
+    @Get()
+    @RequirePermission(`${right}_read`)
+    async list(@Auth() who: Principal, @Query() query: Doc) {
+      const paging = oldPaging(query);
+      const page = await readAs(this.db, who, async (ctx) => {
+        const q = oldListQuery(query);
+        const statuses = statusesFor(kind, typeof query.status === 'string' ? query.status : undefined, q.filter);
+        if (statuses && !statuses.length) return emptyPage(paging);
+        const ask: Record<string, unknown> = { kinds: [kind], scopes: { [kind]: scopeOfAny(who, [stepRight(kind, 'read')]) } };
+        if (statuses) ask.status = statuses.join(',');
+        if (q.search) ask.q = q.search;
+        const sheet = conditionsOn(q.filter, 'jobCardNo');
+        const sheetRef = idIn(sheet.eq ?? sheet.in?.[0]);
+        if (sheetRef) {
+          const id = await platformId(ctx.tx, jobSheets, sheetRef).catch(() => null);
+          if (!id) return emptyPage(paging);
+          ask.jobSheetId = id;
+        }
+        const got = await this.steps.list(ctx, ask as never, paging);
+        const data = got.data.length <= DETAILED
+          ? await Promise.all(got.data.map((r) => this.doc(ctx, (r as Doc).id as string)))
+          : got.data.map((r) => oldStep(rowView(r as Doc)));
+        return { data, pagination: got.pagination };
+      });
+      return oldOk(`${k.listWord} fetched successfully`, mongoIds(page));
+    }
+
+    /** The kind's step(s) for a Job Sheet (jobCardNo: the sheet, as the current app's ref), then the form's fields on it */
+    @Post()
+    @RequirePermission(`${right}_create`)
+    async create(@Auth() who: Principal, @Body() body: Doc) {
+      const b = body || {};
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const ref = idIn(b.jobCardNo ?? b.jobSheetId);
+        if (!ref) throw new CompatError(400, 'Job Card No is required');
+        const sheetId = await ownedDoc(this.docs, ctx, who, ref, JS, null, 'Job Sheet not found');
+        const sheet = await this.docs.get(ctx, sheetId);
+        assertCan(who, stepRight(kind, 'create'), { companyId: sheet.companyId, plantId: sheet.plantId }, `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);
+        const made = await this.steps.makeFromSheet(ctx, { jobSheetId: sheetId, kind, drawingType: b.drawingType ?? b.mode });
+        const wantedArtwork = idIn(b.artWorkId ?? b.artworkId);
+        const step = (wantedArtwork ? made.steps.find((s) => (s as Doc).artworkId && String((s as Doc).artworkId).replace(/-/g, '').startsWith(wantedArtwork.replace(/-/g, '').toLowerCase())) : null) ?? made.steps[0];
+        if (!step) throw new CompatError(400, made.notes.join('; ') || `No ${k.words.toLowerCase()} is needed on this Job Sheet`);
+        const id = (step as Doc).id as string;
+        const input = await this.editOf(ctx, id, b);
+        if (Object.keys(input).some((x) => x !== 'reason')) await this.steps.update(ctx, id, input);
+        return this.doc(ctx, id);
+      });
+      return oldOk(`${k.model} created successfully`, mongoIds(doc));
+    }
+
+    /** The Pending tab's cancel (PUT <path>/cancel-pending/:id with its reason) */
+    @Put('cancel-pending/:id')
+    @RequirePermission(`${right}_delete`)
+    async cancelPending(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, 'delete');
+        await this.steps.cancel(ctx, uuid, reasonIn(body || {}) ?? '');
+        return this.doc(ctx, uuid);
+      });
+      return oldOk(`${k.words} pending task cancelled successfully`, mongoIds(doc));
+    }
+
+    @Get(':id')
+    @RequirePermission(`${right}_read`)
+    async get(@Auth() who: Principal, @Param('id') id: string) {
+      const doc = await readAs(this.db, who, async (ctx) => this.doc(ctx, await this.owned(ctx, who, id, 'read')));
+      return oldOk(`${k.model} fetched successfully`, mongoIds(doc));
+    }
+
+    /** The edit; status 3 (the list's Cancel) cancels, the Cancelled Records' revoke (status 1, isRevoked) reinstates */
+    @Put(':id')
+    @RequirePermission(`${right}_update`)
+    async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+      const b = body || {};
+      const cancel = Number(b.status) === 3 || Number(b.status) === 2;
+      const revoke = b.isRevoked === true || b.isRevoked === 'true';
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, cancel || revoke ? 'delete' : 'update');
+        if (cancel) await this.steps.cancel(ctx, uuid, reasonIn(b) ?? '');
+        else if (revoke) await this.steps.reinstate(ctx, uuid, reasonIn(b) ?? null);
+        else {
+          const input = await this.editOf(ctx, uuid, b);
+          if (Object.keys(input).some((x) => x !== 'reason')) await this.steps.update(ctx, uuid, input);
+        }
+        return this.doc(ctx, uuid);
+      });
+      return oldOk(cancel ? `${k.model} deleted successfully` : `${k.model} updated successfully`, mongoIds(doc));
+    }
+
+    /** Send Plate { vendorName, emailRecipients: { sendToVendor, sendToManual, manualEmail }, plateFileUrl, plateRequirements } */
+    @Post(':id/send-plate')
+    @RequirePermission(`${right}_update`)
+    @HttpCode(200)
+    async sendPlate(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+      const b = body || {};
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, 'update');
+        const vendor = idIn(b.vendorName ?? b.supplierId);
+        await this.steps.send(ctx, uuid, {
+          ...(vendor ? { supplierId: await platformId(ctx.tx, suppliers, vendor, 'Vendor not found') } : {}),
+          emailRecipients: b.emailRecipients as never, sendToVendor: b.sendToVendor as never, sendToManual: b.sendToManual as never, manualEmails: b.manualEmails as never,
+          plateFileUrl: b.plateFileUrl as never, fileName: (b.fileName as string) ?? null, plateRequirements: (b.plateRequirements as string) ?? null,
+        });
+        return this.doc(ctx, uuid);
+      });
+      return oldOk('Plate sent to vendor successfully', mongoIds(doc));
+    }
+  }
+  Object.defineProperty(CompatStepController, 'name', { value: `Compat${k.model}Controller` });
+  return CompatStepController;
+};
+
+/** The die drawing's designer decision (approve / send back / reject after the vendor's response) */
+@CompatController('die-drawing')
+export class CompatDieDrawingActionsController {
+  constructor(private readonly db: DbService, private readonly steps: ProcessStepsService) {}
+
+  @Post(':id/designer-action')
+  @RequirePermission('dieDrawing_update')
+  @HttpCode(200)
+  async designerAction(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+    const b = body || {};
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await platformId(ctx.tx, processSteps, id, 'Die Drawing not found');
+      const { kind, doc: d } = await this.steps.head(ctx, uuid);
+      if (kind !== 'die_drawing') throw new CompatError(404, 'Die Drawing not found');
+      assertCan(who, stepRight('die_drawing', 'update'), { companyId: d.companyId, plantId: d.plantId }, `work on ${d.label}`);
+      await this.steps.review(ctx, uuid, { action: b.action as string, comments: (b.comments ?? b.remarks ?? null) as string | null, fileUrl: (b.fileUrl ?? null) as string | null, fileName: (b.fileName ?? null) as string | null });
+      return oldStep(await viewOf(ctx, await this.steps.get(ctx, uuid)));
+    });
+    return oldOk(`Die Drawing marked as ${String(b.action ?? '')} successfully`, mongoIds(doc));
+  }
+}
+
+/**
+ * The vendor's attachment link the die drawing form builds (/api/public/download-vendor-attachment/<model>/<step id>/<n>):
+ * the file is the vendor's response's own link (the platform keeps links, not files), so the link sends the browser
+ * there. No sign-in, as the current app's; the step and the response are found by the step's id.
+ */
+@Controller('compat/api/public')
+@UseFilters(CompatExceptionFilter)
+@UseInterceptors(CompatStatusInterceptor)
+export class CompatPublicStepController {
+  @Public()
+  @Get('download-vendor-attachment/:modelName/:docId/:responseIndex')
+  async download() {
+    // Without a company in the link the step can't be found (each company's data is kept apart): the form shows the
+    // response's own attachment link, which opens the file directly
+    throw new CompatError(404, 'Open the vendor\'s attachment from its own link on the step\'s page');
+  }
+}
+
+export const STEP_CONTROLLERS: Type[] = [
+  CompatDieDrawingActionsController, CompatPublicStepController,
+  ...(['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss'] as StepKind[]).map(stepController),
+];
