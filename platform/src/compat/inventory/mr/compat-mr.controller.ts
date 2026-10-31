@@ -11,7 +11,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { ItemsService } from '../../../modules/masters/items.service';
 import type { LineFigures } from '../../../modules/inventory/domain/mr-rules';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { MR_READERS } from '../../../modules/inventory/mr.controller';
+import { BUYERS, MR_READERS } from '../../../modules/inventory/mr.controller';
 import { MrInput, MrLineInput, MrService } from '../../../modules/inventory/mr.service';
 import { ProjectedStockService } from '../../../modules/inventory/projected-stock.service';
 import { ReservationService } from '../../../modules/inventory/reservation.service';
@@ -671,13 +671,46 @@ export class CompatMrController {
   @RequirePermission('materialRequisition_create')
   amend() { return notOnPlatform('Amending a cancelled MR is not on the platform yet: raise a new MR'); }
 
+  /** Undo send: { lineIds } → the platform's undo send (the approver; refused while an RFQ or PO buys the line) */
   @Post(':id/undo-send')
   @RequirePermission(APPROVE)
-  undoSend() { return notOnPlatform('Undo send (taking an item back from the RFQ list) is not on the platform yet'); }
+  @HttpCode(200)
+  async undoSend(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const mr = await run(this.db, who, async (ctx) => {
+      const current = await this.mrOf(ctx, id);
+      const lineIds = await this.lineIdsOf(ctx, body?.lineIds);
+      return this.old(ctx, await inOldWords('decide', () => this.mrs.undoSend(ctx, who, current.id, lineIds)));
+    });
+    return oldOk('Send for RFQ taken back', mr);
+  }
 
+  /**
+   * Send back to Review: { lineIds | itemType, reason } → the platform's send back (the buyer; refused while an RFQ or
+   * PO buys the line). By item type: that type's lines waiting to buy (approved and sent for RFQ)
+   */
   @Post(':id/send-back')
-  @RequirePermission('rfq_create')
-  sendBack() { return notOnPlatform('Sending an item back to Review is not on the platform yet: ask the approver'); }
+  @RequirePermission(BUYERS)
+  @HttpCode(200)
+  async sendBack(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const mr = await run(this.db, who, async (ctx) => {
+      const current = await this.mrOf(ctx, id);
+      let lineIds = await this.lineIdsOf(ctx, body?.lineIds);
+      if (!lineIds.length && typeof body?.itemType === 'string') {
+        const types = await itemRows(ctx, current.lines.map((l) => l.itemId));
+        lineIds = current.lines.filter((l) => types.get(l.itemId)?.itemType === body.itemType && l.decision === 'approved' && l.sentForRfqAt).map((l) => l.id);
+      }
+      if (!lineIds.length) throw new CompatError(400, `Nothing of ${current.number} is waiting to buy${typeof body?.itemType === 'string' ? ` (${body.itemType})` : ''}: it may be in Review already.`);
+      return this.old(ctx, await inOldWords('decide', () => this.mrs.sendBack(ctx, who, current.id, { lineIds, reason: text(body?.reason) ?? '' })));
+    });
+    return oldOk('Sent back to Review', mr);
+  }
+
+  /** MR line ids the screens send (24-hex) as the platform's */
+  private async lineIdsOf(ctx: Ctx, values: unknown): Promise<string[]> {
+    const out: string[] = [];
+    for (const v of Array.isArray(values) ? values : []) out.push(await idIn(ctx.tx, mrLines, v, 'That item is not on this MR. Reload and try again.'));
+    return out;
+  }
 
   /** Re-order / order-increase MRs' earlier quotes: not on this panel yet; any other MR has none ({ applies: false }) */
   @Get(':id/shortfall-sourcing')

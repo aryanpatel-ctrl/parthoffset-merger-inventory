@@ -1,0 +1,61 @@
+/**
+ * S5a: one stage back at a time (owner decision 2026-10-23, the current app's Undo send and Send back to Review):
+ * the approver takes back Send for RFQ, the buyer sends an approved line back to Review with a reason, each only while
+ * no RFQ or PO buys the line (the refusal names it); the line is decided again on Review.
+ */
+import type { INestApplication } from '@nestjs/common';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { MrService } from '../src/modules/inventory/mr.service';
+import { RfqService } from '../src/modules/inventory/rfq.service';
+import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let s: Awaited<ReturnType<typeof buyingSetup>>;
+
+beforeAll(async () => {
+  ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme' }));
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  registerTestJob(app);
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+beforeEach(async () => { s = await buyingSetup(app, owner, http); });
+
+const mrs = () => app.get(MrService);
+const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
+
+describe('MR one stage back', () => {
+  test('undo send: the approver only, only while no RFQ asks the line; then the RFQ is named', async () => {
+    const mr = await s.approvedMr();
+    const [paper, ink] = mr.lines;
+    expect((await http().post(`/admin/material-requisitions/${mr.id}/undo-send`).set(as('nita')).send({ lineIds: [ink.id] })).status).toBe(403);
+    const undone = await http().post(`/admin/material-requisitions/${mr.id}/undo-send`).set(as('meena')).send({ lineIds: [ink.id] });
+    expect(undone.status).toBe(201);
+    expect(undone.body.data.lines.map((l: { sentForRfqAt: string | null }) => !!l.sentForRfqAt)).toEqual([true, false]);
+    expect(await refusal(s.inT(async (ctx) => mrs().undoSend(ctx, await s.who('meena'), mr.id, [ink.id]), 'meena'))).toBe(`"${ink.itemName}" is not sent for RFQ, so there is nothing to take back.`);
+    const rfq = await s.inT(async (ctx) => app.get(RfqService).create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: paper.id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
+    expect(await refusal(s.inT(async (ctx) => mrs().undoSend(ctx, await s.who('meena'), mr.id, [paper.id]), 'meena'))).toBe(`"${paper.itemName}" is in ${rfq.number ?? 'Draft RFQ'}. Cancel that first.`);
+  });
+
+  test('send back: the buyer with a reason; the line waits for the approver again and is decided again on Review', async () => {
+    const mr = await s.approvedMr();
+    const [, ink] = mr.lines;
+    const back = (body: object, who = 'nita') => http().post(`/admin/material-requisitions/${mr.id}/send-back`).set(as(who)).send(body);
+    expect((await back({ lineIds: [ink.id], reason: 'x' })).body.message).toBe('Give the reason for sending it back (at least 5 characters).');
+    expect((await back({ lineIds: [ink.id], reason: 'wrong grade asked' }, 'ravi')).status).toBe(403);
+    const sent = await back({ lineIds: [ink.id], reason: 'wrong grade asked' });
+    expect(sent.status).toBe(201);
+    const line = sent.body.data.lines[1];
+    expect(line).toMatchObject({ decision: 'pending', sentForRfqAt: null, decisionReason: 'Sent back by the buyer: wrong grade asked' });
+    expect(sent.body.data.status).toBe('approved');
+    // Review decides it again, then it is sent for RFQ again
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, [{ lineId: ink.id, decision: 'approve' }]), 'meena');
+    await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), mr.id, [ink.id]), 'meena');
+    expect((await s.inT((ctx) => mrs().get(ctx, mr.id))).lines[1]).toMatchObject({ decision: 'approved' });
+    const changes = (await owner.query(`select reason from change_log where doc_id = $1 and reason like 'Sent back%'`, [mr.id])).rows;
+    expect(changes.map((c: { reason: string }) => c.reason)).toEqual([`Sent back to Review: ${ink.itemName} (wrong grade asked)`]);
+  });
+});

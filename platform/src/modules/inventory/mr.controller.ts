@@ -18,6 +18,8 @@ import { ProjectedStockService } from './projected-stock.service';
  * its approvers and the buyers, as the current app's MR page), any one of them, each for its companies and plants
  */
 export const MR_READERS = ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'];
+/** Who sends an MR's lines back to Review: the buyers (they make or send RFQs) */
+export const BUYERS = ['rfq_create', 'rfq_send'];
 
 /**
  * Material requisitions: raise, edit, submit, review line by line, send for RFQ, accept a rejection, cancel, issue
@@ -146,6 +148,20 @@ export class MrController {
       await this.mrs.cancel(ctx, id, body?.reason || '');
       return this.view(ctx, id);
     }));
+  }
+
+  /** The approver takes back Send for RFQ for lines no RFQ or PO buys yet: { lineIds } */
+  @Post(':id/undo-send')
+  @RequirePermission('materialRequisition_approve')
+  async undoSend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lineIds?: string[] }) {
+    return ok('Send for RFQ taken back', await this.run(who, async (ctx) => { await this.mrs.undoSend(ctx, who, id, body?.lineIds); return this.view(ctx, id); }));
+  }
+
+  /** The buyer sends approved lines back to Review, with a reason: { lineIds, reason } */
+  @Post(':id/send-back')
+  @RequirePermission(BUYERS)
+  async sendBack(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lineIds?: string[]; reason?: string }) {
+    return ok('Sent back to Review', await this.run(who, async (ctx) => { await this.mrs.sendBack(ctx, who, id, body || {}); return this.view(ctx, id); }));
   }
 
   @Post(':id/close')

@@ -369,6 +369,66 @@ export class MrService {
    * PO for it is open (its reservations go to the next job; stock issued: close it instead)
    */
   /**
+   * The approved lines of an MR chosen for a step back (undo send, send back): every one of them in no open RFQ or PO
+   * (the refusal names the document to cancel first, the current app's assertNotBeingBought)
+   */
+  private async backStep(ctx: Ctx, mrId: string, lineIds: string[] | undefined, hint: string) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is not approved and open.`, 422);
+    const ids = Array.isArray(lineIds) ? lineIds : [];
+    const lines = mr.lines.filter((l) => ids.includes(l.id));
+    if (!lines.length) throw new DomainError('Choose the item to take back.', 422);
+    const busy = await this.procurement.buyingDocs(ctx, lines.map((l) => l.id));
+    for (const l of lines) {
+      const docs = busy.get(l.id);
+      if (docs?.length) throw new DomainError(`"${l.itemName}" is in ${docs.join(', ')}. ${hint}`, 422);
+    }
+    return { mr, lines };
+  }
+
+  /**
+   * The approver takes back Send for RFQ (the current app's Undo send) while no RFQ or PO buys the line: it waits on
+   * Review again (approved, not sent); materialRequisition_approve
+   */
+  async undoSend(ctx: Ctx, actor: Principal, mrId: string, lineIds?: string[]) {
+    const { mr, lines } = await this.backStep(ctx, mrId, lineIds, 'Cancel that first.');
+    assertCan(actor, APPROVE, { companyId: mr.companyId, plantId: mr.plantId }, `take back a send of ${mr.number}`);
+    for (const l of lines) {
+      if (l.decision !== 'approved' || !l.sentForRfqAt) throw new DomainError(`"${l.itemName}" is not sent for RFQ, so there is nothing to take back.`, 422);
+    }
+    await ctx.tx.update(mrLines).set({ sentForRfqAt: null }).where(inArray(mrLines.id, lines.map((l) => l.id)));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', reason: `Taken back from the RFQ list: ${lines.map((l) => l.itemName).join(', ')}`,
+      changes: lines.map((l) => ({ field: `line ${l.lineNo} sent for RFQ`, from: l.sentForRfqAt, to: null })),
+    });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * The buyer sends approved lines back to Review (the current app's Send back, with a reason of 5 characters at
+   * least) while no RFQ or PO buys them: each line waits for the approver's decision again (pending, its earlier
+   * approval and its reason in the change documents), not sent for RFQ; rfq_create or rfq_send (the buyer's)
+   */
+  async sendBack(ctx: Ctx, actor: Principal, mrId: string, input: { lineIds?: string[]; reason?: string }) {
+    const why = String(input.reason ?? '').trim();
+    if (why.length < 5) throw new DomainError('Give the reason for sending it back (at least 5 characters).', 422);
+    const { mr, lines } = await this.backStep(ctx, mrId, input.lineIds, 'Cancel that first, then send it back.');
+    const org = { companyId: mr.companyId, plantId: mr.plantId };
+    if (!can(actor, 'rfq_create', org) && !can(actor, 'rfq_send', org)) assertCan(actor, 'rfq_create', org, `send ${mr.number} back to Review`);
+    for (const l of lines) {
+      if (l.decision !== 'approved' || !l.sentForRfqAt) throw new DomainError(`Nothing of ${mr.number} is waiting to buy: it may be in Review already.`, 422);
+    }
+    await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null, decisionReason: `Sent back by the buyer: ${why}`, sentForRfqAt: null, atReview: null })
+      .where(inArray(mrLines.id, lines.map((l) => l.id)));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', reason: `Sent back to Review: ${lines.map((l) => l.itemName).join(', ')} (${why})`,
+      changes: lines.flatMap((l) => [{ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' }, { field: `line ${l.lineNo} sent for RFQ`, from: l.sentForRfqAt, to: null }]),
+    });
+    return this.get(ctx, mrId);
+  }
+
+  /**
    * A draft deleted (SAP deletion flag, lead decision 2026-10-31; the current app's Delete on its MR list): the MR is
    * kept and cancelled with the reason "Deleted while a draft", and flagged deleted with its change document (the
    * reason given, if any); the current screens no longer show it (compat). Only a draft

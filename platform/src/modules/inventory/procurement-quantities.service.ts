@@ -62,6 +62,21 @@ export class ProcurementQuantitiesService {
    * Per item, what the company's open POs still have to deliver (drafts included), by PO: [{ itemId, docId, number, q }]
    * (a draft PO has no number yet)
    */
+  /** The open RFQs and POs buying each MR line: their numbers (a draft PO by its label "Draft PO") */
+  async buyingDocs(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    if (!mrLineIds.length) return out;
+    const res = await ctx.tx.execute<{ mr_line_id: string; label: string }>(sql`
+      select l.mr_line_id, coalesce(d.number, 'Draft RFQ') as label from rfq_lines l join documents d on d.id = l.rfq_id
+      where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_RFQ}
+      union all
+      select l.mr_line_id, coalesce(d.number, 'Draft PO') as label from po_lines l join documents d on d.id = l.po_id
+      where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
+        and l.quantity_stock - l.received_stock - l.closed_short_stock > 0`);
+    for (const r of res.rows) out.set(r.mr_line_id, [...new Set([...(out.get(r.mr_line_id) ?? []), r.label])]);
+    return out;
+  }
+
   async onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) {
     if (!itemIds.length) return [];
     const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string }>(sql`
