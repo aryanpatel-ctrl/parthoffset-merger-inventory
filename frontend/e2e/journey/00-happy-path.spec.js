@@ -30,8 +30,8 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
 
   // ------------------------------------------------------------------ the factory before the day starts
   const jc = await seed.seedJobCard({ sheets: SHEETS });
-  const A = idOf(await admin.post("/supplier", { supplierName: "Alpha Paper House", itemTypes: ["paper"], state: { name: "Gujarat" }, gstRegistrationType: "registered", gstNo: "24AAACA1234A1Z5", status: 1 }));
-  const B = idOf(await admin.post("/supplier", { supplierName: "Beta Mills Mumbai", itemTypes: ["paper"], state: { name: "Maharashtra" }, gstRegistrationType: "registered", gstNo: "27AAACB1234B1Z5", status: 1 }));
+  const A = idOf(await admin.post("/supplier", { supplierName: "Alpha Paper House", itemTypes: ["paper"], state: { name: "Gujarat" }, gstRegistrationType: "registered", gstNo: "24AAACA1234A1ZQ", status: 1 }));
+  const B = idOf(await admin.post("/supplier", { supplierName: "Beta Mills Mumbai", itemTypes: ["paper"], state: { name: "Maharashtra" }, gstRegistrationType: "registered", gstNo: "27AAACB1234B1ZH", status: 1 }));
   const paperLine = rowsOf(await admin.get(`/inventory/material-requisition/job-card-lines/${jc.id}`))[0]
     || (await admin.get(`/inventory/material-requisition/job-card-lines/${jc.id}`)).items[0];
   await control.itemStock({ item: paperLine.item, itemName: PAPER, quantity: OPENING, rate: 8, unit: "Sheets", batchNumber: "OPEN-1" });
@@ -331,7 +331,7 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
     expect(poNo).toMatch(/^PO-\d{4}-\d{4}$/);
     expect(po.poStatus).toBe("sent_to_vendor");
     expect(po.modeOfTransport).toBeTruthy();
-    expect(po.supplierSnapshot).toMatchObject({ name: "Alpha Paper House", gstNo: "24AAACA1234A1Z5", state: "Gujarat" });
+    expect(po.supplierSnapshot).toMatchObject({ name: "Alpha Paper House", gstNo: "24AAACA1234A1ZQ", state: "Gujarat" });
     await expect(buyer.getByRole("heading", { name: poNo })).toBeVisible();
     await expect(currentStep(buyer)).toHaveAccessibleName("View Sent to supplier");
     await expect(noticeOf(buyer)).toContainText("Goods can be received against it");

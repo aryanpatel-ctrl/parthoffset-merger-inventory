@@ -15,6 +15,9 @@ const round = (n: number, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** The current app's poStatus: draft, sent_to_vendor, partially_received, received, closed, cancelled */
+
+/** The platform's PO source as the current app's source.kind (poSource.js): a direct PO is its 'manual' */
+export const oldSourceKind = (source: unknown): unknown => (source === 'direct' ? 'manual' : source);
 export const oldPoStatus = (status: string): string => oldCode('po', status);
 
 /** The current app's "Draft PO" for a PO with no number yet (services/poLabel.js) */
@@ -118,7 +121,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     linkedRfq: po.source === 'rfq' ? rfq : null,
     quotationReview: x.review ? { _id: x.review.id, csNumber: x.review.number, status: oldCode('quotationReview', x.review.status) } : null,
     sourceQuote: po.sourceQuoteId ? { _id: po.sourceQuoteId, quoteNumber: po.sourceRef ?? null, vendorRFQ: rfq } : null,
-    source: { kind: po.source, rfq: po.source === 'old_quote' ? rfq : null, reason: po.sourceReason ?? null, ref: po.source === 'old_quote' ? null : po.sourceRef ?? null },
+    source: { kind: oldSourceKind(po.source), rfq: po.source === 'old_quote' ? rfq : null, reason: po.sourceReason ?? null, ref: po.source === 'old_quote' ? null : po.sourceRef ?? null },
     items: lines,
     subtotal, discountPercent: po.discountPercent, discountAmount: round2(subtotal - taxable), taxableAmount: taxable,
     cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount, totalGstAmount: gst, isInterState: !!po.isInterState,
@@ -152,7 +155,7 @@ export const oldPoRow = (r: PlatformPoRow, lines: ReturnType<typeof oldPoLine>[]
   supplier: { _id: r.supplierId, supplierName: r.supplierName }, supplierName: r.supplierName, supplierSnapshot: { name: r.supplierName, gstNo: r.supplierGstin }, supplierGstNo: r.supplierGstin,
   materialRequisition: r.mrNumbers[0] ? { requisitionNo: r.mrNumbers[0] } : null, materialRequisitions: r.mrNumbers.map((n) => ({ requisitionNo: n })),
   linkedRfq: r.source === 'rfq' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null,
-  source: { kind: r.source, rfq: r.source === 'old_quote' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null },
+  source: { kind: oldSourceKind(r.source), rfq: r.source === 'old_quote' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null },
   items: lines, totalAmount: r.totalAmount, hold: { active: r.stage === 'on_hold' }, supplierResponse: { status: 'pending' },
   expectedDeliveryDate: r.deliveryDate, overdue: r.overdue ? { dueDate: r.deliveryDate } : null, modeOfTransport: r.modeOfTransport, sentToVendorAt: r.sentAt,
   companyId: r.companyId, plantId: r.plantId, createdAt: r.createdAt, status: 1,

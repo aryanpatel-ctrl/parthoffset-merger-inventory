@@ -10,6 +10,7 @@ import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../reports/report-scope';
 import { InventoryListsService, PoListQuery, ReviewListQuery } from './inventory-lists.service';
+import { DirectPoInput, DirectPoService } from './direct-po.service';
 import { EarlierQuotePoInput, EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoService, PoUpdate } from './po.service';
 import { QR, QR_READERS, QuotationReviewService } from './quotation-review.service';
@@ -124,6 +125,7 @@ export class PoController {
     private readonly pos: PoService,
     private readonly lists: InventoryListsService,
     private readonly earlier: EarlierQuotePoService,
+    private readonly direct: DirectPoService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -168,6 +170,17 @@ export class PoController {
    * or ONE PO for several lines the same supplier's quote covers: { mrId, quoteId } (the MR's lines that still need
    * buying) or { mrLineIds, quoteId }, each line for all it needs
    */
+  /**
+   * A direct PO (no RFQ, owner rule 2026-10-15): the buyer's supplier, lines and rates; against an MR only its lines,
+   * approved and sent for RFQ, up to what the RFQ plan leaves to buy; without one (plantId) anything. A draft, numbered
+   * when sent
+   */
+  @Post()
+  @RequirePermission('purchaseOrder_create')
+  async create(@Auth() who: Principal, @Body() body: DirectPoInput) {
+    return ok('Draft PO created. It gets its PO number when it is sent.', await this.run(who, (ctx) => this.direct.create(ctx, who, body || {})));
+  }
+
   @Post('from-earlier-quote')
   @RequirePermission('purchaseOrder_create')
   async fromEarlierQuote(@Auth() who: Principal, @Body() body: EarlierQuotePoInput) {

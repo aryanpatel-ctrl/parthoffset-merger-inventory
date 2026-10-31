@@ -113,6 +113,8 @@ export class PoService {
   async createFromReview(ctx: Ctx, input: {
     reviewId: string; rfqId: string; companyId: string; plantId: string; supplierId: string; paymentTerms: string; isInterState: boolean;
     discountPercent: number; freightCharges: number; packingCharges: number; otherCharges: number; lines: PoFromReviewLine[];
+    /** Today plus the longest delivery days among its quote lines (7 when none), as the current app */
+    deliveryDate?: string | null;
   }) {
     const lines = [];
     for (const l of input.lines) {
@@ -124,7 +126,7 @@ export class PoService {
     await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, from: { id: input.reviewId, relation: 'ordered_as' } });
     await ctx.tx.insert(purchaseOrders).values({
       id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: 'rfq', reviewId: input.reviewId, rfqId: input.rfqId,
-      paymentTerms: input.paymentTerms, termsLocked: true, isInterState: input.isInterState, ...this.moneyColumns(money), createdBy: ctx.userId,
+      paymentTerms: input.paymentTerms, termsLocked: true, isInterState: input.isInterState, deliveryDate: input.deliveryDate ?? null, ...this.moneyColumns(money), createdBy: ctx.userId,
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
@@ -156,6 +158,30 @@ export class PoService {
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
       quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+    })));
+    return id;
+  }
+
+  /**
+   * A direct PO (no RFQ, source direct; DirectPoService checks it first): the buyer's own supplier, lines, rates and
+   * terms (not locked), each line for an MR line or for none; made from its MR in the document flow when it has one
+   */
+  async createDirect(ctx: Ctx, input: {
+    companyId: string; plantId: string; supplierId: string; mrId: string | null; paymentTerms: string; isInterState: boolean; discountPercent: number;
+    freightCharges: number; packingCharges: number; otherCharges: number; deliveryDate: string; modeOfTransport: string | null; remarks: string | null;
+    lines: { itemId: string; mrLineId: string | null; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number }[];
+  }) {
+    const money = calculateDocument({ items: input.lines.map((l) => ({ ...l, rfqLineId: null })), discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, ...(input.mrId ? { from: { id: input.mrId, relation: 'ordered_as' } } : {}) });
+    await ctx.tx.insert(purchaseOrders).values({
+      id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: 'direct', paymentTerms: input.paymentTerms, termsLocked: false,
+      isInterState: input.isInterState, deliveryDate: input.deliveryDate, modeOfTransport: input.modeOfTransport, remarks: input.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
+    });
+    await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
+      tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: null, quantity: String(m.quantity), uom: m.uom,
+      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: false, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
     return id;

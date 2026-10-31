@@ -34,8 +34,8 @@ test.use({ actionTimeout: 15_000 });
 /** Job Card, two paper mills, opening stock, and every person's window and API client */
 const setUp = async ({ seed, team, admin, control }) => {
   const jc = await seed.seedJobCard({ sheets: SHEETS });
-  const A = idOf(await admin.post("/supplier", { supplierName: "Alpha Paper House", itemTypes: ["paper"], state: { name: "Gujarat" }, gstRegistrationType: "registered", gstNo: "24AAACA1234A1Z5", status: 1 }));
-  const B = idOf(await admin.post("/supplier", { supplierName: "Beta Mills Mumbai", itemTypes: ["paper"], state: { name: "Maharashtra" }, gstRegistrationType: "registered", gstNo: "27AAACB1234B1Z5", status: 1 }));
+  const A = idOf(await admin.post("/supplier", { supplierName: "Alpha Paper House", itemTypes: ["paper"], state: { name: "Gujarat" }, gstRegistrationType: "registered", gstNo: "24AAACA1234A1ZQ", status: 1 }));
+  const B = idOf(await admin.post("/supplier", { supplierName: "Beta Mills Mumbai", itemTypes: ["paper"], state: { name: "Maharashtra" }, gstRegistrationType: "registered", gstNo: "27AAACB1234B1ZH", status: 1 }));
   const lines = await admin.get(`/inventory/material-requisition/job-card-lines/${jc.id}`);
   const paperLine = rowsOf(lines)[0] || lines.items[0];
   await control.itemStock({ item: paperLine.item, itemName: PAPER, quantity: OPENING, rate: 8, unit: "Sheets", batchNumber: "OPEN-1" });

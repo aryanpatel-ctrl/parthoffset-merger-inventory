@@ -12,7 +12,10 @@ import { PO_ORDER } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
 import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { DirectPoLineInput, DirectPoService } from '../../../modules/inventory/direct-po.service';
 import { EarlierQuotePoService } from '../../../modules/inventory/earlier-quote-po.service';
+import { MrService } from '../../../modules/inventory/mr.service';
+import { ItemsService } from '../../../modules/masters/items.service';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { localToday } from '../../../modules/inventory/domain/posting-date';
 import { overdueOf, stillDue } from '../../../modules/inventory/domain/receiving-rules';
@@ -21,7 +24,7 @@ import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
 import { oldListQuery } from '../../compat-shapes';
-import { dayOf, pageOf, people, person, read, run } from '../shared';
+import { dayOf, defaultOrg, idIn, optionalIdIn, pageOf, people, person, read, refId, resolveItem, run } from '../shared';
 import {
   changedLines, LineItem, oldPo, oldPoLine, oldPoMessage, oldPoRow, oldPoStats, PlatformPoLine, PlatformPoRow, poLabelOf, poListQuery, PoExtras,
 } from './old-po';
@@ -32,7 +35,6 @@ const NOT_FOUND = 'Purchase Order not found';
 
 /** A feature of the current app's PO the platform does not have: refused with what to do instead (docs/compat-routes.md) */
 const notOnPlatform = (text: string): never => { throw new CompatError(400, text); };
-const DIRECT_PO = 'A direct PO (without an RFQ) is not on the platform yet: a PO is made from a quotation review (Send for PO) or from an earlier quote';
 
 /** The platform's refusal in the current app's words and code (409 / 422 → 400; its own 403 / 404 kept) */
 const inOldWords = async <T>(po: { label: string; holdReason?: string | null } | undefined, work: () => Promise<T>): Promise<T> => {
@@ -59,6 +61,9 @@ export class CompatPoController {
     private readonly pos: PoService,
     private readonly lists: InventoryListsService,
     private readonly earlier: EarlierQuotePoService,
+    private readonly direct: DirectPoService,
+    private readonly mrs: MrService,
+    private readonly items: ItemsService,
     private readonly resends: PoResendService,
     private readonly pdfs: DocumentPdfService,
   ) {}
@@ -167,9 +172,33 @@ export class CompatPoController {
     return oldOk('PO dropdown retrieved successfully', rows);
   }
 
+  /**
+   * A direct PO's lines for an MR (the PO form's "from MR"; the current app's purchasePricing prefillFromMr): its
+   * lines approved and sent for RFQ with something left to buy (the RFQ plan's toRfq), in the item's stock unit, at
+   * the item master's rate; ?itemType keeps that type's lines
+   */
   @Get('prefill/:mrId')
   @RequirePermission('purchaseOrder_create')
-  prefill() { return notOnPlatform(DIRECT_PO); }
+  async prefill(@Auth() who: Principal, @Param('mrId') id: string, @Query('itemType') itemType?: string) {
+    return oldOk('PO lines for the MR', await read(this.db, who, async (ctx) => {
+      const mr = await this.mrs.get(ctx, await platformId(ctx.tx, materialRequisitions, id, 'Material Requisition not found'));
+      assertCan(who, 'purchaseOrder_create', { companyId: mr.companyId, plantId: mr.plantId }, 'make a PO');
+      if (mr.status !== 'approved') throw new CompatError(400, `${mr.number} is ${String(mr.status).replace(/_/g, ' ')}; only an approved MR can be ordered.`);
+      const figures = await this.mrs.figures(ctx, mr.id);
+      const master = new Map((await ctx.tx.select({ id: items.id, itemType: items.itemType, code: items.code, rate: items.rate }).from(items).where(inArray(items.id, mr.lines.map((l) => l.itemId)))).map((r) => [r.id, r]));
+      const lines = mr.lines.map((l, index) => ({ l, index, toRfq: figures.find((f) => f.lineId === l.id)?.figures.toRfq ?? 0, m: master.get(l.itemId) }))
+        .filter((x) => x.l.decision === 'approved' && x.l.sentForRfqAt && x.toRfq > 0 && (!itemType || x.m?.itemType === itemType))
+        .map(({ l, index, toRfq, m }) => ({
+          mrItemIndex: index, mrItemId: legacyId(l.id), item: legacyId(l.itemId), itemType: m?.itemType ?? null, itemName: l.itemName, itemCode: l.itemCode ?? '',
+          specification: l.specification ?? '', hsnCode: l.hsnCode ?? '', unit: l.uom, unitLocked: true, conversionFactor: 1, stockUom: l.uom, quantity: toRfq, mrQty: toRfq,
+          mrUnit: l.uom, rate: m?.rate === null || m?.rate === undefined ? null : Number(m.rate), rateFrom: m?.rate ? 'master' : null, lastPurchase: null,
+        }));
+      return {
+        mr: { _id: legacyId(mr.id), requisitionNo: mr.number, jobCard: null, isReorder: mr.mrType === 'reorder', requiredDate: mr.requiredBy },
+        lines,
+      };
+    }));
+  }
 
   @Post('from-mr/preview')
   @RequirePermission('purchaseOrder_create')
@@ -193,9 +222,46 @@ export class CompatPoController {
     return oldOk('Draft PO created from the earlier quotation. It gets its PO number when submitted.', po);
   }
 
+  /**
+   * A direct PO (the PO form): { supplier, materialRequisition?, expectedDeliveryDate, modeOfTransport, paymentTerms,
+   * discountPercent, freight / packing / other charges, remarks, items: [{ itemType, item?, itemName, quantity, unit,
+   * rate, gstPercent, discountPercent, mrItemId? | mrItemIndex? }] } → the platform's direct PO (DirectPoService). A
+   * line names its item master, else (with an MR) the MR line it orders, else its type and name (an item typed on a
+   * PO without an MR is made in the item master, resolveItem). Without an MR it is for the default plant.
+   */
   @Post()
   @RequirePermission('purchaseOrder_create')
-  create() { return notOnPlatform(DIRECT_PO); }
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    if (body?.linkedRfq) throw new CompatError(400, 'A PO for an RFQ is created with "Create purchase order" on the RFQ page, so it always matches the selected quotation.');
+    if (!body?.supplier) throw new CompatError(400, 'Supplier is required');
+    const lines = Array.isArray(body.items) ? (body.items as Body[]) : [];
+    if (!lines.length) throw new CompatError(400, 'At least one item is required');
+    const po = await run(this.db, who, async (ctx) => {
+      const supplierId = await idIn(ctx.tx, suppliers, body.supplier, 'Supplier not found');
+      const mrId = await optionalIdIn(ctx.tx, materialRequisitions, body.materialRequisition, 'Material Requisition not found');
+      const mr = mrId ? await this.mrs.get(ctx, mrId) : null;
+      const out: DirectPoLineInput[] = [];
+      for (const [i, l] of lines.entries()) {
+        let mrLineId: string | null = null;
+        if (mr && refId(l.mrItemId)) mrLineId = await idIn(ctx.tx, mrLines, l.mrItemId, `Line ${i + 1}: the MR line was not found`);
+        else if (mr && l.mrItemIndex !== undefined && l.mrItemIndex !== null && l.mrItemIndex !== '') {
+          const byIndex = mr.lines[Number(l.mrItemIndex)];
+          if (!byIndex) throw new CompatError(400, `"${l.itemName}" is not the item on line ${Number(l.mrItemIndex) + 1} of ${mr.number} (or that line does not exist). Pick the MR items again.`);
+          mrLineId = byIndex.id;
+        }
+        const mrLine = mrLineId && mr ? mr.lines.find((m) => m.id === mrLineId) : null;
+        const itemId = refId(l.item) || !mrLine ? await resolveItem(ctx, this.items, l, { create: !mr, at: `Line ${i + 1}` }) : mrLine.itemId;
+        out.push({ itemId, mrLineId, quantity: l.quantity as number, uom: (l.unit as string) || undefined, rate: l.rate as number, gstPercent: l.gstPercent as number, discountPercent: l.discountPercent as number });
+      }
+      const made = await inOldWords(undefined, async () => this.direct.create(ctx, who, {
+        supplierId, mrId, plantId: mr ? undefined : (await defaultOrg(ctx)).plantId, deliveryDate: dayOf(body.expectedDeliveryDate) ?? undefined,
+        modeOfTransport: (body.modeOfTransport as string) || null, paymentTerms: (body.paymentTerms as string) || undefined, discountPercent: body.discountPercent as number,
+        freightCharges: body.freightCharges as number, packingCharges: body.packingCharges as number, otherCharges: body.otherCharges as number, remarks: (body.remarks as string) || null, lines: out,
+      }));
+      return this.full(ctx, made);
+    });
+    return oldOk('Purchase order created successfully', po);
+  }
 
   // ------------------------------------------------------------------ one PO
 

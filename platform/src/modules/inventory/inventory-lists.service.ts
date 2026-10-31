@@ -76,7 +76,7 @@ export type MrCounts = TabCounts & { reviewTabs: { total: number; byTab: Record<
 
 /** How a PO was made, as the current PO list's "RFQ / Source" column says it without an RFQ (poSource.js) */
 const PO_SOURCE_SHORT: Record<string, string> = {
-  rfq: 'RFQ', old_quote: 'RFQ (quote reused)', rate_contract: 'Rate contract', last_purchase: 'No RFQ · last purchase', supplier_master: 'No RFQ · supplier master', manual: 'No RFQ (manual)',
+  rfq: 'RFQ', old_quote: 'RFQ (quote reused)', direct: 'Direct', rate_contract: 'Rate contract', last_purchase: 'No RFQ · last purchase', supplier_master: 'No RFQ · supplier master', manual: 'No RFQ (manual)',
 };
 const PO_SOURCES = Object.keys(PO_SOURCE_SHORT);
 const DECISIONS = ['replacement', 'debit_note', 'mixed'];

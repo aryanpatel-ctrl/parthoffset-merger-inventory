@@ -152,14 +152,13 @@ describe('PO document', () => {
     expect(after[0]).toMatchObject({ text: 'Cancelled', comment: 'Client cancelled the job' });
   });
 
-  test('what the platform has no such thing for: 400 with what to do instead; supplier terms read empty', async () => {
+  test('what the platform has no such thing for (and an empty direct PO): 400 with what to do instead; supplier terms read empty', async () => {
     const { id } = await draftPo();
     // nita (buyer) holds no purchaseOrder_create: the PO-making routes are closed to her before anything else
     expect((await post(P, { supplier: legacyId(s.t.local), items: [] })).status).toBe(403);
     await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
     const direct = await post(P, { supplier: legacyId(s.t.local), items: [] });
-    expect(direct.status).toBe(400);
-    expect(direct.body.message).toMatch(/^A direct PO \(without an RFQ\) is not on the platform yet/);
+    expect([direct.status, direct.body.message]).toEqual([400, 'At least one item is required']);
     for (const action of ['revise', 'discard-revision', 'reopen', 'short-close', 'submit', 'approve']) {
       expect((await post(`${P}/${id}/${action}`, { reason: 'a reason long enough' })).status).toBe(400);
     }
@@ -170,6 +169,28 @@ describe('PO document', () => {
     expect((await get('/compat/admin/inventory/supplier-terms/items')).body.data).toEqual([]);
     expect((await get(`/compat/admin/inventory/supplier-terms/rating?suppliers=${legacyId(s.t.local)}`)).body.data).toEqual({});
     expect((await post('/compat/admin/inventory/supplier-terms/contracts', {})).status).toBe(400);
+  });
+
+  test('a direct PO (POST /): typed lines without an MR (the item master gets the typed item, its name as typed); against an MR by mrItemIndex, refused beyond the RFQ plan in the current words; prefill', async () => {
+    await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
+    const free = await post(P, {
+      supplier: legacyId(s.t.local), expectedDeliveryDate: inDays(5), modeOfTransport: 'road',
+      items: [{ itemType: 'other', itemName: 'Binding glue', quantity: 25, unit: 'Kg', rate: 120, gstPercent: 18 }],
+    });
+    expect(free.status).toBe(201);
+    expect(free.body.message).toBe('Purchase order created successfully');
+    expect(free.body.data).toMatchObject({ poStatus: 'draft', source: { kind: 'manual' }, modeOfTransport: 'road' });
+    expect(free.body.data.items[0]).toMatchObject({ itemName: 'Binding glue', quantity: 25, unit: 'Kg', rate: 120 });
+    expect(free.body.data._id).toMatch(HEX);
+
+    const mr = await s.approvedMr();
+    const over = await post(P, { supplier: legacyId(s.t.local), materialRequisition: legacyId(mr.id), expectedDeliveryDate: inDays(5), items: [{ itemType: 'ink', itemName: mr.lines[1].itemName, quantity: 6, unit: 'Kg', rate: 400, mrItemIndex: 1 }] });
+    expect([over.status, over.body.message]).toEqual([400, `${mr.lines[1].itemName}: ${mr.number} still needs only 5 Kg to be bought; this PO orders 6 Kg.`]);
+    const prefill = await get(`${P}/prefill/${legacyId(mr.id)}?itemType=ink`);
+    expect(prefill.body.data.lines.map((l: { mrItemIndex: number; quantity: number; unit: string }) => [l.mrItemIndex, l.quantity, l.unit])).toEqual([[1, 5, 'Kg']]);
+    const ok = await post(P, { supplier: legacyId(s.t.local), materialRequisition: legacyId(mr.id), expectedDeliveryDate: inDays(5), items: prefill.body.data.lines.map((l: object) => ({ ...l, rate: 400 })) });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.items[0]).toMatchObject({ mrItemId: legacyId(mr.lines[1].id), quantity: 5 });
   });
 
   test('from-old-quote { materialRequisition, quoteId }: a draft PO from the earlier quote (the platform\'s from-earlier-quote)', async () => {

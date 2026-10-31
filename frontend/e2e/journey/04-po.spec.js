@@ -239,7 +239,7 @@ test("Cancel a sent PO from the PO list (reason needed) → Cancelled on its pag
 test("Supplier renamed after the PO was sent: the PO page, the PO list and the PDF keep the name it was sent with", async ({ team, admin }) => {
   test.info().annotations.push({ type: "proves", description: "Point in time: a document keeps the party details it was made with; a later master change never rewrites it (screen and PDF)." });
   const buyerApi = await team.api("buyer");
-  const supplier = await supplierOf(admin, "Old Name Papers", { gstRegistrationType: "registered", gstNo: "24AAACO1234O1Z5", state: { name: "Gujarat" } });
+  const supplier = await supplierOf(admin, "Old Name Papers", { gstRegistrationType: "registered", gstNo: "24AAACO1234O1ZJ", state: { name: "Gujarat" } });
   const poId = await draftPo(buyerApi, supplier, [line("Rename board", 10, 50)], { modeOfTransport: "road" });
   await buyerApi.post(`/inventory/purchase-order/${poId}/send-to-vendor`, { sendVia: "manual" });
   const poNo = (await buyerApi.get(`/inventory/purchase-order/${poId}`)).poNumber;
