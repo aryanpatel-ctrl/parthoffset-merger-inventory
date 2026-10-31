@@ -1,5 +1,5 @@
 import { DomainError } from '../domain-error';
-import { sameState } from './indian-states';
+import { sameState, stateNameOfCode } from './indian-states';
 
 /**
  * GST place of supply of a sale to a client (domain, no database; IGST Act ss. 7 and 10): the client's GST state code
@@ -23,4 +23,43 @@ export const placeOfSupply = (
   if (!company.stateCode) throw new DomainError('The company has no GST state (no GSTIN): the place of supply can\'t be compared', 422);
   const inter = !sameState(company.stateCode, client.stateCode);
   return { supplyType: inter ? 'inter_state' : 'intra_state', isInterState: inter, stateCode: client.stateCode };
+};
+
+/** The place of supply as an order shows it (display only: nothing is taxed from it yet) */
+export interface PlaceOfSupplyView {
+  /** intra_state / inter_state / export; null: not known (why in `note`) */
+  supplyType: SupplyType | null;
+  /** Within the state, Another state (an SEZ unit counts as one), Export */
+  label: string | null;
+  /** The GST heads it would take: CGST + SGST, IGST */
+  taxes: string | null;
+  sez: boolean;
+  /** The client's GST state (its GSTIN's, else its billing address's) and the company's (its GSTIN's) */
+  clientStateCode: string | null;
+  clientState: string | null;
+  companyStateCode: string | null;
+  companyState: string | null;
+  note: string | null;
+}
+
+const LABEL: Record<SupplyType, string> = { intra_state: 'Within the state', inter_state: 'Another state', export: 'Export' };
+const TAXES: Record<SupplyType, string> = { intra_state: 'CGST + SGST', inter_state: 'IGST', export: 'IGST' };
+
+/**
+ * The place of supply of an order (owner decision 2026-10-31: shown, nothing taxed yet), from the client's GST state
+ * and the company's, as they stand now: within the state (CGST + SGST), another state (IGST; an SEZ unit as well, even
+ * in the same state) or export. Not known (a client or a company without a GST state): said, never guessed
+ */
+export const placeOfSupplyView = (company: { stateCode: string | null }, client: { gstRegistrationType: string; stateCode: string | null }): PlaceOfSupplyView => {
+  const states = {
+    clientStateCode: client.stateCode, clientState: stateNameOfCode(client.stateCode), companyStateCode: company.stateCode, companyState: stateNameOfCode(company.stateCode),
+  };
+  const sez = client.gstRegistrationType === 'sez';
+  try {
+    const p = placeOfSupply(company, client);
+    return { supplyType: p.supplyType, label: sez ? 'Another state (SEZ unit)' : LABEL[p.supplyType], taxes: TAXES[p.supplyType], sez, ...states, note: null };
+  } catch (e) {
+    if (!(e instanceof DomainError)) throw e;
+    return { supplyType: null, label: null, taxes: null, sez, ...states, note: e.message };
+  }
 };

@@ -9,6 +9,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { normaliseGstin } from '../../core/tax/gstin';
+import { placeOfSupplyView } from '../../core/tax/place-of-supply';
 import { Ctx } from '../../db/db.service';
 import { categoryPaperTypes, clientAddresses, clients, companies, documents, orderBatches, orderModes, ordersReceived, plants, products } from '../../db/schema';
 import { localToday } from '../inventory/domain/posting-date';
@@ -331,19 +332,26 @@ export class OrdersService {
     return this.get(ctx, id);
   }
 
+  /**
+   * The order, its names and batches, and its place of supply (owner decision 2026-10-31: shown, nothing taxed yet):
+   * the client's GST state against its company's, as they stand now (core/tax/place-of-supply.ts)
+   */
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
     const [h] = await ctx.tx.select().from(ordersReceived).where(eq(ordersReceived.id, id)).limit(1);
     if (!h) throw new DomainError('Order not found', 404);
-    const [names] = await ctx.tx.select({ client: clients.name, clientCode: clients.code, product: products.name, productCode: products.code, orderMode: orderModes.name })
-      .from(ordersReceived).innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
-      .innerJoin(orderModes, eq(orderModes.id, ordersReceived.orderModeId)).where(eq(ordersReceived.id, id));
+    const [names] = await ctx.tx.select({
+      client: clients.name, clientCode: clients.code, product: products.name, productCode: products.code, orderMode: orderModes.name,
+      gstRegistrationType: clients.gstRegistrationType, clientStateCode: clients.stateCode, companyStateCode: companies.stateCode,
+    }).from(ordersReceived).innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
+      .innerJoin(orderModes, eq(orderModes.id, ordersReceived.orderModeId)).innerJoin(companies, eq(companies.id, ordersReceived.companyId)).where(eq(ordersReceived.id, id));
     const batches = await ctx.tx.select().from(orderBatches).where(eq(orderBatches.orderId, id)).orderBy(asc(orderBatches.lineNo));
     const { tenantId: _t, createdBy: _c, rate, ...rest } = h;
     return {
       ...rest, number: doc.label, status: doc.status, rate: n(rate), clientName: names.client, clientCode: names.clientCode, productName: names.product, productCode: names.productCode,
       orderModeName: names.orderMode, createdBy: h.createdBy,
       batches: batches.map((b) => ({ id: b.id, lineNo: b.lineNo, name: b.name, quantity: b.quantity, mfgDate: b.mfgDate, expDate: b.expDate, duration: b.duration })),
+      placeOfSupply: placeOfSupplyView({ stateCode: names.companyStateCode }, { gstRegistrationType: names.gstRegistrationType, stateCode: names.clientStateCode }),
     };
   }
 
