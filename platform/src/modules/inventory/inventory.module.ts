@@ -146,6 +146,8 @@ export class InventoryModule implements OnModuleInit {
           reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
           cancel: { from: ['draft', 'rejected', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
+          // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again
+          reopen: { from: ['closed'], to: 'approved', label: 'reopen' },
           fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
         },
       }),

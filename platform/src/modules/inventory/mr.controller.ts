@@ -164,6 +164,29 @@ export class MrController {
     return ok('Sent back to Review', await this.run(who, async (ctx) => { await this.mrs.sendBack(ctx, who, id, body || {}); return this.view(ctx, id); }));
   }
 
+  /** A closed MR opened again: approved, what it still needs is bought again */
+  @Post(':id/reopen')
+  @RequirePermission('materialRequisition_update')
+  async reopen(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('MR re-opened', await this.run(who, async (ctx) => {
+      const mr = await this.mrs.get(ctx, id);
+      assertCan(who, 'materialRequisition_update', { companyId: mr.companyId, plantId: mr.plantId }, 're-open this MR');
+      await this.mrs.reopen(ctx, id, body?.reason);
+      return this.view(ctx, id);
+    }));
+  }
+
+  /** A cancelled MR amended: a new draft MR from it */
+  @Post(':id/amend')
+  @RequirePermission('materialRequisition_create')
+  async amend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('MR amended: a new draft', await this.run(who, async (ctx) => {
+      const mr = await this.mrs.get(ctx, id);
+      assertCan(who, 'materialRequisition_create', { companyId: mr.companyId, plantId: mr.plantId }, 'amend this MR');
+      return this.view(ctx, (await this.mrs.amend(ctx, who, id)).id);
+    }));
+  }
+
   @Post(':id/close')
   @RequirePermission('materialRequisition_update')
   async close(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {

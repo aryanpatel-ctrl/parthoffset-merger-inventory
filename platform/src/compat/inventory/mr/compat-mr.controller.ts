@@ -665,13 +665,30 @@ export class CompatMrController {
 
   // --------------------------------------------------------------------------------------- not on the platform (400)
 
+  /** Re-open a closed MR: approved again (the platform's reopen) */
   @Post(':id/reopen')
   @RequirePermission(UPDATE)
-  reopen() { return notOnPlatform('Re-opening a closed MR is not on the platform yet: raise a new MR for what is still needed'); }
+  @HttpCode(200)
+  async reopen(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const mr = await run(this.db, who, async (ctx) => {
+      const current = await this.mrOf(ctx, id);
+      assertCan(who, UPDATE, { companyId: current.companyId, plantId: current.plantId }, 're-open this MR');
+      return this.old(ctx, await inOldWords('decide', () => this.mrs.reopen(ctx, current.id, text(body?.reason))));
+    });
+    return oldOk(`${mr.requisitionNo} re-opened`, mr);
+  }
 
+  /** Amend a cancelled MR: a new draft MR from it (the platform's amend), answered as the new one */
   @Post(':id/amend')
   @RequirePermission('materialRequisition_create')
-  amend() { return notOnPlatform('Amending a cancelled MR is not on the platform yet: raise a new MR'); }
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    const mr = await run(this.db, who, async (ctx) => {
+      const current = await this.mrOf(ctx, id);
+      assertCan(who, 'materialRequisition_create', { companyId: current.companyId, plantId: current.plantId }, 'amend this MR');
+      return this.old(ctx, await inOldWords('decide', () => this.mrs.amend(ctx, who, current.id)));
+    });
+    return oldOk(`Amended: ${mr.requisitionNo} is a new draft`, mr);
+  }
 
   /** Undo send: { lineIds } → the platform's undo send (the approver; refused while an RFQ or PO buys the line) */
   @Post(':id/undo-send')

@@ -592,6 +592,38 @@ export class MrService {
    * Closed by hand with a reason (an approved MR that will not be issued in full: the job needed less); refused while
    * an RFQ or PO for it is open. What was issued stays issued; its reservations go to the next job
    */
+  /**
+   * A closed MR opened again (the current app's Re-open): approved, what its lines still need waits to be bought again;
+   * a job MR's job checks it again (its limits). Only a closed one
+   */
+  async reopen(ctx: Ctx, mrId: string, reason?: string) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'closed') throw new DomainError(`${mr.number} is not closed.`, 422);
+    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })) });
+    await this.docs.transition(ctx, { id: mrId, action: 'reopen', reason: reason?.trim() || undefined });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * A cancelled MR amended (the current app's Amend): a new draft MR with its lines, type, job, purpose, department and
+   * urgency (its required-by date when still ahead), made from the cancelled one in the document flow; the original
+   * stays cancelled (a cancelled MR never changes status again, owner rule 2026-10-15)
+   */
+  async amend(ctx: Ctx, actor: Principal, mrId: string) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'cancelled') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: only a cancelled MR is amended (edit it instead)`, 422);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, mr.companyId));
+    const ahead = mr.requiredBy && mr.requiredBy >= localToday(company.timeZone) ? mr.requiredBy : null;
+    const made = await this.create(ctx, {
+      mrType: mr.mrType, plantId: mr.plantId, jobDocId: mr.jobDocId, purposeCategory: mr.purposeCategory, purpose: mr.purpose, requiredBy: ahead,
+      remarks: mr.remarks && !/^Cancelled:/.test(mr.remarks) ? mr.remarks : null, departmentId: mr.departmentId, urgency: mr.urgency,
+      lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined, parentLineId: l.parentLineId })),
+    }, actor);
+    await this.docs.link(ctx, { fromId: mrId, toId: made.id, relation: 'amended_as' });
+    await this.audit.record(ctx, { docType: MR, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
+    return this.get(ctx, made.id);
+  }
+
   async close(ctx: Ctx, mrId: string, reason: string) {
     await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
     return this.get(ctx, mrId);

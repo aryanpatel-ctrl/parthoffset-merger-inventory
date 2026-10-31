@@ -78,4 +78,23 @@ describe('MR one stage back', () => {
     // The requester has no approve right: refused by the review
     expect(await refusal(s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('ravi'), mr.id, [{ lineId: paper.id, decision: 'approve' }]), 'ravi'))).toMatch(/materialRequisition_approve/);
   });
+
+  test('a closed MR re-opened (approved again); a cancelled MR amended into a new draft linked from it, the original staying cancelled', async () => {
+    const mr = await s.approvedMr();
+    await s.inT((ctx) => mrs().close(ctx, mr.id, 'job stopped'), 'ravi');
+    const open = await http().post(`/admin/material-requisitions/${mr.id}/reopen`).set(as('ravi')).send({});
+    expect([open.status, open.body.data.status]).toEqual([201, 'approved']);
+    expect(await refusal(s.inT((ctx) => mrs().reopen(ctx, mr.id), 'ravi'))).toBe(`${mr.number} is not closed.`);
+
+    const adv = await s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', purposeCategory: 'safety_stock', purpose: 'buffer', plantId: s.t.ahd, lines: [{ itemId: s.t.ink, quantity: 7 }] }), 'ravi');
+    expect(await refusal(s.inT(async (ctx) => mrs().amend(ctx, await s.who('ravi'), adv.id), 'ravi'))).toMatch(/only a cancelled MR is amended/);
+    await s.inT((ctx) => mrs().cancel(ctx, adv.id, 'raised twice'), 'ravi');
+    const amended = await http().post(`/admin/material-requisitions/${adv.id}/amend`).set(as('ravi')).send({});
+    expect(amended.status).toBe(201);
+    expect(amended.body.data).toMatchObject({ status: 'draft', mrType: 'advance', purpose: 'buffer' });
+    expect(amended.body.data.lines.map((l: { quantity: number }) => l.quantity)).toEqual([7]);
+    expect((await s.inT((ctx) => mrs().get(ctx, adv.id))).status).toBe('cancelled');
+    const links = (await owner.query(`select relation from document_links where from_id = $1 and to_id = $2`, [adv.id, amended.body.data.id])).rows;
+    expect(links).toEqual([{ relation: 'amended_as' }]);
+  });
 });

@@ -323,7 +323,10 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
     const id = (await as(ravi.token).post(MR, advance([other('Panel glue', 1)]))).body.data._id;
     // Undo send / send back need the lines (and a reason): a draft has nothing sent
     expect((await as(session.token).post(`${MR}/${id}/undo-send`, { lineIds: [] })).body.message).toBe('MR-2026-0001 is not approved and open.'.replace('MR-2026-0001', (await as(ravi.token).get(`${MR}/${id}`)).body.data.requisitionNo));
-    for (const path of ['amend', 'reopen']) {
+    // Amend needs a cancelled MR, re-open a closed one: a draft is neither
+    expect((await as(session.token).post(`${MR}/${id}/amend`)).body.message).toMatch(/only a cancelled MR is amended/);
+    expect((await as(session.token).post(`${MR}/${id}/reopen`)).body.message).toMatch(/is not closed\./);
+    for (const path of [] as string[]) {
       const res = await as(session.token).post(`${MR}/${id}/${path}`, { lineIds: [] });
       expect(res.status, path).toBe(400);
       expect(res.body.message, path).toMatch(/not on the platform yet/);
