@@ -296,8 +296,9 @@ business events (a client's ArtWork decision to its designer in the current app'
 opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; nobody to name:
 the Super Admins), once per event; unread count, mark read and mark all read on one's own (the current app's mark all
 read marks every user's); a Super Admin, as the current app, sees everyone's, or one user's (userId / userFilter), and
-marks one of them read, but mark all read marks only their own, as for everyone (owner decision 2026-10-30); reading
-never writes.
+marks one of them read, but the unread count and mark all read take only their own, as for everyone, a Super Admin's
+own being theirs and the ones addressed to the Super Admins (nobody named) (owner decisions 2026-10-30, 2026-10-31);
+reading never writes.
 
 Reports built (owner decisions of 2026-10-30), read from their owners' documents, never writing them; each route
 needs its right (the current app's downloads had none) and shows only the companies and plants where it is held.
