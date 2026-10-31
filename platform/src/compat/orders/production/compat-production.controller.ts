@@ -17,7 +17,7 @@ import { SobService } from '../../../modules/sales/sob.service';
 import { LEGACY_ID, platformId, UUID } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
-import { oldPaging, ownedDoc, plantFor, readAs, runAs, textOf } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, textOf } from '../orders-shared';
 import { reasonOf } from '../sales/sales-input';
 import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
 import { oldJobCard, oldJobSheet, oldJobSheetRow, oldStockCheck, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
@@ -270,7 +270,7 @@ export class CompatJobSheetController extends ProductionBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JS, ask === 'cancel' ? `${SHEET}_delete` : `${SHEET}_update`, SHEET_NOT_FOUND);
+      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
       if (ask === 'cancel') await this.sheets.cancel(ctx, uuid, reasonOf(body) ?? '');
       else if (ask === 'revoke') throw new CompatError(400, 'A cancelled Job Sheet is not brought back on the platform: plan a new sheet');
       else {
@@ -311,7 +311,7 @@ export class CompatJobSheetController extends ProductionBase {
     let kind;
     try { kind = stepKindOf(processType); } catch { throw new CompatError(400, 'Invalid process type'); }
     const made = await runAs(this.db, who, async (ctx) => {
-      const sheetId = await ownedDoc(this.docs, ctx, who, id, JS, null, SHEET_NOT_FOUND);
+      const sheetId = await docOfType(ctx, id, JS, SHEET_NOT_FOUND);
       const doc = await this.docs.get(ctx, sheetId);
       assertCan(who, stepRight(kind, 'create'), { companyId: doc.companyId, plantId: doc.plantId }, `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);
       return this.steps.makeFromSheet(ctx, { jobSheetId: sheetId, kind, drawingType: body?.drawingType });
@@ -385,7 +385,7 @@ export class CompatJobCardController extends ProductionBase {
     const b = body || {};
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(b);
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, ask ? `${CARD}_delete` : `${CARD}_update`, CARD_NOT_FOUND);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_delete`, CARD_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
       if (ask === 'cancel') await this.cards.cancel(ctx, uuid, reasonOf(b) ?? '');
       else if (ask === 'revoke') await this.cards.revoke(ctx, uuid, reasonOf(b));
       else {

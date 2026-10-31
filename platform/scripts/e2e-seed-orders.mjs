@@ -1,0 +1,102 @@
+/**
+ * The browser tests' order and production seeds on the platform (phase S3), the current app's control endpoints
+ * (backend/scripts/e2e-server.js) through the platform's own services, in the seeded tenant, as its Super Admin:
+ *
+ *   POST /seed-order-masters → { client: { id, name }, product: { id, name }, box, artCard, email, p186, millA: { id, name }, millB }
+ *        the masters a sales order needs: client Mehta Pharma Pvt Ltd (office in Ahmedabad), its product Paracetamol
+ *        500 mg Carton (category Box, 300 GSM), paper type Art Card (allowed for Box), the order mode EMail (the
+ *        standard one), the paper Art Card - 300 GSM - ITC 23 x 36, CMYK process inks (set as production.process_inks)
+ *        and Pantone 186 C, two paper suppliers (Mill One Papers, Mill Two Papers); made once, found again after
+ *   POST /seed-job-card { sheets? } → { id, jobCardNo }
+ *        a real Job Card through the order flow: an order of `sheets` (default 1000) → its SOB (front CMYK) → its
+ *        ArtWork approved by us (NVZ No, a design image) → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1:
+ *        the card's paper sheets are `sheets`) → complete → the card, numbered JC-E2E-<n> as the current app's
+ *
+ * Every id answered is a 24-hex legacy id (src/compat/compat-ids.ts). Only the owner's email addresses.
+ */
+export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
+  const get = (path, name) => app.get(requirePlatform(path)[name], { strict: false });
+  const svc = {
+    paperTypes: get('./dist/modules/masters/paper-types.service.js', 'PaperTypesService'),
+    categories: get('./dist/modules/masters/categories.service.js', 'CategoriesService'),
+    orderModes: get('./dist/modules/masters/order-modes.service.js', 'OrderModesService'),
+    clients: get('./dist/modules/masters/clients.service.js', 'ClientsService'),
+    products: get('./dist/modules/masters/products.service.js', 'ProductsService'),
+    items: get('./dist/modules/masters/items.service.js', 'ItemsService'),
+    suppliers: get('./dist/modules/masters/suppliers.service.js', 'SuppliersService'),
+    settings: get('./dist/core/settings/settings.service.js', 'SettingsService'),
+    orders: get('./dist/modules/sales/orders.service.js', 'OrdersService'),
+    flow: get('./dist/modules/sales/order-flow.service.js', 'OrderFlowService'),
+    sobs: get('./dist/modules/sales/sob.service.js', 'SobService'),
+    artworks: get('./dist/modules/artwork/artwork.service.js', 'ArtworkService'),
+    sheets: get('./dist/modules/production/job-sheet.service.js', 'JobSheetService'),
+    cards: get('./dist/modules/production/job-card.service.js', 'JobCardService'),
+  };
+  const L = legacyId;
+  const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
+  const found = async (service, ctx, name, query = {}) => named(await service.list(ctx, { q: name, status: 'all', limit: '200', ...query }), name);
+  let cards = 0;
+
+  /** The masters, once per seeded database (found by name after) */
+  const masters = (ctx) => (async () => {
+    const artCard = (await found(svc.paperTypes, ctx, 'Art Card')) ?? await svc.paperTypes.create(ctx, { name: 'Art Card' });
+    const box = (await found(svc.categories, ctx, 'Box')) ?? await svc.categories.create(ctx, { name: 'Box', paperTypeIds: [artCard.id] });
+    const email = (await found(svc.orderModes, ctx, 'EMail')) ?? await svc.orderModes.create(ctx, { name: 'EMail' });
+    const client = (await found(svc.clients, ctx, 'Mehta Pharma Pvt Ltd')) ?? await svc.clients.create(ctx, {
+      name: 'Mehta Pharma Pvt Ltd', email: 'patelaryan2707+mehta-pharma@gmail.com',
+      addresses: [{ kind: 'office', address: 'Mehta Pharma, Ahmedabad', country: 'India', state: 'Gujarat', city: 'Ahmedabad', district: 'Ahmedabad', pincode: '380001' }],
+    });
+    const product = (await found(svc.products, ctx, 'Paracetamol 500 mg Carton')) ?? await svc.products.create(ctx, {
+      name: 'Paracetamol 500 mg Carton', categoryId: box.id, clientId: client.id, gsm: 300, size: '125 x 60 x 70', rate: 2.5,
+    });
+    const papers = await svc.items.list(ctx, { type: 'paper', q: 'Art Card', status: 'all', limit: '200' });
+    const paper = papers.data.find((p) => /300 GSM/.test(p.name) && /ITC/.test(p.name))
+      ?? await svc.items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } });
+    const ink = async (name) => {
+      const list = await svc.items.list(ctx, { type: 'ink', q: name, status: 'all', limit: '200' });
+      return named(list, name) ?? await svc.items.create(ctx, { itemType: 'ink', name });
+    };
+    const [c, m, y, k] = [await ink('Process Cyan'), await ink('Process Magenta'), await ink('Process Yellow'), await ink('Process Black')];
+    await svc.settings.set(ctx, 'production.process_inks', { c: c.id, m: m.id, y: y.id, k: k.id });
+    const p186 = await ink('Pantone 186 C');
+    const mill = async (name, tag) => (await found(svc.suppliers, ctx, name)) ?? await svc.suppliers.create(ctx, {
+      name, gstRegistrationType: 'unregistered', country: 'India', state: 'Gujarat', city: 'Ahmedabad', phone: '9876543210',
+      email: `patelaryan2707+${tag}@gmail.com`, itemTypes: ['paper'],
+    });
+    const millA = await mill('Mill One Papers', 'mill-one');
+    const millB = await mill('Mill Two Papers', 'mill-two');
+    return { artCard, box, email, client, product, paper, p186, millA, millB };
+  })();
+
+  return {
+    'POST /seed-order-masters': async () => asAdmin(async (ctx) => {
+      const m = await masters(ctx);
+      return {
+        client: { id: L(m.client.id), name: m.client.name }, product: { id: L(m.product.id), name: m.product.name }, box: L(m.box.id), artCard: L(m.artCard.id),
+        email: L(m.email.id), p186: L(m.p186.id), millA: { id: L(m.millA.id), name: m.millA.name }, millB: { id: L(m.millB.id), name: m.millB.name },
+      };
+    }),
+    'POST /seed-job-card': async ({ sheets } = {}) => asAdmin(async (ctx, who) => {
+      const m = await masters(ctx);
+      const quantity = Number(sheets) || 1000;
+      const plants = await ctx.tx.execute(requirePlatform('drizzle-orm').sql`select id from plants order by code limit 1`);
+      const plantId = plants.rows[0].id;
+      const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${cards + 1}` });
+      const { sob } = await svc.flow.completeOrder(ctx, order.id);
+      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] } });
+      await svc.flow.completeSob(ctx, sob.id);
+      const aw = await svc.artworks.openOfSob(ctx, sob.id);
+      await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
+      await svc.artworks.approveInternal(ctx, aw.id, { imageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-artwork.jpg', note: 'Approved for the browser tests' });
+      const sheet = await svc.sheets.create(ctx, {
+        plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
+        rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
+      });
+      await svc.sheets.complete(ctx, sheet.id);
+      cards += 1;
+      const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
+      void who;
+      return { id: L(card.id), jobCardNo: card.number, sheetId: L(sheet.id) };
+    }),
+  };
+};

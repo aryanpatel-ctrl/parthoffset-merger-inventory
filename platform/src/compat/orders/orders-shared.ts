@@ -23,18 +23,24 @@ export const readAs = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Pro
 
 /**
  * A document id from the screens (legacy 24-hex or a full UUID) as the platform's, checked to be a document of that
- * type; then the platform controller's own check: the caller holds `permission` for the document's company / plant
- * (the platform's "owned"). Not found, or another type: the current app's 404 with `notFound`.
+ * type. Not found, or another type: the current app's 404 with `notFound`.
  */
-export const ownedDoc = async (docs: DocumentService, ctx: Ctx, who: Principal, id: unknown, docType: string | string[], permission: string | null, notFound: string) => {
+export const docOfType = async (ctx: Ctx, id: unknown, docType: string | string[], notFound: string) => {
   const uuid = await platformId(ctx.tx, documents, id, notFound);
   const [row] = await ctx.tx.select({ docType: documents.docType }).from(documents).where(eq(documents.id, uuid)).limit(1);
   const types = Array.isArray(docType) ? docType : [docType];
   if (!row || !types.includes(row.docType)) throw new CompatError(404, notFound);
-  if (permission) {
-    const doc = await docs.get(ctx, uuid);
-    assertCan(who, permission, { companyId: doc.companyId, plantId: doc.plantId }, `work on ${doc.label}`);
-  }
+  return uuid;
+};
+
+/**
+ * docOfType, then the platform controller's own check: the caller holds `permission` for the document's company /
+ * plant (the platform's "owned")
+ */
+export const ownedDoc = async (docs: DocumentService, ctx: Ctx, who: Principal, id: unknown, docType: string | string[], permission: string, notFound: string) => {
+  const uuid = await docOfType(ctx, id, docType, notFound);
+  const doc = await docs.get(ctx, uuid);
+  assertCan(who, permission, { companyId: doc.companyId, plantId: doc.plantId }, `work on ${doc.label}`);
   return uuid;
 };
 

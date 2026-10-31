@@ -230,7 +230,7 @@ export class CompatArtworkController {
   private async edit(who: Principal, id: string, body: Body) {
     const cancel = Number(body.status) === 3 || Number(body.status) === 2;
     const doc = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, AW, cancel ? `${RIGHT}_delete` : `${RIGHT}_update`, NOT_FOUND);
+      const uuid = cancel ? await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_delete`, NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
       if (cancel) {
         await this.artworks.cancel(ctx, uuid, reasonOf(body) ?? '');
         return this.doc(ctx, uuid);

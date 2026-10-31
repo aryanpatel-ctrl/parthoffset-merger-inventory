@@ -12,7 +12,7 @@ import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { platformId } from '../../compat-ids';
 import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInterceptor, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
-import { oldPaging, ownedDoc, readAs, runAs } from '../orders-shared';
+import { docOfType, oldPaging, readAs, runAs } from '../orders-shared';
 import { changedDetails, detailsIn, idIn, OLD_KINDS, oldStep, reasonIn, StepView, statusesFor } from './step-shapes';
 
 type Doc = Record<string, unknown>;
@@ -145,7 +145,7 @@ const stepController = (kind: StepKind): Type => {
       const doc = await runAs(this.db, who, async (ctx) => {
         const ref = idIn(b.jobCardNo ?? b.jobSheetId);
         if (!ref) throw new CompatError(400, 'Job Card No is required');
-        const sheetId = await ownedDoc(this.docs, ctx, who, ref, JS, null, 'Job Sheet not found');
+        const sheetId = await docOfType(ctx, ref, JS, 'Job Sheet not found');
         const sheet = await this.docs.get(ctx, sheetId);
         assertCan(who, stepRight(kind, 'create'), { companyId: sheet.companyId, plantId: sheet.plantId }, `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);
         const made = await this.steps.makeFromSheet(ctx, { jobSheetId: sheetId, kind, drawingType: b.drawingType ?? b.mode });
@@ -187,7 +187,7 @@ const stepController = (kind: StepKind): Type => {
       const cancel = Number(b.status) === 3 || Number(b.status) === 2;
       const revoke = b.isRevoked === true || b.isRevoked === 'true';
       const doc = await runAs(this.db, who, async (ctx) => {
-        const uuid = await this.owned(ctx, who, id, cancel || revoke ? 'delete' : 'update');
+        const uuid = cancel || revoke ? await this.owned(ctx, who, id, 'delete') : await this.owned(ctx, who, id, 'update');
         if (cancel) await this.steps.cancel(ctx, uuid, reasonIn(b) ?? '');
         else if (revoke) await this.steps.reinstate(ctx, uuid, reasonIn(b) ?? null);
         else {

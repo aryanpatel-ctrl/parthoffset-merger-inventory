@@ -18,7 +18,7 @@ import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { oldPaging, ownedDoc, plantFor, readAs, runAs } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs } from '../orders-shared';
 import { batchesOf, loadMasters, orderInputOf, reasonOf, SalesMasters, sobInputOf, timeZoneOf } from './sales-input';
 import { orderListAsk, sobListAsk } from './sales-lists';
 import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, sobMasterIds } from './sales-shapes';
@@ -139,7 +139,7 @@ export class CompatOrderReceivedController extends SalesBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = await ownedDoc(this.docs, ctx, who, id, OR, ask === 'cancel' ? `${ORDER}_delete` : `${ORDER}_update`, ORDER_NOT_FOUND);
+      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_delete`, ORDER_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_update`, ORDER_NOT_FOUND);
       if (ask === 'cancel') {
         await this.orders.cancel(ctx, uuid, reasonOf(body) ?? '');
       } else if (ask === 'revoke') {
@@ -218,7 +218,7 @@ export class CompatSobController extends SalesBase {
   @RequirePermission(`${BOOKING}_read`)
   async byOrder(@Auth() who: Principal, @Param('orderReceivedId') orderReceivedId: string) {
     const doc = await readAs(this.db, who, async (ctx) => {
-      const orderId = await ownedDoc(this.docs, ctx, who, orderReceivedId, OR, null, ORDER_NOT_FOUND);
+      const orderId = await docOfType(ctx, orderReceivedId, OR, ORDER_NOT_FOUND);
       const got = await this.sobs.list(ctx, { orderId }, scopeOfAny(who, [`${BOOKING}_read`]), { page: 1, limit: 50, offset: 0 });
       const full = await this.sobs.getMany(ctx, got.data.map((r) => r.id));
       const chosen = full.find((s) => s.status !== 'cancelled') ?? full[0];
@@ -253,7 +253,7 @@ export class CompatSobController extends SalesBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = await ownedDoc(this.docs, ctx, who, id, SOB, ask === 'cancel' ? `${BOOKING}_delete` : `${BOOKING}_update`, SOB_NOT_FOUND);
+      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_delete`, SOB_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_update`, SOB_NOT_FOUND);
       if (ask === 'cancel') {
         await this.sobs.cancel(ctx, uuid, reasonOf(body) ?? '');
       } else if (ask === 'revoke') {
