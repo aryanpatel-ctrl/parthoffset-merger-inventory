@@ -131,14 +131,3 @@ export const CompatController = (path = '') => applyDecorators(
 /** A success answer: { status: true, message, data } (data left out when undefined, as the current app) */
 export const oldOk = <T>(message: string, data?: T) => (data === undefined ? { status: true as const, message } : { status: true as const, message, data });
 
-/** A platform id (UUID); the screens may still hold a MongoDB id (24 hex) from an old link or bookmark */
-export const PLATFORM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * An id from the path or body as the platform's, or the current app's "not found" (404) with its words: a 24-hex
- * MongoDB id or any other text is no record here (the platform's ParseUUIDPipe would answer 400 instead)
- */
-export const platformId = (id: unknown, notFound = 'Not found'): string => {
-  if (typeof id !== 'string' || !PLATFORM_ID.test(id)) throw new CompatError(404, notFound);
-  return id;
-};

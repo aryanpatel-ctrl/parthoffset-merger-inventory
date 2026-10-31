@@ -4,7 +4,8 @@
  */
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { describe, expect, test } from 'vitest';
-import { CompatError, NO_PERMISSION, oldErrorBody, platformId } from '../../src/compat/compat-http';
+import { CompatError, NO_PERMISSION, oldErrorBody } from '../../src/compat/compat-http';
+import { LEGACY_ID, legacyId, legacyRange, movedUuid } from '../../src/compat/compat-ids';
 import { collectPages, conditionsOn, mongoIds, oldCode, oldListQuery, oldPage, oldWord, renamed, snakeCase, withMongoId } from '../../src/compat/compat-shapes';
 import { allCurrentKeys, RIGHT_PAIRS, toCurrentKeys, toPlatformRights, UNMAPPED_CURRENT_KEYS } from '../../src/compat/rights-map';
 import { DomainError } from '../../src/core/domain-error';
@@ -33,20 +34,38 @@ describe('errors in the current app\'s shape', () => {
     expect(oldErrorBody(new CompatError(409, 'Changed by someone else', { errorCode: 'ERR_3004' }))).toEqual({ httpStatus: 409, body: { status: false, message: 'Changed by someone else', errorCode: 'ERR_3004' } });
   });
 
-  test('an id that is not the platform\'s (a MongoDB id from an old link) is "not found", never a 400', () => {
-    expect(platformId('3eed1b97-1b49-4317-85b6-138c25079fcd')).toBe('3eed1b97-1b49-4317-85b6-138c25079fcd');
-    for (const bad of ['6ae5d121e65943b755e3d722', 'abc', '', undefined]) {
-      expect(() => platformId(bad, 'MR not found')).toThrow(CompatError);
-      try { platformId(bad, 'MR not found'); } catch (e) { expect(oldErrorBody(e).httpStatus).toBe(404); }
-    }
+});
+
+describe('legacy ids (compat-ids.ts): the 24-hex ids the screens keep', () => {
+  const uuid = '3eed1b97-1b49-4317-85b6-138c25079fcd';
+  test('a UUID\'s legacy id is its first 24 hex characters; anything else stays as it is', () => {
+    expect(legacyId(uuid)).toBe('3eed1b971b49431785b6138c');
+    expect(legacyId(uuid.toUpperCase())).toBe('3eed1b971b49431785b6138c');
+    expect(LEGACY_ID.test(legacyId(uuid) as string)).toBe(true);
+    for (const other of ['MR-2026-0001', '6ae5d121e65943b755e3d722', 12, null]) expect(legacyId(other)).toBe(other);
+  });
+
+  test('back: a legacy id stands for the UUIDs from <legacy>00000000 to <legacy>ffffffff, its UUID among them', () => {
+    const [low, high] = legacyRange(legacyId(uuid) as string);
+    expect([low, high]).toEqual(['3eed1b97-1b49-4317-85b6-138c00000000', '3eed1b97-1b49-4317-85b6-138cffffffff']);
+    expect(low <= uuid && uuid <= high).toBe(true);
+  });
+
+  test('a moved MongoDB record (<_id> + 00000000) answers its MongoDB id again', () => {
+    const mongo = '6ae5d121e65943b755e3d722';
+    expect(movedUuid(mongo)).toBe('6ae5d121-e659-43b7-55e3-d72200000000');
+    expect(legacyId(movedUuid(mongo))).toBe(mongo);
   });
 });
 
 describe('ids, names and lists', () => {
-  test('_id next to id, one level or deep (dates stay dates)', () => {
+  test('_id next to id, every UUID as its legacy id, one level or deep (dates and other text stay)', () => {
     const at = new Date('2026-10-31T10:00:00Z');
-    expect(withMongoId({ id: 'a', name: 'x' })).toEqual({ _id: 'a', id: 'a', name: 'x' });
-    expect(mongoIds({ id: 'a', at, lines: [{ id: 'l1', item: { id: 'i1' } }], none: null })).toEqual({ _id: 'a', id: 'a', at, lines: [{ _id: 'l1', id: 'l1', item: { _id: 'i1', id: 'i1' } }], none: null });
+    const u = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const l = (n: number) => legacyId(u(n));
+    expect(withMongoId({ id: u(1), supplierId: u(2), lineIds: [u(3)], name: 'x' })).toEqual({ _id: l(1), id: l(1), supplierId: l(2), lineIds: [l(3)], name: 'x' });
+    expect(mongoIds({ id: u(1), at, number: 'MR-2026-0001', lines: [{ id: u(2), item: { id: u(3) }, createdBy: u(4) }], none: null }))
+      .toEqual({ _id: l(1), id: l(1), at, number: 'MR-2026-0001', lines: [{ _id: l(2), id: l(2), item: { _id: l(3), id: l(3) }, createdBy: l(4) }], none: null });
   });
 
   test('renamed fields; the others stay', () => {

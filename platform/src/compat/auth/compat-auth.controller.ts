@@ -6,7 +6,9 @@ import { Auth, Public, RequirePermission, SignedIn } from '../../modules/auth/au
 import { AuthService, IMPERSONATE, Principal } from '../../modules/auth/auth.service';
 import { ImpersonationService } from '../../modules/auth/impersonation.service';
 import { PasswordsService } from '../../modules/auth/passwords.service';
-import { CompatController, CompatError, oldOk, platformId } from '../compat-http';
+import { users } from '../../db/schema';
+import { CompatController, CompatError, oldOk } from '../compat-http';
+import { legacyId, platformId } from '../compat-ids';
 import { OldUserService } from './old-user.service';
 
 const MAX_USER_NAME = 254;
@@ -83,7 +85,7 @@ export class CompatAuthController {
   @SignedIn()
   async currentUser(@Auth() who: Principal) {
     const user = await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, (ctx) => this.oldUser.build(ctx, who.userId, who));
-    return { data: { ...user, impersonatedBy: who.impersonatedBy ? { _id: who.impersonatedBy.userId, name: who.impersonatedBy.name } : undefined }, message: 'User found', status: true };
+    return { data: { ...user, impersonatedBy: who.impersonatedBy ? { _id: legacyId(who.impersonatedBy.userId), name: who.impersonatedBy.name } : undefined }, message: 'User found', status: true };
   }
 
   /**
@@ -103,15 +105,15 @@ export class CompatAuthController {
   @RequirePermission(IMPERSONATE)
   @HttpCode(200)
   async impersonate(@Req() req: Request, @Auth() who: Principal, @Param('userId') userId: string, @Body() body: { reason?: unknown }) {
-    platformId(userId, 'Target user not found');
-    const started = await this.impersonation.start(who, userId, body || {}, metaOf(req));
-    const user = await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, (ctx) => this.oldUser.build(ctx, userId));
+    const target = await this.db.forTenant(who.tenantId, (tx) => platformId(tx, users, userId, 'Target user not found'));
+    const started = await this.impersonation.start(who, target, body || {}, metaOf(req));
+    const user = await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, (ctx) => this.oldUser.build(ctx, target));
     return {
       status: true,
       message: `Impersonating ${started.user.name}`,
       token: started.token,
       user,
-      impersonatedBy: { _id: started.impersonatedBy.id, name: started.impersonatedBy.name },
+      impersonatedBy: { _id: legacyId(started.impersonatedBy.id), name: started.impersonatedBy.name },
     };
   }
 }

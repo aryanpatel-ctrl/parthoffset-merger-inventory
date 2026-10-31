@@ -3,7 +3,9 @@ import { DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../../modules/auth/auth.guard';
 import { Principal } from '../../modules/auth/auth.service';
 import { UsersService } from '../../modules/users/users.service';
-import { CompatController, oldOk, platformId } from '../compat-http';
+import { users } from '../../db/schema';
+import { CompatController, oldOk } from '../compat-http';
+import { platformId } from '../compat-ids';
 
 /**
  * The current app's POST /admin/user/:id/reset-password (backend/modules/auth/routes/user.routes.js), on the platform's
@@ -23,8 +25,8 @@ export class CompatUserController {
   @RequirePermission('user_update')
   @HttpCode(200)
   async resetPassword(@Auth() who: Principal, @Param('id') id: string) {
-    platformId(id, 'User not found');
-    const { temporaryPassword } = await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, (ctx) => this.users.setPassword(ctx, who, id, {}));
+    const { temporaryPassword } = await this.db.inContext({ tenantId: who.tenantId, userId: who.userId },
+      async (ctx) => this.users.setPassword(ctx, who, await platformId(ctx.tx, users, id, 'User not found'), {}));
     return oldOk('Password reset successfully', { newPassword: temporaryPassword });
   }
 }
