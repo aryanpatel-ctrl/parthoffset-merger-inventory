@@ -187,6 +187,32 @@ export class PoService {
     return id;
   }
 
+  /**
+   * A cancelled PO's copy as a new draft (its amendment; DirectPoService.amend checks it first): the same supplier,
+   * source, quote, terms (locked as they were), charges, lines and rates; made from the cancelled one in the document
+   * flow. Its delivery date when still ahead, else none (the buyer sets one)
+   */
+  async createCopy(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>, deliveryDate: string | null) {
+    const money = calculateDocument({
+      items: po.lines.map((l) => ({ itemId: l.itemId, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: l.quantity, uom: l.uom, quantityStock: l.quantityStock, rate: l.rate, discountPercent: l.discountPercent, gstPercent: l.gstPercent, rateLocked: l.rateLocked })),
+      discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, isInterState: po.isInterState,
+    });
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: PO, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'amended_as' } });
+    await ctx.tx.insert(purchaseOrders).values({
+      id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, supplierId: po.supplierId, source: po.source, reviewId: po.reviewId, rfqId: po.rfqId,
+      sourceQuoteId: po.sourceQuoteId, sourceRef: po.sourceRef, sourceReason: po.sourceReason, paymentTerms: po.paymentTerms, termsLocked: po.termsLocked, isInterState: po.isInterState,
+      deliveryDate, modeOfTransport: po.modeOfTransport, remarks: po.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
+    });
+    await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
+      tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId ?? null, rfqLineId: m.rfqLineId ?? null, quantity: String(m.quantity), uom: m.uom,
+      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: !!(m as { rateLocked?: boolean }).rateLocked, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+    })));
+    await this.audit.record(ctx, { docType: PO, docId: id, action: 'update', changes: [{ field: 'amended from', from: null, to: po.number ?? po.label }], reason: `Amended from ${po.number ?? po.label}` });
+    return id;
+  }
+
   private moneyColumns(m: ReturnType<typeof calculateDocument>) {
     return {
       discountPercent: String(m.discountPercent), freightCharges: String(m.freightCharges), packingCharges: String(m.packingCharges), otherCharges: String(m.otherCharges),

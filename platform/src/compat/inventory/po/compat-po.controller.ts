@@ -497,9 +497,16 @@ export class CompatPoController {
     return oldOk(`${po.poNumber ?? 'The PO'} closed short`, po);
   }
 
+  /** Amend a cancelled PO: a new draft copied from it (the platform's amend), answered as the new one */
   @Post(':id/amend')
   @RequirePermission('purchaseOrder_create')
-  amend() { return notOnPlatform('Amending a cancelled PO is not on the platform yet: order again from the MR (RFQ or an earlier quote)'); }
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_create');
+      return this.full(ctx, await inOldWords(current, () => this.direct.amend(ctx, who, current.id)));
+    });
+    return oldOk('Amended: the new draft PO is linked to the cancelled one', po);
+  }
 
   /** Delete a draft (?reason): kept with its deletion flag, cancelled "Deleted while a draft"; gone from the screens */
   @Delete(':id')

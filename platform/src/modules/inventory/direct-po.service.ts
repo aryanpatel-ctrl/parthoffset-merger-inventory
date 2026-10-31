@@ -138,4 +138,38 @@ export class DirectPoService {
     });
     return this.pos.get(ctx, id);
   }
+
+  /**
+   * A cancelled PO amended (the current app's Amend: a new draft linked back): its copy as a new draft, every MR line
+   * it orders still within what the RFQ plan leaves to buy (its quantities went back to the MR when it was cancelled);
+   * a draft deleted is not amended. purchaseOrder_create at its plant
+   */
+  async amend(ctx: Ctx, actor: Principal | undefined, poId: string) {
+    const po = await this.pos.get(ctx, poId);
+    if (actor) assertCan(actor, 'purchaseOrder_create', { companyId: po.companyId, plantId: po.plantId }, 'make a PO');
+    if (po.status !== 'cancelled' || po.deletedAt) throw new DomainError(`${po.label} is ${po.deletedAt ? 'deleted' : po.status.replace(/_/g, ' ')}: only a cancelled PO is amended`, 422);
+    const byMr = new Map<string, Map<string, number>>();
+    for (const l of po.lines.filter((x) => x.mrLineId)) {
+      const [row] = await ctx.tx.execute<{ mr_id: string }>(sql`select mr_id from mr_lines where id = ${l.mrLineId}`).then((r) => r.rows);
+      if (!row) continue;
+      const per = byMr.get(row.mr_id) ?? new Map<string, number>();
+      per.set(l.mrLineId as string, (per.get(l.mrLineId as string) ?? 0) + l.quantityStock);
+      byMr.set(row.mr_id, per);
+    }
+    for (const [mrId, per] of byMr) {
+      await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+      const mr = await this.mrs.get(ctx, mrId);
+      const figures = await this.mrs.figures(ctx, mrId);
+      for (const [lineId, qty] of per) {
+        const line = mr.lines.find((m) => m.id === lineId);
+        const f = figures.find((x) => x.lineId === lineId)?.figures;
+        if (!line) continue;
+        const refused = overPlanRefusal({ itemName: line.itemName, mrNumber: mr.number as string, unit: line.uom, toRfq: f?.toRfq ?? 0, onOrder: f?.onOrder ?? 0, inRfq: f?.inRfq ?? 0, available: f?.available ?? 0, reservesStock: reservesStock(mr.mrType as never) }, qty);
+        if (refused) throw new DomainError(refused, 422);
+      }
+    }
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, po.companyId));
+    const ahead = po.deliveryDate && po.deliveryDate >= localToday(company.timeZone) ? po.deliveryDate : null;
+    return this.pos.get(ctx, await this.pos.createCopy(ctx, po, ahead));
+  }
 }

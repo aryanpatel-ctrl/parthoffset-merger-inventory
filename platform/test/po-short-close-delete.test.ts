@@ -109,3 +109,22 @@ describe('PO revisions (point in time)', () => {
     expect((await http().post(`/admin/purchase-orders/${draft.po.id}/revise`).set(as('nita')).send({ reason: 'not yet sent' })).body.message).toMatch(/edit the draft instead/);
   });
 });
+
+describe('PO amend', () => {
+  test('a cancelled PO amended into a new draft linked from it, within the RFQ plan; a draft or a deleted one is not amended', async () => {
+    await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
+    const { po, mr } = await s.sentPo('local');
+    const pos = app.get(PoService);
+    const amend = (id: string) => http().post(`/admin/purchase-orders/${id}/amend`).set(as('nita'));
+    expect((await amend(po.id)).body.message).toMatch(/only a cancelled PO is amended/);
+    await s.inT((ctx) => pos.cancel(ctx, po.id, 'supplier asked to re-issue'), 'nita');
+    const made = await amend(po.id);
+    expect(made.status).toBe(201);
+    expect(made.body.data).toMatchObject({ status: 'draft', source: 'rfq', supplierId: po.supplierId, termsLocked: true });
+    expect(made.body.data.lines.map((l: { quantity: number; rate: number }) => [l.quantity, l.rate])).toEqual(po.lines.map((l) => [l.quantity, l.rate]));
+    const links = (await owner.query('select relation from document_links where from_id = $1 and to_id = $2', [po.id, made.body.data.id])).rows;
+    expect(links).toEqual([{ relation: 'amended_as' }]);
+    // Ordered again: a second amendment would order beyond the RFQ plan
+    expect((await amend(po.id)).body.message).toMatch(new RegExp(`${mr.number} still needs only 0`));
+  });
+});

@@ -237,6 +237,13 @@ export class PoController {
     return ok('PO cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.cancel(ctx, id, body?.reason || ''); }));
   }
 
+  /** A cancelled PO amended: its copy as a new draft (within the RFQ plan of its MR lines) */
+  @Post(':id/amend')
+  @RequirePermission('purchaseOrder_create')
+  async amend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Amended: a new draft PO', await this.run(who, (ctx) => this.direct.amend(ctx, who, id)));
+  }
+
   /** Revise a PO the supplier has: { reason } → a revision prepared on it (sent with send) */
   @Post(':id/revise')
   @RequirePermission('purchaseOrder_send')
