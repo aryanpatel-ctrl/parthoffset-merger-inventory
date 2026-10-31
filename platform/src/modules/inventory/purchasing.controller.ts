@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { EXPORT_PAGING, pagingOf } from '../../common/paging';
@@ -235,5 +235,19 @@ export class PoController {
   @RequirePermission('purchaseOrder_update')
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('PO cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.cancel(ctx, id, body?.reason || ''); }));
+  }
+
+  /** Close short by hand (SAP delivery completed): { lines: [{ lineId, quantity (the line's unit) }], reason } */
+  @Post(':id/short-close')
+  @RequirePermission('purchaseOrder_update')
+  async shortClose(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lines?: { lineId: string; quantity: number }[]; reason?: string }) {
+    return ok('PO closed short', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.shortClose(ctx, id, body || {}); }));
+  }
+
+  /** A draft deleted: kept with its deletion flag, cancelled "Deleted while a draft" */
+  @Delete(':id')
+  @RequirePermission('purchaseOrder_update')
+  async remove(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Draft PO deleted', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.deleteDraft(ctx, id, body?.reason); }));
   }
 }

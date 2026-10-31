@@ -432,6 +432,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   sentVia: text('sent_via'),
   // On hold (e.g. the client's payment is pending): not sent or received against until resumed; the reason stays
   // internal. Each hold and resume is in the change log
+  // A draft deleted (SAP deletion flag, S5a): kept, cancelled "Deleted while a draft", gone from the current screens
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   onHold: boolean('on_hold').notNull().default(false),
   holdReason: text('hold_reason'),
   heldAt: timestamp('held_at', { withTimezone: true }),

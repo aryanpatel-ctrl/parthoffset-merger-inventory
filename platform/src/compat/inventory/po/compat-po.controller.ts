@@ -70,6 +70,8 @@ export class CompatPoController {
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
     const po = await this.pos.get(ctx, await platformId(ctx.tx, purchaseOrders, id, NOT_FOUND));
+    // A draft deleted (its deletion flag) is not found, as in the current app
+    if (po.deletedAt) throw new CompatError(404, NOT_FOUND);
     assertCan(who, permission, { companyId: po.companyId, plantId: po.plantId }, `work on ${po.label}`);
     return po;
   }
@@ -140,7 +142,8 @@ export class CompatPoController {
   @Get()
   @RequirePermission('purchaseOrder_read')
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    const q = poListQuery(oldListQuery(query), query);
+    // Drafts deleted (their deletion flag) are not in the current app's lists
+    const q = { ...poListQuery(oldListQuery(query), query), deleted: 'exclude' };
     const page = await read(this.db, who, async (ctx) => {
       const got = await pageOf<PlatformPoRow>(query, (p, limit) => this.lists.pos(ctx, { ...q, page: String(p), limit: String(limit) }, scopeOfAny(who, ['purchaseOrder_read']), pagingOf({ page: p, limit })) as never);
       const lines = await this.linesOf(ctx, got.data.map((r) => r.id));
@@ -153,7 +156,7 @@ export class CompatPoController {
   @Get('stats')
   @RequirePermission('purchaseOrder_read')
   async stats(@Auth() who: Principal) {
-    const counts = await read(this.db, who, (ctx) => this.lists.poCounts(ctx, {}, scopeOfAny(who, ['purchaseOrder_read'])));
+    const counts = await read(this.db, who, (ctx) => this.lists.poCounts(ctx, { deleted: 'exclude' }, scopeOfAny(who, ['purchaseOrder_read'])));
     return oldOk('PO statistics retrieved successfully', oldPoStats(counts));
   }
 
@@ -450,16 +453,35 @@ export class CompatPoController {
   @RequirePermission('purchaseOrder_send')
   reopen() { return notOnPlatform('Sending a PO again unchanged after the supplier declined is not on the platform: suppliers do not confirm or decline POs there'); }
 
+  /** Close short: { lines: [{ poItemId, qty }], reason } → the platform's short close (quantities in each line's unit) */
   @Post(':id/short-close')
   @RequirePermission('purchaseOrder_update')
-  shortClose() { return notOnPlatform('Closing a PO short by hand is not on the platform yet: a PO is closed short by its purchase return (debit note or scrap)'); }
+  @HttpCode(200)
+  async shortClose(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      const lines: { lineId: string; quantity: number }[] = [];
+      for (const l of Array.isArray(body?.lines) ? (body.lines as Body[]) : []) {
+        lines.push({ lineId: await platformId(ctx.tx, poLines, l.poItemId, `A chosen line is not on ${current.label}. Reload and try again.`), quantity: Number(l.qty) });
+      }
+      return this.full(ctx, await inOldWords(current, () => this.pos.shortClose(ctx, current.id, { lines, reason: typeof body?.reason === 'string' ? body.reason : '' })));
+    });
+    return oldOk(`${po.poNumber ?? 'The PO'} closed short`, po);
+  }
 
   @Post(':id/amend')
   @RequirePermission('purchaseOrder_create')
   amend() { return notOnPlatform('Amending a cancelled PO is not on the platform yet: order again from the MR (RFQ or an earlier quote)'); }
 
+  /** Delete a draft (?reason): kept with its deletion flag, cancelled "Deleted while a draft"; gone from the screens */
   @Delete(':id')
   @RequirePermission('purchaseOrder_update')
-  remove() { return notOnPlatform('Deleting a draft PO is not on the platform: cancel it instead (its quantities can be ordered again)'); }
+  async remove(@Auth() who: Principal, @Param('id') id: string, @Query('reason') reason?: string, @Body() body?: Body) {
+    await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.deleteDraft(ctx, current.id, reason || (typeof body?.reason === 'string' ? body.reason : undefined)));
+    });
+    return oldOk('Purchase order deleted successfully');
+  }
 }
 

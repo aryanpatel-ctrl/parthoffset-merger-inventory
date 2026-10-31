@@ -166,7 +166,9 @@ describe('PO document', () => {
       expect((await post(`${P}/${id}/${action}`, { reason: 'a reason long enough' })).status).toBe(400);
     }
     expect((await post(`${P}/${id}/amend`)).status).toBe(400);
-    expect((await http().delete(`${P}/${id}`).set(as('nita'))).body.message).toMatch(/cancel it instead/);
+    // A draft is deleted (kept with its deletion flag): gone from the screens
+    expect((await http().delete(`${P}/${id}?reason=made twice`).set(as('nita'))).body.message).toBe('Purchase order deleted successfully');
+    expect((await get(`${P}/${id}`)).status).toBe(404);
     expect((await post(`${P}/from-old-quote`, {})).body.message).toBe('Choose the re-order MR and the quotation');
     expect((await get('/compat/admin/inventory/supplier-terms/contracts?contractStatus=active')).body.data).toEqual([]);
     expect((await get('/compat/admin/inventory/supplier-terms/items')).body.data).toEqual([]);

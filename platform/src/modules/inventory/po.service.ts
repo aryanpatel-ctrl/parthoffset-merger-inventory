@@ -346,6 +346,62 @@ export class PoService {
   }
 
   /**
+   * Closed short by hand (SAP "delivery completed", the current app's Close short): a partly received PO's open
+   * quantity of the lines chosen stops being expected, with the reason (5 characters at least); quantities in each
+   * line's own unit, never more than is still due less what open GRNs are receiving. What is closed is no longer on
+   * order: the MR may buy it again
+   */
+  async shortClose(ctx: Ctx, poId: string, input: { lines?: { lineId: string; quantity: number }[]; reason?: string }) {
+    const reason = String(input.reason ?? '').trim();
+    if (reason.length < 5) throw new DomainError('Give the reason for closing short (at least 5 characters)', 422);
+    const lines = Array.isArray(input.lines) ? input.lines : [];
+    if (!lines.length) throw new DomainError('Choose at least one line to close short', 422);
+    const po = await this.lock(ctx, poId);
+    if (po.status !== 'partially_received') {
+      throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}; only a partially received PO can be closed short${po.status === 'sent' ? ' (a PO that received nothing is cancelled instead)' : ''}.`, 422);
+    }
+    // What open GRNs (a draft or at QC) of this PO are receiving, per line, in stock units
+    const inGrns = await ctx.tx.execute<{ po_line_id: string; qty: string }>(sql`
+      select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
+      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc') group by gl.po_line_id`);
+    const open = new Map(inGrns.rows.map((r) => [r.po_line_id, Number(r.qty)]));
+    const seen = new Set<string>();
+    const stock = [];
+    for (const c of lines) {
+      const line = po.lines.find((l) => l.id === c.lineId);
+      if (!line) throw new DomainError(`A chosen line is not on ${po.label}. Reload and try again.`, 422);
+      if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is chosen twice`, 422);
+      seen.add(line.id);
+      if (!(typeof c.quantity === 'number' && Number.isFinite(c.quantity) && c.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to close must be more than 0`, 422);
+      const perUnit = line.quantity > 0 ? line.quantityStock / line.quantity : 1;
+      const dueStock = Math.max(0, line.quantityStock - line.receivedStock - line.closedShortStock);
+      const closableStock = Math.max(0, dueStock - (open.get(line.id) ?? 0));
+      const asked = roundTo(c.quantity * perUnit, 3);
+      if (asked > closableStock + 1e-6) {
+        const parts = [`${roundTo(dueStock / perUnit, 3)} ${line.uom} open`];
+        if (open.get(line.id)) parts.push(`${roundTo((open.get(line.id) as number) / perUnit, 3)} ${line.uom} in GRNs not done`);
+        throw new DomainError(`"${line.itemName}": only ${roundTo(closableStock / perUnit, 3)} ${line.uom} can be closed short (${parts.join(', ')}).`, 422);
+      }
+      stock.push({ lineId: line.id, quantity: asked });
+    }
+    return this.closeShort(ctx, poId, stock, `Closed short: ${reason}`);
+  }
+
+  /**
+   * A draft deleted (SAP deletion flag, the current app's Delete on a draft PO): kept, cancelled "Deleted while a
+   * draft", flagged deleted with its change document (the reason given, if any); its quantities may be ordered again
+   */
+  async deleteDraft(ctx: Ctx, poId: string, reason?: string) {
+    const po = await this.lock(ctx, poId);
+    if (po.status !== 'draft') throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a draft PO is deleted (cancel it instead)`, 422);
+    await this.cancel(ctx, poId, 'Deleted while a draft');
+    const at = new Date();
+    await ctx.tx.update(purchaseOrders).set({ deletedAt: at, deletedBy: ctx.userId, updatedAt: at }).where(eq(purchaseOrders.id, poId));
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'delete', changes: [{ field: 'deletedAt', from: null, to: at.toISOString() }], reason: reason?.trim() || 'Deleted while a draft' });
+    return this.get(ctx, poId);
+  }
+
+  /**
    * The PO locked for receiving (GRNs, QC, returns of one PO are checked and saved one at a time: a second request
    * waits for the first to commit, then sees its quantities)
    */
@@ -405,7 +461,7 @@ export class PoService {
     const lines = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom }).from(poLines)
       .innerJoin(items, eq(items.id, poLines.itemId)).where(eq(poLines.poId, poId)).orderBy(asc(poLines.lineNo));
     return {
-      id: h.id, number: doc.number, label: doc.label, status: doc.status, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
+      id: h.id, number: doc.number, label: doc.label, status: doc.status, deletedAt: h.deletedAt, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
       source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, sourceQuoteId: h.sourceQuoteId, sourceRef: h.sourceRef, sourceReason: h.sourceReason,
       paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
       modeOfTransport: h.modeOfTransport, remarks: h.remarks, isInterState: h.isInterState, discountPercent: Number(h.discountPercent),
