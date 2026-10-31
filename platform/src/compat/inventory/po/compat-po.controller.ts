@@ -10,6 +10,7 @@ import {
 } from '../../../db/schema';
 import { PO_ORDER } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
+import { PoViewLinkService } from '../../../integration/po-view-links.service';
 import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DirectPoLineInput, DirectPoService } from '../../../modules/inventory/direct-po.service';
@@ -65,6 +66,7 @@ export class CompatPoController {
     private readonly mrs: MrService,
     private readonly items: ItemsService,
     private readonly resends: PoResendService,
+    private readonly links: PoViewLinkService,
     private readonly pdfs: DocumentPdfService,
   ) {}
 
@@ -412,9 +414,18 @@ export class CompatPoController {
     res.send(file.content);
   }
 
+  /** Copy the supplier's link: { url, supplierName, phone } (a new link: only hashes are kept, the earlier ones keep working) */
   @Get(':id/supplier-link')
   @RequirePermission('purchaseOrder_update')
-  supplierLink() { return notOnPlatform("Copying the supplier's PO link is not on the platform yet: the link goes to the supplier with the PO's email and WhatsApp message"); }
+  async supplierLink(@Auth() who: Principal, @Param('id') id: string) {
+    const data = await run(this.db, who, async (ctx) => {
+      const po = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      const [s] = await ctx.tx.select({ phone: suppliers.phone, contactPhone: suppliers.contactPhone }).from(suppliers).where(eq(suppliers.id, po.supplierId));
+      const link = await inOldWords(po, () => this.links.copyLink(ctx, po.id));
+      return { url: link.url, supplierName: link.supplierName, phone: s?.contactPhone || s?.phone || '' };
+    });
+    return oldOk('Supplier link', data);
+  }
 
   /**
    * Submit: the current app's step before sending (approval, auto below its threshold). The platform has no PO approval:

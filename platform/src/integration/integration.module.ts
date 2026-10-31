@@ -10,7 +10,7 @@ import { FilesController } from './files/files.controller';
 import { FilesService } from './files/files.service';
 import { INTEGRATION_SETTINGS } from './integration-settings';
 import { MAIL_TRANSPORT, mailTransportFor } from './mail/mail-transport';
-import { MessagesController, PublicPoController } from './messaging/messages.controller';
+import { MessagesController, PoSupplierLinkController, PublicPoController } from './messaging/messages.controller';
 import { NotificationPlanner } from './messaging/notification-planner';
 import { MESSAGE_DELIVER, OutboundService } from './messaging/outbound.service';
 import { PoResendService } from './messaging/po-resend.service';
@@ -29,7 +29,7 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
  */
 @Module({
   imports: [InventoryModule, ArtworkModule],
-  controllers: [MessagesController, PublicPoController, FilesController, WhatsAppWebhookController],
+  controllers: [MessagesController, PublicPoController, PoSupplierLinkController, FilesController, WhatsAppWebhookController],
   providers: [
     { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },
     { provide: WHATSAPP_TRANSPORT, inject: [ENV], useFactory: (env: Env) => whatsAppTransportFor(env) },
@@ -38,7 +38,7 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
     WhatsAppWebhookService,
   ],
   // FilesService and PoResendService: also for the compatibility layer (src/compat: the current screens' attachments and "send again")
-  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService],
+  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService, PoViewLinkService],
 })
 export class IntegrationModule implements OnModuleInit {
   constructor(

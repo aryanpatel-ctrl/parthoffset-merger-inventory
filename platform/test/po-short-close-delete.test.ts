@@ -3,6 +3,7 @@
  * deletion flag), over the platform's own routes (purchaseOrder_update): only a partly received PO is closed short,
  * never more than is still due less what open GRNs receive, with a reason; the closed quantity is no longer on order
  * (the MR may buy it again). A deleted draft is kept, cancelled "Deleted while a draft", flagged with its change document.
+ * The supplier's link copied by the buyer: a new link for a PO sent and not finished.
  */
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
@@ -19,7 +20,7 @@ let owner: Pool;
 let s: Awaited<ReturnType<typeof buyingSetup>>;
 
 beforeAll(async () => {
-  ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme' }));
+  ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme', PUBLIC_APP_URL: 'http://localhost:3999' }));
   owner = new Pool({ connectionString: inject('ownerUrl') });
   registerTestJob(app);
 });
@@ -28,6 +29,20 @@ beforeEach(async () => { s = await buyingSetup(app, owner, http); });
 
 const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
 const grns = () => app.get(GrnService);
+
+describe('the supplier link copied by the buyer', () => {
+  test('a new working link for a sent PO; refused for a draft', async () => {
+    const draft = await s.sentPo('local', { send: false });
+    const copy = (id: string) => http().post(`/admin/purchase-orders/${id}/supplier-link`).set(as('nita'));
+    expect((await copy(draft.po.id)).body.message).toBe('Send the PO to the supplier first');
+    const { po } = await s.sentPo('mumbai');
+    const res = await copy(po.id);
+    expect(res.status).toBe(200);
+    expect(res.body.data.url).toMatch(/^http:\/\/localhost:3999\/public\/purchase-order\/acme\/[A-Za-z0-9_-]+$/);
+    const path = new URL(res.body.data.url).pathname.replace('/public/purchase-order/', '/api/public/purchase-order/');
+    expect((await http().get(path)).status).toBe(200);
+  });
+});
 
 describe('PO short close and draft delete', () => {
   test('only a partly received PO is closed short, up to what is still due less open GRNs; the MR may buy it again', async () => {
