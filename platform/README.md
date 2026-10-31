@@ -114,7 +114,12 @@ current form; delivery address copied; one product per order, several saved toge
 (SOB-{#}); the SOB owning the process (box style, each side's printing with checked inks and options, finishing),
 completed only when the process is said → its ArtWork (hook); nothing cancelled or reopened while a document made
 from it is open (a cancelled order can't be completed); no edits once a Job Card is open, except Update Quantity,
-whose batches add up to the new quantity and which reaches the documents made from the order (hook, event).
+whose batches add up to the new quantity and which reaches the documents made from the order (hook, event). The order
+and its SOB show the order's place of supply (owner decision 2026-10-31; display only, nothing is taxed yet):
+placeOfSupply from `core/tax/place-of-supply.ts`, the client's GST state against its company's as they stand now:
+Within the state (CGST + SGST), Another state (IGST; an SEZ unit too, "Another state (SEZ unit)") or Export, with both
+states; not known (a company without a GSTIN) said in its note, never guessed. The right orderreceivedreport_update
+reads "Edit, complete and reopen orders" in the catalogue (it also reopens an order for dispatch).
 ArtWork (design approval) built: made with its SOB's completion (A-{#} as the current app, one open per SOB, a new one
 by hand once it is cancelled); the design number and the order's figures stay the order's. NVZ ("No" alone, "Other"
 with its text), the client's design code, the designers' revisions. Sent as versions (Google Drive links, page images;
@@ -150,10 +155,22 @@ The order increase: an open card grows by ceil(extra ÷ UPS) sheets, a supplemen
 cancelling it takes the increase back.
 Process steps built (owner decisions of 2026-10-30): the current app's five Process Approval screens as one document
 (PS-{YYYY}-{####}): printing plate (the sheet's colours, its plates, extra plates with their reasons, the machine's
-plate size), coating plate (only with a coating that needs one), die drawing (reference, revisions), one per sheet;
-foils and emboss, one per ArtWork on the sheet that has them. Made from the Job Sheet per kind, one open per sheet,
-kind and ArtWork, linked from the sheet; a sheet edit never revives or rewrites a cancelled step (an ArtWork taken off
-cancels its open ones). Sent to a supplier with the tooling role and / or typed emails, only when each has an email,
+plate size), coating plate (only with a coating that needs one), die drawing (reference, revisions, its type: auto,
+the default, or manual, as the current app's die drawing; set on create, drawingType, and edit, details.drawingType;
+on its page, its list and the report's Type), one per sheet; foils and emboss, one per ArtWork on the sheet that has
+them. Made from the Job Sheet per kind, one open per sheet, kind and ArtWork, linked from the sheet; a sheet edit never
+revives or rewrites a cancelled step (an ArtWork taken off cancels its open ones). A step of the whole sheet names only
+the artworks on it that need its kind (their SOBs and orders: a die drawing only the die-cut ones), on its page, in
+every round sent, its event and its list (artworkNumbers, sobNumbers, orderNumbers, reference ids, PO numbers,
+products; owner decision 2026-10-31). The foils and emboss team (owner decisions 2026-10-31, as the current app) saves
+a step as a draft without sending it (PATCH … { draft: true }: status draft, plate status Not Sent; open, so sent,
+reused or cancelled from there) and sets its mode before it is sent: foils front and back (details.front.mode /
+details.back.mode, only a side with foils), emboss one (details.mode), new or repeat. Repeat is the block made before
+being reused: a repeat is not sent (refused, saying to choose the block or set it new), its page names the block it
+would reuse when one is registered for its product or design number at its UPS (toolToReuse, or why none), the reuse
+makes it repeat and a new block after all new again; a repeat order's step that finds its block is made repeat. A Job
+Sheet save keeps the team's draft, entries and modes (as the current app's fix ff92fba9). Steps saved before read as
+new and auto. Sent to a supplier with the tooling role and / or typed emails, only when each has an email,
 with the file (a plate's or die drawing's a CDR or PDF), as rounds kept as sent; one hashed tracking link per
 recipient for the company's days (setting process_steps.link_valid_days), the earlier ones withdrawn; the links go to
 the mailer in business events (PS.send_link, PS.response, PS.designer_action). The vendor answers on the public page
@@ -317,12 +334,15 @@ once per company, whatever its case, while not cancelled; date, vehicle, LR, e-w
 against orders of one client and plant, per batch for an order in batches; the flow is order → dispatch. A draft is
 edited as a whole (not its plant); dispatched (or dispatched at once, the current app's single save), each line keeps
 the figures it was checked on (ordered, produced, dispatched before, balance, Open / Partial / Completed / Completed
-(Extra)), checked with its orders locked: nothing for an order (batch) fully dispatched, more than ordered only within
-what its Job Cards (not cancelled) produce. An order fully dispatched is closed (sales closes it: no edit, no cancel,
+(Extra)), checked with its orders locked: never more than its Job Cards (not cancelled) produce, more than ordered
+within it. An order fully dispatched is closed (sales closes it: no edit, no cancel,
 no more dispatch) and opened again when a dispatch of it is cancelled or its quantity grows, or by hand ("Reopen for
 dispatch", POST /admin/orders-received/:id/reopen-for-dispatch: orderreceivedreport_update for its plant and a reason
 of 5 characters or more, in its change log, event OR.reopen_dispatch; so it may go on a new Job Sheet, owner decision
-2026-10-31; a dispatch still takes only what is left of it); Update Quantity never goes
+2026-10-31). A reopened order (or any complete one, per batch too) may take more than it ordered, up to what its Job
+Cards produced (the over-delivery limit, as SAP's over-delivery tolerance; owner decision 2026-10-31): the line is
+Completed (Extra), its balance what went beyond, and the order closes again once it went; nothing more produced than
+went, refused saying so; a closed order takes nothing until it is reopened ("reopen it for dispatch first"). Update Quantity never goes
 below what went, and a batch on a dispatch is never taken off. Once dispatched only the transport details change (a
 whole-document save that changes nothing else is taken); cancelled with a reason (the current app's delete). The
 orders that can go now and one order's dispatch status (ordered, produced, dispatched, pending, per batch) are read
@@ -334,7 +354,7 @@ the form does; delivered at the office unless said), typed or filled from a disp
 read-only); their print data (each box's quantity and packing, 95 × 67 mm, 8 to an A4 page) is what the PDF renders.
 The dashboard (dashboard_read) counts in the database, in read-only transactions: /admin/dashboard/summary (the order
 flow's pending and total per stage, orders per day, categories, order modes, top clients, the ArtWork split, process
-steps per kind, MRs waiting for review, RFQs, POs open / overdue / on hold, GRNs in QC, low stock, adjustments waiting
+steps per kind (drafts on their own row), MRs waiting for review, RFQs, POs open / overdue / on hold, GRNs in QC, low stock, adjustments waiting
 and orders ready to dispatch), and the current app's summary-counts, chart-stats and process-approval-stats in its
 shapes over the same figures (its dashboard page reads these; none of its sample figures); each within the plants the
 caller may read that document in, left out (null) without the right. Notifications: a per-user inbox fed from
