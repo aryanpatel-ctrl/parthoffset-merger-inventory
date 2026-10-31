@@ -1,0 +1,121 @@
+import { Injectable } from '@nestjs/common';
+import { eq, inArray } from 'drizzle-orm';
+import { AuditService } from '../../../core/audit/audit.service';
+import { DocumentService } from '../../../core/documents/documents.service';
+import type { Ctx } from '../../../db/db.service';
+import { grnInspectionLines, grnInspections, grnLines, grns, items, purchaseReturnLines, storageLocations } from '../../../db/schema';
+import { DebitNoteService } from '../../../modules/inventory/debit-note.service';
+import { toReturn } from '../../../modules/inventory/domain/return-rules';
+import { GrnService } from '../../../modules/inventory/grn.service';
+import { PoService } from '../../../modules/inventory/po.service';
+import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
+import { itemRows, people, supplierRefs } from '../shared';
+import { factorOf, Grn, HistoryRow, oldDebitNote, oldGrn, oldReturn, Pr, round6 } from './old-receiving';
+
+/**
+ * Reads a receiving document and what its current-app shape needs besides it (the PO, the people and supplier as
+ * populated refs, the item types, the return a QC made, the landed rates for the stock value, the record times): the
+ * platform's services and plain lookups only, in the caller's transaction
+ */
+@Injectable()
+export class ReceivingReader {
+  constructor(
+    private readonly grns: GrnService,
+    private readonly pos: PoService,
+    private readonly returns: PurchaseReturnService,
+    private readonly debitNotes: DebitNoteService,
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+  ) {}
+
+  history(ctx: Ctx, docId: string): Promise<HistoryRow[]> {
+    return this.audit.history(ctx, docId) as Promise<HistoryRow[]>;
+  }
+
+  /** The GRN as the current app's GET /grn/:id (and the platform GRN, for the caller's checks) */
+  async grn(ctx: Ctx, grnId: string, got?: Grn) {
+    const grn = got ?? await this.grns.get(ctx, grnId);
+    const po = await this.pos.get(ctx, grn.poId);
+    const [times] = await ctx.tx.select({ createdAt: grns.createdAt, updatedAt: grns.updatedAt }).from(grns).where(eq(grns.id, grnId));
+    const [qc] = await ctx.tx.select({ at: grnInspections.createdAt }).from(grnInspections).where(eq(grnInspections.grnId, grnId)).limit(1);
+    const [loc] = await ctx.tx.select({ code: storageLocations.code }).from(storageLocations).where(eq(storageLocations.id, grn.storageLocationId));
+    const pr = grn.status === 'qc_done' ? await this.returns.ofGrn(ctx, grnId) : null;
+    const landed = grn.status === 'qc_done' ? await this.pos.landedRates(ctx, po) : null;
+    const cancelReason = grn.status === 'cancelled' ? ([...await this.history(ctx, grnId)].reverse().find((h) => h.action === 'cancel')?.reason ?? null) : null;
+    const types = await itemRows(ctx, grn.lines.map((l) => l.itemId));
+    const old = oldGrn(grn, {
+      po, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])), people: await people(ctx, [grn.createdBy, grn.sentToQcBy, grn.inspection?.inspectedBy]),
+      supplier: (await supplierRefs(ctx, [grn.supplierId])).get(grn.supplierId) ?? null, location: { code: loc?.code ?? null }, pr, landed,
+      createdAt: times?.createdAt ?? null, updatedAt: times?.updatedAt ?? null, qcAt: qc?.at ?? null, cancelReason,
+    });
+    return { grn, po, pr, old };
+  }
+
+  /** The lines of the GRN list's rows (count, quantities in the PO's unit, the QC result): one query for the page */
+  async grnRowItems(ctx: Ctx, grnIds: string[]) {
+    const out = new Map<string, Record<string, unknown>[]>();
+    if (!grnIds.length) return out;
+    const rows = await ctx.tx.select({ l: grnLines, itemName: items.name, itemType: items.itemType, qc: grnInspectionLines }).from(grnLines)
+      .innerJoin(items, eq(items.id, grnLines.itemId)).leftJoin(grnInspectionLines, eq(grnInspectionLines.grnLineId, grnLines.id))
+      .where(inArray(grnLines.grnId, grnIds)).orderBy(grnLines.grnId, grnLines.lineNo);
+    for (const { l, itemName, itemType, qc } of rows) {
+      const f = factorOf({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock) });
+      const list = out.get(l.grnId) ?? [];
+      list.push({
+        _id: l.id, itemName, itemType, unit: l.uom, receivedQty: Number(l.quantity), acceptedQty: qc ? round6(Number(qc.acceptedStock) / f) : Number(l.quantity),
+        rejectedQty: qc ? round6(Number(qc.rejectedStock) / f) : 0, batchNumber: l.supplierBatch || null, expiryDate: l.expiryDate,
+      });
+      out.set(l.grnId, list);
+    }
+    return out;
+  }
+
+  /** The purchase return list rows' lines: what is still to go back, in the GRN line's unit */
+  async returnRowItems(ctx: Ctx, returnIds: string[]) {
+    const out = new Map<string, Record<string, unknown>[]>();
+    if (!returnIds.length) return out;
+    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, quantity: grnLines.quantity, receivedStock: grnLines.receivedStock, uom: grnLines.uom }).from(purchaseReturnLines)
+      .innerJoin(items, eq(items.id, purchaseReturnLines.itemId)).innerJoin(grnLines, eq(grnLines.id, purchaseReturnLines.grnLineId))
+      .where(inArray(purchaseReturnLines.returnId, returnIds)).orderBy(purchaseReturnLines.returnId, purchaseReturnLines.lineNo);
+    for (const r of rows) {
+      const f = factorOf({ quantity: Number(r.quantity), receivedStock: Number(r.receivedStock) });
+      const state = {
+        rejected: Number(r.l.rejectedStock), kept: Number(r.l.keptStock), retestOpen: Number(r.l.retestStock), retestPassed: Number(r.l.retestPassedStock),
+        scrapped: Number(r.l.scrappedStock), returned: Number(r.l.returnedStock), debited: Number(r.l.debitedStock),
+      };
+      const list = out.get(r.l.returnId) ?? [];
+      list.push({ _id: r.l.id, itemName: r.itemName, unit: r.uom, rejectedQty: round6(state.rejected / f), returnQty: round6(toReturn(state) / f) });
+      out.set(r.l.returnId, list);
+    }
+    return out;
+  }
+
+  /** The re-order MR a return's debit note raised (its document flow), if any */
+  private async reorderOf(ctx: Ctx, prId: string) {
+    const flow = await this.docs.flow(ctx, prId);
+    const mr = flow.find((f) => f.docType === 'MR');
+    return mr ? { id: mr.id, number: mr.label, status: mr.status } : null;
+  }
+
+  /** The purchase return as the current app's GET /purchase-return/:id/full */
+  async pr(ctx: Ctx, prId: string, got?: Pr) {
+    const pr = got ?? await this.returns.get(ctx, prId);
+    const [grn, po, dn] = [await this.grns.get(ctx, pr.grnId), await this.pos.get(ctx, pr.poId), pr.debitNoteId ? await this.debitNotes.get(ctx, pr.debitNoteId) : null];
+    const charges = pr.decision ? null : await this.returns.debitNoteCharges(ctx, prId);
+    const types = await itemRows(ctx, pr.lines.map((l) => l.itemId));
+    const old = oldReturn(pr, {
+      grn, po, dn, reorderMr: pr.debitNoteId ? await this.reorderOf(ctx, prId) : null, people: await people(ctx, [pr.createdBy, pr.sentBy, pr.decisionBy]),
+      supplier: (await supplierRefs(ctx, [pr.supplierId])).get(pr.supplierId) ?? null, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])),
+      charges: charges ? { amount: charges.amount, gstPercent: charges.gstPercent } : null,
+    });
+    return { pr, grn, old };
+  }
+
+  /** The debit note as the current app's GET /debit-note/:id */
+  async dn(ctx: Ctx, dnId: string) {
+    const dn = await this.debitNotes.get(ctx, dnId);
+    const pr = await this.returns.get(ctx, dn.returnId);
+    const grn = await this.grns.get(ctx, pr.grnId);
+    return { dn, old: oldDebitNote(dn, { pr, grn, people: await people(ctx, [dn.createdBy, dn.settledBy]) }) };
+  }
+}

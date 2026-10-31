@@ -1,0 +1,280 @@
+import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { parsePaging } from '../../../common/paging';
+import { assertCan, Principal } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import { Ctx, DbService } from '../../../db/db.service';
+import { grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { roundTo } from '../../../modules/inventory/domain/movement-types';
+import { GrnInput, GrnService } from '../../../modules/inventory/grn.service';
+import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
+import { PoService } from '../../../modules/inventory/po.service';
+import { UNITS } from '../../../modules/masters/domain/units';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
+import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
+import { dayOf, idIn, pageOf, read, refId, run } from '../shared';
+import { emptyPage, Grn, GRN_STATUS_IN, GRN_STATUS_OLD, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
+import { ReceivingReader } from './receiving-reader';
+
+const READ = 'grn_read';
+const CREATE = 'grn_create';
+const QC = 'grn_qc';
+type Body = Record<string, unknown>;
+type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown };
+type OldQcLine = { itemIndex?: unknown; acceptedQty?: unknown; rejectedQty?: unknown; rejectionReasonCode?: unknown; rejectionReason?: unknown; qcRemarks?: unknown };
+
+const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
+const text = (v: unknown) => (typeof v === 'string' ? v : v === null ? null : undefined);
+const has = (b: Body, k: string) => Object.prototype.hasOwnProperty.call(b, k);
+const statusWords = (s: string) => (GRN_STATUS_OLD[s] ?? s).replace(/_/g, ' ');
+
+/** A platform refusal in the current app's words (the item named, quantities in the PO's unit); its code kept */
+const reworded = (error: unknown, context: Parameters<typeof oldGrnMessage>[1]) => {
+  if (error instanceof DomainError) return new CompatError(error.httpStatus === 422 || error.httpStatus === 409 ? 400 : error.httpStatus, oldGrnMessage(error.message, context));
+  return error;
+};
+const poLinesContext = (po: Po, lineIds: string[]) => ({
+  lines: lineIds.map((id) => po.lines.find((l) => l.id === id)).filter((l): l is Po['lines'][number] => !!l).map((l) => ({
+    itemName: l.itemName, uom: l.uom, factor: l.quantity > 0 ? l.quantityStock / l.quantity : 1, ordered: l.quantity, receivedStock: l.receivedStock, closedShortStock: l.closedShortStock,
+  })),
+});
+
+/**
+ * GRNs and the Quality Check list / page, as the current app's /admin/inventory/grn routes, on the platform's GRN
+ * service. A GRN line is a PO line (poItemIndex: its place on the PO; poItemId: its id); the platform's GRN puts all
+ * its goods in one storage location (the lines' storageLocation, else receivingWarehouse). The platform posts the
+ * accepted goods when the QC is recorded (complete-qc): a GRN goes draft → pending_qc → posted, never "QC done, not
+ * posted"; POST /:id/post answers the GRN as it stands once its QC is done (its goods are in stock: never posted
+ * twice). Not on the platform (400): skip QC, reset QC, amend a cancelled GRN, gate entries on a GRN, restoring a
+ * cancelled GRN (Cancelled Records' PUT). Kept by the platform's GRN: receipt / challan date, challan number, vehicle,
+ * LR number, remarks, per line the quantity, challan quantity and variance, batch and expiry; the current form's
+ * transporter, driver, supplier invoice, lot number and packages are not kept.
+ */
+@CompatController('inventory/grn')
+export class CompatGrnController {
+  constructor(
+    private readonly db: DbService,
+    private readonly grns: GrnService,
+    private readonly pos: PoService,
+    private readonly lists: InventoryListsService,
+    private readonly reader: ReceivingReader,
+  ) {}
+
+  /** The GRN and Quality Check lists' button counts: { total, byStatus, retestPending, sentToQc } */
+  @Get('counts')
+  @RequirePermission(READ)
+  async counts(@Auth() who: Principal) {
+    return oldOk('GRN counts', await read(this.db, who, async (ctx) => {
+      const scope = scopeOfAny(who, [READ]);
+      return oldGrnCounts(await this.lists.grnCounts(ctx, {}, scope), await this.lists.grnCounts(ctx, { inQc: 'true' }, scope));
+    }));
+  }
+
+  /**
+   * The GRN list and the Quality Check list (the same endpoint): the filter's grnStatus ($in / eq), its
+   * qcSubmittedAt (sent to QC: the Quality Check list), retestPending (the Retest button), purchaseOrder and supplier
+   * (eq), search; other conditions are not read. Rows: the platform's list order (latest receipt first)
+   */
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const q = oldListQuery(query);
+    const filterText = JSON.stringify(q.filter ?? {});
+    const st = conditionsOn(q.filter, 'grnStatus');
+    let statuses = platformStatuses(st.in ?? (st.eq !== undefined ? [st.eq] : undefined), GRN_STATUS_IN);
+    if (/"retestPending":true/.test(filterText)) statuses = ['retest'];
+    if (statuses && !statuses.length) return oldOk('GRNs retrieved successfully', emptyPage(q.page, q.limit));
+    return oldOk('GRNs retrieved successfully', await read(this.db, who, async (ctx) => {
+      const po = refId(conditionsOn(q.filter, 'purchaseOrder').eq);
+      const supplier = refId(conditionsOn(q.filter, 'supplier').eq);
+      const platformQuery = {
+        q: q.search || undefined, status: statuses?.join(','), inQc: /qcSubmittedAt/.test(filterText) ? 'true' : undefined,
+        poId: po ? await idIn(ctx.tx, purchaseOrders, po, 'Purchase Order not found') : undefined,
+        supplierId: supplier ? await idIn(ctx.tx, suppliers, supplier, 'Supplier not found') : undefined,
+      };
+      const scope = scopeOfAny(who, [READ]);
+      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.lists.grns(ctx, platformQuery, scope, parsePaging({ page: p, limit })));
+      const lines = await this.reader.grnRowItems(ctx, page.data.map((r) => r.id));
+      return mongoIds(oldPage(page, (r) => oldGrnRow(r as Record<string, unknown>, lines.get(r.id) ?? [])));
+    }));
+  }
+
+  @Get(':id')
+  @RequirePermission(READ)
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('GRN retrieved successfully', await run(this.db, who, async (ctx) => {
+      const { grn, old } = await this.reader.grn(ctx, await idIn(ctx.tx, grns, id, 'GRN not found'));
+      assertCan(who, READ, { companyId: grn.companyId, plantId: grn.plantId }, 'see this GRN');
+      return mongoIds(old);
+    }));
+  }
+
+  /** The current form's body as the platform's GrnInput (only the fields it sent: an edit changes what it names) */
+  private async input(ctx: Ctx, body: Body, po: Po): Promise<GrnInput> {
+    if (refId(body.gateEntry)) throw new CompatError(400, 'Gate entries are not on the platform yet');
+    const out: GrnInput = { poId: po.id };
+    if (has(body, 'receiptDate')) out.receiptDate = dayOf(body.receiptDate);
+    if (has(body, 'challanNumber')) out.challanNo = text(body.challanNumber);
+    if (has(body, 'challanDate')) out.challanDate = dayOf(body.challanDate);
+    if (has(body, 'vehicleNumber')) out.vehicleNo = text(body.vehicleNumber);
+    if (has(body, 'lrNumber')) out.lrNo = text(body.lrNumber);
+    if (has(body, 'remarks')) out.remarks = text(body.remarks);
+    const lines = Array.isArray(body.items) ? (body.items as OldLine[]) : null;
+    // The lines' locations (the form's); the receiving warehouse when no line names one
+    const lineLocations = [...new Set((lines ?? []).map((l) => refId(l?.storageLocation)).filter((v): v is string => !!v))];
+    if (lineLocations.length > 1) throw new CompatError(400, 'On the platform a GRN puts all its goods in one storage location: choose the same location on every line');
+    const location = lineLocations[0] ?? refId(body.receivingWarehouse);
+    if (location) out.storageLocationId = await idIn(ctx.tx, storageLocations, location, 'Storage location not found');
+    if (lines) {
+      out.lines = lines.map((l, i) => {
+        const byId = refId(l?.poItemId);
+        const pl = byId ? po.lines.find((x) => x.id === byId || x.id.replace(/-/g, '').startsWith(byId.toLowerCase())) : po.lines[Number(l?.poItemIndex ?? i)];
+        if (!pl) throw new CompatError(400, `Line ${i + 1} is not a line of ${po.label}`);
+        return {
+          poLineId: pl.id, quantity: num(l.receivedQty) as number, challanQuantity: num(l.challanQty) ?? null, varianceReason: l.varianceReason?.code || null,
+          varianceNote: l.varianceReason?.text || null, batch: text(l.batchNumber) ?? null, expiryDate: dayOf(l.expiryDate),
+        };
+      });
+    }
+    return out;
+  }
+
+  @Post()
+  @RequirePermission(CREATE)
+  @OldStatus({ 409: 400 })
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    return oldOk('GRN created successfully', await run(this.db, who, async (ctx) => {
+      const po = await this.pos.get(ctx, await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase Order not found'));
+      const input = await this.input(ctx, body || {}, po);
+      const made = await this.grns.create(ctx, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? []).map((l) => l.poLineId))); });
+      return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
+    }));
+  }
+
+  /** A draft's receipt edited (Cancelled Records' restore of a cancelled GRN is not on the platform) */
+  @Put(':id')
+  @RequirePermission(CREATE)
+  @OldStatus({ 409: 400 })
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('GRN updated successfully', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const current = await this.grns.get(ctx, grnId);
+      if (current.status === 'cancelled' && !Array.isArray(body?.items)) throw new CompatError(400, `${current.number} is cancelled: restoring a cancelled GRN is not on the platform (make a new GRN on the PO)`);
+      const po = await this.pos.get(ctx, current.poId);
+      const input = await this.input(ctx, body || {}, po);
+      const done = await this.grns.update(ctx, grnId, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? current.lines).map((l) => l.poLineId))); });
+      return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
+    }));
+  }
+
+  /** The list's Delete (?reason): a draft only, as the current app (the platform cancels it: its number is kept) */
+  @Delete(':id')
+  @RequirePermission(CREATE)
+  @OldStatus({ 409: 400 })
+  async remove(@Auth() who: Principal, @Param('id') id: string, @Query('reason') reason?: string) {
+    return oldOk('GRN deleted successfully', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const grn = await this.grns.get(ctx, grnId);
+      if (grn.status !== 'draft') throw new CompatError(400, `Only a draft GRN can be deleted. ${grn.number} is ${statusWords(grn.status)}${grn.status === 'qc_done' ? ' and its goods are in stock' : '; cancel it instead'}.`);
+      const done = await this.grns.cancel(ctx, grnId, reason?.trim() || 'No reason provided', who);
+      return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
+    }));
+  }
+
+  @Post(':id/submit-qc')
+  @HttpCode(200)
+  @RequirePermission(CREATE)
+  @OldStatus({ 409: 400 })
+  async submitQc(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('GRN submitted for quality check', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const before = await this.grns.get(ctx, grnId);
+      const po = await this.pos.get(ctx, before.poId);
+      const { grn } = await this.grns.sendToQc(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, before.lines.map((l) => l.poLineId))); });
+      return mongoIds((await this.reader.grn(ctx, grnId, grn)).old);
+    }));
+  }
+
+  /**
+   * The inspector's result: items [{ itemIndex, acceptedQty, rejectedQty, rejectionReasonCode, rejectionReason,
+   * qcRemarks }] in the line's unit, qualityCheckNotes, qualityCheckDate. Recorded in stock units; the platform posts
+   * at once (accepted goods to stock, rejected to blocked stock and a purchase return), so it answers posted: true
+   */
+  @Post(':id/complete-qc')
+  @HttpCode(200)
+  @RequirePermission(QC)
+  @OldStatus({ 409: 400 })
+  async completeQc(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const grn = await this.grns.get(ctx, grnId);
+      const given = Array.isArray(body?.items) ? (body.items as OldQcLine[]) : [];
+      const toStock = (q: number | undefined, l: Grn['lines'][number]) => (q === undefined || Number.isNaN(q) ? undefined : roundTo(q * (l.quantity > 0 ? l.receivedStock / l.quantity : 1), UNITS[l.stockUom]?.decimals ?? 3));
+      const byLine = new Map<number, OldQcLine>(given.map((g, i) => [Number(g?.itemIndex ?? i), g]));
+      const lines = given.map((g, i) => {
+        const l = grn.lines[Number(g?.itemIndex ?? i)];
+        if (!l) throw new CompatError(400, `Line ${Number(g?.itemIndex ?? i) + 1} is not a line of ${grn.number}`);
+        return {
+          lineId: l.id, accepted: toStock(num(g.acceptedQty), l), rejected: toStock(num(g.rejectedQty), l), reason: text(g.rejectionReasonCode) ?? undefined,
+          note: text(g.rejectionReason) ?? undefined, remarks: text(g.qcRemarks) ?? undefined,
+        };
+      });
+      const context = {
+        number: grn.number, lines: grn.lines.map((l) => ({ itemName: l.itemName, uom: l.uom, factor: l.quantity > 0 ? l.receivedStock / l.quantity : 1 })),
+        qc: grn.lines.map((l, i) => ({ accepted: num(byLine.get(i)?.acceptedQty) ?? null, rejected: num(byLine.get(i)?.rejectedQty) ?? null, received: l.quantity })),
+      };
+      const done = await this.grns.recordQc(ctx, who, grnId, { inspectedOn: dayOf(body?.qualityCheckDate), notes: text(body?.qualityCheckNotes) ?? null, lines })
+        .catch((e) => { throw reworded(e, context); });
+      const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
+      return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [], posted: true }));
+    });
+  }
+
+  /** Posting is part of the QC on the platform: a GRN whose QC is done is in stock already (answered as it stands) */
+  @Post(':id/post')
+  @HttpCode(200)
+  @RequirePermission(READ)
+  async post(@Auth() who: Principal, @Param('id') id: string) {
+    return run(this.db, who, async (ctx) => {
+      const { grn, old, pr } = await this.reader.grn(ctx, await idIn(ctx.tx, grns, id, 'GRN not found'));
+      assertCan(who, READ, { companyId: grn.companyId, plantId: grn.plantId }, 'see this GRN');
+      if (grn.status === 'cancelled') throw new CompatError(400, `${grn.number} is cancelled`);
+      if (grn.status !== 'qc_done') throw new CompatError(400, `Finish the quality check of ${grn.number} first.`);
+      return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [] }));
+    });
+  }
+
+  @Post(':id/skip-qc')
+  @HttpCode(200)
+  @RequirePermission(QC)
+  skipQc() {
+    throw new CompatError(400, 'Skipping QC is not on the platform yet: every receipt is inspected (Complete QC)');
+  }
+
+  @Post(':id/reset-qc')
+  @HttpCode(200)
+  @RequirePermission(QC)
+  resetQc() {
+    throw new CompatError(400, 'Reset QC is not on the platform: the QC posts the accepted goods to stock at once, so it is final');
+  }
+
+  @Post(':id/amend')
+  @RequirePermission(CREATE)
+  amend() {
+    throw new CompatError(400, 'Amending a cancelled GRN is not on the platform yet: make a new GRN on the PO');
+  }
+
+  /** Before its QC only (the platform reverses its posting into quality inspection) */
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission(CREATE)
+  @OldStatus({ 409: 400 })
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('GRN cancelled', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const done = await this.grns.cancel(ctx, grnId, typeof body?.reason === 'string' ? body.reason : '', who);
+      return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
+    }));
+  }
+}

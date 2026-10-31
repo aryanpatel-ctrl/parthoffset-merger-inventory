@@ -1,0 +1,115 @@
+import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import type { Principal } from '../../../core/authz/authz';
+import type { Ctx } from '../../../db/db.service';
+import { DbService } from '../../../db/db.service';
+import { suppliers } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { SuppliersService } from '../../../modules/masters/suppliers.service';
+import { CompatController, oldOk } from '../../compat-http';
+import { LEGACY_ID } from '../../compat-ids';
+import { mongoIds } from '../../compat-shapes';
+import { idIn, read, run } from '../shared';
+import { byItemTypes, partyDropdown, partyPage } from './master-pages';
+import { duplicateCandidates, supplierRecords } from './masters-reader';
+import { consentWanted, findDuplicates, oldSupplier, statusChange, supplierInput, SupplierRecord } from './old-masters';
+
+type Body = Record<string, unknown>;
+
+/** A supplier as the current app answers it (the whole record, who made it populated) */
+export const supplierAnswer = async (ctx: Ctx, id: string, map: (r: SupplierRecord, createdBy: Parameters<typeof oldSupplier>[1]) => Record<string, unknown> = oldSupplier) => {
+  const [x] = await supplierRecords(ctx, [id]);
+  return map(x.record, x.createdBy);
+};
+
+/**
+ * A supplier edit as the current app's PUT /:id: the fields sent (SuppliersService.update; an edit that leaves a
+ * field out keeps it), the WhatsApp consent ticked or not, and a status sent (statusChange: the list's Cancel
+ * { status: 3, cancelReason } and the form's Inactive deactivate with the reason, a Revoke reactivates)
+ */
+export const editParty = async (ctx: Ctx, svc: SuppliersService, id: string, body: Body, fields: Record<string, unknown>) => {
+  const before = await svc.get(ctx, id);
+  if (Object.keys(fields).length) await svc.update(ctx, id, fields);
+  const consent = consentWanted(body);
+  if (consent !== undefined && consent !== (before.whatsappConsent?.given === true)) await svc.setWhatsappConsent(ctx, id, consent);
+  const change = statusChange(body);
+  if (change && change.to !== before.status) await svc.setStatus(ctx, id, change.to, change.reason ?? undefined);
+};
+
+/**
+ * The Supplier master as the current app's /admin/supplier routes (backend/modules/master/routes/supplier.routes.js),
+ * on the platform's supplier master (suppliers with the role material). Rights: the platform's supplier_read /
+ * supplier_create / supplier_update; the current app let any signed-in user read the list, /dropdown, /by-item-types,
+ * /next-code and /check-duplicates: on the platform they need supplier_read (next-code: supplier_create).
+ * Not as the current app: a supplier's code can't change; no delete (deactivated, status 0, with the reason).
+ */
+@CompatController('supplier')
+export class CompatSupplierController {
+  constructor(private readonly db: DbService, private readonly suppliers: SuppliersService) {}
+
+  @Get()
+  @RequirePermission('supplier_read')
+  async list(@Auth() who: Principal, @Query() query: Body) {
+    return oldOk('Suppliers fetched successfully', await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, query, 'material', oldSupplier)));
+  }
+
+  @Get('dropdown')
+  @RequirePermission('supplier_read')
+  async dropdown(@Auth() who: Principal, @Query() query: Body) {
+    return oldOk('Suppliers fetched for dropdown', await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, 'material', oldSupplier)));
+  }
+
+  @Get('by-item-types')
+  @RequirePermission('supplier_read')
+  async byItemTypes(@Auth() who: Principal, @Query() query: Body) {
+    return oldOk('Suppliers fetched by item types', await read(this.db, who, (ctx) => byItemTypes(ctx, this.suppliers, query, oldSupplier)));
+  }
+
+  @Get('next-code')
+  @RequirePermission('supplier_create')
+  async nextCode(@Auth() who: Principal) {
+    return oldOk('Next supplier ID generated successfully', { supplierCode: await read(this.db, who, (ctx) => this.suppliers.nextCode(ctx)) });
+  }
+
+  /** Same GSTIN on an active supplier = blocking; same PAN / similar name / phone / email = warning (old-masters.ts) */
+  @Post('check-duplicates')
+  @HttpCode(200)
+  @RequirePermission('supplier_read')
+  async checkDuplicates(@Auth() who: Principal, @Body() body: Body) {
+    const { excludeId, ...data } = body || {};
+    const result = await read(this.db, who, async (ctx) => {
+      const except = typeof excludeId === 'string' && LEGACY_ID.test(excludeId) ? excludeId.toLowerCase() : null;
+      const others = mongoIds(await duplicateCandidates(ctx, null)).filter((s) => s.id !== except);
+      return findDuplicates(data, others);
+    });
+    return oldOk('Duplicate check', result);
+  }
+
+  @Post()
+  @RequirePermission('supplier_create')
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    return oldOk('Supplier created successfully', await run(this.db, who, async (ctx) => {
+      const made = await this.suppliers.create(ctx, supplierInput(body || {}));
+      if (consentWanted(body || {}) === true) await this.suppliers.setWhatsappConsent(ctx, made.id, true);
+      return supplierAnswer(ctx, made.id);
+    }));
+  }
+
+  @Get(':id')
+  @RequirePermission('supplier_read')
+  async get(@Auth() who: Principal, @Param('id') rawId: string) {
+    return oldOk('Supplier fetched successfully', await read(this.db, who, async (ctx) => {
+      const id = await idIn(ctx.tx, suppliers, rawId, 'Supplier not found');
+      return supplierAnswer(ctx, (await this.suppliers.get(ctx, id)).id);
+    }));
+  }
+
+  @Put(':id')
+  @RequirePermission('supplier_update')
+  async update(@Auth() who: Principal, @Param('id') rawId: string, @Body() body: Body) {
+    return oldOk('Supplier updated successfully', await run(this.db, who, async (ctx) => {
+      const id = await idIn(ctx.tx, suppliers, rawId, 'Supplier not found');
+      await editParty(ctx, this.suppliers, id, body || {}, supplierInput(body || {}) as Record<string, unknown>);
+      return supplierAnswer(ctx, id);
+    }));
+  }
+}

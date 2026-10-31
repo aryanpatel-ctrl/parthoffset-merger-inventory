@@ -1,0 +1,386 @@
+import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import type { Response } from 'express';
+import { pagingOf } from '../../../common/paging';
+import { assertCan, Principal } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import { Ctx, DbService } from '../../../db/db.service';
+import {
+  changeLog, companies, documents, grns, items, materialRequisitions, mrLines, outboundMessages, poLines, purchaseOrders, quotes, suppliers,
+} from '../../../db/schema';
+import { PO_ORDER } from '../../../integration/messaging/outbound.service';
+import { PoResendService } from '../../../integration/messaging/po-resend.service';
+import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { EarlierQuotePoService } from '../../../modules/inventory/earlier-quote-po.service';
+import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
+import { localToday } from '../../../modules/inventory/domain/posting-date';
+import { overdueOf, stillDue } from '../../../modules/inventory/domain/receiving-rules';
+import { PoService } from '../../../modules/inventory/po.service';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { CompatController, CompatError, oldOk } from '../../compat-http';
+import { legacyId, platformId } from '../../compat-ids';
+import { oldListQuery } from '../../compat-shapes';
+import { dayOf, pageOf, people, person, read, run } from '../shared';
+import {
+  changedLines, LineItem, oldPo, oldPoLine, oldPoMessage, oldPoRow, oldPoStats, PlatformPoLine, PlatformPoRow, poLabelOf, poListQuery, PoExtras,
+} from './old-po';
+
+type Po = Awaited<ReturnType<PoService['get']>>;
+type Body = Record<string, unknown>;
+const NOT_FOUND = 'Purchase Order not found';
+
+/** A feature of the current app's PO the platform does not have: refused with what to do instead (docs/compat-routes.md) */
+const notOnPlatform = (text: string): never => { throw new CompatError(400, text); };
+const DIRECT_PO = 'A direct PO (without an RFQ) is not on the platform yet: a PO is made from a quotation review (Send for PO) or from an earlier quote';
+
+/** The platform's refusal in the current app's words and code (409 / 422 → 400; its own 403 / 404 kept) */
+const inOldWords = async <T>(po: { label: string; holdReason?: string | null } | undefined, work: () => Promise<T>): Promise<T> => {
+  try {
+    return await work();
+  } catch (e) {
+    if (!(e instanceof DomainError)) throw e;
+    throw new CompatError([409, 422].includes(e.httpStatus) ? 400 : e.httpStatus, oldPoMessage(e.message, po));
+  }
+};
+
+/**
+ * The current PO screens (PurchaseOrderPage, PurchaseOrderDoc, PoSupplierPanel, OldQuotesPoDialog, the GRN form's
+ * PO list) on the platform's purchase orders: PoService (draft edits, send, hold / resume, cancel, delivery reminder),
+ * PoResendService (email / WhatsApp again), DocumentPdfService (the PDF), EarlierQuotePoService (a PO from an earlier
+ * quote) and InventoryListsService (the list, its counts, the POs open for receipt). The platform makes POs only from a
+ * quotation review or an earlier quote and has no PO approval, revision, amendment, short close by the buyer or
+ * delete: those routes answer 400 with what to do instead.
+ */
+@CompatController('inventory/purchase-order')
+export class CompatPoController {
+  constructor(
+    private readonly db: DbService,
+    private readonly pos: PoService,
+    private readonly lists: InventoryListsService,
+    private readonly earlier: EarlierQuotePoService,
+    private readonly resends: PoResendService,
+    private readonly pdfs: DocumentPdfService,
+  ) {}
+
+  private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
+    const po = await this.pos.get(ctx, await platformId(ctx.tx, purchaseOrders, id, NOT_FOUND));
+    assertCan(who, permission, { companyId: po.companyId, plantId: po.plantId }, `work on ${po.label}`);
+    return po;
+  }
+
+  /** Lines as the list and the GRN form read them, for several POs at once */
+  private async linesOf(ctx: Ctx, poIds: string[]) {
+    const out = new Map<string, ReturnType<typeof oldPoLine>[]>();
+    if (!poIds.length) return out;
+    const rows = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom, itemType: items.itemType, code: items.code, hsnCode: items.hsnCode, isInterState: purchaseOrders.isInterState })
+      .from(poLines).innerJoin(items, eq(items.id, poLines.itemId)).innerJoin(purchaseOrders, eq(purchaseOrders.id, poLines.poId))
+      .where(inArray(poLines.poId, poIds)).orderBy(asc(poLines.lineNo));
+    for (const r of rows) {
+      const l = r.l;
+      const line: PlatformPoLine = {
+        id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName: r.itemName, stockUom: r.stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
+        quantityStock: Number(l.quantityStock), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
+        taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock), status: l.status,
+      };
+      out.set(l.poId, [...(out.get(l.poId) ?? []), oldPoLine(line, { itemType: r.itemType, code: r.code, hsnCode: r.hsnCode }, r.isInterState)]);
+    }
+    return out;
+  }
+
+  /** The PO in the current app's shape, with what it populates (supplier, MRs, RFQ, review, GRNs, users, messages) */
+  private async full(ctx: Ctx, po: Po) {
+    const [live] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, po.supplierId));
+    const itemIds = [...new Set(po.lines.map((l) => l.itemId))];
+    const itemList = itemIds.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType, code: items.code, hsnCode: items.hsnCode }).from(items).where(inArray(items.id, itemIds)) : [];
+    const mrLineIds = po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v);
+    const mrs = mrLineIds.length ? await ctx.tx.selectDistinct({ id: materialRequisitions.id, number: documents.number, requiredBy: materialRequisitions.requiredBy }).from(mrLines)
+      .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).innerJoin(documents, eq(documents.id, materialRequisitions.id)).where(inArray(mrLines.id, mrLineIds)) : [];
+    const docOf = async (id: string | null) => (id ? (await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, id)))[0] ?? null : null);
+    const rfq = await docOf(po.rfqId);
+    const review = await docOf(po.reviewId);
+    const grnRows = await ctx.tx.select({ id: grns.id, number: documents.number, status: documents.status }).from(grns).innerJoin(documents, eq(documents.id, grns.id))
+      .where(eq(grns.poId, po.id)).orderBy(asc(documents.createdAt));
+    const [head] = await ctx.tx.select({ createdBy: purchaseOrders.createdBy, createdAt: purchaseOrders.createdAt, updatedAt: purchaseOrders.updatedAt }).from(purchaseOrders).where(eq(purchaseOrders.id, po.id));
+    const [cancel] = po.status === 'cancelled'
+      ? await ctx.tx.select({ userId: changeLog.userId, at: changeLog.at, reason: changeLog.reason }).from(changeLog).where(and(eq(changeLog.docId, po.id), eq(changeLog.action, 'cancel'))).orderBy(desc(changeLog.at)).limit(1)
+      : [];
+    const users = await people(ctx, [head?.createdBy, po.heldBy, cancel?.userId]);
+    const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, po.companyId));
+    const messages = await ctx.tx.select({
+      channel: outboundMessages.channel, status: outboundMessages.status, recipient: outboundMessages.recipient, cc: outboundMessages.cc, sentAt: outboundMessages.sentAt,
+      lastError: outboundMessages.lastError, deliveredAt: outboundMessages.deliveredAt, readAt: outboundMessages.readAt,
+    }).from(outboundMessages).where(and(eq(outboundMessages.docId, po.id), eq(outboundMessages.purpose, PO_ORDER))).orderBy(asc(outboundMessages.createdAt));
+    const extras: PoExtras = {
+      supplier: live as unknown as Record<string, unknown>, items: new Map<string, LineItem>(itemList.map((i) => [i.id, i])),
+      mrs: mrs.map((m) => ({ id: m.id, number: m.number, requiredBy: m.requiredBy })), rfqNumber: rfq?.number ?? null,
+      review: review ? { id: review.id, number: review.number, status: review.status } : null,
+      grns: grnRows.map((g) => ({ id: g.id, number: g.number, status: g.status })),
+      createdBy: person(users, head?.createdBy), createdAt: head?.createdAt ?? null, updatedAt: head?.updatedAt ?? null, heldBy: person(users, po.heldBy),
+      cancelled: cancel ? { by: person(users, cancel.userId), at: cancel.at, reason: cancel.reason } : null,
+      overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),
+      messages,
+    };
+    return oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
+  }
+
+  /** The PO again after an action, in the current shape */
+  private async after(ctx: Ctx, poId: string) {
+    return this.full(ctx, await this.pos.get(ctx, poId));
+  }
+
+  // ------------------------------------------------------------------ lists (static routes before :id)
+
+  /** The PO list: the PO_VIEWS buttons' filter (status words, on hold), ?overdue=true, the search; as the platform list's query */
+  @Get()
+  @RequirePermission('purchaseOrder_read')
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const q = poListQuery(oldListQuery(query), query);
+    const page = await read(this.db, who, async (ctx) => {
+      const got = await pageOf<PlatformPoRow>(query, (p, limit) => this.lists.pos(ctx, { ...q, page: String(p), limit: String(limit) }, scopeOfAny(who, ['purchaseOrder_read']), pagingOf({ page: p, limit })) as never);
+      const lines = await this.linesOf(ctx, got.data.map((r) => r.id));
+      return { data: got.data.map((r) => oldPoRow(r, lines.get(r.id) ?? [])), pagination: got.pagination };
+    });
+    return oldOk('Purchase orders retrieved successfully', page);
+  }
+
+  /** The KPI cards and the list buttons' counts (the current app's getStats keys and views) */
+  @Get('stats')
+  @RequirePermission('purchaseOrder_read')
+  async stats(@Auth() who: Principal) {
+    const counts = await read(this.db, who, (ctx) => this.lists.poCounts(ctx, {}, scopeOfAny(who, ['purchaseOrder_read'])));
+    return oldOk('PO statistics retrieved successfully', oldPoStats(counts));
+  }
+
+  /** POs goods can be received against (with the supplier, not on hold), soonest due first; ?supplierId; a bare array */
+  @Get('dropdown-for-grn')
+  @RequirePermission('purchaseOrder_read')
+  async dropdownForGrn(@Auth() who: Principal, @Query('supplierId') supplierId?: string) {
+    const rows = await read(this.db, who, async (ctx) => {
+      const supplier = supplierId ? await platformId(ctx.tx, suppliers, supplierId, 'Supplier not found') : undefined;
+      const got = await pageOf<PlatformPoRow>({ page: 1, limit: 1000 }, (p, limit) => this.lists.pos(ctx, { status: 'sent,partly_received', ...(supplier ? { supplierId: supplier } : {}), page: String(p), limit: String(limit) }, scopeOfAny(who, ['purchaseOrder_read']), pagingOf({ page: p, limit })) as never);
+      const lines = await this.linesOf(ctx, got.data.map((r) => r.id));
+      return got.data
+        .sort((a, b) => String(a.deliveryDate ?? '9999').localeCompare(String(b.deliveryDate ?? '9999')))
+        .map((r) => { const row = oldPoRow(r, lines.get(r.id) ?? []) as Record<string, unknown>; return { _id: row._id, poNumber: row.poNumber, supplier: row.supplier, expectedDeliveryDate: row.expectedDeliveryDate, items: row.items, totalAmount: row.totalAmount }; });
+    });
+    return oldOk('PO dropdown retrieved successfully', rows);
+  }
+
+  @Get('prefill/:mrId')
+  @RequirePermission('purchaseOrder_create')
+  prefill() { return notOnPlatform(DIRECT_PO); }
+
+  @Post('from-mr/preview')
+  @RequirePermission('purchaseOrder_create')
+  previewFromMr() { return notOnPlatform('Create PO from the RFQ list (a draft PO without an RFQ) is not on the platform yet: send the MR lines for RFQ, or make the PO from an earlier quote'); }
+
+  @Post('from-mr')
+  @RequirePermission('purchaseOrder_create')
+  createFromMr() { return notOnPlatform('Create PO from the RFQ list (a draft PO without an RFQ) is not on the platform yet: send the MR lines for RFQ, or make the PO from an earlier quote'); }
+
+  /** Re-order from an earlier RFQ's quote: { materialRequisition, quoteId } → the platform's PO from an earlier quote ({ mrId, quoteId }) */
+  @Post('from-old-quote')
+  @RequirePermission('purchaseOrder_create')
+  async fromOldQuote(@Auth() who: Principal, @Body() body: Body) {
+    const isId = (v: unknown) => typeof v === 'string' && /^[0-9a-fA-F]{24}$|^[0-9a-f-]{36}$/i.test(v);
+    if (!isId(body?.materialRequisition) || !isId(body?.quoteId)) throw new CompatError(400, 'Choose the re-order MR and the quotation');
+    const po = await run(this.db, who, async (ctx) => {
+      const mrId = await platformId(ctx.tx, materialRequisitions, body.materialRequisition, 'Material Requisition not found');
+      const quoteId = await platformId(ctx.tx, quotes, body.quoteId, 'Quotation not found');
+      return this.full(ctx, await inOldWords(undefined, () => this.earlier.create(ctx, who, { mrId, quoteId })));
+    });
+    return oldOk('Draft PO created from the earlier quotation. It gets its PO number when submitted.', po);
+  }
+
+  @Post()
+  @RequirePermission('purchaseOrder_create')
+  create() { return notOnPlatform(DIRECT_PO); }
+
+  // ------------------------------------------------------------------ one PO
+
+  @Get(':id')
+  @RequirePermission('purchaseOrder_read')
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Purchase order retrieved successfully', await read(this.db, who, async (ctx) => this.full(ctx, await this.owned(ctx, who, id, 'purchaseOrder_read'))));
+  }
+
+  /**
+   * A draft's edits: expectedDeliveryDate, modeOfTransport, remarks, charges, a line lowered (items[] by _id, in the
+   * line's unit); the quote's payment terms, discount and rates are locked there (a change is refused). Lines are not
+   * added or removed on the platform (it orders what was awarded). { modeOfTransport } alone is fine (the tests' send)
+   */
+  @Put(':id')
+  @RequirePermission('purchaseOrder_update')
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      const { lines, added, removed } = changedLines(body?.items, current.lines, (raw) => current.lines.find((l) => l.id === raw.toLowerCase() || legacyId(l.id) === raw.toLowerCase())?.id);
+      if (added) throw new CompatError(400, `Lines can't be added to ${current.label}: it orders what was chosen on the quotation`);
+      if (removed.length) throw new CompatError(400, `"${removed[0].itemName}" can't be removed from ${current.label}: lower its quantity, or cancel the PO`);
+      const has = (k: string) => body && Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
+      const input: Record<string, unknown> = {};
+      if (has('expectedDeliveryDate')) input.deliveryDate = dayOf(body.expectedDeliveryDate);
+      if (has('modeOfTransport')) input.modeOfTransport = body.modeOfTransport || null;
+      if (has('remarks')) input.remarks = body.remarks ?? null;
+      for (const k of ['freightCharges', 'packingCharges', 'otherCharges']) if (has(k)) input[k] = Number(body[k]) || 0;
+      if (has('paymentTerms') && body.paymentTerms) input.paymentTerms = body.paymentTerms;
+      if (has('discountPercent') && body.discountPercent !== null) input.discountPercent = Number(body.discountPercent);
+      if (lines) input.lines = lines;
+      return this.full(ctx, await inOldWords(current, () => this.pos.update(ctx, current.id, input)));
+    });
+    return oldOk('Purchase order updated successfully', po);
+  }
+
+  /** Send: a draft gets its number now ({ sendVia: manual | email | whatsapp, cc }) */
+  @Post(':id/send-to-vendor')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_send')
+  async sendToVendor(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const via = typeof body?.sendVia === 'string' && body.sendVia ? body.sendVia : 'manual';
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      await inOldWords(current, () => this.pos.send(ctx, current.id, via, who, { cc: body?.cc ?? undefined }));
+      return this.after(ctx, current.id);
+    });
+    const message = via === 'manual'
+      ? 'Purchase order marked as sent. Share it with the supplier.'
+      : `${po.poNumber || 'Purchase order'} sent. The ${via === 'whatsapp' ? 'WhatsApp is' : 'email is'} going out now; the status shows on the page.`;
+    return oldOk(message, { ...po, emailResult: null, whatsappResult: null, sending: via !== 'manual' });
+  }
+
+  @Post(':id/hold')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_update')
+  async hold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.hold(ctx, current.id, String(body?.reason ?? '')));
+      return this.after(ctx, current.id);
+    });
+    return oldOk(po.sentToVendorAt ? `${poLabelOf(po.poNumber as string | null)} is on hold; the supplier is told not to dispatch it` : `${poLabelOf(po.poNumber as string | null)} is on hold`, po);
+  }
+
+  @Post(':id/resume')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_update')
+  async resume(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.resume(ctx, current.id, typeof body?.note === 'string' ? body.note : undefined));
+      return this.after(ctx, current.id);
+    });
+    return oldOk(po.sentToVendorAt ? `${poLabelOf(po.poNumber as string | null)} is resumed; the supplier is told to go ahead` : `${poLabelOf(po.poNumber as string | null)} is resumed`, po);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_update')
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.cancel(ctx, current.id, String(body?.reason ?? '').trim()));
+      return this.after(ctx, current.id);
+    });
+    return oldOk('Purchase order cancelled', po);
+  }
+
+  /** Overdue: remind the supplier the way the PO was sent (by hand: noted in its history) */
+  @Post(':id/remind-delivery')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_send')
+  async remindDelivery(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      return inOldWords(current, () => this.pos.remindDelivery(ctx, who, current.id, { note: body?.note }));
+    });
+    const message = out.noted ? 'Noted in the PO history: remind the supplier by phone (this PO was not sent by email or WhatsApp)' : 'Supplier reminded';
+    return oldOk(message, { ...out, sent: out.noted ? 0 : 1, failed: [] });
+  }
+
+  /** Email PO again ({ cc }: the last email's CC when not given); queued to go out after the commit */
+  @Post(':id/resend-email')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_send')
+  async resendEmail(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await this.resend(who, id, 'email', body?.cc);
+    return oldOk(`Purchase order emailed to ${out.to}${out.cc.length ? ` (cc: ${out.cc.join(', ')})` : ''}`, { email: out.to, cc: out.cc });
+  }
+
+  @Post(':id/resend-whatsapp')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_send')
+  async resendWhatsApp(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await this.resend(who, id, 'whatsapp', undefined);
+    const number = String(out.to || '').replace(/\D/g, '');
+    return oldOk(`Purchase order sent on WhatsApp to +${number}`, { number });
+  }
+
+  private resend(who: Principal, id: string, via: 'email' | 'whatsapp', cc: unknown) {
+    return run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      const sent = await inOldWords(current, () => this.resends.resend(ctx, who, current.id, { via, cc: cc ?? undefined }));
+      const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail, whatsapp: suppliers.whatsappNumber, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, current.supplierId));
+      const to = via === 'email' ? (current.supplierSnapshot?.email as string | undefined) ?? s?.contactEmail ?? s?.email ?? '' : s?.whatsapp ?? s?.phone ?? '';
+      return { to, cc: sent.cc };
+    });
+  }
+
+  /** The PO's PDF; ?version: the platform keeps no revisions, so only the current version (0) */
+  @Get(':id/pdf')
+  @RequirePermission('purchaseOrder_read')
+  async pdf(@Auth() who: Principal, @Param('id') id: string, @Query('version') version: string | undefined, @Res() res: Response) {
+    const file = await read(this.db, who, async (ctx) => {
+      const po = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      if (version !== undefined && version !== '') {
+        if (!Number.isInteger(Number(version))) throw new CompatError(400, 'version must be a revision number');
+        if (Number(version) !== 0) throw new CompatError(404, `${po.number || 'This PO'} has no version ${Number(version)}`);
+      }
+      return { ...(await this.pdfs.po(ctx, po.id)), number: po.number };
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.number ? `${file.number}.pdf` : file.fileName}"`);
+    res.send(file.content);
+  }
+
+  @Get(':id/supplier-link')
+  @RequirePermission('purchaseOrder_update')
+  supplierLink() { return notOnPlatform("Copying the supplier's PO link is not on the platform yet: the link goes to the supplier with the PO's email and WhatsApp message"); }
+
+  @Post(':id/submit')
+  @RequirePermission('purchaseOrder_update')
+  submit() { return notOnPlatform('Submitting a PO on its own is not on the platform: a draft PO gets its number when it is sent (Send to supplier)'); }
+
+  @Post(':id/approve')
+  @RequirePermission('purchaseOrder_update')
+  approve() { return notOnPlatform('PO approval is not on the platform: a PO is sent without an approval step'); }
+
+  @Post(':id/reject')
+  @RequirePermission('purchaseOrder_update')
+  reject() { return notOnPlatform('PO approval is not on the platform: a PO is sent without an approval step'); }
+
+  @Post(':id/revise')
+  @RequirePermission('purchaseOrder_send')
+  revise() { return notOnPlatform('Revising a sent PO is not on the platform yet: cancel it before goods are received and order again'); }
+
+  @Post(':id/discard-revision')
+  @RequirePermission('purchaseOrder_update')
+  discardRevision() { return notOnPlatform('Revising a sent PO is not on the platform yet: there is no revision to discard'); }
+
+  @Post(':id/reopen')
+  @RequirePermission('purchaseOrder_send')
+  reopen() { return notOnPlatform('Sending a PO again unchanged after the supplier declined is not on the platform: suppliers do not confirm or decline POs there'); }
+
+  @Post(':id/short-close')
+  @RequirePermission('purchaseOrder_update')
+  shortClose() { return notOnPlatform('Closing a PO short by hand is not on the platform yet: a PO is closed short by its purchase return (debit note or scrap)'); }
+
+  @Post(':id/amend')
+  @RequirePermission('purchaseOrder_create')
+  amend() { return notOnPlatform('Amending a cancelled PO is not on the platform yet: order again from the MR (RFQ or an earlier quote)'); }
+
+  @Delete(':id')
+  @RequirePermission('purchaseOrder_update')
+  remove() { return notOnPlatform('Deleting a draft PO is not on the platform: cancel it instead (its quantities can be ordered again)'); }
+}
+

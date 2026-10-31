@@ -136,12 +136,14 @@ export class QuotationReviewService {
     return this.get(ctx, reviewId);
   }
 
-  async undo(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string) {
+  /** A line's choice undone; the reviewer's remark (the current app's undo reason), if any, kept as its change document's reason */
+  async undo(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, remark?: unknown) {
+    const text = optionalText(remark, 'The remark', 1000);
     const review = await this.pending(ctx, actor, reviewId);
     const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
     if (!line || !review.awards.some((a) => a.rfqLineId === rfqLineId)) throw new DomainError('Nothing chosen on that line', 422);
     await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
-    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: 'chosen', to: null }] });
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: 'chosen', to: null }], reason: text });
     return this.get(ctx, reviewId);
   }
 
