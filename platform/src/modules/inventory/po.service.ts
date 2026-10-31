@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -9,15 +9,23 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, items, poLines, purchaseOrders, suppliers } from '../../db/schema';
+import { companies, items, outboxEvents, poLines, purchaseOrders, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
-import { poLineStatus, poReceiptAction } from './domain/receiving-rules';
+import { overdueOf, poLineStatus, poReceiptAction, stillDue, WITH_SUPPLIER } from './domain/receiving-rules';
 
 export const PO = 'PO';
+/**
+ * The supplier reminded of goods still due after the delivery date (the current app's "Remind supplier" on an overdue
+ * PO): { number, dueDate, daysLate, pending: [{ itemName, quantity, uom }], note, via }. The mailer sends it the way
+ * the PO reached the supplier
+ */
+export const PO_DELIVERY_REMINDER = 'PO.delivery_reminder';
+/** A delivery reminder by hand is refused within this time of the last one (the current app's 10 minutes for reminders) */
+export const DELIVERY_REMINDER_GAP_MS = 10 * 60 * 1000;
 /** Modes of transport, as the current app's PO */
 export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'];
 /** Settings: stock valued with the PO's charges (freight, packing, other); GST on purchases claimed back (input tax credit) */
@@ -223,6 +231,39 @@ export class PoService {
     await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'on hold', from: true, to: false }], reason: note?.trim() || null });
     await this.outbox.publish(ctx, { type: 'PO.resume', docType: PO, docId: poId, payload: { number: po.number, notifySupplier: !!po.sentAt } });
     return this.get(ctx, poId);
+  }
+
+  /**
+   * Remind the supplier of goods still due on an overdue PO (the current app's "Remind supplier", user decision
+   * 2026-10-24): only while the PO is with the supplier (sent or partly received), not on hold, past its delivery date
+   * with something still to receive, and not again within 10 minutes. It goes the way the PO was sent (event
+   * PO.delivery_reminder: email, and WhatsApp when it is on); a PO handed over by hand is only noted in its history
+   * (the buyer phones the supplier). `note`: the buyer's message to the supplier (optional)
+   */
+  async remindDelivery(ctx: Ctx, actor: Principal, poId: string, input: { note?: unknown } = {}) {
+    const po = await this.lock(ctx, poId);
+    assertCan(actor, 'purchaseOrder_send', { companyId: po.companyId, plantId: po.plantId }, `remind the supplier of ${po.label}`);
+    if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') throw new DomainError('The note to the supplier is text', 422);
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : null;
+    if (note && note.length > 500) throw new DomainError('The note to the supplier is at most 500 characters', 422);
+    if (po.onHold) throw new DomainError(`${po.label} is on hold: resume it before reminding the supplier.`, 409);
+    if (!WITH_SUPPLIER.includes(po.status)) throw new DomainError(`${po.label} is not with the supplier, so there is nothing to remind.`, 409);
+    const pending = stillDue(po.lines);
+    if (!pending.length) throw new DomainError(`Everything on ${po.label} is in: nothing to remind.`, 409);
+    const late = overdueOf(po, pending.length, await this.today(ctx, po.companyId));
+    if (!late) throw new DomainError(`${po.label} is not overdue: it is due on ${po.deliveryDate}`, 409);
+    const [last] = await ctx.tx.select({ at: outboxEvents.createdAt }).from(outboxEvents)
+      .where(and(eq(outboxEvents.type, PO_DELIVERY_REMINDER), eq(outboxEvents.docId, poId), gte(outboxEvents.createdAt, new Date(Date.now() - DELIVERY_REMINDER_GAP_MS))))
+      .orderBy(desc(outboxEvents.createdAt)).limit(1);
+    if (last) throw new DomainError('A reminder was sent a few minutes ago', 409);
+    const via = po.sentVia ?? 'manual';
+    const noted = via === 'manual';
+    await this.audit.record(ctx, {
+      docType: PO, docId: poId, action: 'update', reason: note,
+      changes: [{ field: 'delivery reminder', from: null, to: noted ? `noted: ${late.daysLate} day${late.daysLate === 1 ? '' : 's'} late, the supplier reminded by phone / in person` : `${late.daysLate} day${late.daysLate === 1 ? '' : 's'} late, sent the way the PO was sent (${via})` }],
+    });
+    await this.outbox.publish(ctx, { type: PO_DELIVERY_REMINDER, docType: PO, docId: poId, payload: { number: po.number, dueDate: late.dueDate, daysLate: late.daysLate, pending, note, via } });
+    return { po: po.label, supplierName: po.supplierName, via, noted, dueDate: late.dueDate, daysLate: late.daysLate, pending, note };
   }
 
   /**

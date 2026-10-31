@@ -47,9 +47,12 @@ export const PO_ORDER = 'po_order';
 export const RFQ_INVITATION = 'rfq_invitation';
 export const PURCHASE_RETURN = 'purchase_return';
 export const RETURN_REPLACEMENT_REMINDER = 'return_replacement_reminder';
+export const RFQ_DEADLINE_PURPOSE = 'rfq_deadline_changed';
+export const RFQ_REOPENED_PURPOSE = 'rfq_reopened';
+export const WHATSAPP_REPLY_ALERT = 'whatsapp_reply_alert';
 /** Every kind of message the mailer and WhatsApp send (a message of another purpose is refused: a programming error) */
 export const MESSAGE_PURPOSES = [
-  RFQ_INVITATION, 'rfq_reminder', 'rfq_withdrawn', 'rfq_response_alert',
+  RFQ_INVITATION, 'rfq_reminder', RFQ_DEADLINE_PURPOSE, RFQ_REOPENED_PURPOSE, 'rfq_withdrawn', 'rfq_response_alert', WHATSAPP_REPLY_ALERT,
   PO_ORDER, 'po_hold_notice', 'po_resume_notice', 'po_hold_reminder', 'po_cancel_notice', 'po_delivery_reminder',
   PURCHASE_RETURN, 'purchase_return_update', RETURN_REPLACEMENT_REMINDER, 'debit_note', 'welcome', 'password_reset',
   'artwork_link', 'artwork_reminder', 'artwork_sent_alert', 'artwork_decision_alert', 'artwork_decision_copy',
@@ -61,7 +64,7 @@ export const MESSAGE_PURPOSES = [
  */
 export const FOLLOWS: Record<string, string> = {
   po_hold_notice: PO_ORDER, po_resume_notice: PO_ORDER, po_hold_reminder: PO_ORDER, po_cancel_notice: PO_ORDER, po_delivery_reminder: PO_ORDER,
-  rfq_withdrawn: RFQ_INVITATION,
+  rfq_withdrawn: RFQ_INVITATION, [RFQ_DEADLINE_PURPOSE]: RFQ_INVITATION,
   purchase_return_update: PURCHASE_RETURN,
 };
 
@@ -276,6 +279,11 @@ export class OutboundService {
     if (row.docType === 'RFQ' && row.purpose === RFQ_INVITATION) {
       const [d] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, row.docId as string));
       if (d && ['cancelled', 'closed'].includes(d.status)) return `The RFQ was ${d.status} before the message went out`;
+    }
+    // A new deadline or a reopening tells the supplier to quote: not once the RFQ stopped taking quotes meanwhile
+    if (row.docType === 'RFQ' && (row.purpose === RFQ_DEADLINE_PURPOSE || row.purpose === RFQ_REOPENED_PURPOSE)) {
+      const [d] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, row.docId as string));
+      if (d && d.status !== 'sent') return `The RFQ is ${d.status.replace(/_/g, ' ')}: it no longer waits for quotes`;
     }
     if (row.docType === 'PO' && row.docId) {
       const [po] = await ctx.tx.select({ onHold: purchaseOrders.onHold }).from(purchaseOrders).where(eq(purchaseOrders.id, row.docId));

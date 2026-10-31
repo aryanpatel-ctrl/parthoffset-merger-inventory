@@ -220,7 +220,10 @@ advance or re-order line whose goods are received is not bought again.
 Money and RFQs built: the GST engine ported line for line from the current app and checked against it on 600 random
 documents (same rupees and paise). RFQs made from MR lines sent for RFQ (never more than still needed; the MR's "to
 RFQ" counts open RFQs, so a need is never asked twice); one set of payment terms per RFQ, copied into each quote;
-sent with suppliers, terms and a deadline; suppliers added (a new deadline when it passed), withdrawn, added back;
+sent with suppliers, terms and a deadline; the deadline changed or extended after it passed (PATCH
+/admin/rfqs/:id/deadline, rfq_send: a draft, or while it waits for quotes; a real date, today or later, not the same;
+the live links follow it); suppliers added (a new deadline when it passed, or when given; the suppliers already asked
+are told of it), withdrawn, added back;
 quotes in the unit the RFQ line asks in (never more than asked), IGST for another state, CGST + SGST for ours, GST 0%
 from a supplier that may not charge it, revisions kept, removed with a reason, declines; sent for quotation review
 (no more quotes after); cancelled RFQs give the need back.
@@ -248,7 +251,9 @@ was quoted or asked; Send for PO checks the quotes are still valid and makes one
 units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review. POs: lowered
 (never raised above the award; the rest goes back to the MR), charges edited, sent only with a delivery date and mode
 of transport, the supplier's and our details frozen at send, hold / resume with a reason, cancelled before receipt
-(the need goes back). The MR's "on order" counts open PO lines less what was received and what was closed short.
+(the need goes back). An overdue PO (with the supplier, not on hold, past its delivery date with something still to
+receive) has its supplier reminded by hand (POST /admin/purchase-orders/:id/remind-delivery, purchaseOrder_send, an
+optional note; not again within 10 minutes), noted in its history. The MR's "on order" counts open PO lines less what was received and what was closed short.
 
 GRNs, QC and purchase returns built: GRNs against a sent PO only (not a draft, cancelled or held one), their lines PO
 lines, never more than a line still has open (GRNs not yet checked count; no tolerance yet), a counted quantity that
@@ -315,7 +320,8 @@ and orders ready to dispatch), and the current app's summary-counts, chart-stats
 shapes over the same figures (its dashboard page reads these; none of its sample figures); each within the plants the
 caller may read that document in, left out (null) without the right. Notifications: a per-user inbox fed from
 business events (a client's ArtWork decision to its designer in the current app's words, with the product; a vendor
-opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; nobody to name:
+opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; a supplier's
+WhatsApp message to the RFQ's or PO's maker (the current app's words); nobody to name:
 the Super Admins), once per event; unread count, mark read and mark all read on one's own (the current app's mark all
 read marks every user's); a Super Admin, as the current app, sees everyone's, or one user's (userId / userFilter), and
 marks one of them read, but the unread count and mark all read take only their own, as for everyone, a Super Admin's
@@ -377,6 +383,7 @@ it is set up**; the tests use only the in-memory doubles and the local disk (not
 | `MAIL_ALLOWED_RECIPIENTS` | not set | Test servers: emails go only to these addresses (comma-separated). A `+tag` of one counts as it; every other to / cc is dropped; when only a cc is left it becomes the "to"; nobody left: recorded as not sent with "Not sent: no recipient is on this server's allowed list (MAIL_ALLOWED_RECIPIENTS)", never retried. Applied when a message is recorded and again just before it is sent; the dropped addresses are kept on the message. Not set: no change |
 | `WHATSAPP_ENABLED` | `false` | The switch: unless `true`, nothing reaches Meta and each message is recorded as not sent with the reason |
 | `WHATSAPP_TRANSPORT` | `disabled` | `meta` (with `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`); `memory`: tests only |
+| `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | not set | Meta's webhook (`/webhooks/whatsapp`): every delivery must be signed with the app secret (X-Hub-Signature-256); Meta's address check is answered only with the verify token. Not set: the webhook refuses everything |
 | `FILE_STORAGE` | `disabled` | `disk` (`FILE_STORAGE_DIR`) or `cloudinary` (`CLOUDINARY_*`, private raw files); `FILE_MAX_MB` (10) per file |
 | `SCHEDULER` | `false` | `true` runs the reminders every `SCHEDULER_INTERVAL_MINUTES` (60) |
 | `PUBLIC_APP_URL` | not set | Where the public pages are (the links in messages); without it a message with a link is recorded as not sent |
@@ -389,10 +396,15 @@ logo from its record and the setting `company.letterhead`), with the current app
 |---|---|---|
 | `RFQ.quote_link` | RFQ with the supplier's own quote link (`rfq_invitation`), WhatsApp `rfq_request` when it agreed | the supplier |
 | `RFQ.reminder` (`POST /admin/rfqs/:id/remind`, rfq_send; the scheduler) | reminder with the same live link (`rfq_reminder`), where it was reached; by hand, never reached: the full RFQ email | suppliers that have not answered |
+| `RFQ.deadline_changed` (`PATCH /admin/rfqs/:id/deadline`; a supplier added with a new deadline) | the new deadline with the reason and the same live link (`rfq_deadline_changed`), WhatsApp `rfq_deadline_changed` where it was reached there; never reached by email (and not by WhatsApp now): the full RFQ email | suppliers still asked (not withdrawn, not declined; one that quoted may revise), not one just added |
+| `RFQ.reopened` (the quotation review sent it back; `notifySuppliers: false`: nobody) | "Quotation Reopened", open for revision until the deadline, the live link, never the remark (`rfq_reopened`, email only: no WhatsApp template); the deadline already passed: recorded as not sent | suppliers still asked, where the RFQ was emailed, else the master's email |
 | `RFQ.supplier_withdrawn` | no quotation needed, never why (`rfq_withdrawn`) | where it was reached |
 | `RFQ.supplier_quoted` / `_declined` | alert (`rfq_response_alert`) | the buyer, `mail.alert_emails.purchase` |
+| `RFQ.whatsapp_reply` / `PO.whatsapp_reply` (the webhook: a supplier wrote to our number) | "<supplier> (<name>) wrote on WhatsApp about <RFQ / PO>: …", the current app's words (`whatsapp_reply_alert`), and the same in the inbox; nothing is sent back (no free-form replies) | the RFQ's or PO's maker (as the current app: its createdBy), `mail.alert_emails.purchase` |
+| `RFQ.whatsapp_failed` / `PO.whatsapp_failed` (the webhook: Meta could not deliver a WhatsApp-only message) | the full RFQ email with the same live link, to a supplier still to answer never emailed it; the PO by email with its PDF, never emailed, while it is sent and not on hold; once | the supplier |
 | `PO.send`, `PO.resend` (`POST /admin/purchase-orders/:id/resend`) | the PO with its PDF and CC, or WhatsApp `po_order` (the email when WhatsApp can't reach it) (`po_order`) | the supplier |
 | `PO.hold` / `PO.resume` / `PO.hold_reminder` / `PO.cancel` | `po_hold_notice` / `po_resume_notice` / `po_hold_reminder` / `po_cancel_notice` | where the PO reached it |
+| `PO.delivery_reminder` (`POST /admin/purchase-orders/:id/remind-delivery`, purchaseOrder_send: overdue only, not on hold, not within 10 minutes) | what is still to come, the days late, the buyer's note (`po_delivery_reminder`), WhatsApp `po_delivery_reminder` (no note) when it is on; a PO handed over by hand: nothing sent, noted in its history | where the PO reached it, the email with the order's CC |
 | `PR.send` (via `email`), `PR.resend` (`POST /admin/purchase-returns/:id/resend`, purchaseReturn_update) | the return notice, no link (`purchase_return`) | the supplier's email (the master's, else its contact's) |
 | `PR.reviewed` (a sent return reviewed) | the notice with what changed (`purchase_return_update`) | where the notice reached the supplier |
 | `PR.replacement_reminder` (`POST /admin/purchase-returns/:id/remind`, purchaseReturn_update) | due / overdue, no link (`return_replacement_reminder`); not sent once the return no longer waits for it | the supplier's email |
@@ -405,6 +417,17 @@ own outbox event (`MESSAGE.deliver`): one recipient never waits for another, tem
 outbox, permanent ones are not, nothing is sent twice. A purpose not in `MESSAGE_PURPOSES` is refused. The log:
 `GET /admin/messages` (messageLog_read), `GET /admin/messages/export` (Excel), `GET /admin/documents/:id/messages` (any
 document type's, for its readers).
+
+**WhatsApp webhook** (`whatsapp/whatsapp-webhook*.ts`, the current app's whatsappWebhook.routes.js; Meta's Callback URL
+`<server>/webhooks/whatsapp`, the "messages" field): `GET` answers Meta's address check (hub.mode=subscribe with
+`WHATSAPP_VERIFY_TOKEN`) with its challenge, else 403; `POST` is refused (401) unless X-Hub-Signature-256 is the
+HMAC-SHA256 of the exact bytes with `WHATSAPP_APP_SECRET` (not JSON: 400). One WhatsApp number serves every company of
+the server, so each item finds the company whose message it names: a delivery report (sent, delivered, read, failed)
+moves the matching `outbound_messages` row forward (`delivery_status`, `delivered_at`, `read_at`; never back: read
+stays read), or marks it failed with Meta's reason; a supplier's message (its text, a button's, or "[image]") goes to
+the buyer of the RFQ or PO last sent on WhatsApp to that number, once per Meta message id; an unknown number is
+ignored. Each item on its own (one failing is logged, never stops the others); the answer comes after they are
+applied.
 
 **Scheduled reminders** (`scheduler/scheduler.service.ts`, off unless `SCHEDULER=true`): the RFQ's one automatic
 reminder in the last 24 hours before its deadline (suppliers reached 12 hours or more before, not answered, no

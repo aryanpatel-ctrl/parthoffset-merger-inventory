@@ -46,6 +46,11 @@ const schema = z.object({
   WHATSAPP_API_VERSION: z.string().min(1).default('v23.0'),
   WHATSAPP_API_BASE: z.url().default('https://graph.facebook.com'),
   WHATSAPP_TEMPLATE_LANGUAGE: z.string().min(2).default('en'),
+  // Meta's webhook (POST /webhooks/whatsapp: delivery reports and suppliers' replies): every delivery is signed with the
+  // app's secret (X-Hub-Signature-256), refused without it; the verify token is what Meta's webhook settings were
+  // given (GET /webhooks/whatsapp answers its check only with it). Not set: the webhook refuses everything
+  WHATSAPP_APP_SECRET: z.string().min(1).optional(),
+  WHATSAPP_VERIFY_TOKEN: z.string().min(1).optional(),
   // Files (attachments, the letterhead logo): disabled / disk (FILE_STORAGE_DIR) / cloudinary (private raw files)
   FILE_STORAGE: z.enum(['disabled', 'disk', 'cloudinary']).default('disabled'),
   FILE_STORAGE_DIR: z.string().min(1).optional(),

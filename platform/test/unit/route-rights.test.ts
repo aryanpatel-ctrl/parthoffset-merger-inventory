@@ -1,6 +1,7 @@
 /**
  * Every route of every controller in src says who may call it, with exactly one of:
- *   @Public()                 no sign-in: login, password links, health, the public pages (the link is the key), test mode
+ *   @Public()                 no sign-in: login, password links, health, the public pages (the link is the key), Meta's
+ *                             WhatsApp webhook (its verify token and signature are the key), test mode
  *   @RequirePermission(right) a right (several: any one), then checked by the service for the record's company / plant
  *   @SignedIn()               any signed-in user, no right (the current app's 'authenticated'): your own account, your
  *                             own inboxes, the organisation structure
@@ -77,7 +78,7 @@ describe('who may call each route', () => {
     expect(routes.filter((r) => r.access.length !== 1).map((r) => `${r.file} ${r.route} ${r.method}: ${r.access.join(', ') || 'none'}`)).toEqual([]);
   });
 
-  test('without sign-in: signing in and password links, health, the public pages (the link is the key), test mode', () => {
+  test('without sign-in: signing in and password links, health, the public pages (the link is the key), Meta\'s webhook (its signature is the key), test mode', () => {
     expect(byMarker('Public')).toEqual([
       "Public() / Get(['health', 'admin/health'])",
       "Public() /__test Get('allocation')", "Public() /__test Get('session')", "Public() /__test Post('job-card')", "Public() /__test Post('reset')",
@@ -88,9 +89,10 @@ describe('who may call each route', () => {
       "Public() /api/public/purchase-order Get(':company/:token')", "Public() /api/public/purchase-order Get(':company/:token/pdf')",
       "Public() /api/public/supplier-quote Get(':company/:token')", "Public() /api/public/supplier-quote Post(':company/:token/decline')",
       "Public() /api/public/supplier-quote Post(':company/:token/quote')",
+      "Public() /webhooks/whatsapp Get()", "Public() /webhooks/whatsapp Post()",
     ].sort());
-    // Every route of a public page is public
-    expect(routes.filter((r) => r.controller.startsWith('/api/public') && r.access[0] !== 'Public()').map(named)).toEqual([]);
+    // Every route of a public page, and of a webhook, is public
+    expect(routes.filter((r) => (r.controller.startsWith('/api/public') || r.controller.startsWith('/webhooks')) && r.access[0] !== 'Public()').map(named)).toEqual([]);
   });
 
   test("signed in, no right: your own account, your own inboxes (notifications, approvals waiting for you), the organisation structure, the forms' own settings", () => {

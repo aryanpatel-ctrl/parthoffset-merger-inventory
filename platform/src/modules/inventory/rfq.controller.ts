@@ -91,10 +91,29 @@ export class RfqController {
     return ok('RFQ sent', await this.run(who, (ctx) => this.rfqs.send(ctx, id, who)));
   }
 
+  /**
+   * A supplier added (or added back) with its own quote link; newDeadline: a new deadline (needed once the old one has
+   * passed), told to the suppliers already asked unless notifyExisting is false (deadlineReason with it)
+   */
   @Post(':id/suppliers')
   @RequirePermission('rfq_send')
-  async addSupplier(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { supplierId: string; newDeadline?: string }) {
-    return ok('Supplier added', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_send'); return this.rfqs.addSupplier(ctx, id, body?.supplierId, body?.newDeadline); }));
+  async addSupplier(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { supplierId: string; newDeadline?: string; deadlineReason?: string; notifyExisting?: boolean }) {
+    return ok('Supplier added', await this.run(who, async (ctx) => {
+      await this.owned(ctx, who, id, 'rfq_send');
+      return this.rfqs.addSupplier(ctx, id, body?.supplierId, body?.newDeadline, { deadlineReason: body?.deadlineReason, notifyExisting: body?.notifyExisting });
+    }));
+  }
+
+  /**
+   * The quote deadline changed or extended (a draft, or while it waits for quotes): the suppliers still asked are told
+   * where each was reached, with their live quote link (notifySuppliers: false tells nobody)
+   */
+  @Patch(':id/deadline')
+  @RequirePermission('rfq_send')
+  async changeDeadline(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { quoteDeadline?: string; reason?: string; notifySuppliers?: boolean }) {
+    const out = await this.run(who, (ctx) => this.rfqs.changeDeadline(ctx, id, body || {}, who));
+    const n = out.notified.length;
+    return ok(n ? `Deadline updated; ${n} supplier${n === 1 ? '' : 's'} to be informed` : 'Deadline updated.', out);
   }
 
   /** The supplier's quote link sent again: a new one, the earlier one stopped */

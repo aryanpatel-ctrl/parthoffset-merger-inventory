@@ -18,21 +18,24 @@ import { RfqReminderService } from './messaging/rfq-reminders.service';
 import { DocumentPdfService } from './pdf/document-pdf.service';
 import { PoViewLinkService } from './po-view-links.service';
 import { SchedulerService } from './scheduler/scheduler.service';
+import { WhatsAppWebhookController } from './whatsapp/whatsapp-webhook.controller';
+import { WhatsAppWebhookService } from './whatsapp/whatsapp-webhook.service';
 import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-transport';
 
 /**
- * The outside world (the integration layer): the mailer and WhatsApp from business events, the documents' PDFs, the
- * supplier's PO page. Every adapter is chosen by the environment and off until it is set up. It reacts to other
+ * The outside world (the integration layer): the mailer and WhatsApp from business events, Meta's WhatsApp webhook
+ * (delivery reports, suppliers' replies), the documents' PDFs, the supplier's PO page. Every adapter is chosen by the environment and off until it is set up. It reacts to other
  * modules' events and reads their records; it writes only its own.
  */
 @Module({
   imports: [InventoryModule, ArtworkModule],
-  controllers: [MessagesController, PublicPoController, FilesController],
+  controllers: [MessagesController, PublicPoController, FilesController, WhatsAppWebhookController],
   providers: [
     { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },
     { provide: WHATSAPP_TRANSPORT, inject: [ENV], useFactory: (env: Env) => whatsAppTransportFor(env) },
     { provide: FILE_STORE, inject: [ENV], useFactory: (env: Env) => fileStoreFor(env) },
     CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService, FilesService,
+    WhatsAppWebhookService,
   ],
   exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService],
 })

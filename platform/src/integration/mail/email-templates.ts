@@ -113,6 +113,63 @@ export const rfqReminder = (x: Ctx, { rfq, supplier, url, buyer }: { rfq: RfqFac
   return { subject, html, text };
 };
 
+/**
+ * The quote deadline moved (the current app's rfqDeadlineChanged): the previous and the new deadline, the buyer's
+ * reason when given, the supplier's own live quote link
+ */
+export const rfqDeadlineChanged = (x: Ctx, { rfq, previous, supplier, url, buyer, reason }: { rfq: RfqFacts; previous: string | null; supplier: SupplierParty; url: string; buyer: L.Signer | null; reason: string | null }): EmailContent => {
+  const c = x.company;
+  const deadline = day(rfq.quoteDeadline, x.timeZone);
+  const subject = `New deadline for ${rfq.number}: ${deadline}`;
+  const html = L.page({
+    title: `New deadline for ${rfq.number}`,
+    preheader: `The quotation deadline for ${rfq.number} is now ${deadline}`,
+    company: c,
+    heading: 'Deadline Revised',
+    meta: [['RFQ No.', rfq.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: PERSONAL,
+    body: [
+      rfqParties(c, supplier),
+      L.facts([{ label: 'Previous deadline', value: previous ? day(previous, x.timeZone) : '' }, { label: 'New deadline', value: deadline, alert: true }]),
+      L.intro(supplier.name, `The deadline for submitting your quotation against ${L.b(rfq.number)} has been revised. The new due date and time are shown above. Any quotation you have already submitted remains valid, and you may still revise it.`),
+      reason ? L.note('Reason for change', esc(reason)) : '',
+      L.button(url, 'Open Quotation Page'),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${supplier.name},\n\nThe quotation deadline for ${rfq.number} is now ${deadline}.${reason ? `\nNote: ${reason}` : ''}\n\nQuotation page: ${url}\n\n${regards(buyer?.name, c)}`;
+  return { subject, html, text };
+};
+
+/**
+ * The RFQ takes quotes again after the quotation review sent it back (the current app's rfqRevisionReopened, "Quotation
+ * Reopened"): open for revision until the RFQ's deadline, with the supplier's own live link; the reviewer's remark
+ * stays internal
+ */
+export const rfqReopened = (x: Ctx, { rfq, supplier, url, buyer }: { rfq: RfqFacts; supplier: SupplierParty; url: string; buyer: L.Signer | null }): EmailContent => {
+  const c = x.company;
+  const until = day(rfq.quoteDeadline, x.timeZone);
+  const subject = `${rfq.number}: your quotation is open for revision until ${until}`;
+  const html = L.page({
+    title: subject,
+    preheader: `Your quotation for ${rfq.number} is open for revision until ${until}`,
+    company: c,
+    heading: 'Quotation Reopened',
+    meta: [['RFQ No.', rfq.number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: PERSONAL,
+    body: [
+      rfqParties(c, supplier),
+      L.facts([{ label: 'RFQ No.', value: rfq.number }, { label: 'Revise by', value: until, alert: true }]),
+      L.intro(supplier.name, `We have reopened your quotation for ${L.b(rfq.number)}. You can submit a revised quotation (new rates or validity) until the date shown above.`),
+      rfqItems(rfq.lines),
+      L.button(url, 'Revise My Quotation'),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${supplier.name},\n\nWe have reopened your quotation for ${rfq.number}. You can submit a revised quotation (new rates or validity) until ${until}.\n\n${textItems(rfq.lines)}\n\nRevise it here: ${url}\n\n${c.name}`;
+  return { subject, html, text };
+};
+
 /** The buyer no longer needs a quotation from this supplier (the reason stays internal) */
 export const rfqWithdrawn = (x: Ctx, { number, supplier, buyer }: { number: string; supplier: SupplierParty; buyer: L.Signer | null }): EmailContent => {
   const c = x.company;
@@ -166,6 +223,30 @@ export const buyerResponseAlert = (x: Ctx, { number, supplierName, action, total
   });
   const text = `${supplierName} ${what} for ${number}.${amount ? `\nTotal: ${amount}` : ''}${reason ? `\nReason: ${reason}` : ''}\n\n${c.name}`;
   return { subject, html, text };
+};
+
+/**
+ * A supplier wrote to our WhatsApp number about an RFQ or a PO (the current app's alertBuyer, on the letterhead): its
+ * words, quoted; the ERP sends no free-form reply
+ */
+export const whatsappReplyAlert = (x: Ctx, { number, supplierName, name, text: said }: { number: string; supplierName: string; name: string; text: string }): EmailContent => {
+  const c = x.company;
+  const subject = `${supplierName} replied on WhatsApp about ${number}`;
+  const body = `${supplierName} (${name}) wrote on WhatsApp about ${number}:\n\n"${said}"\n\nAnswer from the WhatsApp Business app or by phone; the ERP does not send free-form replies.`;
+  const html = L.page({
+    title: subject,
+    preheader: subject,
+    company: c,
+    heading: 'WhatsApp Reply',
+    meta: [['Document', number], ['Received', dayTime(new Date(), x.timeZone)]],
+    footerNote: internalFooter(c),
+    body: [
+      L.intro('', `${L.b(supplierName)} (${esc(name)}) wrote on WhatsApp about ${L.b(number)}:`),
+      L.note('Message', esc(`"${said}"`).replace(/\n/g, '<br>')),
+      L.closing('Answer from the WhatsApp Business app or by phone; the ERP does not send free-form replies.'),
+    ].join(''),
+  });
+  return { subject, html, text: `${body}\n\n${c.name}` };
 };
 
 // ------------------------------------------------------------------ PO (the current app's poEmail.templates.js)
@@ -309,8 +390,8 @@ export const poHoldNotice = (x: Ctx, { po, kind, since, buyer }: { po: PoFacts; 
   return { subject, html, text };
 };
 
-/** The PO's delivery date has passed and goods are still due */
-export const poDeliveryReminder = (x: Ctx, { po, dueDate, daysLate, pending, buyer }: { po: PoFacts; dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[]; buyer: L.Signer | null }): EmailContent => {
+/** The PO's delivery date has passed and goods are still due; `note`: the buyer's message to the supplier */
+export const poDeliveryReminder = (x: Ctx, { po, dueDate, daysLate, pending, note = null, buyer }: { po: PoFacts; dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[]; note?: string | null; buyer: L.Signer | null }): EmailContent => {
   const c = x.company;
   const dueText = day(dueDate, x.timeZone);
   const lines = pending.slice(0, 8);
@@ -331,10 +412,11 @@ export const poDeliveryReminder = (x: Ctx, { po, dueDate, daysLate, pending, buy
         [{ label: 'Item description' }, { label: 'Still to come', align: 'right', width: 140 }],
         lines.map((l) => [`<span style="font-weight:500;">${esc(l.itemName)}</span>`, `${esc(qty(l.quantity))} <span style="color:${L.COLORS.muted};">${esc(l.uom)}</span>`]),
       ) : '',
+      note ? L.note(`Message from ${buyer?.name || 'the buyer'}`, esc(note)) : '',
       L.signOff({ buyer, company: c }),
     ].join(''),
   });
-  const text = `Dear ${po.supplier.name},\n\nPurchase Order ${po.number} was due on ${dueText}${late} and these items have not reached us yet. Please send them, or tell us the new delivery date.\n${lines.map((l) => `- ${l.itemName}: ${qty(l.quantity)} ${l.uom}`).join('\n')}\n\n${regards(buyer?.name, c)}`;
+  const text = `Dear ${po.supplier.name},\n\nPurchase Order ${po.number} was due on ${dueText}${late} and these items have not reached us yet. Please send them, or tell us the new delivery date.\n${lines.map((l) => `- ${l.itemName}: ${qty(l.quantity)} ${l.uom}`).join('\n')}${note ? `\n\n${note}` : ''}\n\n${regards(buyer?.name, c)}`;
   return { subject, html, text };
 };
 
