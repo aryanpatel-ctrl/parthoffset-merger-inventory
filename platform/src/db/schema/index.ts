@@ -18,3 +18,4 @@ export * from './stock-control';
 export * from './communication';
 export * from './dispatch';
 export * from './notifications';
+export * from './data-move';
