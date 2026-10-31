@@ -3,7 +3,7 @@
  * exporter, integration/excel/xlsx.ts). Where the current app had a download (its report pages,
  * backend/modules/reports/services/reports.service.js: no rights check there) the columns, file and sheet names are
  * its own; the lists it had no download for (the inventory lists) take the columns of the current app's list screens
- * (frontend/src/modules/inventory/pages), less the fields the platform does not keep (an MR's department and urgency).
+ * (frontend/src/modules/inventory/pages).
  * Each download is its document's list with the same query (common/list-filters.ts): fromDate / toDate, status
  * (cancelled: Cancelled Records), the ids. `field`: the list row's field holding the column (a list of values is one
  * cell, comma-separated); null: the platform keeps no such value (an empty cell). `type`: how it is written; status:
@@ -88,13 +88,20 @@ export const EXPORT_SHEETS = {
   },
   materialRequisition: {
     list: 'GET /admin/material-requisitions', currentRoute: null, fileName: 'MaterialRequisitionReport.xlsx', sheetName: 'Material Requisition',
-    columns: [c('MR number', 'number'), c('Job Card', 'jobNumber'), c('SOB No.', 'sobNumbers'), c('Customer', 'customers'), c('Items', 'items', 'number'), c('Status', 'stage', 'status'),
-      c('Required by', 'requiredBy', 'date')],
+    columns: [c('MR number', 'number'), c('Job Card', 'jobNumber'), c('SOB No.', 'sobNumbers'), c('Department', 'departmentName'), c('Customer', 'customers'), c('Items', 'items', 'number'),
+      c('Urgency', 'urgencyLabel'), c('Status', 'stage', 'status'), c('Required by', 'requiredBy', 'date')],
   },
   rfq: {
     list: 'GET /admin/rfqs', currentRoute: null, fileName: 'VendorRFQReport.xlsx', sheetName: 'Vendor RFQ',
     columns: [c('RFQ Number', 'number'), c('MR No.', 'mrNumbers'), c('Item type', 'itemTypeLabels'), c('Items', 'items', 'number'), c('Suppliers', 'suppliers', 'number'),
       c('Quotes', 'quotes', 'number'), c('Deadline', 'quoteDeadline', 'date'), c('Status', 'status', 'status')],
+  },
+  /** The approved MR lines waiting to be bought (the current RFQ list's "Waiting to buy" rows, one per MR line) */
+  waitingToBuy: {
+    list: 'GET /admin/rfqs/waiting-to-buy', currentRoute: null, fileName: 'WaitingToBuyReport.xlsx', sheetName: 'Waiting to buy',
+    columns: [c('MR No.', 'mrNumber'), c('Line', 'lineNo', 'number'), c('Item', 'itemName'), c('Specification', 'specification'), c('Item type', 'itemTypeLabel'), c('To buy', 'toBuy', 'number'),
+      c('Unit', 'uom'), c('Required by', 'requiredBy', 'date'), c('Urgency', 'urgencyLabel'), c('Department', 'departmentName'), c('Job Card', 'jobNumber'), c('Waiting since', 'waitingSince', 'date'),
+      c('Last bought from', 'lastSupplierName'), c('Last rate', 'lastRate', 'money'), c('Plant', 'plantName')],
   },
   quotationReview: {
     list: 'GET /admin/quotation-reviews', currentRoute: null, fileName: 'QuotationReviewReport.xlsx', sheetName: 'Quotation Review',

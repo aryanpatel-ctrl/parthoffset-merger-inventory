@@ -11,8 +11,9 @@ import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
 import { localToday } from '../../modules/inventory/domain/posting-date';
 import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
-import { PO_DELIVERY_REMINDER, PoService } from '../../modules/inventory/po.service';
+import { PO_DELIVERY_REMINDER, poBuyerOf, PoService } from '../../modules/inventory/po.service';
 import { PR_REPLACEMENT_REMINDER, PR_RESEND, PR_REVIEWED, PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
+import { RFQ_EXTENSION_REQUESTED } from '../../modules/inventory/quote-extension.service';
 import { RFQ_DEADLINE_CHANGED, RFQ_REOPENED, RfqService } from '../../modules/inventory/rfq.service';
 import { STEP_KINDS, StepKind } from '../../modules/process-steps/domain/process-step-rules';
 import { CompanyProfile, CompanyProfileService } from '../company-profile.service';
@@ -91,6 +92,7 @@ export class NotificationPlanner {
     [PO_WHATSAPP_FAILED]: (ctx, e) => this.poOrder(ctx, e, false),
     'RFQ.supplier_quoted': (ctx, e) => this.rfqResponse(ctx, e, 'quoted'),
     'RFQ.supplier_declined': (ctx, e) => this.rfqResponse(ctx, e, 'declined'),
+    [RFQ_EXTENSION_REQUESTED]: (ctx, e) => this.rfqResponse(ctx, e, 'extension'),
     'PO.send': (ctx, e) => this.poOrder(ctx, e, false),
     [PO_RESEND]: (ctx, e) => this.poOrder(ctx, e, true),
     'PO.hold': (ctx, e) => this.poNotice(ctx, e, 'held'),
@@ -301,11 +303,14 @@ export class NotificationPlanner {
   /**
    * Reopened after the quotation review (the current app's "Quotation Reopened" email; it has no WhatsApp template):
    * each supplier still asked, by email where the RFQ was emailed to it, else at its master's address, with its live
-   * link, open for revision until the RFQ's deadline. Signed by the buyer who sent the RFQ. A deadline already passed
-   * can't be revised against: recorded as not sent (the buyer changes the deadline, which tells the suppliers)
+   * link, open for revision until the RFQ's deadline; one that had not quoted when it was sent back gets "The RFQ is
+   * open again for your quotation" (the event's quotedIds; an older event without them: every one as quoted). Signed by
+   * the buyer who sent the RFQ. A deadline already passed can't be quoted against: recorded as not sent (the buyer
+   * changes the deadline, which tells the suppliers)
    */
   private async rfqReopened(ctx: Ctx, e: StoredEvent) {
-    const p = e.payload as Payload & { number: string; quoteDeadline: string; supplierIds: string[] };
+    const p = e.payload as Payload & { number: string; quoteDeadline: string; supplierIds: string[]; quotedIds?: string[] };
+    const quoted = (id: string) => !Array.isArray(p.quotedIds) || p.quotedIds.includes(id);
     const rfq = await this.rfqs.get(ctx, e.docId as string);
     if (rfq.status !== 'sent') return;
     const head = await this.rfqHead(ctx, rfq.id);
@@ -323,7 +328,7 @@ export class NotificationPlanner {
       const [byEmail] = (await this.outbound.reachedChannels(ctx, rfq.id, s.id, RFQ_INVITATION)).filter((x) => x.channel === 'email');
       planned.push({ channel: 'email', to: byEmail?.recipient ?? (s.email || s.contactEmail), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REOPENED_PURPOSE, skip, replyTo, attachments: this.logo(profile),
         ...(linkPath ? { link: { kind: 'rfq' as const, linkPath } } : {}),
-        content: T.rfqReopened(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
+        content: T.rfqReopened(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer, quoted: quoted(s.id) }) });
     }
     await this.outbound.queue(ctx, e, rfq.companyId, planned);
   }
@@ -346,13 +351,17 @@ export class NotificationPlanner {
     await this.outbound.queue(ctx, e, rfq.companyId, planned);
   }
 
-  private async rfqResponse(ctx: Ctx, e: StoredEvent, what: 'quoted' | 'declined') {
-    const p = e.payload as Payload & { number: string; supplierName: string; quoteNumber?: string; revision?: number; totalAmount?: number; reason?: string };
+  /** A supplier's answer on its link (a quote, a decline, a request to extend its quote's validity): the buyer and the purchase list */
+  private async rfqResponse(ctx: Ctx, e: StoredEvent, what: 'quoted' | 'declined' | 'extension') {
+    const p = e.payload as Payload & { number: string; supplierName: string; quoteNumber?: string; revision?: number; totalAmount?: number; reason?: string; validUntil?: string; requestedUntil?: string };
     const rfq = await this.rfqHead(ctx, e.docId as string);
     const profile = await this.profiles.of(ctx, rfq.companyId);
     const buyer = await this.user(ctx, rfq.sentBy);
-    const action = what === 'declined' ? 'declined' : (p.revision ?? 1) > 1 ? 'revised' : 'submitted';
-    const content = T.buyerResponseAlert(this.x(profile), { number: p.number, supplierName: p.supplierName, action, total: what === 'quoted' ? p.totalAmount : null, reason: p.reason ?? null, quoteNumber: p.quoteNumber ?? null });
+    const action = what === 'declined' ? 'declined' : what === 'extension' ? 'extension_requested' : (p.revision ?? 1) > 1 ? 'revised' : 'submitted';
+    const content = T.buyerResponseAlert(this.x(profile), {
+      number: p.number, supplierName: p.supplierName, action, total: what === 'quoted' ? p.totalAmount : null, reason: p.reason ?? null, quoteNumber: p.quoteNumber ?? null,
+      validUntil: str(p.validUntil), requestedUntil: str(p.requestedUntil),
+    });
     const to = [...(buyer?.email ? [buyer.email] : []), ...(await this.alerts(ctx, rfq.companyId, 'purchase'))];
     await this.outbound.queue(ctx, e, rfq.companyId, this.internal(to, 'rfq_response_alert', content, this.logo(profile)));
   }
@@ -378,16 +387,18 @@ export class NotificationPlanner {
   }
 
   /**
-   * A supplier wrote on WhatsApp about an RFQ or a PO (the current app's alertBuyer): the document's maker (as the
-   * current app: the RFQ's or PO's createdBy) and the purchase alert list, in the current app's words. Nothing is sent
-   * to the supplier: the ERP sends no free-form replies
+   * A supplier wrote on WhatsApp about an RFQ or a PO (the current app's alertBuyer): the RFQ's maker (as the current
+   * app), or the PO's buyer (owner decision 2026-10-31: the buyer who sent its RFQ when it came from one, else the PO's
+   * maker; never the reviewer who pressed Send for PO), and the purchase alert list, in the current app's words.
+   * Nothing is sent to the supplier: the ERP sends no free-form replies
    */
   private async whatsappReply(ctx: Ctx, e: StoredEvent) {
     const p = e.payload as Payload & { number?: string; supplierName?: string; name?: string; from?: string; text?: string };
     const [d] = await ctx.tx.select({ companyId: documents.companyId, createdBy: documents.createdBy, number: documents.number }).from(documents).where(eq(documents.id, e.docId as string)).limit(1);
     if (!d) return;
     const profile = await this.profiles.of(ctx, d.companyId);
-    const [maker] = d.createdBy ? await ctx.tx.select({ email: users.email, status: users.status }).from(users).where(eq(users.id, d.createdBy)).limit(1) : [];
+    const buyerId = e.type === PO_WHATSAPP_REPLY ? await poBuyerOf(ctx, e.docId as string) : d.createdBy;
+    const [maker] = buyerId ? await ctx.tx.select({ email: users.email, status: users.status }).from(users).where(eq(users.id, buyerId)).limit(1) : [];
     const to = [...(maker?.status === 1 && maker.email ? [maker.email] : []), ...(await this.alerts(ctx, d.companyId, 'purchase'))];
     const content = T.whatsappReplyAlert(this.x(profile), {
       number: str(p.number) ?? d.number ?? '-', supplierName: str(p.supplierName) ?? 'The supplier', name: str(p.name) ?? str(p.from) ?? '-', text: typeof p.text === 'string' ? p.text : '',

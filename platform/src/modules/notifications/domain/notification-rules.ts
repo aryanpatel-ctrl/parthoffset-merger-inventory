@@ -5,14 +5,16 @@
  *  - a vendor opening a process step's file (the current app: a die drawing's plate file) → the step's designer
  *  - a vendor's answer on a process step (the current app: its email reply) → the step's designer
  * Added (the events say notifyInternal): a supplier's quote or decline through the quote link → whoever made the RFQ;
- * a supplier's WhatsApp message about an RFQ or a PO → whoever made it (the current app's alertBuyer, in its words).
+ * a supplier's WhatsApp message about an RFQ → whoever made it, about a PO → the PO's buyer (the buyer who sent its RFQ
+ * when it came from one, else whoever made it; owner decision 2026-10-31), in the current app's alertBuyer words; a
+ * supplier's request to extend its quote's validity → whoever made the RFQ.
  * Nobody to name (no designer, an inactive user): the notification goes to Super Admins, as the current app's.
  */
 export const KINDS = ['Approved', 'Correction Required', 'Rejected', 'System Notification'] as const;
 export type Kind = (typeof KINDS)[number];
 
 /** Who an event's notification is for */
-export type Recipient = 'artwork_designer' | 'step_designer' | 'document_owner';
+export type Recipient = 'artwork_designer' | 'step_designer' | 'document_owner' | 'po_buyer';
 
 export interface Built { kind: Kind; message: string; actor: string | null }
 export interface NotificationRule { event: string; to: Recipient; build: (payload: Record<string, unknown>) => Built | null }
@@ -76,6 +78,14 @@ export const RULES: NotificationRule[] = [
       actor: who(p.contactName, p.supplierName),
     }),
   },
+  {
+    event: 'RFQ.extension_requested', to: 'document_owner',
+    build: (p) => ({
+      kind: 'System Notification',
+      message: `${text(p.supplierName) ?? 'A supplier'} asked to extend the validity of its quotation ${text(p.quoteNumber) ?? ''} for ${text(p.number) ?? 'the RFQ'} from ${text(p.validUntil) ?? '-'} to ${text(p.requestedUntil) ?? '-'}${text(p.reason) ? `: "${text(p.reason)}"` : ''}`.replace(/\s+/g, ' '),
+      actor: who(p.contactName, p.supplierName),
+    }),
+  },
   { event: 'RFQ.whatsapp_reply', to: 'document_owner', build: whatsappReply('the RFQ') },
-  { event: 'PO.whatsapp_reply', to: 'document_owner', build: whatsappReply('the PO') },
+  { event: 'PO.whatsapp_reply', to: 'po_buyer', build: whatsappReply('the PO') },
 ];

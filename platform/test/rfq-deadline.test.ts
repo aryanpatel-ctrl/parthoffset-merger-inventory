@@ -192,19 +192,33 @@ describe('the deadline changed or extended', () => {
 });
 
 describe('reopened after the quotation review', () => {
-  test('sent back: the suppliers still asked get "Quotation Reopened" by email with their live link, until the deadline, never the remark; withdrawn and declined ones do not', async () => {
+  test('sent back: the suppliers still asked are emailed with their live link, until the deadline, never the remark: "Quotation Reopened" to one that quoted, "open again" to one that never did; withdrawn and declined ones not; the answer says who', async () => {
     const { rfq, links } = await fourSuppliers();
     const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     const back = await http().post(`/admin/quotation-reviews/${review.id}/send-back`).set(as('kavya')).send({ remark: 'Ask Shree to beat 9.00 a sheet' });
-    expect(back.status).toBe(201);
+    expect([back.status, back.body.message]).toEqual([201, 'Sent back to the buyer; 2 suppliers to be told it is open again']);
+    // The answer says who is told, and in which words (notifySuppliers defaults to true)
+    expect(back.body.data).toMatchObject({
+      status: 'sent_back', notifySuppliers: true, notToldReason: null,
+      suppliersTold: [{ supplierId: s.t.local, name: 'Gujarat Board House', quoted: true, wording: 'reopened' }, { supplierId: s.t.mumbai, name: 'Shree Paper Mart', quoted: false, wording: 'open_again' }],
+    });
     await drain();
     expect(mail.sent.map((m) => m.to).sort()).toEqual([GBH, SHREE]);
-    for (const [to, id] of [[SHREE, s.t.mumbai], [GBH, s.t.local]]) {
-      const m = mail.to(to)[0];
-      expect([m.subject, m.replyTo]).toEqual([`${rfq.number}: your quotation is open for revision until ${day(rfq.quoteDeadline as string)}`, NITA]);
-      expect(m.text).toContain(`We have reopened your quotation for ${rfq.number}. You can submit a revised quotation (new rates or validity) until ${day(rfq.quoteDeadline as string)}.`);
-      expect(m.text).toContain(`Revise it here: ${BASE}${linkOf(links, id)}`);
-      for (const piece of ['QUOTATION REOPENED', 'REVISE BY', 'Art Card - 300 GSM - ITC', 'Revise My Quotation']) expect(m.html).toContain(piece);
+    const until = day(rfq.quoteDeadline as string);
+    // Gujarat Board House quoted: its quotation is reopened for revision (the current app's words)
+    const gbh = mail.to(GBH)[0];
+    expect([gbh.subject, gbh.replyTo]).toEqual([`${rfq.number}: your quotation is open for revision until ${until}`, NITA]);
+    expect(gbh.text).toContain(`We have reopened your quotation for ${rfq.number}. You can submit a revised quotation (new rates or validity) until ${until}.`);
+    expect(gbh.text).toContain(`Revise it here: ${BASE}${linkOf(links, s.t.local)}`);
+    for (const piece of ['QUOTATION REOPENED', 'REVISE BY', 'Art Card - 300 GSM - ITC', 'Revise My Quotation']) expect(gbh.html).toContain(piece);
+    // Shree Paper Mart never quoted: the RFQ is open again for its quotation (owner decision 2026-10-31)
+    const shree = mail.to(SHREE)[0];
+    expect([shree.subject, shree.replyTo]).toEqual([`${rfq.number}: the RFQ is open again for your quotation until ${until}`, NITA]);
+    expect(shree.text).toContain(`The RFQ ${rfq.number} is open again for your quotation. You can submit your quotation until ${until}.`);
+    expect(shree.text).toContain(`Quote here: ${BASE}${linkOf(links, s.t.mumbai)}`);
+    expect(shree.text + shree.html).not.toContain('reopened your quotation');
+    for (const piece of ['RFQ OPEN AGAIN', 'QUOTE BY', 'Art Card - 300 GSM - ITC', 'Submit My Quotation']) expect(shree.html).toContain(piece);
+    for (const m of [gbh, shree]) {
       expect(m.html + m.text).not.toContain('beat 9.00');
       // Signed by the buyer who sent the RFQ, not the reviewer
       expect(m.html).toContain('nita');
@@ -226,7 +240,9 @@ describe('reopened after the quotation review', () => {
     wa.clear();
     const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     await owner.query(`update rfqs set quote_deadline = $1 where id = $2`, [inDays(-2), rfq.id]);
-    await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, 'Get the board quoted again'), 'kavya');
+    const backLate = await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, 'Get the board quoted again'), 'kavya');
+    // Nobody is told, and the answer says why
+    expect(backLate).toMatchObject({ notifySuppliers: true, suppliersTold: [], notToldReason: `Not told: the quote deadline ${inDays(-2)} has passed. Change the deadline to let the suppliers quote (they are told of it then)` });
     await drain();
     expect(mail.sent).toEqual([]);
     expect((await log(['rfq_reopened'])).map((r) => [r.recipient, r.status, r.last_error])).toEqual([
@@ -242,7 +258,9 @@ describe('reopened after the quotation review', () => {
     // Sent back once more, telling nobody
     mail.clear();
     const again = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
-    await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), again.id, 'Not yet', { notifySuppliers: false }), 'kavya');
+    expect(await refusal(s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), again.id, 'Not yet', { notifySuppliers: 'no' }), 'kavya'))).toBe('notifySuppliers is true or false');
+    const quiet = await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), again.id, 'Not yet', { notifySuppliers: false }), 'kavya');
+    expect(quiet).toMatchObject({ notifySuppliers: false, suppliersTold: [], notToldReason: 'Not told: notifySuppliers was false' });
     await drain();
     expect(mail.sent).toEqual([]);
     expect((await owner.query(`select count(*)::int as n from outbox_events where type = 'RFQ.reopened'`)).rows[0].n).toBe(1);

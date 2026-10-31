@@ -12,7 +12,7 @@ import { AuditService } from '../src/core/audit/audit.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { MrService } from '../src/modules/inventory/mr.service';
 import { PoService } from '../src/modules/inventory/po.service';
-import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
+import { QuotationReviewService, selectedAll } from '../src/modules/inventory/quotation-review.service';
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
@@ -149,6 +149,31 @@ describe('the review\'s remarks, actions and cancel', () => {
     await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
     const sent = await http().post(`/admin/quotation-reviews/${review.id}/send-for-po`).set(as('kavya'));
     expect(sent.body.data.review).toMatchObject({ status: 'sent_for_po', canSelect: false, actions: none });
+  });
+
+  test('selected: true once every line has its choice (owner decision 2026-10-31); the review stays pending until Send for PO, which closes the RFQ; the list says it too', async () => {
+    const { rfq, review, paper, ink } = await toReview();
+    const page = async () => (await http().get(`/admin/quotation-reviews/${review.id}`).set(as('kavya'))).body.data;
+    const listed = async () => ((await http().get(`/admin/quotation-reviews?rfqId=${rfq.id}`).set(as('kavya'))).body.data.data as { selected: boolean; status: string }[])[0];
+    expect(await page()).toMatchObject({ status: 'pending', selected: false });
+    // One of the two lines chosen: not yet
+    const one = await http().post(`/admin/quotation-reviews/${review.id}/lines/${paper.id}/award`).set(as('kavya')).send({ choices: [{ supplierId: s.t.mumbai }] });
+    expect(one.body.data).toMatchObject({ status: 'pending', selected: false });
+    expect(await listed()).toMatchObject({ status: 'pending', selected: false });
+    // Both: selected, still pending (the RFQ in review)
+    const both = await http().post(`/admin/quotation-reviews/${review.id}/lines/${ink.id}/award`).set(as('kavya')).send({ choices: [{ supplierId: s.t.local }] });
+    expect(both.body.data).toMatchObject({ status: 'pending', selected: true });
+    expect(await listed()).toMatchObject({ status: 'pending', selected: true });
+    expect((await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).status).toBe('sent_for_review');
+    // Undone on a line: no longer
+    expect((await http().post(`/admin/quotation-reviews/${review.id}/lines/${ink.id}/undo`).set(as('kavya'))).body.data.selected).toBe(false);
+    await award(review.id, ink.id, [{ supplierId: s.t.local }]);
+    const sent = await http().post(`/admin/quotation-reviews/${review.id}/send-for-po`).set(as('kavya'));
+    expect(sent.body.data.review).toMatchObject({ status: 'sent_for_po', selected: true });
+    expect((await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).status).toBe('closed');
+    // A line nobody quoted has no choice to make: the rule (selectedAll)
+    expect(selectedAll([{ rfqLineId: 'a', offers: [{}] }, { rfqLineId: 'b', offers: [] }], ['a'])).toBe(true);
+    expect(selectedAll([{ rfqLineId: 'a', offers: [{}] }], [])).toBe(false);
   });
 
   test('cancelled by a reviewer with a reason while pending: the choices dropped, the RFQ the buyer\'s again (no supplier told), sent for review again as a new review', async () => {

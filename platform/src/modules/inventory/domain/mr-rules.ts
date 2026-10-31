@@ -175,6 +175,23 @@ export const PURPOSE_LABELS: Record<PurposeCategory, string> = {
 };
 
 /**
+ * How urgent an MR is (the current app's urgencyLevel: normal, high, critical; normal unless said), and the order the
+ * buying queue takes them in (critical first, as the current app's MRs needing a PO)
+ */
+export const URGENCIES = ['normal', 'high', 'critical'] as const;
+export type Urgency = (typeof URGENCIES)[number];
+export const URGENCY_LABELS: Record<Urgency, string> = { normal: 'Normal', high: 'High', critical: 'Critical' };
+export const URGENCY_RANK: Record<Urgency, number> = { critical: 0, high: 1, normal: 2 };
+
+/** An MR's urgency, checked (none given: normal; the current app's words in any case) */
+export const urgencyOf = (value: unknown): Urgency => {
+  if (value === undefined || value === null || value === '') return 'normal';
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : value;
+  if (!URGENCIES.includes(v as Urgency)) throw new DomainError(`The urgency is one of: ${URGENCIES.join(', ')}`, 422);
+  return v as Urgency;
+};
+
+/**
  * An MR's purpose category, checked: only an advance purchase has one; it needs one when the company's setting says
  * so (mr.advance_purchase_purpose_required, on by default, as the current app); "other" needs its text
  */

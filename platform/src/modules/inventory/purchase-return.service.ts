@@ -12,7 +12,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, grns, items, mrLines, outboxEvents, plants, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
-import { CHARGES_GST, DebitNoteService } from './debit-note.service';
+import { CHARGES_GST, CHARGES_LINE, DebitNoteService, HANDLING_LINE } from './debit-note.service';
 import { chargesOn } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
@@ -56,8 +56,11 @@ const q3 = (v: number) => roundTo(v, 3);
 export interface RejectedLine { grnLineId: string; poLineId: string; itemId: string; rejected: number; reason: string; keepBatch: string }
 
 /**
- * The supplier's decision as staff record it. leaveOutCharges (with leaveOutReason): the debit note is raised without
- * its "Freight and charges on rejected goods" line
+ * The supplier's decision as staff record it. The debit note's charges (owner decision 2026-10-31): its "Freight and
+ * charges on rejected goods" line is the PO's charges on those goods unless whoever raises it says another amount
+ * (chargesAmount, with chargesReason when it differs from that proposal) or leaves it out (leaveOutCharges with
+ * leaveOutReason); an "Unloading / handling on rejected goods" line may be added (handlingAmount). The current screens'
+ * recoveredCharges { freight, unloading } say the same
  */
 export interface DecisionInput {
   decision?: string;
@@ -66,7 +69,32 @@ export interface DecisionInput {
   remarks?: string | null;
   leaveOutCharges?: boolean | null;
   leaveOutReason?: string | null;
+  chargesAmount?: number | null;
+  chargesReason?: string | null;
+  handlingAmount?: number | null;
+  recoveredCharges?: { freight?: unknown; unloading?: unknown } | null;
 }
+
+/** The most a charge line of a debit note may be (the current app's 1,00,00,000) */
+const MAX_CHARGE = 1e7;
+const chargeOf = (value: unknown, what: string): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (!(typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_CHARGE)) throw new DomainError(`${what} is an amount from 0 to ${MAX_CHARGE}`, 422);
+  return round2(value);
+};
+
+/** The charges asked for the debit note, checked: the freight line's amount (none: the proposal) and why, the handling line */
+const chargesAsked = (input: DecisionInput) => {
+  const rc = input.recoveredCharges;
+  if (rc !== undefined && rc !== null && typeof rc !== 'object') throw new DomainError('recoveredCharges is { freight, unloading }', 422);
+  if (rc && (input.chargesAmount !== undefined || input.handlingAmount !== undefined)) throw new DomainError('Give the charges as chargesAmount / handlingAmount or as recoveredCharges, not both', 422);
+  const amount = chargeOf(rc ? rc.freight : input.chargesAmount, `"${CHARGES_LINE}"`);
+  const handling = chargeOf(rc ? rc.unloading : input.handlingAmount, `"${HANDLING_LINE}"`) ?? 0;
+  if (input.chargesReason !== undefined && input.chargesReason !== null && typeof input.chargesReason !== 'string') throw new DomainError('chargesReason is text', 422);
+  const reason = typeof input.chargesReason === 'string' && input.chargesReason.trim() ? input.chargesReason.trim() : null;
+  if (reason && reason.length > 500) throw new DomainError('chargesReason is at most 500 characters', 422);
+  return { amount, reason, handling };
+};
 
 /** Leaving the charges out, checked: true with a reason of at least MIN_REASON characters; a reason alone leaves nothing out */
 const leaveOutOf = (input: DecisionInput): { reason: string } | null => {
@@ -131,7 +159,11 @@ export class PurchaseReturnService {
       return { poLineId: pl.id, quantity: Math.min(l.owed, openOnLine(pl, 0)) };
     });
     const gstPercent = (await this.settings.get<number>(ctx, CHARGES_GST, { companyId: pr.companyId, plantId: pr.plantId })).value;
-    return { amount: this.chargesOf(po, taken), gstPercent, poCharges: roundTo(po.freightCharges + po.packingCharges + po.otherCharges, 2) };
+    // The proposal: whoever raises the debit note may charge another amount (with the reason) and add the unloading
+    return {
+      amount: this.chargesOf(po, taken), gstPercent, poCharges: roundTo(po.freightCharges + po.packingCharges + po.otherCharges, 2),
+      description: CHARGES_LINE, editable: true, handling: { description: HANDLING_LINE, amount: 0 },
+    };
   }
 
   /** Where a return's emails go: the supplier master's email, else its contact's (the current app's) */
@@ -458,6 +490,11 @@ export class PurchaseReturnService {
     // out with the reason (owner decision 2026-10-31)
     const leaveOut = leaveOutOf(input);
     if (leaveOut && !pr.lines.some((l) => (parts.get(l.id)?.debit ?? 0) > 0)) throw new DomainError(`Only a debit note carries the freight and charges: ${pr.number} raises none, so there is nothing to leave out`, 422);
+    const asked = chargesAsked(input);
+    if (leaveOut && asked.amount !== undefined) throw new DomainError('Leave the freight and charges out (leaveOutCharges) or give their amount (chargesAmount), not both', 422);
+    if ((asked.amount !== undefined || asked.handling > 0) && !pr.lines.some((l) => (parts.get(l.id)?.debit ?? 0) > 0)) {
+      throw new DomainError(`Only a debit note carries the freight and charges: ${pr.number} raises none`, 422);
+    }
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, pr.companyId));
     const today = localToday(company.timeZone);
     let promisedDate: string | null = null;
@@ -491,13 +528,22 @@ export class PurchaseReturnService {
         return { line: l, pl, quantity: Math.min((parts.get(l.id) as SettlementPart).debit, openOnLine(pl, 0)) };
       }).filter((d) => d.quantity > 0);
       if (!debit.length) throw new DomainError(`${po.number} has nothing open for these goods any more: nothing to debit`, 409);
-      const charges = this.chargesOf(po, debit.map((d) => ({ poLineId: d.pl.id, quantity: d.quantity })));
-      if (leaveOut && !(charges > 0)) throw new DomainError(`${po.number} has no freight, packing or other charges on these goods: there is nothing to leave out`, 422);
+      // The proposal: the PO's charges on these goods; whoever raises it may charge another amount, with the reason
+      const proposed = this.chargesOf(po, debit.map((d) => ({ poLineId: d.pl.id, quantity: d.quantity })));
+      if (leaveOut && !(proposed > 0)) throw new DomainError(`${po.number} has no freight, packing or other charges on these goods: there is nothing to leave out`, 422);
+      const amount = leaveOut ? 0 : asked.amount ?? proposed;
+      const differs = Math.abs(amount - proposed) >= 0.005;
+      if (!leaveOut && differs && (asked.reason ?? '').length < MIN_REASON) {
+        throw new DomainError(`"${CHARGES_LINE}" worked out from ${po.number} is ${proposed.toFixed(2)}: give the reason for ${amount.toFixed(2)} (chargesReason, at least ${MIN_REASON} characters)`, 422);
+      }
       const gstPercent = (await this.settings.get<number>(ctx, CHARGES_GST, { companyId: pr.companyId, plantId: pr.plantId })).value;
+      // Charged as nothing (0) of a proposal: left out, with its reason, as leaveOutCharges does
+      const leftOutReason = leaveOut?.reason ?? (amount === 0 && proposed > 0 ? asked.reason : null);
       dn = await this.debitNotes.raise(ctx, {
         returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState,
         lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.quantity, uom: d.line.uom, unitValue: d.line.unitValue, gstPercent: d.line.gstPercent })),
-        charges: charges > 0 ? { amount: charges, gstPercent, leftOutReason: leaveOut?.reason ?? null } : null,
+        charges: { proposed, amount, gstPercent, reason: differs || asked.amount !== undefined ? asked.reason : null, leftOutReason },
+        handling: asked.handling > 0 ? { amount: asked.handling, gstPercent } : null,
       });
       for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
       await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity })), `${pr.number}: settled by debit note ${dn.number}`);
@@ -532,12 +578,14 @@ export class PurchaseReturnService {
       const original = g.mrId ? await this.mrs.get(ctx, g.mrId) : null;
       const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).innerJoin(plants, eq(plants.companyId, companies.id)).where(eq(plants.id, plantId));
       const today = localToday(company.timeZone);
+      // Critical, for the original's department (the current app's urgent re-order MR)
       const mr = await this.mrs.create(ctx, {
         mrType: 'reorder', plantId: original?.plantId ?? plantId, jobDocId: original?.jobDocId ?? null,
         requiredBy: original?.requiredBy && original.requiredBy >= today ? original.requiredBy : null,
         purpose: `Re-order: rejected at QC on ${pr.grnNumber} (${pr.number}), supplier settled by debit note ${dnNumber}${original ? `; original ${original.number}` : ''}`,
+        departmentId: original?.departmentId ?? null, urgency: 'critical',
         lines: g.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, specification: l.specification, parentLineId: l.parentLineId })),
-      });
+      }, undefined, { departmentId: original?.departmentId ?? null });
       await this.docs.link(ctx, { fromId: pr.id, toId: mr.id, relation: 'reordered_as' });
       if (original) await this.docs.link(ctx, { fromId: original.id, toId: mr.id, relation: 'reordered_as' });
       await this.mrs.submit(ctx, mr.id);

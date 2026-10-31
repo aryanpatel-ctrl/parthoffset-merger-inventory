@@ -6,6 +6,7 @@
  * document type's read right (403 without it anywhere), and the export: the same rows, in the same order, with the
  * export sheet's columns and file name, for the same query.
  */
+import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
@@ -24,7 +25,7 @@ import { RfqService } from '../src/modules/inventory/rfq.service';
 import { AdjustmentInput, StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';
 import { CountInput, StockCountService } from '../src/modules/inventory/stock-count.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
-import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
+import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { expectExportMatchesList } from './fixtures/list-export';
 import { startApp } from './helpers';
 
@@ -171,9 +172,55 @@ describe('MRs', () => {
 
     // The export: the list's rows for the same query
     const out = await expectExportMatchesList(http, L, as('ravi'), 'materialRequisition');
-    expect(out.cells.find((c) => c[0] === part.number)).toEqual([part.number, null, null, null, 2, 'Partly Rejected', new Date(`${inDays(9)}T00:00:00Z`)]);
+    expect(out.cells.find((c) => c[0] === part.number)).toEqual([part.number, null, null, null, null, 2, 'Normal', 'Partly Rejected', new Date(`${inDays(9)}T00:00:00Z`)]);
     await expectExportMatchesList(http, `${L}?status=draft,cancelled&q=a`, as('ravi'), 'materialRequisition');
     await expectExportMatchesList(http, L, as('boss'), 'materialRequisition');
+  });
+});
+
+describe('the MR\'s requesting department and urgency (owner decision 2026-10-31, as the current app)', () => {
+  test('set on create and edit (the current screens\' names too), returned, in the change history; the list filters on them and shows them; the export\'s columns', async () => {
+    const dept = async (name: string, status = 1) => (await owner.query(`insert into departments (tenant_id, name, status) values ($1, $2, $3) returning id`, [s.t.tenantId, name, status])).rows[0].id as string;
+    const printing = await dept('Printing');
+    const stores = await dept('Stores');
+    const oldPress = await dept('Old Press', 0);
+    // None given: no department, normal
+    const plain = await advance([{ itemId: s.t.ink, quantity: 2 }]);
+    expect(plain).toMatchObject({ departmentId: null, departmentName: null, urgency: 'normal' });
+    const urgent = await advance([{ itemId: s.t.paper, quantity: 100 }], { departmentId: printing, urgency: 'critical' });
+    expect(urgent).toMatchObject({ departmentId: printing, departmentName: 'Printing', urgency: 'critical' });
+    // Over HTTP with the current screens' names (department, urgencyLevel)
+    const L = '/admin/material-requisitions';
+    const screen = await http().post(L).set(as('ravi')).send({ mrType: 'advance', plantId: s.t.ahd, purposeCategory: 'safety_stock', department: stores, urgencyLevel: 'High', lines: [{ itemId: s.t.ink, quantity: 1 }] });
+    expect([screen.status, screen.body.data.departmentName, screen.body.data.urgency]).toEqual([201, 'Stores', 'high']);
+    expect((await http().get(`${L}/${screen.body.data.id}`).set(as('ravi'))).body.data).toMatchObject({ departmentId: stores, departmentName: 'Stores', urgency: 'high' });
+    // Refused: an urgency not on the list, an inactive, unknown or malformed department
+    expect(await refusal(advance([{ itemId: s.t.ink, quantity: 1 }], { urgency: 'urgent' }))).toBe('The urgency is one of: normal, high, critical');
+    expect(await refusal(advance([{ itemId: s.t.ink, quantity: 1 }], { departmentId: oldPress }))).toBe('Old Press is an inactive department');
+    expect(await refusal(advance([{ itemId: s.t.ink, quantity: 1 }], { departmentId: randomUUID() }))).toBe('Department not found');
+    expect(await refusal(advance([{ itemId: s.t.ink, quantity: 1 }], { departmentId: 'printing' }))).toBe('Not a valid department id: printing');
+
+    // Edited on the draft, both in its change history (the department by its name)
+    const edited = await http().patch(`${L}/${plain.id}`).set(as('ravi')).send({ departmentId: stores, urgency: 'high' });
+    expect([edited.status, edited.body.data.departmentName, edited.body.data.urgency]).toEqual([200, 'Stores', 'high']);
+    const history = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update' order by seq`, [plain.id])).rows.flatMap((r) => r.changes);
+    expect(history).toEqual([{ field: 'department', from: null, to: 'Stores' }, { field: 'urgency', from: 'normal', to: 'high' }]);
+    // A department made inactive since stays on an MR edited with it; it may be taken off (none)
+    await owner.query(`update departments set status = 0 where id = $1`, [printing]);
+    expect((await http().patch(`${L}/${urgent.id}`).set(as('ravi')).send({ remarks: 'needed soon', departmentId: printing })).body.data).toMatchObject({ departmentName: 'Printing', remarks: 'needed soon', urgency: 'critical' });
+    expect((await http().patch(`${L}/${urgent.id}`).set(as('ravi')).send({ departmentId: null })).body.data).toMatchObject({ departmentId: null, departmentName: null, urgency: 'critical' });
+    expect((await http().patch(`${L}/${urgent.id}`).set(as('ravi')).send({ departmentId: printing })).body.message).toBe('Printing is an inactive department');
+
+    // The list: by department and urgency (one or several), each row with them
+    expect(await numbers(`${L}?departmentId=${stores}`, 'ravi')).toEqual([plain.number, screen.body.data.number].sort());
+    expect(await numbers(`${L}?urgency=high,critical`, 'ravi')).toEqual([plain.number, urgent.number, screen.body.data.number].sort());
+    expect(await numbers(`${L}?urgency=normal`, 'ravi')).toEqual([]);
+    expect(await numbers(`${L}?urgency=critical&departmentId=${stores}`, 'ravi')).toEqual([]);
+    expect(await refused(`${L}?urgency=urgent`, 'ravi')).toEqual([422, 'The urgency is normal, high, critical ("urgent")']);
+    expect((await page(`${L}?departmentId=${stores}`, 'ravi')).data.find((r) => r.id === plain.id)).toMatchObject({ departmentId: stores, departmentName: 'Stores', urgency: 'high', urgencyLabel: 'High' });
+    // The export: the current list screen's Department and Urgency columns
+    const out = await expectExportMatchesList(http, `${L}?urgency=high`, as('ravi'), 'materialRequisition');
+    expect(out.cells.find((c) => c[0] === plain.number)).toEqual([plain.number, null, null, 'Stores', null, 1, 'High', 'Draft', null]);
   });
 });
 

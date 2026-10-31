@@ -207,7 +207,12 @@ held lines decided later; the review's note in the current app's words, the revi
 less: <item> <approved> of <asked> <unit> (<reason>). On hold: <item>. Rejected: <item> (<reason>)", kept as its change
 document's reason and, for a rejected MR, as the rejection's); the figures each decision was made on frozen with it; sent for RFQ line by line (nothing
 sent when stock covers it); issued against their reservations. Change history and business events keep the order
-they happened in.
+they happened in. Each MR has its requesting department (the users module's departments; departmentId, or the current
+screens' department) and its urgency (normal, high, critical; urgency, or the current screens' urgencyLevel; normal
+unless said), as the current app (owner decision 2026-10-31): set on create (the Job Card's MR route too) and on edit
+(a new department must be active; one the MR has is kept when made inactive since), in its change history, returned,
+filtered and exported on the MR list; a re-order MR is critical for the original's department, an order increase's MR
+normal for the main MR's (the current app's).
 
 Low stock and MR additions built (owner decisions of 2026-10-26, as the current app): an advance purchase says why it
 is bought ahead (price_increase, bulk_discount, safety_stock, long_lead_time, reorder_level, or other with its text)
@@ -241,12 +246,24 @@ added later too), kept only as a SHA-256 hash; the raw link is in the sender's a
 (RFQ.quote_link: no email is sent here). It works until the quote deadline plus setting rfq.quote_link_grace_days
 (30), and only while the RFQ waits for quotes: a withdrawn supplier's link stops (RFQ.supplier_withdrawn, never the
 reason), the buyer may send it again (rfq_send; the earlier one stops), in quotation review it answers 404 until sent
-back, and cancelled or closed every link stops for good. The page (/api/public/supplier-quote/<company>/<token>, no
+back, and cancelled or closed every link stops for good (closed: one with a quote there still opens the page read-only,
+to ask for a longer validity, below). The page (/api/public/supplier-quote/<company>/<token>, no
 device lock) shows our company, the RFQ's number, deadline and lines in the unit asked, our payment terms locked and
 the supplier's own quote, nothing of another supplier or internal; the supplier answers every line (quoted or not
 available), a rate above 0 and delivery days, valid up to a year, recorded through the RFQ's own rules as from the
 link (source supplier_link; a second quote is its revision), or declines with a reason (not once it has quoted);
-after the deadline the page is read-only; a wrong, expired, withdrawn or replaced link gets the same 404. Every quote
+after the deadline the page is read-only; a wrong, expired, withdrawn or replaced link gets the same 404. Quote
+validity extension (owner decision 2026-10-31; SAP: the quotation's binding period is the buyer's to change): the
+supplier asks on its page for its quote to stay valid longer (POST .../extension-request { validUntil, reason,
+contactName? }: a real date, today or later, after the quote's validity, a year at most, with why; one open at a
+time), while the RFQ waits for quotes (after the deadline too) or once it is closed (an earlier quote bought from
+again: a link the close stopped opens the page read-only, state closed, the current app's "This RFQ is closed. Thank
+you for your response.", while its supplier has a quote there, until the link's expiry; never in review, cancelled
+or withdrawn). Nothing changes until the buyer answers (rfq_quote, the current app's right for it): POST
+/admin/rfqs/:id/extension-requests/:requestId/accept { validUntil? (the date asked, or another), note? } sets the
+quote's validity (its current revision; refused while the RFQ is in quotation review or cancelled), in the quote's and
+the RFQ's change documents; .../refuse { reason } keeps it. The RFQ's answer lists them (extensionRequests); the page
+shows the last one and whether another may be asked (canRequestExtension). Every quote
 is a document QT-{YYYY}-{####} made from the RFQ; its revisions keep the number, a removed quote is done (the next one
 is a new number). Each quote keeps its landed value as recorded (taxable + its charges by taxable value + GST that
 can't be claimed back: stock.gst_input_credit and the supplier's registration); the comparison and the review order
@@ -256,7 +273,11 @@ line for all it asks) and lowest (cheapest landed among complete quotes, once tw
 Quotation review and POs built: the review (CS) opens with the RFQ's last step, its comparison frozen; only a
 reviewer chooses (the one who sent it needs the "_own" right), per line, one supplier or split, never beyond what
 was quoted or asked; Send for PO checks the quotes are still valid and makes one draft PO per supplier at the quoted
-units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review; cancelled by a reviewer with a reason
+units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review (whoever sends
+it back chooses whether its suppliers are told: notifySuppliers, default true; the answer says who was told,
+suppliersTold with each one's words, or why nobody was, notToldReason; owner decision 2026-10-31); every answer
+carries selected: true once every line some supplier quoted has its choice, the review pending until Send for PO,
+which closes the RFQ (the list's rows say it too); cancelled by a reviewer with a reason
 while pending (POST /admin/quotation-reviews/:id/cancel: the choices dropped, the RFQ the buyer's again, taking quotes,
 its suppliers not told). Each step's remark is kept as the reason of the review's change document: the buyer's on Send
 for Quotation Review (remark, or the current screens' remarks; the RFQ's too), sent back, sent again, and the
@@ -278,7 +299,12 @@ for an order increase the main MR's line (every supplier, at its rate), with wha
 offers; POST /admin/purchase-orders/from-earlier-quote { mrLineId, quoteId, quantity? } (purchaseOrder_create) makes
 the draft PO for an approved line sent for RFQ: the quote's unit, rate, discount and GST and the RFQ's terms, locked,
 its charges by the value ordered, delivery in the quote's days (7); the line's need at most, and the quote's still
-offered quantity except for an order increase; refused for an expired quote or an inactive supplier. Its source
+offered quantity except for an order increase; refused for an expired quote or an inactive supplier. ONE PO per
+supplier for several lines its quote covers (owner decision 2026-10-31, as the current app's re-order PO): { mrId,
+quoteId } (the MR's lines that still need buying) or { mrLineIds, quoteId } (of one plant, one MR or several), a PO line
+per MR line for all it needs, the quote's charges by the value ordered of all of them, delivery in the longest of their
+days; refused when the quote does not cover a line (named), when the lines are bought again for different reasons, or
+beyond what the quote still offers for a quoted line (the lines on it together). Its source
 old_quote with the quote (sourceQuoteId, its number sourceRef, why: debit_note / order_increase), quote → PO and MR →
 PO in the flow, then numbered when sent, held and received as any PO.
 
@@ -304,7 +330,11 @@ later deliveries replace it counting last) and / or debit note (the PO line clos
 values with the PO's freight and other charges on those goods as its own line, "Freight and charges on rejected
 goods", shared by taxable value as the landed cost, at setting debit_note.charges_gst_percent (0); left out by whoever
 records it only with a reason, kept with the amount; owner decision 2026-10-31; the return page shows it first,
-debitNoteCharges), a new re-order MR for the job pointing at the original MR line, which is never edited: what a
+debitNoteCharges; editable, owner decision 2026-10-31: that share is the proposal, whoever records the decision may
+charge another amount, chargesAmount, with chargesReason when it differs, 0 being left out, and add an "Unloading /
+handling on rejected goods" line, handlingAmount, as the current app, or the current screens' recoveredCharges
+{ freight, unloading }; both at the same GST %, the proposal, the amounts and the reason kept on the debit note,
+charges, and in its history), a new re-order MR for the job pointing at the original MR line, which is never edited: what a
 re-order covers is derived); the goods back out of blocked stock once; finished (closed) when the goods are back with the supplier,
 the debit note is settled and the replacements are in, or when nothing is left to return. The supplier is reminded of
 a replacement by hand (POST /admin/purchase-returns/:id/remind: only while it is awaited, not while the PO is on hold,
@@ -351,7 +381,8 @@ shapes over the same figures (its dashboard page reads these; none of its sample
 caller may read that document in, left out (null) without the right. Notifications: a per-user inbox fed from
 business events (a client's ArtWork decision to its designer in the current app's words, with the product; a vendor
 opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; a supplier's
-WhatsApp message to the RFQ's or PO's maker (the current app's words); nobody to name:
+WhatsApp message to the RFQ's maker or the PO's buyer (the current app's words); a supplier's request to extend its
+quote's validity to the RFQ's maker; nobody to name:
 the Super Admins), once per event; unread count, mark read and mark all read on one's own (the current app's mark all
 read marks every user's); a Super Admin, as the current app, sees everyone's, or one user's (userId / userFilter), and
 marks one of them read, but the unread count and mark all read take only their own, as for everyone, a Super Admin's
@@ -396,7 +427,16 @@ statuses (the MR's submitted / rejected with a line waiting, and its Review queu
 in_process, approved, rejected, ended; the RFQ's awaiting / quotes_in, the review's
 pending_review / selected / returned, the PO's on_hold / overdue / received, the GRN's posted / retest, the return's
 not_sent / replacement / debit_note, the debit note's unsettled …), supplier / item / MR / RFQ / PO / GRN ids, plant
-and company. Every list, these and the order flow's (orders, SOBs, ArtWorks, Job Sheets, Job Cards, process steps),
+and company (the MR's also department and urgency). "Waiting to buy" (owner decision 2026-10-31; SAP: open purchase
+requisitions; the current RFQ list's "Waiting to buy" rows, here one per MR line): GET /admin/rfqs/waiting-to-buy, its
+/counts and /export, for the buyers (rfq_read, rfq_create or purchaseOrder_create, as the earlier quotes): the
+approved MR lines the approver sent for RFQ with something still to buy that no open RFQ asks and no open PO orders,
+as the MR's own figures (a job line what its reservation and free stock do not cover, worked out in SQL as the
+reservations are; an advance or re-order line all it needs less what was received), critical first, then by required
+by, then the longest waiting; filters item, itemType, supplierId (supplier history: the item bought from or quoted by
+it before), mrId, mrType, jobDocId, urgency, departmentId, plant, company, dates (sent for RFQ on), q; each row with
+the MR's department and urgency, the job and where the item was last bought; the counts: lines, MRs, items, overdue
+(needed before today), per urgency and item type. Every list, these and the order flow's (orders, SOBs, ArtWorks, Job Sheets, Job Cards, process steps),
 has its Excel export at `<list>/export` with the same query and right (`integration/excel/list-export.ts`): the
 current app's download where it had one (its columns, file and sheet names, now with the fields it showed: category,
 the SOB's date, reference ids, PO numbers, plates and colours, Job Card made …; one kind of process step as that
@@ -427,10 +467,11 @@ logo from its record and the setting `company.letterhead`), with the current app
 | `RFQ.quote_link` | RFQ with the supplier's own quote link (`rfq_invitation`), WhatsApp `rfq_request` when it agreed | the supplier |
 | `RFQ.reminder` (`POST /admin/rfqs/:id/remind`, rfq_send; the scheduler) | reminder with the same live link (`rfq_reminder`), where it was reached; by hand, never reached: the full RFQ email | suppliers that have not answered |
 | `RFQ.deadline_changed` (`PATCH /admin/rfqs/:id/deadline`; a supplier added with a new deadline) | the new deadline with the reason and the same live link (`rfq_deadline_changed`), WhatsApp `rfq_deadline_changed` where it was reached there; never reached by email (and not by WhatsApp now): the full RFQ email | suppliers still asked (not withdrawn, not declined; one that quoted may revise), not one just added |
-| `RFQ.reopened` (the quotation review sent it back; `notifySuppliers: false`: nobody) | "Quotation Reopened", open for revision until the deadline, the live link, never the remark (`rfq_reopened`, email only: no WhatsApp template); the deadline already passed: recorded as not sent | suppliers still asked, where the RFQ was emailed, else the master's email |
+| `RFQ.reopened` (the quotation review sent it back; `notifySuppliers: false`: nobody) | "Quotation Reopened", open for revision until the deadline, the live link, never the remark (`rfq_reopened`, email only: no WhatsApp template); to a supplier that never quoted: "The RFQ is open again for your quotation" (owner decision 2026-10-31); the deadline already passed: recorded as not sent | suppliers still asked, where the RFQ was emailed, else the master's email |
+| `RFQ.extension_requested` (a supplier asked on its page to extend its quote's validity) | the current app's alert, "<supplier> asked to extend the validity of its quotation for <RFQ>", with the validity, the date asked and why (`rfq_response_alert`), and in the inbox | the buyer who sent the RFQ, `mail.alert_emails.purchase`; the inbox: the RFQ's maker |
 | `RFQ.supplier_withdrawn` | no quotation needed, never why (`rfq_withdrawn`) | where it was reached |
 | `RFQ.supplier_quoted` / `_declined` | alert (`rfq_response_alert`) | the buyer, `mail.alert_emails.purchase` |
-| `RFQ.whatsapp_reply` / `PO.whatsapp_reply` (the webhook: a supplier wrote to our number) | "<supplier> (<name>) wrote on WhatsApp about <RFQ / PO>: …", the current app's words (`whatsapp_reply_alert`), and the same in the inbox; nothing is sent back (no free-form replies) | the RFQ's or PO's maker (as the current app: its createdBy), `mail.alert_emails.purchase` |
+| `RFQ.whatsapp_reply` / `PO.whatsapp_reply` (the webhook: a supplier wrote to our number) | "<supplier> (<name>) wrote on WhatsApp about <RFQ / PO>: …", the current app's words (`whatsapp_reply_alert`), and the same in the inbox; nothing is sent back (no free-form replies) | the RFQ's maker (as the current app: its createdBy); the PO's buyer (owner decision 2026-10-31: the buyer who sent its RFQ when it came from one, else the PO's maker; never the reviewer who pressed Send for PO), `mail.alert_emails.purchase` |
 | `RFQ.whatsapp_failed` / `PO.whatsapp_failed` (the webhook: Meta could not deliver a WhatsApp-only message) | the full RFQ email with the same live link, to a supplier still to answer never emailed it; the PO by email with its PDF, never emailed, while it is sent and not on hold; once | the supplier |
 | `PO.send`, `PO.resend` (`POST /admin/purchase-orders/:id/resend`) | the PO with its PDF and CC, or WhatsApp `po_order` (the email when WhatsApp can't reach it) (`po_order`) | the supplier |
 | `PO.hold` / `PO.resume` / `PO.hold_reminder` / `PO.cancel` | `po_hold_notice` / `po_resume_notice` / `po_hold_reminder` / `po_cancel_notice` | where the PO reached it |

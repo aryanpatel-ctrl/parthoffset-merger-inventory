@@ -205,7 +205,7 @@ describe('the list buttons\' words and the exports', () => {
 
   test('every list has its sheet: the current app\'s downloads kept as they were, file names .xlsx, each heading once', () => {
     expect(Object.keys(EXPORT_SHEETS).sort()).toEqual(['artWork', 'coatingPlate', 'debitNote', 'dieDrawing', 'emboss', 'foils', 'grn', 'jobCard', 'jobSheet', 'materialRequisition', 'orderReceived',
-      'printingPlate', 'processSteps', 'purchaseOrder', 'purchaseReturn', 'quotationReview', 'rfq', 'salesOrderBooking', 'stockAdjustment', 'stockCount']);
+      'printingPlate', 'processSteps', 'purchaseOrder', 'purchaseReturn', 'quotationReview', 'rfq', 'salesOrderBooking', 'stockAdjustment', 'stockCount', 'waitingToBuy']);
     for (const [key, sheet] of Object.entries(EXPORT_SHEETS)) {
       expect(sheet.fileName, key).toMatch(/^[A-Za-z]+\.xlsx$/);
       expect(sheet.sheetName.length, key).toBeLessThanOrEqual(31);
@@ -228,5 +228,7 @@ describe('the list buttons\' words and the exports', () => {
       ['Total Amount', 'money', 2860.8], ['Settled', 'money', 0], ['Status', 'text', 'Raised'],
     ]);
     expect((exportColumnsOf(EXPORT_SHEETS.dieDrawing).find((c) => c.header === 'Type')?.value as (r: object) => unknown)({ type: 'auto' })).toBeNull();
+    // The MR list's columns as the current list screen (owner decision 2026-10-31: department and urgency kept)
+    expect(EXPORT_SHEETS.materialRequisition.columns.map((c) => c.header)).toEqual(['MR number', 'Job Card', 'SOB No.', 'Department', 'Customer', 'Items', 'Urgency', 'Status', 'Required by']);
   });
 });

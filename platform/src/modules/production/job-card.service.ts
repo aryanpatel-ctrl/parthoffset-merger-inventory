@@ -313,13 +313,13 @@ export class JobCardService {
    * are the current app's (materialRequisition.service createSimpleFromJobCard): "Auto-generated from Job Card
    * (Paper: <the paper type>, Colors: <its ink lines>)"
    */
-  async raiseMr(ctx: Ctx, actor: Principal | undefined, id: string, input: { requiredBy?: string | null; remarks?: string | null } = {}) {
+  async raiseMr(ctx: Ctx, actor: Principal | undefined, id: string, input: { requiredBy?: string | null; remarks?: string | null; departmentId?: string | null; urgency?: string | null } = {}) {
     const card = await this.locked(ctx, id);
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: an MR is raised only on an open Job Card`, 409);
     const { lines, skipped } = await this.inkPlan(ctx, card);
     const paper = (await this.paperTypesOf(ctx, card)).join(', ') || 'N/A';
     const mr = await this.mrs.create(ctx, {
-      mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null,
+      mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null, departmentId: input.departmentId ?? null, urgency: input.urgency ?? null,
       remarks: optionalText(input.remarks, 'Remarks', 500) ?? `Auto-generated from Job Card (Paper: ${paper}, Colors: ${lines.length})`,
       lines: [{ itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg' }))],
     }, actor);
@@ -403,10 +403,12 @@ export class JobCardService {
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
     let mr = null;
     if (main && main.status !== 'draft' && inc.extraPaper > 0) {
+      // For the main MR's department, at normal urgency (the current app's order increase MR)
+      const { departmentId } = await this.mrs.get(ctx, main.id);
       mr = await this.mrs.create(ctx, {
         mrType: 'supplementary', plantId: card.plantId, jobDocId: id, purpose: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity} (${card.number}, main MR ${main.number})`,
-        lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }],
-      }, actor);
+        departmentId, urgency: 'normal', lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }],
+      }, actor, { departmentId });
       await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
     }
     await ctx.tx.insert(jobCardIncreases).values({

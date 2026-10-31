@@ -264,3 +264,80 @@ describe('a re-order after a debit note and an order increase (the current app\'
     expect(await mrFigures(extra.id)).toEqual([[0, 500, 0]]);
   });
 });
+
+describe('one PO for several MR lines from the same supplier\'s quote (owner decision 2026-10-31, as the current app\'s re-order PO)', () => {
+  test('{ mrId, quoteId }: the MR\'s lines that still need buying, ONE draft PO with a line each, the quote\'s charges for all ordered; refused when the quote does not cover a line', async () => {
+    // Both lines bought from Gujarat Board House on one PO, which is cancelled: the MR needs both again
+    const { mr, rfq, poIds } = await reviewed({ paperTo: 'local', ink: true });
+    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    expect(await mrFigures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
+    const local = await quoteOf(rfq.id, s.t.local);
+    const shree = await quoteOf(rfq.id, s.t.mumbai);
+    // Shree Paper Mart quoted the paper only: it does not cover the ink line
+    const notAll = await fromQuote({ mrId: mr.id, quoteId: shree.id });
+    expect([notAll.status, notAll.body.message]).toEqual([422, `That quote does not cover ${mr.number} line 2 (Process Cyan): it is not one of its earlier quotes. Make the PO for the lines it covers (mrLineIds), or ask with a new RFQ`]);
+    // A quantity is for one line only
+    expect((await fromQuote({ mrId: mr.id, quoteId: local.id, quantity: 100 })).body.message).toBe('A quantity is given for one MR line (mrLineId) only: several lines are each bought for all they still need');
+
+    const made = await fromQuote({ mrId: mr.id, quoteId: local.id });
+    expect([made.status, made.body.message]).toEqual([201, 'Draft PO created from the earlier quote (2 lines). It gets its PO number when it is sent.']);
+    const po = made.body.data;
+    // 3000 sheets at 9.20 + 5 Kg at 800 = 31,600: everything quoted is ordered, so all its 500 freight; a week out
+    expect(po).toMatchObject({
+      status: 'draft', supplierId: s.t.local, source: 'old_quote', rfqId: rfq.id, sourceQuoteId: local.id, sourceRef: local.number, sourceReason: null, termsLocked: true,
+      deliveryDate: inDays(7), taxableAmount: 31600, freightCharges: 500, remarks: `Bought again for ${mr.number}: rates from ${local.number} on ${rfq.number}, without a new RFQ`,
+    });
+    expect(po.lines.map((l: Record<string, unknown>) => [l.lineNo, l.mrLineId, l.rfqLineId, l.quantity, l.uom, l.rate, l.rateLocked])).toEqual([
+      [1, mr.lines[0].id, rfq.lines[0].id, 3000, 'Sheets', 9.2, true], [2, mr.lines[1].id, rfq.lines[1].id, 5, 'Kg', 800, true],
+    ]);
+    expect(await mrFigures(mr.id)).toEqual([[0, 3000, 0], [0, 5, 0]]);
+    expect((await s.inT((ctx) => app.get(DocumentService).flow(ctx, local.docId))).filter((f) => f.id === po.id).map((f) => f.relation)).toEqual(['ordered_as']);
+    // Bought: nothing left for the MR
+    const again = await fromQuote({ mrId: mr.id, quoteId: local.id });
+    expect([again.status, again.body.message]).toEqual([409, `Nothing is left to buy for ${mr.number}: it is in stock, in an RFQ or already ordered (or not sent for RFQ by the approver)`]);
+  });
+
+  test('{ mrLineIds, quoteId }: the lines given, of one MR or several (one plant), each for all it needs; the quote\'s free quantity shared by the lines on one quoted line; the single-line call unchanged', async () => {
+    const { mr, rfq, poIds } = await reviewed({ paperTo: 'local', ink: true });
+    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    const shree = await quoteOf(rfq.id, s.t.mumbai);
+    const refused = async (body: object) => { const r = await fromQuote(body); return [r.status, r.body.message]; };
+    expect(await refused({ mrLineId: mr.lines[0].id, mrId: mr.id, quoteId: shree.id })).toEqual([422, 'Give one MR line (mrLineId), the MR lines (mrLineIds) or the MR (mrId): only one of them']);
+    expect(await refused({ mrLineIds: [], quoteId: shree.id })).toEqual([422, 'mrLineIds: give the MR lines to buy (a list of their ids)']);
+    expect(await refused({ mrLineIds: [mr.lines[0].id, mr.lines[0].id], quoteId: shree.id })).toEqual([422, 'An MR line is given twice']);
+    expect(await refused({ mrLineIds: [mr.lines[0].id, 'x'], quoteId: shree.id })).toEqual([422, 'Not a valid MR line id: x']);
+    // Lines of another plant can't share the PO
+    const vapi = await s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', plantId: s.t.vapi, purposeCategory: 'bulk_discount', lines: [{ itemId: s.t.paper, quantity: 10 }] }));
+    expect(await refused({ mrLineIds: [mr.lines[0].id, vapi.lines[0].id], quoteId: shree.id })).toEqual([422, 'One PO is for one plant: these MR lines are of different plants']);
+    // Just the paper from Shree's quote
+    const one = await fromQuote({ mrLineIds: [mr.lines[0].id], quoteId: shree.id });
+    expect([one.status, one.body.message]).toEqual([201, 'Draft PO created from the earlier quote. It gets its PO number when it is sent.']);
+    expect(one.body.data.lines.map((l: Record<string, unknown>) => [l.mrLineId, l.quantity, l.rate])).toEqual([[mr.lines[0].id, 3000, 9]]);
+    expect(await mrFigures(mr.id)).toEqual([[0, 3000, 0], [0, 0, 5]]);
+  });
+
+  test('lines of two MRs asked on one RFQ: one PO for both from the supplier that quoted them, each MR\'s flow showing it', async () => {
+    // Two MRs' paper lines on one RFQ, both quoted by Gujarat Board House; its PO cancelled
+    const a = await s.approvedMr();
+    const b = await s.approvedMr();
+    const rfqs = app.get(RfqService);
+    const made = await s.inT(async (ctx) => rfqs.create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: a.lines[0].id }, { mrLineId: b.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
+    await s.inT(async (ctx) => rfqs.send(ctx, made.id, await s.who('nita')), 'nita');
+    const rfq = await s.inT((ctx) => rfqs.get(ctx, made.id));
+    await s.quote(rfq.id, { supplierId: s.t.local, validUntil: inDays(10), lines: rfq.lines.map((l) => ({ rfqLineId: l.id, rate: 9.1, gstPercent: 12, deliveryDays: 4 })) });
+    const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
+    for (const l of rfq.lines) await s.inT(async (ctx) => reviews().award(ctx, await s.who('kavya'), review.id, l.id, [{ supplierId: s.t.local }]), 'kavya');
+    const { poIds } = await s.inT(async (ctx) => reviews().sendForPo(ctx, await s.who('kavya'), review.id), 'kavya');
+    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'price dispute'));
+    const local = await quoteOf(rfq.id, s.t.local);
+
+    const po = (await fromQuote({ mrLineIds: [b.lines[0].id, a.lines[0].id], quoteId: local.id })).body.data;
+    // In the MRs' order; delivery by the quote's days (4)
+    expect(po.lines.map((l: Record<string, unknown>) => [l.mrLineId, l.quantity, l.rate])).toEqual([[a.lines[0].id, 3000, 9.1], [b.lines[0].id, 3000, 9.1]]);
+    expect(po).toMatchObject({ deliveryDate: inDays(4), remarks: `Bought again for ${a.number}, ${b.number}: rates from ${local.number} on ${rfq.number}, without a new RFQ` });
+    for (const m of [a, b]) {
+      expect((await s.inT((ctx) => app.get(DocumentService).flow(ctx, m.id))).filter((f) => f.id === po.id).map((f) => f.depth)).toContain(1);
+      expect((await mrFigures(m.id))[0]).toEqual([0, 3000, 0]);
+    }
+  });
+});

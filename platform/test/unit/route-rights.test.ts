@@ -88,7 +88,7 @@ describe('who may call each route', () => {
       "Public() /api/public/process-step Get(':company/:token')", "Public() /api/public/process-step Post(':company/:token/response')",
       "Public() /api/public/purchase-order Get(':company/:token')", "Public() /api/public/purchase-order Get(':company/:token/pdf')",
       "Public() /api/public/supplier-quote Get(':company/:token')", "Public() /api/public/supplier-quote Post(':company/:token/decline')",
-      "Public() /api/public/supplier-quote Post(':company/:token/quote')",
+      "Public() /api/public/supplier-quote Post(':company/:token/extension-request')", "Public() /api/public/supplier-quote Post(':company/:token/quote')",
       "Public() /webhooks/whatsapp Get()", "Public() /webhooks/whatsapp Post()",
     ].sort());
     // Every route of a public page, and of a webhook, is public

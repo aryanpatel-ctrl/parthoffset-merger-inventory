@@ -8,7 +8,8 @@ import { companies, rfqSupplierLinks, suppliers, tenants } from '../../db/schema
 import { chargesGst } from './domain/landed-cost';
 import { PAYMENT_TERMS } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
-import { checkLinkDecline, checkLinkQuote, LinkQuoteInput, linkUsable, pageState } from './domain/quote-rules';
+import { checkLinkDecline, checkLinkQuote, ExtensionAsk, LinkQuoteInput, linkOpensClosed, linkUsable, pageState } from './domain/quote-rules';
+import { QuoteExtensionService } from './quote-extension.service';
 import { QuoteLinkService } from './quote-link.service';
 import { RFQ, RfqService } from './rfq.service';
 
@@ -19,6 +20,8 @@ export const RFQ_SUPPLIER_DECLINED = 'RFQ.supplier_declined';
 // One answer for a wrong, unknown, expired, withdrawn or replaced link, and for an RFQ that no longer takes quotes
 const NOT_VALID = 'This quotation link is not valid: it may have been replaced by a newer one. Please contact the buyer.';
 const DEADLINE_PASSED = 'The deadline for this RFQ has passed: your quote can no longer be sent or changed. Please contact the buyer if you still want to quote.';
+// The current app's words for a closed RFQ's page (the supplier may still ask for its quote to stay valid longer)
+const CLOSED = 'This RFQ is closed. Thank you for your response.';
 
 type Link = typeof rfqSupplierLinks.$inferSelect;
 type Rfq = Awaited<ReturnType<RfqService['get']>>;
@@ -28,7 +31,9 @@ type Rfq = Awaited<ReturnType<RfqService['get']>>;
  * names the company and carries a token whose SHA-256 is looked up. The supplier sees our company, the RFQ's number,
  * deadline, lines and our payment terms (locked), and its own quote, never another supplier's or anything internal
  * (the MR, the landed values, a removal's reason). It quotes (a second quote is its revision) or declines with a
- * reason, through the RFQ's own rules, until the deadline; after it the page is read-only. No device lock: a
+ * reason, through the RFQ's own rules, until the deadline; after it the page is read-only. It may ask for its quote to
+ * stay valid longer (a new date and why; the buyer decides), also after the deadline and once the RFQ is closed (its
+ * link then opens the page read-only while it has a quote there, until the link's expiry). No device lock: a
  * supplier's staff may share the link.
  */
 @Injectable()
@@ -38,13 +43,16 @@ export class SupplierQuotePageService {
     private readonly rfqs: RfqService,
     private readonly links: QuoteLinkService,
     private readonly outbox: OutboxService,
+    private readonly extensions: QuoteExtensionService,
   ) {}
 
   /**
    * Runs `work` for the link's company, link and RFQ (one transaction), or refuses the link. `write`: the RFQ's
-   * document row is locked first, so the buyer's steps (withdraw, send again, send for review) and this one take turns
+   * document row is locked first, so the buyer's steps (withdraw, send again, send for review) and this one take turns.
+   * `closedToo`: a link the RFQ's close stopped also opens (the page read-only, asking for a longer validity), while
+   * its supplier has a quote there
    */
-  private async forLink<T>(company: string, rawToken: string, work: (ctx: Ctx, link: Link, rfq: Rfq) => Promise<T>, write = false): Promise<T> {
+  private async forLink<T>(company: string, rawToken: string, work: (ctx: Ctx, link: Link, rfq: Rfq) => Promise<T>, write = false, closedToo = false): Promise<T> {
     if (!isSecret(rawToken) || typeof company !== 'string' || company.length > 50) throw new DomainError(NOT_VALID, 404);
     const [tenant] = await this.db.db.select({ id: tenants.id }).from(tenants).where(and(eq(tenants.code, company), eq(tenants.status, 1))).limit(1);
     if (!tenant) throw new DomainError(NOT_VALID, 404);
@@ -55,7 +63,9 @@ export class SupplierQuotePageService {
       const link = write ? ((await this.links.byToken(ctx, rawToken)) as Link) : found;
       const rfq = await this.rfqs.get(ctx, link.rfqId);
       const supplier = rfq.suppliers.find((s) => s.supplierId === link.supplierId);
-      if (!linkUsable(link, rfq.status, supplier?.status ?? null, new Date())) throw new DomainError(NOT_VALID, 404);
+      const now = new Date();
+      const hasQuote = rfq.quotes.some((q) => q.supplierId === link.supplierId && q.status === 'current');
+      if (!linkUsable(link, rfq.status, supplier?.status ?? null, now) && !(closedToo && linkOpensClosed(link, rfq.status, supplier?.status ?? null, hasQuote, now))) throw new DomainError(NOT_VALID, 404);
       return work(ctx, link, rfq);
     });
   }
@@ -70,7 +80,20 @@ export class SupplierQuotePageService {
     return this.forLink(company, rawToken, async (ctx, link, rfq) => {
       await this.links.opened(ctx, link.id);
       return this.page(ctx, link, rfq);
-    });
+    }, false, true);
+  }
+
+  /**
+   * The supplier asks for its quote to stay valid longer: the new date and why (the buyer accepts it, with that date
+   * or another, or refuses it; nothing changes until then). While the RFQ waits for quotes (after the deadline too) or
+   * once it is closed; one request open at a time
+   */
+  async requestExtension(company: string, rawToken: string, input: ExtensionAsk) {
+    return this.forLink(company, rawToken, async (ctx, link, rfq) => {
+      await this.extensions.request(ctx, rfq, link, input || {});
+      await this.links.opened(ctx, link.id);
+      return this.page(ctx, link, await this.rfqs.get(ctx, rfq.id));
+    }, true, true);
   }
 
   /** The supplier's quote, or its revision, recorded by the RFQ's own rules as coming from its link */
@@ -109,11 +132,15 @@ export class SupplierQuotePageService {
   private async page(ctx: Ctx, link: Link, rfq: Rfq) {
     const [company] = await ctx.tx.select({ name: companies.name, legalName: companies.legalName, gstin: companies.gstin, stateCode: companies.stateCode }).from(companies).where(eq(companies.id, rfq.companyId));
     const [s] = await ctx.tx.select({ name: suppliers.name, registration: suppliers.gstRegistrationType, stateCode: suppliers.stateCode, country: suppliers.country }).from(suppliers).where(eq(suppliers.id, link.supplierId));
-    const state = pageState(rfq.quoteDeadline as string, await this.today(ctx, rfq));
+    const state = rfq.status === 'closed' ? 'closed' : pageState(rfq.quoteDeadline as string, await this.today(ctx, rfq));
     const answer = rfq.suppliers.find((x) => x.supplierId === link.supplierId) as Rfq['suppliers'][number];
     const q = rfq.quotes.find((x) => x.supplierId === link.supplierId && x.status === 'current');
+    // Its quote's validity extension: asked (waiting for the buyer), or the buyer's last answer
+    const asked = q ? await this.extensions.latestOf(ctx, q.docId) : null;
     return {
-      state, stateMessage: state === 'open' ? null : DEADLINE_PASSED, canSubmit: state === 'open', canDecline: state === 'open' && answer.response !== 'quoted',
+      state, stateMessage: state === 'open' ? null : state === 'closed' ? CLOSED : DEADLINE_PASSED, canSubmit: state === 'open', canDecline: state === 'open' && answer.response !== 'quoted',
+      canRequestExtension: !!q && asked?.status !== 'pending',
+      extension: asked ? { status: asked.status, validUntil: asked.validUntil, requestedUntil: asked.requestedUntil, reason: asked.reason, askedAt: asked.createdAt, decidedUntil: asked.decidedUntil, decidedAt: asked.decidedAt } : null,
       company: { name: company.name, legalName: company.legalName, gstin: company.gstin },
       supplier: { name: s.name },
       rfq: {

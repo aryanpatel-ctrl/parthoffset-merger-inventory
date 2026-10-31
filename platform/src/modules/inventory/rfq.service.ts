@@ -36,11 +36,19 @@ export const RFQ_SUPPLIER_WITHDRAWN = 'RFQ.supplier_withdrawn';
  */
 export const RFQ_DEADLINE_CHANGED = 'RFQ.deadline_changed';
 /**
- * The RFQ takes quotes again (the quotation review sent it back): { number, quoteDeadline, supplierIds } — the
- * suppliers still asked. The mailer emails each the current app's "Quotation Reopened" with its live link; the
- * reviewer's remark stays internal
+ * The RFQ takes quotes again (the quotation review sent it back): { number, quoteDeadline, supplierIds, quotedIds } —
+ * the suppliers still asked, and those of them that had quoted. The mailer emails each the current app's "Quotation
+ * Reopened" with its live link ("We have reopened your quotation"; one that never quoted: "The RFQ is open again for
+ * your quotation", owner decision 2026-10-31); the reviewer's remark stays internal
  */
 export const RFQ_REOPENED = 'RFQ.reopened';
+
+/** Who a reopening told (the send-back's answer): each supplier and the words it gets, or why nobody was told */
+export interface ReopenNotice {
+  notifySuppliers: boolean;
+  suppliersTold: { supplierId: string; name: string; quoted: boolean; wording: 'reopened' | 'open_again' }[];
+  notToldReason: string | null;
+}
 const n = (v: string | null) => (v === null ? null : Number(v));
 /** A real calendar day written YYYY-MM-DD (2026-02-30 is not one) */
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
@@ -641,17 +649,34 @@ export class RfqService {
 
   /**
    * Back from quotation review (the reviewer sent it back with a remark): the RFQ takes quotes and revisions again.
-   * The suppliers still asked are emailed that their quotation is open for revision until the deadline (event
-   * RFQ.reopened; notifySuppliers: false tells nobody); the remark stays internal
+   * The suppliers still asked (not withdrawn, not declined) are emailed that it is open until the deadline (event
+   * RFQ.reopened): one that quoted that its quotation is reopened for revision, one that never quoted that the RFQ is
+   * open again for its quotation. Whoever sends it back chooses: notifySuppliers false tells nobody (default: told).
+   * A deadline already passed tells nobody (the email would say a passed date; changing the deadline tells them). The
+   * remark stays internal. Answers the RFQ and who was told
    */
-  async reopen(ctx: Ctx, rfqId: string, remark: string, options: { notifySuppliers?: unknown } = {}) {
+  async reopen(ctx: Ctx, rfqId: string, remark: string, options: { notifySuppliers?: unknown } = {}): Promise<{ rfq: Awaited<ReturnType<RfqService['get']>>; notice: ReopenNotice }> {
+    if (options.notifySuppliers !== undefined && options.notifySuppliers !== null && typeof options.notifySuppliers !== 'boolean') throw new DomainError('notifySuppliers is true or false', 422);
+    const notify = options.notifySuppliers !== false;
     await this.docs.transition(ctx, { id: rfqId, action: 'reopen', reason: remark });
     const rfq = await this.get(ctx, rfqId);
     const asked = rfq.suppliers.filter((s) => s.status === 'invited' && s.response !== 'declined');
-    if (options.notifySuppliers !== false && asked.length) {
-      await this.outbox.publish(ctx, { type: RFQ_REOPENED, docType: RFQ, docId: rfqId, payload: { number: rfq.number, quoteDeadline: rfq.quoteDeadline, supplierIds: asked.map((s) => s.supplierId) } });
+    const passed = !rfq.quoteDeadline || rfq.quoteDeadline < (await this.today(ctx, rfq.companyId));
+    if (notify && asked.length) {
+      // Published even when the deadline passed: the message log records why it was not sent
+      await this.outbox.publish(ctx, {
+        type: RFQ_REOPENED, docType: RFQ, docId: rfqId,
+        payload: { number: rfq.number, quoteDeadline: rfq.quoteDeadline, supplierIds: asked.map((s) => s.supplierId), quotedIds: asked.filter((s) => s.response === 'quoted').map((s) => s.supplierId) },
+      });
     }
-    return rfq;
+    const told = notify && !passed ? asked : [];
+    const notToldReason = !notify ? 'Not told: notifySuppliers was false'
+      : !asked.length ? 'No supplier is still asked on it'
+        : passed ? `Not told: the quote deadline ${rfq.quoteDeadline} has passed. Change the deadline to let the suppliers quote (they are told of it then)` : null;
+    return {
+      rfq,
+      notice: { notifySuppliers: notify, suppliersTold: told.map((s) => ({ supplierId: s.supplierId, name: s.name, quoted: s.response === 'quoted', wording: s.response === 'quoted' ? 'reopened' : 'open_again' })), notToldReason },
+    };
   }
 
   /** Done (the review sent it for PO): every quote link stops for good */
