@@ -50,7 +50,11 @@ import { InventoryListsService } from './inventory-lists.service';
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
     PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService,
   ],
-  exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
+  // Every service: the compatibility layer (src/compat/inventory) answers the current screens with them
+  exports: [
+    StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService,
+  ],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}

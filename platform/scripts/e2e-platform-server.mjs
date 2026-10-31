@@ -225,7 +225,13 @@ try {
       return { ok: true };
     }),
   };
-  const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-job-card', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'];
+  // Phase S2's (inventory) endpoints: scripts/e2e-s2-control.mjs
+  const { s2Handlers } = await import('./e2e-s2-control.mjs');
+  Object.assign(handlers, await s2Handlers({
+    app, requirePlatform, schema, legacyId, platformId,
+    session: () => session, tenantId: () => tenantId, asAdmin, get: (Service) => app.get(Service, { strict: false }),
+  }));
+  const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-job-card', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'].filter((p) => !Object.keys(handlers).some((h) => h.endsWith(` ${p}`)));
 
   const readJson = (req) => new Promise((resolve, reject) => {
     let raw = '';
