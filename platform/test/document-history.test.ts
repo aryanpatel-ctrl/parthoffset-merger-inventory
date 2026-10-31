@@ -253,7 +253,10 @@ describe('a quotation review read by its reviewers too (owner decision 2026-10-3
     const review = await s.inT(async (ctx) => app.get(QuotationReviewService).sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     const page = await get(`/quotation-reviews/${review.id}`, tokenOf('kiran'));
     expect([page.status, page.body.data.id, page.body.data.status]).toEqual([200, review.id, 'pending']);
-    expect((await get(`/quotation-reviews/${review.id}`, tokenOf('nita'))).body.data).toEqual(page.body.data);
+    // The same review for its buyer; only what each may do on it differs (the reviewer chooses, the buyer reads)
+    const none = { select: false, undoSelection: false, sendForPo: false, sendBack: false, cancel: false, dropAward: false, reaward: false };
+    expect([page.body.data.canSelect, page.body.data.actions]).toEqual([true, { ...none, select: true, sendBack: true, cancel: true }]);
+    expect((await get(`/quotation-reviews/${review.id}`, tokenOf('nita'))).body.data).toEqual({ ...page.body.data, canSelect: false, actions: none });
     expect(await answer(`/quotation-reviews/${review.id}`, 'varun')).toEqual([403, 'You do not have the right to see this review for this company / plant (quotationReview_read or quotationReview_approve)']);
     expect(await answer(`/quotation-reviews/${review.id}`, 'ravi')).toEqual([403, 'You do not have the right to do this (quotationReview_read or quotationReview_approve)']);
     // The dashboard's count of reviews waiting: at the reviewer's plant; none at Vapi; left out without either right

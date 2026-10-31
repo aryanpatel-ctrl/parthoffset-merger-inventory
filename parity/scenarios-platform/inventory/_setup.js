@@ -14,18 +14,23 @@
  *       need = short, toBuy = the platform's toRfq (short − in RFQ − on order),
  *       toRfq = toBuy once the approver sent the line for RFQ (0 before: the current app counts "to RFQ" only for
  *       lines sent), waitingForSend = approved, not sent yet and something to buy (what Send for RFQ would send)
- *   - rejectedOpen = rejected lines (the platform has no "accept the rejection" step, so a rejection stays open)
+ *   - rejectedOpen = the MR's rejectedOpen (rejected lines of an approved MR the requester has not accepted yet)
  *   - MR history (current app reviewHistory) from the MR's change documents (GET /admin/documents/:id/changes): to
  *     approved → 'approved', to under review → 'held', lines sent for RFQ → 'sent_for_rfq', held lines decided on an
- *     MR that stays approved → 'hold_released'
+ *     MR that stays approved → 'hold_released', a rejection accepted → 'rejection_accepted'; the review's comment (the
+ *     current app's last reviewHistory comment) is the reason of the review's change document
  *   - stock: free / reserved / reserved for (current app GET /material-requisition/free-stock) from the platform's
  *     reservation service (test mode GET /__test/allocation: the platform has no such endpoint yet)
  *   - stock adjustments: the platform has no adjustment document (create → submit → approve → post); a count
  *     difference (more) or a scrap posted straight to the ledger is the same stock change (POST /admin/stock/postings)
  *   - RFQ "Waiting for RFQ" rows (current app RFQ list) from the MR lines sent for RFQ with something still to ask
  *     (the platform has no RFQ worklist yet)
- *   - quotation review (CS) facts from the frozen comparison, its awards and the RFQ's quotes; its version = how many
- *     times the RFQ was sent for review (a review sent back is closed, the next one is a new review document)
+ *   - quotation review (CS) facts from the frozen comparison, its awards and the RFQ's quotes; sent back and sent
+ *     again it is the same review in its next version (as the current app)
+ *   - the review's history (current app cs.history) from its change documents: made → 'sent_for_review', sent back
+ *     → 'sent_back', sent again → 'sent_for_review' (next version), the first choice after a send → 'selected'; each
+ *     step's remark is its change document's reason (the buyer's remark on Send for Quotation Review, the reviewer's
+ *     on send back and with the choice: the current app's selectionReason)
  *   - quote revisions counted from 0 (the platform's revision 1 is the current app's revision 0)
  *   - a quote's number is its quote document's (QT-{YYYY}-{####}, kept by its revisions), its landed total the one
  *     kept with it; where it came from: source supplier_link → 'vendor_link', buyer → 'manual'
@@ -36,11 +41,11 @@
  * Steps the platform does not have are recorded as { notOnPlatform: why }.
  */
 import { idOf, rowsOf } from '../../lib/client.js';
+import { orderToArtWork, jobSheetOf, jobCardOf, mrOf } from '../orderFlow/_chain.js';
 
 export const PAPER = 'Art Card - 300 GSM - ITC';
 export const INKS = ['Process Cyan', 'Process Magenta', 'Process Yellow', 'Process Black'];
 export const SHEETS_PER_REAM = 500;
-const UPS = 6;
 
 export const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const r2 = (v) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -69,7 +74,8 @@ const itemTypes = new Map();
 /**
  * The masters: the order-flow masters (paper type, category, client, product; the standard order modes come with
  * the reset), the paper (Art Card 300 GSM ITC, 23 × 36 in, in Sheets, bought by the Ream of 500 Sheets only, as the
- * current scenario sets it), the four process inks (Kg), a store location and the three suppliers
+ * current scenario sets it), the four process inks (Kg; set as the Job Card MR's inks, setting
+ * production.process_inks: the current app finds them by name), a store location and the three suppliers
  */
 export const masters = async (t) => {
   const { api } = t;
@@ -90,6 +96,7 @@ export const masters = async (t) => {
     ink[name] = await api.ok.post('/items', { itemType: 'ink', name, hsnCode: '3215' });
     itemTypes.set(ink[name].id, 'ink');
   }
+  await api.ok.put('/settings/production.process_inks', { value: { c: ink['Process Cyan'].id, m: ink['Process Magenta'].id, y: ink['Process Yellow'].id, k: ink['Process Black'].id } });
   const store = await api.ok.post('/org/storage-locations', { plantId, code: 'PAR-A1', name: 'Parity Store', kind: 'store' });
   const suppliers = {};
   for (const [key, s] of Object.entries(SUPPLIERS)) suppliers[key] = await api.ok.post('/suppliers', { ...s, country: 'India', itemTypes: ['paper', 'ink'] });
@@ -146,42 +153,21 @@ export const freeStock = async (t, _itemType, item) => {
   return { onHand: a.onHand, reserved, free: a.free, reservedFor: [...byMr].map(([mr, qty]) => ({ mr, qty })).sort((x, y) => x.mr.localeCompare(y.mr)) };
 };
 
-const counters = new WeakMap();
-const nextSeq = (t) => { const n = (counters.get(t) || 0) + 1; counters.set(t, n); return n; };
-
 /**
- * Order → complete → SOB (process) → complete → Job Card. The Job Card is test mode's stand-in (POST /__test/job-card),
- * made from the SOB (written before the platform had Job Cards; the order-flow set uses the real ones)
+ * Order → SOB → ArtWork → Job Sheet → Job Card, through the order flow's own steps (orderFlow/_chain.js, as the current
+ * set): 12,000 cartons at 6 UPS = 2,000 sheets
  */
 export const jobCard = async (t, m, { quantity = 12000 } = {}) => {
-  const { api } = t;
-  const tag = `P${nextSeq(t)}`;
-  const [order] = await api.ok.post('/orders-received', {
-    plantId: t.session.org.plantId, orderModeId: m.orderMode.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.paperType.id,
-    quantity, poNo: `PO-${tag}`, poDate: day(-1), artworkKind: 'new', artworkNumber: `AW-${tag}`, extraNotes: 'carton',
-  });
-  const { sob } = await api.ok.post(`/orders-received/${order.id}/complete`);
-  await api.ok.patch(`/sales-order-bookings/${sob.id}`, {
-    sizeInMm: '125x60x70', boxStyle: 'Crash Lock Bottom', processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true } }, dieCut: true, cutting: true, folding: true,
-  });
-  await api.ok.post(`/sales-order-bookings/${sob.id}/complete`);
-  const card = await t.control.post('/job-card', { sobId: sob.id });
-  if (card.status >= 400) throw new Error(`job card → ${card.status}: ${card.body?.message}`);
-  return { ...card.body, quantity };
+  const o = await orderToArtWork(t, m, { quantity });
+  const sheet = await jobSheetOf(t, m, [o], { quantity });
+  return jobCardOf(t, sheet);
 };
 
 /**
- * The Job Card's MR (draft): what the current app's "MR from Job Card" puts on it, entered as a job MR (the platform
- * has no MR from Job Card yet): quantity ÷ 6 UPS sheets of the paper, 1 Kg of each process ink
+ * The Job Card's MR (draft), made from the Job Card (POST /admin/job-cards/:id/material-requisition, the current app's
+ * "MR from Job Card"): its 2,000 paper sheets and 1 Kg of each process ink; as the MR page reads it
  */
-export const jobCardMr = async (t, m, opts) => {
-  const card = await jobCard(t, m, opts);
-  const made = await t.api.ok.post('/material-requisitions', {
-    mrType: 'job', plantId: t.session.org.plantId, jobDocId: card.id,
-    lines: [{ itemId: m.paper.id, quantity: Math.ceil(card.quantity / UPS) }, ...INKS.map((n) => ({ itemId: m.ink[n].id, quantity: 1 }))],
-  });
-  return { ...made, history: await mrHistory(t, made) };
-};
+export const jobCardMr = async (t, m, opts) => getMr(t, await mrOf(t, await jobCard(t, m, opts)));
 
 export const mrPath = (mr) => `/material-requisitions/${idOf(mr.id || mr)}`;
 /** The MR with its history as it is now (the current app keeps its review history on the MR itself) */
@@ -255,6 +241,7 @@ export const mrHistory = async (t, mr) => {
       if (to === 'rejected') out.push('rejected');
     } else if (e.action === 'update') {
       if (e.changes.some((c) => c.to === 'sent for RFQ')) out.push('sent_for_rfq');
+      else if (e.changes.some((c) => c.to === 'rejection accepted')) out.push('rejection_accepted');
       else if (e.changes.some((c) => /^line \d+$/.test(c.field) && c.from === 'held')) {
         const next = log[i + 1];
         if (!(next?.action === 'transition' && statusTo(next) === 'approved')) out.push('hold_released');
@@ -266,8 +253,7 @@ export const mrHistory = async (t, mr) => {
 
 /** The MR's own status fields (what the MR page and Inventory › Review show), as fetched (getMr) */
 export const mrState = (mr) => ({
-  mr: mr.number, status: mr.status, waitingForSend: mr.lines.some(waiting), rejectedOpen: mr.lines.filter((l) => l.decision === 'rejected').length,
-  history: mr.history,
+  mr: mr.number, status: mr.status, waitingForSend: mr.lines.some(waiting), rejectedOpen: mr.rejectedOpen, history: mr.history,
 });
 
 export const decisionsOf = (mr) => mr.lines.map((l) => ({
@@ -387,9 +373,9 @@ export const rfqFacts = async (t, rfq) => {
 // ------------------------------------------------------------------------------------------------ Quotation review
 export const csPath = (cs) => `/quotation-reviews/${idOf(cs.id || cs)}`;
 
-/** Send for Quotation Review (buyer): the platform takes no remark */
-export const sendForReview = async (t, rfq) => {
-  const res = await t.api.post(`${rfqPath(rfq)}/send-for-review`, {});
+/** Send for Quotation Review (buyer), with its remark (the current set's default too) */
+export const sendForReview = async (t, rfq, remark = 'quotations in') => {
+  const res = await t.api.post(`${rfqPath(rfq)}/send-for-review`, { remark });
   if (res.status >= 400) throw new Error(`send for review → ${res.status}: ${res.body?.message}`);
   return res.body.data;
 };
@@ -404,10 +390,10 @@ const reviewHistory = async (t, rfqId, upTo) => {
     let version = 1;
     for (const e of await t.api.ok.get(`/documents/${r.id}/changes`)) {
       const fields = (e.changes || []).map((c) => c.field);
-      if (e.action === 'create') out.push({ step: 'sent_for_review', version, remark: null });
+      if (e.action === 'create') out.push({ step: 'sent_for_review', version, remark: e.reason || null });
       else if (e.action === 'transition' && statusTo(e) === 'sent_back') out.push({ step: 'sent_back', version, remark: e.reason || null });
-      else if (e.action === 'transition' && statusTo(e) === 'pending') { version += 1; out.push({ step: 'sent_for_review', version, remark: null }); }
-      else if (e.action === 'update' && !fields.includes('version') && out.at(-1)?.step !== 'selected') out.push({ step: 'selected', version, remark: null });
+      else if (e.action === 'transition' && statusTo(e) === 'pending') { version += 1; out.push({ step: 'sent_for_review', version, remark: e.reason || null }); }
+      else if (e.action === 'update' && !fields.includes('version') && out.at(-1)?.step !== 'selected') out.push({ step: 'selected', version, remark: e.reason || null });
     }
     if (r.id === upTo) break;
   }
@@ -448,9 +434,10 @@ export const csFacts = async (t, review) => {
 
 /**
  * The reviewer chooses: one supplier for every line it quoted (current app: select one quotation), or per line a
- * split [[supplier, quantity in the RFQ line's unit]]. Answers the first refusal, else the last answer
+ * split [[supplier, quantity in the RFQ line's unit]], with the reviewer's remark (current app: selectionReason).
+ * Answers the first refusal, else the last answer
  */
-export const choose = async (t, review, { supplier = null, split = null } = {}) => {
+export const choose = async (t, review, { supplier = null, split = null, remark } = {}) => {
   const cs = await t.approver.ok.get(csPath(review));
   const rfq = await t.approver.ok.get(rfqPath(cs.rfqId));
   let last = null;
@@ -459,7 +446,7 @@ export const choose = async (t, review, { supplier = null, split = null } = {}) 
     const perUnit = rl.quantity / rl.askedQuantity;
     const choices = split ? split.map(([s, qty]) => ({ supplierId: s.id, quantity: qty * perUnit })) : [{ supplierId: supplier.id }];
     if (!split && !l.offers.some((o) => o.supplierId === supplier.id)) continue;
-    last = await t.approver.post(`${csPath(cs)}/lines/${l.rfqLineId}/award`, { choices });
+    last = await t.approver.post(`${csPath(cs)}/lines/${l.rfqLineId}/award`, { choices, ...(remark ? { remark } : {}) });
     if (last.status >= 400) return last;
   }
   return last;
@@ -501,7 +488,7 @@ export const paperPoThroughReview = async (t, m) => {
     outside: await quoteOk(t, rfq, outside, [{ itemName: PAPER, quotedQty: 4, unit: 'Ream', rate: 2050, gstPercent: 12, deliveryDays: 5 }]),
   };
   const cs = await sendForReview(t, rfq);
-  const chosen = await choose(t, cs, { supplier: local });
+  const chosen = await choose(t, cs, { supplier: local, remark: 'lowest rate' });
   if (chosen.status >= 400) throw new Error(`award → ${chosen.status}: ${chosen.body?.message}`);
   const sent = await t.approver.ok.post(`${csPath(cs)}/send-for-po`);
   return { mr, rfq, cs, quotes, po: await t.api.ok.get(poPath(sent.poIds[0])) };

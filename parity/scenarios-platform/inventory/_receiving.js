@@ -47,7 +47,7 @@ export const paperPoSent = async (t, m) => {
   await quoteOk(t, rfq, local, [{ itemName: PAPER, quotedQty: 4, unit: 'Ream', rate: 2000, gstPercent: 12, deliveryDays: 3 }], { freightCharges: 400 });
   await quoteOk(t, rfq, outside, [{ itemName: PAPER, quotedQty: 4, unit: 'Ream', rate: 2100, gstPercent: 12, deliveryDays: 5 }]);
   const cs = await sendForReview(t, rfq);
-  const chosen = await choose(t, cs, { supplier: local });
+  const chosen = await choose(t, cs, { supplier: local, remark: 'lowest landed cost' });
   if (chosen.status >= 400) throw new Error(`award → ${chosen.status}: ${chosen.body?.message}`);
   const sent = await t.approver.ok.post(`${csPath(cs)}/send-for-po`);
   const po = await completeAndSend(t, sent.poIds[0]);

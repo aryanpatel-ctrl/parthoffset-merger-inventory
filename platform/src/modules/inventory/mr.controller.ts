@@ -105,10 +105,11 @@ export class MrController {
     }));
   }
 
+  /** The decisions, line by line, and the reviewer's own comment if any (kept with the current app's note after it) */
   @Post(':id/review')
   @RequirePermission('materialRequisition_approve')
-  async review(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { decisions: ReviewDecision[] }) {
-    return ok('Decision saved', await this.run(who, async (ctx) => { await this.mrs.review(ctx, who, id, body?.decisions || []); return this.view(ctx, id); }));
+  async review(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { decisions: ReviewDecision[]; comment?: string }) {
+    return ok('Decision saved', await this.run(who, async (ctx) => { await this.mrs.review(ctx, who, id, body?.decisions || [], body?.comment); return this.view(ctx, id); }));
   }
 
   @Post(':id/send-for-rfq')

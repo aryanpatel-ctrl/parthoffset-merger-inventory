@@ -44,7 +44,7 @@ let owner: Pool;
 let db: DbService;
 let t: {
   tenantId: string; companyId: string; ahd: string; vapi: string; store: string; mode: string; client: string; product: string; product2: string; product3: string;
-  paper: string; board: string; inks: Record<'c' | 'm' | 'y' | 'k' | 'pantone', string>; users: Record<string, { id: string; token: string }>;
+  paperType: string; paper: string; board: string; inks: Record<'c' | 'm' | 'y' | 'k' | 'pantone', string>; users: Record<string, { id: string; token: string }>;
 };
 
 const gstin = (first14: string) => first14 + gstinCheckChar(first14);
@@ -119,7 +119,7 @@ beforeEach(async () => {
     const items = app.get(ItemsService);
     const ink = async (name: string) => (await items.create(ctx, { itemType: 'ink', name })).id;
     return {
-      companyId: c.id, ahd: ahd.id, vapi: vapi.id, store: store.id, mode: mode.id, client: client.id,
+      companyId: c.id, ahd: ahd.id, vapi: vapi.id, store: store.id, mode: mode.id, client: client.id, paperType: pt.id,
       product: (await products.create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 12.5 })).id,
       product2: (await products.create(ctx, { name: 'Pantop 20 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 9 })).id,
       product3: (await products.create(ctx, { name: 'Pantop 10 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 7 })).id,
@@ -327,7 +327,8 @@ describe('Job Cards', () => {
     const a = await order();
     const { card } = await cardFor(a);
     const made = await raiseMr(card.id, 'store');
-    expect(made.mr).toMatchObject({ mrType: 'job', status: 'draft', jobDocId: card.id, remarks: `From ${card.number}` });
+    // The current app's remarks: the order's paper type (none given: N/A) and the ink lines asked
+    expect(made.mr).toMatchObject({ mrType: 'job', status: 'draft', jobDocId: card.id, remarks: 'Auto-generated from Job Card (Paper: N/A, Colors: 4)' });
     expect(made.mr.lines.map((l) => [l.itemName, l.quantity, l.uom])).toEqual([
       ['Art Card - 300 GSM - ITC', 1300, 'Sheets'], ['Process Cyan', 1, 'Kg'], ['Process Magenta', 1, 'Kg'], ['Process Yellow', 1, 'Kg'], ['Pantone 186 C', 1, 'Kg'],
     ]);
@@ -405,6 +406,21 @@ describe('Job Cards', () => {
     // 800 left on hand: 300 the other job's, 500 this card's; 1,300 − 200 issued − 500 reserved = 600 short
     expect(after.materials[0]).toMatchObject({ needed: 1300, requested: 1300, issued: 200, onHand: 800, reserved: 500, reservedForOthers: 300, free: 0, short: 600 });
     expect(after.materials[1]).toMatchObject({ requested: 1, reserved: 1, free: 4, short: 0 });
+  });
+
+  test('the MR\'s remarks are the current app\'s (the order\'s paper type, the ink lines), unless typed; an order increase before the MR says so in the current app\'s words', async () => {
+    const a = await order({ paperTypeId: t.paperType });
+    const { card } = await cardFor(a);
+    await inT((ctx) => flow().updateQuantity(ctx, a.sob.id, { quantity: 12000, reason: 'client increased the order' }));
+    const grown = await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), card.id));
+    expect([grown.mr, grown.note]).toEqual([null, `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`]);
+    const made = await raiseMr(card.id);
+    expect(made.mr.remarks).toBe('Auto-generated from Job Card (Paper: Art Card, Colors: 4)');
+    // It asks the grown card's paper sheets
+    expect(made.mr.lines[0].quantity).toBe(grown.card.paperSheets);
+    const other = await cardFor(await order({ productId: t.product2, paperTypeId: t.paperType }));
+    const typed = await inT(async (ctx) => cards().raiseMr(ctx, await who('admin'), other.card.id, { remarks: 'for the night shift' }));
+    expect(typed.mr.remarks).toBe('for the night shift');
   });
 
   test('the order increase: the card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper (inside the limit), cancelling it takes the increase back', async () => {

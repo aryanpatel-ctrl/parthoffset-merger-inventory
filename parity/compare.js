@@ -6,7 +6,9 @@
  * intended-changes.json:
  *   [{ "scenario": "orderFlow/…", "fact": "…", "problem": "5", "note": "what is fixed", "expected": <the new value> }]
  *   An entry may name a part of the fact, "path": "mrPaper.inRfq" ("*" for any key or list position), when only that
- *   part changed on purpose; "expected" is then the new value there.
+ *   part changed on purpose; "expected" is then the new value there. A text that holds a number the platform gives
+ *   itself (its own document numbering, JS-{YYYY}-{####}, owner decision) is agreed by "pattern" instead of "expected":
+ *   a regular expression the new text must match, written anchored ("^Artwork removed from Job Sheet JS-\\d{4}-\\d{4}$").
  * An intended change passes only when the new value is the agreed one; any other difference is reported, part by
  * part (path: old → new).
  *   --answers refused   an answer { status, message } counts only as refused (4xx) or not: the platform answers with
@@ -65,10 +67,13 @@ const valueAt = (v, p) => p.reduce((o, k) => (o === undefined || o === null ? un
 const show = (p) => (p.length ? p.join('.') : '(whole fact)');
 const short = (v) => { const s = JSON.stringify(v); return s === undefined ? 'undefined' : (s.length > 160 ? `${s.slice(0, 157)}…` : s); };
 
+/** The new value is the agreed one: equal to "expected", or a text matching "pattern" */
+const agreed = (c, value) => (c.pattern !== undefined ? typeof value === 'string' && new RegExp(c.pattern).test(value) : eq(value, normalise(c.expected)));
+
 /** The intended change that covers this part of the fact (its new value being the agreed one), if any */
 const covering = (id, fact, leaf, newFact) => intended.find((c) => {
   if (c.scenario !== id || c.fact !== fact) return false;
-  if (!c.path) return eq(normalise(newFact), normalise(c.expected));
+  if (!c.path) return agreed(c, normalise(newFact));
   const parts = c.path.split('.');
   if (parts.length > leaf.length) return false;
   const concrete = [];
@@ -77,7 +82,7 @@ const covering = (id, fact, leaf, newFact) => intended.find((c) => {
     concrete.push(leaf[i]);
   }
   // Read on the fact as compared (normalised): a path may end in an answer's "refused"
-  return eq(valueAt(normalise(newFact), concrete), normalise(c.expected));
+  return agreed(c, valueAt(normalise(newFact), concrete));
 });
 
 const checksOf = (s) => (s ? { passed: s.checks.filter((c) => c.ok).length, total: s.checks.length, failed: s.checks.filter((c) => !c.ok).map((c) => c.name), error: s.error || null } : null);

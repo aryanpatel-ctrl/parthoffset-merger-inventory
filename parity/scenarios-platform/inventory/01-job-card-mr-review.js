@@ -5,7 +5,7 @@
  */
 import {
   PAPER, masters, adjust, paperStock, inkStock, freeStock, jobCardMr, mrPath, getMr, decide, reviewSummary, sendForRfq,
-  planOf, planLine, decisionsOf, mrState, waitingRows, negatives, answer, absent,
+  planOf, planLine, decisionsOf, mrState, waitingRows, negatives, answer, lineId,
 } from './_setup.js';
 
 export const title = 'Job Card MR: submit → review per line (approve / approve less / hold / reject) → held line later → Send for RFQ';
@@ -54,7 +54,7 @@ export const run = async (t) => {
   const atReview = decisionsOf(decided);
   const planAfterReview = await planOf(t, mr);
   t.fact('reviewed', { answer: answer(reviewed), ...reviewSummary(reviewed), ...(mrState(decided)), decisions: atReview });
-  // The current app keeps one review comment; the platform keeps the decisions' reasons on the change document
+  // The review's comment (the current app's last reviewHistory comment) is the reason of its change document
   const log = await t.api.ok.get(`/documents/${mr.id}/changes`);
   t.fact('reviewComment', log.filter((e) => e.action === 'update').at(-1)?.reason ?? null);
   t.fact('planAfterReview', planAfterReview);
@@ -88,7 +88,8 @@ export const run = async (t) => {
   });
   t.check('the released line can be bought once sent', planEnd.find((p) => p.item === 'Process Magenta')?.toRfq, 1);
 
-  // The requester accepting the rejected line: no such step on the platform (a rejected line stays rejected)
+  // The requester accepts the rejected line: it is dropped for good (POST /:id/accept-rejection)
+  const accepted = await t.api.post(`${mrPath(mr)}/accept-rejection`, { lineIds: [lineId(afterRelease, 'Process Black')] });
   const end = await getMr(t, mr);
-  t.fact('rejectionAccepted', { answer: absent('no "accept the rejection" step: a rejected line stays rejected'), ...(mrState(end)), black: absent('no rejection log on the line') });
+  t.fact('rejectionAccepted', { answer: answer(accepted), ...(mrState(end)), black: end.lines.find((l) => l.itemName === 'Process Black').rejectionLog.map((e) => e.event) });
 };

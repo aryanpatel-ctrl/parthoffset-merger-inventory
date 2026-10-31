@@ -16,8 +16,22 @@ How the platform's answers are put in the current app's shapes is written at the
 `scenarios-platform/inventory/_setup.js` (buying) and `scenarios-platform/inventory/_receiving.js` (receiving): names and
 units only; a step the platform does not have is recorded as `{ notOnPlatform: … }`. Derived because the platform has no
 endpoint for them yet: free / reserved stock per MR (test mode `GET /__test/allocation`, the platform's own reservation
-service) and the RFQ "Waiting for RFQ" rows. The buying scenarios still make their job MR on test mode's Job Card
-stand-in (`POST /__test/job-card`; the platform has real Job Cards now, used by the order-flow set).
+service) and the RFQ "Waiting for RFQ" rows. Since 2026-10-31 the buying scenarios make their job MR from a real Job
+Card, as the current set does (order → SOB → ArtWork → Job Sheet → Job Card → `POST /admin/job-cards/:id/material-requisition`);
+test mode's Job Card stand-in (`POST /__test/job-card`) is no longer used.
+
+## Status (2026-10-31, parity close)
+
+Every check passes on both targets. Inventory: **0 unexpected differences, 29 agreed changes** (`npm run
+parity:platform`; the platform's second run equal to its first).
+Closed on the platform: 01 `draft.remarks` (the MR from the Job Card has the current app's "Auto-generated from Job Card
+(Paper: Art Card, Colors: 4)"), `reviewComment` (the current app's note: "Approved for less: … On hold: … Rejected: …",
+the reason of the review's change document), `rejectionAccepted` (the platform's accept-rejection step, its history
+entry and the line's rejection trail); 03 / 04 the review history's remarks (the buyer's on Send for Quotation Review,
+sent back, sent again, the reviewer's with the choice) and the reviewer's actions / canSelect. Agreed by the owner on
+2026-10-31 (`intended-changes.json`): the status names (MR origin advance, RFQ sent / sent_for_review, review pending /
+sent_back, PO sent: the compatibility layer, to be built, shows the current app's words) and when an RFQ closes (at
+Send for PO; the review stays pending until then, "selected" a derived flag).
 
 ## Status (2026-10-30, after the receiving scenarios)
 

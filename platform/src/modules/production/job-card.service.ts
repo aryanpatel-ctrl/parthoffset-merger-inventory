@@ -10,7 +10,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobCardIncreases, jobCards } from '../../db/schema';
+import { documents, items, jobCardIncreases, jobCards, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../inventory/domain/movement-types';
 import { MrJobCancelled, MrJobCheck } from '../inventory/mr-job-hooks';
@@ -298,17 +298,29 @@ export class JobCardService {
     return { lines, skipped: plan.skipped };
   }
 
+  /** The paper types of the card's orders, in the card's row order (the current app's Job Card keeps one) */
+  private async paperTypesOf(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
+    const orderIds = [...new Set(card.rows.map((r) => r.orderId))];
+    if (!orderIds.length) return [];
+    const rows = await ctx.tx.select({ orderId: ordersReceived.id, name: paperTypes.name }).from(ordersReceived)
+      .innerJoin(paperTypes, eq(paperTypes.id, ordersReceived.paperTypeId)).where(inArray(ordersReceived.id, orderIds));
+    return [...new Set(orderIds.map((o) => rows.find((r) => r.orderId === o)?.name).filter((x): x is string => !!x))];
+  }
+
   /**
    * The card's MR (job, draft): its paper (the card's paper sheets, in Sheets) and 1 Kg of ink per process colour
-   * and per Pantone ink. Only from an open card, one per card (supplementary MRs aside)
+   * and per Pantone ink. Only from an open card, one per card (supplementary MRs aside). Its remarks, unless typed,
+   * are the current app's (materialRequisition.service createSimpleFromJobCard): "Auto-generated from Job Card
+   * (Paper: <the paper type>, Colors: <its ink lines>)"
    */
   async raiseMr(ctx: Ctx, actor: Principal | undefined, id: string, input: { requiredBy?: string | null; remarks?: string | null } = {}) {
     const card = await this.locked(ctx, id);
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: an MR is raised only on an open Job Card`, 409);
     const { lines, skipped } = await this.inkPlan(ctx, card);
+    const paper = (await this.paperTypesOf(ctx, card)).join(', ') || 'N/A';
     const mr = await this.mrs.create(ctx, {
       mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null,
-      remarks: optionalText(input.remarks, 'Remarks', 500) ?? `From ${card.number}`,
+      remarks: optionalText(input.remarks, 'Remarks', 500) ?? `Auto-generated from Job Card (Paper: ${paper}, Colors: ${lines.length})`,
       lines: [{ itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg' }))],
     }, actor);
     return { mr, skipped };
@@ -404,7 +416,8 @@ export class JobCardService {
     return {
       card: await this.get(ctx, id), mr, extraSheets: inc.extraSheets, extraPaper: inc.extraPaper,
       note: mr ? null
-        : !main ? `No MR yet: the card's MR asks its ${inc.paperSheets} paper sheets`
+        // The current app's words (orderIncrease.service statusForSob)
+        : !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
           : main.status === 'draft' ? `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)`
             : 'The extra fits in the paper sheets already asked',
     };

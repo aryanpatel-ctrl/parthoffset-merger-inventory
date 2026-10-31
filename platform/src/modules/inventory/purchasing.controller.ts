@@ -59,32 +59,47 @@ export class QuotationReviewController {
     return ok('Quotation review', await this.run(who, async (ctx) => {
       const review = await this.reviews.get(ctx, id);
       await this.docs.assertRead(ctx, who, { id: review.id, docType: QR, number: review.number, companyId: review.companyId, plantId: review.plantId }, 'see this review');
-      return review;
+      // With what this caller may do on it (the current app's actions and canSelect)
+      return this.reviews.withActions(review, who);
     }));
   }
 
+  /** The reviewer's choice for one line; their remark (or the current screens' selectionReason) kept with it */
   @Post(':id/lines/:rfqLineId/award')
   @RequirePermission('quotationReview_approve')
-  async award(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('rfqLineId', ParseUUIDPipe) rfqLineId: string, @Body() body: { choices: { supplierId: string; quantity?: number }[] }) {
-    return ok('Supplier chosen', await this.run(who, (ctx) => this.reviews.award(ctx, who, id, rfqLineId, body?.choices || [])));
+  async award(
+    @Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('rfqLineId', ParseUUIDPipe) rfqLineId: string,
+    @Body() body: { choices: { supplierId: string; quantity?: number }[]; remark?: string; selectionReason?: string },
+  ) {
+    return ok('Supplier chosen', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.award(ctx, who, id, rfqLineId, body?.choices || [], body?.remark ?? body?.selectionReason), who)));
   }
 
   @Post(':id/lines/:rfqLineId/undo')
   @RequirePermission('quotationReview_approve')
   async undo(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('rfqLineId', ParseUUIDPipe) rfqLineId: string) {
-    return ok('Choice undone', await this.run(who, (ctx) => this.reviews.undo(ctx, who, id, rfqLineId)));
+    return ok('Choice undone', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.undo(ctx, who, id, rfqLineId), who)));
   }
 
   @Post(':id/send-for-po')
   @RequirePermission('quotationReview_approve')
   async sendForPo(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Sent for PO', await this.run(who, (ctx) => this.reviews.sendForPo(ctx, who, id)));
+    return ok('Sent for PO', await this.run(who, async (ctx) => {
+      const sent = await this.reviews.sendForPo(ctx, who, id);
+      return { ...sent, review: this.reviews.withActions(sent.review, who) };
+    }));
   }
 
   @Post(':id/send-back')
   @RequirePermission('quotationReview_approve')
   async sendBack(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { remark?: string; notifySuppliers?: boolean }) {
-    return ok('Sent back to the buyer', await this.run(who, (ctx) => this.reviews.sendBack(ctx, who, id, body?.remark || '', { notifySuppliers: body?.notifySuppliers })));
+    return ok('Sent back to the buyer', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.sendBack(ctx, who, id, body?.remark || '', { notifySuppliers: body?.notifySuppliers }), who)));
+  }
+
+  /** Cancelled with a reason while pending: the RFQ is the buyer's again (the current app's cancel of a review) */
+  @Post(':id/cancel')
+  @RequirePermission('quotationReview_approve')
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Quotation review cancelled', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.cancel(ctx, who, id, body?.reason || ''), who)));
   }
 }
 

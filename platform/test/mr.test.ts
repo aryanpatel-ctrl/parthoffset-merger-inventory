@@ -242,6 +242,48 @@ describe('review', () => {
   });
 });
 
+describe('the review\'s note', () => {
+  const lastUpdate = async (id: string) => (await owner.query(`select reason from change_log where doc_id = $1 and action = 'update' order by seq desc limit 1`, [id])).rows[0]?.reason ?? null;
+
+  test('the current app\'s words: approved for less, on hold, rejected (in the order decided), after the reviewer\'s own comment; a rejection keeps it as its reason', async () => {
+    const mr = await raise({ jobDocId: await job(), lines: [paperLine(2000), { itemId: t.ink, quantity: 1 }, paperLine(10, { specification: 'spare' })] });
+    await submit(mr.id);
+    const [paper, ink, spare] = mr.lines.map((l) => l.id);
+    await review(mr.id, [
+      { lineId: paper, decision: 'approve', quantity: 1800, reason: 'one run less this month' }, { lineId: ink, decision: 'hold' }, { lineId: spare, decision: 'reject', reason: 'not needed now' },
+    ]);
+    expect(await lastUpdate(mr.id)).toBe('Approved for less: Art Card - 300 GSM - ITC 1800 of 2000 Sheets (one run less this month). On hold: Process Cyan. Rejected: Art Card - 300 GSM - ITC (not needed now)');
+    // The held line approved as asked later: nothing to say
+    await review(mr.id, [{ lineId: ink, decision: 'approve' }]);
+    expect(await lastUpdate(mr.id)).toBeNull();
+
+    // The reviewer's own comment first, then the summary; everything rejected: the rejection's reason is the note
+    const other = await raise({ jobDocId: await job(), lines: [paperLine(10), { itemId: t.ink, quantity: 1 }] });
+    await submit(other.id);
+    const rejected = await inT(async (ctx) => mrs.review(ctx, await who('meena'), other.id, [
+      { lineId: other.lines[0].id, decision: 'reject', reason: 'job dropped' }, { lineId: other.lines[1].id, decision: 'reject', reason: 'ink at the press' },
+    ], '  checked with the planner  '), 'meena');
+    expect(rejected.status).toBe('rejected');
+    const note = 'checked with the planner · Rejected: Art Card - 300 GSM - ITC (job dropped); Process Cyan (ink at the press)';
+    expect(await lastUpdate(other.id)).toBe(note);
+    const decided = (await owner.query(`select d.decision, d.comment from approval_decisions d join approval_requests r on r.id = d.request_id where r.doc_id = $1`, [other.id])).rows;
+    expect(decided).toEqual([{ decision: 'reject', comment: note }]);
+    const transition = (await owner.query(`select reason from change_log where doc_id = $1 and action = 'transition' order by seq desc limit 1`, [other.id])).rows[0];
+    expect(transition.reason).toBe(note);
+
+    // Over the API: the comment beside the decisions; approved as asked, the approval keeps the comment alone
+    const api = await raise({ jobDocId: await job(), lines: [paperLine(10)] });
+    await submit(api.id);
+    const asMeena = { Authorization: `Bearer ${t.users.meena.token}` };
+    const tooLong = await http().post(`/admin/material-requisitions/${api.id}/review`).set(asMeena).send({ decisions: [{ lineId: api.lines[0].id, decision: 'approve' }], comment: 'x'.repeat(2001) });
+    expect([tooLong.status, tooLong.body.message]).toEqual([422, 'The comment is at most 2000 characters']);
+    const ok = await http().post(`/admin/material-requisitions/${api.id}/review`).set(asMeena).send({ decisions: [{ lineId: api.lines[0].id, decision: 'approve' }], comment: 'fine' });
+    expect([ok.status, ok.body.data.status]).toEqual([201, 'approved']);
+    expect(await lastUpdate(api.id)).toBe('fine');
+    expect((await owner.query(`select d.comment from approval_decisions d join approval_requests r on r.id = d.request_id where r.doc_id = $1`, [api.id])).rows).toEqual([{ comment: 'fine' }]);
+  });
+});
+
 describe('send for RFQ and cancel', () => {
   test('only lines with something to buy are sent; a covered MR has nothing to send; an approved MR cancelled only with nothing issued', async () => {
     await stock(100);
@@ -334,11 +376,15 @@ describe('accepting a rejected line', () => {
     const [paper, ink] = mr.lines.map((l) => l.id);
     const reviewed = await review(mr.id, [{ lineId: paper, decision: 'approve' }, { lineId: ink, decision: 'reject', reason: 'ink in stock at the press' }]);
     expect([reviewed.status, reviewed.rejectedOpen, reviewed.lines.map((l) => l.rejectionOpen)]).toEqual(['approved', 1, [false, true]]);
+    // The line's rejection trail (the current app's rejectionLog): rejected, by whom and why
+    expect(reviewed.lines.map((l) => l.rejectionLog.map((e) => [e.event, e.by, e.reason]))).toEqual([[], [['rejected', t.users.meena.id, 'ink in stock at the press']]]);
     expect(await refusal(accept(mr.id, [paper]))).toBe('Line 1 (Art Card - 300 GSM - ITC) is not a rejected line waiting for you');
 
     const done = await accept(mr.id, [ink]);
     expect([done.status, done.rejectedOpen, done.lines[1].decision, done.lines[1].rejectionOpen, done.lines[1].rejectionAcceptedBy]).toEqual(['approved', 0, 'rejected', false, t.users.ravi.id]);
     expect(done.lines[1].rejectionAcceptedAt).toBeInstanceOf(Date);
+    expect(done.lines[1].rejectionLog.map((e) => [e.event, e.by])).toEqual([['rejected', t.users.meena.id], ['accepted', t.users.ravi.id]]);
+    expect(done.lines[1].rejectionLog[1].at).toEqual(done.lines[1].rejectionAcceptedAt);
     const last = (await owner.query(`select action, changes, reason, user_id from change_log where doc_id = $1 order by seq desc limit 1`, [mr.id])).rows[0];
     expect(last).toEqual({ action: 'update', changes: [{ field: 'line 2', from: 'rejected', to: 'rejection accepted' }], reason: 'Rejection accepted: Process Cyan', user_id: t.users.ravi.id });
     expect(await refusal(accept(mr.id, [ink]))).toBe('Line 2 (Process Cyan) is not a rejected line waiting for you');

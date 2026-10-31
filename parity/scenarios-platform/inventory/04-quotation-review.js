@@ -3,11 +3,12 @@
  * on the platform) and sent again, then one supplier gets it all; the paper RFQ is split by quantity over two
  * suppliers (the outside one quoted only 3 of the 4 Ream). Send for PO makes one draft PO per supplier and RFQ: no
  * number yet, the quote's units and rates, the RFQ's payment terms (locked), the local supplier's freight shared by
- * its part of the ordered value. On the platform a review sent back is closed and the next one is a new review.
+ * its part of the ordered value. Sent back and sent again, it is the same review in its next version (as the current
+ * app); each step's remark is kept, and the review answers what the reviewer may do on it (actions, canSelect).
  */
 import {
   PAPER, INKS, masters, mrSentForRfq, paperRfqLine, inkRfqLines, sentRfq, quoteOk, recordQuote, currentQuote, quoteFacts, rfqFacts, planOf,
-  sendForReview, csPath, csFacts, choose, poPath, poFacts, negatives, answer, absent, rfqPath,
+  sendForReview, csPath, csFacts, choose, poPath, poFacts, negatives, answer, rfqPath,
 } from './_setup.js';
 
 export const title = 'Quotation review: send back → version 2 → one supplier; split by quantity; draft POs with locked terms';
@@ -32,10 +33,12 @@ export const run = async (t) => {
     ink: { local: quoteFacts(inkQuotes.local), outside: quoteFacts(inkQuotes.outside) },
   });
 
-  const paperCs = await sendForReview(t, paperRfq);
-  const inkCs = await sendForReview(t, inkRfq);
+  const paperCs = await sendForReview(t, paperRfq, 'two quotations');
+  const inkCs = await sendForReview(t, inkRfq, 'two quotations');
+  // What the reviewer may do on it: the review's actions and canSelect, as its page reads them
+  const reviewerPage = await t.approver.ok.get(csPath(inkCs));
   t.fact('inReview', {
-    paper: await csFacts(t, paperCs), ink: await csFacts(t, inkCs), reviewer: absent('the review answers with no actions summary'),
+    paper: await csFacts(t, paperCs), ink: await csFacts(t, inkCs), reviewer: { canSelect: reviewerPage.canSelect, actions: reviewerPage.actions },
     correctWhileInReview: answer(await recordQuote(t, inkRfq, outside, inks(430))),
   });
 
@@ -48,7 +51,7 @@ export const run = async (t) => {
   const whileReturned = await choose(t, inkCs, { supplier: outside });
   const rfqReturned = await rfqFacts(t, inkRfq);
   const corrected = await recordQuote(t, inkRfq, outside, inks(430));
-  const againCs = await sendForReview(t, inkRfq);
+  const againCs = await sendForReview(t, inkRfq, 'Mumbai revised its rate');
   const again = await csFacts(t, againCs);
   t.fact('inkSentBack', {
     refused: inkRefused, sendBack: answer(back), csAfter: back.body?.data?.status ?? null, rfq: rfqReturned, selectWhileReturned: answer(whileReturned),
@@ -56,7 +59,7 @@ export const run = async (t) => {
   });
   t.check('a CS sent again keeps its number and counts its version', [again.cs, again.version], [inkCs.number, 2]);
 
-  const single = await choose(t, againCs, { supplier: outside });
+  const single = await choose(t, againCs, { supplier: outside, remark: 'lowest after revision' });
   const planSelected = await planOf(t, mr);
   const selected = await csFacts(t, againCs);
   const inkRfqNow = await t.api.ok.get(rfqPath(inkRfq));
@@ -71,7 +74,7 @@ export const run = async (t) => {
   t.fact('inkSentForPo', { answer: answer(inkSent), cs: inkSent.body?.data?.review?.status ?? null, pos: (inkSent.body?.data?.poIds || []).length });
 
   // Paper: split by quantity (refused: more than the RFQ asks, more than a quote offers)
-  const split = (awards) => choose(t, paperCs, { split: awards });
+  const split = (awards) => choose(t, paperCs, { split: awards, remark: 'Mumbai cheaper but offers only 3 Ream' });
   const paperRefused = {
     moreThanRfq: answer(await split([[outside, 3], [local, 2]])),
     moreThanQuoted: answer(await split([[outside, 4]])),
