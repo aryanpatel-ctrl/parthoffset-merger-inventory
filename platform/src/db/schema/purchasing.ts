@@ -35,6 +35,10 @@ export const materialRequisitions = pgTable('material_requisitions', {
   urgency: text('urgency').notNull().default('normal'),
   // When it last went for review
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  // A draft deleted (SAP deletion flag, lead decision 2026-10-31): kept, cancelled with its change document; the current
+  // screens no longer see it (the compat layer answers 404 and leaves it out of its lists)
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

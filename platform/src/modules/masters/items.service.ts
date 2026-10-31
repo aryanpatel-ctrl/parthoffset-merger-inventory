@@ -27,6 +27,8 @@ export interface ItemInput {
   shelfLifeDays?: number | null;
   attributes?: Record<string, unknown>;
   purchaseUoms?: { uom: string; factor: number }[];
+  /** Why it was made, kept on its first change document (an item typed on a document line: where it was typed) */
+  reason?: string | null;
 }
 
 const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
@@ -111,7 +113,7 @@ export class ItemsService {
       gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom, minStock: s(v.minStock), reorderQty: s(v.reorderQty), shelfLifeDays: v.shelfLifeDays, attributes: v.attributes, createdBy: ctx.userId,
     }).returning({ id: items.id });
     if (v.uoms.length) await ctx.tx.insert(itemUoms).values(v.uoms.map((u) => ({ tenantId: ctx.tenantId, itemId: row.id, uom: u.uom, factor: String(u.factor) })));
-    await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'itemType', from: null, to: type }] });
+    await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'itemType', from: null, to: type }], reason: input.reason?.trim() || null });
     return this.get(ctx, row.id);
   }
 

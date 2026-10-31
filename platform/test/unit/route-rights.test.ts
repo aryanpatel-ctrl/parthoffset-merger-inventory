@@ -72,6 +72,22 @@ describe('who may call each route', () => {
     expect(routes.find((r) => r.method === 'changes' && r.file.endsWith('audit.controller.ts'))?.access).toEqual(['RequirePermission(DELETELOGS_READ)']);
   });
 
+  test('no two routes answer the same method and path (the first registered would win silently)', () => {
+    const seen = new Map<string, string>();
+    const twice: string[] = [];
+    for (const r of routes) {
+      const verb = r.route.replace(/\(.*$/s, '').toUpperCase();
+      const subs = [...r.route.matchAll(/['"`]([^'"`]*)['"`]/g)].map((m) => m[1]);
+      for (const sub of subs.length ? subs : ['']) {
+        const full = `${verb} ${`/${r.controller}/${sub}`.replace(/\/+/g, '/').replace(/\/$/, '').replace(/:[^/]+/g, ':p')}`;
+        const where = `${r.file} ${r.method}`;
+        if (seen.has(full)) twice.push(`${full}: ${seen.get(full)} and ${where}`);
+        else seen.set(full, where);
+      }
+    }
+    expect(twice).toEqual([]);
+  });
+
   test('no marker on a controller class: the guard would read it for every route, so each route says it itself', () => {
     expect(controllers.filter((c) => c.markers.length).map((c) => `${c.file} ${c.name}: ${c.markers.join(', ')}`)).toEqual([]);
   });
@@ -117,7 +133,12 @@ describe('who may call each route', () => {
       "SignedIn() /compat/admin/auth Get('currentUser')", "SignedIn() /compat/admin/auth Post('logout')",
       "SignedIn() /compat/admin/notification Get()", "SignedIn() /compat/admin/notification Patch(':id/read')",
       "SignedIn() /compat/admin/notification Patch('read-all')",
-          // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
+      // Phase S2: the storage locations (the organisation structure), the inventory forms' settings (the form settings)
+      // and whether WhatsApp is on (the send dialogs), as the platform's org/structure and form-settings
+      "SignedIn() /compat/admin/inventory/locations Get('dropdown')", "SignedIn() /compat/admin/inventory/locations Get()",
+      "SignedIn() /compat/admin/inventory/settings Get('approval-rules')", "SignedIn() /compat/admin/inventory/settings Get('enums')",
+      "SignedIn() /compat/admin/inventory/settings Get('gst')", "SignedIn() /compat/admin/inventory/whatsapp Get('enabled')",
+      // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
       "SignedIn() /compat/admin Get('location/pincode/:pincode')",
     ].sort());
   });
@@ -132,7 +153,9 @@ describe('who may call each route', () => {
       "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')"].map((r) => `RightInService() /admin ${r}`);
     // The Job Sheet's "Send to process approval" of the current screens: the step kind's create right, as POST /admin/process-steps
     const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')"];
-    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, "RightInService() /compat/admin Post('custom-api/existingField')"].sort());
+    // Phase S2: an MR's, RFQ's or PO's files through the current screens' paths: the document's own rights (FilesService)
+    const attachments = ["Get(':docType/:id')", "Post(':docType/:id')", "Get(':docType/:id/:attachmentId/download')", "Delete(':docType/:id/:attachmentId')"].map((r) => `RightInService() /compat/admin/inventory/attachments ${r}`);
+    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments, "RightInService() /compat/admin Post('custom-api/existingField')"].sort());
     // Each says what is checked: words, or a constant holding them
     expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
   });

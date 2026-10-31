@@ -37,7 +37,8 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
     CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService, FilesService,
     WhatsAppWebhookService,
   ],
-  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService],
+  // FilesService and PoResendService: also for the compatibility layer (src/compat: the current screens' attachments and "send again")
+  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService],
 })
 export class IntegrationModule implements OnModuleInit {
   constructor(

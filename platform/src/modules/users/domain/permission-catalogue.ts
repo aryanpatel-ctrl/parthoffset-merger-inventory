@@ -53,8 +53,8 @@ export const RIGHTS: RightDef[] = [
     ['messageLog_read', 'See the whole message log (every email and WhatsApp sent, not sent and why) and export it'],
   ]),
   ...rights('Masters', [
-    ['item_read', 'See items'], ['item_create', 'Create items'], ['item_update', 'Edit items'],
-    ['supplier_read', 'See suppliers'], ['supplier_create', 'Create suppliers'], ['supplier_update', 'Edit suppliers'],
+    ['item_read', 'See items'], ['item_pick', 'Pick items in forms: the codes and names of active items'], ['item_create', 'Create items'], ['item_update', 'Edit items'],
+    ['supplier_read', 'See suppliers'], ['supplier_pick', 'Pick suppliers in forms: the codes and names of active suppliers'], ['supplier_create', 'Create suppliers'], ['supplier_update', 'Edit suppliers'],
     ['paperType_read', 'See paper types'], ['paperType_create', 'Create paper types'], ['paperType_update', 'Edit paper types'],
     ['category_read', 'See categories'], ['category_create', 'Create categories'], ['category_update', 'Edit categories'],
     ['orderMode_read', 'See order modes'], ['orderMode_create', 'Create order modes'], ['orderMode_update', 'Edit order modes'],

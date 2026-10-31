@@ -1,0 +1,328 @@
+import { Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { asc, eq, sql } from 'drizzle-orm';
+import { Principal, scopesFor } from '../../../core/authz/authz';
+import { OrgService } from '../../../core/org/org.service';
+import { DbService } from '../../../db/db.service';
+import { items, storageLocations } from '../../../db/schema';
+import { Auth, RequirePermission, SignedIn } from '../../../modules/auth/auth.guard';
+import { ProjectedStockService } from '../../../modules/inventory/projected-stock.service';
+import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { LEDGER_CHECK_READ, StockReportsService } from '../../../modules/reports/stock-reports.service';
+import { CompatController, CompatError, oldOk } from '../../compat-http';
+import { LEGACY_ID, platformId } from '../../compat-ids';
+import { mongoIds } from '../../compat-shapes';
+import { defaultOrg, itemByName, L, optionalIdIn, people, person, read } from '../shared';
+import { lotIdOf } from './lot-id';
+import {
+  matches, oldItemLot, oldItemRow, oldLocation, oldMovementType, oldStockRow, pageOfRows, REFERENCE_TYPE, round2, round3, ViewLot,
+} from './old-stock';
+import { StockViewService } from './stock-view.service';
+
+const STOCK_READ = 'stock_read';
+const NO_STOCK_EVER = 'No stock has ever been recorded for this item.';
+const text = (v: unknown) => (typeof v === 'string' ? v : '');
+const days = (since: Date | null) => (since ? Math.floor((Date.now() - since.getTime()) / 864e5) : null);
+
+/**
+ * Stock as the current screens read it (backend routes/stock.routes.js), from the platform's lots and ledger: the
+ * stock rows (one per lot, with each item's reservation shared over its usable lots and itemTotal), one row, an
+ * item's rows, the Stock Balance (one row per item) and its KPIs, the item page (lots, holders, what is coming in,
+ * every movement), quarantine (held lots with their source and the returns holding them) and the daily ledger check.
+ * Quality-inspection stock (a GRN in QC) is not a stock row here: the current app has none for goods not through QC.
+ * Rights: the platform's stock_read (the current app's inventoryStock_read), every company and plant the user holds it at.
+ */
+@CompatController('inventory/stock')
+export class CompatStockController {
+  constructor(
+    private readonly db: DbService,
+    private readonly view: StockViewService,
+    private readonly reports: StockReportsService,
+    private readonly returns: PurchaseReturnService,
+    private readonly projected: ProjectedStockService,
+  ) {}
+
+  /** Stock rows: ?search (item name, code, batch), itemType, zero=hide, location (a bin), page, limit (default 10) */
+  @Get()
+  @RequirePermission(STOCK_READ)
+  async list(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
+    const page = await read(this.db, who, async (ctx) => {
+      const location = await optionalIdIn(ctx.tx, storageLocations, text(q.location) || null, 'Location not found');
+      const { lots, allocations } = await this.view.lots(ctx, scopesFor(who, STOCK_READ), { storageLocationId: location ?? undefined });
+      // itemTotal: the item over every bin (the lots read here, unless only one bin was asked for)
+      const totals = await this.itemTotals(ctx, who, lots, !location);
+      const itemType = text(q.itemType);
+      const rows = lots
+        .filter((l) => !itemType || itemType === 'all' || l.itemType === itemType)
+        .filter((l) => matches({ itemName: l.itemName, itemCode: l.itemCode, batchNumber: l.batch }, ['itemName', 'itemCode', 'batchNumber'], text(q.search)))
+        .map((l) => oldStockRow(l, { itemTotal: totals.get(l.itemId), holders: allocations.get(`${l.itemId}|${l.plantId}`)?.holders }));
+      return pageOfRows(rows, q);
+    });
+    return oldOk('Stock entries fetched successfully', page);
+  }
+
+  /** Each item's quantity over all its lots (live ones), for itemTotal */
+  private async itemTotals(ctx: Parameters<StockViewService['lots']>[0], who: Principal, lots: ViewLot[], complete: boolean) {
+    const all = complete || !lots.length ? lots : (await this.view.lots(ctx, scopesFor(who, STOCK_READ), { itemIds: [...new Set(lots.map((l) => l.itemId))] })).lots;
+    const out = new Map<string, number>();
+    for (const l of all) out.set(l.itemId, round3((out.get(l.itemId) ?? 0) + l.quantity));
+    return out;
+  }
+
+  /** Stock Balance: one row per item. ?search, itemType, zero=hide, low=1, sort, page, limit */
+  @Get('items')
+  @RequirePermission(STOCK_READ)
+  async items(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
+    const page = await read(this.db, who, async (ctx) => {
+      const rows = await this.itemRows(ctx, who, { itemType: text(q.itemType), withEmpty: text(q.zero) !== 'hide' });
+      let list = rows.filter((r) => matches(r, ['itemName', 'itemCode'], text(q.search)));
+      if (text(q.zero) === 'hide') list = list.filter((r) => r.itemTotal > 1e-9 || r.reserved > 1e-9);
+      if (text(q.low) === '1' || text(q.low) === 'true') list = list.filter((r) => r.minLevel > 0 && r.quantity <= r.minLevel + 1e-9);
+      const first = text(q.sort).split(',')[0] || 'itemName';
+      const desc = first.startsWith('-');
+      const field = first.replace(/^-/, '');
+      const get = (r: (typeof list)[number]): string | number => {
+        const v = field === 'reservedQty' ? r.reserved : field === 'availableQty' ? r.free : field === 'updatedAt' ? r.lastMovementAt : (r as Record<string, unknown>)[field];
+        if (field === 'lastMovementAt' || field === 'updatedAt') return v ? new Date(String(v)).getTime() : 0;
+        return typeof v === 'number' ? v : String(v ?? r.itemName).toLowerCase();
+      };
+      list.sort((a, b) => {
+        const x = get(a); const y = get(b);
+        const cmp = x < y ? -1 : x > y ? 1 : 0;
+        return (desc ? -cmp : cmp) || a.itemName.toLowerCase().localeCompare(b.itemName.toLowerCase());
+      });
+      return pageOfRows(list, q);
+    });
+    return oldOk('Stock per item', page);
+  }
+
+  private async itemRows(ctx: Parameters<StockViewService['lots']>[0], who: Principal, f: { itemType?: string; withEmpty?: boolean; itemIds?: string[] }) {
+    const scope = scopesFor(who, STOCK_READ);
+    const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: f.itemIds });
+    const type = f.itemType && f.itemType !== 'all' ? f.itemType : '';
+    const ofType = lots.filter((l) => !type || l.itemType === type);
+    const ids = [...new Set(ofType.map((l) => l.itemId))];
+    if (f.withEmpty) ids.push(...(await this.view.emptyItems(ctx, scope, type || undefined)).filter((id) => !ids.includes(id) && (!f.itemIds || f.itemIds.includes(id))));
+    const facts = await this.view.itemFacts(ctx, ids, allocations);
+    return ids.filter((id) => facts.has(id)).map((id) => oldItemRow(facts.get(id)!, ofType.filter((l) => l.itemId === id)));
+  }
+
+  /** The item page: ref is the item's id (24 hex) or ~ + its name (an older link) */
+  @Get('items/:itemType/:ref')
+  @RequirePermission(STOCK_READ)
+  async item(@Auth() who: Principal, @Param('itemType') itemType: string, @Param('ref') ref: string) {
+    const data = await read(this.db, who, async (ctx) => {
+      let raw = String(ref || '');
+      try { raw = decodeURIComponent(raw); } catch { /* a name with % in it is not an encoding */ }
+      let itemId: string | null = null;
+      if (LEGACY_ID.test(raw) || /^[0-9a-f-]{36}$/i.test(raw)) itemId = await platformId(ctx.tx, items, raw, NO_STOCK_EVER);
+      else {
+        const name = raw.replace(/^~/, '').replace(/\s+/g, ' ').trim();
+        if (!name) throw new CompatError(400, 'Which item? Give its master id or its name.');
+        itemId = (await itemByName(ctx, itemType, name))?.id ?? null;
+      }
+      if (!itemId) throw new CompatError(404, NO_STOCK_EVER);
+      const moved = await ctx.tx.execute(sql`select 1 from stock_movements where item_id = ${itemId} limit 1`);
+      if (!moved.rows.length) throw new CompatError(404, NO_STOCK_EVER);
+      const scope = scopesFor(who, STOCK_READ);
+      const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: [itemId], includeQc: true });
+      const stockLots = lots.filter((l) => l.state !== 'in_qc');
+      const facts = (await this.view.itemFacts(ctx, [itemId], allocations)).get(itemId)!;
+      const summary = oldItemRow(facts, stockLots);
+      const holders = facts.holders;
+      const lines = await this.view.holderLines(ctx, holders.map((h) => h.lineId));
+      const reservedFor = holders.map((h) => {
+        const line = lines.get(h.lineId);
+        return {
+          mrId: L(h.mrId), requisitionNo: h.requisitionNo, mrStatus: line?.status ?? null, approvedAt: line?.decidedAt?.toISOString() ?? null, jobCardId: null, jobCardNo: null,
+          lineQty: line?.quantity ?? 0, issuedQty: line?.issued ?? 0, unit: facts.uom, reserved: h.reserved,
+        };
+      });
+      // Coming in: open POs and RFQs (the projection's documents), receipts in quality inspection (their lots)
+      const org = await defaultOrg(ctx);
+      const p = (await this.projected.projectedFor(ctx, org.companyId, [itemId])).get(itemId);
+      const inQc = lots.filter((l) => l.state === 'in_qc');
+      const sources = await this.view.lastInflows(ctx, inQc);
+      const comingIn = {
+        purchaseOrders: (p?.docs.onOrder ?? []).map((d) => ({ id: L(d.docId), number: d.number, status: null, supplier: '', expected: null, ordered: null, received: null, inGrn: 0, pending: d.qty })),
+        grns: inQc.map((l) => {
+          const s = sources.get(l.lotId);
+          return { id: L(s?.ref_id ?? null), number: s?.ref_number ?? l.batch, status: 'pending_qc', supplier: '', date: s?.moment ? new Date(s.moment).toISOString() : null, received: l.quantity, accepted: 0, rejected: 0 };
+        }),
+        rfqs: (p?.docs.inRfq ?? []).map((d) => ({ id: L(d.docId), number: d.number, status: null, validUntil: null, quantity: d.qty })),
+      };
+      const moves = await this.view.movements(ctx, itemId);
+      const names = await people(ctx, moves.map((m) => m.user_id));
+      const movements = moves.map((m) => {
+        const quantity = Number(m.quantity);
+        const value = round2(Number(m.value));
+        const ref = m.ref_type ? REFERENCE_TYPE[m.ref_type] ?? m.ref_type : m.movement_type === 'opening' ? 'Opening' : null;
+        return {
+          _id: L(m.id), transactionId: m.matdoc_number, at: m.moment ? new Date(m.moment).toISOString() : null, postingDate: m.posting_date, enteredAt: m.created_at ? new Date(m.created_at).toISOString() : null,
+          movementType: oldMovementType({ movementType: String(m.movement_type), quantity, stockType: String(m.stock_type), locationKind: String(m.kind), pairStockType: m.pair_stock_type, pairLocationKind: m.pair_kind }),
+          transactionType: m.movement_type, stockType: m.stock_type, quantity, unit: facts.uom, docQty: Number(m.entry_quantity), docUom: m.entry_uom, lotBalanceAfter: Number(m.balance),
+          rate: quantity ? round2(Math.abs(Number(m.value) / quantity)) : 0, value, referenceType: ref, referenceId: L(m.ref_id), referenceNumber: m.ref_number ?? m.matdoc_number ?? '',
+          bin: m.bin ?? '', batchNumber: m.batch ?? '', by: person(names, m.user_id)?.name ?? '', isCancelled: String(m.reversed) === 'true', reversalOf: L(m.reversal_of), remarks: m.reason ?? '',
+        };
+      });
+      const lotRows = stockLots.map(oldItemLot).sort((a, b) => Number(b.quantity > 1e-9) - Number(a.quantity > 1e-9) || String(a.receivedOn ?? '').localeCompare(String(b.receivedOn ?? '')));
+      const { reservedFor: _held, ...item } = summary;
+      return { item, lots: lotRows, reservedFor, comingIn, movements };
+    });
+    return oldOk('Item stock', data);
+  }
+
+  /** Goods held in quarantine (held lots with stock): how long, what put them there, the returns holding them */
+  @Get('quarantine')
+  @RequirePermission(STOCK_READ)
+  async quarantine(@Auth() who: Principal) {
+    const data = await read(this.db, who, async (ctx) => {
+      const held = (await this.view.lots(ctx, scopesFor(who, STOCK_READ))).lots.filter((l) => l.state === 'quarantine' && l.quantity > 0);
+      const sources = await this.view.lastInflows(ctx, held);
+      const rows = [];
+      for (const l of held) {
+        const s = sources.get(l.lotId);
+        const holding = await this.returns.heldIn(ctx, l);
+        const ids = await this.view.docIdsByNumber(ctx, 'PR', holding.numbers);
+        const since = s?.moment ? new Date(s.moment) : l.lastIn;
+        rows.push({
+          stockId: l.lotId, itemType: l.itemType, item: L(l.itemId), itemName: l.itemName, batchNumber: l.batch || null,
+          supplierLot: s?.source_batch && s.source_batch !== l.batch ? s.source_batch : null, unit: l.uom, quantity: l.quantity, rate: l.rate, value: round2(l.value),
+          location: L(l.storageLocationId), locationName: l.locationName, since: since ? since.toISOString() : null, ageDays: days(since),
+          source: s ? { type: s.ref_type ? REFERENCE_TYPE[s.ref_type] ?? s.ref_type : null, number: s.ref_number ?? s.matdoc_number, id: L(s.ref_id), movementType: s.movement_type, remarks: s.reason } : null,
+          heldBy: holding.numbers.map((n) => ({ id: L(ids.get(n) ?? null), returnNumber: n, qty: holding.numbers.length === 1 ? holding.quantity : null })),
+          releasable: Math.max(0, round3(l.quantity - holding.quantity)),
+        });
+      }
+      return { rows, totalQty: round3(rows.reduce((t, r) => t + r.quantity, 0)), totalValue: round2(rows.reduce((t, r) => t + r.value, 0)) };
+    });
+    return oldOk('Quarantine', data);
+  }
+
+  /** The daily integrity check: every lot against its ledger (the platform's ledger check) */
+  @Get('reconcile')
+  @RequirePermission(LEDGER_CHECK_READ)
+  async reconcile(@Auth() who: Principal) {
+    const result = await read(this.db, who, async (ctx) => this.oldReconcile(await this.reports.ledgerCheck(ctx, scopeOfAny(who, [LEDGER_CHECK_READ]))));
+    const message = result.mismatches.length
+      ? `${result.mismatches.length} of ${result.stockRows} stock rows differ from the stock ledger`
+      : `All ${result.stockRows} stock rows match the stock ledger`;
+    return oldOk(message, result);
+  }
+
+  private oldReconcile(r: Awaited<ReturnType<StockReportsService['ledgerCheck']>>) {
+    const mismatches = r.mismatches.map((m) => ({
+      stockId: lotIdOf({ storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType }), itemName: m.itemName, batchNumber: m.batch || null,
+      locationName: m.locationName, stockType: m.stockType, storedQty: m.balanceQty ?? 0, ledgerQty: m.ledgerQty, difference: round3((m.balanceQty ?? 0) - m.ledgerQty),
+      storedValue: m.balanceValue, ledgerValue: m.ledgerValue, ledgerRows: null, hasOpening: null,
+    }));
+    return { checkedAt: r.checkedAt, stockRows: r.stockRows, matched: r.stockRows - mismatches.length, mismatches };
+  }
+
+  /** The Stock Balance KPIs: items with usable stock, the value, low and out of stock (counted per item) */
+  @Get('summary')
+  @RequirePermission(STOCK_READ)
+  async summary(@Auth() who: Principal, @Query('itemType') itemType?: string) {
+    const data = await read(this.db, who, async (ctx) => {
+      const rows = await this.itemRows(ctx, who, { itemType, withEmpty: true });
+      return {
+        totalItems: rows.filter((r) => r.quantity > 1e-9).length,
+        totalValue: round2(rows.reduce((t, r) => t + r.value, 0)),
+        lowStockCount: rows.filter((r) => r.quantity > 1e-9 && r.minLevel > 0 && r.quantity <= r.minLevel).length,
+        outOfStockCount: rows.filter((r) => r.quantity <= 1e-9).length,
+      };
+    });
+    return oldOk('Stock summary fetched', data);
+  }
+
+  /** One item's stock rows (the Job Card form): its lots with their reservation share; none when the item is unknown */
+  @Get('item/:itemType/:itemId')
+  @RequirePermission(STOCK_READ)
+  async byItem(@Auth() who: Principal, @Param('itemId') itemId: string) {
+    const rows = await read(this.db, who, async (ctx) => {
+      let id: string;
+      try { id = await platformId(ctx.tx, items, itemId); } catch { return []; }
+      const { lots, allocations } = await this.view.lots(ctx, scopesFor(who, STOCK_READ), { itemIds: [id] });
+      const total = round3(lots.reduce((t, l) => t + l.quantity, 0));
+      return lots.map((l) => oldStockRow(l, { itemTotal: total, holders: allocations.get(`${l.itemId}|${l.plantId}`)?.holders }));
+    });
+    return oldOk('Stock by item fetched', rows);
+  }
+
+  /** One stock row (a lot), quality-inspection stock too */
+  @Get(':id')
+  @RequirePermission(STOCK_READ)
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    const row = await read(this.db, who, async (ctx) => {
+      const key = await this.view.findLot(ctx, id);
+      if (!key) throw new CompatError(404, 'InventoryStock not found');
+      const { lots, allocations } = await this.view.lots(ctx, scopesFor(who, STOCK_READ), { itemIds: [key.itemId], includeQc: true });
+      const lot = lots.find((l) => l.lotId === lotIdOf(key));
+      if (!lot) throw new CompatError(404, 'InventoryStock not found');
+      const total = round3(lots.filter((l) => l.state !== 'in_qc').reduce((t, l) => t + l.quantity, 0));
+      return oldStockRow(lot, { itemTotal: total, holders: allocations.get(`${lot.itemId}|${lot.plantId}`)?.holders });
+    });
+    return oldOk('Stock entry fetched successfully', row);
+  }
+
+  /**
+   * The current app's repair of one stock row from its ledger. On the platform a balance changes only with its
+   * postings, in the same transaction, so there is nothing to rebuild: a lot that matches says so; one that does not
+   * (never expected) is refused, nothing is changed
+   */
+  @Post(':id/rebuild')
+  @HttpCode(200)
+  @RequirePermission(LEDGER_CHECK_READ)
+  async rebuild(@Auth() who: Principal, @Param('id') id: string) {
+    const result = await read(this.db, who, async (ctx) => {
+      const key = await this.view.findLot(ctx, id);
+      if (!key) throw new CompatError(404, 'InventoryStock not found');
+      const check = this.oldReconcile(await this.reports.ledgerCheck(ctx, scopeOfAny(who, [LEDGER_CHECK_READ])));
+      const [lot] = await ctx.tx.execute<{ name: string; uom: string; quantity: string }>(sql`
+        select i.name, i.stock_uom as uom, b.quantity from stock_balances b join items i on i.id = b.item_id
+        where b.storage_location_id = ${key.storageLocationId} and b.item_id = ${key.itemId} and b.batch = ${key.batch} and b.stock_type = ${key.stockType}`).then((r) => r.rows);
+      if (check.mismatches.some((m) => m.stockId === lotIdOf(key))) {
+        throw new CompatError(400, `${lot.name}: its stock differs from the stock ledger. The platform never sets a stock balance by hand (balances change only with their postings): report it.`);
+      }
+      const qty = Number(lot.quantity);
+      return { changed: false, stockId: lotIdOf(key), itemName: lot.name, before: qty, after: qty, unit: lot.uom };
+    });
+    return oldOk(`${result.itemName} already matches the stock ledger`, result);
+  }
+}
+
+/**
+ * Storage locations as the current app's bins (backend routes/location.routes.js): the list (every plant's) and the
+ * dropdown (the active ones of the default plant, the plant the current app's documents go to). The platform reads
+ * its organisation structure for anyone signed in (GET /admin/org/structure, @SignedIn), as the current dropdown
+ * ('authenticated').
+ */
+@CompatController('inventory/locations')
+export class CompatLocationsController {
+  constructor(private readonly db: DbService, private readonly org: OrgService) {}
+
+  @Get('dropdown')
+  @SignedIn()
+  async dropdown(@Auth() who: Principal) {
+    const rows = await read(this.db, who, async (ctx) => {
+      const { plantId } = await defaultOrg(ctx);
+      const list = await ctx.tx.select().from(storageLocations).where(eq(storageLocations.plantId, plantId)).orderBy(asc(storageLocations.name));
+      const [plant] = (await this.org.structure(ctx)).flatMap((c) => c.plants).filter((p) => p.id === plantId);
+      return list.filter((l) => l.status === 1).map((l) => {
+        const b = oldLocation({ ...l, plantName: plant?.name ?? null });
+        return { _id: b._id, locationCode: b.locationCode, fullName: b.fullName, warehouse: b.warehouse, locationType: b.locationType };
+      });
+    });
+    return oldOk('Active locations fetched', rows);
+  }
+
+  /** Every bin (the current app answers its list as a plain array) */
+  @Get()
+  @SignedIn()
+  async list(@Auth() who: Principal) {
+    const rows = await read(this.db, who, async (ctx) => (await this.org.structure(ctx))
+      .flatMap((c) => c.plants.flatMap((p) => p.storageLocations.map((l) => oldLocation({ ...l, plantName: p.name }))))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName)));
+    return oldOk('Locations fetched successfully', mongoIds(rows));
+  }
+}

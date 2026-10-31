@@ -11,11 +11,12 @@ The platform checks rights the current app did not have. When roles are copied, 
 |---|---|---|
 | `dispatch_read`, `dispatch_create`, `dispatch_update`, `dispatch_delete`, `shippingLabel_read`, `shippingLabel_create`, `shippingLabel_update`, `shippingLabel_delete` | every role that can open the Dispatch or Shipping Label screen in the current app today | the current app checks no right for them (2026-10-30, question 4) |
 | `user_pick` | every role | the user pickers on the PO and process forms list active users' names to anyone signed in today (2026-10-30, question 7) |
+| `item_pick`, `supplier_pick` | every role | the paper, ink & chemical and supplier pickers on the MR, PO and RFQ forms list active items' and suppliers' codes and names to anyone signed in today; the full records still need `item_read` / `supplier_read` (lead decision 2026-10-31) |
 | `pendingQty_update`, `productWiseProgress_read` | the roles the current app lets in by name: Admin and Super Admin | the current app checks the role name, not a right (2026-10-30, question 8) |
 | `settings_read` | every role that holds the current app's `inventorySettings_read` | reading a setting needs a right on the platform; the forms' GST, approval-rule and option lists stay open to anyone signed in, as today (2026-10-31, round 2 question 1; on the platform: GET /admin/form-settings, the fixed list in core/settings/form-settings.ts) |
 
 Every role gets the dispatch / shipping label rights (both screens and their routes check no right in the current app,
-their menu entries none either) and `user_pick`; Admin and Super Admin (the current app's own check: the role's name,
+their menu entries none either), `user_pick`, `item_pick` and `supplier_pick`; Admin and Super Admin (the current app's own check: the role's name,
 case and spaces aside, is "admin" or "super admin") also `pendingQty_update` and `productWiseProgress_read`. The dry run
 lists, per role, the rights kept, renamed, not carried and added.
 

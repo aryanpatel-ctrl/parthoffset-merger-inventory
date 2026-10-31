@@ -144,7 +144,7 @@ try {
   const { RolesService } = requirePlatform('./dist/modules/users/roles.service.js');
   const { PasswordsService } = requirePlatform('./dist/modules/auth/passwords.service.js');
   const { SuppliersService } = requirePlatform('./dist/modules/masters/suppliers.service.js');
-  const { toPlatformRights, toCurrentKeys } = requirePlatform('./dist/compat/rights-map.js');
+  const { toPlatformRights, toCurrentKeys, EVERY_ROLE_RIGHTS } = requirePlatform('./dist/compat/rights-map.js');
   // Ids as the screens and the tests keep them: 24-hex legacy ids (src/compat/compat-ids.ts)
   const { legacyId, platformId } = requirePlatform('./dist/compat/compat-ids.js');
   const schema = requirePlatform('./dist/db/schema/index.js');
@@ -156,6 +156,8 @@ try {
   let session = null;
   let tenantId = null;
   let createdUsers = 0;
+  // What a phase's control file adds to every seed (scripts/e2e-s2-control.mjs: afterSeed)
+  const afterSeed = [];
   const asAdmin = async (work) => {
     const who = await svc.auth.principal(session.token);
     return svc.db.inContext({ tenantId, userId: who.userId }, (ctx) => work(ctx, who));
@@ -189,6 +191,7 @@ try {
       bin: { id: L(base.org.storeId), name: 'Main Store' },
       org: { companyId: L(base.org.companyId), plantId: L(base.org.plantId), storeId: L(base.org.storeId) },
     };
+    for (const f of afterSeed) await f();
     return session;
   };
 
@@ -201,7 +204,7 @@ try {
       const n = createdUsers;
       const slug = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') || 'user';
       const made = await asAdmin(async (ctx, who) => {
-        const role = await svc.roles.create(ctx, who, { name: `E2E role ${n} (${name})`, permissions: toPlatformRights(permissions) });
+        const role = await svc.roles.create(ctx, who, { name: `E2E role ${n} (${name})`, permissions: [...new Set([...toPlatformRights(permissions), ...EVERY_ROLE_RIGHTS])] });
         const tag = `e2e-${slug.replace(/\./g, '-')}-${n}`;
         const user = await svc.users.create(ctx, who, { name, userName: `${slug.replace(/\./g, '')}${n}`, email: `patelaryan2707+${tag}@gmail.com`, roles: [{ roleId: role.id }] });
         return user;
@@ -229,7 +232,15 @@ try {
   };
   // Orders and production (S3): /seed-order-masters, /seed-job-card (scripts/e2e-seed-orders.mjs)
   Object.assign(handlers, orderSeeds({ requirePlatform, app, asAdmin, legacyId }));
-  const NOT_YET = ['/seed-stock', '/seed-bin', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'];
+  // Phase S2's (inventory) endpoints: scripts/e2e-s2-control.mjs
+  const { s2Handlers } = await import('./e2e-s2-control.mjs');
+  const s2 = await s2Handlers({
+    app, requirePlatform, schema, legacyId, platformId,
+    session: () => session, tenantId: () => tenantId, asAdmin, get: (Service) => app.get(Service, { strict: false }),
+  });
+  Object.assign(handlers, s2.handlers);
+  afterSeed.push(...s2.afterSeed);
+  const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-job-card', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'].filter((p) => !Object.keys(handlers).some((h) => h.endsWith(` ${p}`)));
 
   const readJson = (req) => new Promise((resolve, reject) => {
     let raw = '';
