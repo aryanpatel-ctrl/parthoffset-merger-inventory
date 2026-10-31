@@ -126,6 +126,36 @@ export class QuoteExtensionService {
     return this.rfqs.get(ctx, rfq.id);
   }
 
+  /**
+   * The buyer records an extension the supplier gave without asking on its link (told by phone or email; the current
+   * app's Extend on the quote): the quote (its current revision) is valid until the date given, kept as an accepted
+   * extension with what the buyer noted (5 characters at least); the same limits as accepting a request
+   */
+  async extendByBuyer(ctx: Ctx, actor: Principal | undefined, rfqId: string, quoteDocId: string, input: { validUntil?: unknown; note?: unknown } = {}) {
+    const note = optionalText(input.note, 'The note', 500);
+    if (!note || note.length < MIN_REASON) throw new DomainError(`Say how the supplier extended it (at least ${MIN_REASON} characters)`, 422);
+    await ctx.tx.execute(sql`select id from documents where id = ${rfqId} for update`);
+    const rfq = await this.rfqs.get(ctx, rfqId);
+    if (actor) assertCan(actor, EXTENSION_RIGHT, { companyId: rfq.companyId, plantId: rfq.plantId }, `extend quotes on ${rfq.number}`);
+    if (rfq.status === 'sent_for_review') throw new DomainError(`${rfq.number} is in quotation review: its quotes stay as they were sent`, 409);
+    if (rfq.status === 'cancelled') throw new DomainError(`${rfq.number} is cancelled`, 409);
+    const [quote] = await ctx.tx.select({ id: quotes.id, validUntil: quotes.validUntil, supplierId: quotes.supplierId }).from(quotes)
+      .where(and(eq(quotes.docId, quoteDocId), eq(quotes.rfqId, rfqId), eq(quotes.status, 'current'))).limit(1);
+    if (!quote) throw new DomainError('That quote is not on this RFQ', 404);
+    const until = checkNewValidity(input.validUntil, quote.validUntil, await this.today(ctx, rfq.companyId));
+    await ctx.tx.update(quotes).set({ validUntil: until }).where(eq(quotes.id, quote.id));
+    await ctx.tx.insert(quoteExtensionRequests).values({
+      tenantId: ctx.tenantId, rfqId, quoteDocId, supplierId: quote.supplierId, validUntil: quote.validUntil, requestedUntil: until, reason: note,
+      status: 'accepted', decidedUntil: until, decisionNote: 'Recorded by the buyer', decidedBy: ctx.userId, decidedAt: new Date(),
+    });
+    const [q] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, quoteDocId));
+    const [sup] = await ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, quote.supplierId));
+    const why = `Extended by the buyer: ${note}`;
+    await this.audit.record(ctx, { docType: QT, docId: quoteDocId, action: 'update', changes: [{ field: 'validUntil', from: quote.validUntil, to: until }], reason: why });
+    await this.audit.record(ctx, { docType: RFQ, docId: rfq.id, action: 'update', changes: [{ field: `validity of ${q?.number ?? 'the quote'} (${sup?.name ?? ''})`, from: quote.validUntil, to: until }], reason: why });
+    return this.rfqs.get(ctx, rfq.id);
+  }
+
   /** Refused by the buyer with the reason (5 characters or more): the quote keeps its validity */
   async refuse(ctx: Ctx, actor: Principal | undefined, rfqId: string, requestId: unknown, input: { reason?: unknown } = {}) {
     const reason = optionalText(input.reason, 'The reason', 500);
