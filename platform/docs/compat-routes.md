@@ -813,7 +813,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not on platform (S2) | GET | `/inventory/dashboard` | `Admin/components/topbar/InventoryDashboard.jsx:139` | svc inventoryDashboardService.getAll; S2: left unmapped (404): no inventory dashboard endpoint on the platform (rights-map: inventoryDashboard_read) |
+| mapped (S2) | GET | `/inventory/dashboard` | `Admin/components/topbar/InventoryDashboard.jsx:139` | svc inventoryDashboardService.getAll; S2: left unmapped (404): no inventory dashboard endpoint on the platform (rights-map: inventoryDashboard_read); S2: from the platform's stock, lists and reorder levels (stock_read) |
 
 ### Inventory reports
 

@@ -128,6 +128,23 @@ describe('Stock Balance and the item page', () => {
   });
 });
 
+describe('inventory dashboard', () => {
+  test('the stock value and items, the pending approvals, the last movements, value by type, today\'s activity', async () => {
+    await opening('Dash glue', 10, 4, 'Kg', 'D1');
+    await opening('Dash tape', 5, 2, 'Nos', 'D2');
+    const res = await admin().get('/inventory/dashboard');
+    expect(res.status).toBe(200);
+    const d = res.body.data;
+    expect(d.stockSummary).toEqual({ totalValue: 50, uniqueProducts: 2 });
+    expect(d.pendingApprovals).toEqual({ materialRequisitions: 0, purchaseOrders: 0, stockAdjustments: 0, total: 0 });
+    expect(d.recentTransactions.map((t: { itemName: string; quantity: number; type: string }) => [t.itemName, t.quantity, t.type]).sort()).toEqual([['Dash glue', 10, 'in'], ['Dash tape', 5, 'in']]);
+    expect(d.stockByCategory).toEqual([{ category: 'other', value: 50, quantity: 15, count: 2, percentage: 100 }]);
+    expect(d.todayActivity).toMatchObject({ grnsCreated: 0, totalTransactions: 2 });
+    expect(d.grnsPendingQC).toEqual({ total: 0, draft: 0 });
+    expect(d.lowStockCount).toEqual({ total: 0, critical: 0, high: 0, medium: 0 });
+  });
+});
+
 describe('stock adjustments', () => {
   test('form → submit → approve → post → cancel: the stock row and the activity follow', async () => {
     await opening('Gum', 20, 5, 'Kg', 'G1');

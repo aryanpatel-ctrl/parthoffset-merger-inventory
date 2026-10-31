@@ -20,7 +20,8 @@ export const STOCK_READ = 'stock_read';
 export const STOCK_UPDATE = 'stock_update';
 
 export interface ReorderRuleInput { companyId?: string; itemId?: string; reorderLevel?: number; reorderQty?: number; leadTimeDays?: number }
-export interface ReorderMrInput { plantId?: string; lines?: { ruleId: string; quantity?: number }[] }
+/** departmentId: the requesting department of the MR (the current app raises them for its Store department) */
+export interface ReorderMrInput { plantId?: string; departmentId?: string | null; lines?: { ruleId: string; quantity?: number }[] }
 
 /**
  * The companies whose reorder levels a user sees: wherever they hold one of the rights. A rule is for the whole
@@ -271,6 +272,7 @@ export class ReorderService {
       requiredBy: addDays(localToday(plant.timeZone), lead),
       remarks: `Raised from the low-stock list: ${picked.length} item${picked.length === 1 ? '' : 's'} at or below the reorder level`,
       lines: mrLines,
+      ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     }, actor);
   }
 }

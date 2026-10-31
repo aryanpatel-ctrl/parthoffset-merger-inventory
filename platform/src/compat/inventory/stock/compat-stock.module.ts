@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CompatInventoryDashboardController } from './compat-dashboard.controller';
 import { InventoryModule } from '../../../modules/inventory/inventory.module';
 import { MastersModule } from '../../../modules/masters/masters.module';
 import { StockReportsService } from '../../../modules/reports/stock-reports.service';
@@ -20,6 +21,7 @@ import { StockViewService } from './stock-view.service';
   controllers: [
     CompatStockController, CompatLocationsController, CompatReorderController, CompatAdjustmentsController, CompatCancelledAdjustmentsController,
     CompatStockActivityController, CompatStockTransfersController, CompatMaterialIssueController, CompatInventorySettingsController, CompatInventoryReportsController,
+    CompatInventoryDashboardController,
   ],
   providers: [StockViewService, StockReportsService],
 })
