@@ -43,6 +43,10 @@ export const RIGHT_PAIRS: RightPair[] = [
   { platform: 'item_create', current: ['paper_create', 'inkAndChemical_create'], broadens: true, note: 'one item master' },
   { platform: 'item_update', current: ['paper_update', 'paper_delete', 'inkAndChemical_update', 'inkAndChemical_delete'], broadens: true, note: 'one item master; deactivated with _update' },
   ...MASTERS_WITH_STATUS.map((m): RightPair => ({ platform: `${m}_update`, current: [`${m}_update`, `${m}_delete`], broadens: true, note: 'deactivated with _update (docs/masters-compat.md)' })),
+  // A vendor (job work, tooling) is a supplier with the role tooling on the platform (owner decision 2026-10-30)
+  { platform: 'supplier_read', current: ['vendor_read'], note: 'vendors are tooling suppliers (one supplier master)' },
+  { platform: 'supplier_create', current: ['vendor_create'], note: 'vendors are tooling suppliers (one supplier master)' },
+  { platform: 'supplier_update', current: ['vendor_update', 'vendor_delete'], broadens: true, note: 'vendors are tooling suppliers; deactivated with _update' },
   // Sales: the current app's two spellings of the order's rights
   ...['read', 'create', 'update', 'delete'].map((a): RightPair => ({ platform: `orderreceivedreport_${a}`, current: [`orderreceivedreport_${a}`, `orderReceived_${a}`], note: 'both spellings of the current app' })),
   // Inventory

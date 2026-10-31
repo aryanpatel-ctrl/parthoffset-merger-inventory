@@ -154,6 +154,8 @@ try {
   let session = null;
   let tenantId = null;
   let createdUsers = 0;
+  // What a phase's control file adds to every seed (scripts/e2e-s2-control.mjs: afterSeed)
+  const afterSeed = [];
   const asAdmin = async (work) => {
     const who = await svc.auth.principal(session.token);
     return svc.db.inContext({ tenantId, userId: who.userId }, (ctx) => work(ctx, who));
@@ -187,6 +189,7 @@ try {
       bin: { id: L(base.org.storeId), name: 'Main Store' },
       org: { companyId: L(base.org.companyId), plantId: L(base.org.plantId), storeId: L(base.org.storeId) },
     };
+    for (const f of afterSeed) await f();
     return session;
   };
 
@@ -227,10 +230,12 @@ try {
   };
   // Phase S2's (inventory) endpoints: scripts/e2e-s2-control.mjs
   const { s2Handlers } = await import('./e2e-s2-control.mjs');
-  Object.assign(handlers, await s2Handlers({
+  const s2 = await s2Handlers({
     app, requirePlatform, schema, legacyId, platformId,
     session: () => session, tenantId: () => tenantId, asAdmin, get: (Service) => app.get(Service, { strict: false }),
-  }));
+  });
+  Object.assign(handlers, s2.handlers);
+  afterSeed.push(...s2.afterSeed);
   const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-job-card', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'].filter((p) => !Object.keys(handlers).some((h) => h.endsWith(` ${p}`)));
 
   const readJson = (req) => new Promise((resolve, reject) => {

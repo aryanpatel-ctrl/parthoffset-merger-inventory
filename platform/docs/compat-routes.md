@@ -103,6 +103,9 @@ both apps need no entry. The ones that differ:
 | `item_create` | `paper_create`, `inkAndChemical_create` | yes | one item master |
 | `item_update` | `paper_update`, `paper_delete`, `inkAndChemical_update`, `inkAndChemical_delete` | yes | one item master; deactivated with _update |
 | `supplier_update` | `supplier_update`, `supplier_delete` | yes | deactivated with _update (docs/masters-compat.md) |
+| `supplier_read` | `vendor_read` |  | vendors are tooling suppliers (one supplier master; S2) |
+| `supplier_create` | `vendor_create` |  | vendors are tooling suppliers (S2) |
+| `supplier_update` | `vendor_update`, `vendor_delete` | yes | vendors are tooling suppliers; deactivated with _update (S2) |
 | `paperType_update` | `paperType_update`, `paperType_delete` | yes | deactivated with _update (docs/masters-compat.md) |
 | `category_update` | `category_update`, `category_delete` | yes | deactivated with _update (docs/masters-compat.md) |
 | `orderMode_update` | `orderMode_update`, `orderMode_delete` | yes | deactivated with _update (docs/masters-compat.md) |

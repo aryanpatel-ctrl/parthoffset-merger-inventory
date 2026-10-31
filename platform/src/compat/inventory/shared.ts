@@ -135,7 +135,20 @@ export const dayOf = (value: unknown): string | null => {
 };
 
 /** What a current-app document line says about its item: the master's id (Paper / InkAndChemical), its type, name, unit */
-export interface OldItemRef { item?: unknown; itemId?: unknown; itemType?: unknown; itemName?: unknown; unit?: unknown; uom?: unknown }
+export interface OldItemRef {
+  item?: unknown; itemId?: unknown; itemType?: unknown; itemName?: unknown; unit?: unknown; uom?: unknown;
+  /** A typed paper line's own details (the current MR form's paper fields): its quality, GSM and sheet size in inches */
+  paperType?: unknown; gsm?: unknown; length?: unknown; width?: unknown;
+}
+
+/** A typed paper line's details as the item master's paper attributes, when the line gives its GSM (none: undefined) */
+const paperAttributes = (line: OldItemRef, name: string): Record<string, unknown> | undefined => {
+  const gsm = Number(line.gsm);
+  if (!Number.isFinite(gsm) || gsm <= 0) return undefined;
+  const inches = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : undefined);
+  const quality = typeof line.paperType === 'string' && line.paperType.trim() ? line.paperType.trim() : name;
+  return { quality, gsm: Math.round(gsm), widthIn: inches(line.width), lengthIn: inches(line.length) };
+};
 
 /**
  * The platform item a current-app line is for (the platform keeps one item master; the current app's lines may name a
@@ -147,7 +160,7 @@ export interface OldItemRef { item?: unknown; itemId?: unknown; itemType?: unkno
  */
 export const resolveItem = async (
   ctx: Ctx,
-  itemsService: { create(ctx: Ctx, input: { itemType?: string; name?: string; stockUom?: string }): Promise<{ id: string }> },
+  itemsService: { create(ctx: Ctx, input: { itemType?: string; name?: string; stockUom?: string; attributes?: Record<string, unknown> }): Promise<{ id: string }> },
   line: OldItemRef,
   options: { create?: boolean; at?: string } = {},
 ): Promise<string> => {
@@ -161,5 +174,7 @@ export const resolveItem = async (
   if (found) return found.id;
   if (!options.create) throw new CompatError(404, `${at}${name} is not in the item master`);
   const unit = typeof line.unit === 'string' && line.unit ? line.unit : typeof line.uom === 'string' && line.uom ? line.uom : undefined;
-  return (await itemsService.create(ctx, { itemType, name, stockUom: unit })).id;
+  // A typed paper is made with the details its line gives (quality, GSM, size); without them the master refuses it
+  const attributes = itemType === 'paper' ? paperAttributes(line, name) : undefined;
+  return (await itemsService.create(ctx, { itemType, name, stockUom: unit, ...(attributes ? { attributes } : {}) })).id;
 };
