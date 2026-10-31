@@ -14,6 +14,11 @@ The platform checks rights the current app did not have. When roles are copied, 
 | `pendingQty_update`, `productWiseProgress_read` | the roles the current app lets in by name: Admin and Super Admin | the current app checks the role name, not a right (2026-10-30, question 8) |
 | `settings_read` | every role that holds the current app's `inventorySettings_read` | reading a setting needs a right on the platform; the forms' GST, approval-rule and option lists stay open to anyone signed in, as today (2026-10-31, round 2 question 1; on the platform: GET /admin/form-settings, the fixed list in core/settings/form-settings.ts) |
 
+Every role gets the dispatch / shipping label rights (both screens and their routes check no right in the current app,
+their menu entries none either) and `user_pick`; Admin and Super Admin (the current app's own check: the role's name,
+case and spaces aside, is "admin" or "super admin") also `pendingQty_update` and `productWiseProgress_read`. The dry run
+lists, per role, the rights kept, renamed, not carried and added.
+
 Which role "can open" a screen is read from the current app's role permissions and menu settings at the time of the
 move, and the list is shown to the owner before it is applied.
 
@@ -40,6 +45,208 @@ move, and the list is shown to the owner before it is applied.
   Orissa or Daman and Diu included). A client whose address state is not on the list, or whose billing address is
   abroad while the client is not overseas, stops the script and is named; overseas clients keep no state (export)
   (2026-10-31).
+- A client whose address has no state at all stops the move too (rule `clients.addresses` / `clients.state`): there is
+  no "state unknown" on the platform. The dry run names every such client, so the owner completes it in the current
+  app before the real run (lead decision 2026-10-31: clean the data before the move, never guess).
+- Only the state is required (lead decision 2026-10-31, global-ERP way: GST needs only the state). An address in India
+  without its city, district or PIN code is moved with them empty and listed under "Review after the move" (check
+  "order masters: client addresses to complete"), for the owner to complete on the platform.
+
+## Order flow
+
+- Two Job Cards that are not cancelled on one Job Sheet (the current app's revoke of a cancelled card while another
+  was made) stop the move (rule `jobcards.one_open`): the platform keeps one open card per sheet. The dry run names the
+  sheet and both cards; the owner cancels one in the current app first (lead decision 2026-10-31).
+- A cancelled (or deleted) order, SOB, ArtWork or Job Sheet with documents made from it that are not cancelled (the
+  current app's "cancelled things still move forward") is moved as it is, every document with its exact status, and
+  each such chain is listed in the dry run and in the reconciliation under "Review after the move:" (check
+  `order flow: inconsistent chains (review after the move)`), for the owner to settle on the platform (lead decision
+  2026-10-31).
+
+## How the move works (rules the data move applies; lead and owner decisions 2026-10-31)
+
+- **One tenant, one company, one plant (move.org).** The current app has no companies or plants: the tenant (code
+  `parth`, Parth Offset, unless given), its company and its plant are given on the command line; every document and
+  stock row is theirs. Storage locations are the current app's locations (warehouse and receiving → store, quarantine,
+  production, scrap, in transit → transit); a Job Work location at a vendor is not moved, and stock in one stops the
+  move (org.locations).
+- **A fresh tenant (move.fresh_tenant).** The move writes into a new tenant, or one only the move wrote into: a tenant
+  holding users, roles, masters or documents the move did not write stops it (nothing is merged by guess).
+- **Ids (move.ids, lead decision 2026-10-31).** A record with a MongoDB _id keeps it: its UUID is the _id + 00000000
+  (the compatibility layer's movedUuid), so the screens' ids, URLs and old emails' links keep working; a record without
+  one (a line without an _id) gets a UUID made from its parent's id and position. Every moved record is in the id map
+  (`data_move_ids`: collection and _id → table and id), and each run in `data_move_runs`.
+- **Dry run and reruns (move.runs).** The dry run reads everything, plans every object type and writes it all in one
+  transaction rolled back (the database checks every row; nothing stays). `--apply` writes one transaction per object
+  type; a second run skips every row already written (the same ids) and writes only what is new: a record changed in
+  the current app after its move is not overwritten, the reconciliation shows it.
+- **Nothing guessed (move.stop).** A value no rule covers (an unknown status, a reference to a record the current app
+  does not have, a value the platform's own checks refuse) stops the run before anything is written, naming the rule and
+  the record; the owner corrects the current app's data, or decides a rule.
+- **Who did what (people.who).** Every created by / decided by / sent by is the moved user; a user the current app no
+  longer has stops the move. Every moved record's first change document says where it came from (collection, _id, its
+  status there), with its maker and date.
+
+### People and rights
+
+- **Users (people.users, people.passwords).** One per user name (case aside); their password moves as its bcrypt hash
+  (they sign in as before); a password that is not a bcrypt hash stops the move. A user still to make their first login
+  changes the password at the next one. Status 1 active, anything else inactive.
+- **Departments, designations, roles (people.unique).** One per name, case aside; a second one stops the move. The role
+  named Super Admin holds every right on the platform (its list is not mapped).
+- **Rights (people.rights).** Each current right becomes the platform's right(s) by the compatibility layer's map
+  (`src/compat/rights-map.ts`, approved by the lead 2026-10-31), its "broadens" pairs too: e.g. `inventoryStock_read`,
+  `materialIssue_read`, `stockTransfer_read` → `stock_read`; issues, transfers and `inventoryStock_adjust` →
+  `stock_post`; `vendorRFQ_update` → `rfq_send` + `rfq_quote`; a master's `_delete` → its `_update` (deactivated, never
+  deleted); `inventoryLocation_*` → `org_manage`. A right of the same name is kept. Also (lead decision 2026-10-31):
+  `inventoryDashboard_read` → `dashboard_read`; `notification_read` (and the bare `notification`) → nothing (the inbox
+  is open to anyone signed in); report pages → the platform's report rights (`inventoryReports_read` →
+  `inventoryReport_read`; `pendingQty_read`, `pendingQtyReportUpdated_read` kept; Product-Wise Progress by the role rule
+  above); a document's report page (`artWorkReport_read`, `jobcardgeneratereport_read` …) → that document's read right
+  (the platform's reports are its lists). Not carried, with why: Job Work, gate entries, supplier terms, substitutes,
+  manual debit notes, PO and RFQ approval (`src/data-move/rights.ts`, NOT_CARRIED). Any other right stops the move.
+
+### Masters
+
+- **Items (items.*).** Paper and Ink & Chemical masters become items of type paper and ink (paper named "<quality> -
+  <GSM> GSM - <mill>", its sizes in inches); films, packing and other goods the current app keeps without a master become
+  one item per type and name (spaces and case aside) in the unit their lines use; a paper or ink line without its
+  master stops the move. Codes: the master's own when valid and unique, else the type's pattern (PAP00001 …) in the order
+  they were made; the counters continue after them. Units: the master's purchase units and every unit a document line
+  used with its conversion factor (one factor per unit, else a stop); an HSN code that is not 4, 6 or 8 digits stops.
+- **Suppliers and vendors (suppliers.*).** Suppliers keep their Supplier ID (PARS…, the counter after the highest);
+  GSTIN checked with its check character, PAN from it; one active supplier per GSTIN. The Vendor master (tooling)
+  becomes suppliers with the tooling role; a vendor with a supplier's GSTIN is that supplier, with both roles.
+- Order masters, the order flow, process steps, dispatches and shipping labels: the sections below.
+
+### Order masters (orders.masters.*, clients.*, products.*, tools.for)
+
+- Masters keep their status: 1 active, 0 inactive; deleted (2) → inactive (the platform never deletes a master), said
+  on its change document; any other status stops (masters.status).
+- One paper type, category, order mode or production option (coating, lamination, binding, pesting) per name (case and
+  spaces aside, deleted ones included); a second one stops. Category and paper type codes lose the current app's
+  prefix (PARC-BO → BO, PARPT-AP → AP); a category whose code doesn't fit, or that allows no paper type, stops. A
+  category's size measures are what all its products' sizes have, else the platform's default for its name.
+- Clients keep their code (PARC…, the counter after the highest). A valid GSTIN: registered. No valid GSTIN and the
+  billing address abroad: overseas (export), its gstNo text its tax number. In India without a GSTIN: unregistered,
+  its GST state from its billing address (the rules above). An invalid GSTIN in India stops (clients.gst).
+- Products keep their code (P#####<CAT>, the counter after the highest P / PO number); category and client required,
+  GSM 1–999, rate ≥ 0 with 2 decimals, size L x B (x H) respelled "125 x 60 x 70"; two active products of one name,
+  category and client stop (products.unique).
+- Machines: code = the machine identifier; plate size and gripper in mm. Fields the platform has no column for (speed,
+  operators, make-ready, change-over, cost per hour, sheet sizes) are kept on the machine's first change document and
+  listed.
+- Tools (offset dies, emboss and foils blocks) are for the product and design number of the orders on the Job Sheet of
+  their Job Card No, when there is one; otherwise the move stops (tools.for), the owner says what it is for.
+
+### Order flow (orderflow.*)
+
+- Documents keep their numbers: orders OR-…, SOBs SOB-…, ArtWorks A-…; a Job Sheet takes its Job Card No (it has no
+  number of its own); a Job Card takes the sheet's Job Card No as a typed number, the card not cancelled keeping it and
+  the cancelled ones of the sheet taking /1, /2 (oldest first). A missing, malformed or repeated number stops.
+- Statuses: order and SOB pending / complete; ArtWork pending, approval_pending, approved, correction_required,
+  rejected (complete → approved), cancelled; Job Sheet pending / complete; Job Card pending, stock_available,
+  stock_shortfall → open, complete. Deleted (2) or cancelled (3) → cancelled with its reason. Any other value stops.
+- The order owns the commercial figures: an SOB or ArtWork whose quantity, GSM, rate, design number, product, client
+  or batches differ from its order's stops (orderflow.sob_figures, orderflow.artwork_figures); an order without a rate
+  takes its SOB's; an order's batches must add up to its quantity (orderflow.figures: the current app's Update Quantity
+  can leave them unequal).
+- A Job Sheet's and Job Card's paper is found by the current app's own rule (same quality, GSM and sheet size either
+  way round, the mill to break a tie, exactly one Paper master, else a stop); an empty paper cut is 1, an empty wastage
+  0; sheet quantities and paper sheets are kept as they were (where the platform's formula differs, listed).
+- An SOB's binding and pesting (text) and laminations are found by name among the moved masters (none or several:
+  stop). ArtWork versions and decisions are not moved as versions (a decision belongs to a link the current app does
+  not keep); each ArtWork keeps its status and current version (listed). A pending quantity "Set to 0" on a Job Sheet
+  stops the move until it is carried (orderflow.pending_closures).
+
+### Process steps (process_steps.*)
+
+- Each record of the five Process Approval screens (printing plates, coating plates, die drawings, foils, emboss) is one
+  process step of its kind on its Job Sheet (foils and emboss on their ArtWork), numbered PS-{YYYY}-{####} in the order
+  they were made (one sequence); a step whose Job Sheet or ArtWork is not there stops.
+- Status from the kind's own status and the plate status (complete / done → done, a die drawing approved → approved;
+  sent / viewed / vendor response → sent / viewed / responded; the designer's Need Corrections / Rejected on a die
+  drawing → correction_required / rejected; foils / emboss drafts → draft); deleted or cancelled → cancelled with its
+  reason; any other value, two open steps of one kind for one sheet (and ArtWork), a repeat die drawing (its die is not
+  named) or an extra plate without a reason stops.
+- The vendor is its Vendor's supplier (suppliers.vendors); a designer named by id must be a moved user, by name the one
+  user of that name (else none, listed); the machine by name or identifier (none: listed). Each send in the log is a
+  round (with its file); every log line and emailed answer is in the step's change log. The current app's tracking links
+  are not moved: a step still out with its vendor is sent again from the platform.
+
+### Dispatches and shipping labels (dispatch.*, shipping_labels.*)
+
+- A saved challan is a dispatched dispatch (DSP-{YYYY}-{####} in the order made; the current app saves no drafts); a
+  deleted one is cancelled; nothing is posted to stock. A line's order is its SOB's (by SOB number, none or several:
+  stop), its batch by name (an unknown name stops; none on an order in batches: listed); figures kept as saved; a line of
+  0 pieces is not moved (listed); the client is the orders' (two clients stop). Challan number once per company,
+  transport details as the platform's form checks them.
+- Shipping labels are checked as the platform's form checks them (whole pieces, NOS and Bundle together, shippers
+  matching the quantity); no sender: the company's legal name; no dispatch link (the current app keeps none); deleted
+  stay deleted.
+
+### Inventory documents
+
+Every document keeps its number, its dates and who did what; its lines are in the item's stock unit and as entered;
+its document flow is the platform's (Job Card → MR, MR → RFQ, RFQ → quote / quotation review, review or quote → PO,
+PO → GRN, GRN → purchase return, return → debit note and its re-order MR, count → adjustment). A deleted document
+(status 2) becomes cancelled (a purchase return: closed with the reason). Status maps (any other value stops):
+
+| Document | Current app → platform |
+|---|---|
+| MR | draft, pending_approval, under_review, approved, rejected, fulfilled, cancelled, closed: the same; partially_fulfilled → approved (its lines keep what was issued) |
+| RFQ | draft, sent, cancelled: the same; partially_received, all_received → sent (sent_for_review while a review not yet sent for PO is pending); po_generated, closed → closed |
+| Quote | received, selected, rejected, expired, pending → current; deleted → removed |
+| Quotation review | pending_review, selected → pending (sent_for_po when it had been sent for PO and was reopened after its PO was cancelled: the platform gives the need back to the MR); sent_for_po; returned → sent_back; cancelled |
+| PO | draft, pending_approval, approved → draft (no PO approval on the platform); sent_to_vendor, acknowledged → sent; partially_received, received, closed, cancelled: the same; supplier_rejected stops |
+| GRN | draft; pending_qc → sent_to_qc; posted → qc_done; cancelled; qc_passed / qc_failed (QC done, not posted) stop: post or cancel it in the current app first |
+| Purchase return | draft, submitted → draft; sent_to_vendor, acknowledged → sent; replacement_pending, replacement_received → replacement_pending; debit_note_raised, credit_received → debit_note_raised; closed, cancelled → closed; finished (closedAt) → closed |
+| Debit note | draft, sent, accepted, partially_settled, disputed → raised (listed); settled |
+| Stock adjustment | draft, pending_approval, approved, rejected, posted, cancelled: the same |
+| Stock count | draft, in_progress, pending_review, completed, cancelled: the same |
+
+- **MR lines (mr.lines).** The review decision per line (hold → held); a line without a decision on a decided MR counts
+  in full, as the current app counts it (approved for its quantity, or rejected with a rejected MR). The figures frozen at
+  review are kept as the current app froze them. The same item and specification twice on one MR stops (the platform
+  keeps one line). A re-order MR's line points at the original MR's line of the same item and specification (none or
+  two: stop) (mr.reorder). Urgency normal / high / critical, else a stop.
+- **Approvals (mr.approval, adjustment.approval).** An MR or adjustment waiting for approval gets its approval request
+  (the platform's default step), so it is decided on the platform; a decided one keeps its request and decision (who,
+  when, the comment).
+- **RFQs and quotes (rfq.*, quote.*).** RFQ lines come from MR lines (one without stops), in the stock unit and the unit
+  asked; suppliers invited or withdrawn with their answer. Each quotation is one quote (QT) with one revision (the
+  current app revises in place); its GST is split CGST / SGST in halves within the state, IGST across states; a line
+  marked not available is no quote line; a second current quote of one supplier on one RFQ stops. The suppliers' quote
+  links are not moved (the platform keeps only its own links' hashes): an open RFQ's links are sent again from the
+  platform (rfq.links, listed).
+- **Quotation reviews (review.*).** The comparison is made by the platform's own RFQ module from the moved quotes (its
+  own shape); the reviewer's choices are the RFQ's awards, on its latest review. Earlier versions are not moved as
+  versions (the current app's snapshots are not in the platform's shape); the version number stays (listed).
+- **POs (po.*).** Source, review, RFQ and earlier quote as made; terms and rates locked when made from a quote; the
+  supplier's and our details as frozen when sent; on hold with its reason; a sent PO without its number stops. Lines:
+  received (accepted) and closed short in stock units, the line status worked out from them.
+- **GRNs and QC (grn.*).** One storage location per GRN (several: stop); the batch is the supplier's, else the GRN
+  number; the QC as recorded (accepted + rejected = received, else a stop; samples destroyed stop), with the quarantine
+  where rejected goods went. A GRN waiting for QC has its goods posted into quality stock at the move (stock.waiting_qc),
+  so its QC or cancel works on the platform.
+- **Purchase returns and debit notes (return.*, debit_note.*).** Returns only from a GRN; kept / retest / scrapped /
+  sent back / debited / scrap-closed per line in stock units, the blocked lot (QC-<GRN>) and where kept goods go; the
+  QC that raised it (its order). Debit notes only from a return (none by hand: stop); goods lines are the return's
+  debited lines in order, the rest charges lines.
+- **Postings already made (stock.history).** The stock movements the current app posted are in the opening stock; a
+  moved document that posted keeps a material document of that posting without lines (its transaction ids), and a
+  posted adjustment names no posting, so the platform never reverses what it did not post (cancel: adjust again).
+
+### Stock and numbers
+
+- **Opening stock (stock.opening).** One material document at go-live (moment = the run, or `--go-live`) with the
+  current app's stock rows (not deleted, not zero), one line per lot (item × location × batch × stock type: a quarantine
+  location's stock is blocked, the rest unrestricted; two rows of one lot are added), at the row's quantity and value;
+  each line aged from its batch's first receipt or its own (the owner's rule above). Stock below zero stops. A batch with
+  an expiry date is a batch with that date (two dates: stop).
+- **Number ranges (numbering.continue).** After every object type, each document type's counter continues after its
+  highest moved number of each period (the platform's own pattern: MR-{YYYY}-{####} …); numbers in another form never
+  clash and are left alone. The master code counters continue after the highest moved code.
 
 ## Settings at go-live
 
