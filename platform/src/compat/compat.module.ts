@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { CompatAuthModule } from './auth/compat-auth.module';
+import { CompatOrdersModule } from './orders/compat-orders.module';
 
 /**
  * The compatibility layer ("clean core"): the current screens (frontend/, unchanged) on the platform. It answers the
@@ -24,8 +25,9 @@ import { CompatAuthModule } from './auth/compat-auth.module';
  *
  * One sub-module per phase, each listing its own controllers, so the phases add one line here:
  *   S1 CompatAuthModule (auth, current user, passwords, notifications)
+ *   S3 CompatOrdersModule (orders and production: masters, orders, SOB, ArtWork, Job Sheet / Card, process steps, dispatch)
  */
 @Module({
-  imports: [CompatAuthModule],
+  imports: [CompatAuthModule, CompatOrdersModule],
 })
 export class CompatModule {}
