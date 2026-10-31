@@ -162,12 +162,14 @@ describe('made from a Job Sheet', () => {
     // A coating plate only for a coating that needs its own plate (Drip Off); a die drawing only when die cut
     expect(await refusal(make(sheet.id, 'coating_plate'))).toBe(`No artwork on ${sheet.number} has a coating that needs its own plate (as Drip Off)`);
     const die = await one(sheet.id, 'dieDrawing');
-    expect([die.kind, die.machine, die.rows.map((r) => r.artworkNumber), die.details]).toEqual(['die_drawing', null, [b.awNumber], { kind: 'die_drawing', reference: null, revisions: [] }]);
+    // A die drawing auto unless said; foils sides and emboss new (no block reused)
+    expect([die.kind, die.machine, die.rows.map((r) => r.artworkNumber), die.details]).toEqual(['die_drawing', null, [b.awNumber], { kind: 'die_drawing', reference: null, revisions: [], drawingType: 'auto' }]);
     const foils = await make(sheet.id, 'foils');
-    expect(foils.steps.map((s) => [s.artworkId, s.artwork?.number, s.details])).toEqual([[b.aw, b.awNumber, {
-      kind: 'foils', front: { on: true, colours: ['Gold'], description: null }, back: { on: false, colours: [], description: null },
-    }]]);
-    expect((await one(sheet.id, 'emboss')).artworkId).toBe(b.aw);
+    expect(foils.steps.map((s) => [s.artworkId, s.artwork?.number, s.details, s.toolToReuse])).toEqual([[b.aw, b.awNumber, {
+      kind: 'foils', front: { on: true, colours: ['Gold'], description: null, mode: 'new' }, back: { on: false, colours: [], description: null, mode: 'new' },
+    }, null]]);
+    const emboss = await one(sheet.id, 'emboss');
+    expect([emboss.artworkId, emboss.details]).toEqual([b.aw, { kind: 'emboss', description: null, mode: 'new' }]);
     expect(await refusal(make(sheet.id, 'foils'))).toBe(`Every artwork on ${sheet.number} with foils already has its step: ${b.awNumber} already has ${foils.steps[0].number} (pending)`);
     expect(await refusal(make(sheet.id, 'lamination'))).toBe('The process is one of: printing_plate, coating_plate, die_drawing, foils, emboss');
 
@@ -513,12 +515,182 @@ describe('reusable tools', () => {
     expect([tool.kind, tool.ups, tool.productId]).toEqual(['foils_block', null, t.product]);
     const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-40' });
     const sheet = await plan([{ artworkId: repeat.aw, ups: 2, productionQty: 10000 }]);
-    expect((await one(sheet.id, 'foils')).tool?.code).toBe('FB-7');
+    // Reused: a repeat (its side with foils; the side without stays new)
+    const reused = await one(sheet.id, 'foils');
+    expect([reused.status, reused.tool?.code, reused.details.kind === 'foils' && [reused.details.front.mode, reused.details.back.mode]]).toEqual(['reused', 'FB-7', ['repeat', 'new']]);
+    // A new block after all: new again, recorded
+    const again = await inT((ctx) => steps().makeNew(ctx, reused.id, 'block cracked'));
+    expect([again.status, again.toolId, again.details.kind === 'foils' && again.details.front.mode]).toEqual(['pending', null, 'new']);
+    const logged = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update' order by seq desc limit 1`, [reused.id])).rows[0].changes;
+    expect(logged.map((c: { field: string }) => c.field)).toEqual(['toolId', 'details']);
     const emboss = await one(sheet.id, 'emboss');
     expect(emboss.status).toBe('pending');
     expect(await refusal(inT((ctx) => steps().reuse(ctx, emboss.id, { toolId: tool.id })))).toBe(`FB-7 is a foils block: ${emboss.number} needs a emboss block`);
     const plate = await one(sheet.id, 'printing_plate');
     expect(await refusal(inT((ctx) => steps().reuse(ctx, plate.id, { toolId: tool.id })))).toBe(`A printing plate has no reusable tool (${plate.number})`);
+  });
+});
+
+describe('the foils and emboss team: drafts and modes (owner decision 2026-10-31)', () => {
+  /** An order foiled on both sides and embossed */
+  const bothSides = (input: Partial<OrderInput> = {}) => order(input, {
+    processSide: 'both', front: { colors: cmyk, foils: true, foilsDetails: ['Gold'] }, back: { colors: { k: true }, foils: true, foilsDetails: ['Silver'] }, emboss: true,
+  });
+  const patch = (id: string, body: object, who = 'admin') => http().patch(`/admin/process-steps/${id}`).set(as(who)).send(body);
+  const statusLog = async (id: string) => (await owner.query(`select changes from change_log where doc_id = $1 and action = 'transition' order by seq`, [id])).rows
+    .flatMap((r) => r.changes.filter((c: { field: string }) => c.field === 'status').map((c: { from: string; to: string }) => `${c.from} → ${c.to}`));
+
+  test('saved as a draft (not sent) with the team\'s mode, front and back; a Job Sheet save keeps both; sent, reused or cancelled from the draft', async () => {
+    const o = await bothSides();
+    const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
+    const foils = await one(sheet.id, 'foils');
+    const emboss = await one(sheet.id, 'emboss');
+
+    // The foils team's save, as the current app's (foilsStatus draft, modeFront repeat): status draft, not sent
+    const saved = await patch(foils.id, { details: { front: { description: 'Gold foil on logo', mode: 'repeat' } }, draft: true });
+    expect([saved.status, saved.body.message]).toEqual([200, 'Process step updated']);
+    expect(saved.body.data).toMatchObject({
+      status: 'draft', plateStatus: 'Not Sent', currentRound: 0,
+      details: { kind: 'foils', front: { on: true, colours: ['Gold'], description: 'Gold foil on logo', mode: 'repeat' }, back: { on: true, colours: ['Silver'], description: null, mode: 'new' } },
+    });
+    expect(await statusLog(foils.id)).toEqual(['pending → draft']);
+    // Saved again as a draft: still one draft, nothing more in its history but the edit
+    const again = await patch(foils.id, { details: { back: { description: 'Silver on the flap' } }, draft: true });
+    expect([again.body.data.status, again.body.data.details.back.description]).toEqual(['draft', 'Silver on the flap']);
+    expect(await statusLog(foils.id)).toEqual(['pending → draft']);
+
+    // The Job Sheet saved (its notes, machine, wastage; its rows again): the team's draft, entries and modes stay
+    const rowOf = async (id: string) => (await owner.query('select p.details, p.tool_id, d.status from process_steps p join documents d on d.id = p.id where p.id = $1', [id])).rows[0];
+    const before = await rowOf(foils.id);
+    await inT((ctx) => sheets().update(ctx, sheet.id, { notes: 'night shift', machineName: 'Komori LS 40', wastage: 200 }));
+    await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: o.aw, ups: 6, productionQty: 9000 }] }));
+    expect(await rowOf(foils.id)).toEqual(before);
+    expect(before).toMatchObject({ status: 'draft', details: { front: { mode: 'repeat', description: 'Gold foil on logo' } } });
+
+    // Emboss: its one mode; repeat with no block registered: the block it would reuse is said (none yet, and why)
+    const embossRepeat = await patch(emboss.id, { details: { description: 'Blind emboss on brand name', mode: 'repeat' } });
+    expect(embossRepeat.body.data).toMatchObject({
+      status: 'pending', details: { kind: 'emboss', description: 'Blind emboss on brand name', mode: 'repeat' },
+      toolToReuse: { tool: null, why: 'No active emboss block is registered for Pantop 40 carton: register the one made before (tool master), or set the mode to new' },
+    });
+    // A repeat is reused, not sent; the block registered, it is the one to reuse, and the reuse makes it reused
+    expect(await refusal(send(emboss.id, { fileUrl: DRIVE }))).toBe(`${emboss.number} is a repeat: its block is reused, not made. Choose the block (reuse), or set the mode to new to send it to a vendor`);
+    const block = await inT((ctx) => app.get(ToolsService).create(ctx, { kind: 'emboss_block', code: 'EB-3', name: 'Emboss block for Pantop 40 carton', productId: t.product, ups: 6 }));
+    expect((await get(emboss.id)).toolToReuse).toEqual({ tool: { id: block.id, code: 'EB-3', ups: 6 }, why: null });
+    const reused = await inT((ctx) => steps().reuse(ctx, emboss.id, { toolId: block.id }));
+    expect([reused.status, reused.tool?.code, reused.details, reused.toolToReuse]).toEqual(['reused', 'EB-3', { kind: 'emboss', description: 'Blind emboss on brand name', mode: 'repeat' }, null]);
+
+    // Foils: both sides repeat is a repeat (not sent); a side new again: its block is made, sent from the draft
+    await patch(foils.id, { details: { back: { mode: 'repeat' } } });
+    expect(await refusal(send(foils.id, { fileUrl: DRIVE }))).toMatch(/is a repeat: its block is reused, not made/);
+    expect((await get(foils.id)).toolToReuse).toEqual({ tool: null, why: 'No active foils block is registered for Pantop 40 carton: register the one made before (tool master), or set the mode to new' });
+    await patch(foils.id, { details: { back: { mode: 'new' } } });
+    const sent = await send(foils.id, { fileUrl: DRIVE });
+    expect([sent.step.status, sent.step.toolToReuse]).toEqual(['sent', null]);
+    expect(await statusLog(foils.id)).toEqual(['pending → draft', 'draft → sent']);
+    // Once sent: its mode stays, and it is not a draft again
+    expect((await patch(foils.id, { details: { back: { mode: 'repeat' } } })).body).toEqual({ status: false, message: `${foils.number} is sent: its mode (new or repeat) is set before it is sent` });
+    expect((await patch(foils.id, { draft: true })).body).toEqual({ status: false, message: `Can't save as a draft ${foils.number}: it is sent` });
+    // Its description still may change
+    expect((await patch(foils.id, { details: { back: { description: 'Silver, matt' } } })).body.data.details.back).toMatchObject({ description: 'Silver, matt', mode: 'new' });
+  });
+
+  test('only foils and emboss are drafts; a mode is new or repeat, only on a side with foils; a draft cancelled, or by its ArtWork leaving the sheet; a step saved before has new / auto', async () => {
+    const o = await fullOrder();
+    const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
+    const plate = await one(sheet.id, 'printing_plate');
+    const foils = await one(sheet.id, 'foils');
+    expect((await patch(plate.id, { draft: true })).body).toEqual({ status: false, message: `Only a foils or emboss step is saved as a draft: ${plate.number} is a printing plate step` });
+    expect((await patch(foils.id, { draft: false })).body).toEqual({ status: false, message: 'draft: true saves the step as a draft (else leave it out)' });
+    expect((await patch(foils.id, { details: { front: { mode: 'old' } } })).body.message).toBe('The front foils mode is new or repeat');
+    // Only the front has foils: the back has no block to make or reuse
+    expect((await patch(foils.id, { details: { back: { mode: 'repeat' } } })).body.message).toBe('The back side has no foils: only a side with foils is new or repeat');
+    expect((await patch(foils.id, { details: { back: { mode: 'new' } } })).status).toBe(200);
+    // The front's foils taken off with its mode: new again
+    await patch(foils.id, { details: { front: { mode: 'repeat' }, back: { on: true, colours: ['Silver'] } } });
+    const off = await patch(foils.id, { details: { front: { on: false } } });
+    expect([off.body.data.details.front, off.body.data.details.back.mode]).toEqual([{ on: false, colours: [], description: null, mode: 'new' }, 'new']);
+    // Nothing given changes nothing (no draft, no history)
+    const changes = await count('select count(*)::int as n from change_log where doc_id = $1', [foils.id]);
+    expect((await patch(foils.id, {})).body.data.status).toBe('pending');
+    expect(await count('select count(*)::int as n from change_log where doc_id = $1', [foils.id])).toBe(changes);
+
+    // A draft is open: cancelled with a reason; an ArtWork taken off the sheet cancels its draft
+    await patch(foils.id, { draft: true });
+    expect((await cancel(foils.id, 'block not needed')).status).toBe('cancelled');
+    const second = await one(sheet.id, 'foils');
+    await patch(second.id, { draft: true });
+    const other = await order({ productId: t.product2 });
+    await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: other.aw, ups: 4, productionQty: 10000 }] }));
+    expect(await get(second.id)).toMatchObject({ status: 'cancelled', cancelReason: `${o.awNumber} is no longer on ${sheet.number}` });
+
+    // A step saved before the modes and the die drawing's type: read as new and auto
+    const old = await one((await plan([{ artworkId: (await fullOrder({ productId: t.product3 })).aw, ups: 6, productionQty: 10000 }])).id, 'foils');
+    await owner.query(`update process_steps set details = jsonb_set(jsonb_set(details, '{front}', (details->'front') - 'mode'), '{back}', (details->'back') - 'mode') where id = $1`, [old.id]);
+    expect((await get(old.id)).details).toMatchObject({ front: { mode: 'new' }, back: { mode: 'new' } });
+  });
+
+  test('a die drawing\'s type: auto unless said, manual on create or edit; returned on its page and in its list; only a die drawing has one', async () => {
+    const o = await fullOrder();
+    const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
+    const made = (body: object) => http().post('/admin/process-steps').set(as('designer')).send({ jobSheetId: sheet.id, ...body });
+    expect((await made({ kind: 'die_drawing', drawingType: 'robot' })).body).toEqual({ status: false, message: 'The die drawing\'s type is auto or manual' });
+    expect((await http().post('/admin/process-steps').set(as('admin')).send({ jobSheetId: sheet.id, kind: 'foils', drawingType: 'manual' })).body).toEqual({ status: false, message: 'Only a die drawing has a type (auto or manual)' });
+    const manual = await made({ kind: 'die-drawing', drawingType: 'Manual' });
+    expect([manual.status, manual.body.data.steps[0].details]).toEqual([201, { kind: 'die_drawing', reference: null, revisions: [], drawingType: 'manual' }]);
+    const id = manual.body.data.steps[0].id;
+    // Edited (recorded), and refused when not one of the two
+    const edited = await http().patch(`/admin/process-steps/${id}`).set(as('designer')).send({ details: { drawingType: 'auto', reference: 'DD-77' }, reason: 'made from the box style' });
+    expect(edited.body.data.details).toEqual({ kind: 'die_drawing', reference: 'DD-77', revisions: [], drawingType: 'auto' });
+    const logged = (await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update'`, [id])).rows[0];
+    expect([logged.reason, logged.changes[0].from.drawingType, logged.changes[0].to.drawingType]).toEqual(['made from the box style', 'manual', 'auto']);
+    expect((await http().patch(`/admin/process-steps/${id}`).set(as('designer')).send({ details: { drawingType: 'cad' } })).body.message).toBe('The die drawing\'s type is auto or manual');
+    await http().patch(`/admin/process-steps/${id}`).set(as('designer')).send({ details: { drawingType: 'manual' } });
+    // Its page and its list (the report's Type)
+    expect((await http().get(`/admin/process-steps/${id}`).set(as('designer'))).body.data.details.drawingType).toBe('manual');
+    expect((await http().get('/admin/process-steps?kind=die_drawing').set(as('designer'))).body.data.data.map((r: { id: string; drawingType: string }) => [r.id, r.drawingType])).toEqual([[id, 'manual']]);
+    // Made from the sheet without saying: auto (the current app's send to process approval)
+    await cancel(id, 'made by mistake');
+    expect((await one(sheet.id, 'die_drawing')).details).toMatchObject({ drawingType: 'auto' });
+  });
+});
+
+describe('a step of the whole sheet names only the artworks that need it (owner decision 2026-10-31)', () => {
+  test('its page, every round sent, its event and its list name only those artworks, their SOBs and orders; the list\'s rule is the steps\' rule, for every kind', async () => {
+    // A prints CMYK with a varnish; B prints both sides, foils, die cut and embossed; C has Drip Off on its back; D is die cut with emboss
+    const a = await order({}, { front: { colors: cmyk, coatingIds: [t.varnish] } });
+    const b = await order({ productId: t.product2, poNo: 'PO-B' }, {
+      processSide: 'both', front: { colors: cmyk, foils: true, foilsDetails: ['Gold'] }, back: { colors: { k: true } }, dieCut: true, emboss: true,
+    });
+    const c = await order({ productId: t.product3 }, { processSide: 'both', front: { colors: cmyk }, back: { colors: { k: true }, coatingIds: [t.dripOff] } });
+    const d = await order({ quantity: 5000 }, { dieCutEmboss: true });
+    const sheet = await plan([a, b, c, d].map((x) => ({ artworkId: x.aw, ups: 2, productionQty: 10000 })));
+    const kinds = ['printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss'];
+    const made = new Map<string, Awaited<ReturnType<typeof get>>[]>();
+    for (const kind of kinds) made.set(kind, (await make(sheet.id, kind)).steps);
+    const named = (kind: string) => (made.get(kind) ?? []).map((s) => s.rows.map((r) => r.artworkNumber));
+    expect(kinds.map((k) => [k, named(k)])).toEqual([
+      ['printing_plate', [[a.awNumber, b.awNumber, c.awNumber, d.awNumber]]], ['coating_plate', [[c.awNumber]]], ['die_drawing', [[b.awNumber, d.awNumber]]],
+      ['foils', [[b.awNumber]]], ['emboss', [[b.awNumber], [d.awNumber]]],
+    ]);
+    // The list names the same, for every kind (its SQL is the steps' rule), and their SOBs and orders
+    const list = (await http().get(`/admin/process-steps?jobSheetId=${sheet.id}&limit=50`).set(as('admin'))).body.data.data as { id: string; artworkNumbers: string[]; sobNumbers: string[]; orderNumbers: string[]; poNumbers: string[] }[];
+    for (const kind of kinds) {
+      for (const step of made.get(kind) ?? []) {
+        const row = list.find((r) => r.id === step.id);
+        expect(row?.artworkNumbers, `${kind} ${step.number}`).toEqual(step.rows.map((r) => r.artworkNumber));
+        expect(row?.sobNumbers, `${kind} ${step.number}`).toEqual(step.rows.map((r) => r.sobNumber));
+        expect(row?.orderNumbers, `${kind} ${step.number}`).toEqual(step.rows.map((r) => r.orderNumber));
+      }
+    }
+    const die = (made.get('die_drawing') ?? [])[0];
+    expect(list.find((r) => r.id === die.id)?.poNumbers).toEqual(['PO-B']);
+    // Sent: the round and its event name only them
+    const sent = await send(die.id, { fileUrl: 'https://files.example/die.pdf' });
+    expect(sent.step.rounds[0].snapshot.rows.map((r: { artworkNumber: string }) => r.artworkNumber)).toEqual([b.awNumber, d.awNumber]);
+    const event = (await owner.query(`select payload from outbox_events where type = 'PS.send_link' and doc_id = $1`, [die.id])).rows[0].payload;
+    expect([event.sobNumbers, event.products]).toEqual([die.rows.map((r) => r.sobNumber), ['Pantop 20 carton', 'Pantop 40 carton']]);
+    expect(die.rows.map((r) => r.orderNumber)).toEqual([b.order.number, d.order.number]);
   });
 });
 

@@ -37,8 +37,10 @@ export class ProcessStepsModule implements OnModuleInit {
     // pending → sent (only by the send) → viewed (the link first opened) → responded (the vendor's answer on the page)
     // → done; a die drawing: approved / correction required / rejected by the designer after a response, sent again
     // after a correction or rejection; a repeat order's die or block reused (or a new one made after all); cancelled
-    // with a reason from any open status, reinstated while no other step of its sheet, kind and ArtWork is open.
-    // Closed steps don't hold the Job Sheet's cancel or reopen; open ones do; a Job Card never waits for them
+    // with a reason from any open status, reinstated while no other step of its sheet, kind and ArtWork is open. A
+    // foils or emboss step saved as a draft by its team (pending → draft, owner decision 2026-10-31) is open: sent,
+    // reused or cancelled from there. Closed steps don't hold the Job Sheet's cancel or reopen; open ones do; a Job
+    // Card never waits for them
     this.types.register({
       type: PS,
       label: 'Process step',
@@ -50,14 +52,15 @@ export class ProcessStepsModule implements OnModuleInit {
         initial: 'pending',
         closed: ['done', 'approved', 'reused', 'cancelled'],
         actions: {
-          send: { from: ['pending', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'], to: 'sent', label: 'send' },
+          save_draft: { from: ['pending'], to: 'draft', label: 'save as a draft' },
+          send: { from: ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'], to: 'sent', label: 'send' },
           view: { from: ['sent'], to: 'viewed', label: 'mark as viewed' },
           respond: { from: ['sent', 'viewed'], to: 'responded', label: 'take a response to' },
           approve: { from: ['responded'], to: 'approved', label: 'approve' },
           request_correction: { from: ['responded'], to: 'correction_required', label: 'ask for corrections on', requiresReason: true },
           reject: { from: ['responded'], to: 'rejected', label: 'reject', requiresReason: true },
           mark_done: { from: ['sent', 'viewed', 'responded'], to: 'done', label: 'mark done' },
-          reuse: { from: ['pending'], to: 'reused', label: 'reuse a tool for' },
+          reuse: { from: ['pending', 'draft'], to: 'reused', label: 'reuse a tool for' },
           make_new: { from: ['reused'], to: 'pending', label: 'take back the tool reused for' },
           cancel: { from: [...OPEN_STATUSES], to: 'cancelled', label: 'cancel', requiresReason: true },
           reinstate: { from: ['cancelled'], to: 'pending', label: 'reinstate' },

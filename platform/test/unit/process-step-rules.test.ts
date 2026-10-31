@@ -6,9 +6,10 @@
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
 import type { PrintSide } from '../../src/db/schema/sales';
+import type { StepDetails } from '../../src/db/schema/process-steps';
 import {
-  answerOf, assertKindAllows, checkDetails, checkFile, checkResponse, defaultDetails, emailsOf, needs, platesOf, plateStatusOf, recipientsOf, reusableTool, reviewOf,
-  RowProcess, sidesOf, stepKindOf, stepRight, vendorDetails, whyNotRespond,
+  answerOf, assertKindAllows, checkDetails, checkFile, checkResponse, defaultDetails, drawingTypeOf, emailsOf, isRepeat, modeOf, modesOf, needs, normalDetails, platesOf, plateStatusOf,
+  recipientsOf, reusableTool, reviewOf, RowProcess, sidesOf, stepKindOf, stepRight, toolForRepeat, vendorDetails, whyNotRespond, withMode,
 } from '../../src/modules/process-steps/domain/process-step-rules';
 
 const refusal = (work: () => unknown) => {
@@ -51,7 +52,7 @@ describe('kinds and what an artwork needs', () => {
     expect(defaultDetails('printing_plate', [a, b])).toEqual({ kind: 'printing_plate', frontPlates: 6, backPlates: 1, extras: [] });
     expect(defaultDetails('coating_plate', [row({ plateCoating: { front: true, back: true } })])).toMatchObject({ plates: 2 });
     expect(defaultDetails('foils', [row({ back: side({ foils: true, foilsDetails: ['Gold', 'Silver'] }) })])).toEqual({
-      kind: 'foils', front: { on: false, colours: [], description: null }, back: { on: true, colours: ['Gold', 'Silver'], description: null },
+      kind: 'foils', front: { on: false, colours: [], description: null, mode: 'new' }, back: { on: true, colours: ['Gold', 'Silver'], description: null, mode: 'new' },
     });
   });
 });
@@ -71,7 +72,7 @@ describe('details', () => {
     expect(checkDetails(die, { reference: 'Old die OD-7', revisions: [{ date: '2026-10-30', revisionNo: 1, reason: 'Flap 2 mm' }] })).toMatchObject({ reference: 'Old die OD-7', revisions: [{ revisionNo: 1, reason: 'Flap 2 mm' }] });
     const foils = defaultDetails('foils', [row({ front: side({ foils: true, foilsDetails: ['Gold'] }) })]);
     expect(checkDetails(foils, { front: { description: 'Logo only' }, back: { on: true, colours: ['Silver'] } })).toEqual({
-      kind: 'foils', front: { on: true, colours: ['Gold'], description: 'Logo only' }, back: { on: true, colours: ['Silver'], description: null },
+      kind: 'foils', front: { on: true, colours: ['Gold'], description: 'Logo only', mode: 'new' }, back: { on: true, colours: ['Silver'], description: null, mode: 'new' },
     });
     expect(refusal(() => checkDetails(foils, { back: { on: true } }))).toBe('The back side has foils: say which (its colours)');
     expect(refusal(() => checkDetails(foils, { front: { on: false } }))).toBe('A foils step has foils on the front, the back or both');
@@ -131,6 +132,56 @@ describe('the vendor and the designer', () => {
   });
 });
 
+describe('the team\'s modes, drafts and the die drawing\'s type (owner decision 2026-10-31)', () => {
+  test('a mode is new or repeat (any case); only a side with foils has one, a side taken off is new; emboss its own', () => {
+    expect([modeOf('Repeat', 'x'), modeOf(' new ', 'x')]).toEqual(['repeat', 'new']);
+    expect(refusal(() => modeOf('again', 'The emboss mode'))).toBe('The emboss mode is new or repeat');
+    expect(refusal(() => modeOf(undefined, 'The front foils mode'))).toBe('The front foils mode is new or repeat');
+    const foils = defaultDetails('foils', [row({ front: side({ foils: true, foilsDetails: ['Gold'] }) })]);
+    const repeat = checkDetails(foils, { front: { mode: 'REPEAT' } });
+    expect(repeat).toMatchObject({ front: { mode: 'repeat' }, back: { mode: 'new' } });
+    expect(refusal(() => checkDetails(foils, { back: { mode: 'repeat' } }))).toBe('The back side has no foils: only a side with foils is new or repeat');
+    // Turned on with its mode at once; turned off: new
+    expect(checkDetails(foils, { back: { on: true, colours: ['Silver'], mode: 'repeat' } })).toMatchObject({ back: { on: true, mode: 'repeat' } });
+    expect(checkDetails(checkDetails(repeat, { back: { on: true, colours: ['Silver'] } }), { front: { on: false } })).toMatchObject({ front: { on: false, mode: 'new' } });
+    const emboss = defaultDetails('emboss', [row({ emboss: true })]);
+    expect([emboss, checkDetails(emboss, { mode: 'repeat' })]).toEqual([{ kind: 'emboss', description: null, mode: 'new' }, { kind: 'emboss', description: null, mode: 'repeat' }]);
+    expect(refusal(() => checkDetails(emboss, { mode: 'later' }))).toBe('The emboss mode is new or repeat');
+    expect([modesOf(repeat), modesOf(emboss), modesOf(defaultDetails('die_drawing', [row({ dieCut: true })]))]).toEqual(['repeat/new', 'new', '']);
+  });
+
+  test('a repeat: every side with foils repeat, or the emboss; a tool reused makes it one, a new one after all new again', () => {
+    const both = defaultDetails('foils', [row({ front: side({ foils: true, foilsDetails: ['Gold'] }), back: side({ foils: true, foilsDetails: ['Silver'] }) })]);
+    const front = checkDetails(both, { front: { mode: 'repeat' } });
+    expect([isRepeat(both), isRepeat(front), isRepeat(checkDetails(front, { back: { mode: 'repeat' } }))]).toEqual([false, false, true]);
+    const onlyFront = defaultDetails('foils', [row({ front: side({ foils: true, foilsDetails: ['Gold'] }) })]);
+    expect([isRepeat(withMode(onlyFront, 'repeat')), withMode(onlyFront, 'repeat')]).toEqual([true, expect.objectContaining({ front: expect.objectContaining({ mode: 'repeat' }), back: expect.objectContaining({ mode: 'new' }) })]);
+    expect(withMode(withMode(both, 'repeat'), 'new')).toEqual(both);
+    const emboss = defaultDetails('emboss', [row({ emboss: true })]);
+    expect([isRepeat(emboss), isRepeat(withMode(emboss, 'repeat'))]).toEqual([false, true]);
+    // Other kinds have no mode
+    const die = defaultDetails('die_drawing', [row({ dieCut: true })]);
+    expect([isRepeat(die), withMode(die, 'repeat')]).toEqual([false, die]);
+  });
+
+  test('a die drawing\'s type: auto (made from the sheet) unless said, manual; a step saved before the modes and the type: new and auto', () => {
+    expect([drawingTypeOf('Manual'), drawingTypeOf('auto')]).toEqual(['manual', 'auto']);
+    expect(refusal(() => drawingTypeOf('cad'))).toBe('The die drawing\'s type is auto or manual');
+    expect(defaultDetails('die_drawing', [row({ dieCut: true })])).toEqual({ kind: 'die_drawing', reference: null, revisions: [], drawingType: 'auto' });
+    const manual = defaultDetails('die_drawing', [row({ dieCut: true })], { drawingType: 'manual' });
+    expect([manual.kind === 'die_drawing' && manual.drawingType, checkDetails(manual, { drawingType: 'AUTO' })]).toEqual(['manual', { kind: 'die_drawing', reference: null, revisions: [], drawingType: 'auto' }]);
+    const old = (d: object) => normalDetails(d as StepDetails);
+    expect(old({ kind: 'die_drawing', reference: 'R', revisions: [] })).toEqual({ kind: 'die_drawing', reference: 'R', revisions: [], drawingType: 'auto' });
+    expect(old({ kind: 'foils', front: { on: true, colours: ['Gold'], description: null }, back: { on: false, colours: [], description: null } })).toMatchObject({ front: { mode: 'new' }, back: { mode: 'new' } });
+    expect(old({ kind: 'emboss', description: 'x' })).toEqual({ kind: 'emboss', description: 'x', mode: 'new' });
+    // Already there: kept
+    expect(old({ kind: 'emboss', description: null, mode: 'repeat' })).toEqual({ kind: 'emboss', description: null, mode: 'repeat' });
+    expect(old({ kind: 'printing_plate', frontPlates: 4, backPlates: 0, extras: [] })).toEqual({ kind: 'printing_plate', frontPlates: 4, backPlates: 0, extras: [] });
+    // A draft is not sent yet: the plate status says so
+    expect(plateStatusOf('draft')).toBe('Not Sent');
+  });
+});
+
 describe('reusable tools', () => {
   const r = (p: object = {}) => ({ productId: 'p1', productName: 'Pantop 40 carton', designNumber: 'PNT-40', repeat: true, ...p });
   const t = (p: object = {}) => ({ id: 't1', code: 'OD-1', productId: 'p1', artworkNumber: null, ups: 6, ...p });
@@ -142,5 +193,12 @@ describe('reusable tools', () => {
     expect(reusableTool('offset_die', [t({ ups: 4 })], [r()], 6)).toEqual({ tool: null, why: 'Repeat order, but OD-1 has 4 UPS and this prints 6: a new offset die is needed' });
     // Every artwork of a die drawing must be one the tool was made for
     expect(reusableTool('offset_die', [t()], [r(), r({ productId: 'p2', productName: 'Pantop 20 carton', designNumber: 'PNT-20' })], 6).tool).toBe(null);
+  });
+
+  test('a step the team set to repeat: the block it would reuse (also for a new order), or why none', () => {
+    const block = (p: object = {}) => t({ code: 'FB-1', ...p });
+    expect(toolForRepeat('foils_block', [block()], [r({ repeat: false })], 6)).toEqual({ tool: block(), why: null });
+    expect(toolForRepeat('foils_block', [], [r({ repeat: false })], 6)).toEqual({ tool: null, why: 'No active foils block is registered for Pantop 40 carton: register the one made before (tool master), or set the mode to new' });
+    expect(toolForRepeat('emboss_block', [block({ code: 'EB-1', ups: 4 })], [r()], 6)).toEqual({ tool: null, why: 'EB-1 has 4 UPS and this prints 6: register the emboss block at 6 UPS, or set the mode to new' });
   });
 });

@@ -120,7 +120,8 @@ export class DashboardService {
 
   /**
    * Process steps per kind (the current app's process approval stats, by the kind's own read right): complete (done,
-   * approved, a tool reused), pending with us (not sent, or sent back), with the vendor (sent, viewed), responded
+   * approved, a tool reused), pending with us (not sent, or sent back), with the vendor (sent, viewed), responded, and
+   * saved as a draft by the foils / emboss team (not sent; apart from pending, as the current app counts them)
    */
   private async processSteps(ctx: Ctx, who: Principal) {
     const kinds = PROCESS_KINDS.map((k) => ({ ...k, scope: scopesFor(who, `${k.right}_read`) }));
@@ -136,6 +137,7 @@ export class DashboardService {
       pending: kinds.map((k) => of(k.kind, ['pending', 'correction_required', 'rejected'])),
       withVendor: kinds.map((k) => of(k.kind, ['sent', 'viewed'])),
       responded: kinds.map((k) => of(k.kind, ['responded'])),
+      draft: kinds.map((k) => of(k.kind, ['draft'])),
     };
   }
 
@@ -173,13 +175,11 @@ export class DashboardService {
   }
 
   /**
-   * The current app's /dashboard/process-approval-stats: the summary's process steps per kind, with its draft row
-   * (the platform keeps no draft steps: 0 for each kind the caller may read)
+   * The current app's /dashboard/process-approval-stats: the summary's process steps per kind, with its draft row (foils
+   * and emboss steps saved as a draft; the other kinds have none: 0 for each kind the caller may read)
    */
   async processApprovalStats(ctx: Ctx, who: Principal) {
-    const steps = await this.processSteps(ctx, who);
-    if (!steps) return null;
-    return { ...steps, draft: steps.complete.map((n) => (n === null ? null : 0)) };
+    return this.processSteps(ctx, who);
   }
 
   /** POs sent and not fully received: open, overdue (delivery date passed, the company's today), on hold */

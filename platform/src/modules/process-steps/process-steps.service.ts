@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, ilike, inArray, isNull, notInArray, or, SQL, sql } from 'drizzle-orm';
+import { and, AnyColumn, asc, desc, eq, ilike, inArray, isNull, notInArray, or, SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -15,7 +15,7 @@ import { Ctx } from '../../db/db.service';
 import {
   documents, items, jobCards, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
 } from '../../db/schema';
-import type { RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
+import type { DrawingType, RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
 import { TOOL_KINDS } from '../masters/domain/production-masters';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { MachinesService } from '../masters/machines.service';
@@ -27,8 +27,8 @@ import { JobSheetService } from '../production/job-sheet.service';
 import { inScope, ReportScope } from '../reports/report-scope';
 import { SobService } from '../sales/sob.service';
 import {
-  assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, emailsOf, needs, needsNone, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION,
-  reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf,
+  assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails,
+  NOT_SENT, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
 } from './domain/process-step-rules';
 import { linkPathOf, newSecret } from './domain/tokens';
 
@@ -39,7 +39,8 @@ export const PS_SEND_LINK = 'PS.send_link';
 export const PS_RESPONSE = 'PS.response';
 export const PS_REVIEW = 'PS.designer_action';
 
-export interface StepEditInput { supplierId?: string | null; machineId?: string | null; designerId?: string | null; details?: Record<string, unknown>; reason?: string }
+/** An edit; draft: true saves a foils or emboss step as a draft (not sent: the current app's foilsStatus / embossStatus "draft") */
+export interface StepEditInput { supplierId?: string | null; machineId?: string | null; designerId?: string | null; details?: Record<string, unknown>; draft?: boolean; reason?: string }
 /** The current app's send-plate body (emailRecipients, plateFileUrl, plateRequirements) or ours */
 export interface SendInput {
   supplierId?: string | null;
@@ -61,6 +62,7 @@ export interface SentLink { email: string; kind: RecipientKind; linkPath: string
 
 const FIELDS = ['supplierId', 'machineId', 'designerId', 'details'] as const;
 const CLOSED: string[] = [...CLOSED_STATUSES];
+const NOT_SENT_YET: string[] = [...NOT_SENT];
 const label = (s: string) => s.replace(/_/g, ' ');
 
 type Sheet = Awaited<ReturnType<JobSheetService['get']>>;
@@ -76,17 +78,45 @@ export type ProcessStepListQuery = ListFilterQuery & { kind?: string; jobSheetId
 const STEP_STATUS_ALIASES = { ...STATUS_ALIASES, complete: 'done', completed: 'done', done: 'done' };
 
 /**
+ * Does the sheet row's SOB (b) ask for a step of the step's kind: needs() of the process step rules, in SQL (a printing
+ * plate: a colour printed; a coating plate: a coating that needs its own plate; a die drawing: die cut, with emboss too;
+ * foils: a side with foils; emboss: embossed, with die cut too). test/process-steps.test.ts holds the two together
+ */
+const needsSql = () => {
+  const colour = (side: 'front' | 'back') => sql.raw(`exists (select 1 from jsonb_each(coalesce(b.${side}->'colors', '{}'::jsonb)) e where e.value = 'true'::jsonb)`);
+  const coatings = (side: 'front' | 'back') => sql.raw(`select jsonb_array_elements_text(coalesce(b.${side}->'coatingIds', '[]'::jsonb))`);
+  const foils = (side: 'front' | 'back') => sql.raw(`coalesce((b.${side}->>'foils')::boolean, false)`);
+  return sql`(case ${processSteps.kind}
+    when 'printing_plate' then ${colour('front')} or ${colour('back')}
+    when 'coating_plate' then exists (select 1 from process_options po where po.kind = 'coating' and po.needs_plate and po.id::text in (${coatings('front')} union all ${coatings('back')}))
+    when 'die_drawing' then b.die_cut or b.die_cut_emboss
+    when 'foils' then ${foils('front')} or ${foils('back')}
+    when 'emboss' then b.emboss or b.die_cut_emboss
+    else false end)`;
+};
+
+/**
+ * Whom a step names (owner decision 2026-10-31): a foils / emboss step its own ArtWork, SOB and order; a step of the
+ * whole sheet only the artworks on it that need its kind (their SOBs and orders), in the sheet's order, as the step's
+ * page (its rows) and every round sent
+ */
+const namedOf = (column: 'artwork_id' | 'sob_id' | 'order_id', own: AnyColumn) => sql`(case when ${own} is not null then array[${own}] else array(
+  select r.${sql.raw(column)} from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${processSteps.sheetId} and ${needsSql()} order by r.line_no) end)`;
+const numbersOf = (ids: SQL) => sql<string[]>`array(select d.number from unnest(${ids}) with ordinality x(id, n) join documents d on d.id = x.id order by x.n)`;
+
+/**
  * What the current app's five process approval reports show of a step, beside the list's own fields (its Excel
- * export): the SOBs' reference ids, the orders' PO numbers and products (a foils / emboss step's own, a sheet's step its
- * rows'), the sheet's job size, the day it was first sent and the designer's approval (or rejection) of a die drawing,
- * the machine's plate size, the plates (printing: front + back + extras; coating: its plates + extras), the extras'
- * reasons, a coating plate's colour (K when none is given) and the colours printed on each side of the sheet (process
- * colours, then its Pantone inks)
+ * export): the SOBs' reference ids, the orders' PO numbers and products (a foils / emboss step's own, a sheet's step those
+ * of its rows that need it), the ArtWorks, SOBs and orders it names, the sheet's job size, the day it was first sent and
+ * the designer's approval (or rejection) of a die drawing, a die drawing's type (auto / manual), the machine's plate size,
+ * the plates (printing: front + back + extras; coating: its plates + extras), the extras' reasons, a coating plate's
+ * colour (K when none is given) and the colours printed on each side of the sheet (process colours, then its Pantone
+ * inks)
  */
 const reportFields = () => {
   const ps = processSteps;
-  const sobs = sql`(case when ${ps.sobId} is not null then array[${ps.sobId}] else array(select r.sob_id from job_sheet_rows r where r.sheet_id = ${ps.sheetId}) end)`;
-  const orders = sql`(case when ${ps.orderId} is not null then array[${ps.orderId}] else array(select r.order_id from job_sheet_rows r where r.sheet_id = ${ps.sheetId}) end)`;
+  const sobs = namedOf('sob_id', ps.sobId);
+  const orders = namedOf('order_id', ps.orderId);
   const extras = sql`(${ps.details}->'extras')`;
   const extraCount = sql`(case ${ps.kind} when 'printing_plate' then coalesce(jsonb_array_length(${extras}), 0) when 'coating_plate' then (select coalesce(sum((e->>'count')::int), 0) from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e) end)`;
   const colours = (side: 'front' | 'back') => {
@@ -101,12 +131,17 @@ const reportFields = () => {
   };
   return {
     createdOn: localDayOf(ps.createdAt, ps.companyId),
+    artworkNumbers: numbersOf(namedOf('artwork_id', ps.artworkId)),
+    sobNumbers: numbersOf(sobs),
+    orderNumbers: numbersOf(orders),
     referenceIds: sql<string[]>`array(select distinct b.reference_id from sales_order_bookings b where b.id = any(${sobs}) and b.reference_id is not null order by 1)`,
     poNumbers: sql<string[]>`array(select distinct o.po_no from orders_received o where o.id = any(${orders}) and o.po_no is not null order by 1)`,
     productNames: sql<string[]>`array(select distinct p.name from orders_received o join products p on p.id = o.product_id where o.id = any(${orders}) order by 1)`,
     jobSize: sql<string | null>`(select s.job_size from job_sheets s where s.id = ${ps.sheetId})`,
     firstSentOn: sql<string | null>`(case when exists (select 1 from process_step_rounds r where r.step_id = ${ps.id}) then ${localDayOf(sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${ps.id})`, ps.companyId)} end)`,
     approvedOn: sql<string | null>`(case when exists (select 1 from process_step_reviews v where v.step_id = ${ps.id} and v.decision in ('approved', 'rejected')) then ${localDayOf(sql`(select max(v.decided_at) from process_step_reviews v where v.step_id = ${ps.id} and v.decision in ('approved', 'rejected'))`, ps.companyId)} end)`,
+    // A die drawing's type (a step saved before it existed: auto)
+    drawingType: sql<string | null>`(case when ${ps.kind} = 'die_drawing' then coalesce(${ps.details}->>'drawingType', 'auto') end)`,
     plateSize: sql<string | null>`(select (m.plate_length_mm::float8)::text || ' x ' || (m.plate_width_mm::float8)::text from machines m where m.id = ${ps.machineId} and m.plate_length_mm is not null and m.plate_width_mm is not null)`,
     extraPlates: sql<number | null>`${extraCount}::int`,
     totalPlates: sql<number | null>`(case ${ps.kind} when 'printing_plate' then coalesce((${ps.details}->>'frontPlates')::int, 0) + coalesce((${ps.details}->>'backPlates')::int, 0) + ${extraCount}
@@ -175,10 +210,13 @@ export class ProcessStepsService {
   /**
    * "Send to process approval" (the current app's, per kind): the sheet's step of this kind, or for foils and emboss
    * one per ArtWork on it that has them; an ArtWork with an open one keeps it (said in the notes). A repeat order's
-   * die drawing, foils or emboss is made reused when its tool exists. The sheet is locked: one open step per key.
+   * die drawing, foils or emboss is made reused when its tool exists. The sheet is locked: one open step per key. A die
+   * drawing's type (drawingType): auto unless said (manual)
    */
-  async makeFromSheet(ctx: Ctx, input: { jobSheetId?: unknown; kind?: unknown; processType?: unknown }) {
+  async makeFromSheet(ctx: Ctx, input: { jobSheetId?: unknown; kind?: unknown; processType?: unknown; drawingType?: unknown }) {
     const kind = stepKindOf(input.kind ?? input.processType);
+    if (input.drawingType !== undefined && input.drawingType !== null && kind !== 'die_drawing') throw new DomainError('Only a die drawing has a type (auto or manual)', 422);
+    const drawingType = input.drawingType === undefined || input.drawingType === null ? undefined : drawingTypeOf(input.drawingType);
     const sheet = await this.sheets.locked(ctx, idOf(input.jobSheetId, 'Job Sheet'));
     if (sheet.status === 'cancelled') throw new DomainError(`${sheet.number} is cancelled: no process steps are made from it`, 409);
     const rows = await this.rowsOf(ctx, sheet);
@@ -190,7 +228,7 @@ export class ProcessStepsService {
     const notes: string[] = [];
     if (!STEP_KINDS[kind].perArtwork) {
       if (open.length) throw new DomainError(`${sheet.number} already has ${open[0].number} (${label(open[0].status)}) for its ${what}`, 409);
-      made.push(await this.make(ctx, sheet, kind, wanted, null, notes));
+      made.push(await this.make(ctx, sheet, kind, wanted, null, notes, drawingType));
     } else {
       for (const r of wanted) {
         const mine = open.find((o) => o.artworkId === r.artworkId);
@@ -204,14 +242,15 @@ export class ProcessStepsService {
     return { steps, notes };
   }
 
-  private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[]) {
+  private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[], drawingType?: DrawingType) {
     const id = randomUUID();
     const plate = kind === 'printing_plate' || kind === 'coating_plate';
     const machine = plate ? await this.machines.byName(ctx, sheet.machineName) : null;
+    const details = defaultDetails(kind, rows, { drawingType });
     await this.docs.register(ctx, { id, docType: PS, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'processed_as' } });
     await ctx.tx.insert(processSteps).values({
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, kind, sheetId: sheet.id, artworkId: artwork?.artworkId ?? null, sobId: artwork?.sobId ?? null,
-      orderId: artwork?.orderId ?? null, machineId: machine?.id ?? null, details: defaultDetails(kind, rows), createdBy: ctx.userId,
+      orderId: artwork?.orderId ?? null, machineId: machine?.id ?? null, details, createdBy: ctx.userId,
     });
     const toolKind = STEP_KINDS[kind].tool;
     // Only a repeat order (every order of the step) looks for its tool
@@ -220,7 +259,8 @@ export class ProcessStepsService {
       const { tool, why } = reusableTool(toolKind, candidates, rows, rows.reduce((t, r) => t + r.ups, 0));
       const doc = await this.docs.get(ctx, id);
       if (tool) {
-        await ctx.tx.update(processSteps).set({ toolId: tool.id }).where(eq(processSteps.id, id));
+        // Its block reused: a repeat (foils: each side with foils; emboss); a die drawing has no mode
+        await ctx.tx.update(processSteps).set({ toolId: tool.id, details: withMode(details, 'repeat') }).where(eq(processSteps.id, id));
         await this.docs.transition(ctx, { id, action: 'reuse', reason: `Repeat order: ${TOOL_KINDS[toolKind].label} ${tool.code} reused` });
         notes.push(`${doc.label}: repeat order, ${TOOL_KINDS[toolKind].label} ${tool.code} reused`);
       } else if (why) {
@@ -236,7 +276,7 @@ export class ProcessStepsService {
     if (!row) throw new DomainError('Process step not found', 404);
     const doc = await this.docs.get(ctx, id);
     const rounds = await ctx.tx.select().from(processStepRounds).where(eq(processStepRounds.stepId, id)).orderBy(asc(processStepRounds.roundNo));
-    return { row: { ...row, kind: row.kind as StepKind }, doc, rounds, current: rounds.at(-1) ?? null };
+    return { row: { ...row, kind: row.kind as StepKind, details: normalDetails(row.details) }, doc, rounds, current: rounds.at(-1) ?? null };
   }
 
   /** Steps on a process step are taken one at a time: its row locked */
@@ -271,10 +311,21 @@ export class ProcessStepsService {
     return value === null || value === '' ? null : idOf(value, what);
   }
 
-  /** Its vendor, machine (a plate's), designer and own details, while open */
+  /**
+   * Its vendor, machine (a plate's), designer and own details, while open. A foils side's or an emboss step's mode (new
+   * or repeat) is set before the step is sent. draft: true saves a foils or emboss step as a draft (pending → draft,
+   * the current app's Draft; owner decision 2026-10-31): it stays a draft until it is sent, reused or cancelled
+   */
   async update(ctx: Ctx, id: string, input: StepEditInput) {
-    const { row, doc } = await this.locked(ctx, id);
+    const st = await this.locked(ctx, id);
+    const { row, doc } = st;
     if (CLOSED.includes(doc.status)) throw new DomainError(`${doc.label} is ${doc.status}: it can't be edited`, 409);
+    if (input.draft !== undefined && input.draft !== true) throw new DomainError('draft: true saves the step as a draft (else leave it out)', 422);
+    const toDraft = input.draft === true && doc.status !== 'draft';
+    if (input.draft === true) {
+      if (!DRAFT_KINDS.includes(row.kind)) throw new DomainError(`Only a foils or emboss step is saved as a draft: ${doc.label} is a ${STEP_KINDS[row.kind].label.toLowerCase()} step`, 422);
+      if (toDraft) this.allowed(st, 'save_draft');
+    }
     const after: Record<(typeof FIELDS)[number], unknown> = { ...row };
     if (input.supplierId !== undefined) {
       after.supplierId = this.optionalId(input.supplierId, 'vendor');
@@ -295,12 +346,17 @@ export class ProcessStepsService {
     if (input.details !== undefined) {
       if (typeof input.details !== 'object' || input.details === null || Array.isArray(input.details)) throw new DomainError('The details are an object', 422);
       after.details = checkDetails(row.details, input.details);
+      if (modesOf(after.details as StepDetails) !== modesOf(row.details) && !NOT_SENT_YET.includes(doc.status)) {
+        throw new DomainError(`${doc.label} is ${label(doc.status)}: its mode (new or repeat) is set before it is sent`, 409);
+      }
       await this.checkUsers(ctx, designersIn(after.details as StepDetails), 'The details\' designer');
     }
     const changes = diff(row, after, [...FIELDS]);
-    if (!changes.length) return this.get(ctx, id);
-    await ctx.tx.update(processSteps).set({ ...Object.fromEntries(FIELDS.map((f) => [f, after[f]])), updatedAt: new Date() }).where(eq(processSteps.id, id));
-    await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    if (changes.length) {
+      await ctx.tx.update(processSteps).set({ ...Object.fromEntries(FIELDS.map((f) => [f, after[f]])), updatedAt: new Date() }).where(eq(processSteps.id, id));
+      await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    }
+    if (toDraft) await this.docs.transition(ctx, { id, action: 'save_draft' });
     return this.get(ctx, id);
   }
 
@@ -345,6 +401,10 @@ export class ProcessStepsService {
     const st = await this.locked(ctx, id);
     this.allowed(st, 'send');
     const { row, doc } = st;
+    // A repeat reuses a block made before: nothing is made, nothing is sent (the current app hides Send for a repeat)
+    if (isRepeat(row.details)) {
+      throw new DomainError(`${doc.label} is a repeat: its block is reused, not made. Choose the block (reuse), or set the mode to new to send it to a vendor`, 409);
+    }
     const ticked = input.emailRecipients ?? {};
     const sendToVendor = (input.sendToVendor ?? ticked.sendToVendor) === true;
     const sendToManual = (input.sendToManual ?? ticked.sendToManual) === true;
@@ -443,7 +503,11 @@ export class ProcessStepsService {
     const ups = rows.reduce((t, r) => t + r.ups, 0);
     if (tool.ups !== null && tool.ups !== ups) throw new DomainError(`${tool.code} has ${tool.ups} UPS and ${doc.label} prints ${ups}`, 422);
     const reason = optionalText(input.reason, 'Reason', 500);
-    await ctx.tx.update(processSteps).set({ toolId: tool.id, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    // Reused: a repeat (foils: each side with foils; emboss)
+    const details = withMode(row.details, 'repeat');
+    await ctx.tx.update(processSteps).set({ toolId: tool.id, details, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    const changes = diff(row, { ...row, details }, ['details']);
+    if (changes.length) await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes, reason: `${TOOL_KINDS[toolKind].label} ${tool.code} reused` });
     await this.docs.transition(ctx, { id, action: 'reuse', reason: `${TOOL_KINDS[toolKind].label} ${tool.code} reused${reason ? `: ${reason}` : ''}` });
     return this.get(ctx, id);
   }
@@ -469,8 +533,12 @@ export class ProcessStepsService {
     this.allowed(st, 'make_new');
     const other = await this.otherOpen(ctx, row);
     if (other) throw new DomainError(`Can't take ${doc.label} back: ${other.number} (${label(other.status)}) is already open for it`, 409);
-    await ctx.tx.update(processSteps).set({ toolId: null, updatedAt: new Date() }).where(eq(processSteps.id, id));
-    await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: [{ field: 'toolId', from: row.toolId, to: null }], reason: optionalText(reason, 'Reason', 500) });
+    // A new block after all: new again
+    const details = withMode(row.details, 'new');
+    await ctx.tx.update(processSteps).set({ toolId: null, details, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    await this.audit.record(ctx, {
+      docType: PS, docId: id, action: 'update', changes: [{ field: 'toolId', from: row.toolId, to: null }, ...diff(row, { ...row, details }, ['details'])], reason: optionalText(reason, 'Reason', 500),
+    });
     await this.docs.transition(ctx, { id, action: 'make_new', reason: optionalText(reason, 'Reason', 500) ?? undefined });
     return this.get(ctx, id);
   }
@@ -554,6 +622,18 @@ export class ProcessStepsService {
     }
   }
 
+  /**
+   * A foils or emboss step the team set to repeat, not sent yet: the block it would reuse (when one is registered) or
+   * why there is none, to choose it (reuse). Reads only; null for any other step
+   */
+  private async toolToReuse(ctx: Ctx, row: Awaited<ReturnType<ProcessStepsService['state']>>['row'], status: string, rows: SheetRow[]) {
+    const toolKind = STEP_KINDS[row.kind].tool;
+    if (!toolKind || !DRAFT_KINDS.includes(row.kind) || !NOT_SENT_YET.includes(status) || !isRepeat(row.details) || !rows.length) return null;
+    const candidates = await this.tools.activeFor(ctx, toolKind, { productIds: rows.map((r) => r.productId), artworkNumbers: rows.map((r) => r.designNumber ?? '') });
+    const { tool, why } = toolForRepeat(toolKind, candidates, rows, rows.reduce((t, r) => t + r.ups, 0));
+    return { tool: tool ? { id: tool.id, code: tool.code, ups: tool.ups } : null, why };
+  }
+
   /** The Job Cards of a sheet (the steps are shown with them; they never wait for the steps) */
   private async cardsOf(ctx: Ctx, sheetId: string) {
     return (await this.docs.flow(ctx, sheetId)).filter((f) => f.depth === 1 && f.docType === 'JC').map((f) => ({ id: f.id, number: f.label, status: f.status }));
@@ -585,6 +665,7 @@ export class ProcessStepsService {
       supplier: supplier ? { id: supplier.id, code: supplier.code, name: supplier.name, email: supplier.email ?? supplier.contactEmail } : null,
       machine: machine ? { id: machine.id, code: machine.code, name: machine.name, plateType: machine.plateType, plateLengthMm: machine.plateLengthMm, plateWidthMm: machine.plateWidthMm, gripperMm: machine.gripperMm } : null,
       tool: tool ? { id: tool.id, kind: tool.kind, code: tool.code, name: tool.name, ups: tool.ups, status: tool.status } : null,
+      toolToReuse: await this.toolToReuse(ctx, row, doc.status, rows),
       rounds: rounds.map((r) => {
         const review = reviews.find((v) => v.roundId === r.id);
         const { tenantId: _rt, stepId: _rs, ...round } = r;

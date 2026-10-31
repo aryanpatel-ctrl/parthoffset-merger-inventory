@@ -26,9 +26,9 @@
  *     printing sheets + wastage
  *   - the quantity log (current app: SOB quantityLogs) from the order's change documents (the order owns the
  *     quantity), the reason as typed (the platform writes "Update Quantity on SOB-n: " before it)
- *   - foils / emboss records are the platform's process steps of those kinds (one per ArtWork): status pending /
- *     cancelled as foilsStatus / embossStatus; mode 'repeat' only when the step reused a tool (the platform has no
- *     typed new / repeat mode: a repeat order finds its block itself); the description is the step's details
+ *   - foils / emboss records are the platform's process steps of those kinds (one per ArtWork): status pending / draft
+ *     / cancelled as foilsStatus / embossStatus; the mode the team set (details.front.mode / details.mode; a reused
+ *     block makes it repeat too, owner decision 2026-10-31); the description is the step's details
  * Every answer is recorded as { status, message } (compare.js --answers refused counts it only as refused or not).
  */
 import { idOf, rowsOf } from '../../lib/client.js';

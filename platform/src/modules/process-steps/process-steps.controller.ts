@@ -54,10 +54,13 @@ export class ProcessStepsController {
     assertCan(who, permission, { companyId: doc.companyId, plantId: doc.plantId }, what);
   }
 
-  /** "Send to process approval" for one kind (the current app's processType: printing-plate, die-drawing … or ours) */
+  /**
+   * "Send to process approval" for one kind (the current app's processType: printing-plate, die-drawing … or ours); a
+   * die drawing's type (drawingType: auto, the default, or manual)
+   */
   @Post()
   @RightInService(KIND_RIGHT)
-  async create(@Auth() who: Principal, @Body() body: { jobSheetId?: string; kind?: string; processType?: string }) {
+  async create(@Auth() who: Principal, @Body() body: { jobSheetId?: string; kind?: string; processType?: string; drawingType?: string }) {
     const kind = stepKindOf(body?.kind ?? body?.processType);
     const made = await this.run(who, async (ctx) => {
       await this.docOwned(ctx, who, idOf(body?.jobSheetId, 'Job Sheet'), stepRight(kind, 'create'), `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);

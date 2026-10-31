@@ -261,17 +261,31 @@ describe('Job Sheets, Job Cards and process steps', () => {
     expect(await refused(`${P}/export?kind=foils`, 'plates')).toEqual([403, 'You do not have the right to do this (foils_read)']);
     const stepRows = (await rowsOf(P)).data;
     const rowOf = (id: string) => stepRows.find((r) => r.id === id);
-    expect(rowOf(plate.id)).toMatchObject({ plateSize: '790 x 1030', extraPlates: 1, totalPlates: 7, frontColours: ['C', 'M', 'Y', 'K', 'Pantone 186 C'], backColours: ['K'], extraReasons: ['Scratched on press'], referenceIds: ['REF-A1', 'REF-B2'], poNumbers: ['PO-7781', 'PO-9902'] });
-    expect(rowOf(coating.id)).toMatchObject({ extraPlates: 2, totalPlates: 3, colour: 'Y', extraReasons: ['Plate cracked'], frontColours: [] });
-    expect(rowOf(die.id)).toMatchObject({ status: 'approved', jobSize: '20 x 30', firstSentOn: today(), approvedOn: today() });
-    expect(rowOf(foils.id)).toMatchObject({ artworkNumber: a.awNumber, referenceIds: ['REF-A1'], poNumbers: ['PO-7781'], productNames: ['Pantop 40 carton'], extraPlates: null, colour: null });
+    // A step of the whole sheet names only the artworks on it that need it, their SOBs and orders (owner decision
+    // 2026-10-31): both print; only A has Drip Off and is die cut
+    expect(rowOf(plate.id)).toMatchObject({
+      plateSize: '790 x 1030', extraPlates: 1, totalPlates: 7, frontColours: ['C', 'M', 'Y', 'K', 'Pantone 186 C'], backColours: ['K'], extraReasons: ['Scratched on press'], referenceIds: ['REF-A1', 'REF-B2'],
+      poNumbers: ['PO-7781', 'PO-9902'], artworkNumbers: [a.awNumber, b.awNumber], sobNumbers: [a.sobNumber, b.sobNumber], orderNumbers: [a.order.number, b.order.number],
+    });
+    expect(rowOf(coating.id)).toMatchObject({
+      extraPlates: 2, totalPlates: 3, colour: 'Y', extraReasons: ['Plate cracked'], frontColours: [], referenceIds: ['REF-A1'], poNumbers: ['PO-7781'], productNames: ['Pantop 40 carton'],
+      artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], orderNumbers: [a.order.number], drawingType: null,
+    });
+    expect(rowOf(die.id)).toMatchObject({
+      status: 'approved', jobSize: '20 x 30', firstSentOn: today(), approvedOn: today(), drawingType: 'auto', referenceIds: ['REF-A1'], poNumbers: ['PO-7781'], productNames: ['Pantop 40 carton'],
+      artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], orderNumbers: [a.order.number],
+    });
+    expect(rowOf(foils.id)).toMatchObject({
+      artworkNumber: a.awNumber, referenceIds: ['REF-A1'], poNumbers: ['PO-7781'], productNames: ['Pantop 40 carton'], extraPlates: null, colour: null, artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber],
+      orderNumbers: [a.order.number],
+    });
     const plates = await expectExportMatchesList(http, `${P}?kind=printing_plate`, as('sales'), 'printingPlate');
     expect(plates.cells).toEqual([[sheet.number, new Date(`${today()}T00:00:00Z`), '790 x 1030', 1, 7, 'C, M, Y, K, Pantone 186 C', 'K', 'Scratched on press', 'Pending']]);
     const coatings = await expectExportMatchesList(http, `${P}?kind=coating_plate`, as('sales'), 'coatingPlate');
     expect(coatings.cells).toEqual([[sheet.number, new Date(`${today()}T00:00:00Z`), '790 x 1030', 2, 3, 'Y', 'Plate cracked', 'Pending']]);
     const dies = await expectExportMatchesList(http, `${P}?kind=die_drawing&sentFrom=${today()}`, as('sales'), 'dieDrawing');
-    // A step of the sheet (plates, die drawing): every SOB on the sheet
-    expect(dies.cells).toEqual([['REF-A1, REF-B2', sheet.number, '20 x 30', new Date(`${today()}T00:00:00Z`), new Date(`${today()}T00:00:00Z`), null, 'Approved']]);
+    // A step of the sheet (plates, die drawing): the SOBs on the sheet that need it (only A is die cut); its type
+    expect(dies.cells).toEqual([['REF-A1', sheet.number, '20 x 30', new Date(`${today()}T00:00:00Z`), new Date(`${today()}T00:00:00Z`), 'Auto', 'Approved']]);
     const foilRows = await expectExportMatchesList(http, `${P}?kind=foils`, as('sales'), 'foils');
     expect(foilRows.cells).toEqual([['REF-A1', a.awNumber, sheet.number, 'PO-7781', new Date(`${today()}T00:00:00Z`), 'Pantop 40 carton', 'Pending']]);
     await expectExportMatchesList(http, `${P}?kind=emboss&status=pending`, as('sales'), 'emboss');
