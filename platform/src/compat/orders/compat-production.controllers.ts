@@ -1,4 +1,5 @@
 import type { Type } from '@nestjs/common';
+import { CompatJobCardController, CompatJobSheetController } from './production/compat-production.controller';
 
-/** Phase S3, production: the compat controllers of this area (filled by its work; listed in compat-orders.module.ts) */
-export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [];
+/** Phase S3, production: Job Sheet and Job Card (listed in compat-orders.module.ts) */
+export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatJobSheetController, CompatJobCardController];

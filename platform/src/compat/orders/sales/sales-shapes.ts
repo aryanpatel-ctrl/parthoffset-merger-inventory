@@ -16,10 +16,10 @@ export type PlatformSob = Awaited<ReturnType<SobService['get']>>;
 
 /** The masters an order or SOB names, as the current app populates them (each may be missing: an old reference) */
 export interface Masters {
-  clients: Map<string, { id: string; code: string; name: string; mailingName?: string | null; gstin: string | null; phone: string | null; email: string | null; addresses: { id: string; kind: string; name?: string | null; address: string }[] }>;
+  clients: Map<string, { id: string; code: string; name: string; mailingName?: string | null; gstin: string | null; phone: string | null; email: string | null; addresses: { id: string | null; kind: string; name?: string | null; address: string }[] }>;
   products: Map<string, { id: string; code: string; name: string; rate: number | null; gsm: number; size: string | null; categoryId: string; artwork?: string | null }>;
   categories: Map<string, { id: string; code: string; name: string; sizeDimensions?: number; paperTypeIds?: string[] }>;
-  paperTypes: Map<string, { id: string; code: string; name: string }>;
+  paperTypes: Map<string, { id: string; code: string | null; name: string }>;
   orderModes: Map<string, { id: string; name: string }>;
   users: Map<string, { id: string; name: string; userName: string; email: string | null }>;
   options: Map<string, { id: string; kind: string; name: string }>;

@@ -83,7 +83,7 @@ const paperTypeOf = async (ctx: Ctx, m: SalesMasters, v: unknown): Promise<strin
 };
 
 /** The order's batches as the platform's: the current app's batchName / qty, months as sent; a batch's own id kept */
-const batchesOf = async (ctx: Ctx, list: unknown, timeZone: string): Promise<BatchInput[]> => {
+export const batchesOf = async (ctx: Ctx, list: unknown, timeZone: string): Promise<BatchInput[]> => {
   if (!Array.isArray(list)) return [];
   const out: BatchInput[] = [];
   for (const raw of list) {
