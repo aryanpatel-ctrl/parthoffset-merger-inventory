@@ -107,6 +107,11 @@ export class SuppliersService {
     return (await ctx.tx.select({ id: suppliers.id }).from(suppliers).where(eq(suppliers.code, code)).limit(1)).length > 0;
   }
 
+  /** The code a new supplier would get now (for the form; saving may give another if someone saves first) */
+  nextCode(ctx: Ctx) {
+    return this.codes.peek(ctx, 'supplier', (c) => this.taken(ctx, c));
+  }
+
   async create(ctx: Ctx, input: SupplierInput) {
     const v = this.values(input);
     await this.assertGstinFree(ctx, v.gstin);

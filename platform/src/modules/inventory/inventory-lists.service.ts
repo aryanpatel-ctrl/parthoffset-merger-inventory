@@ -18,7 +18,7 @@ import { USABLE_KINDS } from './reservation.service';
 
 /** What every inventory list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
-export type MrListQuery = Base & { mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
+export type MrListQuery = Base & { deleted?: string; mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
 export type RfqListQuery = Base & { supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
 export type ReviewListQuery = Base & { rfqId?: string; supplierId?: string; mrId?: string };
 export type PoListQuery = Base & { supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
@@ -76,7 +76,7 @@ export type MrCounts = TabCounts & { reviewTabs: { total: number; byTab: Record<
 
 /** How a PO was made, as the current PO list's "RFQ / Source" column says it without an RFQ (poSource.js) */
 const PO_SOURCE_SHORT: Record<string, string> = {
-  rfq: 'RFQ', old_quote: 'RFQ (quote reused)', rate_contract: 'Rate contract', last_purchase: 'No RFQ · last purchase', supplier_master: 'No RFQ · supplier master', manual: 'No RFQ (manual)',
+  rfq: 'RFQ', old_quote: 'RFQ (quote reused)', direct: 'Direct', rate_contract: 'Rate contract', last_purchase: 'No RFQ · last purchase', supplier_master: 'No RFQ · supplier master', manual: 'No RFQ (manual)',
 };
 const PO_SOURCES = Object.keys(PO_SOURCE_SHORT);
 const DECISIONS = ['replacement', 'debit_note', 'mixed'];
@@ -167,6 +167,8 @@ export class InventoryListsService {
     };
     const common = and(
       inScope(scope, mr.companyId, mr.plantId),
+      // deleted=exclude: drafts deleted (their deletion flag) left out, as the current screens' lists (compat)
+      query.deleted === 'exclude' ? sql`${mr.deletedAt} is null` : undefined,
       oneOf(mr.mrType, codesOf(query.mrType, MR_TYPES, 'The MR type')),
       oneOf(mr.jobDocId, idsOf(query.jobDocId ?? query.jobCardId, 'Job Card')),
       oneOf(mr.departmentId, idsOf(query.departmentId, 'department')),

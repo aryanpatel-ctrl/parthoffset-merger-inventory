@@ -26,6 +26,15 @@ import { ReservationService } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 
 export const MR = 'MR';
+/** The most one MR line asks for, in the unit typed (the current app's MAX_QTY) */
+export const MAX_LINE_QUANTITY = 10_000_000;
+/** 'YYYY-MM-DD' that is a day of the calendar */
+const isRealDay = (v: string): boolean => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+};
 /** An advance purchase must say why it is bought ahead (the current app's mr_advance_purchase_purpose_required) */
 export const PURPOSE_REQUIRED = 'mr.advance_purchase_purpose_required';
 const APPROVE = 'materialRequisition_approve';
@@ -124,6 +133,8 @@ export class MrService {
     for (const [i, line] of lines.entries()) {
       const at = `Line ${i + 1}`;
       if (!(typeof line.quantity === 'number' && Number.isFinite(line.quantity) && line.quantity > 0)) throw new DomainError(`${at}: the quantity must be more than 0`, 422);
+      // The current app's limit on a line (MAX_QTY): a 25-digit quantity is refused, never stored rounded
+      if (line.quantity > MAX_LINE_QUANTITY) throw new DomainError(`${at}: Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
       const item = await this.items.get(ctx, line.itemId);
       if (item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive`, 422);
       const specification = (line.specification || '').trim();
@@ -153,6 +164,8 @@ export class MrService {
     if ((type === 'job' || type === 'supplementary') && !input.jobDocId) throw new DomainError(`A ${type} MR is for a job: which one?`, 422);
     const required = type === 'advance' && (await this.settings.get<boolean>(ctx, PURPOSE_REQUIRED, { plantId })).value;
     const category = checkPurpose(type, input.purposeCategory, input.purpose, required);
+    // A real calendar day (31 Feb is refused, never turned into 3 Mar), as the current app's strictDate
+    if (input.requiredBy && !isRealDay(input.requiredBy)) throw new DomainError('Required date must be a real date (YYYY-MM-DD)', 422);
     if (input.requiredBy && input.requiredBy < today) throw new DomainError(`Required by can't be in the past (${input.requiredBy})`, 422);
     return category;
   }
@@ -355,6 +368,21 @@ export class MrService {
    * Cancelled with a reason: a draft or rejected MR, or an approved one while nothing is issued to it and no RFQ or
    * PO for it is open (its reservations go to the next job; stock issued: close it instead)
    */
+  /**
+   * A draft deleted (SAP deletion flag, lead decision 2026-10-31; the current app's Delete on its MR list): the MR is
+   * kept and cancelled with the reason "Deleted while a draft", and flagged deleted with its change document (the
+   * reason given, if any); the current screens no longer show it (compat). Only a draft
+   */
+  async deleteDraft(ctx: Ctx, mrId: string, reason?: string) {
+    const before = await this.get(ctx, mrId);
+    if (before.status !== 'draft') throw new DomainError(`${before.number} is ${before.status.replace(/_/g, ' ')}: only a draft is deleted (cancel it instead)`, 422);
+    await this.cancel(ctx, mrId, 'Deleted while a draft');
+    const at = new Date();
+    await ctx.tx.update(materialRequisitions).set({ deletedAt: at, deletedBy: ctx.userId, updatedAt: at }).where(eq(materialRequisitions.id, mrId));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'delete', changes: [{ field: 'deletedAt', from: null, to: at.toISOString() }], reason: reason?.trim() || 'Deleted while a draft' });
+    return this.get(ctx, mrId);
+  }
+
   async cancel(ctx: Ctx, mrId: string, reason: string) {
     const before = await this.get(ctx, mrId);
     if (before.status === 'approved' && before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: close it instead (what was issued stays issued)`, 409);
@@ -441,6 +469,8 @@ export class MrService {
       id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
       departmentId: head.departmentId, departmentName: row.departmentName ?? null, urgency: head.urgency,
+      // A draft deleted (its deletion flag): kept, cancelled
+      deletedAt: head.deletedAt,
       // Rejected lines waiting for the requester to accept them (the current app's "partly rejected")
       rejectedOpen: lines.filter((l) => open(l.line)).length,
       lines: lines.map(({ line: l, itemCode, itemName, uom }) => {

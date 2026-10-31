@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
+import { ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
 import { MR_READERS } from '../../src/modules/inventory/mr.controller';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
 import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
@@ -57,6 +58,14 @@ const DERIVED: Record<string, string[]> = {
   'modules/masters/masters.module.ts: OPTION_READ_RIGHTS': OPTION_READ_RIGHTS,
   // A quotation review's page: its readers and its reviewers (its type's read rights)
   'modules/inventory/purchasing.controller.ts: QR_READERS': QR_READERS,
+  // Phase S2 (src/compat/inventory): the same rights as the platform routes they answer through
+  'compat/inventory/mr/compat-mr.controller.ts: MR_READERS': MR_READERS,
+  'compat/inventory/rfq/compat-quotation-review.controller.ts: QR_READERS': QR_READERS,
+  'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
+  'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
+  'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
+  'compat/inventory/masters/compat-supplier.controller.ts: PARTY_PICKERS': PARTY_PICKERS,
+  'compat/inventory/masters/compat-vendor.controller.ts: PARTY_PICKERS': PARTY_PICKERS,
   // A document's files: the rights of its own type (write; own: on one's own)
   'integration/document-rights.ts: r.write': Object.values(DOC_RIGHTS).map((d) => d.write),
   'integration/document-rights.ts: r.own': Object.values(DOC_RIGHTS).flatMap((d) => (d.own ? [d.own] : [])),

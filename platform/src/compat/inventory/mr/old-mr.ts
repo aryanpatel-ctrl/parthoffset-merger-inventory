@@ -1,0 +1,502 @@
+import type { LineFigures } from '../../../modules/inventory/domain/mr-rules';
+import type { StockProjection } from '../../../modules/inventory/domain/reorder-rules';
+import type { MrService } from '../../../modules/inventory/mr.service';
+import type { ItemProjection } from '../../../modules/inventory/projected-stock.service';
+import { displayWord } from '../../../common/display-words';
+import { legacyId } from '../../compat-ids';
+import { conditionsOn, OldListQuery } from '../../compat-shapes';
+
+/**
+ * The current app's material requisition shapes (backend/modules/inventory/models/materialRequisition.model.js, its
+ * controller and services/mrPlanning.service.js getRfqPlan, services/activity.service.js buildMR) from the platform's MR
+ * (MrService.get / figures, ProjectedStockService, the MR's change documents). Pure: no database. Only names, units and
+ * the current app's words; every figure is the platform's:
+ *   - type: job → origin job_card / mrType main; supplementary → job_card / supplementary; advance → advance_purchase /
+ *     main; reorder → mrType supplementary, isReorder (supplementaryReason.category reorder)
+ *   - a line's quantity and unit are the ones typed (the platform's entry quantity and unit); the platform's figures, in
+ *     the item's stock unit, are given in the line's unit (× entry quantity ÷ stock quantity)
+ *   - decisions: pending → no review yet ({}), held → 'hold'; approvedQty only when approved for less (as the current
+ *     app stores it); the figures decided on (atReview) → stockAtReview
+ *   - the RFQ plan from the line figures: need = short, toBuy = the platform's toRfq (0 for a held line), sendPending =
+ *     approved, not sent for RFQ and something to buy, toRfq = toBuy unless waiting for its Send for RFQ
+ *   - the dates and people of the steps (approvedAt / By, rejectedAt, cancelledAt …), reviewHistory and the activity
+ *     timeline from the change documents (status transitions, the review's line decisions and note, sends for RFQ,
+ *     rejections accepted, field edits)
+ */
+
+export type PlatformMr = Awaited<ReturnType<MrService['get']>>;
+export type PlatformMrLine = PlatformMr['lines'][number];
+export interface ChangeEntry { action: string; changes: unknown; reason: string | null; userId: string | null; at: Date | string }
+export interface PersonRef { _id: string; id: string; name: string | null }
+export type PersonOf = (userId: string | null | undefined) => PersonRef | null;
+type Row = Record<string, unknown>;
+
+const L = (v: string | null | undefined): string | null => (v ? (legacyId(v) as string) : null);
+const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+const iso = (v: Date | string | null | undefined): string | null => (v ? new Date(v).toISOString() : null);
+const EPS = 1e-9;
+
+/** The current app's MR origin / mrType / isReorder of a platform MR type */
+export const oldTypeOf = (mrType: string, hasJob: boolean) => {
+  if (mrType === 'job') return { origin: 'job_card', mrType: 'main', isReorder: false };
+  if (mrType === 'supplementary') return { origin: 'job_card', mrType: 'supplementary', isReorder: false };
+  if (mrType === 'reorder') return { origin: hasJob ? 'job_card' : 'advance_purchase', mrType: 'supplementary', isReorder: true };
+  return { origin: 'advance_purchase', mrType: 'main', isReorder: false };
+};
+
+/** The current app's "Material is requested from the Job Card" refusal of a Sales Order MR (no such MR type on the platform) */
+export const SALES_ORDER_MR_REFUSED = 'Material is requested from the Job Card. Make the Job Card for this Sales Order, then raise the MR from it.';
+
+/** The platform MR type of a current-app create body (origin, mrType, isReorder, supplementaryReason), or 'sales_order' */
+export const platformTypeOf = (body: Row): string => {
+  const reason = (body.supplementaryReason ?? {}) as Row;
+  if (body.isReorder === true || reason.category === 'reorder') return 'reorder';
+  if (body.mrType === 'supplementary') return 'supplementary';
+  if (body.origin === 'sales_order') return 'sales_order';
+  if (body.origin === 'job_card' || (body.origin === undefined && body.jobCard)) return 'job';
+  return 'advance';
+};
+
+/** Line units per stock unit (the line's own unit as typed against the item's stock unit) */
+const factorOf = (l: { quantity: number; entryQuantity: number }) => (l.quantity > 0 && l.entryQuantity > 0 ? l.entryQuantity / l.quantity : 1);
+/** A figure in the item's stock unit, in the line's unit */
+export const inLineUnit = (l: { quantity: number; entryQuantity: number }, v: number | null | undefined) => r6((Number(v) || 0) * factorOf(l));
+/** A quantity in the line's unit, in the item's stock unit (an approved quantity typed on the review) */
+export const inStockUnit = (l: { quantity: number; entryQuantity: number }, v: number) => r6(v / factorOf(l));
+
+/** A projection's figures as the current app keeps them (projection.unit: the item's stock unit) */
+export const oldProjection = (p: StockProjection, unit: string) => ({
+  unit, onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, inRfq: p.inRfq, requested: p.requested,
+  wantedByApproved: p.wanted, waitingApproval: p.waiting, projected: p.projected,
+});
+
+/** A line's decision as the current app's review subdocument ({} before any decision) */
+export const oldReview = (l: PlatformMrLine, personOf: PersonOf): Row => {
+  if (l.decision === 'pending') return {};
+  const cut = l.decision === 'approved' && l.approvedQty !== null && l.approvedQty < l.quantity - EPS;
+  return {
+    decision: l.decision === 'held' ? 'hold' : l.decision,
+    ...(cut ? { approvedQty: inLineUnit(l, l.approvedQty) } : {}),
+    askedQty: l.entryQuantity,
+    ...(l.decisionReason ? { reason: l.decisionReason } : {}),
+    by: personOf(l.decidedBy),
+    at: iso(l.decidedAt),
+    ...(l.decision === 'rejected'
+      ? { rejectionAccepted: !!l.rejectionAcceptedAt, acceptedBy: personOf(l.rejectionAcceptedBy), acceptedAt: iso(l.rejectionAcceptedAt) }
+      : {}),
+  };
+};
+
+/** The figures the decision was made on (the current app's stockAtReview), in the line's unit */
+export const oldStockAtReview = (l: PlatformMrLine) => {
+  const a = l.atReview;
+  if (!a) return null;
+  return {
+    available: inLineUnit(l, a.available), toRfq: inLineUnit(l, a.toRfq), at: a.at,
+    ...(typeof a.projected === 'number' ? { projected: inLineUnit(l, a.projected) } : {}),
+    ...(a.projection ? { projection: oldProjection(a.projection, l.uom) } : {}),
+  };
+};
+
+/** Approved, not sent for RFQ yet, something to buy (what Send for RFQ sends) */
+export const sendPendingOf = (l: PlatformMrLine, mrStatus: string, f: LineFigures | undefined) =>
+  mrStatus === 'approved' && l.decision === 'approved' && !l.sentForRfqAt && (f?.toRfq ?? 0) > EPS;
+
+export interface LineContext { itemType: string | null; personOf: PersonOf; figures?: LineFigures; mrStatus: string }
+
+/** An MR line as the current app's items[i] */
+export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
+  const f = c.figures;
+  const itemType = c.itemType ?? 'other';
+  return {
+    _id: L(l.id), id: L(l.id), lineNo: l.lineNo, index,
+    itemType, item: L(l.itemId), itemModel: itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : undefined,
+    itemCode: l.itemCode, itemName: l.itemName, hsnCode: l.hsnCode, specification: l.specification || '',
+    quantity: l.entryQuantity, unit: l.entryUom, stockUom: l.uom, conversionFactor: l.entryQuantity > 0 ? r6(l.quantity / l.entryQuantity) : 1,
+    issuedQty: inLineUnit(l, l.issuedQty), reorderedQty: inLineUnit(l, l.reorderedQty), replacedQty: inLineUnit(l, l.reorderedQty),
+    poQty: f ? inLineUnit(l, f.onOrder + f.received) : 0,
+    ...(f ? { availableStock: inLineUnit(l, f.available) } : {}),
+    review: oldReview(l, c.personOf),
+    rejectionLog: l.rejectionLog.map((e) => ({ event: e.event, at: iso(e.at), by: c.personOf(e.by), ...(e.reason ? { reason: e.reason } : {}) })),
+    rfqSendPending: sendPendingOf(l, c.mrStatus, f),
+    rfqSentAt: iso(l.sentForRfqAt),
+    stockAtReview: oldStockAtReview(l),
+    remarks: '',
+    parentLineId: L(l.parentLineId),
+  };
+};
+
+export interface JobRef { id: string; number: string | null; rows: { sobNumber?: string; clientName?: string }[] }
+
+/** The Job Card as the current app populates it on an MR: jobCard → jobCardNo (its Job Sheet) → jobCardNo, artWorkDetails */
+export const oldJobCard = (job: JobRef | null) => {
+  if (!job) return null;
+  const artWorkDetails = job.rows.map((r) => ({ sobNo: r.sobNumber ?? null, clientName: r.clientName ?? null }));
+  return { _id: L(job.id), id: L(job.id), jobCardNo: { _id: L(job.id), jobCardNo: job.number, artWorkDetails }, artWorkDetails };
+};
+
+// ---------------------------------------------------------------------------------------------- the change documents
+
+interface Change { field: string; from: unknown; to: unknown }
+const changesOf = (h: ChangeEntry): Change[] => (Array.isArray(h.changes) ? (h.changes as Change[]) : []);
+const statusTo = (h: ChangeEntry) => changesOf(h).find((c) => c.field === 'status');
+const LINE = /^line (\d+)$/;
+
+/** A step of the MR (the current app's reviewHistory entry and activity step) */
+export interface MrStep {
+  type: string;
+  at: string;
+  userId: string | null;
+  text: string;
+  comment?: string;
+  extra?: boolean;
+  workflow: boolean;
+  kind: 'major' | 'minor';
+  change?: { field: string; label: string; from: string | null; to: string | null };
+}
+
+/** The current app's activity field labels (activity.service FIELD_LABELS.mr) for the platform's MR fields */
+const FIELD_LABELS: Record<string, [string, string]> = {
+  remarks: ['remarks', 'Remarks'], requiredBy: ['requiredDate', 'Required by'], urgency: ['urgencyLevel', 'Urgency'], department: ['department', 'Department'],
+  lines: ['items', 'Items'], purpose: ['purpose', 'Purpose'], purposeCategory: ['purpose', 'Purpose'],
+};
+
+const textOf = (field: string, v: unknown): string | null => {
+  if (v === null || v === undefined || v === '') return null;
+  if (Array.isArray(v)) return `${v.length} item${v.length === 1 ? '' : 's'}`;
+  if (typeof v === 'object') return null;
+  if (field === 'requiredBy' && /^\d{4}-\d{2}-\d{2}$/.test(String(v))) { const [y, m, d] = String(v).split('-'); return `${d}/${m}/${y}`; }
+  const s = String(v);
+  return s.length > 80 ? `${s.slice(0, 77)}...` : s;
+};
+
+/** "approved 30 of 50" (the platform's change) → "approved for 30 of 50 Kg" (the current app's words) */
+const decisionWords = (to: unknown, unit: string) => {
+  const t = String(to ?? '');
+  const less = /^approved (\S+) of (\S+)$/.exec(t);
+  if (less) return `approved for ${less[1]} of ${less[2]} ${unit}`.trim();
+  return t === 'held' ? 'on hold' : t;
+};
+
+/**
+ * The MR's steps from its change documents, oldest first: created, submitted / resubmitted, held, approved, rejected,
+ * cancelled, closed, fulfilled (status transitions; a review's line decisions and note are the comment of the
+ * transition they caused), held items decided later, lines sent for RFQ, rejections accepted, and field edits (minor)
+ */
+export const mrSteps = (history: ChangeEntry[], lineOf: (lineNo: number) => { itemName: string; uom: string } | undefined): MrStep[] => {
+  const out: MrStep[] = [];
+  let pendingNote: string | null = null;
+  history.forEach((h, i) => {
+    const at = iso(h.at) as string;
+    const base = { at, userId: h.userId, workflow: true, kind: 'major' as const };
+    if (h.action === 'create') { out.push({ ...base, type: 'created', text: 'created this', workflow: false }); return; }
+    const status = statusTo(h);
+    if (status) {
+      const note = pendingNote ?? h.reason ?? undefined;
+      pendingNote = null;
+      const comment = note || undefined;
+      switch (status.to) {
+        case 'pending_approval':
+          out.push({ ...base, type: status.from === 'rejected' ? 'resubmitted' : 'submitted', text: status.from === 'rejected' ? 'resubmitted this for review' : 'submitted this for review' });
+          return;
+        case 'under_review': out.push({ ...base, type: 'held', text: 'put the items on hold', comment, extra: true }); return;
+        case 'approved': out.push({ ...base, type: 'approved', text: 'Approved', comment }); return;
+        case 'rejected': out.push({ ...base, type: 'rejected', text: 'Rejected', comment }); return;
+        case 'cancelled': out.push({ ...base, type: 'cancelled', text: 'Cancelled', comment }); return;
+        case 'closed': out.push({ ...base, type: 'closed', text: 'Closed: nothing more is bought for it', comment }); return;
+        case 'fulfilled': out.push({ ...base, type: 'fulfilled', text: 'marked this fulfilled', workflow: false }); return;
+        default: return;
+      }
+    }
+    if (h.action !== 'update') return;
+    const changes = changesOf(h);
+    const lines = changes.filter((c) => LINE.test(c.field));
+    if (lines.length) {
+      if (lines.every((c) => c.to === 'sent for RFQ')) { out.push({ ...base, type: 'sent_for_rfq', text: 'sent it for RFQ', extra: true }); return; }
+      if (lines.every((c) => c.to === 'rejection accepted')) { out.push({ ...base, type: 'rejection_accepted', text: 'accepted the rejection', comment: h.reason || undefined, extra: true }); return; }
+      // A review: its note goes with the status change it caused (the next change document, same user, same moment)
+      const next = history[i + 1];
+      if (next && statusTo(next) && next.userId === h.userId && Math.abs(new Date(next.at).getTime() - new Date(h.at).getTime()) < 5000) { pendingNote = h.reason; return; }
+      const decided = lines.map((c) => {
+        const line = lineOf(Number(LINE.exec(c.field)?.[1]));
+        return `${line?.itemName ?? c.field} ${decisionWords(c.to, line?.uom ?? '')}`;
+      }).join(', ');
+      out.push({ ...base, type: 'hold_released', text: `decided the items on hold: ${decided}`, comment: h.reason || undefined, extra: true });
+      return;
+    }
+    for (const c of changes) {
+      const label = FIELD_LABELS[c.field];
+      if (!label) continue;
+      const from = textOf(c.field, c.from);
+      const to = textOf(c.field, c.to);
+      out.push({
+        ...base, kind: 'minor', workflow: false, type: 'field_change', text: `changed the value of ${label[1]}`,
+        change: { field: label[0], label: label[1], ...(from === to ? { from: null, to: null } : { from, to }) },
+      });
+    }
+  });
+  return out;
+};
+
+/** The current app's reviewHistory (its length is the review page's version): the steps after the MR was made */
+export const oldReviewHistory = (steps: MrStep[], personOf: PersonOf) => steps
+  .filter((s) => s.kind === 'major' && s.type !== 'created')
+  .map((s) => ({ action: s.type, comment: s.comment, by: personOf(s.userId), at: s.at }));
+
+/** A review step as the current app words "MR-… was just <words> by <name>" (materialRequisition.service REVIEW_STEP_WORDS) */
+const STEP_WORDS: Record<string, string> = {
+  approved: 'approved', rejected: 'rejected', held: 'put on hold', hold_released: 'decided (items on hold)', sent_for_rfq: 'sent for RFQ',
+  rejection_accepted: 'changed (a rejection accepted)', resubmitted: 'resubmitted', submitted: 'submitted', cancelled: 'cancelled', closed: 'closed', fulfilled: 'fulfilled',
+};
+
+/** The current app's refusal when the review page's version is not the MR's any more (changedInMeantime) */
+export const changedInMeantime = (number: string, last: { action: string; by: PersonRef | null } | undefined) =>
+  `${number} was just ${(last && STEP_WORDS[last.action]) || 'changed'} by ${last?.by?.name || 'someone else'}. Reload it to see where it stands now, then decide again.`;
+
+/** The dates and people of the steps, as the current app keeps them on the MR */
+export const stepFacts = (steps: MrStep[], personOf: PersonOf) => {
+  const last = (type: string) => [...steps].reverse().find((s) => s.type === type);
+  const lastSubmit = [...steps].reverse().find((s) => s.type === 'submitted' || s.type === 'resubmitted');
+  const after = (s: MrStep | undefined) => (s && (!lastSubmit || s.at >= lastSubmit.at) ? s : undefined);
+  const approved = after(last('approved'));
+  const rejected = after(last('rejected'));
+  const cancelled = last('cancelled');
+  const closed = last('closed');
+  const sent = last('sent_for_rfq');
+  return {
+    approvedAt: approved?.at ?? null, approvedBy: personOf(approved?.userId), approvalComment: approved?.comment ?? null,
+    rejectedAt: rejected?.at ?? null, rejectedBy: personOf(rejected?.userId), rejectionReason: rejected?.comment ?? null,
+    cancelledAt: cancelled?.at ?? null, cancelledBy: personOf(cancelled?.userId), cancelReason: cancelled?.comment ?? null,
+    closedAt: closed?.at ?? null, closedBy: personOf(closed?.userId), closeReason: closed?.comment ?? null,
+    sentForRfqAt: sent?.at ?? null, sentForRfqBy: personOf(sent?.userId),
+  };
+};
+
+export interface MrExtras {
+  personOf: PersonOf;
+  history: ChangeEntry[];
+  createdAt: Date | string | null;
+  updatedAt: Date | string | null;
+  createdBy: string | null;
+  job: JobRef | null;
+  /** The MR a supplementary / re-order MR adds to (the job's main MR) */
+  parent: { id: string; number: string; status: string } | null;
+  itemTypes: Map<string, string>;
+  figures?: Map<string, LineFigures>;
+}
+
+/** The current app's mrStatus: an approved MR with stock issued to it is partially_fulfilled */
+export const oldMrStatus = (mr: PlatformMr) => (mr.status === 'approved' && mr.lines.some((l) => l.issuedQty > 0) ? 'partially_fulfilled' : mr.status);
+
+/** The current app's MR document */
+export const oldMr = (mr: PlatformMr, x: MrExtras) => {
+  const status = oldMrStatus(mr);
+  const type = oldTypeOf(mr.mrType, !!mr.jobDocId);
+  const steps = mrSteps(x.history, (lineNo) => mr.lines.find((l) => l.lineNo === lineNo));
+  const facts = stepFacts(steps, x.personOf);
+  const items = mr.lines.map((l, i) => oldMrLine(l, i, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: x.figures?.get(l.id), mrStatus: mr.status }));
+  const sentAt = mr.lines.map((l) => l.sentForRfqAt).filter(Boolean).map((d) => iso(d) as string).sort().pop() ?? facts.sentForRfqAt;
+  const supplementary = type.mrType === 'supplementary';
+  return {
+    _id: L(mr.id), id: L(mr.id), requisitionNo: mr.number, mrStatus: status, status: 1,
+    ...type,
+    jobCard: oldJobCard(x.job),
+    sobNo: null,
+    customerName: x.job?.rows.map((r) => r.clientName).filter(Boolean)[0] ?? null,
+    parentRequisition: x.parent ? { _id: L(x.parent.id), id: L(x.parent.id), requisitionNo: x.parent.number, mrStatus: x.parent.status } : null,
+    supplementaryReason: supplementary ? { category: type.isReorder ? 'reorder' : /^Order increase:/.test(mr.purpose ?? '') ? 'order_increase' : null, text: mr.purpose } : null,
+    purpose: { category: mr.purposeCategory, text: supplementary ? null : mr.purpose },
+    requestedBy: x.personOf(mr.requestedBy), createdBy: x.personOf(x.createdBy ?? mr.requestedBy),
+    department: mr.departmentId ? { _id: L(mr.departmentId), id: L(mr.departmentId), name: mr.departmentName } : null,
+    requestingDepartment: mr.departmentName ? mr.departmentName.trim().toLowerCase().replace(/\s+/g, '-') : null,
+    requiredDate: mr.requiredBy ? `${mr.requiredBy}T00:00:00.000Z` : null,
+    urgencyLevel: mr.urgency,
+    remarks: mr.remarks ?? '',
+    items,
+    submittedAt: iso(mr.submittedAt),
+    ...facts,
+    sentForRfqAt: sentAt,
+    awaitingRfqSend: items.some((l) => l.rfqSendPending),
+    rejectedOpen: mr.rejectedOpen,
+    linesInReview: 0,
+    reviewHistory: oldReviewHistory(steps, x.personOf),
+    createdAt: iso(x.createdAt), updatedAt: iso(x.updatedAt),
+  };
+};
+
+// -------------------------------------------------------------------------------------------------------- the plan
+
+const TYPE_ORDER = ['paper', 'ink', 'films', 'packing', 'other'];
+
+/** The current app's RFQ plan (GET /:id/rfq-plan) from the line figures and the items' projected stock */
+export const oldRfqPlan = (
+  mr: PlatformMr, x: { itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
+) => {
+  const isAdvancePurchase = mr.mrType === 'advance' || mr.mrType === 'reorder';
+  const items = mr.lines.map((l, index) => {
+    const f = x.figures.get(l.id);
+    const line = oldMrLine(l, index, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: f, mrStatus: mr.status });
+    const toBuy = f ? inLineUnit(l, f.toRfq) : 0;
+    const p = x.projected.get(l.itemId);
+    return {
+      ...line,
+      availableStock: f ? inLineUnit(l, f.available) : 0,
+      reservedQty: f ? inLineUnit(l, f.reserved) : 0,
+      need: f ? inLineUnit(l, f.short) : 0,
+      rfqQty: f ? inLineUnit(l, f.inRfq) : 0,
+      onOrder: f ? inLineUnit(l, f.onOrder) : 0,
+      required: toBuy,
+      toBuy,
+      toRfq: line.rfqSendPending ? 0 : toBuy,
+      sendPending: line.rfqSendPending,
+      sendAgain: false,
+      receivedQty: f ? inLineUnit(l, f.received) : 0,
+      received: f ? inLineUnit(l, f.received) : 0,
+      ...(p ? { projected: { ...oldProjection(p, l.uom), inLineUnit: inLineUnit(l, p.projected) } } : {}),
+    };
+  });
+  const groups = new Map<string, { itemType: string; label: string; items: number; toRfq: number; inRfq: number; rfqs: { _id: string | null; rfqNumber: string | null }[] }>();
+  for (const i of items) {
+    const g = groups.get(i.itemType) ?? { itemType: i.itemType, label: displayWord('itemType', i.itemType), items: 0, toRfq: 0, inRfq: 0, rfqs: [] };
+    g.items += 1;
+    if (i.toRfq > 0) g.toRfq += 1;
+    if (i.rfqQty > 0) g.inRfq += 1;
+    groups.set(i.itemType, g);
+  }
+  return {
+    items,
+    rfqs: x.rfqs.map((r) => ({ _id: L(r.id), id: L(r.id), rfqNumber: r.number, rfqStatus: r.status, createdAt: iso(r.createdAt) })),
+    summary: {
+      requisitionNo: mr.number,
+      isAdvancePurchase,
+      hasJobCard: !isAdvancePurchase,
+      origin: oldTypeOf(mr.mrType, !!mr.jobDocId).origin,
+      sobNo: null,
+      totalItems: items.length,
+      itemsToRfq: items.filter((i) => i.toRfq > 0).length,
+      itemsToSend: items.filter((i) => i.sendPending && i.toBuy > 0).length,
+      byType: [...groups.values()].sort((a, b) => TYPE_ORDER.indexOf(a.itemType) - TYPE_ORDER.indexOf(b.itemType)),
+      isApproved: mr.status === 'approved',
+      latePos: [],
+      jobCardPaper: null,
+    },
+    reorderOf: null,
+    orderIncreaseOf: null,
+  };
+};
+
+// ---------------------------------------------------------------------------------------------------- the messages
+
+const indian = (v: string | number) => Number(v).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+
+/** The current app's words for a decision on one's own MR (assertNotSelfApproval) */
+const ownWords = (number: string, action: 'approve' | 'decide' | 'reject') => (action === 'reject'
+  ? `You requested ${number}: only a role with 'Approve own MR' may reject it. To withdraw your own MR, delete it (or cancel it).`
+  : `You requested ${number}: only a role with 'Approve own MR' may ${action === 'approve' ? 'approve it' : 'decide its items'}. Ask another approver, or log in as one.`);
+
+/**
+ * A platform refusal in the current app's words, where they differ (the specs check these): the quantity, an MR waiting
+ * for review, one's own MR, the Job Card's paper limit and its one main MR
+ */
+export const oldMrMessage = (message: string, action: 'approve' | 'decide' | 'reject' = 'decide'): string => {
+  if (/^Line \d+: the quantity must be more than 0$/.test(message)) return 'Quantity must be a positive number';
+  let m = /^(\S+) is waiting for review: to change it, the approver rejects it$/.exec(message);
+  if (m) return `${m[1]} is waiting for review, so it cannot be changed. To change it, the approver rejects it; then edit it and submit it again.`;
+  m = /^(\S+) is your own: deciding it needs the right materialRequisition_approve_own$/.exec(message);
+  if (m) return ownWords(m[1], action);
+  m = /^(\S+) needs ([\d.]+) paper sheets\. (?:(.+?) already (asks?) ([\d.]+); )?this MR asks ([\d.]+)\. (?:Reduce it to ([\d.]+) sheets, or raise a supplementary MR for wastage\.|(Raise a supplementary MR for wastage if more sheets are really needed\.))$/.exec(message);
+  if (m) {
+    const [, card, need, others, verb, already, mine, left] = m;
+    return `Job Card ${card} needs ${indian(need)} sheets of paper. ${others ? `${others} already request${verb === 'asks' ? 's' : ''} ${indian(already)}; ` : ''}this MR asks ${indian(mine)}. `
+      + (left ? `Reduce it to ${indian(left)} sheets, or raise a supplementary MR for wastage.` : 'Raise a supplementary MR for wastage if more sheets are really needed.');
+  }
+  if (/^\S+ already has \S+\. For extra material, raise a supplementary MR/.test(message)) return `Job Card ${message}`;
+  return message;
+};
+
+/** The current app's submit refusal of an MR not in draft or rejected (submitInSession) */
+export const cannotSubmit = (status: string) => `Cannot submit MR in '${status}' status. Only draft or rejected MRs can be submitted.`;
+
+// -------------------------------------------------------------------------------------------------------- the lists
+
+/**
+ * The MR list's query (ListingLayout: page, limit, search, filter) as the platform's MR list query: the list buttons'
+ * filters (listConfigs.js MR_VIEWS: mrStatus $in, rejectedOpen, the Rejected button's $or) as the list's own status
+ * words, other mrStatus conditions as statuses (partially_fulfilled is approved there); search → q. Other conditions
+ * of the filter (approvedAt, the columns' own filters) are not read
+ */
+export const mrListStatus = (filter: Record<string, unknown> | null): string | undefined => {
+  if (!filter) return undefined;
+  const text = JSON.stringify(filter);
+  if (/"\$or"/.test(text) && /"rejectedOpen"/.test(text) && /"rejected"/.test(text)) return 'rejected';
+  const c = conditionsOn(filter, 'mrStatus');
+  const list = (c.in ?? (c.eq !== undefined ? [c.eq] : [])).map(String);
+  if (!list.length) return undefined;
+  const key = [...new Set(list)].sort().join(',');
+  const views: Record<string, string> = { draft: 'draft', 'pending_approval,under_review': 'submitted', 'approved,partially_fulfilled': 'approved', fulfilled: 'fulfilled', closed: 'closed', cancelled: 'cancelled' };
+  if (views[key] && /"rejectedOpen"/.test(text)) return views[key];
+  return [...new Set(list.map((s) => (s === 'partially_fulfilled' ? 'approved' : s)))].join(',');
+};
+
+export const mrListQuery = (q: OldListQuery, extra: Record<string, string | undefined> = {}) => ({
+  ...(q.search ? { q: q.search } : {}),
+  ...(mrListStatus(q.filter) ? { status: mrListStatus(q.filter) } : {}),
+  ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== undefined)),
+});
+
+/** The MR list's KPI counts (getStats) from the platform's list counts */
+export const oldMrStats = (c: { total: number; byStatus: Record<string, number> }, pendingApproval: number) => ({
+  total: c.total, pendingApproval, approved: c.byStatus.approved ?? 0, rejected: c.byStatus.rejected ?? 0, draft: c.byStatus.draft ?? 0,
+  fulfilled: c.byStatus.fulfilled ?? 0, submitted: c.byStatus.submitted ?? 0, cancelled: c.byStatus.cancelled ?? 0, closed: c.byStatus.closed ?? 0,
+  approvedOpen: c.byStatus.approved ?? 0,
+});
+
+/** The Review queue's KPI counts (getReviewStats) from the platform's review tab counts */
+export const oldReviewStats = (r: { total: number; byTab: Record<string, number> }) => ({
+  pending: r.byTab.pending ?? 0, inProcess: r.byTab.in_process ?? 0, approved: r.byTab.approved ?? 0, rejected: r.byTab.rejected ?? 0, ended: r.byTab.ended ?? 0, total: r.total,
+});
+
+/** A review-lines / edit decision (approved / hold / rejected, approvedQty in the line's unit) as the platform's */
+export const platformDecision = (d: Row, line: PlatformMrLine) => {
+  const decision = d.decision === 'approved' ? 'approve' : d.decision === 'hold' ? 'hold' : d.decision === 'rejected' ? 'reject' : String(d.decision ?? '');
+  const qty = d.approvedQty === undefined || d.approvedQty === null || d.approvedQty === '' ? undefined : Number(d.approvedQty);
+  return {
+    lineId: line.id, decision: decision as 'approve' | 'hold' | 'reject',
+    ...(decision === 'approve' && qty !== undefined && Number.isFinite(qty) ? { quantity: inStockUnit(line, qty) } : {}),
+    ...(typeof d.reason === 'string' && d.reason.trim() ? { reason: d.reason } : {}),
+  };
+};
+
+/** What a review step's decisions count (the current app's counts: approved / hold / rejected) */
+export const decisionCounts = (decisions: { decision: string }[]) => ({
+  approved: decisions.filter((d) => d.decision === 'approve').length,
+  hold: decisions.filter((d) => d.decision === 'hold').length,
+  rejected: decisions.filter((d) => d.decision === 'reject').length,
+});
+
+/** The current app's review-lines message (materialRequisition.controller reviewLines) */
+export const reviewLinesMessage = (outcome: string, counts: { approved: number; hold: number; rejected: number }, shortItems: number) => {
+  const parts = [counts.approved && `${counts.approved} approved`, counts.hold && `${counts.hold} on hold`, counts.rejected && `${counts.rejected} rejected`].filter(Boolean).join(', ');
+  if (outcome === 'approved') return `Material requisition approved (${parts}).${shortItems ? ` ${shortItems} item(s) are short in stock: send them for RFQ in step 3 (Approved).` : ''}`;
+  if (outcome === 'held') return `Every item is on hold: the MR stays in review until they are released (${parts}).`;
+  if (outcome === 'rejected') return 'Every item was rejected: the MR went back to the requester.';
+  return `Held items decided (${parts}).`;
+};
+
+/** The activity timeline's entries (newest first), as activity.service getActivity answers them */
+export const oldMrActivity = (
+  steps: MrStep[], docs: { type: 'rfq' | 'po'; id: string; number: string | null; status: string; createdBy: string | null; createdAt: Date | string }[],
+  actorOf: (userId: string | null) => { id: string | null; name: string } | null, docId: string,
+) => {
+  const entries: Row[] = steps.map((s) => ({
+    kind: s.kind, type: s.type, actor: actorOf(s.userId), at: s.at, text: s.text,
+    ...(s.comment ? { comment: s.comment } : {}), ...(s.change ? { change: s.change } : {}), ...(s.workflow ? { workflow: true } : {}), ...(s.extra ? { extra: true } : {}),
+  }));
+  for (const d of docs) {
+    entries.push(d.type === 'rfq'
+      ? { kind: 'major', type: 'rfq', actor: actorOf(d.createdBy), at: iso(d.createdAt), text: `raised ${d.number}`, badge: displayWord('rfq', d.status), link: { type: 'rfq', id: L(d.id), label: d.number } }
+      : { kind: 'major', type: 'po', actor: actorOf(d.createdBy), at: iso(d.createdAt), text: d.number ? `ordered on ${d.number}` : 'made a draft PO (not ordered yet)', link: { type: 'po', id: L(d.id), label: d.number ?? 'Draft PO' } });
+  }
+  entries.sort((a, b) => new Date(String(b.at)).getTime() - new Date(String(a.at)).getTime());
+  return { docType: 'mr', docId: L(docId), entries: entries.map((e, i) => ({ id: `mr-${i}`, ...e })) };
+};

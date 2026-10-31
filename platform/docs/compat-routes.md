@@ -16,10 +16,11 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | Status | Routes |
 |---|---|
 | mapped (S1) | 10 |
+| mapped (S2) | 166 |
+| not on platform (S2) | 86 (answered as true empties or a clear 400; see each row) |
 | mapped (S3) | 131 (6 of them answer a refusal in words) |
 | not yet (S3) | 1 (`GET /art-work/batches-for-job-sheet`) |
 | not needed (Job Work: the owner has not decided it) | 14 |
-| not yet (S2) | 252 |
 | not yet (S4) | 49 (with `POST /auth/check-password`, the Profile page) |
 | **called by the screens** | **458** |
 | not needed (never called) | 202 |
@@ -103,6 +104,9 @@ both apps need no entry. The ones that differ:
 | `item_create` | `paper_create`, `inkAndChemical_create` | yes | one item master |
 | `item_update` | `paper_update`, `paper_delete`, `inkAndChemical_update`, `inkAndChemical_delete` | yes | one item master; deactivated with _update |
 | `supplier_update` | `supplier_update`, `supplier_delete` | yes | deactivated with _update (docs/masters-compat.md) |
+| `supplier_read` | `vendor_read` |  | vendors are tooling suppliers (one supplier master; S2) |
+| `supplier_create` | `vendor_create` |  | vendors are tooling suppliers (S2) |
+| `supplier_update` | `vendor_update`, `vendor_delete` | yes | vendors are tooling suppliers; deactivated with _update (S2) |
 | `paperType_update` | `paperType_update`, `paperType_delete` | yes | deactivated with _update (docs/masters-compat.md) |
 | `category_update` | `category_update`, `category_delete` | yes | deactivated with _update (docs/masters-compat.md) |
 | `orderMode_update` | `orderMode_update`, `orderMode_delete` | yes | deactivated with _update (docs/masters-compat.md) |
@@ -183,18 +187,37 @@ Control server (E2E_PORT + 1), the current app's endpoints:
 | POST `/create-user` | built | { name, permissions (current keys) } → { id, name, token, permissions }: a role of its own with the rights read in through rights-map.ts |
 | POST `/grant` | built | { userId, permissions, remove? } → { permissions }: rights added to (or taken off) the user's roles |
 | POST `/set-password` | platform only | { userId, password, temporary? } → { ok } |
-| POST `/seed-stock` | not yet (S2) | opening stock in the bin through the ledger |
-| POST `/seed-item-stock` | not yet (S2) | opening stock of a master item |
-| POST `/seed-bin` | not yet (S2) | another store bin |
-| POST `/set-setting` | not yet (S2) | an inventory setting |
-| POST `/age-po` | not yet (S2) | a PO's delivery date moved into the past |
-| POST `/seed-list-docs` | not yet (S2) | documents in given statuses for the list buttons |
+| POST `/seed-stock` | built (S2) | opening stock in the bin through the ledger (an opening posting; the item made in the item master when missing) → { id: the stock row (lot) id } (scripts/e2e-s2/stock.mjs) |
+| POST `/seed-item-stock` | built (S2) | opening stock of a master item (its legacy id) → { id } |
+| POST `/seed-bin` | built (S2) | another storage location at the session's plant (locationType warehouse / receiving → store, quarantine, production, scrap, in_transit → transit; named `Test Store - A - <n>`) → { id, name } |
+| POST `/set-setting` | built (S2) | the platform setting of the same meaning (stock_aging_retest_days → reports.stock_aging_retest_days) → { key, value, platformKey }; any other key → { ignored: true, key } (the specs' over_receipt_tolerance_percent, require_batch_number, qc_allow_receiver, qr_allow_self_review, adjustment_approval_threshold have no platform setting) |
+| POST `/age-po` | built (S2) | { poId, days } → a PO's expected delivery date moved `days` into the past (scripts/e2e-s2/po.mjs) |
+| POST `/seed-list-docs` | not on platform (S2) | 501: it stores documents as they are (any status, no lines); no platform service makes a document that way (each is made through its steps, with its lines) |
 | POST `/seed-job-card` | built | a real Job Card through the order flow ({ sheets }: its paper sheets), JC-E2E-n (scripts/e2e-seed-orders.mjs) |
 | POST `/seed-order-masters` | built | the masters a sales order needs, its lamination and pesting, CMYK inks as production.process_inks (scripts/e2e-seed-orders.mjs) |
 
 The seed, as the current one: a Super Admin "E2E Admin" (`e2e`) and a second Super Admin "E2E Approver" (`approver`),
 the supplier "Shree Paper Mart", the store bin "Main Store", in the tenant `test` (company TEST, plant MAIN); only the
 owner's email addresses. The current seed's `po_approval_threshold` setting has no platform counterpart.
+
+S2 adds to every seed (scripts/e2e-s2/seed.mjs, `afterSeed`): a storage location "Quarantine" (kind quarantine), the
+departments the MR form offers without a Department master (Pre-Press, Printing, Post-Press, Packing, Production,
+Store, Other) and supplier codes PARS{####}.
+
+S2 browser results on the platform (2026-10-31): journey 13 of 68, the other inventory specs 43 of 176. What keeps the
+rest from passing is mostly not the compat layer:
+- direct POs (`POST /inventory/purchase-order`, journey `sentPo`): not on the platform (a PO comes from a quotation
+  review or an earlier quote) — about 90 tests set up with one
+- the specs' GSTINs (`24AAACA1234A1Z5`, `27AAACB1234B1Z5`, `24AAACO1234O1Z5`) fail the platform's check character
+  (valid: …1ZQ, …1ZH, …1ZJ) — the happy path and 9-forward-back
+- `/seed-job-card` (S3) — every Job Card MR test
+- not on the platform: gate entries, stock transfers, material issues, MR send-back / undo-send / amend / reopen /
+  resubmitting a rejected line / changing a decision taken, PO revise / amend / short close, RFQ release (drop-award,
+  reaward), a separate GRN post and reset QC, debit-note send / accept / dispute, an adjustment approved by itself
+  below a value, recording a quote already expired, an expected delivery set on a PO made from a review
+- other phases' routes the pages load (`/category`, `/paper-type`, `/department/dropdown` …: 404 until S3 / S4) and
+  the platform's rights on master pickers (`/paper/dropdown`, `/ink-and-chemical/dropdown` need item_read; the current
+  app opened them to anyone signed in): the break specs count those refusals
 
 Also mapped, not called by the screens: `POST /auth/refresh` (the platform's token refresh; the current app has none and
 its screens never refresh: a 401 sends them to sign in) and `POST /user/:id/reset-password` (the current app has the
@@ -391,11 +414,11 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S3) | PUT | `/foils-block/:id` | `modules/master/pages/FoilsBlock/FoilsBlock.jsx:82`, `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:140` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc foilsBlockService.update |
 | mapped (S3) | GET | `/gst/getCaptcha` | `hooks/useGSTVerification.jsx:59`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:199` | svc gstService.getCaptcha; refused in words: no GST portal lookup on the platform (owner decision, see S3 notes) |
 | mapped (S3) | POST | `/gst/getGSTDetails` | `hooks/useGSTVerification.jsx:225`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:233` | svc gstService.getGSTDetails; refused in words: no GST portal lookup on the platform (owner decision, see S3 notes) |
-| not yet (S2) | GET | `/ink-and-chemical` | `modules/master/pages/InkAndChemical/InkAndChemical.jsx:55`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2507` | list `/ink-and-chemical/?join=supplierName`; JobCardGenerateForm ?filter={_id:{$in}}&status=all&populate=[]&select=…; :2563 ?status=all&limit=50000; JobSheetPreparationUpdateForm.jsx:603; MasterDataContext.jsx:41 ?status=1&limit=20000; svc inkAndChemicalService.getAll |
-| not yet (S2) | POST | `/ink-and-chemical` | `shared/components/modals/CustomInkAndChemical.jsx:456`, `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:125` | svc inkAndChemicalService.create |
-| not yet (S2) | GET | `/ink-and-chemical/:id` | `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:54` | svc inkAndChemicalService.getById |
-| not yet (S2) | PUT | `/ink-and-chemical/:id` | `modules/master/pages/InkAndChemical/InkAndChemical.jsx:58`, `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:128` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc inkAndChemicalService.update |
-| not yet (S2) | GET | `/ink-and-chemical/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:179`, `modules/inventory/components/mr/MrItemsGrid.jsx:285` | useDropdownData rewrites `/ink-and-chemical` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ExtraPlateQtyCell.jsx:95, PrintingPlateUpdateForm.jsx:85, ReorderRuleDialog.jsx:58, usePoEditor.js:187, PurchaseOrderForm.jsx:418, MaterialRequisitionForm.jsx:216 (?limit=100); useRemoteSearch('/ink-and-chemical/dropdown') |
+| mapped (S2) | GET | `/ink-and-chemical` | `modules/master/pages/InkAndChemical/InkAndChemical.jsx:55`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2507` | list `/ink-and-chemical/?join=supplierName`; JobCardGenerateForm ?filter={_id:{$in}}&status=all&populate=[]&select=…; :2563 ?status=all&limit=50000; JobSheetPreparationUpdateForm.jsx:603; MasterDataContext.jsx:41 ?status=1&limit=20000; svc inkAndChemicalService.getAll; S2: items of type ink, item_read (the current app: any signed-in user); any limit (pages of 200); ?filter {_id:{$in}} read; join/sort not read; supplierName, estimatedRate, productGroupName, otherStockCode answered null (not kept) |
+| mapped (S2) | POST | `/ink-and-chemical` | `shared/components/modals/CustomInkAndChemical.jsx:456`, `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:125` | svc inkAndChemicalService.create; S2: ItemsService.create (type ink); itemCode = the item code; supplier, estimated rate, product group, other stock code not kept |
+| mapped (S2) | GET | `/ink-and-chemical/:id` | `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:54` | svc inkAndChemicalService.getById; S2: item_read; another type's item: 404 "InkAndChemical not found" |
+| mapped (S2) | PUT | `/ink-and-chemical/:id` | `modules/master/pages/InkAndChemical/InkAndChemical.jsx:58`, `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:128` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc inkAndChemicalService.update; S2: ItemsService.update (details merged over the stored ones) + setStatus (3/0/2: inactive with the reason; 1: active); the code can't change |
+| mapped (S2) | GET | `/ink-and-chemical/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:179`, `modules/inventory/components/mr/MrItemsGrid.jsx:285` | useDropdownData rewrites `/ink-and-chemical` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ExtraPlateQtyCell.jsx:95, PrintingPlateUpdateForm.jsx:85, ReorderRuleDialog.jsx:58, usePoEditor.js:187, PurchaseOrderForm.jsx:418, MaterialRequisitionForm.jsx:216 (?limit=100); useRemoteSearch('/ink-and-chemical/dropdown'); S2: plain array (≤ 5000); ?search word by word (name, code, quality), ?ids, ?status=all; item_read |
 | mapped (S3) | GET | `/lamination` | `Admin/context/MasterDataContext.jsx:47` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite); also JobCardGenerateForm.jsx:2562 / JobSheetPreparationUpdateForm.jsx:604 ?status=all&limit=1000 |
 | mapped (S3) | POST | `/lamination` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2449`, `modules/process_approval/pages/JobCardGenerateForm.jsx:4616` | svc laminationService.create |
 | mapped (S3) | GET | `/lamination/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:173` | rewrite of /lamination ?status=all |
@@ -411,16 +434,16 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S3) | GET | `/order-mode` | `Admin/context/MasterDataContext.jsx:45` | ?status=1&limit=500 (MasterDataContext does not rewrite to /dropdown) |
 | mapped (S3) | POST | `/order-mode` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:2800` | svc orderModeService.create |
 | mapped (S3) | GET | `/order-mode/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:174`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:439` | rewrite of /order-mode; also ArtWorkUpdateForm.jsx:152 |
-| not yet (S2) | GET | `/paper` | `modules/master/pages/Paper/Paper.jsx:57`, `modules/process_approval/pages/JobCardGenerateForm.jsx:2564` | list `/paper/`; JobCardGenerateForm ?status=1&limit=500; MasterDataContext.jsx:40 ?status=1&limit=1000; CancelledRecords list |
-| not yet (S2) | POST | `/paper` | `modules/master/pages/Paper/PaperUpdateForm.jsx:125` | svc paperService.create |
+| mapped (S2) | GET | `/paper` | `modules/master/pages/Paper/Paper.jsx:57`, `modules/process_approval/pages/JobCardGenerateForm.jsx:2564` | list `/paper/`; JobCardGenerateForm ?status=1&limit=500; MasterDataContext.jsx:40 ?status=1&limit=1000; CancelledRecords list; S2: items of type paper, item_read (the current app: any signed-in user); any limit; ?filter {_id:{$in}} read; sort not read |
+| mapped (S2) | POST | `/paper` | `modules/master/pages/Paper/PaperUpdateForm.jsx:125` | svc paperService.create; S2: ItemsService.create (type paper, named from quality, GSM, mill); sizes in inches ("23.00 (584.20 mm)" read); isStandardPaper Yes/No; purchaseRateType, rateToCharge, otherStockCode, productGroupName not kept |
 | mapped (S3) | GET | `/paper-type` | `modules/master/pages/PaperType/PaperType.jsx:51`, `shared/components/modals/CustomCategoryModel.jsx:39` | list; direct fetches ?status=1&limit=1000 (SalesOrderBooking.jsx:66, JobCardGenerate.jsx:133, JobSheetPreparation.jsx:454, PendingQtyreport.jsx:187, JobSheetPreparationUpdateForm.jsx:540, RepeatJobSetupModal.jsx:601, MasterDataContext.jsx:32); svc paperTypeService.getAll |
 | mapped (S3) | POST | `/paper-type` | `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:82` | svc paperTypeService.create |
 | mapped (S3) | GET | `/paper-type/:id` | `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:58` | svc paperTypeService.getById |
 | mapped (S3) | PUT | `/paper-type/:id` | `modules/master/pages/PaperType/PaperType.jsx:54`, `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:83` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc paperTypeService.update |
 | mapped (S3) | GET | `/paper-type/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:177`, `modules/production/pages/ArtWork/ArtWork.jsx:128` | useDropdownData rewrites `/paper-type` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also OrderReceivedForm.jsx:441, ArtWorkUpdateForm.jsx:155 |
-| not yet (S2) | GET | `/paper/:id` | `modules/master/pages/Paper/PaperUpdateForm.jsx:46` | svc paperService.getById |
-| not yet (S2) | PUT | `/paper/:id` | `modules/master/pages/Paper/Paper.jsx:60`, `modules/master/pages/Paper/PaperUpdateForm.jsx:128` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc paperService.update |
-| not yet (S2) | GET | `/paper/dropdown` | `modules/inventory/components/mr/MrItemsGrid.jsx:284`, `modules/inventory/pages/MaterialRequisitionForm.jsx:210` | useDropdownData rewrites `/paper` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ReorderRuleDialog.jsx:57, usePoEditor.js:183, PurchaseOrderForm.jsx:413; useRemoteSearch('/paper/dropdown') ?search=&limit=20 / ?ids= (MrItemsGrid.jsx:287, ReorderRuleDialog.jsx:60, usePoEditor.js:190, PurchaseOrderForm.jsx:125, MaterialRequisitionForm.jsx:248) |
+| mapped (S2) | GET | `/paper/:id` | `modules/master/pages/Paper/PaperUpdateForm.jsx:46` | svc paperService.getById; S2: item_read; another type's item: 404 "Paper not found" |
+| mapped (S2) | PUT | `/paper/:id` | `modules/master/pages/Paper/Paper.jsx:60`, `modules/master/pages/Paper/PaperUpdateForm.jsx:128` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc paperService.update; S2: ItemsService.update (details merged; the name follows them) + setStatus as the supplier's |
+| mapped (S2) | GET | `/paper/dropdown` | `modules/inventory/components/mr/MrItemsGrid.jsx:284`, `modules/inventory/pages/MaterialRequisitionForm.jsx:210` | useDropdownData rewrites `/paper` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ReorderRuleDialog.jsx:57, usePoEditor.js:183, PurchaseOrderForm.jsx:413; useRemoteSearch('/paper/dropdown') ?search=&limit=20 / ?ids= (MrItemsGrid.jsx:287, ReorderRuleDialog.jsx:60, usePoEditor.js:190, PurchaseOrderForm.jsx:125, MaterialRequisitionForm.jsx:248); S2: plain array (≤ 5000); ?search word by word (name, code, finish, size 23x36; "gsm" ignored), ?ids, ?status=all; item_read |
 | mapped (S3) | GET | `/pesting` | `Admin/context/MasterDataContext.jsx:48`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:605` | ?status=1&limit=500 / ?status=all&limit=1000; no /pesting/dropdown caller |
 | mapped (S3) | POST | `/pesting` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2468` | svc pestingService.create |
 | mapped (S3) | GET | `/product` | `modules/master/pages/Product/Product.jsx:376`, `modules/master/pages/Product/ProductUpdateForm.jsx:111` | list `/product/?join=category,client`; RepeatJobSetupModal ?status=1&limit=10000&select=…; ShippingLabelForm.jsx:114 axios ?limit=10000&select=…&includeHistory=false; MasterDataContext.jsx:36 ?status=1&limit=15000; svc productService.getAll |
@@ -430,20 +453,20 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S3) | GET | `/product/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:176`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:437` | useDropdownData rewrites `/product` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ArtWorkUpdateForm.jsx:154 |
 | mapped (S3) | GET | `/product/next-code` | `modules/master/pages/Product/ProductUpdateForm.jsx:184` | svc productService.getNextCode; ?category=<id> optional |
 | mapped (S3) | GET | `/product/rate-gsm-history` | `modules/master/pages/Product/Product.jsx:38`, `modules/order/pages/OrderReceived/components/ProductRateGsmHistoryModal.jsx:56` | ?productId=&limit=all (&includeOrders=true in the modal); also ProductHistory.jsx:233 as a ListingLayout list (adds sort/status/page/limit/filter) |
-| not yet (S2) | GET | `/supplier` | `modules/master/pages/Supplier/Supplier.jsx:71`, `shared/components/modals/CustomInkAndChemical.jsx:286` | list `/supplier/`; MasterDataContext.jsx:39 ?status=1&limit=1000; CancelledRecords list; svc supplierService.getAll |
-| not yet (S2) | POST | `/supplier` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:542` | svc supplierService.create |
-| not yet (S2) | GET | `/supplier/:id` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:368` | svc supplierService.getById |
-| not yet (S2) | PUT | `/supplier/:id` | `modules/master/pages/Supplier/Supplier.jsx:74`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:545` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc supplierService.update |
-| not yet (S2) | GET | `/supplier/by-item-types` | `modules/inventory/components/po/usePoEditor.js:104`, `modules/inventory/pages/PurchaseOrderForm.jsx:369` | svc supplierService.getByItemTypes; ?itemTypes=a,b&status=1 |
-| not yet (S2) | POST | `/supplier/check-duplicates` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:575` | svc supplierService.checkDuplicates |
-| not yet (S2) | GET | `/supplier/dropdown` | `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:32`, `modules/inventory/components/po/usePoEditor.js:118` | useDropdownData rewrites `/supplier` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); usePoEditor/PurchaseOrderForm.jsx:408 ?limit=30; useRemoteSearch (usePoEditor.js:115, PurchaseOrderForm.jsx:124) ?search=&limit=20 and ?ids=a,b&limit=n |
-| not yet (S2) | GET | `/supplier/next-code` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:378` | svc supplierService.getNextCode |
-| not yet (S2) | GET | `/vendor` | `modules/master/pages/Vendor/Vendor.jsx:57`, `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:421` | list `/vendor/`; MasterDataContext.jsx:38 ?status=1&limit=1000; CancelledRecords list; svc vendorService.getAll |
-| not yet (S2) | POST | `/vendor` | `shared/components/modals/CustomVendorModel.jsx:298`, `modules/master/pages/Vendor/VendorUpdateForm.jsx:536` | svc vendorService.create |
-| not yet (S2) | GET | `/vendor/:id` | `modules/master/pages/Vendor/VendorUpdateForm.jsx:358` | svc vendorService.getById |
-| not yet (S2) | PUT | `/vendor/:id` | `modules/master/pages/Vendor/Vendor.jsx:60`, `modules/master/pages/Vendor/VendorUpdateForm.jsx:539` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc vendorService.update |
-| not yet (S2) | GET | `/vendor/dropdown` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:97`, `modules/process_approval/pages/EmbossUpdateForm.jsx:1319` | useDropdownData rewrites `/vendor` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); called directly as /vendor/dropdown by Foils/Emboss/DieDrawing/CoatingPlate/PrintingPlate forms; via rewrite in OffsetDie/EmbossBlock/FoilsBlock forms (?status=all) |
-| not yet (S2) | GET | `/vendor/next-code` | `shared/components/modals/CustomVendorModel.jsx:120`, `modules/master/pages/Vendor/VendorUpdateForm.jsx:372` | svc vendorService.getNextCode |
+| mapped (S2) | GET | `/supplier` | `modules/master/pages/Supplier/Supplier.jsx:71`, `shared/components/modals/CustomInkAndChemical.jsx:286` | list `/supplier/`; MasterDataContext.jsx:39 ?status=1&limit=1000; CancelledRecords list; svc supplierService.getAll; S2: suppliers with the role material, supplier_read (the current app: any signed-in user); status none/all → all, 1 active, 0/2/3/deleted → inactive; search → q (code, name, GSTIN); any limit |
+| mapped (S2) | POST | `/supplier` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:542` | svc supplierService.create; S2: SuppliersService.create; the platform's GSTIN check character (the journey specs' 24AAACA1234A1Z5 / 27AAACB1234B1Z5 / 24AAACO1234O1Z5 are refused 400); WhatsApp consent |
+| mapped (S2) | GET | `/supplier/:id` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:368` | svc supplierService.getById; S2: supplier_read; location objects rebuilt from the names |
+| mapped (S2) | PUT | `/supplier/:id` | `modules/master/pages/Supplier/Supplier.jsx:74`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:545` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc supplierService.update; S2: SuppliersService.update (fields sent only) + WhatsApp consent + setStatus (3/0/2 inactive with the reason, 1 active); the code can't change |
+| mapped (S2) | GET | `/supplier/by-item-types` | `modules/inventory/components/po/usePoEditor.js:104`, `modules/inventory/pages/PurchaseOrderForm.jsx:369` | svc supplierService.getByItemTypes; ?itemTypes=a,b&status=1; S2: plain array, the platform list per item type merged, by name; status none/all → active and inactive; supplier_read |
+| mapped (S2) | POST | `/supplier/check-duplicates` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:575` | svc supplierService.checkDuplicates; S2: a lookup (old-masters.ts findDuplicates): blocking = same GSTIN on an active supplier, else warnings; supplier_read; 200 |
+| mapped (S2) | GET | `/supplier/dropdown` | `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:32`, `modules/inventory/components/po/usePoEditor.js:118` | useDropdownData rewrites `/supplier` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); usePoEditor/PurchaseOrderForm.jsx:408 ?limit=30; useRemoteSearch (usePoEditor.js:115, PurchaseOrderForm.jsx:124) ?search=&limit=20 and ?ids=a,b&limit=n; S2: plain array (≤ 5000); ?search word by word (name, code, mailing name, email, GSTIN), ?ids, ?status=all; supplier_read |
+| mapped (S2) | GET | `/supplier/next-code` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:378` | svc supplierService.getNextCode; S2: SuppliersService.nextCode (platform addition), supplier_create; the tenant's code pattern (PARS{####} for the form's PARS check) |
+| mapped (S2) | GET | `/vendor` | `modules/master/pages/Vendor/Vendor.jsx:57`, `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:421` | list `/vendor/`; MasterDataContext.jsx:38 ?status=1&limit=1000; CancelledRecords list; svc vendorService.getAll; S2: suppliers with the role tooling (no Vendor master on the platform), supplier_read; as /supplier |
+| mapped (S2) | POST | `/vendor` | `shared/components/modals/CustomVendorModel.jsx:298`, `modules/master/pages/Vendor/VendorUpdateForm.jsx:536` | svc vendorService.create; S2: SuppliersService.create with roles [tooling]; GST type from the GSTIN; machineId not kept; the suppliers' code series (not PARV) |
+| mapped (S2) | GET | `/vendor/:id` | `modules/master/pages/Vendor/VendorUpdateForm.jsx:358` | svc vendorService.getById; S2: supplier_read |
+| mapped (S2) | PUT | `/vendor/:id` | `modules/master/pages/Vendor/Vendor.jsx:60`, `modules/master/pages/Vendor/VendorUpdateForm.jsx:539` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc vendorService.update; S2: as PUT /supplier/:id (supplier_update) |
+| mapped (S2) | GET | `/vendor/dropdown` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:97`, `modules/process_approval/pages/EmbossUpdateForm.jsx:1319` | useDropdownData rewrites `/vendor` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); called directly as /vendor/dropdown by Foils/Emboss/DieDrawing/CoatingPlate/PrintingPlate forms; via rewrite in OffsetDie/EmbossBlock/FoilsBlock forms (?status=all); S2: plain array of tooling suppliers; as /supplier/dropdown |
+| mapped (S2) | GET | `/vendor/next-code` | `shared/components/modals/CustomVendorModel.jsx:120`, `modules/master/pages/Vendor/VendorUpdateForm.jsx:372` | svc vendorService.getNextCode; S2: SuppliersService.nextCode as vendorCode (supplier_create) |
 
 ## Sales / order flow (order received, SOB, artwork, job sheet, job card, process approval steps)
 
@@ -520,319 +543,319 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/material-requisition` | `modules/inventory/listConfigs.js:316`, `modules/inventory/pages/VendorRFQForm.jsx:144` | MR list (MaterialRequisition.jsx:355) + sidebar prefetch; ListingLayout params sort/search/searchFields/status/page/limit/filter; VendorRFQForm dropdown ?status=all&limit=500&filter={mrStatus:{$in:[approved,partially_fulfilled]},approvedAt:{$ne:null}}; CancelledRecords list |
-| not yet (S2) | POST | `/inventory/material-requisition` | `modules/inventory/pages/MaterialRequisitionForm.jsx:750` | svc materialRequisitionService.create |
-| not yet (S2) | GET | `/inventory/material-requisition/:id` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:117`, `modules/inventory/pages/PurchaseOrderForm.jsx:546` | svc materialRequisitionService.getById |
-| not yet (S2) | PUT | `/inventory/material-requisition/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/MaterialRequisitionDoc.jsx:303` | CancelledRecords revoke {status:1,isRevoked:true}; svc materialRequisitionService.update |
-| not yet (S2) | DELETE | `/inventory/material-requisition/:id` | `modules/inventory/pages/MaterialRequisition.jsx:360`, `Admin/components/TableComponent.jsx:1150` | list Delete ?reason=<text> (inventory lists use DELETE, not PUT status 3) |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/amend` | `modules/inventory/pages/MaterialRequisition.jsx:81` | svc materialRequisitionService.amend |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/approve` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:347` | svc materialRequisitionService.approve; body {comment} |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/cancel` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:440`, `modules/inventory/pages/MaterialRequisition.jsx:99` | svc materialRequisitionService.cancel |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/close` | `modules/inventory/pages/MaterialRequisition.jsx:76` | svc materialRequisitionService.close |
-| not yet (S2) | GET | `/inventory/material-requisition/:id/connections` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:165` | svc materialRequisitionService.getConnections |
-| not yet (S2) | GET | `/inventory/material-requisition/:id/decision-locks` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:500` | svc materialRequisitionService.getDecisionLocks |
-| not yet (S2) | GET | `/inventory/material-requisition/:id/earlier-rfq` | `modules/inventory/pages/VendorRFQForm.jsx:506` | svc materialRequisitionService.earlierRfq |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/reject` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:348` | svc materialRequisitionService.reject |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/rejected-lines` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:283` | svc materialRequisitionService.resolveRejectedLines |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/reopen` | `modules/inventory/pages/MaterialRequisition.jsx:77` | svc materialRequisitionService.reopen |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/review-lines` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:390` | svc materialRequisitionService.reviewLines |
-| not yet (S2) | PUT | `/inventory/material-requisition/:id/review-lines/edit` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:614` | svc materialRequisitionService.editDecisions |
-| not yet (S2) | GET | `/inventory/material-requisition/:id/rfq-plan` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:157`, `modules/inventory/pages/VendorRFQForm.jsx:411` | svc materialRequisitionService.getRfqPlan |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/send-back` | `modules/inventory/pages/VendorRFQPage.jsx:85` | svc materialRequisitionService.sendBack |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/send-for-rfq` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:408` | svc materialRequisitionService.sendForRfq; body {lineIds?} |
-| not yet (S2) | GET | `/inventory/material-requisition/:id/shortfall-sourcing` | `modules/inventory/components/OldQuotesPoDialog.jsx:24`, `modules/inventory/pages/VendorRFQForm.jsx:493` | svc materialRequisitionService.shortfallSourcing |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/submit` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:329`, `modules/inventory/pages/MaterialRequisition.jsx:127` | svc materialRequisitionService.submit |
-| not yet (S2) | POST | `/inventory/material-requisition/:id/undo-send` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:425` | svc materialRequisitionService.undoSend |
-| not yet (S2) | GET | `/inventory/material-requisition/approved` | `modules/inventory/pages/MaterialIssueForm.jsx:173` | useMultipleDropdowns ?limit=500 (service getApproved unused) |
-| not yet (S2) | GET | `/inventory/material-requisition/by-job-card/:jobCardId` | `modules/inventory/pages/MaterialRequisitionForm.jsx:268` | svc materialRequisitionService.getByJobCard |
-| not yet (S2) | GET | `/inventory/material-requisition/dropdown-for-po` | `modules/inventory/pages/PurchaseOrderForm.jsx:110`, `modules/inventory/components/po/usePoEditor.js:163` | useMultipleDropdowns (service getDropdownForPO itself unused) |
-| not yet (S2) | GET | `/inventory/material-requisition/free-stock` | `modules/inventory/pages/MaterialRequisitionForm.jsx:440` | svc materialRequisitionService.getFreeStock; query params passed through |
-| not yet (S2) | POST | `/inventory/material-requisition/from-job-card/:jobCardId` | `modules/process_approval/pages/JobCardGenerateForm.jsx:3335` | svc materialRequisitionService.createFromJobCard |
-| not yet (S2) | GET | `/inventory/material-requisition/job-card-lines/:jobCardId` | `modules/inventory/pages/MaterialRequisitionForm.jsx:300` | svc materialRequisitionService.jobCardLines |
-| not yet (S2) | GET | `/inventory/material-requisition/order-increase/:sobId` | `modules/inventory/components/OrderIncreasePanel.jsx:31` | svc materialRequisitionService.orderIncrease |
-| not yet (S2) | POST | `/inventory/material-requisition/order-increase/:sobId` | `modules/inventory/components/OrderIncreasePanel.jsx:99` | svc materialRequisitionService.applyOrderIncrease |
-| not yet (S2) | POST | `/inventory/material-requisition/order-increase/:sobId/undo` | `modules/inventory/components/OrderIncreasePanel.jsx:52` | svc materialRequisitionService.undoOrderIncrease |
-| not yet (S2) | GET | `/inventory/material-requisition/review-queue` | `modules/inventory/listConfigs.js:325` | Inventory > Review list (MaterialReview.jsx:170) ?reviewStatus=pending\|approved\|rejected\|all |
-| not yet (S2) | GET | `/inventory/material-requisition/review-stats` | `modules/inventory/listConfigs.js:329`, `modules/inventory/pages/MaterialReview.jsx:61` | svc materialRequisitionService.getReviewStats; KPI cards of Inventory > Review |
-| not yet (S2) | POST | `/inventory/material-requisition/simple-from-job-card/:jobCardId` | `modules/process_approval/components/JobCardDetailsPopup.jsx:349`, `modules/process_approval/pages/JobCardGenerate.jsx:169` | svc materialRequisitionService.createSimpleFromJobCard |
-| not yet (S2) | GET | `/inventory/material-requisition/stats` | `modules/inventory/listConfigs.js:321`, `modules/inventory/pages/MaterialRequisition.jsx:120` | svc materialRequisitionService.getStats |
+| mapped (S2) | GET | `/inventory/material-requisition` | `modules/inventory/listConfigs.js:316`, `modules/inventory/pages/VendorRFQForm.jsx:144` | MR list (MaterialRequisition.jsx:355) + sidebar prefetch; ListingLayout params sort/search/searchFields/status/page/limit/filter; VendorRFQForm dropdown ?status=all&limit=500&filter={mrStatus:{$in:[approved,partially_fulfilled]},approvedAt:{$ne:null}}; CancelledRecords list; list buttons (MR_VIEWS) → platform status words; search → q; other filter keys not read; rows in full (items, rfqSummary) |
+| mapped (S2) | POST | `/inventory/material-requisition` | `modules/inventory/pages/MaterialRequisitionForm.jsx:750` | svc materialRequisitionService.create; 201; origin/mrType/isReorder → mrType; typed items → item masters (resolveItem create); requestingDepartment matched to a Department by name, else none; supplementaryReason.category not kept (text → purpose) |
+| mapped (S2) | GET | `/inventory/material-requisition/:id` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:117`, `modules/inventory/pages/PurchaseOrderForm.jsx:546` | svc materialRequisitionService.getById; figures live; dates/people of steps + reviewHistory from change documents |
+| mapped (S2) | PUT | `/inventory/material-requisition/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/MaterialRequisitionDoc.jsx:303` | CancelledRecords revoke {status:1,isRevoked:true}; svc materialRequisitionService.update; draft / rejected only (platform); revoke {isRevoked} and after-approval edits refused 400 |
+| mapped (S2) | DELETE | `/inventory/material-requisition/:id` | `modules/inventory/pages/MaterialRequisition.jsx:360`, `Admin/components/TableComponent.jsx:1150` | list Delete ?reason=<text> (inventory lists use DELETE, not PUT status 3); = cancel with ?reason (no delete on platform: kept as cancelled, GET still answers it) |
+| not on platform (S2) | POST | `/inventory/material-requisition/:id/amend` | `modules/inventory/pages/MaterialRequisition.jsx:81` | svc materialRequisitionService.amend; 400 "Amending a cancelled MR is not on the platform yet" |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/approve` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:347` | svc materialRequisitionService.approve; body {comment}; = review with every open line approved; own MR 403 in the current words |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/cancel` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:440`, `modules/inventory/pages/MaterialRequisition.jsx:99` | svc materialRequisitionService.cancel |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/close` | `modules/inventory/pages/MaterialRequisition.jsx:76` | svc materialRequisitionService.close |
+| mapped (S2) | GET | `/inventory/material-requisition/:id/connections` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:165` | svc materialRequisitionService.getConnections; Job Card, RFQs, POs, their GRNs; gate entries / issues / movements none |
+| mapped (S2) | GET | `/inventory/material-requisition/:id/decision-locks` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:500` | svc materialRequisitionService.getDecisionLocks; decisions taken locked ("Edit decisions … not on the platform yet"); held / undecided lines free; selfLocked from the own right |
+| not on platform (S2) | GET | `/inventory/material-requisition/:id/earlier-rfq` | `modules/inventory/pages/VendorRFQForm.jsx:506` | svc materialRequisitionService.earlierRfq; null for job / advance MRs; 400 for re-order / supplementary |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/reject` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:348` | svc materialRequisitionService.reject; = review with every open line rejected (reason required) |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/rejected-lines` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:283` | svc materialRequisitionService.resolveRejectedLines; accept → accept-rejection; resubmit not on platform (400) |
+| not on platform (S2) | POST | `/inventory/material-requisition/:id/reopen` | `modules/inventory/pages/MaterialRequisition.jsx:77` | svc materialRequisitionService.reopen; 400 |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/review-lines` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:390` | svc materialRequisitionService.reviewLines; lines {decision approved/hold/rejected, approvedQty} → review decisions; reviewVersion checked against reviewHistory ("was just … by …") |
+| mapped (S2) | PUT | `/inventory/material-requisition/:id/review-lines/edit` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:614` | svc materialRequisitionService.editDecisions; held / undecided lines decided again; changing a decision taken → 400 not on platform |
+| mapped (S2) | GET | `/inventory/material-requisition/:id/rfq-plan` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:157`, `modules/inventory/pages/VendorRFQForm.jsx:411` | svc materialRequisitionService.getRfqPlan; from the line figures + projected stock (need, toBuy, toRfq, sendPending) |
+| not on platform (S2) | POST | `/inventory/material-requisition/:id/send-back` | `modules/inventory/pages/VendorRFQPage.jsx:85` | svc materialRequisitionService.sendBack; 400 |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/send-for-rfq` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:408` | svc materialRequisitionService.sendForRfq; body {lineIds?}; 409 → 400 ("Nothing to buy …") |
+| not on platform (S2) | GET | `/inventory/material-requisition/:id/shortfall-sourcing` | `modules/inventory/components/OldQuotesPoDialog.jsx:24`, `modules/inventory/pages/VendorRFQForm.jsx:493` | svc materialRequisitionService.shortfallSourcing; {applies:false} for job / advance MRs; 400 for re-order / supplementary |
+| mapped (S2) | POST | `/inventory/material-requisition/:id/submit` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:329`, `modules/inventory/pages/MaterialRequisition.jsx:127` | svc materialRequisitionService.submit; stale: 400 "Cannot submit MR in …"; raced: 409 "… was submitted in the meantime. Reload it." |
+| not on platform (S2) | POST | `/inventory/material-requisition/:id/undo-send` | `modules/inventory/pages/MaterialRequisitionDoc.jsx:425` | svc materialRequisitionService.undoSend; 400 |
+| mapped (S2) | GET | `/inventory/material-requisition/approved` | `modules/inventory/pages/MaterialIssueForm.jsx:173` | useMultipleDropdowns ?limit=500 (service getApproved unused) |
+| mapped (S2) | GET | `/inventory/material-requisition/by-job-card/:jobCardId` | `modules/inventory/pages/MaterialRequisitionForm.jsx:268` | svc materialRequisitionService.getByJobCard |
+| mapped (S2) | GET | `/inventory/material-requisition/dropdown-for-po` | `modules/inventory/pages/PurchaseOrderForm.jsx:110`, `modules/inventory/components/po/usePoEditor.js:163` | useMultipleDropdowns (service getDropdownForPO itself unused); approved MRs with something to RFQ, itemsNeedingPO |
+| mapped (S2) | GET | `/inventory/material-requisition/free-stock` | `modules/inventory/pages/MaterialRequisitionForm.jsx:440` | svc materialRequisitionService.getFreeStock; query params passed through; ReservationService.allocation at the default plant; right MR_READERS |
+| mapped (S2) | POST | `/inventory/material-requisition/from-job-card/:jobCardId` | `modules/process_approval/pages/JobCardGenerateForm.jsx:3335` | svc materialRequisitionService.createFromJobCard; JobCardService.raiseMr (paper + process inks) |
+| mapped (S2) | GET | `/inventory/material-requisition/job-card-lines/:jobCardId` | `modules/inventory/pages/MaterialRequisitionForm.jsx:300` | svc materialRequisitionService.jobCardLines; JobCardService.materials |
+| not on platform (S2) | GET | `/inventory/material-requisition/order-increase/:sobId` | `modules/inventory/components/OrderIncreasePanel.jsx:31` | svc materialRequisitionService.orderIncrease; left unmapped: the platform grows the Job Card itself (POST /admin/job-cards/:id/order-increase; undone by cancelling its MR); the SOB panel hides on 404 |
+| not on platform (S2) | POST | `/inventory/material-requisition/order-increase/:sobId` | `modules/inventory/components/OrderIncreasePanel.jsx:99` | svc materialRequisitionService.applyOrderIncrease; left unmapped (see GET) |
+| not on platform (S2) | POST | `/inventory/material-requisition/order-increase/:sobId/undo` | `modules/inventory/components/OrderIncreasePanel.jsx:52` | svc materialRequisitionService.undoOrderIncrease; left unmapped (see GET) |
+| mapped (S2) | GET | `/inventory/material-requisition/review-queue` | `modules/inventory/listConfigs.js:325` | Inventory > Review list (MaterialReview.jsx:170) ?reviewStatus=pending\|approved\|rejected\|all; reviewStatus → the platform review tabs |
+| mapped (S2) | GET | `/inventory/material-requisition/review-stats` | `modules/inventory/listConfigs.js:329`, `modules/inventory/pages/MaterialReview.jsx:61` | svc materialRequisitionService.getReviewStats; KPI cards of Inventory > Review; right MR_READERS (platform counts) |
+| mapped (S2) | POST | `/inventory/material-requisition/simple-from-job-card/:jobCardId` | `modules/process_approval/components/JobCardDetailsPopup.jsx:349`, `modules/process_approval/pages/JobCardGenerate.jsx:169` | svc materialRequisitionService.createSimpleFromJobCard; JobCardService.raiseMr |
+| mapped (S2) | GET | `/inventory/material-requisition/stats` | `modules/inventory/listConfigs.js:321`, `modules/inventory/pages/MaterialRequisition.jsx:120` | svc materialRequisitionService.getStats |
 
 ### Quotation review (CS)
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/quotation-review` | `modules/inventory/listConfigs.js:345` | Quotation Review list (QuotationReview.jsx:88) ?status=<view> (omitted for all); quotationReviewService.getAll itself unused |
-| not yet (S2) | GET | `/inventory/quotation-review/:id` | `modules/inventory/pages/QuotationReviewDoc.jsx:96` | svc quotationReviewService.getById |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/cancel` | `modules/inventory/pages/QuotationReviewDoc.jsx:191` | svc quotationReviewService.cancel |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/drop-award` | `modules/inventory/pages/QuotationReviewDoc.jsx:319`, `modules/inventory/pages/QuotationReviewDoc.jsx:370` | svc quotationReviewService.dropAward |
-| not yet (S2) | GET | `/inventory/quotation-review/:id/fallback-options` | `modules/inventory/pages/QuotationReviewDoc.jsx:317`, `modules/inventory/pages/QuotationReviewDoc.jsx:368` | svc quotationReviewService.fallbackOptions; ?purchaseOrderId= or ?fromQuoteId= |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/reaward` | `modules/inventory/pages/QuotationReviewDoc.jsx:318`, `modules/inventory/pages/QuotationReviewDoc.jsx:369` | svc quotationReviewService.reaward |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/select` | `modules/inventory/pages/QuotationReviewDoc.jsx:185`, `modules/inventory/pages/QuotationReviewDoc.jsx:186` | svc quotationReviewService.select |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/send-back` | `modules/inventory/pages/QuotationReviewDoc.jsx:190` | svc quotationReviewService.sendBack |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/send-for-po` | `modules/inventory/pages/QuotationReviewDoc.jsx:202` | svc quotationReviewService.sendForPo |
-| not yet (S2) | POST | `/inventory/quotation-review/:id/undo-selection` | `modules/inventory/pages/QuotationReviewDoc.jsx:189` | svc quotationReviewService.undoSelection |
-| not yet (S2) | GET | `/inventory/quotation-review/counts` | `modules/inventory/listConfigs.js:352`, `modules/inventory/pages/QuotationReview.jsx:41` | svc quotationReviewService.getCounts |
-| not yet (S2) | POST | `/inventory/rfq/:rfqId/send-for-review` | `modules/inventory/pages/VendorRFQDoc.jsx:285` | svc quotationReviewService.sendFromRfq |
+| mapped (S2) | GET | `/inventory/quotation-review` | `modules/inventory/listConfigs.js:345` | Quotation Review list (QuotationReview.jsx:88) ?status=<view> (omitted for all); quotationReviewService.getAll itself unused |
+| mapped (S2) | GET | `/inventory/quotation-review/:id` | `modules/inventory/pages/QuotationReviewDoc.jsx:96` | svc quotationReviewService.getById; cs.history from the review's change documents |
+| mapped (S2) | POST | `/inventory/quotation-review/:id/cancel` | `modules/inventory/pages/QuotationReviewDoc.jsx:191` | svc quotationReviewService.cancel |
+| not on platform (S2) | POST | `/inventory/quotation-review/:id/drop-award` | `modules/inventory/pages/QuotationReviewDoc.jsx:319`, `modules/inventory/pages/QuotationReviewDoc.jsx:370` | svc quotationReviewService.dropAward; 400: nothing is dropped or re-awarded on a review (owner decision) |
+| not on platform (S2) | GET | `/inventory/quotation-review/:id/fallback-options` | `modules/inventory/pages/QuotationReviewDoc.jsx:317`, `modules/inventory/pages/QuotationReviewDoc.jsx:368` | svc quotationReviewService.fallbackOptions; ?purchaseOrderId= or ?fromQuoteId=; 400, as drop-award |
+| not on platform (S2) | POST | `/inventory/quotation-review/:id/reaward` | `modules/inventory/pages/QuotationReviewDoc.jsx:318`, `modules/inventory/pages/QuotationReviewDoc.jsx:369` | svc quotationReviewService.reaward; 400, as drop-award |
+| mapped (S2) | POST | `/inventory/quotation-review/:id/select` | `modules/inventory/pages/QuotationReviewDoc.jsx:185`, `modules/inventory/pages/QuotationReviewDoc.jsx:186` | svc quotationReviewService.select; { quoteId } or { awards } → award per RFQ line (by supplier); a new selection replaces the earlier one |
+| mapped (S2) | POST | `/inventory/quotation-review/:id/send-back` | `modules/inventory/pages/QuotationReviewDoc.jsx:190` | svc quotationReviewService.sendBack |
+| mapped (S2) | POST | `/inventory/quotation-review/:id/send-for-po` | `modules/inventory/pages/QuotationReviewDoc.jsx:202` | svc quotationReviewService.sendForPo; purchaseOrders: { _id, poNumber, poStatus, supplier, totalAmount } (the PO area answers the PO itself) |
+| mapped (S2) | POST | `/inventory/quotation-review/:id/undo-selection` | `modules/inventory/pages/QuotationReviewDoc.jsx:189` | svc quotationReviewService.undoSelection; every line undone with the reason (platform addition: QuotationReviewService.undo remark) |
+| mapped (S2) | GET | `/inventory/quotation-review/counts` | `modules/inventory/listConfigs.js:352`, `modules/inventory/pages/QuotationReview.jsx:41` | svc quotationReviewService.getCounts |
+| mapped (S2) | POST | `/inventory/rfq/:rfqId/send-for-review` | `modules/inventory/pages/VendorRFQDoc.jsx:285` | svc quotationReviewService.sendFromRfq |
 
 ### RFQ
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/rfq` | `modules/inventory/listConfigs.js:333`, `modules/inventory/listConfigs.js:296` | RFQ list (VendorRFQPage.jsx:361) ?rfqStatus=<csv>&inReview=exclude; KPI: ?rfqStatus=waiting_for_rfq&limit=1 (reads pagination.total); CancelledRecords list |
-| not yet (S2) | POST | `/inventory/rfq` | `modules/inventory/pages/VendorRFQForm.jsx:613` | svc vendorRFQService.create |
-| not yet (S2) | GET | `/inventory/rfq/:id` | `modules/inventory/pages/VendorRFQDoc.jsx:120`, `modules/inventory/pages/VendorRFQForm.jsx:368` | svc vendorRFQService.getById |
-| not yet (S2) | PUT | `/inventory/rfq/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/VendorRFQForm.jsx:614` | CancelledRecords revoke; svc vendorRFQService.update |
-| not yet (S2) | DELETE | `/inventory/rfq/:id` | `modules/inventory/pages/VendorRFQPage.jsx:382`, `modules/inventory/pages/VendorRFQDoc.jsx:231` | list Delete ?reason=; svc vendorRFQService.delete |
-| not yet (S2) | POST | `/inventory/rfq/:id/cancel` | `modules/inventory/pages/VendorRFQPage.jsx:117` | svc vendorRFQService.cancel |
-| not yet (S2) | PATCH | `/inventory/rfq/:id/deadline` | `modules/inventory/components/SupplierResponsesPanel.jsx:276` | svc vendorRFQService.changeDeadline; only PATCH call in the app besides notifications |
-| not yet (S2) | POST | `/inventory/rfq/:id/drop-award` | `modules/inventory/components/RfqFallbackPanel.jsx:92` | svc vendorRFQService.dropAward |
-| not yet (S2) | GET | `/inventory/rfq/:id/fallback-options` | `modules/inventory/components/RfqFallbackPanel.jsx:82` | svc vendorRFQService.fallbackOptions; ?purchaseOrderId= or ?fromQuoteId= |
-| not yet (S2) | POST | `/inventory/rfq/:id/generate-po` | `modules/inventory/pages/VendorRFQDoc.jsx:271` | svc vendorRFQService.generatePO |
-| not yet (S2) | POST | `/inventory/rfq/:id/quote` | `modules/inventory/pages/VendorRFQDoc.jsx:243` | svc vendorRFQService.recordQuote |
-| not yet (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/extend` | `modules/inventory/pages/VendorRFQDoc.jsx:265` | svc vendorRFQService.extendQuote |
-| not yet (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/remove` | `modules/inventory/pages/VendorRFQDoc.jsx:258` | svc vendorRFQService.removeQuote |
-| not yet (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/request-extension` | `modules/inventory/pages/VendorRFQDoc.jsx:260` | svc vendorRFQService.requestExtension |
-| not yet (S2) | POST | `/inventory/rfq/:id/reaward` | `modules/inventory/components/RfqFallbackPanel.jsx:91` | svc vendorRFQService.reaward |
-| not yet (S2) | POST | `/inventory/rfq/:id/remind` | `modules/inventory/components/SupplierResponsesPanel.jsx:200` | svc vendorRFQService.remind |
-| not yet (S2) | POST | `/inventory/rfq/:id/select-quote` | `modules/inventory/pages/VendorRFQDoc.jsx:252`, `modules/inventory/pages/VendorRFQDoc.jsx:253` | svc vendorRFQService.selectQuote |
-| not yet (S2) | POST | `/inventory/rfq/:id/send` | `modules/inventory/pages/VendorRFQDoc.jsx:223` | svc vendorRFQService.send |
-| not yet (S2) | POST | `/inventory/rfq/:id/suppliers` | `modules/inventory/components/AddRfqSupplierDialog.jsx:126` | svc vendorRFQService.addSuppliers |
-| not yet (S2) | GET | `/inventory/rfq/:id/suppliers/:entryId/link` | `modules/inventory/components/SupplierResponsesPanel.jsx:178`, `modules/inventory/components/SupplierResponsesPanel.jsx:186` | svc vendorRFQService.getSupplierLink |
-| not yet (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/regenerate-link` | `modules/inventory/components/SupplierResponsesPanel.jsx:249` | svc vendorRFQService.regenerateSupplierLink |
-| not yet (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/resend` | `modules/inventory/components/SupplierResponsesPanel.jsx:217` | svc vendorRFQService.resendEmail |
-| not yet (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/whatsapp` | `modules/inventory/components/SupplierResponsesPanel.jsx:210` | svc vendorRFQService.sendWhatsApp |
-| not yet (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/withdraw` | `modules/inventory/components/SupplierResponsesPanel.jsx:236` | svc vendorRFQService.withdrawSupplier |
-| not yet (S2) | POST | `/inventory/rfq/:id/undo-selection` | `modules/inventory/pages/VendorRFQDoc.jsx:230` | svc vendorRFQService.undoSelection |
-| not yet (S2) | GET | `/inventory/rfq/email-status` | `modules/inventory/components/PoSupplierPanel.jsx:102`, `modules/inventory/components/SupplierResponsesPanel.jsx:138` | svc vendorRFQService.getEmailStatus |
-| not yet (S2) | PUT | `/inventory/rfq/quote/:quoteId` | `modules/inventory/pages/VendorRFQDoc.jsx:239` | svc vendorRFQService.updateQuote |
-| not yet (S2) | GET | `/inventory/rfq/ready-for-rfq` | `modules/inventory/pages/VendorRFQForm.jsx:154` | useMultipleDropdowns ?limit=200 (no cache) |
-| not yet (S2) | GET | `/inventory/rfq/stats` | `modules/inventory/listConfigs.js:294` | svc vendorRFQService.getStats |
+| mapped (S2) | GET | `/inventory/rfq` | `modules/inventory/listConfigs.js:333`, `modules/inventory/listConfigs.js:296` | RFQ list (VendorRFQPage.jsx:361) ?rfqStatus=<csv>&inReview=exclude; KPI: ?rfqStatus=waiting_for_rfq&limit=1 (reads pagination.total); CancelledRecords list; waiting rows (?rfqStatus=waiting_for_rfq, and the list without rfqStatus) from the platform's Waiting to buy, one per MR and item type, first; inReview=exclude needs nothing (sent_for_review is its own platform status) |
+| mapped (S2) | POST | `/inventory/rfq` | `modules/inventory/pages/VendorRFQForm.jsx:613` | svc vendorRFQService.create; lines by the MR line index / id (asked in another unit: converted to stock units); one line for several MRs: 400 not on platform; payment terms net_30 unless chosen (the current app's default) |
+| mapped (S2) | GET | `/inventory/rfq/:id` | `modules/inventory/pages/VendorRFQDoc.jsx:120`, `modules/inventory/pages/VendorRFQForm.jsx:368` | svc vendorRFQService.getById; suppliers[]._id = the supplier's legacy id (one row per RFQ and supplier); quoteId = the quote document (QT), kept by its revisions; awards / quotationReview from its live review |
+| mapped (S2) | PUT | `/inventory/rfq/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/VendorRFQForm.jsx:614` | CancelledRecords revoke; svc vendorRFQService.update; a draft only; the CancelledRecords revoke ({ status }) is 400 not on platform |
+| mapped (S2) | DELETE | `/inventory/rfq/:id` | `modules/inventory/pages/VendorRFQPage.jsx:382`, `modules/inventory/pages/VendorRFQDoc.jsx:231` | list Delete ?reason=; svc vendorRFQService.delete; the platform keeps every RFQ: cancelled with the reason |
+| mapped (S2) | POST | `/inventory/rfq/:id/cancel` | `modules/inventory/pages/VendorRFQPage.jsx:117` | svc vendorRFQService.cancel |
+| mapped (S2) | PATCH | `/inventory/rfq/:id/deadline` | `modules/inventory/components/SupplierResponsesPanel.jsx:276` | svc vendorRFQService.changeDeadline; only PATCH call in the app besides notifications; the platform keeps the day of validUntil |
+| not on platform (S2) | POST | `/inventory/rfq/:id/drop-award` | `modules/inventory/components/RfqFallbackPanel.jsx:92` | svc vendorRFQService.dropAward; 400: a cancelled PO's quantity goes back to its MR (owner decision) |
+| not on platform (S2) | GET | `/inventory/rfq/:id/fallback-options` | `modules/inventory/components/RfqFallbackPanel.jsx:82` | svc vendorRFQService.fallbackOptions; ?purchaseOrderId= or ?fromQuoteId=; 400, as drop-award |
+| not on platform (S2) | POST | `/inventory/rfq/:id/generate-po` | `modules/inventory/pages/VendorRFQDoc.jsx:271` | svc vendorRFQService.generatePO; 400 "On RFQ-… the supplier is selected in Quotation Review": Send for PO is the review's |
+| mapped (S2) | POST | `/inventory/rfq/:id/quote` | `modules/inventory/pages/VendorRFQDoc.jsx:243` | svc vendorRFQService.recordQuote; lines by rfqItemId / rfqItemIndex; GST 18% when none given (the current model's default); an expired validity is refused by the platform (the current app recorded it with a warning) |
+| mapped (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/extend` | `modules/inventory/pages/VendorRFQDoc.jsx:265` | svc vendorRFQService.extendQuote; accepts the supplier's open extension request (asked on its link); none open: 400 not on platform |
+| mapped (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/remove` | `modules/inventory/pages/VendorRFQDoc.jsx:258` | svc vendorRFQService.removeQuote |
+| not on platform (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/request-extension` | `modules/inventory/pages/VendorRFQDoc.jsx:260` | svc vendorRFQService.requestExtension; 400: the supplier asks on its quote link |
+| not on platform (S2) | POST | `/inventory/rfq/:id/reaward` | `modules/inventory/components/RfqFallbackPanel.jsx:91` | svc vendorRFQService.reaward; 400, as drop-award |
+| mapped (S2) | POST | `/inventory/rfq/:id/remind` | `modules/inventory/components/SupplierResponsesPanel.jsx:200` | svc vendorRFQService.remind; RfqReminderService (where each supplier was reached) |
+| not on platform (S2) | POST | `/inventory/rfq/:id/select-quote` | `modules/inventory/pages/VendorRFQDoc.jsx:252`, `modules/inventory/pages/VendorRFQDoc.jsx:253` | svc vendorRFQService.selectQuote; 400 "On RFQ-… the supplier is selected in Quotation Review: send it for review (CS-…)." |
+| mapped (S2) | POST | `/inventory/rfq/:id/send` | `modules/inventory/pages/VendorRFQDoc.jsx:223` | svc vendorRFQService.send; sendVia is not a platform choice: each quote link goes by email / WhatsApp wherever set up |
+| mapped (S2) | POST | `/inventory/rfq/:id/suppliers` | `modules/inventory/components/AddRfqSupplierDialog.jsx:126` | svc vendorRFQService.addSuppliers |
+| mapped (S2) | GET | `/inventory/rfq/:id/suppliers/:entryId/link` | `modules/inventory/components/SupplierResponsesPanel.jsx:178`, `modules/inventory/components/SupplierResponsesPanel.jsx:186` | svc vendorRFQService.getSupplierLink; the raw link from its RFQ.quote_link event while it still works (the platform keeps its hash); else 400 "create a new one" |
+| mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/regenerate-link` | `modules/inventory/components/SupplierResponsesPanel.jsx:249` | svc vendorRFQService.regenerateSupplierLink; RfqService.resendLink (a new link, the earlier one stops) |
+| mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/resend` | `modules/inventory/components/SupplierResponsesPanel.jsx:217` | svc vendorRFQService.resendEmail; RfqService.resendLink: always a new link on the platform |
+| mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/whatsapp` | `modules/inventory/components/SupplierResponsesPanel.jsx:210` | svc vendorRFQService.sendWhatsApp; resendLink while WhatsApp is on; off: 400 with the reason |
+| mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/withdraw` | `modules/inventory/components/SupplierResponsesPanel.jsx:236` | svc vendorRFQService.withdrawSupplier; the platform requires the reason |
+| not on platform (S2) | POST | `/inventory/rfq/:id/undo-selection` | `modules/inventory/pages/VendorRFQDoc.jsx:230` | svc vendorRFQService.undoSelection; 400, as select-quote (the review undoes) |
+| mapped (S2) | GET | `/inventory/rfq/email-status` | `modules/inventory/components/PoSupplierPanel.jsx:102`, `modules/inventory/components/SupplierResponsesPanel.jsx:138` | svc vendorRFQService.getEmailStatus; from the mail / WhatsApp transports and PUBLIC_APP_URL |
+| mapped (S2) | PUT | `/inventory/rfq/quote/:quoteId` | `modules/inventory/pages/VendorRFQDoc.jsx:239` | svc vendorRFQService.updateQuote; recorded as the supplier's next revision (number kept) |
+| mapped (S2) | GET | `/inventory/rfq/ready-for-rfq` | `modules/inventory/pages/VendorRFQForm.jsx:154` | useMultipleDropdowns ?limit=200 (no cache); from Waiting to buy, one per MR |
+| mapped (S2) | GET | `/inventory/rfq/stats` | `modules/inventory/listConfigs.js:294` | svc vendorRFQService.getStats; from the list's tab counts; vendorSelected 0 (chosen on the review) |
 
 ### Purchase order (PO)
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/purchase-order` | `modules/inventory/listConfigs.js:356` | PO list (PurchaseOrderPage.jsx:311); Overdue view adds ?overdue=true; others filter via ?filter=; CancelledRecords list |
-| not yet (S2) | POST | `/inventory/purchase-order` | `modules/inventory/pages/PurchaseOrderForm.jsx:863` | svc purchaseOrderService.create |
-| not yet (S2) | GET | `/inventory/purchase-order/:id` | `modules/inventory/pages/PurchaseOrderDoc.jsx:151`, `modules/inventory/pages/PurchaseOrderForm.jsx:321` | svc purchaseOrderService.getById |
-| not yet (S2) | PUT | `/inventory/purchase-order/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/components/po/poForm.js:193` | CancelledRecords revoke; svc purchaseOrderService.update |
-| not yet (S2) | DELETE | `/inventory/purchase-order/:id` | `modules/inventory/pages/PurchaseOrderPage.jsx:314`, `modules/inventory/pages/PurchaseOrderDoc.jsx:280` | list Delete ?reason=; svc purchaseOrderService.delete |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/amend` | `modules/inventory/pages/PurchaseOrderPage.jsx:141`, `modules/inventory/pages/PurchaseOrderForm.jsx:841` | svc purchaseOrderService.amend |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/approve` | `modules/inventory/pages/PurchaseOrderDoc.jsx:267` | svc purchaseOrderService.approve |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/cancel` | `modules/inventory/components/PoSupplierPanel.jsx:232`, `modules/inventory/pages/PurchaseOrderPage.jsx:113` | svc purchaseOrderService.cancel |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/discard-revision` | `modules/inventory/pages/PurchaseOrderDoc.jsx:279`, `modules/inventory/pages/PurchaseOrderForm.jsx:481` | svc purchaseOrderService.discardRevision |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/hold` | `modules/inventory/pages/PurchaseOrderDoc.jsx:275` | svc purchaseOrderService.hold |
-| not yet (S2) | GET | `/inventory/purchase-order/:id/pdf` | `modules/inventory/components/PoSupplierPanel.jsx:58`, `modules/inventory/components/PoSupplierPanel.jsx:143` | raw fetch() + Bearer, blob; ?version=<revision>; svc purchaseOrderService.downloadPdf; raw fetch(); raw fetch() with Bearer header, saved as blob (PoSupplierPanel.jsx:58 adds ?version=<revision>) |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/reject` | `modules/inventory/pages/PurchaseOrderDoc.jsx:268` | svc purchaseOrderService.reject |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/remind-delivery` | `modules/inventory/pages/PurchaseOrderDoc.jsx:277` | svc purchaseOrderService.remindDelivery |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/reopen` | `modules/inventory/components/PoSupplierPanel.jsx:227`, `modules/inventory/pages/PurchaseOrderDoc.jsx:274` | svc purchaseOrderService.reopen |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/resend-email` | `modules/inventory/components/PoSupplierPanel.jsx:163` | svc purchaseOrderService.resendEmail |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/resend-whatsapp` | `modules/inventory/components/PoSupplierPanel.jsx:146` | svc purchaseOrderService.resendWhatsApp |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/resume` | `modules/inventory/pages/PurchaseOrderDoc.jsx:278` | svc purchaseOrderService.resume |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/revise` | `modules/inventory/components/PoSupplierPanel.jsx:220`, `modules/inventory/pages/PurchaseOrderDoc.jsx:270` | svc purchaseOrderService.revise |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/send-to-vendor` | `modules/inventory/pages/PurchaseOrderDoc.jsx:282`, `modules/inventory/pages/PurchaseOrderForm.jsx:902` | svc purchaseOrderService.sendToVendor |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/short-close` | `modules/inventory/pages/PurchaseOrderDoc.jsx:320`, `modules/inventory/pages/PurchaseOrderPage.jsx:133` | svc purchaseOrderService.shortClose |
-| not yet (S2) | POST | `/inventory/purchase-order/:id/submit` | `modules/inventory/pages/PurchaseOrderForm.jsx:865` | svc purchaseOrderService.submit |
-| not yet (S2) | GET | `/inventory/purchase-order/:id/supplier-link` | `modules/inventory/components/PoSupplierPanel.jsx:170`, `modules/inventory/components/PoSupplierPanel.jsx:175` | svc purchaseOrderService.getSupplierLink |
-| not yet (S2) | GET | `/inventory/purchase-order/dropdown-for-grn` | `modules/inventory/pages/GoodsReceiptNoteForm.jsx:163`, `modules/inventory/pages/GateEntryForm.jsx:57` | useMultipleDropdowns (all POs open for receipt); svc purchaseOrderService.getDropdownForGRN |
-| not yet (S2) | POST | `/inventory/purchase-order/from-mr` | `modules/inventory/pages/PurchaseOrderDoc.jsx:297` | svc purchaseOrderService.createFromMr |
-| not yet (S2) | POST | `/inventory/purchase-order/from-mr/preview` | `modules/inventory/pages/PurchaseOrderDoc.jsx:160` | svc purchaseOrderService.previewFromMr |
-| not yet (S2) | POST | `/inventory/purchase-order/from-old-quote` | `modules/inventory/components/OldQuotesPoDialog.jsx:38` | svc purchaseOrderService.fromOldQuote |
-| not yet (S2) | GET | `/inventory/purchase-order/prefill/:mrId` | `modules/inventory/components/po/poForm.js:224`, `modules/inventory/components/po/usePoEditor.js:262` | svc purchaseOrderService.prefillFromMr; ?itemType= optional |
-| not yet (S2) | GET | `/inventory/purchase-order/stats` | `modules/inventory/listConfigs.js:360`, `modules/inventory/pages/PurchaseOrderPage.jsx:82` | svc purchaseOrderService.getStats |
+| mapped (S2) | GET | `/inventory/purchase-order` | `modules/inventory/listConfigs.js:356` | PO list (PurchaseOrderPage.jsx:311); Overdue view adds ?overdue=true; others filter via ?filter=; CancelledRecords list; → InventoryListsService.pos (PO_VIEWS filter → status words / onHold, ?overdue, search → q); rows with their lines |
+| mapped (S2) | POST | `/inventory/purchase-order` | `modules/inventory/pages/PurchaseOrderForm.jsx:863` | svc purchaseOrderService.create; 400: a direct PO is not on the platform (POs come from a quotation review or an earlier quote); S2: the platform's direct PO (POST /admin/purchase-orders, source direct, lead decision 2026-10-31) |
+| mapped (S2) | GET | `/inventory/purchase-order/:id` | `modules/inventory/pages/PurchaseOrderDoc.jsx:151`, `modules/inventory/pages/PurchaseOrderForm.jsx:321` | svc purchaseOrderService.getById; → PoService.get + supplier, MRs, RFQ, review, GRNs, users, outbound messages; revision 0, no approval / confirmation |
+| mapped (S2) | PUT | `/inventory/purchase-order/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/components/po/poForm.js:193` | CancelledRecords revoke; svc purchaseOrderService.update; → PoService.update (expectedDeliveryDate, modeOfTransport, remarks, charges, lowered lines by _id; locked terms / rates refused; lines not added / removed). CancelledRecords revoke: refused (only a draft is edited) |
+| not on platform (S2) | DELETE | `/inventory/purchase-order/:id` | `modules/inventory/pages/PurchaseOrderPage.jsx:314`, `modules/inventory/pages/PurchaseOrderDoc.jsx:280` | list Delete ?reason=; svc purchaseOrderService.delete; 400: cancel the draft instead (the platform deletes no document) |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/amend` | `modules/inventory/pages/PurchaseOrderPage.jsx:141`, `modules/inventory/pages/PurchaseOrderForm.jsx:841` | svc purchaseOrderService.amend; 400: no PO amendment on the platform |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/approve` | `modules/inventory/pages/PurchaseOrderDoc.jsx:267` | svc purchaseOrderService.approve; 400: no PO approval (UNMAPPED purchaseOrder_approve) |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/cancel` | `modules/inventory/components/PoSupplierPanel.jsx:232`, `modules/inventory/pages/PurchaseOrderPage.jsx:113` | svc purchaseOrderService.cancel; → PoService.cancel |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/discard-revision` | `modules/inventory/pages/PurchaseOrderDoc.jsx:279`, `modules/inventory/pages/PurchaseOrderForm.jsx:481` | svc purchaseOrderService.discardRevision; 400: no PO revisions on the platform |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/hold` | `modules/inventory/pages/PurchaseOrderDoc.jsx:275` | svc purchaseOrderService.hold; → PoService.hold; the current toasts |
+| mapped (S2) | GET | `/inventory/purchase-order/:id/pdf` | `modules/inventory/components/PoSupplierPanel.jsx:58`, `modules/inventory/components/PoSupplierPanel.jsx:143` | raw fetch() + Bearer, blob; ?version=<revision>; svc purchaseOrderService.downloadPdf; raw fetch(); raw fetch() with Bearer header, saved as blob (PoSupplierPanel.jsx:58 adds ?version=<revision>); → DocumentPdfService.po; ?version other than 0: 404 (no revisions) |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/reject` | `modules/inventory/pages/PurchaseOrderDoc.jsx:268` | svc purchaseOrderService.reject; 400: no PO approval |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/remind-delivery` | `modules/inventory/pages/PurchaseOrderDoc.jsx:277` | svc purchaseOrderService.remindDelivery; → PoService.remindDelivery |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/reopen` | `modules/inventory/components/PoSupplierPanel.jsx:227`, `modules/inventory/pages/PurchaseOrderDoc.jsx:274` | svc purchaseOrderService.reopen; 400: suppliers do not decline POs on the platform |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/resend-email` | `modules/inventory/components/PoSupplierPanel.jsx:163` | svc purchaseOrderService.resendEmail; → PoResendService.resend (email, cc) |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/resend-whatsapp` | `modules/inventory/components/PoSupplierPanel.jsx:146` | svc purchaseOrderService.resendWhatsApp; → PoResendService.resend (whatsapp) |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/resume` | `modules/inventory/pages/PurchaseOrderDoc.jsx:278` | svc purchaseOrderService.resume; → PoService.resume |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/revise` | `modules/inventory/components/PoSupplierPanel.jsx:220`, `modules/inventory/pages/PurchaseOrderDoc.jsx:270` | svc purchaseOrderService.revise; 400: no PO revisions on the platform |
+| mapped (S2) | POST | `/inventory/purchase-order/:id/send-to-vendor` | `modules/inventory/pages/PurchaseOrderDoc.jsx:282`, `modules/inventory/pages/PurchaseOrderForm.jsx:902` | svc purchaseOrderService.sendToVendor; → PoService.send (sendVia manual / email / whatsapp, cc); the number given now |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/short-close` | `modules/inventory/pages/PurchaseOrderDoc.jsx:320`, `modules/inventory/pages/PurchaseOrderPage.jsx:133` | svc purchaseOrderService.shortClose; 400: a PO is closed short only by its purchase return there |
+| not on platform (S2) | POST | `/inventory/purchase-order/:id/submit` | `modules/inventory/pages/PurchaseOrderForm.jsx:865` | svc purchaseOrderService.submit; 400: the number is given on send (no separate submit) |
+| not on platform (S2) | GET | `/inventory/purchase-order/:id/supplier-link` | `modules/inventory/components/PoSupplierPanel.jsx:170`, `modules/inventory/components/PoSupplierPanel.jsx:175` | svc purchaseOrderService.getSupplierLink; 400: the link goes with the PO's email / WhatsApp (kept as a hash); owner question: a buyer's copy-link |
+| mapped (S2) | GET | `/inventory/purchase-order/dropdown-for-grn` | `modules/inventory/pages/GoodsReceiptNoteForm.jsx:163`, `modules/inventory/pages/GateEntryForm.jsx:57` | useMultipleDropdowns (all POs open for receipt); svc purchaseOrderService.getDropdownForGRN; → InventoryListsService.pos (sent, partly received, not on hold) + lines; bare array |
+| not on platform (S2) | POST | `/inventory/purchase-order/from-mr` | `modules/inventory/pages/PurchaseOrderDoc.jsx:297` | svc purchaseOrderService.createFromMr; 400: no PO without an RFQ / earlier quote |
+| not on platform (S2) | POST | `/inventory/purchase-order/from-mr/preview` | `modules/inventory/pages/PurchaseOrderDoc.jsx:160` | svc purchaseOrderService.previewFromMr; 400: no PO without an RFQ / earlier quote |
+| mapped (S2) | POST | `/inventory/purchase-order/from-old-quote` | `modules/inventory/components/OldQuotesPoDialog.jsx:38` | svc purchaseOrderService.fromOldQuote; → EarlierQuotePoService.create { mrId, quoteId } |
+| mapped (S2) | GET | `/inventory/purchase-order/prefill/:mrId` | `modules/inventory/components/po/poForm.js:224`, `modules/inventory/components/po/usePoEditor.js:262` | svc purchaseOrderService.prefillFromMr; ?itemType= optional; 400: no direct PO; S2: the MR lines approved, sent for RFQ, with something to buy (toRfq) |
+| mapped (S2) | GET | `/inventory/purchase-order/stats` | `modules/inventory/listConfigs.js:360`, `modules/inventory/pages/PurchaseOrderPage.jsx:82` | svc purchaseOrderService.getStats; → InventoryListsService.poCounts (the current keys + views) |
 
 ### Gate entry
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/gate-entries` | `modules/inventory/listConfigs.js:398`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:427` | Gate entry list (GateEntry.jsx:37) ?entryStatus=<csv>; svc gateEntryService.getAll; query params passed through (?entryStatus=… from the list) |
-| not yet (S2) | POST | `/inventory/gate-entries` | `modules/inventory/pages/GateEntryForm.jsx:83` | svc gateEntryService.create |
-| not yet (S2) | GET | `/inventory/gate-entries/:id` | `modules/inventory/pages/GateEntryForm.jsx:42` | svc gateEntryService.getById |
-| not yet (S2) | PUT | `/inventory/gate-entries/:id` | `modules/inventory/pages/GateEntryForm.jsx:83` | svc gateEntryService.update |
-| not yet (S2) | POST | `/inventory/gate-entries/:id/cancel` | `modules/inventory/pages/GateEntryForm.jsx:181` | svc gateEntryService.cancel |
-| not yet (S2) | POST | `/inventory/gate-entries/:id/link-po` | `modules/inventory/pages/GateEntryForm.jsx:97` | svc gateEntryService.linkPo |
-| not yet (S2) | POST | `/inventory/gate-entries/:id/return` | `modules/inventory/pages/GateEntryForm.jsx:180` | svc gateEntryService.returnAtGate |
-| not yet (S2) | GET | `/inventory/gate-entries/counts` | `modules/inventory/listConfigs.js:402` | svc gateEntryService.getCounts |
+| not on platform (S2) | GET | `/inventory/gate-entries` | `modules/inventory/listConfigs.js:398`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:427` | Gate entry list (GateEntry.jsx:37) ?entryStatus=<csv>; svc gateEntryService.getAll; query params passed through (?entryStatus=… from the list); S2: none on the platform: answered an empty list |
+| not on platform (S2) | POST | `/inventory/gate-entries` | `modules/inventory/pages/GateEntryForm.jsx:83` | svc gateEntryService.create; S2: 400 Gate entries are not on the platform yet |
+| not on platform (S2) | GET | `/inventory/gate-entries/:id` | `modules/inventory/pages/GateEntryForm.jsx:42` | svc gateEntryService.getById; S2: 404 Gate entry not found |
+| not on platform (S2) | PUT | `/inventory/gate-entries/:id` | `modules/inventory/pages/GateEntryForm.jsx:83` | svc gateEntryService.update; S2: 400 |
+| not on platform (S2) | POST | `/inventory/gate-entries/:id/cancel` | `modules/inventory/pages/GateEntryForm.jsx:181` | svc gateEntryService.cancel; S2: 400 |
+| not on platform (S2) | POST | `/inventory/gate-entries/:id/link-po` | `modules/inventory/pages/GateEntryForm.jsx:97` | svc gateEntryService.linkPo; S2: 400 |
+| not on platform (S2) | POST | `/inventory/gate-entries/:id/return` | `modules/inventory/pages/GateEntryForm.jsx:180` | svc gateEntryService.returnAtGate; S2: 400 |
+| not on platform (S2) | GET | `/inventory/gate-entries/counts` | `modules/inventory/listConfigs.js:402` | svc gateEntryService.getCounts; S2: zero counts |
 
 ### GRN + Quality check (QC)
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/grn` | `modules/inventory/listConfigs.js:372`, `modules/inventory/listConfigs.js:381` | GRN list (GoodsReceiptNote.jsx:240) and Quality Check list (QualityCheck.jsx:63, same endpoint, ?filter on grnStatus); CancelledRecords list |
-| not yet (S2) | POST | `/inventory/grn` | `modules/inventory/pages/GoodsReceiptNoteForm.jsx:637` | svc grnService.create |
-| not yet (S2) | GET | `/inventory/grn/:id` | `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:97`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:281` | svc grnService.getById |
-| not yet (S2) | PUT | `/inventory/grn/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:634` | CancelledRecords revoke; svc grnService.update |
-| not yet (S2) | DELETE | `/inventory/grn/:id` | `modules/inventory/pages/GoodsReceiptNote.jsx:245` | list Delete ?reason= |
-| not yet (S2) | POST | `/inventory/grn/:id/amend` | `modules/inventory/pages/GoodsReceiptNote.jsx:55`, `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:119` | svc grnService.amend |
-| not yet (S2) | POST | `/inventory/grn/:id/cancel` | `modules/inventory/pages/GoodsReceiptNote.jsx:81`, `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:138` | svc grnService.cancel |
-| not yet (S2) | POST | `/inventory/grn/:id/complete-qc` | `modules/inventory/pages/QualityCheckDoc.jsx:221` | svc grnService.completeQC |
-| not yet (S2) | POST | `/inventory/grn/:id/post` | `modules/inventory/pages/QualityCheckDoc.jsx:242` | svc grnService.post |
-| not yet (S2) | POST | `/inventory/grn/:id/reset-qc` | `modules/inventory/pages/QualityCheckDoc.jsx:241` | svc grnService.resetQC |
-| not yet (S2) | POST | `/inventory/grn/:id/skip-qc` | `modules/inventory/pages/QualityCheckDoc.jsx:240` | svc grnService.skipQC |
-| not yet (S2) | POST | `/inventory/grn/:id/submit-qc` | `modules/inventory/pages/GoodsReceiptNote.jsx:65`, `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:136` | svc grnService.submitQC |
-| not yet (S2) | GET | `/inventory/grn/counts` | `modules/inventory/listConfigs.js:376`, `modules/inventory/listConfigs.js:385` | svc grnService.getCounts; status button counts of GRN and Quality Check lists |
+| mapped (S2) | GET | `/inventory/grn` | `modules/inventory/listConfigs.js:372`, `modules/inventory/listConfigs.js:381` | GRN list (GoodsReceiptNote.jsx:240) and Quality Check list (QualityCheck.jsx:63, same endpoint, ?filter on grnStatus); CancelledRecords list; S2: filter grnStatus / qcSubmittedAt / retestPending / purchaseOrder / supplier read; qc_passed / qc_failed never occur (the QC posts) |
+| mapped (S2) | POST | `/inventory/grn` | `modules/inventory/pages/GoodsReceiptNoteForm.jsx:637` | svc grnService.create; S2: one storage location per GRN; transporter, driver, supplier invoice, lot, packages not kept; gateEntry refused |
+| mapped (S2) | GET | `/inventory/grn/:id` | `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:97`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:281` | svc grnService.getById; S2: lines in the PO unit, stockValue, afterQc |
+| mapped (S2) | PUT | `/inventory/grn/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:634` | CancelledRecords revoke; svc grnService.update; S2: a draft edited; restoring a cancelled GRN 400 |
+| mapped (S2) | DELETE | `/inventory/grn/:id` | `modules/inventory/pages/GoodsReceiptNote.jsx:245` | list Delete ?reason=; S2: a draft only, cancelled on the platform |
+| not on platform (S2) | POST | `/inventory/grn/:id/amend` | `modules/inventory/pages/GoodsReceiptNote.jsx:55`, `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:119` | svc grnService.amend; S2: 400 |
+| mapped (S2) | POST | `/inventory/grn/:id/cancel` | `modules/inventory/pages/GoodsReceiptNote.jsx:81`, `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:138` | svc grnService.cancel; S2: before the QC only |
+| mapped (S2) | POST | `/inventory/grn/:id/complete-qc` | `modules/inventory/pages/QualityCheckDoc.jsx:221` | svc grnService.completeQC; S2: PO unit → stock units; posts at once (posted: true) |
+| mapped (S2) | POST | `/inventory/grn/:id/post` | `modules/inventory/pages/QualityCheckDoc.jsx:242` | svc grnService.post; S2: grn_read; the QC posted it: the GRN as it stands, never posted twice |
+| not on platform (S2) | POST | `/inventory/grn/:id/reset-qc` | `modules/inventory/pages/QualityCheckDoc.jsx:241` | svc grnService.resetQC; S2: 400 (the QC is final: it posts) |
+| not on platform (S2) | POST | `/inventory/grn/:id/skip-qc` | `modules/inventory/pages/QualityCheckDoc.jsx:240` | svc grnService.skipQC; S2: 400 |
+| mapped (S2) | POST | `/inventory/grn/:id/submit-qc` | `modules/inventory/pages/GoodsReceiptNote.jsx:65`, `modules/inventory/pages/GoodsReceiptNoteDoc.jsx:136` | svc grnService.submitQC; S2: sendToQc |
+| mapped (S2) | GET | `/inventory/grn/counts` | `modules/inventory/listConfigs.js:376`, `modules/inventory/listConfigs.js:385` | svc grnService.getCounts; status button counts of GRN and Quality Check lists; S2: every current code; retestPending, sentToQc |
 
 ### Purchase return
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/purchase-return` | `modules/inventory/listConfigs.js:364` | Purchase return list (PurchaseReturn.jsx:68); CancelledRecords list |
-| not yet (S2) | GET | `/inventory/purchase-return/:id` | `modules/inventory/pages/QualityCheckDoc.jsx:148` | svc purchaseReturnService.getById |
-| not yet (S2) | PUT | `/inventory/purchase-return/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | only caller is CancelledRecords revoke (purchaseReturnService.update unused) |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/cancel` | `modules/inventory/pages/PurchaseReturnDoc.jsx:285` | svc purchaseReturnService.cancel |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/decision` | `modules/inventory/pages/PurchaseReturnDoc.jsx:268` | svc purchaseReturnService.recordDecision |
-| not yet (S2) | GET | `/inventory/purchase-return/:id/full` | `modules/inventory/pages/PurchaseReturnDoc.jsx:164` | svc purchaseReturnService.getFull |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/goods-returned` | `modules/inventory/pages/PurchaseReturnDoc.jsx:274` | svc purchaseReturnService.recordGoodsReturned |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/remind` | `modules/inventory/pages/PurchaseReturnDoc.jsx:246` | svc purchaseReturnService.remind |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/resend-email` | `modules/inventory/pages/PurchaseReturnDoc.jsx:245` | svc purchaseReturnService.resendEmail |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/resolve-supplier-dispute` | `modules/inventory/pages/PurchaseReturnDoc.jsx:306` | svc purchaseReturnService.resolveSupplierDispute |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/retest-result` | `modules/inventory/pages/QualityCheckDoc.jsx:168` | svc purchaseReturnService.retestResult |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/review` | `modules/inventory/pages/PurchaseReturnDoc.jsx:743` | svc purchaseReturnService.review |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/send-to-vendor` | `modules/inventory/pages/PurchaseReturnDoc.jsx:262` | svc purchaseReturnService.sendToVendor |
-| not yet (S2) | GET | `/inventory/purchase-return/:id/supplier-link` | `modules/inventory/pages/PurchaseReturnDoc.jsx:232`, `modules/inventory/pages/PurchaseReturnDoc.jsx:241` | svc purchaseReturnService.getSupplierLink |
-| not yet (S2) | POST | `/inventory/purchase-return/:id/switch-to-debit-note` | `modules/inventory/pages/PurchaseReturnDoc.jsx:295` | svc purchaseReturnService.switchToDebitNote |
-| not yet (S2) | GET | `/inventory/purchase-return/counts` | `modules/inventory/listConfigs.js:368` | svc purchaseReturnService.getCounts |
+| mapped (S2) | GET | `/inventory/purchase-return` | `modules/inventory/listConfigs.js:364` | Purchase return list (PurchaseReturn.jsx:68); CancelledRecords list; S2: filter returnStatus / grn / purchaseOrder / supplier read |
+| mapped (S2) | GET | `/inventory/purchase-return/:id` | `modules/inventory/pages/QualityCheckDoc.jsx:148` | svc purchaseReturnService.getById |
+| not on platform (S2) | PUT | `/inventory/purchase-return/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | only caller is CancelledRecords revoke (purchaseReturnService.update unused); S2: 400 |
+| not on platform (S2) | POST | `/inventory/purchase-return/:id/cancel` | `modules/inventory/pages/PurchaseReturnDoc.jsx:285` | svc purchaseReturnService.cancel; S2: 400 (review keeps / scraps instead) |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/decision` | `modules/inventory/pages/PurchaseReturnDoc.jsx:268` | svc purchaseReturnService.recordDecision; S2: type → decision; byName not kept |
+| mapped (S2) | GET | `/inventory/purchase-return/:id/full` | `modules/inventory/pages/PurchaseReturnDoc.jsx:164` | svc purchaseReturnService.getFull |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/goods-returned` | `modules/inventory/pages/PurchaseReturnDoc.jsx:274` | svc purchaseReturnService.recordGoodsReturned; S2: dispatch; transporter not kept |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/remind` | `modules/inventory/pages/PurchaseReturnDoc.jsx:246` | svc purchaseReturnService.remind |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/resend-email` | `modules/inventory/pages/PurchaseReturnDoc.jsx:245` | svc purchaseReturnService.resendEmail |
+| not on platform (S2) | POST | `/inventory/purchase-return/:id/resolve-supplier-dispute` | `modules/inventory/pages/PurchaseReturnDoc.jsx:306` | svc purchaseReturnService.resolveSupplierDispute; S2: 400 |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/retest-result` | `modules/inventory/pages/QualityCheckDoc.jsx:168` | svc purchaseReturnService.retestResult; S2: grn_qc |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/review` | `modules/inventory/pages/PurchaseReturnDoc.jsx:743` | svc purchaseReturnService.review; S2: line unit → stock units |
+| mapped (S2) | POST | `/inventory/purchase-return/:id/send-to-vendor` | `modules/inventory/pages/PurchaseReturnDoc.jsx:262` | svc purchaseReturnService.sendToVendor |
+| not on platform (S2) | GET | `/inventory/purchase-return/:id/supplier-link` | `modules/inventory/pages/PurchaseReturnDoc.jsx:232`, `modules/inventory/pages/PurchaseReturnDoc.jsx:241` | svc purchaseReturnService.getSupplierLink; S2: 400 (no supplier return page) |
+| not on platform (S2) | POST | `/inventory/purchase-return/:id/switch-to-debit-note` | `modules/inventory/pages/PurchaseReturnDoc.jsx:295` | svc purchaseReturnService.switchToDebitNote; S2: 400 |
+| mapped (S2) | GET | `/inventory/purchase-return/counts` | `modules/inventory/listConfigs.js:368` | svc purchaseReturnService.getCounts |
 
 ### Debit note
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/debit-note` | `modules/inventory/listConfigs.js:422` | Debit note list (DebitNote.jsx:107); CancelledRecords list |
-| not yet (S2) | GET | `/inventory/debit-note/:id` | `modules/inventory/pages/DebitNoteDoc.jsx:153` | svc debitNoteService.getById |
-| not yet (S2) | PUT | `/inventory/debit-note/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/DebitNoteDoc.jsx:207` | CancelledRecords revoke; svc debitNoteService.update |
-| not yet (S2) | DELETE | `/inventory/debit-note/:id` | `modules/inventory/pages/DebitNote.jsx:110` | list Delete ?reason= (permission debitNote_update) |
-| not yet (S2) | POST | `/inventory/debit-note/:id/accept` | `modules/inventory/pages/DebitNoteDoc.jsx:188` | svc debitNoteService.accept |
-| not yet (S2) | POST | `/inventory/debit-note/:id/cancel` | `modules/inventory/pages/DebitNoteDoc.jsx:192` | svc debitNoteService.cancel |
-| not yet (S2) | POST | `/inventory/debit-note/:id/dispute` | `modules/inventory/pages/DebitNoteDoc.jsx:190` | svc debitNoteService.dispute |
-| not yet (S2) | POST | `/inventory/debit-note/:id/resolve-dispute` | `modules/inventory/pages/DebitNoteDoc.jsx:29` | svc debitNoteService.resolveDispute |
-| not yet (S2) | POST | `/inventory/debit-note/:id/send` | `modules/inventory/pages/DebitNoteDoc.jsx:187` | svc debitNoteService.send |
-| not yet (S2) | POST | `/inventory/debit-note/:id/settle` | `modules/inventory/pages/DebitNoteDoc.jsx:193` | svc debitNoteService.settle |
-| not yet (S2) | GET | `/inventory/debit-note/counts` | `modules/inventory/listConfigs.js:426` | svc debitNoteService.getCounts |
+| mapped (S2) | GET | `/inventory/debit-note` | `modules/inventory/listConfigs.js:422` | Debit note list (DebitNote.jsx:107); CancelledRecords list; S2: raised → accepted |
+| mapped (S2) | GET | `/inventory/debit-note/:id` | `modules/inventory/pages/DebitNoteDoc.jsx:153` | svc debitNoteService.getById |
+| not on platform (S2) | PUT | `/inventory/debit-note/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/DebitNoteDoc.jsx:207` | CancelledRecords revoke; svc debitNoteService.update; S2: 400 (debitNote_update unmapped) |
+| not on platform (S2) | DELETE | `/inventory/debit-note/:id` | `modules/inventory/pages/DebitNote.jsx:110` | list Delete ?reason= (permission debitNote_update); S2: 400 |
+| not on platform (S2) | POST | `/inventory/debit-note/:id/accept` | `modules/inventory/pages/DebitNoteDoc.jsx:188` | svc debitNoteService.accept; S2: 400 |
+| not on platform (S2) | POST | `/inventory/debit-note/:id/cancel` | `modules/inventory/pages/DebitNoteDoc.jsx:192` | svc debitNoteService.cancel; S2: 400 |
+| not on platform (S2) | POST | `/inventory/debit-note/:id/dispute` | `modules/inventory/pages/DebitNoteDoc.jsx:190` | svc debitNoteService.dispute; S2: 400 |
+| not on platform (S2) | POST | `/inventory/debit-note/:id/resolve-dispute` | `modules/inventory/pages/DebitNoteDoc.jsx:29` | svc debitNoteService.resolveDispute; S2: 400 |
+| not on platform (S2) | POST | `/inventory/debit-note/:id/send` | `modules/inventory/pages/DebitNoteDoc.jsx:187` | svc debitNoteService.send; S2: 400 |
+| mapped (S2) | POST | `/inventory/debit-note/:id/settle` | `modules/inventory/pages/DebitNoteDoc.jsx:193` | svc debitNoteService.settle; S2: whole amount only (a part settlement 400) |
+| mapped (S2) | GET | `/inventory/debit-note/counts` | `modules/inventory/listConfigs.js:426` | svc debitNoteService.getCounts |
 
 ### Material issue
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/material-issue` | `modules/inventory/listConfigs.js:389` | Material issue list (MaterialIssue.jsx:252); CancelledRecords list |
-| not yet (S2) | POST | `/inventory/material-issue` | `modules/inventory/pages/MaterialIssueForm.jsx:536` | svc materialIssueService.create |
-| not yet (S2) | GET | `/inventory/material-issue/:id` | `modules/inventory/pages/MaterialIssueForm.jsx:293`, `modules/inventory/pages/MaterialIssueDoc.jsx:95` | svc materialIssueService.getById |
-| not yet (S2) | PUT | `/inventory/material-issue/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/MaterialIssueForm.jsx:543` | CancelledRecords revoke; svc materialIssueService.update |
-| not yet (S2) | DELETE | `/inventory/material-issue/:id` | `modules/inventory/pages/MaterialIssue.jsx:257` | list Delete ?reason= |
-| not yet (S2) | POST | `/inventory/material-issue/:id/amend` | `modules/inventory/pages/MaterialIssueDoc.jsx:112` | svc materialIssueService.amend |
-| not yet (S2) | POST | `/inventory/material-issue/:id/cancel` | `modules/inventory/pages/MaterialIssue.jsx:106`, `modules/inventory/pages/MaterialIssueForm.jsx:523` | svc materialIssueService.cancel |
-| not yet (S2) | POST | `/inventory/material-issue/:id/issue` | `modules/inventory/pages/MaterialIssue.jsx:90`, `modules/inventory/pages/MaterialIssueForm.jsx:595` | svc materialIssueService.confirmIssue |
-| not yet (S2) | POST | `/inventory/material-issue/:id/return` | `modules/inventory/pages/MaterialIssueForm.jsx:654` | svc materialIssueService.recordReturn |
-| not yet (S2) | POST | `/inventory/material-issue/:id/returns/:returnIndex/cancel` | `modules/inventory/pages/MaterialIssueDoc.jsx:140` | svc materialIssueService.cancelReturn; returnIndex = position in the issue's returns |
-| not yet (S2) | GET | `/inventory/material-issue/counts` | `modules/inventory/listConfigs.js:394` | svc materialIssueService.getCounts |
-| not yet (S2) | GET | `/inventory/material-issue/stats` | `modules/inventory/listConfigs.js:393`, `modules/inventory/pages/MaterialIssue.jsx:72` | svc materialIssueService.getStats |
+| not on platform (S2) | GET | `/inventory/material-issue` | `modules/inventory/listConfigs.js:389` | Material issue list (MaterialIssue.jsx:252); CancelledRecords list; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/material-issue` | `modules/inventory/pages/MaterialIssueForm.jsx:536` | svc materialIssueService.create; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | GET | `/inventory/material-issue/:id` | `modules/inventory/pages/MaterialIssueForm.jsx:293`, `modules/inventory/pages/MaterialIssueDoc.jsx:95` | svc materialIssueService.getById; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | PUT | `/inventory/material-issue/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/pages/MaterialIssueForm.jsx:543` | CancelledRecords revoke; svc materialIssueService.update; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | DELETE | `/inventory/material-issue/:id` | `modules/inventory/pages/MaterialIssue.jsx:257` | list Delete ?reason=; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/material-issue/:id/amend` | `modules/inventory/pages/MaterialIssueDoc.jsx:112` | svc materialIssueService.amend; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/material-issue/:id/cancel` | `modules/inventory/pages/MaterialIssue.jsx:106`, `modules/inventory/pages/MaterialIssueForm.jsx:523` | svc materialIssueService.cancel; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/material-issue/:id/issue` | `modules/inventory/pages/MaterialIssue.jsx:90`, `modules/inventory/pages/MaterialIssueForm.jsx:595` | svc materialIssueService.confirmIssue; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/material-issue/:id/return` | `modules/inventory/pages/MaterialIssueForm.jsx:654` | svc materialIssueService.recordReturn; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/material-issue/:id/returns/:returnIndex/cancel` | `modules/inventory/pages/MaterialIssueDoc.jsx:140` | svc materialIssueService.cancelReturn; returnIndex = position in the issue's returns; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | GET | `/inventory/material-issue/counts` | `modules/inventory/listConfigs.js:394` | svc materialIssueService.getCounts; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | GET | `/inventory/material-issue/stats` | `modules/inventory/listConfigs.js:393`, `modules/inventory/pages/MaterialIssue.jsx:72` | svc materialIssueService.getStats; S2: no material issue documents on the platform (issues are MR-line postings): list empty / stats and counts 0 / one 404; changes refused 400 |
 
 ### Stock transfer
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/stock-transfers` | `modules/inventory/listConfigs.js:406` | Stock transfer list (StockTransfer.jsx:42) ?transferStatus=<csv> |
-| not yet (S2) | POST | `/inventory/stock-transfers` | `modules/inventory/pages/StockTransferForm.jsx:110`, `modules/inventory/pages/Quarantine.jsx:45` | svc stockTransferService.create |
-| not yet (S2) | GET | `/inventory/stock-transfers/:id` | `modules/inventory/pages/StockTransferForm.jsx:52` | svc stockTransferService.getById |
-| not yet (S2) | PUT | `/inventory/stock-transfers/:id` | `modules/inventory/pages/StockTransferForm.jsx:108` | svc stockTransferService.update |
-| not yet (S2) | DELETE | `/inventory/stock-transfers/:id` | `modules/inventory/pages/StockTransfer.jsx:47`, `modules/inventory/pages/Quarantine.jsx:50` | list Delete ?reason=; svc stockTransferService.delete |
-| not yet (S2) | POST | `/inventory/stock-transfers/:id/cancel` | `modules/inventory/pages/StockTransferForm.jsx:136` | svc stockTransferService.cancel |
-| not yet (S2) | POST | `/inventory/stock-transfers/:id/submit` | `modules/inventory/pages/StockTransferForm.jsx:116`, `modules/inventory/pages/StockTransferForm.jsx:133` | svc stockTransferService.submit |
-| not yet (S2) | GET | `/inventory/stock-transfers/counts` | `modules/inventory/listConfigs.js:410` | svc stockTransferService.getCounts |
+| not on platform (S2) | GET | `/inventory/stock-transfers` | `modules/inventory/listConfigs.js:406` | Stock transfer list (StockTransfer.jsx:42) ?transferStatus=<csv>; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/stock-transfers` | `modules/inventory/pages/StockTransferForm.jsx:110`, `modules/inventory/pages/Quarantine.jsx:45` | svc stockTransferService.create; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | GET | `/inventory/stock-transfers/:id` | `modules/inventory/pages/StockTransferForm.jsx:52` | svc stockTransferService.getById; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | PUT | `/inventory/stock-transfers/:id` | `modules/inventory/pages/StockTransferForm.jsx:108` | svc stockTransferService.update; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | DELETE | `/inventory/stock-transfers/:id` | `modules/inventory/pages/StockTransfer.jsx:47`, `modules/inventory/pages/Quarantine.jsx:50` | list Delete ?reason=; svc stockTransferService.delete; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/stock-transfers/:id/cancel` | `modules/inventory/pages/StockTransferForm.jsx:136` | svc stockTransferService.cancel; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | POST | `/inventory/stock-transfers/:id/submit` | `modules/inventory/pages/StockTransferForm.jsx:116`, `modules/inventory/pages/StockTransferForm.jsx:133` | svc stockTransferService.submit; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
+| not on platform (S2) | GET | `/inventory/stock-transfers/counts` | `modules/inventory/listConfigs.js:410` | svc stockTransferService.getCounts; S2: no stock transfer documents on the platform (transfers are postings): list empty / counts 0 / one 404; changes refused 400 |
 
 ### Stock adjustment
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/adjustments` | `modules/inventory/listConfigs.js:414` | Stock adjustment list (StockAdjustment.jsx:377) ?adjustmentStatus=<csv> |
-| not yet (S2) | POST | `/inventory/adjustments` | `modules/inventory/pages/StockAdjustmentForm.jsx:369` | svc stockAdjustmentService.create |
-| not yet (S2) | GET | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustmentDoc.jsx:109`, `modules/inventory/pages/StockAdjustmentForm.jsx:204` | svc stockAdjustmentService.getById |
-| not yet (S2) | PUT | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustmentForm.jsx:370` | svc stockAdjustmentService.update |
-| not yet (S2) | DELETE | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustment.jsx:382` | list Delete ?reason= |
-| not yet (S2) | POST | `/inventory/adjustments/:id/amend` | `modules/inventory/pages/StockAdjustment.jsx:95`, `modules/inventory/pages/StockAdjustmentDoc.jsx:143` | svc stockAdjustmentService.amend |
-| not yet (S2) | POST | `/inventory/adjustments/:id/approve` | `modules/inventory/pages/StockAdjustment.jsx:118`, `modules/inventory/pages/StockAdjustmentDoc.jsx:167` | svc stockAdjustmentService.approve |
-| not yet (S2) | POST | `/inventory/adjustments/:id/cancel` | `modules/inventory/pages/StockAdjustment.jsx:170`, `modules/inventory/pages/StockAdjustmentDoc.jsx:170` | svc stockAdjustmentService.cancel |
-| not yet (S2) | POST | `/inventory/adjustments/:id/post` | `modules/inventory/pages/StockAdjustment.jsx:154`, `modules/inventory/pages/StockAdjustmentDoc.jsx:169` | svc stockAdjustmentService.post |
-| not yet (S2) | POST | `/inventory/adjustments/:id/reject` | `modules/inventory/pages/StockAdjustment.jsx:137`, `modules/inventory/pages/StockAdjustmentDoc.jsx:168` | svc stockAdjustmentService.reject |
-| not yet (S2) | POST | `/inventory/adjustments/:id/submit` | `modules/inventory/pages/StockAdjustment.jsx:103`, `modules/inventory/pages/StockAdjustmentDoc.jsx:162` | svc stockAdjustmentService.submit |
-| not yet (S2) | GET | `/inventory/adjustments/counts` | `modules/inventory/listConfigs.js:418` | svc stockAdjustmentService.getCounts |
-| not yet (S2) | GET | `/inventory/stock-adjustment` | `modules/reports/pages/CancelledRecords.jsx:368` | CancelledRecords only, `?join=updatedBy`; SUSPECT: every other screen uses /inventory/adjustments |
-| not yet (S2) | PUT | `/inventory/stock-adjustment/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path (see above) |
+| mapped (S2) | GET | `/inventory/adjustments` | `modules/inventory/listConfigs.js:414` | Stock adjustment list (StockAdjustment.jsx:377) ?adjustmentStatus=<csv>; S2: InventoryListsService.adjustments, each row as the current StockAdjustment |
+| mapped (S2) | POST | `/inventory/adjustments` | `modules/inventory/pages/StockAdjustmentForm.jsx:369` | svc stockAdjustmentService.create; S2: StockAdjustmentService.create (lines: a picked stock row, or item + bin + batch typed) |
+| mapped (S2) | GET | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustmentDoc.jsx:109`, `modules/inventory/pages/StockAdjustmentForm.jsx:204` | svc stockAdjustmentService.getById; S2: StockAdjustmentService.get + workflow history (approvedBy …) |
+| mapped (S2) | PUT | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustmentForm.jsx:370` | svc stockAdjustmentService.update; S2: StockAdjustmentService.update |
+| mapped (S2) | DELETE | `/inventory/adjustments/:id` | `modules/inventory/pages/StockAdjustment.jsx:382` | list Delete ?reason=; S2: a draft only: cancelled with the reason (the platform deletes no document) |
+| not on platform (S2) | POST | `/inventory/adjustments/:id/amend` | `modules/inventory/pages/StockAdjustment.jsx:95`, `modules/inventory/pages/StockAdjustmentDoc.jsx:143` | svc stockAdjustmentService.amend; S2: refused 400: no amend on the platform (make a new adjustment) |
+| mapped (S2) | POST | `/inventory/adjustments/:id/approve` | `modules/inventory/pages/StockAdjustment.jsx:118`, `modules/inventory/pages/StockAdjustmentDoc.jsx:167` | svc stockAdjustmentService.approve; S2: StockAdjustmentService.decide approve (no auto-approval below a value on the platform) |
+| mapped (S2) | POST | `/inventory/adjustments/:id/cancel` | `modules/inventory/pages/StockAdjustment.jsx:170`, `modules/inventory/pages/StockAdjustmentDoc.jsx:170` | svc stockAdjustmentService.cancel; S2: StockAdjustmentService.cancel |
+| mapped (S2) | POST | `/inventory/adjustments/:id/post` | `modules/inventory/pages/StockAdjustment.jsx:154`, `modules/inventory/pages/StockAdjustmentDoc.jsx:169` | svc stockAdjustmentService.post; S2: StockAdjustmentService.post |
+| mapped (S2) | POST | `/inventory/adjustments/:id/reject` | `modules/inventory/pages/StockAdjustment.jsx:137`, `modules/inventory/pages/StockAdjustmentDoc.jsx:168` | svc stockAdjustmentService.reject; S2: StockAdjustmentService.decide reject |
+| mapped (S2) | POST | `/inventory/adjustments/:id/submit` | `modules/inventory/pages/StockAdjustment.jsx:103`, `modules/inventory/pages/StockAdjustmentDoc.jsx:162` | svc stockAdjustmentService.submit; S2: StockAdjustmentService.submit |
+| mapped (S2) | GET | `/inventory/adjustments/counts` | `modules/inventory/listConfigs.js:418` | svc stockAdjustmentService.getCounts; S2: InventoryListsService.adjustmentCounts |
+| mapped (S2) | GET | `/inventory/stock-adjustment` | `modules/reports/pages/CancelledRecords.jsx:368` | CancelledRecords only, `?join=updatedBy`; SUSPECT: every other screen uses /inventory/adjustments; S2: an empty list (TRUE: the platform deletes no adjustment, so none can be brought back) |
+| not on platform (S2) | PUT | `/inventory/stock-adjustment/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path (see above); S2: revoke refused 400: no deleted adjustments on the platform |
 
 ### Stock / ledger / quarantine / reorder / low stock / locations
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/locations` | `modules/inventory/pages/StockTransferForm.jsx:66`, `modules/inventory/pages/Quarantine.jsx:33` | svc inventoryLocationService.getAll |
-| not yet (S2) | GET | `/inventory/locations/dropdown` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:98`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:166` | useMultipleDropdowns (also StockAdjustmentForm.jsx:113); inventoryLocationService.getDropdown itself unused |
-| not yet (S2) | GET | `/inventory/reorder/count` | `Admin/navigation/NavBadge.jsx:15` | svc reorderService.getCount |
-| not yet (S2) | POST | `/inventory/reorder/create-mr` | `modules/inventory/pages/LowStock.jsx:130` | svc reorderService.createMr |
-| not yet (S2) | GET | `/inventory/reorder/low` | `modules/inventory/pages/LowStock.jsx:106` | svc reorderService.getLow; ?search= |
-| not yet (S2) | GET | `/inventory/reorder/projected` | `modules/inventory/components/reorder/projectedQuery.js:46` | svc reorderService.getProjected; ?itemType=&item\|itemName=&unit=&excludeMrId= |
-| not yet (S2) | GET | `/inventory/reorder/rules` | `modules/inventory/pages/LowStock.jsx:111` | svc reorderService.getRules; ?search= |
-| not yet (S2) | POST | `/inventory/reorder/rules` | `modules/inventory/pages/StockItemPage.jsx:61`, `modules/inventory/pages/LowStock.jsx:151` | svc reorderService.createRule |
-| not yet (S2) | PUT | `/inventory/reorder/rules/:id` | `modules/inventory/pages/StockItemPage.jsx:61`, `modules/inventory/pages/LowStock.jsx:151` | svc reorderService.updateRule |
-| not yet (S2) | DELETE | `/inventory/reorder/rules/:id` | `modules/inventory/pages/StockItemPage.jsx:62`, `modules/inventory/pages/LowStock.jsx:152` | svc reorderService.deleteRule |
-| not yet (S2) | GET | `/inventory/stock` | `modules/inventory/pages/StockAdjustmentForm.jsx:112`, `modules/inventory/pages/StockTransferForm.jsx:70` | useMultipleDropdowns ?limit=500 (not rewritten); svc inventoryStockService.getAll |
-| not yet (S2) | GET | `/inventory/stock/:id` | `modules/inventory/pages/StockAdjustmentForm.jsx:238`, `modules/inventory/pages/StockLotRedirect.jsx:15` | svc inventoryStockService.getById |
-| not yet (S2) | POST | `/inventory/stock/:id/rebuild` | `modules/inventory/pages/StockReconcile.jsx:50` | svc inventoryStockService.rebuild |
-| not yet (S2) | GET | `/inventory/stock/item/:itemType/:itemId` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2787` | svc inventoryStockService.getByItem |
-| not yet (S2) | GET | `/inventory/stock/items` | `modules/manufacturing/pages/InventoryTracking.jsx:251` | Stock Balance list (ListingLayout) ?low=1 \| ?itemType= \| ?zero=hide + list params |
-| not yet (S2) | GET | `/inventory/stock/items/:itemType/:ref` | `modules/inventory/pages/StockItemPage.jsx:151` | svc inventoryStockService.getItem; ref is URL-encoded (item id or name) |
-| not yet (S2) | GET | `/inventory/stock/quarantine` | `modules/inventory/pages/Quarantine.jsx:29` | svc inventoryStockService.getQuarantine |
-| not yet (S2) | GET | `/inventory/stock/reconcile` | `modules/inventory/pages/StockReconcile.jsx:44` | svc inventoryStockService.reconcile |
-| not yet (S2) | GET | `/inventory/stock/summary` | `modules/manufacturing/pages/InventoryTracking.jsx:148` | svc inventoryStockService.getSummary |
+| mapped (S2) | GET | `/inventory/locations` | `modules/inventory/pages/StockTransferForm.jsx:66`, `modules/inventory/pages/Quarantine.jsx:33` | svc inventoryLocationService.getAll; S2: storage locations of every plant (org structure), a plain array; @SignedIn as GET /admin/org/structure |
+| mapped (S2) | GET | `/inventory/locations/dropdown` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:98`, `modules/inventory/pages/GoodsReceiptNoteForm.jsx:166` | useMultipleDropdowns (also StockAdjustmentForm.jsx:113); inventoryLocationService.getDropdown itself unused; S2: the default plant's active storage locations; @SignedIn |
+| mapped (S2) | GET | `/inventory/reorder/count` | `Admin/navigation/NavBadge.jsx:15` | svc reorderService.getCount; S2: ReorderService.count |
+| mapped (S2) | POST | `/inventory/reorder/create-mr` | `modules/inventory/pages/LowStock.jsx:130` | svc reorderService.createMr; S2: ReorderService.createMr at the default plant; answers the MR with requisitionNo |
+| mapped (S2) | GET | `/inventory/reorder/low` | `modules/inventory/pages/LowStock.jsx:106` | svc reorderService.getLow; ?search=; S2: ReorderService.low, rows in the current shape (old-stock.ts oldReorderRule) |
+| mapped (S2) | GET | `/inventory/reorder/projected` | `modules/inventory/components/reorder/projectedQuery.js:46` | svc reorderService.getProjected; ?itemType=&item\|itemName=&unit=&excludeMrId=; S2: ReorderService.projectedForItem + line figures in the asked unit (ItemsService.toStockUnits); an item not in the master: all 0 |
+| mapped (S2) | GET | `/inventory/reorder/rules` | `modules/inventory/pages/LowStock.jsx:111` | svc reorderService.getRules; ?search=; S2: ReorderService.listRules |
+| mapped (S2) | POST | `/inventory/reorder/rules` | `modules/inventory/pages/StockItemPage.jsx:61`, `modules/inventory/pages/LowStock.jsx:151` | svc reorderService.createRule; S2: ReorderService.createRule (a typed item made in the item master; names with spaces collapsed); the duplicate refusal in the current words (400) |
+| mapped (S2) | PUT | `/inventory/reorder/rules/:id` | `modules/inventory/pages/StockItemPage.jsx:61`, `modules/inventory/pages/LowStock.jsx:151` | svc reorderService.updateRule; S2: ReorderService.updateRule |
+| mapped (S2) | DELETE | `/inventory/reorder/rules/:id` | `modules/inventory/pages/StockItemPage.jsx:62`, `modules/inventory/pages/LowStock.jsx:152` | svc reorderService.deleteRule; S2: ReorderService.removeRule |
+| mapped (S2) | GET | `/inventory/stock` | `modules/inventory/pages/StockAdjustmentForm.jsx:112`, `modules/inventory/pages/StockTransferForm.jsx:70` | useMultipleDropdowns ?limit=500 (not rewritten); svc inventoryStockService.getAll; S2: StockLedgerService.balances per lot (24-hex lot id: lot-id.ts), reservation shared over usable lots, itemTotal; quality-inspection stock is not a stock row |
+| mapped (S2) | GET | `/inventory/stock/:id` | `modules/inventory/pages/StockAdjustmentForm.jsx:238`, `modules/inventory/pages/StockLotRedirect.jsx:15` | svc inventoryStockService.getById; S2: one lot by its lot id; 404 InventoryStock not found |
+| mapped (S2) | POST | `/inventory/stock/:id/rebuild` | `modules/inventory/pages/StockReconcile.jsx:50` | svc inventoryStockService.rebuild; S2: no repair on the platform (balances change only with postings): a matching lot says so, a mismatch is refused 400; right stock_read (the ledger check) |
+| mapped (S2) | GET | `/inventory/stock/item/:itemType/:itemId` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2787` | svc inventoryStockService.getByItem; S2: the item's lots as stock rows |
+| mapped (S2) | GET | `/inventory/stock/items` | `modules/manufacturing/pages/InventoryTracking.jsx:251` | Stock Balance list (ListingLayout) ?low=1 \| ?itemType= \| ?zero=hide + list params; S2: Stock Balance: one row per item from the lots (old-stock.ts oldItemRow) |
+| mapped (S2) | GET | `/inventory/stock/items/:itemType/:ref` | `modules/inventory/pages/StockItemPage.jsx:151` | svc inventoryStockService.getItem; ref is URL-encoded (item id or name); S2: item page: lots, holders, coming in (projection docs, receipts in QC), every movement with its document |
+| mapped (S2) | GET | `/inventory/stock/quarantine` | `modules/inventory/pages/Quarantine.jsx:29` | svc inventoryStockService.getQuarantine; S2: held lots (blocked / quarantine-kind bins / blocked batch) with their last inflow and the returns holding them (PurchaseReturnService.heldIn) |
+| mapped (S2) | GET | `/inventory/stock/reconcile` | `modules/inventory/pages/StockReconcile.jsx:44` | svc inventoryStockService.reconcile; S2: StockReportsService.ledgerCheck in the current shape |
+| mapped (S2) | GET | `/inventory/stock/summary` | `modules/manufacturing/pages/InventoryTracking.jsx:148` | svc inventoryStockService.getSummary; S2: the Stock Balance KPIs from the same rows |
 
 ### Settings
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/settings/approval-rules` | `modules/inventory/hooks/useQuotationReviewOn.js:14`, `modules/inventory/pages/MaterialRequisitionDoc.jsx:464` | svc inventorySettingsService.getApprovalRules |
-| not yet (S2) | GET | `/inventory/settings/enums` | `modules/inventory/hooks/useInventoryEnums.js:41` | svc inventorySettingsService.getEnums |
-| not yet (S2) | GET | `/inventory/settings/gst` | `modules/inventory/components/QuoteEntryModal.jsx:75`, `modules/inventory/components/po/usePoEditor.js:207` | svc inventorySettingsService.getGst |
-| not yet (S2) | GET | `/inventory/whatsapp/enabled` | `modules/inventory/hooks/useWhatsAppOn.js:15` | svc whatsappService.enabled |
+| mapped (S2) | GET | `/inventory/settings/approval-rules` | `modules/inventory/hooks/useQuotationReviewOn.js:14`, `modules/inventory/pages/MaterialRequisitionDoc.jsx:464` | svc inventorySettingsService.getApprovalRules; S2: own rights from the user's _own rights; quotationReviewRequired true; selfApproval.po false (no PO approval on the platform); @SignedIn |
+| mapped (S2) | GET | `/inventory/settings/enums` | `modules/inventory/hooks/useInventoryEnums.js:41` | svc inventorySettingsService.getEnums; S2: old-enums.ts: the platform's values (item types, units, adjustment types/reasons, payment terms …) with the current words; @SignedIn |
+| mapped (S2) | GET | `/inventory/settings/gst` | `modules/inventory/components/QuoteEntryModal.jsx:75`, `modules/inventory/components/po/usePoEditor.js:207` | svc inventorySettingsService.getGst; S2: roundOff false, overReceiptTolerance 0 (what the platform does); @SignedIn |
+| mapped (S2) | GET | `/inventory/whatsapp/enabled` | `modules/inventory/hooks/useWhatsAppOn.js:15` | svc whatsappService.enabled; on when the WhatsApp transport is not disabled (WHATSAPP_ENABLED and a transport) |
 
 ### Activity
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/activity/:docType/:docId` | `shared/doc/ActivityFeed.jsx:102` | docType = mr \| rfq \| quotationReview \| po \| grn \| pr \| issue \| adjustment \| gateEntry \| debitNote |
+| mapped (S2) | GET | `/inventory/activity/:docType/:docId` | `shared/doc/ActivityFeed.jsx:102` | docType = mr \| rfq \| quotationReview \| po \| grn \| pr \| issue \| adjustment \| gateEntry \| debitNote; mapped for mr, rfq, quotationReview, po, grn, pr / purchaseReturn, debitNote, adjustment (from the change documents, in the current texts); gateEntry and issue answer 404 (not on the platform) |
 
 ### Attachments
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/attachments/:docType/:id` | `modules/inventory/components/AttachmentsPanel.jsx:25` | svc attachmentService.list; docType = mr \| rfq \| po |
-| not yet (S2) | POST | `/inventory/attachments/:docType/:id` | `modules/inventory/components/AttachmentsPanel.jsx:36` | svc attachmentService.upload; multipart; multipart (apiClient.upload), field `file`; docType = mr \| rfq \| po |
-| not yet (S2) | DELETE | `/inventory/attachments/:docType/:id/:attachmentId` | `modules/inventory/components/AttachmentsPanel.jsx:49` | svc attachmentService.remove |
-| not yet (S2) | GET | `/inventory/attachments/:docType/:id/:attachmentId/download` | `modules/inventory/components/AttachmentsPanel.jsx:60` | svc attachmentService.download; raw fetch(); raw fetch() with Bearer header, saved as blob |
+| mapped (S2) | GET | `/inventory/attachments/:docType/:id` | `modules/inventory/components/AttachmentsPanel.jsx:25` | svc attachmentService.list; docType = mr \| rfq \| po; → FilesService.list (mr \| rfq \| po) |
+| mapped (S2) | POST | `/inventory/attachments/:docType/:id` | `modules/inventory/components/AttachmentsPanel.jsx:36` | svc attachmentService.upload; multipart; multipart (apiClient.upload), field `file`; docType = mr \| rfq \| po; → FilesService.attach (multipart file); answers the list |
+| mapped (S2) | DELETE | `/inventory/attachments/:docType/:id/:attachmentId` | `modules/inventory/components/AttachmentsPanel.jsx:49` | svc attachmentService.remove; → FilesService.remove + purge; answers the list |
+| mapped (S2) | GET | `/inventory/attachments/:docType/:id/:attachmentId/download` | `modules/inventory/components/AttachmentsPanel.jsx:60` | svc attachmentService.download; raw fetch(); raw fetch() with Bearer header, saved as blob; → FilesService.content |
 
 ### Supplier terms
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/supplier-terms/contracts` | `modules/inventory/components/po/usePoEditor.js:199`, `modules/inventory/pages/SupplierTerms.jsx:36` | svc supplierTermsService.listContracts |
-| not yet (S2) | POST | `/inventory/supplier-terms/contracts` | `modules/inventory/pages/SupplierTerms.jsx:49` | svc supplierTermsService.saveContract; POST when new, PUT /:id when editing |
-| not yet (S2) | PUT | `/inventory/supplier-terms/contracts/:id` | `modules/inventory/pages/SupplierTerms.jsx:49` | svc supplierTermsService.saveContract; POST when new, PUT /:id when editing |
-| not yet (S2) | POST | `/inventory/supplier-terms/contracts/:id/activate` | `modules/inventory/pages/SupplierTerms.jsx:130` | svc supplierTermsService.activateContract |
-| not yet (S2) | POST | `/inventory/supplier-terms/contracts/:id/close` | `modules/inventory/pages/SupplierTerms.jsx:141` | svc supplierTermsService.closeContract |
-| not yet (S2) | GET | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:35` | svc supplierTermsService.listItems |
-| not yet (S2) | POST | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing |
-| not yet (S2) | PUT | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing |
-| not yet (S2) | DELETE | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:85` | svc supplierTermsService.deleteItem |
-| not yet (S2) | GET | `/inventory/supplier-terms/rating` | `modules/inventory/components/QuoteComparisonTable.jsx:149` | svc supplierTermsService.rating; ?suppliers=id1,id2 |
+| not on platform (S2) | GET | `/inventory/supplier-terms/contracts` | `modules/inventory/components/po/usePoEditor.js:199`, `modules/inventory/pages/SupplierTerms.jsx:36` | svc supplierTermsService.listContracts; read answered TRUE and empty (no supplier terms / rating on the platform): [] / {} |
+| not on platform (S2) | POST | `/inventory/supplier-terms/contracts` | `modules/inventory/pages/SupplierTerms.jsx:49` | svc supplierTermsService.saveContract; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | PUT | `/inventory/supplier-terms/contracts/:id` | `modules/inventory/pages/SupplierTerms.jsx:49` | svc supplierTermsService.saveContract; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | POST | `/inventory/supplier-terms/contracts/:id/activate` | `modules/inventory/pages/SupplierTerms.jsx:130` | svc supplierTermsService.activateContract; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | POST | `/inventory/supplier-terms/contracts/:id/close` | `modules/inventory/pages/SupplierTerms.jsx:141` | svc supplierTermsService.closeContract; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | GET | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:35` | svc supplierTermsService.listItems; read answered TRUE and empty (no supplier terms / rating on the platform): [] / {} |
+| not on platform (S2) | POST | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | PUT | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | DELETE | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:85` | svc supplierTermsService.deleteItem; 400: supplier terms are not on the platform yet |
+| not on platform (S2) | GET | `/inventory/supplier-terms/rating` | `modules/inventory/components/QuoteComparisonTable.jsx:149` | svc supplierTermsService.rating; ?suppliers=id1,id2; read answered TRUE and empty (no supplier terms / rating on the platform): [] / {} |
 
 ### Inventory dashboard
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/dashboard` | `Admin/components/topbar/InventoryDashboard.jsx:139` | svc inventoryDashboardService.getAll |
+| mapped (S2) | GET | `/inventory/dashboard` | `Admin/components/topbar/InventoryDashboard.jsx:139` | svc inventoryDashboardService.getAll; S2: left unmapped (404): no inventory dashboard endpoint on the platform (rights-map: inventoryDashboard_read); S2: from the platform's stock, lists and reorder levels (stock_read) |
 
 ### Inventory reports
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S2) | GET | `/inventory/reports/stock-aging` | `modules/inventory/pages/StockAging.jsx:37` | svc inventoryReportsService.getStockAging; query params passed through |
-| not yet (S2) | GET | `/inventory/reports/stock-summary` | `modules/manufacturing/pages/InventoryTracking.jsx:62` | svc inventoryReportsService.getStockSummary; query params passed through |
+| mapped (S2) | GET | `/inventory/reports/stock-aging` | `modules/inventory/pages/StockAging.jsx:37` | svc inventoryReportsService.getStockAging; query params passed through; S2: StockReportsService.aging (ids as legacy ids, stockId the lot id) |
+| mapped (S2) | GET | `/inventory/reports/stock-summary` | `modules/manufacturing/pages/InventoryTracking.jsx:62` | svc inventoryReportsService.getStockSummary; query params passed through; S2: StockReportsService.balance |
 
 ## Manufacturing / job work
 

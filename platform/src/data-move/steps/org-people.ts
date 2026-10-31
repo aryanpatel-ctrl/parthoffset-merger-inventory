@@ -102,6 +102,10 @@ export const peopleStep: Step = {
       why.push('dispatch_* and shippingLabel_* (every role opens those screens today)');
       added.add('user_pick');
       why.push('user_pick (every role)');
+      // The item and supplier pickers on forms: open to anyone signed in today (lead decision 2026-10-31)
+      added.add('item_pick');
+      added.add('supplier_pick');
+      why.push('item_pick, supplier_pick (every role)');
       if (ADMIN_ROLE_NAMES.includes(name.trim().toLowerCase())) {
         RIGHTS_BY_ROLE_NAME.forEach((x) => added.add(x));
         why.push(`${RIGHTS_BY_ROLE_NAME.join(', ')} (the current app lets ${name} in by its name)`);

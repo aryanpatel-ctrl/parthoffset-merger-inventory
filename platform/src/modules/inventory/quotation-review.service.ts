@@ -10,6 +10,7 @@ import { companies, documents, quotationReviews, quotationReviewVersions, quotes
 import { optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
+import { addDays } from './domain/batch-rules';
 import { localToday } from './domain/posting-date';
 import { PoService } from './po.service';
 import { RfqService } from './rfq.service';
@@ -136,12 +137,14 @@ export class QuotationReviewService {
     return this.get(ctx, reviewId);
   }
 
-  async undo(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string) {
+  /** A line's choice undone; the reviewer's remark (the current app's undo reason), if any, kept as its change document's reason */
+  async undo(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, remark?: unknown) {
+    const text = optionalText(remark, 'The remark', 1000);
     const review = await this.pending(ctx, actor, reviewId);
     const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
     if (!line || !review.awards.some((a) => a.rfqLineId === rfqLineId)) throw new DomainError('Nothing chosen on that line', 422);
     await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
-    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: 'chosen', to: null }] });
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: 'chosen', to: null }], reason: text });
     return this.get(ctx, reviewId);
   }
 
@@ -160,8 +163,10 @@ export class QuotationReviewService {
       const [q] = await ctx.tx.select().from(quotes).where(eq(quotes.id, quote.id));
       const lines = [];
       let ordered = 0;
+      let leadDays = 0;
       for (const a of awards) {
         const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId) as (typeof quote.lines)[number];
+        leadDays = Math.max(leadDays, Number(ql.deliveryDays) || 0);
         const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
         ordered += (a.quantity / (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom))) * ql.rate;
         lines.push({ itemId: rl.itemId, mrLineId: rl.mrLineId, rfqLineId: rl.id, quantityStock: a.quantity, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent });
@@ -174,6 +179,9 @@ export class QuotationReviewService {
       poIds.push(await this.pos.createFromReview(ctx, {
         reviewId, rfqId: rfq.id, companyId: review.companyId, plantId: review.plantId, supplierId, paymentTerms: q.paymentTerms, isInterState: q.isInterState,
         discountPercent: Number(q.discountPercent), freightCharges: chargeOf(q.freightCharges), packingCharges: chargeOf(q.packingCharges), otherCharges: chargeOf(q.otherCharges), lines,
+        // Expected delivery: today plus the longest delivery days of the lines it orders, 7 when none (the current app's
+        // deliveryDateFromLeadTimes, lead decision 2026-10-31); the buyer may change it on the draft
+        deliveryDate: addDays(today, leadDays || 7),
       }));
     }
     await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });

@@ -41,7 +41,7 @@ describe('data move: the source is named twice', () => {
 
 describe('data move: rights', () => {
   it('every right a rule gives is one the platform checks', () => {
-    const given = [...Object.values(RENAMED).flat(), ...SCREEN_RIGHTS_DISPATCH, ...RIGHTS_BY_ROLE_NAME, 'user_pick', 'settings_read'];
+    const given = [...Object.values(RENAMED).flat(), ...SCREEN_RIGHTS_DISPATCH, ...RIGHTS_BY_ROLE_NAME, 'user_pick', 'item_pick', 'supplier_pick', 'settings_read'];
     expect(given.filter((r) => !isKnownRight(r))).toEqual([]);
   });
 

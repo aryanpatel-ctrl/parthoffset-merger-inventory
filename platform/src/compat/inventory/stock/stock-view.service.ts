@@ -1,0 +1,189 @@
+import { Injectable } from '@nestjs/common';
+import { inArray, sql } from 'drizzle-orm';
+import { Ctx } from '../../../db/db.service';
+import { items, plants, storageLocations } from '../../../db/schema';
+import { ReservationService } from '../../../modules/inventory/reservation.service';
+import { StockLedgerService } from '../../../modules/inventory/stock-ledger.service';
+import { inScope, ReportScope } from '../../../modules/reports/report-scope';
+import { LotKey, lotIdOf, lotIdSql } from './lot-id';
+import { Holder, ItemFacts, lotStateOf, round3, shareReservations, ViewLot } from './old-stock';
+
+type Scope = ReportScope;
+const uniq = <T>(list: T[]) => [...new Set(list)];
+const d = (v: unknown) => (v ? new Date(String(v)) : null);
+
+/**
+ * The platform's stock as the current screens read it: its lots (StockLedgerService.balances) with what the stock
+ * rows show next to them, looked up (item type, bin code and kind, first and last movement, each item's reservation
+ * from ReservationService spread over its usable lots), an item's movements with their documents, and where a held
+ * lot came from. Reads only: no figure here is the platform's own rule, they are its answers put side by side.
+ */
+@Injectable()
+export class StockViewService {
+  constructor(private readonly ledger: StockLedgerService, private readonly reservations: ReservationService) {}
+
+  /** The lots with stock (quality-inspection stock too when asked), with each item's reservation shared over them */
+  async lots(ctx: Ctx, scope: Scope, f: { itemIds?: string[]; storageLocationId?: string; includeQc?: boolean } = {}) {
+    if (f.itemIds && !f.itemIds.length) return { lots: [] as ViewLot[], allocations: new Map<string, { reserved: number; free: number; holders: Holder[] }>() };
+    const wanted = f.itemIds ? new Set(f.itemIds) : null;
+    const rows = (await this.ledger.balances(ctx, { itemId: f.itemIds?.length === 1 ? f.itemIds[0] : undefined, storageLocationId: f.storageLocationId, scopes: scope }))
+      .filter((r) => !wanted || wanted.has(r.itemId));
+    const itemIds = uniq(rows.map((r) => r.itemId));
+    const locIds = uniq(rows.map((r) => r.storageLocationId));
+    if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map() };
+    const [itemInfo, locInfo, dates] = await Promise.all([
+      ctx.tx.select({ id: items.id, itemType: items.itemType, minStock: items.minStock }).from(items).where(inArray(items.id, itemIds)),
+      ctx.tx.select({ id: storageLocations.id, code: storageLocations.code, kind: storageLocations.kind, plantName: plants.name }).from(storageLocations)
+        .innerJoin(plants, sql`${plants.id} = ${storageLocations.plantId}`).where(inArray(storageLocations.id, locIds)),
+      this.lotDates(ctx, itemIds),
+    ]);
+    const itemOf = new Map(itemInfo.map((i) => [i.id, i]));
+    const locOf = new Map(locInfo.map((l) => [l.id, l]));
+    const lots: ViewLot[] = rows.map((r) => {
+      const loc = locOf.get(r.storageLocationId);
+      const key = lotIdOf(r);
+      const at = dates.get(key);
+      const lot: ViewLot = {
+        lotId: key, itemId: r.itemId, itemCode: r.itemCode, itemName: r.itemName, itemType: itemOf.get(r.itemId)?.itemType ?? 'other', uom: r.uom,
+        minStock: Number(itemOf.get(r.itemId)?.minStock ?? 0), storageLocationId: r.storageLocationId, locationName: r.location, locationCode: loc?.code ?? '',
+        locationKind: loc?.kind ?? 'store', plantId: r.plantId, plantName: loc?.plantName ?? '', companyId: r.companyId, batch: r.batch, stockType: r.stockType,
+        quantity: r.quantity, value: r.value, rate: r.rate, expiryDate: r.expiryDate ?? null, batchStatus: r.batchStatus ?? null, expired: !!r.expired,
+        state: 'usable', firstIn: at?.firstIn ?? null, lastIn: at?.lastIn ?? null, lastOut: at?.lastOut ?? null, lastAt: at?.lastAt ?? null, reserved: 0, available: 0,
+      };
+      lot.state = lotStateOf(lot);
+      return lot;
+    });
+    const allocations = await this.allocations(ctx, itemIds, uniq(lots.map((l) => l.plantId)));
+    const reservedByKey = new Map([...allocations].map(([k, a]) => [k, a.reserved]));
+    shareReservations(lots, reservedByKey);
+    return { lots: f.includeQc ? lots : lots.filter((l) => l.state !== 'in_qc'), allocations };
+  }
+
+  /** Each item's reservation at each plant (key item|plant): reserved, free and the MRs holding it */
+  async allocations(ctx: Ctx, itemIds: string[], plantIds: string[]) {
+    const out = new Map<string, { reserved: number; free: number; holders: Holder[] }>();
+    if (!itemIds.length || !plantIds.length) return out;
+    for (const [key, a] of await this.reservations.allocations(ctx, itemIds, plantIds)) {
+      const holders = a.demands.map((dm) => ({ mrId: dm.mrId, requisitionNo: dm.number, lineId: dm.lineId, reserved: round3(a.reserved.get(dm.lineId) ?? 0) })).filter((h) => h.reserved > 0);
+      out.set(key, { reserved: round3(holders.reduce((t, h) => t + h.reserved, 0)), free: round3(a.free), holders });
+    }
+    return out;
+  }
+
+  /** First and last movement of each lot of the items (by lot id) */
+  private async lotDates(ctx: Ctx, itemIds: string[]) {
+    const out = new Map<string, { firstIn: Date | null; lastIn: Date | null; lastOut: Date | null; lastAt: Date | null }>();
+    if (!itemIds.length) return out;
+    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; first_in: string | null; last_in: string | null; last_out: string | null; last_at: string | null }>(sql`
+      select storage_location_id, item_id, batch, stock_type, min(moment) filter (where quantity > 0) as first_in, max(moment) filter (where quantity > 0) as last_in,
+             max(moment) filter (where quantity < 0) as last_out, max(created_at) as last_at
+      from stock_movements where item_id in ${itemIds} group by storage_location_id, item_id, batch, stock_type`);
+    for (const r of res.rows) {
+      out.set(lotIdOf({ storageLocationId: r.storage_location_id, itemId: r.item_id, batch: r.batch, stockType: r.stock_type }), { firstIn: d(r.first_in), lastIn: d(r.last_in), lastOut: d(r.last_out), lastAt: d(r.last_at) });
+    }
+    return out;
+  }
+
+  /** A lot by the id the screens keep for it (lot-id.ts), or null */
+  async findLot(ctx: Ctx, id: unknown): Promise<LotKey | null> {
+    const text = typeof id === 'string' ? id.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{24}$/.test(text)) return null;
+    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string }>(sql`
+      select storage_location_id, item_id, batch, stock_type from stock_balances where ${lotIdSql()} = ${text} limit 1`);
+    const r = res.rows[0];
+    return r ? { storageLocationId: r.storage_location_id, itemId: r.item_id, batch: r.batch, stockType: r.stock_type } : null;
+  }
+
+  /** Items in the user's scope whose every lot is empty now (the current app lists them as out of stock) */
+  async emptyItems(ctx: Ctx, scope: Scope, itemType?: string) {
+    const where = inScope(scope, sql`b.company_id`, sql`b.plant_id`);
+    const res = await ctx.tx.execute<{ item_id: string }>(sql`
+      select distinct b.item_id from stock_balances b
+      where b.quantity = 0 ${where ? sql`and ${where}` : sql``}
+        and not exists (select 1 from stock_balances c where c.item_id = b.item_id and c.quantity > 0 ${inScope(scope, sql`c.company_id`, sql`c.plant_id`) ? sql`and ${inScope(scope, sql`c.company_id`, sql`c.plant_id`)}` : sql``})
+        ${itemType ? sql`and b.item_id in (select i.id from items i where i.item_type = ${itemType})` : sql``}`);
+    return res.rows.map((r) => r.item_id);
+  }
+
+  /** What a Stock Balance row says about each item besides its lots: name, code, unit, reservation, last movement */
+  async itemFacts(ctx: Ctx, itemIds: string[], allocations: Map<string, { reserved: number; free: number; holders: Holder[] }>): Promise<Map<string, ItemFacts>> {
+    const out = new Map<string, ItemFacts>();
+    if (!itemIds.length) return out;
+    const [rows, last] = await Promise.all([
+      ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom, minStock: items.minStock }).from(items).where(inArray(items.id, itemIds)),
+      ctx.tx.execute<{ item_id: string; at: string }>(sql`select item_id, max(created_at) as at from stock_movements where item_id in ${itemIds} group by item_id`),
+    ]);
+    const lastOf = new Map(last.rows.map((r) => [r.item_id, d(r.at)]));
+    for (const r of rows) {
+      let reserved = 0; let free = 0; const holders: Holder[] = [];
+      for (const [key, a] of allocations) {
+        if (!key.startsWith(`${r.id}|`)) continue;
+        reserved += a.reserved; free += a.free; holders.push(...a.holders);
+      }
+      out.set(r.id, { itemId: r.id, itemType: r.itemType, itemName: r.name, itemCode: r.code, uom: r.stockUom, minStock: Number(r.minStock ?? 0), reserved: round3(reserved), free: round3(free), holders, lastMovementAt: lastOf.get(r.id) ?? null });
+    }
+    return out;
+  }
+
+  /** The MR lines behind holders: their quantity, what was issued, when decided, the MR's status */
+  async holderLines(ctx: Ctx, lineIds: string[]) {
+    if (!lineIds.length) return new Map<string, { quantity: number; issued: number; decidedAt: Date | null; status: string }>();
+    const res = await ctx.tx.execute<{ id: string; quantity: string; issued_qty: string; decided_at: string | null; status: string }>(sql`
+      select l.id, l.quantity, l.issued_qty, l.decided_at, d.status from mr_lines l join documents d on d.id = l.mr_id where l.id in ${lineIds}`);
+    return new Map(res.rows.map((r) => [r.id, { quantity: Number(r.quantity), issued: Number(r.issued_qty), decidedAt: d(r.decided_at), status: r.status }]));
+  }
+
+  /**
+   * An item's movements, newest first: the lot's balance after each, the document behind it (a reversal: the document
+   * of what it reverses), whether it was reversed later, who posted it, and the other leg of a transfer (its stock
+   * type and bin kind, for the words)
+   */
+  async movements(ctx: Ctx, itemId: string, limit = 200) {
+    const res = await ctx.tx.execute<Record<string, string | null>>(sql`
+      select m.id, m.movement_type, m.storage_location_id, sl.name as bin, sl.kind as kind, m.batch, m.stock_type, m.quantity, m.value, m.entry_quantity, m.entry_uom,
+             m.moment, m.created_at, m.reversal_of, md.posting_date::text as posting_date, md.reason, md.user_id, d.number as matdoc_number,
+             rd.id as ref_id, rd.doc_type as ref_type, rd.number as ref_number,
+             exists (select 1 from material_documents r where r.reversal_of = md.id) as reversed,
+             p.stock_type as pair_stock_type, pl.kind as pair_kind,
+             sum(m.quantity) over (partition by m.storage_location_id, m.batch, m.stock_type order by m.moment, m.created_at, m.material_doc_id, m.line_no) as balance
+      from stock_movements m
+      join material_documents md on md.id = m.material_doc_id
+      join documents d on d.id = md.id
+      join storage_locations sl on sl.id = m.storage_location_id
+      left join material_documents om on om.id = md.reversal_of
+      left join documents rd on rd.id = coalesce(om.reference_doc_id, md.reference_doc_id)
+      left join lateral (
+        select x.stock_type, x.storage_location_id from stock_movements x
+        where m.movement_type = 'transfer' and x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.movement_type = 'transfer' and x.quantity = -m.quantity and x.id <> m.id
+        order by abs(x.line_no - m.line_no) limit 1
+      ) p on true
+      left join storage_locations pl on pl.id = p.storage_location_id
+      where m.item_id = ${itemId}
+      order by m.moment desc, m.created_at desc, m.material_doc_id desc, m.line_no desc
+      limit ${limit}`);
+    return res.rows;
+  }
+
+  /** Where each held lot's stock came from: its last inflow (when, the document, the movement, the source lot's batch) */
+  async lastInflows(ctx: Ctx, lots: LotKey[]) {
+    const out = new Map<string, Record<string, string | null>>();
+    for (const l of lots) {
+      const res = await ctx.tx.execute<Record<string, string | null>>(sql`
+        select m.moment, m.movement_type, md.reason, rd.id as ref_id, rd.doc_type as ref_type, rd.number as ref_number, d.number as matdoc_number,
+               (select x.batch from stock_movements x where x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.quantity < 0 order by abs(x.line_no - m.line_no) limit 1) as source_batch
+        from stock_movements m join material_documents md on md.id = m.material_doc_id join documents d on d.id = md.id
+        left join documents rd on rd.id = md.reference_doc_id
+        where m.storage_location_id = ${l.storageLocationId} and m.item_id = ${l.itemId} and m.batch = ${l.batch} and m.stock_type = ${l.stockType} and m.quantity > 0
+        order by m.moment desc, m.created_at desc limit 1`);
+      if (res.rows[0]) out.set(lotIdOf(l), res.rows[0]);
+    }
+    return out;
+  }
+
+  /** Documents by number (the purchase returns holding a lot) */
+  async docIdsByNumber(ctx: Ctx, docType: string, numbers: string[]) {
+    if (!numbers.length) return new Map<string, string>();
+    const res = await ctx.tx.execute<{ id: string; number: string }>(sql`select id, number from documents where doc_type = ${docType} and number in ${numbers}`);
+    return new Map(res.rows.map((r) => [r.number, r.id]));
+  }
+}

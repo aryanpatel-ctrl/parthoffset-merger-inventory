@@ -43,6 +43,10 @@ export const RIGHT_PAIRS: RightPair[] = [
   { platform: 'item_create', current: ['paper_create', 'inkAndChemical_create'], broadens: true, note: 'one item master' },
   { platform: 'item_update', current: ['paper_update', 'paper_delete', 'inkAndChemical_update', 'inkAndChemical_delete'], broadens: true, note: 'one item master; deactivated with _update' },
   ...MASTERS_WITH_STATUS.map((m): RightPair => ({ platform: `${m}_update`, current: [`${m}_update`, `${m}_delete`], broadens: true, note: 'deactivated with _update (docs/masters-compat.md)' })),
+  // A vendor (job work, tooling) is a supplier with the role tooling on the platform (owner decision 2026-10-30)
+  { platform: 'supplier_read', current: ['vendor_read'], note: 'vendors are tooling suppliers (one supplier master)' },
+  { platform: 'supplier_create', current: ['vendor_create'], note: 'vendors are tooling suppliers (one supplier master)' },
+  { platform: 'supplier_update', current: ['vendor_update', 'vendor_delete'], broadens: true, note: 'vendors are tooling suppliers; deactivated with _update' },
   // Sales: the current app's two spellings of the order's rights
   ...['read', 'create', 'update', 'delete'].map((a): RightPair => ({ platform: `orderreceivedreport_${a}`, current: [`orderreceivedreport_${a}`, `orderReceived_${a}`], note: 'both spellings of the current app' })),
   // Inventory
@@ -85,6 +89,13 @@ export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
   notification_read: 'question: the platform opens notifications to anyone signed in (the screens\' /notifications route asks this key)',
   impersonationLog_read: 'question: impersonations are in the user\'s change log (audit_read)',
 };
+
+/**
+ * Rights every role gets when the current app's roles are moved (src/data-move/steps/org-people.ts, docs/data-move-rules.md):
+ * the pickers on forms, open to anyone signed in in the current app. The browser-test server gives them to the roles it
+ * makes from current keys too, as a moved role has them
+ */
+export const EVERY_ROLE_RIGHTS = ['user_pick', 'item_pick', 'supplier_pick'];
 
 const BY_PLATFORM = new Map<string, string[]>();
 for (const p of RIGHT_PAIRS) BY_PLATFORM.set(p.platform, [...new Set([...(BY_PLATFORM.get(p.platform) ?? []), ...p.current])]);

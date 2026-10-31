@@ -217,7 +217,10 @@ describe('purchase orders', () => {
     expect(lowered).toMatchObject({ taxableAmount: 22500, freightCharges: 750, totalAmount: 25950 });
     expect(await mrFigures(mr.id)).toEqual([[0, 2500, 500], [0, 0, 5]]);
 
-    expect(await refusal(send(poId))).toBe('Draft PO needs a delivery date and a mode of transport before it is sent');
+    // The expected delivery comes with it: today plus the longest delivery days of its quote lines, 7 when none (the
+    // current app's deliveryDateFromLeadTimes, lead decision 2026-10-31); the mode of transport is the buyer's
+    expect(po.deliveryDate).toBe(inDays(7));
+    expect(await refusal(send(poId))).toBe('Draft PO needs a mode of transport before it is sent');
     expect(await refusal(update(poId, { modeOfTransport: 'bullock cart' }))).toBe('Mode of transport is one of: road, rail, air, sea, courier, other');
     // What the quote fixed is refused, not quietly ignored (the current app)
     expect(await refusal(update(poId, { paymentTerms: 'net_60' } as never))).toBe('The payment terms of Draft PO come from its RFQ (locked): they can\'t be changed on the PO');
