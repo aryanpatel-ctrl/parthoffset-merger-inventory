@@ -12,7 +12,9 @@ import { WorkflowService } from './workflow.service';
  * own (only the steps they may decide are in it); a decision needs the step's right for the document's company and
  * plant (and its "_own" right on one's own document), checked by the workflow; a document's approval history is read
  * like its change history: by its readers, or with audit_read for the whole tenant, and by whoever may decide an
- * approval of it that is waiting for them (owner decision 2026-10-31), without its read right.
+ * approval of it that is waiting for them (owner decision 2026-10-31), without its read right; whoever decided a step
+ * of one keeps sight of that approval afterwards (owner decision 2026-10-31, SAP: the workflow log is visible to its
+ * participants), that approval only.
  */
 @Controller('admin')
 export class WorkflowController {
@@ -40,11 +42,14 @@ export class WorkflowController {
   }
 
   @Get('approvals/document/:docId')
-  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, or the right to decide an approval of it waiting for you (its current step's right there, its _own on your own document)")
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, the right to decide an approval of it waiting for you (its current step's right there, its _own on your own document), or a step of it you decided (that approval only)")
   async history(@Auth() who: Principal, @Param('docId', ParseUUIDPipe) docId: string) {
     return ok('Approval history', await this.run(who, async (ctx) => {
-      if (!(await this.workflow.waitsFor(ctx, who, docId))) await this.docs.assertHistoryRead(ctx, who, docId, 'see the approvals of');
-      return this.workflow.history(ctx, docId);
+      if (await this.workflow.waitsFor(ctx, who, docId) || await this.docs.mayReadHistory(ctx, who, docId)) return this.workflow.history(ctx, docId);
+      // Not a reader: the approvals in which they decided a step, else refused as a reader would be
+      const mine = await this.workflow.decidedBy(ctx, who, docId);
+      if (!mine.length) await this.docs.assertHistoryRead(ctx, who, docId, 'see the approvals of');
+      return this.workflow.history(ctx, docId, mine);
     }));
   }
 

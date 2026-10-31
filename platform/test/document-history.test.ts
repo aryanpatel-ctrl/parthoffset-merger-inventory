@@ -18,7 +18,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { STATUS_FIGURES } from '../src/modules/dashboard/domain/dashboard-rules';
 import { QR_READERS, QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
+import { ShippingLabelService } from '../src/modules/dispatch/shipping-label.service';
+import { ReorderService } from '../src/modules/inventory/reorder.service';
 import { StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';
+import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
 import { ToolsService } from '../src/modules/masters/tools.service';
@@ -174,14 +177,18 @@ describe("a master's history for its readers (owner decision 2026-10-31)", () =>
     expect([await answer(`/approvals/document/${s.t.local}`, 'sanjay'), await answer(`/approvals/document/${s.t.local}`, 'ishaan')])
       .toEqual([200, [403, 'You do not have the right to see the approvals of this supplier (supplier_read, or audit_read for the whole tenant)']]);
 
-    // Every master has its readers; records that are not masters have none (audit_read only)
+    // Every master has its readers; so do batches, reorder levels and shipping labels (owner decision 2026-10-31, for
+    // their company or plant); other records have none (audit_read only)
     const registry = app.get(DocumentTypeRegistry);
+    expect(['BATCH', 'ITEM_REORDER', 'SHIPPING_LABEL'].map((type) => [type, registry.recordType(type)?.readRights, typeof registry.recordType(type)?.canRead])).toEqual([
+      ['BATCH', ['stock_read'], 'function'], ['ITEM_REORDER', ['stock_read'], 'function'], ['SHIPPING_LABEL', ['shippingLabel_read'], 'function'],
+    ]);
     expect(['ITEM', 'SUPPLIER', 'PAPER_TYPE', 'CATEGORY', 'ORDER_MODE', 'CLIENT', 'PRODUCT', 'MACHINE', 'TOOL', 'PROCESS_OPTION'].map((type) => [type, registry.recordType(type)?.readRights])).toEqual([
       ['ITEM', ['item_read']], ['SUPPLIER', ['supplier_read']], ['PAPER_TYPE', ['paperType_read']], ['CATEGORY', ['category_read']], ['ORDER_MODE', ['orderMode_read']],
       ['CLIENT', ['client_read']], ['PRODUCT', ['product_read']], ['MACHINE', ['machine_read']],
       ['TOOL', ['offsetDie_read', 'embossBlock_read', 'foilsBlock_read']], ['PROCESS_OPTION', ['coating_read', 'lamination_read', 'binding_read', 'pesting_read']],
     ]);
-    expect(['USER', 'ROLE', 'DEPARTMENT', 'DESIGNATION', 'COMPANY', 'PLANT', 'STORAGE_LOCATION', 'SETTING', 'APPROVAL_RULE', 'BATCH', 'REORDER_RULE', 'SHIPPING_LABEL', 'MR']
+    expect(['USER', 'ROLE', 'DEPARTMENT', 'DESIGNATION', 'COMPANY', 'PLANT', 'STORAGE_LOCATION', 'SETTING', 'APPROVAL_RULE', 'MR']
       .filter((type) => registry.recordType(type))).toEqual([]);
 
     // Another company's supplier reader sees nothing of ours (its change documents are not theirs to find)
@@ -196,7 +203,7 @@ describe("a master's history for its readers (owner decision 2026-10-31)", () =>
 });
 
 describe("the Audit Logs screen's view of one document (owner decision 2026-10-31)", () => {
-  test("its readers see everyone's changes on it, by whoever made them; anyone else (another plant, no right) their own; the rest of the log and masters stay their own", async () => {
+  test("its readers see everyone's changes on it, by whoever made them; anyone else (another plant, no right) their own; the rest of the log stays their own", async () => {
     const mr = await s.approvedMr();
     await member('dina', ['deletelogs_read', 'materialRequisition_read'], s.t.ahd);
     await member('vimal', ['deletelogs_read', 'materialRequisition_read'], s.t.vapi);
@@ -222,8 +229,77 @@ describe("the Audit Logs screen's view of one document (owner decision 2026-10-3
     // The rest of the log stays their own
     expect(await rows('/audit/changes?limit=100', 'dina')).toEqual([]);
     expect(await rows(`/audit/changes?docId=${mr.id}`, 'dina')).toEqual([]);
-    // A master is not a business document: on this screen its readers see their own changes (its history: /documents/:id/changes)
-    expect(await rows(`/audit/documents/${s.t.local}`, 'suma')).toEqual([]);
+  });
+
+  test("a master's readers see everyone's changes on the master (owner decision 2026-10-31: client_read for a client …); deletelogs_read is still needed; without the master's right, their own", async () => {
+    await member('suma', ['deletelogs_read', 'supplier_read'], s.t.vapi);
+    await member('dev', ['deletelogs_read'], s.t.ahd);
+    await member('sid', ['supplier_read', 'supplier_update'], null);
+    const rows = async (path: string, name: string) => {
+      const res = await get(path, tokenOf(name));
+      return res.status === 200 ? res.body.data.data.map((r: { action: string; user: { name: string } | null }) => [r.action, r.user?.name ?? null]) : [res.status, res.body.message];
+    };
+    // Sid (no Audit Logs right) changes the supplier: Suma reads his change and its creation, as its history shows them
+    expect((await http().patch(`/admin/suppliers/${s.t.local}`).set('Authorization', `Bearer ${tokenOf('sid')}`).send({ city: 'Gandhinagar' })).status).toBe(200);
+    const history = (await get(`/documents/${s.t.local}/changes`, tokenOf('suma'))).body.data.map((c: { action: string }) => c.action);
+    expect(history).toEqual(['create', 'update']);
+    expect(await rows(`/audit/documents/${s.t.local}`, 'suma')).toEqual([['update', 'sid'], ['create', null]]);
+    expect(await rows(`/audit/documents/${s.t.local}?userId=${s.t.users.sid.id}`, 'suma')).toEqual([['update', 'sid']]);
+    // Someone with the screen's right but not the supplier's: their own changes only, nobody else's by name
+    expect(await rows(`/audit/documents/${s.t.local}`, 'dev')).toEqual([]);
+    expect(await rows(`/audit/documents/${s.t.local}?userId=${s.t.users.sid.id}`, 'dev')).toEqual([403, EVERYONES]);
+    // The master's right without the screen's: the screen stays closed (its history is at /documents/:id/changes)
+    expect(await rows(`/audit/documents/${s.t.local}`, 'sid')).toEqual([403, 'You do not have the right to do this (deletelogs_read)']);
+    // Another master's right is not this one's: an item's history with supplier_read stays their own
+    expect(await rows(`/audit/documents/${s.t.paper}`, 'suma')).toEqual([]);
+    // The rest of the log stays her own
+    expect(await rows('/audit/changes?limit=100', 'suma')).toEqual([]);
+  });
+});
+
+describe('records of a company with readers of their own (owner decision 2026-10-31): batches, reorder levels, shipping labels', () => {
+  test("a batch's history: stock_read for its company, or at a plant where it has a lot; not at another plant, not with another right", async () => {
+    await member('ahdStock', ['stock_read', 'deletelogs_read'], s.t.ahd);
+    await member('vapiStock', ['stock_read', 'deletelogs_read'], s.t.vapi);
+    await member('coStock', ['stock_read'], null);
+    await s.inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'INK-7', quantity: 4, rate: 450, expiryDate: inDays(90) }] }), 'ravi');
+    const [{ id: batchId }] = (await owner.query(`select id from stock_batches where batch = 'INK-7'`)).rows;
+    const history = async (name: string) => {
+      const res = await get(`/documents/${batchId}/changes`, tokenOf(name));
+      return res.status === 200 ? res.body.data.map((c: { action: string }) => c.action) : [res.status, res.body.message];
+    };
+    expect([await history('ahdStock'), await history('coStock'), await history('anil')]).toEqual([['create'], ['create'], ['create']]);
+    const refused = [403, 'You do not have the right to see the change history of this batch for its company / plant (stock_read, or audit_read for the whole tenant)'];
+    // Vapi holds none of it; an MR approver at Ahmedabad has no stock right; an auditor for one plant only is not the whole tenant's
+    expect([await history('vapiStock'), await history('meena'), await history('pallavi')]).toEqual([refused, refused, refused]);
+    // Ravi posted it (stock_read at Ahmedabad): he reads it as its plant's stock reader
+    expect(await history('ravi')).toEqual(['create']);
+    // Its approvals (none) open the same way, and on the Audit Logs screen its readers see everyone's changes on it
+    expect([await answer(`/approvals/document/${batchId}`, 'ahdStock'), await answer(`/approvals/document/${batchId}`, 'vapiStock')])
+      .toEqual([200, [403, 'You do not have the right to see the approvals of this batch for its company / plant (stock_read, or audit_read for the whole tenant)']]);
+    const audit = async (name: string) => (await get(`/audit/documents/${batchId}`, tokenOf(name))).body.data.data.map((r: { action: string }) => r.action);
+    expect([await audit('ahdStock'), await audit('vapiStock')]).toEqual([['create'], []]);
+  });
+
+  test("a reorder level's: stock_read anywhere in its company (a level is the whole company's); a shipping label's: shippingLabel_read for its company and plant", async () => {
+    await member('vapiStock', ['stock_read'], s.t.vapi);
+    await member('lena', ['shippingLabel_read', 'shippingLabel_create'], s.t.ahd);
+    await member('vapiLabels', ['shippingLabel_read'], s.t.vapi);
+    // A reorder level is set for the whole company: by someone who holds stock_update for it
+    await member('stocker', ['stock_read', 'stock_update'], null);
+    const rule = await s.inT(async (ctx) => app.get(ReorderService).createRule(ctx, await s.who('stocker'), { companyId: s.t.companyId, itemId: s.t.ink, reorderLevel: 10, reorderQty: 20, leadTimeDays: 3 }), 'stocker');
+    const label = await s.inT((ctx) => app.get(ShippingLabelService).create(ctx, { plantId: s.t.ahd, companyName: 'Delta Labs Ltd', senderCompanyName: 'Acme Cartons', productName: 'Delta 10 carton', packing: 'Loose', quantity: 1200, totalBoxes: 3, shippingAddress: 'Mumbai Central', billingAddress: 'Naroda GIDC, Ahmedabad' }), 'lena');
+    const history = async (id: string, name: string) => {
+      const res = await get(`/documents/${id}/changes`, tokenOf(name));
+      return res.status === 200 ? res.body.data.map((c: { action: string }) => c.action) : [res.status, res.body.message];
+    };
+    // The reorder level: its company's stock readers at either plant
+    expect([await history(rule.id, 'stocker'), await history(rule.id, 'vapiStock'), await history(rule.id, 'ravi'), await history(rule.id, 'anil')]).toEqual([['create'], ['create'], ['create'], ['create']]);
+    expect(await history(rule.id, 'lena')).toEqual([403, 'You do not have the right to see the change history of this reorder level for its company / plant (stock_read, or audit_read for the whole tenant)']);
+    // The shipping label: its plant's label readers only
+    expect([await history(label.id, 'lena'), await history(label.id, 'anil')]).toEqual([['create'], ['create']]);
+    const noLabel = [403, 'You do not have the right to see the change history of this shipping label for its company / plant (shippingLabel_read, or audit_read for the whole tenant)'];
+    expect([await history(label.id, 'vapiLabels'), await history(label.id, 'stocker')]).toEqual([noLabel, noLabel]);
   });
 });
 
@@ -294,9 +370,35 @@ describe('an approval seen by whoever may decide it (owner decision 2026-10-31)'
     const own = await raise('sejal');
     expect(await answer(`/approvals/document/${own.id}`, 'sejal')).toEqual(refused('the approvals of', own.number));
     expect(await answer(`/approvals/document/${own.id}`, 'aditi')).toBe(200);
-    // Decided: it no longer waits for her
+    // Decided: it no longer waits for her, but she keeps sight of the approval she decided (owner decision 2026-10-31,
+    // SAP: the workflow log is visible to its participants); its history still needs its read right
     await s.inT(async (ctx) => adjustments.decide(ctx, await s.who('aditi'), adj.id, 'approve'), 'aditi');
-    expect(await answer(`/approvals/document/${adj.id}`, 'aditi')).toEqual(refused('the approvals of', adj.number));
-    expect((await get(`/approvals/document/${adj.id}`, tokenOf('maker'))).body.data.map((r: { status: string }) => r.status)).toEqual(['approved']);
+    const after = await get(`/approvals/document/${adj.id}`, tokenOf('aditi'));
+    expect([after.status, after.body.data]).toEqual([200, (await get(`/approvals/document/${adj.id}`, tokenOf('maker'))).body.data]);
+    expect(after.body.data.map((r: { status: string; decisions: { userId: string; decision: string }[] }) => [r.status, r.decisions.map((d) => [d.userId, d.decision])]))
+      .toEqual([['approved', [[s.t.users.aditi.id, 'approve']]]]);
+    expect(await answer(`/documents/${adj.id}/changes`, 'aditi')).toEqual(refused('the change history of', adj.number));
+    // Nobody else gains it: an approver who took no part, at another plant, or someone without a right
+    expect(await answer(`/approvals/document/${adj.id}`, 'vinod')).toEqual(refused('the approvals of', adj.number));
+    expect(await answer(`/approvals/document/${adj.id}`, 'ravi')).toEqual(refused('the approvals of', adj.number));
+  });
+
+  test('a past decider sees only the approval they took part in, not a later one decided by others; while one waits for them, all of them', async () => {
+    await member('maker', ['stockAdjustment_create', 'stockAdjustment_update', 'stockAdjustment_read'], s.t.ahd);
+    await member('aditi', ['stockAdjustment_approve'], s.t.ahd);
+    await member('bhavin', ['stockAdjustment_approve'], s.t.ahd);
+    const adjustments = app.get(StockAdjustmentService);
+    const adj = await s.inT(async (ctx) => adjustments.create(ctx, { plantId: s.t.ahd, reasonCode: 'damaged', adjustmentType: 'correction', reasonText: 'found in the store', lines: [{ itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: 2, rate: 450 }] }, await s.who('maker')), 'maker');
+    await s.inT(async (ctx) => adjustments.submit(ctx, adj.id, await s.who('maker')), 'maker');
+    await s.inT(async (ctx) => adjustments.decide(ctx, await s.who('aditi'), adj.id, 'reject', 'count it again'), 'aditi');
+    // Sent again after the rejection: a new approval, waiting for both approvers; Aditi sees every approval meanwhile
+    await s.inT(async (ctx) => adjustments.submit(ctx, adj.id, await s.who('maker')), 'maker');
+    const statuses = async (name: string) => (await get(`/approvals/document/${adj.id}`, tokenOf(name))).body.data.map((r: { status: string }) => r.status);
+    expect([await statuses('aditi'), await statuses('bhavin'), await statuses('maker')]).toEqual([['pending', 'rejected'], ['pending', 'rejected'], ['pending', 'rejected']]);
+    // Bhavin decides the new one: Aditi took no part in it, so she sees only the one she rejected; Bhavin his
+    await s.inT(async (ctx) => adjustments.decide(ctx, await s.who('bhavin'), adj.id, 'approve'), 'bhavin');
+    expect([await statuses('aditi'), await statuses('bhavin'), await statuses('maker')]).toEqual([['rejected'], ['approved'], ['approved', 'rejected']]);
+    const mine = (await get(`/approvals/document/${adj.id}`, tokenOf('aditi'))).body.data[0];
+    expect([mine.status, mine.decisions.map((d: { decision: string; comment: string }) => [d.decision, d.comment])]).toEqual(['rejected', [['reject', 'count it again']]]);
   });
 });

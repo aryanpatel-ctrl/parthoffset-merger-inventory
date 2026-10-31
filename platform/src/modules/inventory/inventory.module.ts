@@ -1,5 +1,7 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { ALL, can } from '../../core/authz/authz';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { SettingsService } from '../../core/settings/settings.service';
 import { defineLifecycle } from '../../core/documents/lifecycle';
@@ -11,7 +13,7 @@ import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { ProjectedStockService } from './projected-stock.service';
 import { ReorderController } from './reorder.controller';
-import { ReorderService } from './reorder.service';
+import { REORDER_RULE, ReorderService, STOCK_READ } from './reorder.service';
 import { QT, RFQ, RfqService } from './rfq.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
@@ -21,7 +23,7 @@ import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.se
 import { PoController, QuotationReviewController } from './purchasing.controller';
 import { QR, QuotationReviewService } from './quotation-review.service';
 import { ReservationService } from './reservation.service';
-import { BatchService } from './batch.service';
+import { BATCH, BatchService } from './batch.service';
 import { BatchQualityService } from './batch-quality.service';
 import { ADJ, STOCK_ADJUSTMENT_APPROVE, StockAdjustmentService } from './stock-adjustment.service';
 import { AUD, StockCountService } from './stock-count.service';
@@ -253,6 +255,29 @@ export class InventoryModule implements OnModuleInit {
       readRights: ['debitNote_read'],
       numberPattern: 'DN-{YYYY}-{####}',
       lifecycle: defineLifecycle({ initial: 'raised', closed: ['settled'], actions: { settle: { from: ['raised'], to: 'settled', label: 'settle' } } }),
+    });
+    // Records of a company with readers of their own (owner decision 2026-10-31): their history (GET
+    // /admin/documents/:id/changes, the Audit Logs' GET /admin/audit/documents/:id) for whoever reads them on their own
+    // screens. A batch: stock_read for its company, or at a plant where it has a lot (stock there now or before, as
+    // GET /admin/stock/batches/:id finds it); a reorder level, for the whole company: stock_read anywhere in it
+    this.types.registerRecord({
+      type: BATCH, label: 'Batch', readRights: [STOCK_READ],
+      canRead: async (ctx, who, id) => {
+        const res = await ctx.tx.execute<{ company_id: string; plant_ids: string[] }>(sql`
+          select b.company_id, array(select distinct sb.plant_id from stock_balances sb where sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch) as plant_ids
+          from stock_batches b where b.id = ${id}`);
+        const batch = res.rows[0];
+        return !!batch && (can(who, STOCK_READ, { companyId: batch.company_id })
+          || batch.plant_ids.some((plantId) => can(who, STOCK_READ, { companyId: batch.company_id, plantId })));
+      },
+    });
+    this.types.registerRecord({
+      type: REORDER_RULE, label: 'Reorder level', readRights: [STOCK_READ],
+      canRead: async (ctx, who, id) => {
+        const res = await ctx.tx.execute<{ company_id: string }>(sql`select company_id from item_reorder_rules where id = ${id}`);
+        const companyId = res.rows[0]?.company_id;
+        return !!companyId && who.grants.some((g) => (g.permission === STOCK_READ || g.permission === ALL) && (!g.companyId || g.companyId === companyId));
+      },
     });
   }
 }

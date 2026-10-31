@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Ctx } from '../../db/db.service';
+import type { Principal } from '../authz/authz';
 import { DomainError } from '../domain-error';
 import { validatePattern } from '../numbering/pattern';
 import { ApprovalStep, validateSteps } from '../workflow/rules';
@@ -40,17 +41,24 @@ export interface DocumentType {
 /**
  * A record that is not a business document but has a change history of its own and readers of its own: a master
  * (owner decision 2026-10-31: a master record's readers see its history, a client with client_read). Masters belong to
- * the whole tenant, so their read rights count wherever they are held, as on the masters' own screens.
+ * the whole tenant, so their read rights count wherever they are held, as on the masters' own screens. A record that
+ * belongs to a company or plant (a batch, a reorder level, a shipping label: owner decision 2026-10-31) says who reads
+ * it there (canRead), as its own screen checks.
  */
 export interface RecordType {
   /** The doc_type its change documents carry: 'ITEM', 'SUPPLIER' … */
   type: string;
   /** "Item": "see the change history of this item" */
   label: string;
-  /** The rights that read a record of this type: its screen's read right (any one of them, held anywhere) */
+  /** The rights that read a record of this type: its screen's read right (any one of them, held anywhere unless canRead says where) */
   readRights: string[];
   /** For a type whose right depends on the record (a tool: its kind's own right): the rights of this one record */
   readRightsOf?: (ctx: Ctx, id: string) => Promise<string[]>;
+  /**
+   * For a record of a company or plant: may this user read this one, as its own screen checks (its read right for the
+   * record's company or plant). Omitted: one of the read rights held anywhere
+   */
+  canRead?: (ctx: Ctx, who: Pick<Principal, 'grants'>, id: string) => Promise<boolean>;
 }
 
 @Injectable()

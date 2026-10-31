@@ -35,7 +35,8 @@ export class UsersController {
 
   /**
    * The names of the tenant's active users, for the user pickers on forms (PO, process steps …): id, name and user name
-   * only; ?right=artWork_update: only those who hold that right somewhere (the designers), an unknown right refused
+   * only; ?right=artWork_update: only those given that right somewhere by a role or as their own (the designers; the
+   * Super Admin role's every right does not count, owner decision 2026-10-31), an unknown right refused
    */
   @Get('pick')
   @RequirePermission('user_pick')

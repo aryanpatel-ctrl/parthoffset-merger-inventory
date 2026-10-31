@@ -133,6 +133,9 @@ beforeEach(async () => {
     ['plates', await role('Plate maker', crud('printingPlate')), made.ahd],
     ['designer', await role('Die designer', ['dieDrawing_create', 'dieDrawing_read', 'dieDrawing_update']), made.ahd],
     ['planner', await role('Planner', ['jobSheetPreparation_read', 'jobcardgenerate_read']), made.ahd],
+    // The auditors: audit_read for the whole tenant, and for one plant only
+    ['auditor', await role('Auditor', ['audit_read']), null],
+    ['plantAuditor', await role('Plant auditor', ['audit_read']), made.ahd],
   ];
   const users: Record<string, { id: string; token: string }> = {};
   for (const [name, roleId, plantId] of assignments) {
@@ -555,7 +558,19 @@ describe('API and rights', () => {
     expect((await http().get(`/admin/process-steps/by-sheet/${sheet.id}`).set(as('planner'))).body.data.steps).toHaveLength(2);
     expect((await http().get(`/admin/process-steps/by-sheet/${vapiSheet.id}`).set(as('planner'))).status).toBe(403);
     expect((await http().get(`/admin/process-steps/${dieId}`).set(as('planner'))).status).toBe(403);
-    expect((await http().get(`/admin/process-steps/${dieId}/flow`).set(as('designer'))).body.data.map((f: { docType: string; relation: string; depth: number }) => [f.docType, f.relation, f.depth])).toContainEqual(['JS', 'processed_as', -1]);
+    const dieFlow = await http().get(`/admin/process-steps/${dieId}/flow`).set(as('designer'));
+    expect(dieFlow.body.data.map((f: { docType: string; relation: string; depth: number }) => [f.docType, f.relation, f.depth])).toContainEqual(['JS', 'processed_as', -1]);
+    // audit_read for the whole tenant opens a step's own flow route too, as the core's (owner decision 2026-10-31); for
+    // one plant only it does not, nor the planner's sheet rights; a step that is not there: not found
+    const audited = await http().get(`/admin/process-steps/${dieId}/flow`).set(as('auditor'));
+    expect([audited.status, audited.body.data]).toEqual([200, dieFlow.body.data]);
+    expect((await http().get(`/admin/process-steps/${id}/flow`).set(as('auditor'))).status).toBe(200);
+    const notWhole = await http().get(`/admin/process-steps/${dieId}/flow`).set(as('plantAuditor'));
+    expect([notWhole.status, notWhole.body.message]).toEqual([403, expect.stringMatching(/^You do not have the right to work on PS-\d{4}-\d{4} for this company \/ plant \(dieDrawing_read\)$/)]);
+    expect((await http().get(`/admin/process-steps/${dieId}/flow`).set(as('planner'))).status).toBe(403);
+    expect((await http().get('/admin/process-steps/7b0e2f0c-1111-4222-8333-944455556666/flow').set(as('auditor'))).body).toEqual({ status: false, message: 'Process step not found' });
+    // The auditor reads only the flow: not the step itself, nor the list
+    expect((await http().get(`/admin/process-steps/${dieId}`).set(as('auditor'))).status).toBe(403);
     // A step's change history and flow in the core: its own kind's readers only (a die drawing's designer, not the plate's)
     const plateNo = made.body.data.steps[0].number;
     const history = await http().get(`/admin/documents/${dieId}/changes`).set(as('designer'));

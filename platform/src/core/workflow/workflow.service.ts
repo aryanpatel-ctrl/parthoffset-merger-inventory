@@ -160,9 +160,21 @@ export class WorkflowService {
     return pending.some((p) => this.mayDecide(actor, p, decidedByMe));
   }
 
-  /** A document's approvals (newest first) with every decision */
-  async history(ctx: Ctx, docId: string) {
-    const requests = await ctx.tx.select().from(approvalRequests).where(eq(approvalRequests.docId, docId)).orderBy(sql`${approvalRequests.createdAt} desc`);
+  /**
+   * The approvals of this document in which this user decided a step (owner decision 2026-10-31, SAP: a workflow's log
+   * stays visible to those who took part in it): their ids, newest first; none when they decided nothing on it
+   */
+  async decidedBy(ctx: Ctx, actor: Pick<Principal, 'userId'>, docId: string): Promise<string[]> {
+    const rows = await ctx.tx.selectDistinct({ requestId: approvalRequests.id, at: approvalRequests.createdAt }).from(approvalRequests)
+      .innerJoin(approvalDecisions, eq(approvalDecisions.requestId, approvalRequests.id))
+      .where(and(eq(approvalRequests.docId, docId), eq(approvalDecisions.userId, actor.userId))).orderBy(sql`${approvalRequests.createdAt} desc`);
+    return rows.map((r) => r.requestId);
+  }
+
+  /** A document's approvals (newest first) with every decision; `only`: just these approvals of it */
+  async history(ctx: Ctx, docId: string, only?: string[]) {
+    const requests = await ctx.tx.select().from(approvalRequests)
+      .where(and(eq(approvalRequests.docId, docId), only ? (only.length ? inArray(approvalRequests.id, only) : sql`false`) : undefined)).orderBy(sql`${approvalRequests.createdAt} desc`);
     const decisions = requests.length ? await ctx.tx.select().from(approvalDecisions).where(inArray(approvalDecisions.requestId, requests.map((r) => r.id))).orderBy(asc(approvalDecisions.at)) : [];
     return requests.map((r) => ({
       requestId: r.id, status: r.status, amount: num(r.amount), steps: r.steps, currentStep: r.currentStep, submittedBy: r.submittedBy, submittedAt: r.createdAt, decidedAt: r.decidedAt,

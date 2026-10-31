@@ -11,9 +11,9 @@ import { AUDIT_READ, AuditScope, auditScope, DELETELOGS_READ, EVERYONES, WHOLE_L
 /**
  * Who changed what (the current app's Audit Logs screen, /admin/audit-logs), read only. Every route needs
  * deletelogs_read, that screen's right: with it you read your own changes; everyone's need audit_read for the whole
- * tenant as well (never a role's name), except on one document: its readers see everyone's changes on it (owner
- * decision 2026-10-31, as its history, GET /admin/documents/:id/changes). The counts are the whole log's: audit_read
- * for the whole tenant.
+ * tenant as well (never a role's name), except on one document or record: its readers see everyone's changes on it
+ * (owner decisions 2026-10-31, as its history, GET /admin/documents/:id/changes: a document's, a master's, a batch's
+ * …). The counts are the whole log's: audit_read for the whole tenant.
  */
 @Controller('admin/audit')
 export class AuditController {
@@ -57,14 +57,16 @@ export class AuditController {
 
   /**
    * One document's or record's changes, with who made them (the current app's document history). A business
-   * document's readers (its type's read rights for its company and plant) see everyone's changes on it; anyone else
-   * their own, unless they hold audit_read for the whole tenant
+   * document's readers (its type's read rights for its company and plant) see everyone's changes on it, and so do a
+   * master's readers on the master (its read right: client_read for a client …) and a registered record's on it (a
+   * batch's or reorder level's stock_read, a shipping label's shippingLabel_read, for its company or plant; owner
+   * decisions 2026-10-31); anyone else their own, unless they hold audit_read for the whole tenant
    */
   @Get('documents/:id')
   @RequirePermission(DELETELOGS_READ)
   async byDocument(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: ChangeQuery) {
     return ok('Changes of the document', await this.run(who, async (ctx) => {
-      const scope: AuditScope = auditScope(who) === 'all' || await this.docs.readsDocument(ctx, who, id) ? 'all' : 'own';
+      const scope: AuditScope = auditScope(who) === 'all' || await this.docs.readsHistory(ctx, who, id) ? 'all' : 'own';
       this.assertMayAskFor(who, query?.userId, scope);
       return this.views.list(ctx, scope, { ...query, docId: id });
     }));

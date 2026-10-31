@@ -77,12 +77,13 @@ export class CoreController {
    * Who changed what on a document or record, when and why (SAP: the change documents, from the document's display).
    * A business document's readers read its history (its type's read rights for its company and plant, owner decision
    * 2026-10-30: a reader of an MR sees the MR's history, not one of another plant); a master's readers its own (its
-   * screen's read right, held anywhere: a client's with client_read, owner decision 2026-10-31); audit_read for the
-   * whole tenant reads every record's, a user's or a role's too (they have no readers of their own here). The Audit
-   * Logs screen's view of one document: GET /admin/audit/documents/:id (deletelogs_read).
+   * screen's read right, held anywhere: a client's with client_read, owner decision 2026-10-31); a batch's and a
+   * reorder level's stock_read, a shipping label's shippingLabel_read, for its company or plant (owner decision
+   * 2026-10-31); audit_read for the whole tenant reads every record's, a user's or a role's too (they have no readers
+   * of their own here). The Audit Logs screen's view of one document: GET /admin/audit/documents/:id (deletelogs_read).
    */
   @Get('documents/:id/changes')
-  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), a master's read right (registerRecord), or audit_read for the whole tenant")
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), a master's or record's read right (registerRecord: a batch's stock_read there …), or audit_read for the whole tenant")
   async changes(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Change history', await this.run(who, async (ctx) => {
       await this.docs.assertHistoryRead(ctx, who, id, 'see the change history of');

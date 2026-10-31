@@ -123,17 +123,19 @@ describe('who may call each route', () => {
   test("a record's change history: the document's or master's readers, or audit_read for the whole tenant; its flow and approvals: theirs too; settings, the user pickers and a quotation review: their rights", () => {
     const core = routesOf('core/core.controller.ts');
     expect(core.find((r) => r.route === "Get('documents/:id/changes')")?.access).toEqual([
-      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), a master\'s read right (registerRecord), or audit_read for the whole tenant")',
+      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), a master\'s or record\'s read right (registerRecord: a batch\'s stock_read there …), or audit_read for the whole tenant")',
     ]);
     expect(core.find((r) => r.route === "Get('documents/:id/flow')")?.access).toEqual([
       'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")',
     ]);
     expect(routesOf('core/workflow/workflow.controller.ts').find((r) => r.route === "Get('approvals/document/:docId')")?.access).toEqual([
-      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, or the right to decide an approval of it waiting for you (its current step\'s right there, its _own on your own document)")',
+      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, the right to decide an approval of it waiting for you (its current step\'s right there, its _own on your own document), or a step of it you decided (that approval only)")',
     ]);
     expect(core.find((r) => r.route === "Get('settings/:key')")?.access).toEqual(["RequirePermission('settings_read')"]);
     expect(routesOf('modules/inventory/purchasing.controller.ts').find((r) => r.route === "Get(':id')")?.access).toEqual(['RequirePermission(QR_READERS)']);
     expect(routesOf('modules/inventory/reorder.controller.ts').find((r) => r.route === "Get('projected')")?.access).toEqual(['RequirePermission(PROJECTED_READERS)']);
     expect(routesOf('modules/users/users.controller.ts').find((r) => r.route === "Get('pick')")?.access).toEqual(["RequirePermission('user_pick')"]);
+    // A process step's own flow route: its kind's right, or audit_read for the whole tenant (owner decision 2026-10-31)
+    expect(routesOf('modules/process-steps/process-steps.controller.ts').find((r) => r.route === "Get(':id/flow')")?.access).toEqual(['RightInService(`${KIND_RIGHT}, or audit_read for the whole tenant`)']);
   });
 });
