@@ -1,0 +1,154 @@
+import path from 'node:path';
+import { MongoClient } from 'mongodb';
+import { Client } from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { compatId, MoveStopped } from '../../src/data-move/core';
+import { reconcile } from '../../src/data-move/reconcile';
+import { runMove } from '../../src/data-move/run';
+import { TEST_CONFIG } from './config';
+import { createTestDatabase } from './pg';
+
+/**
+ * The data move end to end, on data the current app made itself: the current app (backend/, on an in-memory MongoDB)
+ * runs every parity scenario and the data move's own; each scenario's database is moved into a throwaway local
+ * PostgreSQL (dry run, apply, apply again), and the reconciliation must find no difference. Then the refusals.
+ * Never a real database: the in-memory MongoDB and a local *_test PostgreSQL only.
+ */
+const OLD_PORT = Number(process.env.DATA_MOVE_OLD_PORT || 4790);
+/** Snapshots that stop on purpose: the current app's own data defects, named by the rule that stops them */
+const EXPECTED_STOPS: Record<string, string[]> = {
+  'orderFlow/07-update-quantity-batches': ['orderflow.figures'],
+  'orderFlow/09-revoke-two-cards': ['jobcards.one_open'],
+};
+
+let old: { mongo: { uri: string }; stop: () => Promise<void> };
+let runs: { id: string; snapshot: string; error: string | null; failedChecks: string[] }[] = [];
+let pg: Awaited<ReturnType<typeof createTestDatabase>>;
+const opts = (db: string, apply: boolean, confirm = db) => ({ mongoUri: old.mongo.uri, mongoDb: db, confirmSource: confirm, apply, databaseUrl: pg.databaseUrl, config: { ...TEST_CONFIG, goLive: new Date() } });
+
+const count = async (sql: string) => {
+  const c = new Client({ connectionString: pg.ownerUrl });
+  await c.connect();
+  try { return Number((await c.query(sql)).rows[0].n); } finally { await c.end(); }
+};
+
+/** A copy of a snapshot with one change, for the refusals */
+const variant = async (from: string, to: string, change: (db: ReturnType<MongoClient['db']>) => Promise<void>) => {
+  const client = await MongoClient.connect(old.mongo.uri);
+  try {
+    const src = client.db(from); const dst = client.db(to);
+    await dst.dropDatabase();
+    for (const { name } of await src.listCollections({}, { nameOnly: true }).toArray()) {
+      const rows = await src.collection(name).find({}).toArray();
+      if (rows.length) await dst.collection(name).insertMany(rows);
+    }
+    await change(dst);
+  } finally { await client.close(); }
+};
+
+beforeAll(async () => {
+  const kit = await import(path.join(__dirname, 'old-app', 'scenarios.mjs'));
+  old = await kit.startOldApp({ port: OLD_PORT });
+  if (!/^mongodb:\/\/127\.0\.0\.1:/.test(old.mongo.uri)) throw new Error('The tests read the in-memory MongoDB only');
+  runs = await kit.runScenarios(old);
+  pg = await createTestDatabase('dmtest');
+});
+
+afterAll(async () => {
+  await old?.stop();
+  await pg?.drop();
+});
+
+describe('data move: every scenario of the current app, moved and reconciled', () => {
+  it('the current app ran every scenario', () => {
+    expect(runs.length).toBeGreaterThanOrEqual(20);
+    expect(runs.filter((r) => r.error || r.failedChecks.length)).toEqual([]);
+  });
+
+  it('each scenario: dry run (nothing stays), apply, reconcile, apply again (nothing new), reconcile again', async () => {
+    const results: Record<string, string> = {};
+    for (const run of runs) {
+      await pg.truncate();
+      const stops = EXPECTED_STOPS[run.id];
+      if (stops) {
+        const e = await runMove(opts(run.snapshot, false)).catch((x) => x);
+        expect(e, run.id).toBeInstanceOf(MoveStopped);
+        expect((e as MoveStopped).stops.map((s) => s.rule).sort(), run.id).toEqual(stops);
+        results[run.id] = `stops: ${stops.join(', ')}`;
+        continue;
+      }
+      await runMove(opts(run.snapshot, false));
+      expect(await count('select count(*) as n from documents'), `${run.id}: the dry run leaves nothing`).toBe(0);
+      const first = await runMove(opts(run.snapshot, true));
+      const rec = await reconcile({ ...opts(run.snapshot, true), onlyChecks: undefined });
+      expect(rec.differences, run.id).toEqual([]);
+      const second = await runMove(opts(run.snapshot, true));
+      const added = second.written.flatMap((w) => Object.entries(w.tables).filter(([, t]) => t.inserted > 0).map(([n, t]) => `${w.type}.${n}: ${t.inserted}`));
+      expect(added, `${run.id}: a second run writes nothing`).toEqual([]);
+      expect((await reconcile(opts(run.snapshot, true))).differences, run.id).toEqual([]);
+      results[run.id] = `moved: ${first.plans.reduce((t, p) => t + p.read, 0)} records read`;
+    }
+    expect(Object.keys(results).length).toBe(runs.length);
+  });
+
+  it("a moved document's id on the screens (the compatibility layer's _id) is its old MongoDB _id", async () => {
+    const run = runs.find((r) => r.id === 'inventory/08-purchase-return')!;
+    await pg.truncate();
+    await runMove(opts(run.snapshot, true));
+    const client = await MongoClient.connect(old.mongo.uri);
+    try {
+      const mr = await client.db(run.snapshot).collection('materialrequisitions').findOne({});
+      const c = new Client({ connectionString: pg.ownerUrl });
+      await c.connect();
+      try {
+        const rows = (await c.query(`select id from documents where doc_type = 'MR' and number = $1`, [mr!.requisitionNo])).rows;
+        expect(rows.length).toBe(1);
+        expect(compatId(rows[0].id)).toBe(String(mr!._id));
+        const line = (await c.query(`select id from mr_lines where mr_id = $1 order by line_no limit 1`, [rows[0].id])).rows[0];
+        expect(compatId(line.id)).toBe(String(mr!.items[0]._id));
+      } finally { await c.end(); }
+    } finally { await client.close(); }
+  });
+});
+
+describe('data move: refusals', () => {
+  it('refuses unless --mongo-db is the same as --confirm-source, and reads nothing', async () => {
+    await expect(runMove(opts('dm_08_inventory_08_purchase_return', true, 'dm_08_inventory_08_purchase_retur'))).rejects.toThrow(/must be the same as --confirm-source/);
+  });
+
+  it('a status no rule maps stops the move, naming the document, and nothing is written', async () => {
+    await pg.truncate();
+    await variant('dm_08_inventory_08_purchase_return', 'dm_refuse_status', async (db) => {
+      await db.collection('materialrequisitions').updateOne({ requisitionNo: 'MR-2026-0001' }, { $set: { mrStatus: 'on_ice' } });
+    });
+    const e = await runMove(opts('dm_refuse_status', true)).catch((x) => x);
+    expect(e).toBeInstanceOf(MoveStopped);
+    expect((e as MoveStopped).stops).toEqual([expect.objectContaining({ rule: 'mr.status', what: expect.stringMatching(/^MR MR-2026-0001 .*status "on_ice" has no platform status/) })]);
+    expect(await count('select count(*) as n from tenants')).toBe(0);
+  });
+
+  it('an MR department the current app does not have stops the move, naming the MR', async () => {
+    await pg.truncate();
+    await variant('dm_08_inventory_08_purchase_return', 'dm_refuse_department', async (db) => {
+      await db.collection('materialrequisitions').updateOne({ requisitionNo: 'MR-2026-0001' }, { $set: { requestingDepartment: 'Accounts' } });
+    });
+    const e = await runMove(opts('dm_refuse_department', false)).catch((x) => x);
+    expect(e).toBeInstanceOf(MoveStopped);
+    expect((e as MoveStopped).stops).toEqual([expect.objectContaining({ rule: 'mr.department', what: expect.stringContaining('MR MR-2026-0001') })]);
+    expect((e as MoveStopped).stops[0].what).toContain('"Accounts"');
+  });
+
+  it('a target tenant that holds records the move did not write is refused', async () => {
+    await pg.truncate();
+    await runMove(opts('dm_08_inventory_08_purchase_return', true));
+    const c = new Client({ connectionString: pg.ownerUrl });
+    await c.connect();
+    try {
+      const t = (await c.query(`select id from tenants where code = 'parth'`)).rows[0].id;
+      await c.query(`insert into departments (tenant_id, name) values ($1, 'Made on the platform')`, [t]);
+    } finally { await c.end(); }
+    const e = await runMove(opts('dm_08_inventory_08_purchase_return', true)).catch((x) => x);
+    expect(e).toBeInstanceOf(MoveStopped);
+    expect((e as MoveStopped).stops.map((s) => s.rule)).toEqual(['move.fresh_tenant']);
+  });
+});
