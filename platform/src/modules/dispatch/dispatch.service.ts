@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { oneOf, statusesOf } from '../../common/list-filters';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -462,14 +463,17 @@ export class DispatchService {
     };
   }
 
-  /** Dispatches of the caller's plants, newest first; searched by number, challan, client, PO, vehicle, transporter, LR */
+  /**
+   * Dispatches of the caller's plants, newest first; searched by number, challan, client, PO, vehicle, transporter, LR;
+   * status: one or several (comma-separated: draft,dispatched is every one not cancelled), all or none: every status
+   */
   async list(ctx: Ctx, query: { q?: string; status?: string; clientId?: string; page?: string; limit?: string }, scope: Scope) {
     const paging = parsePaging(query);
     if (scope !== 'all' && !scope.companyIds.length && !scope.plantIds.length) return paged([], 0, paging);
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const where = and(
       scopeSql(scope),
-      query.status && query.status !== 'all' ? eq(documents.status, query.status) : undefined,
+      oneOf(documents.status, statusesOf(query.status)),
       query.clientId ? eq(dispatches.clientId, idOf(query.clientId, 'client')) : undefined,
       q ? or(ilike(documents.number, `%${q}%`), ilike(dispatches.challanNo, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(dispatches.poNo, `%${q}%`),
         ilike(dispatches.vehicleNo, `%${q}%`), ilike(dispatches.transporter, `%${q}%`), ilike(dispatches.lrDocketNo, `%${q}%`)) : undefined,

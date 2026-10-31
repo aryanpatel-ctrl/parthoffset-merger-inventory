@@ -60,8 +60,11 @@ type RowValue = {
 /** The Job Sheet list's tabs for its counts: its statuses (the Job Sheet report's pending / completed / deleted) */
 export const JOB_SHEET_TABS = ['pending', 'complete', 'cancelled'] as const;
 
-/** The Job Sheet list's filters (the current app's Job Sheet report's) */
-export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string };
+/**
+ * The Job Sheet list's filters (the current app's Job Sheet report's): its orders' category and paper type too (the
+ * Job Sheet screen's Category filter: a sheet with an order of that category / paper type)
+ */
+export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string; categoryId?: string; paperTypeId?: string };
 
 /**
  * Job Sheets (doc type JS, JS-{YYYY}-{####}): the production plan that puts one or more artworks (orders, through
@@ -512,12 +515,16 @@ export class JobSheetService {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const orderIds = idsOf(query.orderId, 'order');
     const artworkIds = idsOf(query.artworkId, 'ArtWork');
+    const categoryIds = idsOf(query.categoryId, 'category');
+    const paperTypeIds = idsOf(query.paperTypeId, 'paper type');
     return and(
       inScope(scope, jobSheets.companyId, jobSheets.plantId),
       oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
       oneOf(jobSheets.plantId, idsOf(query.plantId, 'plant')),
       orderIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.order_id in ${orderIds})` : undefined,
       artworkIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.artwork_id in ${artworkIds})` : undefined,
+      categoryIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${jobSheets.id} and o.category_id in ${categoryIds})` : undefined,
+      paperTypeIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${jobSheets.id} and o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
     );

@@ -68,6 +68,20 @@ const DERIVED: Record<string, string[]> = {
   'modules/inventory/mr.controller.ts: MR_READERS': MR_READERS,
   // An MR line's earlier quotes: any one of the buyers' rights, as the current app
   'modules/inventory/rfq.controller.ts: EARLIER_QUOTE_READERS': EARLIER_QUOTE_READERS,
+  // The current screens' masters (src/compat/orders): each master's own create / read / update right (paper types,
+  // categories, order modes, clients, products, machines, a production option kind's, a tool kind's)
+  'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_read`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['read']), ...optionRights, ...toolRights],
+  'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_create`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['create']), ...optionRights, ...toolRights],
+  'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_update`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['update']), ...optionRights, ...toolRights],
+  // The current screens' process steps: the step kind's own rights (printingPlate_read, dieDrawing_delete …)
+  'compat/orders/process-steps/compat-process-steps.controller.ts: stepRight(kind, action)': stepRights,
+  'compat/orders/process-steps/compat-process-steps.controller.ts: `${right}_read`': stepRights,
+  'compat/orders/process-steps/compat-process-steps.controller.ts: `${right}_create`': stepRights,
+  'compat/orders/process-steps/compat-process-steps.controller.ts: `${right}_update`': stepRights,
+  'compat/orders/process-steps/compat-process-steps.controller.ts: `${right}_delete`': stepRights,
+  'compat/orders/process-steps/compat-process-steps.controller.ts: stepRight(kind, \'create\')': stepRights,
+  'compat/orders/process-steps/compat-process-steps.controller.ts: stepRight(\'die_drawing\', \'update\')': ['dieDrawing_update'],
+  'compat/orders/production/compat-production.controller.ts: stepRight(kind, \'create\')': stepRights,
   // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the
   // rights a report passes for its plant scope (the ones its route names), and comparing two people's grants
   'modules/auth/auth.guard.ts: p': [],

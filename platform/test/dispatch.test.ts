@@ -595,3 +595,30 @@ describe('shipping labels', () => {
     expect((await http().get('/admin/shipping-label').set(as('vapi'))).body.data.data.map((r: { companyName: string }) => r.companyName)).toEqual(['Delta Labs Ltd']);
   });
 });
+
+describe('the list by several statuses, and the labels\' PDF (for the compatibility layer, 2026-10-31)', () => {
+  test('status takes several words: draft,dispatched is every dispatch not cancelled; one word as before', async () => {
+    const o = await produced();
+    const drafted = await draft([{ orderId: o.order.id, dispatchQty: 100 }]);
+    const sent = await send([{ orderId: o.order.id, dispatchQty: 200 }]);
+    const gone = await draft([{ orderId: o.order.id, dispatchQty: 300 }]);
+    await inT((ctx) => dispatches().cancel(ctx, gone.id, 'typed twice'));
+    const numbers = async (status: string) => (await http().get(`/admin/dispatch?status=${status}`).set(as('dispatcher'))).body.data.data.map((r: { number: string }) => r.number).sort();
+    expect(await numbers('draft,dispatched')).toEqual([drafted.number, sent.number].sort());
+    expect(await numbers('dispatched')).toEqual([sent.number]);
+    expect(await numbers('cancelled')).toEqual([gone.number]);
+    expect(await numbers('all')).toEqual([drafted.number, sent.number, gone.number].sort());
+  });
+
+  test('GET /admin/shipping-label/:id/pdf: one label per shipper, 8 to an A4 page, its file name; by plant', async () => {
+    const l = await inT((ctx) => labels().create(ctx, { plantId: t.ahd, companyName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', quantity: 4250, nos: 100, bundle: 5, partialShipperHandling: 'separate', shippingAddress: 'Dewas plant', contact: 'B-1' }));
+    const res = await http().get(`/admin/shipping-label/${l.id}/pdf`).set(as('dispatcher')).buffer(true).parse((r, done) => { const c: Buffer[] = []; r.on('data', (x: Buffer) => c.push(x)); r.on('end', () => done(null, Buffer.concat(c))); });
+    expect([res.status, res.headers['content-type'], res.headers['content-disposition']]).toEqual([200, 'application/pdf', 'attachment; filename="shipping_labels_9_boxes.pdf"']);
+    const { PDFDocument } = await import('pdf-lib');
+    expect((await PDFDocument.load(res.body as Buffer)).getPageCount()).toBe(2);
+    // The same label gives the same file
+    const again = await inT((ctx) => labels().pdf(ctx, l.id));
+    expect(again.content.equals(res.body as Buffer)).toBe(true);
+    expect((await http().get(`/admin/shipping-label/${l.id}/pdf`).set(as('vapi'))).status).toBe(403);
+  });
+});

@@ -127,7 +127,7 @@ export class ArtworkApprovalService {
     const why = whyNotDecide(link) ?? (doc.status === 'approval_pending' ? null : `This ArtWork is ${doc.status.replace(/_/g, ' ')}`);
     const mine = decisions.find((d) => d.versionId === entry.id);
     return {
-      number: doc.label, status: doc.status, artworkNumber: order.artworkNumber, clientArtworkNumber: aw.clientArtworkNumber, clientName: order.clientName, productName: order.productName,
+      artworkId: token.artworkId, number: doc.label, status: doc.status, artworkNumber: order.artworkNumber, clientArtworkNumber: aw.clientArtworkNumber, clientName: order.clientName, productName: order.productName,
       quantity: order.quantity, gsm: order.gsm, sizeInMm, batches: order.batches.map((b) => ({ name: b.name, quantity: b.quantity, mfgDate: b.mfgDate, expDate: b.expDate })),
       nvz: aw.nvz, otherNvz: aw.otherNvz,
       link: { kind: token.kind, email: token.email, version: entry.versionNumber, entryNo: entry.entryNo, viewer: token.kind === 'viewer', latest: link.latest, canDecide: why === null, whyNot: why, expiresAt: token.expiresAt },

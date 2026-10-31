@@ -1,0 +1,231 @@
+/**
+ * The compatibility layer's orders and production (src/compat/orders, phase S3), over HTTP under /compat/admin, in the
+ * current app's paths, bodies, shapes and words, with the screens' 24-hex ids: the masters an order needs, Order
+ * Received → SOB → ArtWork → Job Sheet → Job Card as the browser test order-increase.spec.js drives them, Update
+ * Quantity, a process step from the sheet, the client's public approval page, the rights and the ids.
+ */
+import type { INestApplication } from '@nestjs/common';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
+import { NO_PERMISSION } from '../src/compat/compat-http';
+import { legacyId } from '../src/compat/compat-ids';
+import { DbService } from '../src/db/db.service';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { ItemsService } from '../src/modules/masters/items.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let token: string;
+let tenantId: string;
+const HEX24 = /^[0-9a-f]{24}$/;
+const ids: Record<string, string> = {};
+
+const as = (t: string) => ({
+  get: (path: string) => http().get(`/compat/admin${path}`).set('Authorization', `Bearer ${t}`),
+  post: (path: string, body: object = {}) => http().post(`/compat/admin${path}`).set('Authorization', `Bearer ${t}`).send(body),
+  put: (path: string, body: object = {}) => http().put(`/compat/admin${path}`).set('Authorization', `Bearer ${t}`).send(body),
+  patch: (path: string, body: object = {}) => http().patch(`/compat/admin${path}`).set('Authorization', `Bearer ${t}`).send(body),
+});
+const api = () => as(token);
+const ok = async (p: PromiseLike<{ status: number; body: { status: boolean; message: string; data: any } }>, code = 200) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const res = await p;
+  if (res.status !== code) throw new Error(`${res.status} ${JSON.stringify(res.body)}`);
+  return res.body.data;
+};
+const front = { colors: { c: true, m: true, y: true, k: true, pantone: true }, pantoneInkCodes: [] as string[] };
+const back = { colors: { c: false, m: false, y: false, k: true, pantone: false }, pantoneInkCodes: [] };
+
+/** An order of the client's product, completed, its SOB's process saved and completed: { order, sob, artWork } */
+const orderToArtwork = async (tag: string, quantity = 10000) => {
+  const order = await ok(api().post('/order-received', {
+    date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+    poNo: `MPPL/PO/${tag}`, poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: quantity, deliveryAt: 'office',
+    deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false', artWorkNumber: `AW-${tag}`, extraNotes: 'Paracetamol carton',
+  }), 201);
+  await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+  const sob = await ok(api().get(`/sales-order-booking/by-order/${order._id}`));
+  await ok(api().patch(`/sales-order-booking/${sob._id}`, {
+    sizeInMm: '125x60x70', boxStyle: 'Crash Lock Bottom', artWork: 'new', printingFrontSide: { ...front, pantoneInkCodes: [ids.p186] }, printingBackSide: back,
+    frontLamination: ['Gloss Thermal'], backLamination: [], foilsFrontSide: 'no', foilsBackSide: 'no', dieCut: 'yes', emboss: 'no', cutting: 'yes', folding: 'yes',
+    salesOrderBookingStatus: 'complete',
+  }));
+  const artWork = await ok(api().get(`/art-work/by-sob/${sob._id}`));
+  return { order, sob, artWork };
+};
+
+beforeAll(async () => {
+  ({ app, http } = await startApp());
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  const reset = await http().post('/__test/reset');
+  token = reset.body.token;
+  tenantId = (await app.get(AuthService).principal(token)).tenantId;
+  // Items are S2's screens: the paper and the inks made through the platform's own service
+  await app.get(DbService).inContext({ tenantId }, async (ctx) => {
+    const items = app.get(ItemsService);
+    ids.paper = legacyId((await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id) as string;
+    ids.p186 = legacyId((await items.create(ctx, { itemType: 'ink', name: 'Pantone 186 C' })).id) as string;
+  });
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+
+describe('masters, as the current screens keep them', () => {
+  test('paper type, category, order mode, client, product: codes with their prefixes, legacy ids, the dropdowns and the big lists', async () => {
+    const pt = await ok(api().post('/paper-type', { name: 'Art Card' }), 201);
+    expect(pt).toMatchObject({ name: 'Art Card', code: 'PARPT-AC', status: 1 });
+    expect(pt._id).toMatch(HEX24);
+    ids.artCard = pt._id;
+    const box = await ok(api().post('/category', { name: 'Box', allowedPaperTypes: [pt._id] }), 201);
+    expect(box).toMatchObject({ name: 'Box', code: 'PARC-BO', allowedPaperTypes: [{ _id: pt._id, name: 'Art Card' }] });
+    ids.box = box._id;
+    const modes = await ok(api().get('/order-mode/dropdown'));
+    expect(Array.isArray(modes)).toBe(true);
+    ids.email = modes.find((m: { name: string }) => m.name === 'EMail')._id;
+    expect(ids.email).toMatch(HEX24);
+    expect((await ok(api().get('/client/next-code'))).clientCode).toEqual(expect.any(String));
+    const client = await ok(api().post('/client', {
+      clientName: 'Mehta Pharma Pvt Ltd', email: 'patelaryan2707+mehta@gmail.com', officeAddress: 'Mehta Pharma, Ahmedabad', officeCountry: { name: 'India', iso2: 'IN' },
+      officeState: { name: 'Gujarat', iso2: 'GJ' }, officeCity: { name: 'Ahmedabad' }, officeDist: 'Ahmedabad', officePincode: '380001',
+    }), 201);
+    expect(client).toMatchObject({ clientName: 'Mehta Pharma Pvt Ltd', officeAddress: 'Mehta Pharma, Ahmedabad', status: 1 });
+    ids.client = client._id;
+    const product = await ok(api().post('/product', { productName: 'Paracetamol 500 mg Carton', category: box._id, client: client._id, gsm: 300, rate: 2.5 }), 201);
+    expect(product).toMatchObject({ productName: 'Paracetamol 500 mg Carton', gsm: 300, rate: 2.5, category: { _id: box._id, name: 'Box' }, client: { _id: client._id } });
+    ids.product = product._id;
+    // The tenant's own code pattern (the test tenant keeps the default PRD{#####})
+    expect(product.productCode).toMatch(/^PRD\d{5}$/);
+    // The screens' preload asks 15000 rows: read page by page, one answer
+    const page = await ok(api().get('/product?status=1&limit=15000'));
+    expect(page.pagination).toMatchObject({ total: 1, limit: 15000 });
+    expect(page.data[0]._id).toBe(product._id);
+    // A production option the SOB names (laminations by name)
+    expect(await ok(api().post('/lamination', { name: 'Gloss Thermal' }), 201)).toMatchObject({ name: 'Gloss Thermal', status: 1 });
+    expect((await ok(api().get('/lamination/dropdown'))).map((l: { name: string }) => l.name)).toEqual(['Gloss Thermal']);
+  });
+
+  test('the list Cancel deactivates with its reason; without one it is refused; the GST portal is refused in words', async () => {
+    const mode = await ok(api().post('/order-mode', { name: 'Courier Service' }), 201);
+    expect((await api().put(`/order-mode/${mode._id}`, { status: 3 })).body).toMatchObject({ status: false, message: 'Reason is required' });
+    expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 3, cancelReason: 'not used' }))).toMatchObject({ status: 0 });
+    expect((await ok(api().get('/order-mode/dropdown'))).some((m: { _id: string }) => m._id === mode._id)).toBe(false);
+    const gst = await api().get('/gst/getCaptcha');
+    expect([gst.status, gst.body.message]).toEqual([400, 'GST verification through the GST portal is not available: type the GST details']);
+  });
+});
+
+describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with the current bodies', () => {
+  test('the order-increase spec\'s steps answer as the current app; the ArtWork approved without the client needs its NVZ and design', async () => {
+    const { order, sob, artWork } = await orderToArtwork('T1');
+    expect(order).toMatchObject({ orderNo: 'OR-1', totalQuantity: 10000, orderReceivedStatus: 'pending', client: { _id: ids.client, clientName: 'Mehta Pharma Pvt Ltd' } });
+    expect(sob).toMatchObject({ sobNo: 'SOB-1', totalQuantity: 10000, orderReceivedId: { _id: order._id } });
+    expect(artWork).toMatchObject({ artWorkNo: 'A-1', artWorkStatus: 'pending', artWorkNumber: 'AW-T1', product: { _id: ids.product } });
+    // The platform approves an ArtWork without the client only with its NVZ and the final design (the current app does not ask)
+    const refused = await api().patch(`/art-work/${artWork._id}`, { artWorkStatus: 'complete', sendForApproval: { status: 'no' }, correctionInformation: { correctionRequire: 'no', markAsFinalRevision: false } });
+    expect([refused.status, refused.body.message]).toEqual([400, 'A-1 needs its NVZ before it is approved']);
+    const approved = await ok(api().patch(`/art-work/${artWork._id}`, { nvz: ['No'], artworkImage: 'https://res.cloudinary.com/demo/image/upload/final.jpg', artWorkStatus: 'complete', sendForApproval: { status: 'no' } }));
+    expect(approved).toMatchObject({ artWorkStatus: 'approved', nvz: ['No'], correctionInformation: { markAsFinalRevision: true } });
+
+    const sheet = await ok(api().post('/job-sheet-preparation', {
+      category: ids.box, paperType: ids.artCard, artWork: [artWork._id], jobPaperSize: '23x36', jobSheetQuantity: '1667', quality: 'Art Card', mill: 'ITC', totalSheet: 1750, wastage: 83,
+      printingFrontSide: front, printingBackSide: back, frontImage: 'https://res.cloudinary.com/demo/image/upload/job-sheet-front.jpg',
+      artWorkDetails: [{ productId: ids.product, sobNo: sob.sobNo, artWorkNo: 'AW-T1', gsm: 300, ups: 6, orderQuantity: 10000, productionQty: 10000 }],
+    }), 201);
+    expect(sheet).toMatchObject({ jobSheetStatus: 'pending', jobSheetQuantity: '1667', totalSheet: 1750, quality: 'Art Card', mill: 'ITC', jobPaperSize: '23x36' });
+    expect(sheet.artWorkDetails[0]).toMatchObject({ sobNo: 'SOB-1', ups: 6, productionQty: 10000 });
+    await ok(api().patch(`/job-sheet-preparation/${sheet._id}`, { jobSheetStatus: 'complete' }));
+    const made = await ok(api().post(`/job-sheet-preparation/create-job-card/${sheet._id}`, {}));
+    expect(made.jobCard._id).toMatch(HEX24);
+    expect(made.jobSheetId).toBe(sheet._id);
+    const card = await ok(api().get(`/job-card-generate/${made.jobCard._id}`));
+    expect(card).toMatchObject({ jobCardStatus: 'pending', totalSheet: 1750, jobCardNo: { _id: sheet._id } });
+    expect(card.artWorkDetails.find((a: { sobNo: string }) => a.sobNo === 'SOB-1')).toMatchObject({ orderQuantity: 10000, ups: 6 });
+    ids.sheet = sheet._id;
+    ids.card = made.jobCard._id;
+    ids.sob = sob._id;
+    ids.order = order._id;
+
+    // Update Quantity on the SOB: the order follows (16,000); its edits are locked while the Job Card is open
+    const grown = await ok(api().put(`/sales-order-booking/${sob._id}/update-quantity`, { newQuantity: 16000, batches: [], reason: 'Client Change Request', remark: 'e2e' }));
+    expect(grown.totalQuantity).toBe(16000);
+    expect((await ok(api().get(`/order-received/${order._id}`))).totalQuantity).toBe(16000);
+  });
+
+  test('the lists: the screens\' tabs and filters, cancelled ones only on the Cancelled Records\' status', async () => {
+    const orders = await ok(api().get(`/order-received?status=1&limit=10&filter=${encodeURIComponent(JSON.stringify({ $and: [{ orderReceivedStatus: 'complete' }] }))}`));
+    expect(orders.data.map((o: { orderNo: string }) => o.orderNo)).toEqual(['OR-1']);
+    expect((await ok(api().get(`/order-received?filter=${encodeURIComponent(JSON.stringify({ orderReceivedStatus: 'pending' }))}`))).data).toEqual([]);
+    expect((await ok(api().get('/sales-order-booking?limit=10'))).data[0]).toMatchObject({ sobNo: 'SOB-1', salesOrderBookingStatus: 'complete' });
+    expect((await ok(api().get('/art-work?limit=10'))).data[0]).toMatchObject({ artWorkNo: 'A-1', artWorkStatus: 'approved' });
+    expect((await ok(api().get('/job-sheet-preparation?limit=10'))).data[0]).toMatchObject({ _id: ids.sheet, jobCardFlag: 'done' });
+    expect((await ok(api().get('/job-card-generate?limit=10'))).data[0]).toMatchObject({ _id: ids.card });
+    expect((await ok(api().get('/order-received?status=deleted'))).data).toEqual([]);
+  });
+
+  test('a process step from the sheet ("Send to process approval"), its list, its Pending tab cancel and the revoke', async () => {
+    const made = await ok(api().post(`/job-sheet-preparation/send-to-process-approval/${ids.sheet}`, { processType: 'printing-plate' }));
+    expect(made.steps).toHaveLength(1);
+    const list = await ok(api().get('/printing-plate?limit=10'));
+    expect(list.data).toHaveLength(1);
+    const step = list.data[0];
+    expect(step).toMatchObject({ jobCardNo: { _id: ids.sheet }, plateStatus: 'Not Sent', status: 1 });
+    expect(step._id).toMatch(HEX24);
+    expect(await ok(api().get(`/printing-plate/${step._id}`))).toMatchObject({ _id: step._id });
+    // Another kind's path does not show it
+    expect((await api().get(`/die-drawing/${step._id}`)).status).toBe(404);
+    const cancelled = await ok(api().put(`/printing-plate/cancel-pending/${step._id}`, { cancelReason: 'not needed' }));
+    expect(cancelled.status).toBe(3);
+    expect(await ok(api().put(`/printing-plate/${step._id}`, { status: 1, isRevoked: true }))).toMatchObject({ status: 1 });
+  });
+});
+
+describe('the client\'s public approval page', () => {
+  test('the link the platform sends opens the screens\' page; the client approves there once, on the device that opened it', async () => {
+    const { artWork } = await orderToArtwork('T2', 5000);
+    await ok(api().put(`/art-work/${artWork._id}`, { nvz: ['No'] }));
+    const sent = await ok(api().post(`/art-work/${artWork._id}/send-link`, { googleDriveLinks: ['https://drive.google.com/file/d/abc123/view'], email: 'patelaryan2707+artwork@gmail.com' }));
+    expect(sent.artWork.artWorkStatus).toBe('approval_pending');
+    const link = sent.links.find((l: { kind: string }) => l.kind === 'client') ?? sent.links[0];
+    // The screens' route with the ArtWork's 24-hex id; the company and the secret in the query
+    expect(link.linkPath).toMatch(new RegExp(`^/public/art-work/approval/${artWork._id}\\?company=test&token=[0-9a-f]{64}$`));
+    const search = link.linkPath.slice(link.linkPath.indexOf('?'));
+    const page = await http().get(`/compat/api/public/art-work/approval/${artWork._id}${search}`);
+    expect(page.status).toBe(200);
+    expect(page.body.data).toMatchObject({ _id: artWork._id, artWorkNo: artWork.artWorkNo, isReadOnlyLink: false, currentVersion: 1 });
+    const token = new URLSearchParams(search).get('token');
+    expect(page.body.data.versions.find((v: { approvalToken?: string }) => v.approvalToken === token)).toMatchObject({ versionNumber: 1, clientDecision: 'Pending' });
+    const cookie = page.headers['set-cookie'];
+    expect(String(cookie)).toContain('Path=/compat/api/public/art-work');
+    // Another ArtWork's id with this link: not this link's page
+    expect((await http().get(`/compat/api/public/art-work/approval/${ids.card}${search}`).set('Cookie', cookie)).status).toBe(404);
+    // Another device: refused
+    expect((await http().post(`/compat/api/public/art-work/approval/${artWork._id}/submit${search}`).send({ decision: 'Approve', clientName: 'R Mehta' })).status).toBe(403);
+    const decided = await http().post(`/compat/api/public/art-work/approval/${artWork._id}/submit${search}`).set('Cookie', cookie).send({ decision: 'Approve', notes: 'Fine', clientName: 'R Mehta' });
+    expect(decided.status).toBe(200);
+    expect(decided.body.data.isReadOnlyLink).toBe(true);
+    expect((await ok(api().get(`/art-work/${artWork._id}`))).artWorkStatus).toBe('approved');
+  });
+});
+
+describe('dispatch and shipping labels', () => {
+  test('the lists answer in the current shape (empty before anything is dispatched)', async () => {
+    expect(await ok(api().get('/dispatch?sort=-createdAt&limit=1000'))).toMatchObject({ data: [], pagination: { total: 0 } });
+    expect(await ok(api().get('/shipping-label?limit=10'))).toMatchObject({ data: [], pagination: { total: 0 } });
+  });
+});
+
+describe('rights and ids', () => {
+  test('a user without the right: the current app\'s 403; an id of nothing here: its 404 in its words', async () => {
+    const [role] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Viewer', '{client_read}') returning id`, [tenantId])).rows;
+    const [user] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'viewer', 'Viewer', 'patelaryan2707+viewer@gmail.com', 'x') returning id, token_version`, [tenantId])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, user.id, role.id]);
+    const viewer = (await app.get(DbService).forTenant(tenantId, (tx) => app.get(AuthService).openSession(tx, tenantId, { id: user.id, tokenVersion: user.token_version }))).accessToken;
+    const denied = await as(viewer).get('/order-received');
+    expect([denied.status, denied.body.message]).toEqual([403, NO_PERMISSION]);
+    expect((await as(viewer).get('/client')).status).toBe(200);
+    const missing = await api().get('/order-received/0123456789abcdef01234567');
+    expect([missing.status, missing.body.message]).toEqual([404, 'Order not found']);
+    // An SOB's id on the order path is not an order
+    expect((await api().get(`/order-received/${ids.sob}`)).status).toBe(404);
+  });
+});

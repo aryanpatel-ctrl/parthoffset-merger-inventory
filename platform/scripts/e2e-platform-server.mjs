@@ -29,7 +29,8 @@
  *   POST /create-user    { name, permissions: [the current app's keys] } → { id, name, token, permissions }
  *   POST /grant          { userId, permissions, remove? } → { permissions } (the user's roles' rights, current keys)
  *   POST /set-password   { userId, password, temporary? } → { ok } (platform only: a known password for the sign-in tests)
- *   the others (/seed-stock, /seed-bin, /seed-job-card, /seed-order-masters, /age-po, /seed-item-stock, /set-setting,
+ *   POST /seed-order-masters, POST /seed-job-card { sheets? }: the order flow's masters and a real Job Card (scripts/e2e-seed-orders.mjs)
+ *   the others (/seed-stock, /seed-bin, /age-po, /seed-item-stock, /set-setting,
  *   /seed-list-docs) answer 501 "not built on the platform yet" until their phase builds them (docs/compat-routes.md)
  *
  * Never a remote database: TEST_ADMIN_DATABASE_URL (default postgres://localhost:5432/postgres) must be localhost.
@@ -39,6 +40,7 @@ import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { orderSeeds } from './e2e-seed-orders.mjs';
 
 const platformDir = fileURLToPath(new URL('../', import.meta.url));
 const requirePlatform = createRequire(`${platformDir}package.json`);
@@ -225,7 +227,9 @@ try {
       return { ok: true };
     }),
   };
-  const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-job-card', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'];
+  // Orders and production (S3): /seed-order-masters, /seed-job-card (scripts/e2e-seed-orders.mjs)
+  Object.assign(handlers, orderSeeds({ requirePlatform, app, asAdmin, legacyId }));
+  const NOT_YET = ['/seed-stock', '/seed-bin', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'];
 
   const readJson = (req) => new Promise((resolve, reject) => {
     let raw = '';

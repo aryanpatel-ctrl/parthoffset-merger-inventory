@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
+import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -46,7 +46,8 @@ const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backTo
 export const SOB_TABS = ['pending', 'complete', 'cancelled'] as const;
 
 /** The SOB list's filters (the current app's Sales Order Booking report's) */
-export type SobListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; orderId?: string; plantId?: string };
+/** number: one SOB number or several (comma-separated), as the current screens look an SOB up by its SOB number; paperTypeId: its order's paper type */
+export type SobListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; paperTypeId?: string; orderId?: string; plantId?: string; number?: string };
 
 /**
  * Sales order bookings (doc type SOB, SOB-{#} as the current app): made pending when an order is completed, one open
@@ -182,6 +183,28 @@ export class SobService {
   }
 
   /**
+   * Several SOBs as get() gives each (the same shape, in the order of `ids`; ids of no SOB are left out), in a few
+   * queries for a whole list page (the compatibility layer's list rows are whole SOBs, as the current app's)
+   */
+  async getMany(ctx: Ctx, ids: string[]): Promise<Awaited<ReturnType<SobService['get']>>[]> {
+    const wanted = [...new Set(ids)];
+    if (!wanted.length) return [];
+    const docRows = await ctx.tx.select().from(documents).where(inArray(documents.id, wanted));
+    const rows = await ctx.tx.select().from(salesOrderBookings).where(inArray(salesOrderBookings.id, wanted));
+    const orders = await this.orders.getMany(ctx, [...new Set(rows.map((r) => r.orderId))]);
+    const out: Awaited<ReturnType<SobService['get']>>[] = [];
+    for (const id of ids) {
+      const doc = docRows.find((d) => d.id === id);
+      const h = rows.find((x) => x.id === id);
+      const order = h && orders.find((o) => o.id === h.orderId);
+      if (!doc || !h || !order) continue;
+      const { tenantId: _t, ...rest } = h;
+      out.push({ ...rest, number: this.docs.labelOf(doc.docType, doc.number), status: doc.status, order, placeOfSupply: order.placeOfSupply });
+    }
+    return out;
+  }
+
+  /**
    * The SOBs: searched, and filtered as the current app's Sales Order Booking report (the days they were made on,
    * status: pending / complete / cancelled, the report's completed and deleted too), by client, product, category,
    * order or plant
@@ -220,8 +243,10 @@ export class SobService {
       oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
       oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
       oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
+      oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
       oneOf(salesOrderBookings.orderId, idsOf(query.orderId, 'order')),
       oneOf(salesOrderBookings.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(documents.number, documentNumbersOf(query.number)),
       onLocalDays(salesOrderBookings.createdAt, salesOrderBookings.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), sql`${orderDocs} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
     );

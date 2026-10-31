@@ -99,6 +99,6 @@ describe('tokens', () => {
     expect([isSecret(a.raw), a.raw === b.raw, a.hash === hashOf(a.raw), a.hash === a.raw]).toEqual([true, false, true, false]);
     expect([isSecret('abc'), isSecret(a.raw.toUpperCase()), isSecret(undefined)]).toEqual([false, false, false]);
     expect([sameDevice(a.hash, a.raw), sameDevice(a.hash, b.raw), sameDevice(a.hash, null), sameDevice(a.hash, 'Bearer x')]).toEqual([true, false, false, false]);
-    expect(linkPathOf('parth', a.raw)).toBe(`/public/art-work/approval/parth/${a.raw}`);
+    expect(linkPathOf('parth', a.raw, '3eed1b97-1b49-4317-85b6-138c25079fcd')).toBe(`/public/art-work/approval/3eed1b971b49431785b6138c?company=parth&token=${a.raw}`);
   });
 });

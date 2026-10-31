@@ -221,7 +221,7 @@ export class ProductsService {
     );
     const rows = await ctx.tx.select({
       id: products.id, code: products.code, name: products.name, categoryId: products.categoryId, categoryName: categories.name,
-      clientId: products.clientId, clientName: clients.name, gsm: products.gsm, size: products.size, rate: products.rate, status: products.status,
+      clientId: products.clientId, clientName: clients.name, gsm: products.gsm, size: products.size, artwork: products.artwork, rate: products.rate, status: products.status,
     }).from(products)
       .innerJoin(categories, eq(categories.id, products.categoryId))
       .innerJoin(clients, eq(clients.id, products.clientId))

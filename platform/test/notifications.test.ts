@@ -56,7 +56,8 @@ const who = (name: string) => app.get(AuthService).principal(t.users[name].token
 const sentRfq = (id: string) => owner.query(`insert into rfqs (id, tenant_id, company_id, plant_id, sent_by, sent_at) values ($1, $2, $3, $4, $5, now())`, [id, t.tenantId, t.companyId, t.ahd, t.users.buyer.id]);
 const inbox = () => app.get(NotificationsService);
 const drain = () => app.get(EventDispatcher).drain();
-const tokenOf = (links: SentLink[], kind: string) => (links.find((l) => l.kind === kind) as SentLink).linkPath.split('/').at(-1) as string;
+/** The link's secret: the 64-hex token at its path's end or in its query (?token=…) */
+const tokenOf = (links: SentLink[], kind: string) => (/([0-9a-f]{64})(?:$|&)/.exec((links.find((l) => l.kind === kind) as SentLink).linkPath) as RegExpExecArray)[1];
 const list = async (name: string, query = '') => (await http().get(`/admin/notification${query}`).set(as(name))).body;
 
 /** An order made into its SOB and ArtWork (the ArtWork module makes it) */
