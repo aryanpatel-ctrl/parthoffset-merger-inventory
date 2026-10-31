@@ -15,6 +15,6 @@ import { UsersService } from './users.service';
 @Module({
   controllers: [UsersController, RolesController, PeopleMastersController, AuditController],
   providers: [UsersService, RolesService, DepartmentsService, DesignationsService, AuditViewsService],
-  exports: [UsersService, DepartmentsService, DesignationsService],
+  exports: [UsersService, RolesService, DepartmentsService, DesignationsService],
 })
 export class UsersModule {}
