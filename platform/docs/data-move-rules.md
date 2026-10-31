@@ -40,6 +40,22 @@ move, and the list is shown to the owner before it is applied.
   Orissa or Daman and Diu included). A client whose address state is not on the list, or whose billing address is
   abroad while the client is not overseas, stops the script and is named; overseas clients keep no state (export)
   (2026-10-31).
+- A client whose address has no state at all stops the move too (rule `clients.addresses` / `clients.state`): there is
+  no "state unknown" on the platform. The dry run lists every such client with its code, name and what is missing
+  (an address in India needs its state, city, district and PIN code, as the platform's address check), so the owner
+  completes them in the current app before the real run (lead decision 2026-10-31: clean the data before the move,
+  never guess).
+
+## Order flow
+
+- Two Job Cards that are not cancelled on one Job Sheet (the current app's revoke of a cancelled card while another
+  was made) stop the move (rule `jobcards.one_open`): the platform keeps one open card per sheet. The dry run names the
+  sheet and both cards; the owner cancels one in the current app first (lead decision 2026-10-31).
+- A cancelled (or deleted) order, SOB, ArtWork or Job Sheet with documents made from it that are not cancelled (the
+  current app's "cancelled things still move forward") is moved as it is, every document with its exact status, and
+  each such chain is listed in the dry run and in the reconciliation under "Review after the move:" (check
+  `order flow: inconsistent chains (review after the move)`), for the owner to settle on the platform (lead decision
+  2026-10-31).
 
 ## Settings at go-live
 
