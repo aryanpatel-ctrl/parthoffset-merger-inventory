@@ -6,7 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { AuditViewsService, ChangeQuery } from './audit-views.service';
-import { AUDIT_READ, AuditScope, auditScope, DELETELOGS_READ, EVERYONES, WHOLE_LOG } from './domain/audit-views';
+import { assertMayAskFor, AUDIT_READ, AuditScope, auditScope, DELETELOGS_READ, WHOLE_LOG } from './domain/audit-views';
 
 /**
  * Who changed what (the current app's Audit Logs screen, /admin/audit-logs), read only. Every route needs
@@ -27,16 +27,11 @@ export class AuditController {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
   }
 
-  /** Asking for someone else's changes by name is refused (not silently answered with your own) */
-  private assertMayAskFor(who: Principal, userId?: string, scope: AuditScope = auditScope(who)) {
-    if (typeof userId === 'string' && userId && userId.toLowerCase() !== who.userId && scope === 'own') throw new DomainError(EVERYONES, 403);
-  }
-
   /** ?docType &docId &userId &action &from &to (YYYY-MM-DD, local days) &q &page &limit */
   @Get('changes')
   @RequirePermission(DELETELOGS_READ)
   async changes(@Auth() who: Principal, @Query() query: ChangeQuery) {
-    this.assertMayAskFor(who, query?.userId);
+    assertMayAskFor(who, query?.userId);
     return ok('Changes', await this.run(who, (ctx) => this.views.list(ctx, auditScope(who), query || {})));
   }
 
@@ -51,7 +46,7 @@ export class AuditController {
   @Get('users/:id')
   @RequirePermission(DELETELOGS_READ)
   async byUser(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: ChangeQuery) {
-    this.assertMayAskFor(who, id);
+    assertMayAskFor(who, id);
     return ok('Changes by the user', await this.run(who, (ctx) => this.views.list(ctx, auditScope(who), { ...query, userId: id })));
   }
 
@@ -67,7 +62,7 @@ export class AuditController {
   async byDocument(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: ChangeQuery) {
     return ok('Changes of the document', await this.run(who, async (ctx) => {
       const scope: AuditScope = auditScope(who) === 'all' || await this.docs.readsHistory(ctx, who, id) ? 'all' : 'own';
-      this.assertMayAskFor(who, query?.userId, scope);
+      assertMayAskFor(who, query?.userId, scope);
       return this.views.list(ctx, scope, { ...query, docId: id });
     }));
   }

@@ -20,7 +20,8 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | not on platform (S2) | 86 (answered as true empties or a clear 400; see each row) |
 | mapped (S3) | 132 (6 of them answer a refusal in words) |
 | not needed (Job Work: the owner has not decided it) | 14 |
-| not yet (S4) | 49 (with `POST /auth/check-password`, the Profile page) |
+| mapped (S4) | 47 (src/compat/admin; tests: test/compat-admin.test.ts, browser: e2e-compat/admin-screens.spec.mjs) |
+| not yet (S4) | 2 (`POST /upload`: owner decision; `POST /auth/check-password`: left as it is) |
 | **called by the screens** | **458** |
 | not needed (never called) | 202 |
 
@@ -139,6 +140,16 @@ both apps need no entry. The ones that differ:
 | `stockAdjustment_update` | `stockAdjustment_update`, `stockAdjustment_delete` | yes | edit, submit, cancel |
 | `stockAdjustment_approve_own` | `stockAdjustment_approveOwn` |  | own-work right |
 | `inventoryAudit_update` | `inventoryAudit_update`, `inventoryAudit_delete` | yes | stock counts: count, submit, cancel |
+| `dashboard_read` | `dashboard_read`, `inventoryDashboard_read` | yes | the inventory dashboard is the dashboard's inventory figures (lead decision 2026-10-31) |
+| `salesOrderBooking_read` | `salesOrderBooking_read`, `salesOrderBookingReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `artWork_read` | `artWork_read`, `artWorkReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `jobSheetPreparation_read` | `jobSheetPreparation_read`, `jobSheetPreparationReport_read`, `jobSheetReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `jobcardgenerate_read` | `jobcardgenerate_read`, `jobcardgeneratereport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `foils_read` | `foils_read`, `foilsReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `emboss_read` | `emboss_read`, `embossReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `dieDrawing_read` | `dieDrawing_read`, `dieDrawingReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `printingPlate_read` | `printingPlate_read`, `printingPlateReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
+| `coatingPlate_read` | `coatingPlate_read`, `coatingPlateReport_read` | yes | the report is the document's own list: its read right (lead decision 2026-10-31) |
 
 Current keys with no platform right (dropped when read in, never answered):
 
@@ -151,8 +162,7 @@ Current keys with no platform right (dropped when read in, never answered):
 | `debitNote_update` | a debit note is settled (debitNote_settle); no send / accept / dispute |
 | `salesOrderBooking_create` | an SOB is made when its order is completed |
 | `materialRequisition_substitute_signoff` | no substitutes on the platform yet |
-| `inventoryDashboard_read` | question: the inventory dashboard screen (no platform endpoint yet) |
-| `notification_read` | question: the platform opens notifications to anyone signed in (the screens' /notifications route asks this key) |
+| `notification_read` | anyone signed in reads their notifications: every user holds this key on the screens (`SIGNED_IN_KEYS`, lead decision 2026-10-31) |
 | `impersonationLog_read` | question: impersonations are in the user's change log (audit_read) |
 
 Other current keys the screens or the current backend check that have no platform right, so a role that has only
@@ -332,13 +342,33 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
 - **The Job Sheet form's artwork picker** (`GET /art-work/batches-for-job-sheet`): the ArtWorks not cancelled with something
   still to plan, the Pending Qty report's figures per order or batch (PendingQtyService.stillToPlanByLine).
 
+## Phase S4 (users admin, audit logs, dashboard, reports): how the current screens' words are read
+
+- **Lists' status.** The Active tab (`status` none / `all`) is the platform's active rows, the Deleted tab (`deleted`) and
+  Cancelled Records its inactive ones: the screens make a row inactive only with the list's Cancel (`{ status: 3 }`),
+  and the platform has one inactive state, so a cancelled user, role, department or designation leaves the list as now.
+  The dropdowns keep the current meaning (none: active, `all`: both).
+- **Edits.** The forms send the whole record back: only what changed is saved. Rights are edited in the current keys
+  and read back without loss (only a key taken off takes its platform rights, only a key added gives its own:
+  `rightsAfterEdit`); roles and a user's own rights need `access_manage` (the platform's routes for them); the screens
+  give tenant-wide roles (one for a company or plant stays as it is).
+- **The rights list** (`/permission`) is the platform's catalogue in the current keys, read only (ids made from the keys).
+- **Designers** on the pickers (`/user/dropdown`) are the users given `artWork_update` (owner decision 2026-10-31), marked
+  with the role name the screens look for (`roles: [{ roleName: 'Designer' }]`).
+- **Rights.** Every route has the platform route's right (the current app's audit, dashboard and report routes had
+  none, or a role's name); the department / designation dropdowns need their read right (the current app: anyone
+  signed in).
+- **Pincode lookup**: the current app's "not found" (the platform makes no outside calls); **duplicate check**: the
+  users admin's collections only, with their read right.
+- No control endpoint of its own: the browser spec makes its records through the current app's API.
+
 # Routes the screens call
 
 ## Auth & users / roles / permissions
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S4) | POST | `/auth/check-password` | `Admin/components/PasswordFields.jsx:39` | svc authService.checkPassword; the Profile page's password fields only. The screen reads `response.data.isSame` while the current app answers `isSame` at the top: it never warns today (a TypeError, caught and logged). Needs a PasswordsService method (is this the current password?) with the lock-out: not built in S1 |
+| not yet (S4) | POST | `/auth/check-password` | `Admin/components/PasswordFields.jsx:39` | svc authService.checkPassword; the Profile page's password fields only. The screen reads `response.data.isSame` while the current app answers `isSame` at the top: it never warns today (a TypeError, caught and logged). Needs a PasswordsService method (is this the current password?) with the lock-out: not built in S1; **left as it is**: the screen never warns today (it reads `data.isSame`), so its 404 here changes nothing; a check needs a PasswordsService method with the lock-out |
 | mapped (S1) | GET | `/auth/currentUser` | `Admin/App.jsx:58`, `modules/auth/pages/Profile.jsx:43` | svc authService.getCurrentUser; camelCase `/auth/currentUser`; the dead constant ENDPOINTS.AUTH.CURRENT_USER and dead hook useAuth use `/auth/current-user` |
 | mapped (S1) | POST | `/auth/first-time-change-password` | `modules/auth/pages/Signin.jsx:290` | svc authService.firstTimeChangePassword |
 | mapped (S1) | POST | `/auth/forgot-password` | `modules/auth/pages/ForgotPassword.jsx:94` | svc authService.forgotPassword |
@@ -346,29 +376,29 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
 | mapped (S1) | POST | `/auth/login` | `modules/auth/pages/Signin.jsx:190` | svc authService.login; body {userName,password,latitude,longitude,accuracy}; tokens at response root |
 | mapped (S1) | POST | `/auth/logout` | `Admin/components/topbar/Breadcumb.jsx:203`, `Admin/components/topbar/Breadcumb.jsx:578` | svc authService.logout |
 | mapped (S1) | POST | `/auth/reset-password` | `modules/auth/pages/ResetPassword.jsx:125` | svc authService.resetPassword |
-| not yet (S4) | GET | `/permission` | `modules/auth/pages/Permission/Permission.jsx:54` | Permission list (`/permission/`, trailing slash); also CancelledRecords list |
-| not yet (S4) | POST | `/permission` | `modules/auth/pages/Permission/PermissionUpdateForm.jsx:144` | svc roleService.createPermission |
-| not yet (S4) | GET | `/permission/:id` | `modules/auth/pages/Permission/PermissionUpdateForm.jsx:71` | svc roleService.getPermissionById |
-| not yet (S4) | PUT | `/permission/:id` | `modules/auth/pages/Permission/Permission.jsx:57`, `modules/auth/pages/Permission/PermissionUpdateForm.jsx:145` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc roleService.updatePermission |
-| not yet (S4) | GET | `/permission/all` | `Admin/components/ManagePermissions.jsx:143` | svc roleService.getAllPermissionsUnpaginated |
-| not yet (S4) | GET | `/role` | `modules/auth/pages/Role/Role.jsx:58`, `modules/auth/pages/User/UserUpdateForm.jsx:42` | Role list (`/role/`, trailing slash); dropdowns ?status=1&limit=500 / ?limit=500 (RoleUpdateForm.jsx:42) / ?status=all&limit=500 (User.jsx:27); /role is NOT in the /dropdown rewrite map |
-| not yet (S4) | POST | `/role` | `modules/auth/pages/Role/RoleUpdateForm.jsx:100` | svc roleService.create |
-| not yet (S4) | GET | `/role/:id` | `modules/auth/pages/Role/RoleUpdateForm.jsx:57` | svc roleService.getById |
-| not yet (S4) | PUT | `/role/:id` | `modules/auth/pages/Role/Role.jsx:61`, `modules/auth/pages/Role/RoleUpdateForm.jsx:103` | list Cancel PUT {status:3,…}; CancelledRecords revoke PUT {status:1,isRevoked:true}; svc roleService.update |
-| not yet (S4) | GET | `/user` | `modules/auth/pages/User/User.jsx:86`, `modules/master/pages/Machine/MachineUpdateForm.jsx:81` | User list (`/user/?join=roles`, trailing slash); AuditLogs user filter ?status=1&limit=1000&select=_id,name,userName,email; also JobCardGenerateForm.jsx:2565 (?status=1&limit=500), PendingQtyreport.jsx:204, MasterDataContext.jsx:42 (?status=1&limit=500, not rewritten to /dropdown); svc userService.getAll; default ?limit=1000&join=roles |
-| not yet (S4) | POST | `/user` | `modules/auth/pages/User/UserUpdateForm.jsx:179` | svc userService.create |
-| not yet (S4) | GET | `/user/:id` | `modules/auth/pages/User/UserUpdateForm.jsx:97` | svc userService.getById |
-| not yet (S4) | PUT | `/user/:id` | `modules/auth/pages/User/User.jsx:89`, `modules/auth/pages/Profile.jsx:87` | list Cancel = PUT {status:3, editReasons, cancelReason} (admins); CancelledRecords.jsx:1444 revoke = PUT {status:1,isRevoked:true}; svc userService.update |
-| not yet (S4) | GET | `/user/dropdown` | `modules/process_approval/pages/EmbossUpdateForm.jsx:1320`, `modules/inventory/pages/PurchaseOrderForm.jsx:113` | useMultipleDropdowns; also /user {status,limit} rewritten here by useDropdownData (MaterialIssueForm.jsx:176); also Foils.jsx:256, FoilsUpdateForm.jsx:1159, CoatingPlateUpdateForm.jsx:77, DieDrawingUpdateForm.jsx:204, PrintingPlateUpdateForm.jsx:86, ArtWorkUpdateForm.jsx:157, usePoEditor.js:159 |
+| mapped (S4) | GET | `/permission` | `modules/auth/pages/Permission/Permission.jsx:54` | Permission list (`/permission/`, trailing slash); also CancelledRecords list |
+| mapped (S4) | POST | `/permission` | `modules/auth/pages/Permission/PermissionUpdateForm.jsx:144` | svc roleService.createPermission |
+| mapped (S4) | GET | `/permission/:id` | `modules/auth/pages/Permission/PermissionUpdateForm.jsx:71` | svc roleService.getPermissionById |
+| mapped (S4) | PUT | `/permission/:id` | `modules/auth/pages/Permission/Permission.jsx:57`, `modules/auth/pages/Permission/PermissionUpdateForm.jsx:145` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc roleService.updatePermission |
+| mapped (S4) | GET | `/permission/all` | `Admin/components/ManagePermissions.jsx:143` | svc roleService.getAllPermissionsUnpaginated |
+| mapped (S4) | GET | `/role` | `modules/auth/pages/Role/Role.jsx:58`, `modules/auth/pages/User/UserUpdateForm.jsx:42` | Role list (`/role/`, trailing slash); dropdowns ?status=1&limit=500 / ?limit=500 (RoleUpdateForm.jsx:42) / ?status=all&limit=500 (User.jsx:27); /role is NOT in the /dropdown rewrite map |
+| mapped (S4) | POST | `/role` | `modules/auth/pages/Role/RoleUpdateForm.jsx:100` | svc roleService.create |
+| mapped (S4) | GET | `/role/:id` | `modules/auth/pages/Role/RoleUpdateForm.jsx:57` | svc roleService.getById |
+| mapped (S4) | PUT | `/role/:id` | `modules/auth/pages/Role/Role.jsx:61`, `modules/auth/pages/Role/RoleUpdateForm.jsx:103` | list Cancel PUT {status:3,…}; CancelledRecords revoke PUT {status:1,isRevoked:true}; svc roleService.update |
+| mapped (S4) | GET | `/user` | `modules/auth/pages/User/User.jsx:86`, `modules/master/pages/Machine/MachineUpdateForm.jsx:81` | User list (`/user/?join=roles`, trailing slash); AuditLogs user filter ?status=1&limit=1000&select=_id,name,userName,email; also JobCardGenerateForm.jsx:2565 (?status=1&limit=500), PendingQtyreport.jsx:204, MasterDataContext.jsx:42 (?status=1&limit=500, not rewritten to /dropdown); svc userService.getAll; default ?limit=1000&join=roles |
+| mapped (S4) | POST | `/user` | `modules/auth/pages/User/UserUpdateForm.jsx:179` | svc userService.create |
+| mapped (S4) | GET | `/user/:id` | `modules/auth/pages/User/UserUpdateForm.jsx:97` | svc userService.getById |
+| mapped (S4) | PUT | `/user/:id` | `modules/auth/pages/User/User.jsx:89`, `modules/auth/pages/Profile.jsx:87` | list Cancel = PUT {status:3, editReasons, cancelReason} (admins); CancelledRecords.jsx:1444 revoke = PUT {status:1,isRevoked:true}; svc userService.update |
+| mapped (S4) | GET | `/user/dropdown` | `modules/process_approval/pages/EmbossUpdateForm.jsx:1320`, `modules/inventory/pages/PurchaseOrderForm.jsx:113` | useMultipleDropdowns; also /user {status,limit} rewritten here by useDropdownData (MaterialIssueForm.jsx:176); also Foils.jsx:256, FoilsUpdateForm.jsx:1159, CoatingPlateUpdateForm.jsx:77, DieDrawingUpdateForm.jsx:204, PrintingPlateUpdateForm.jsx:86, ArtWorkUpdateForm.jsx:157, usePoEditor.js:159 |
 
 ## Dashboard
 
 The dashboard also reads module list endpoints for counts (`/order-received`, `/sales-order-booking`, `/art-work`, `/job-sheet-preparation`, `/job-card-generate`, `/foils`, `/emboss`, `/die-drawing`, `/printing-plate`, `/coating-plate` with `?status=1&limit=1|100|5000`): those rows are in the Sales group. The product-progress widget uses `/report-product-progress/list` (Reports group). The inventory dashboard is in the Inventory group.
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S4) | GET | `/dashboard/chart-stats` | `modules/dashboard/pages/Dashboard.jsx:271` | callApi |
-| not yet (S4) | GET | `/dashboard/process-approval-stats` | `modules/dashboard/pages/Dashboard.jsx:298` | callApi; falls back to /foils,/emboss,/die-drawing,/printing-plate,/coating-plate ?status=1&limit=5000 |
-| not yet (S4) | GET | `/dashboard/summary-counts` | `modules/dashboard/pages/Dashboard.jsx:151` | callApi; falls back to list counts (see Sales rows) when it fails |
+| mapped (S4) | GET | `/dashboard/chart-stats` | `modules/dashboard/pages/Dashboard.jsx:271` | callApi |
+| mapped (S4) | GET | `/dashboard/process-approval-stats` | `modules/dashboard/pages/Dashboard.jsx:298` | callApi; falls back to /foils,/emboss,/die-drawing,/printing-plate,/coating-plate ?status=1&limit=5000 |
+| mapped (S4) | GET | `/dashboard/summary-counts` | `modules/dashboard/pages/Dashboard.jsx:151` | callApi; falls back to list counts (see Sales rows) when it fails |
 
 ## Notifications
 
@@ -399,16 +429,16 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S3) | GET | `/client/next-code` | `shared/components/modals/CustomClientModel.jsx:322`, `modules/master/pages/Client/ClientUpdateForm.jsx:755` | svc clientService.getNextCode |
 | mapped (S3) | GET | `/coating` | `Admin/context/MasterDataContext.jsx:46` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite); also JobCardGenerateForm.jsx:2561 / JobSheetPreparationUpdateForm.jsx:606 ?status=all&limit=1000 |
 | mapped (S3) | GET | `/coating/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:172` | rewrite of /coating ?status=all |
-| not yet (S4) | GET | `/department` | `modules/master/pages/Department/Department.jsx:54`, `modules/master/pages/Machine/MachineUpdateForm.jsx:64` | list `/department/`; MasterDataContext.jsx:43; CancelledRecords list; svc departmentService.getAll |
-| not yet (S4) | POST | `/department` | `modules/auth/pages/User/UserUpdateForm.jsx:289`, `modules/master/pages/Department/DepartmentUpdateForm.jsx:59` | svc departmentService.create |
-| not yet (S4) | GET | `/department/:id` | `modules/master/pages/Department/DepartmentUpdateForm.jsx:35` | svc departmentService.getById |
-| not yet (S4) | PUT | `/department/:id` | `modules/master/pages/Department/Department.jsx:57`, `modules/master/pages/Department/DepartmentUpdateForm.jsx:62` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc departmentService.update |
-| not yet (S4) | GET | `/department/dropdown` | `modules/auth/pages/User/UserUpdateForm.jsx:43`, `modules/inventory/pages/MaterialRequisitionDoc.jsx:192` | useDropdownData rewrites `/department` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also MaterialRequisitionForm.jsx:202 |
-| not yet (S4) | GET | `/designation` | `modules/master/pages/Designation/Designation.jsx:54` | list `/designation/`; CancelledRecords list |
-| not yet (S4) | POST | `/designation` | `modules/auth/pages/User/UserUpdateForm.jsx:339`, `modules/master/pages/Designation/DesignationUpdateForm.jsx:60` | svc designationService.create |
-| not yet (S4) | GET | `/designation/:id` | `modules/master/pages/Designation/DesignationUpdateForm.jsx:36` | svc designationService.getById |
-| not yet (S4) | PUT | `/designation/:id` | `modules/master/pages/Designation/Designation.jsx:57`, `modules/master/pages/Designation/DesignationUpdateForm.jsx:63` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc designationService.update |
-| not yet (S4) | GET | `/designation/dropdown` | `modules/auth/pages/User/UserUpdateForm.jsx:44` | useDropdownData rewrites `/designation` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept) |
+| mapped (S4) | GET | `/department` | `modules/master/pages/Department/Department.jsx:54`, `modules/master/pages/Machine/MachineUpdateForm.jsx:64` | list `/department/`; MasterDataContext.jsx:43; CancelledRecords list; svc departmentService.getAll |
+| mapped (S4) | POST | `/department` | `modules/auth/pages/User/UserUpdateForm.jsx:289`, `modules/master/pages/Department/DepartmentUpdateForm.jsx:59` | svc departmentService.create |
+| mapped (S4) | GET | `/department/:id` | `modules/master/pages/Department/DepartmentUpdateForm.jsx:35` | svc departmentService.getById |
+| mapped (S4) | PUT | `/department/:id` | `modules/master/pages/Department/Department.jsx:57`, `modules/master/pages/Department/DepartmentUpdateForm.jsx:62` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc departmentService.update |
+| mapped (S4) | GET | `/department/dropdown` | `modules/auth/pages/User/UserUpdateForm.jsx:43`, `modules/inventory/pages/MaterialRequisitionDoc.jsx:192` | useDropdownData rewrites `/department` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also MaterialRequisitionForm.jsx:202 |
+| mapped (S4) | GET | `/designation` | `modules/master/pages/Designation/Designation.jsx:54` | list `/designation/`; CancelledRecords list |
+| mapped (S4) | POST | `/designation` | `modules/auth/pages/User/UserUpdateForm.jsx:339`, `modules/master/pages/Designation/DesignationUpdateForm.jsx:60` | svc designationService.create |
+| mapped (S4) | GET | `/designation/:id` | `modules/master/pages/Designation/DesignationUpdateForm.jsx:36` | svc designationService.getById |
+| mapped (S4) | PUT | `/designation/:id` | `modules/master/pages/Designation/Designation.jsx:57`, `modules/master/pages/Designation/DesignationUpdateForm.jsx:63` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc designationService.update |
+| mapped (S4) | GET | `/designation/dropdown` | `modules/auth/pages/User/UserUpdateForm.jsx:44` | useDropdownData rewrites `/designation` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept) |
 | mapped (S3) | GET | `/emboss-block` | `modules/master/pages/EmbossBlock/EmbossBlock.jsx:79` | list `/emboss-block/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
 | mapped (S3) | POST | `/emboss-block` | `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:135` | svc embossBlockService.create |
 | mapped (S3) | GET | `/emboss-block/:id` | `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:97` | svc embossBlockService.getById |
@@ -898,30 +928,30 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 The report pages' on-screen tables use the module list endpoints (Sales group); the rows here are their download / dedicated endpoints. CancelledRecords (`modules/reports/pages/CancelledRecords.jsx`) lists soft-deleted rows of ~38 modules (`<module>?join=updatedBy` + `filter={status:{$ne:1}}`, status=deleted) and revokes with `PUT <module>/:id {status:1,isRevoked:true}`: those are noted on each module's rows.
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S4) | GET | `/order-received-download/order-received` | `modules/reports/pages/OrderReceivedreport.jsx:139` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-artwork/artwork` | `modules/reports/pages/ArtWorkreport.jsx:143` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-coating-plate/coating-plate` | `modules/reports/pages/CoatingPlatereport.jsx:165` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-die-drawing/die-drawing` | `modules/reports/pages/DieDrawingreport.jsx:124` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-emboss/emboss` | `modules/reports/pages/Embossreport.jsx:350` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-foils/foils` | `modules/reports/pages/Foilsreport.jsx:336` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-jobcard/job-card` | `modules/reports/pages/JobCardSchedullingreport.jsx:129` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-jobsheet/job-sheet` | `modules/reports/pages/JobSheetPreparationreport.jsx:133` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-pending-qty/pending-qty` | `modules/reports/pages/PendingQtyreport.jsx:248` | ListingLayout list; ?categoryIds=&categoryName=&paperTypeIds=&paperTypeName=&showClosedHistory=true&fromDate=&toDate= (built dynamically) |
-| not yet (S4) | GET | `/report-pending-qty/pending-qty-download` | `modules/reports/pages/PendingQtyreport.jsx:397` | raw fetch() download |
-| not yet (S4) | POST | `/report-pending-qty/set-pending-zero` | `modules/reports/pages/PendingQtyreport.jsx:355` | svc pendingQtyReportService.setPendingZero |
-| not yet (S4) | GET | `/report-printing-plate/printing-plate` | `modules/reports/pages/PrintingPlatereport.jsx:278` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
-| not yet (S4) | GET | `/report-product-progress/job-card-track` | `modules/reports/components/JobCardTrackModal.jsx:298` | ?id=&jobSheetNo=&jobCardNo=&sobNo=&designer=&client=&page=&limit= |
-| not yet (S4) | GET | `/report-product-progress/list` | `modules/reports/pages/DetailedProductWiseProgressReport.jsx:442`, `modules/dashboard/components/ProductWiseProgressWidget.jsx:45` | ?search=&stage=&client=&overdueOnly=true&page=&limit= (also ProductDetailReport.jsx:181 ?search=&limit=10, DetailedProductWiseProgressReport.jsx:662); dashboard widget ?limit=5 |
-| not yet (S4) | GET | `/sales-order-booking-report/sales-order-booking-download` | `modules/reports/pages/SalesOrderBookingreport.jsx:133` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/order-received-download/order-received` | `modules/reports/pages/OrderReceivedreport.jsx:139` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-artwork/artwork` | `modules/reports/pages/ArtWorkreport.jsx:143` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-coating-plate/coating-plate` | `modules/reports/pages/CoatingPlatereport.jsx:165` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-die-drawing/die-drawing` | `modules/reports/pages/DieDrawingreport.jsx:124` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-emboss/emboss` | `modules/reports/pages/Embossreport.jsx:350` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-foils/foils` | `modules/reports/pages/Foilsreport.jsx:336` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-jobcard/job-card` | `modules/reports/pages/JobCardSchedullingreport.jsx:129` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-jobsheet/job-sheet` | `modules/reports/pages/JobSheetPreparationreport.jsx:133` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-pending-qty/pending-qty` | `modules/reports/pages/PendingQtyreport.jsx:248` | ListingLayout list; ?categoryIds=&categoryName=&paperTypeIds=&paperTypeName=&showClosedHistory=true&fromDate=&toDate= (built dynamically) |
+| mapped (S4) | GET | `/report-pending-qty/pending-qty-download` | `modules/reports/pages/PendingQtyreport.jsx:397` | raw fetch() download |
+| mapped (S4) | POST | `/report-pending-qty/set-pending-zero` | `modules/reports/pages/PendingQtyreport.jsx:355` | svc pendingQtyReportService.setPendingZero |
+| mapped (S4) | GET | `/report-printing-plate/printing-plate` | `modules/reports/pages/PrintingPlatereport.jsx:278` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
+| mapped (S4) | GET | `/report-product-progress/job-card-track` | `modules/reports/components/JobCardTrackModal.jsx:298` | ?id=&jobSheetNo=&jobCardNo=&sobNo=&designer=&client=&page=&limit= |
+| mapped (S4) | GET | `/report-product-progress/list` | `modules/reports/pages/DetailedProductWiseProgressReport.jsx:442`, `modules/dashboard/components/ProductWiseProgressWidget.jsx:45` | ?search=&stage=&client=&overdueOnly=true&page=&limit= (also ProductDetailReport.jsx:181 ?search=&limit=10, DetailedProductWiseProgressReport.jsx:662); dashboard widget ?limit=5 |
+| mapped (S4) | GET | `/sales-order-booking-report/sales-order-booking-download` | `modules/reports/pages/SalesOrderBookingreport.jsx:133` | raw fetch() download (Excel/file) with the filter query string; the report's on-screen table uses the module list endpoint (Sales rows) |
 
 ## Audit logs / impersonation log
 
 No impersonation-log screen exists in `src/`; impersonation itself is `POST /auth/impersonate/:userId` (Auth group). The Pending views (`modules/audit/pages/PendingViews/PendingListing.jsx`) reuse the Sales list endpoints and their cancel PUTs (noted there).
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S4) | GET | `/audit-logs` | `modules/audit/pages/AuditLogs/AuditLogs.jsx:1689` | ListingLayout list (AuditLogs.jsx:3022) ?moduleName=&action=&userId= + list params; auditLogsService.getAll unused |
-| not yet (S4) | GET | `/audit-logs/:id` | `modules/audit/pages/AuditLogs/AuditLogs.jsx:1649` | raw fetch() + Bearer |
-| not yet (S4) | GET | `/audit-logs/modules` | `modules/audit/pages/AuditLogs/AuditLogs.jsx:1602` | raw fetch() + Bearer |
+| mapped (S4) | GET | `/audit-logs` | `modules/audit/pages/AuditLogs/AuditLogs.jsx:1689` | ListingLayout list (AuditLogs.jsx:3022) ?moduleName=&action=&userId= + list params; auditLogsService.getAll unused |
+| mapped (S4) | GET | `/audit-logs/:id` | `modules/audit/pages/AuditLogs/AuditLogs.jsx:1649` | raw fetch() + Bearer |
+| mapped (S4) | GET | `/audit-logs/modules` | `modules/audit/pages/AuditLogs/AuditLogs.jsx:1602` | raw fetch() + Bearer |
 
 ## Public pages (no /admin)
 
@@ -938,9 +968,9 @@ No impersonation-log screen exists in `src/`; impersonation itself is `POST /aut
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S4) | POST | `/custom-api/existingField` | `shared/components/forms/CustomInput.jsx:225`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:1641` | uniqueness check {collection, field, value, objectId[, caseInsensitive]}; CustomInput builds the URL with styles/urlCreator.js; used by CustomVendorModel fields etc. |
-| not yet (S4) | GET | `/location/pincode/:pincode` | `hooks/useGSTVerification.jsx:130`, `hooks/usePincodeLookup.js:87` | svc locationService.getPincodeDetails; 6-digit pin validated client-side first |
-| not yet (S4) | POST | `/upload` | `Admin/utils/fileUpload.js:14`, `modules/inventory/pages/QualityCheckDoc.jsx:247` | raw fetch() multipart field `files` + folderName; ?folderName=<folder>; callers: Profile.jsx:154 (users), GoodsReceiptNoteForm.jsx:1030 (grn), Emboss/FoilsUpdateForm, JobSheetPreparationUpdateForm (x2), ArtWorkUpdateForm.jsx:662/3561 |
+| mapped (S4) | POST | `/custom-api/existingField` | `shared/components/forms/CustomInput.jsx:225`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:1641` | uniqueness check {collection, field, value, objectId[, caseInsensitive]}; CustomInput builds the URL with styles/urlCreator.js; used by CustomVendorModel fields etc. |
+| mapped (S4) | GET | `/location/pincode/:pincode` | `hooks/useGSTVerification.jsx:130`, `hooks/usePincodeLookup.js:87` | svc locationService.getPincodeDetails; 6-digit pin validated client-side first |
+| not yet (S4: owner decision) | POST | `/upload` | `Admin/utils/fileUpload.js:14`, `modules/inventory/pages/QualityCheckDoc.jsx:247` | raw fetch() multipart field `files` + folderName; ?folderName=<folder>; callers: Profile.jsx:154 (users), GoodsReceiptNoteForm.jsx:1030 (grn), Emboss/FoilsUpdateForm, JobSheetPreparationUpdateForm (x2), ArtWorkUpdateForm.jsx:662/3561; **not mapped**: the platform keeps a file only on its record (documents/:id/files), the screens upload before the record is saved: needs a decision (a staging area for files not yet on a record, SAP: the GOS attachment is made with its object) |
 
 ## Defined in the frontend but never called: not needed
 

@@ -150,8 +150,10 @@ describe('the lock-out', () => {
     expect((await http().post('/admin/auth/login').send({ userName: { $ne: null }, password: PW })).body).toEqual({ status: false, message: 'User name and password must be plain text' });
     expect((await http().post('/admin/auth/login').send({ userName: 'ravi' })).body.message).toBe('User name and password are required');
     expect((await login('ravi', 'wrong')).body).toEqual((await login('nobody', 'wrong')).body);
+    // An inactive account is told so, whatever the password (lead decision 2026-10-31, as the current app)
     await owner.query(`update users set status = 0 where id = $1`, [ids.bina]);
-    expect((await login('bina')).body).toEqual({ status: false, message: 'Invalid user name or password' });
+    expect((await login('bina')).body).toEqual({ status: false, message: 'Your account is inactive. Ask the administrator.' });
+    expect((await login('bina', 'wrong')).status).toBe(403);
   });
 });
 
@@ -205,7 +207,7 @@ describe('the forgotten password', () => {
     expect((await ask('not-an-email')).body.message).toBe('Enter a valid email address');
     // One event, for the account in this company only; the raw link only in it, its hash only in the database
     const events = await linkEvents();
-    expect(events).toEqual([{ userId: ids.ravi, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\/[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 60 }]);
+    expect(events).toEqual([{ userId: ids.ravi, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\.[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 60 }]);
     const raw = tokenFromLink(events[0].linkPath);
     expect((await owner.query(`select count(*)::int as n from password_tokens where token_hash = $1`, [raw])).rows[0].n).toBe(0);
     expect(new Date(events[0].expiresAt).getTime() - Date.now()).toBeGreaterThan(59 * 60000);

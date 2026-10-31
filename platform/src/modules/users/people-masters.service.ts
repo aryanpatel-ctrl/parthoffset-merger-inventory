@@ -86,7 +86,7 @@ class NamedMasters {
     );
     // The table named in full: in a select from one table drizzle leaves its columns unqualified (u.id would be compared)
     const activeUsers = sql<number>`(select count(*)::int from users u where u.${sql.identifier(this.what.userColumn.name)} = ${sql.identifier(getTableName(this.t))}.id and u.status = 1)`;
-    const rows = await ctx.tx.select({ id: this.t.id, name: this.t.name, status: this.t.status, activeUsers })
+    const rows = await ctx.tx.select({ id: this.t.id, name: this.t.name, status: this.t.status, activeUsers, createdAt: this.t.createdAt, updatedAt: this.t.updatedAt })
       .from(this.t).where(where).orderBy(asc(this.t.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(this.t).where(where);
     return paged(rows, total, paging);

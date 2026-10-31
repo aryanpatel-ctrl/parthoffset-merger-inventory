@@ -19,8 +19,9 @@ import { AGING_RETEST_DAYS, StockReportsService } from './stock-reports.service'
   imports: [ProductionModule, ProcessStepsModule],
   controllers: [ReportsController],
   providers: [PendingQtyService, ProductProgressService, StockReportsService],
-  // The Job Sheet form's artwork picker (the compatibility layer) reads what is still to plan
-  exports: [PendingQtyService],
+  // The compatibility layer calls them too: its report routes (src/compat/admin) and the Job Sheet form's artwork
+  // picker (what is still to plan)
+  exports: [PendingQtyService, ProductProgressService, StockReportsService],
 })
 export class ReportsModule implements OnModuleInit {
   constructor(private readonly settings: SettingsService) {}

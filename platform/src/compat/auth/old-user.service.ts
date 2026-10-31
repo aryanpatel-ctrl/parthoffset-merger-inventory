@@ -5,7 +5,7 @@ import { Ctx } from '../../db/db.service';
 import { RolesService } from '../../modules/users/roles.service';
 import { UsersService } from '../../modules/users/users.service';
 import { mongoIds } from '../compat-shapes';
-import { allCurrentKeys, toCurrentKeys } from '../rights-map';
+import { allCurrentKeys, SIGNED_IN_KEYS, toCurrentKeys } from '../rights-map';
 
 /**
  * A user as the current app's GET /admin/auth/currentUser answers it (auth.controller.js currentUser): the user
@@ -50,7 +50,8 @@ export class OldUserService {
       designation: person(u.designation),
       extraPermissions: toCurrentKeys(u.extraPermissions),
       revokedPermissions: toCurrentKeys(u.revokedPermissions),
-      permissions: superAdmin ? allCurrentKeys() : toCurrentKeys(held),
+      // The screens' keys of what the platform opens to anyone signed in (the notifications) come with every user
+      permissions: superAdmin ? allCurrentKeys() : [...new Set([...toCurrentKeys(held), ...SIGNED_IN_KEYS])].sort(),
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
     });

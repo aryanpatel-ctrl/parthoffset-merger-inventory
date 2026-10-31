@@ -259,7 +259,9 @@ export class OutboundService {
    */
   private async stopReason(ctx: Ctx, row: Row, payload: DeliverPayload): Promise<string | null> {
     if (payload.link) {
-      const token = payload.link.linkPath.split('/').filter(Boolean).pop() as string;
+      const last = payload.link.linkPath.split('/').filter(Boolean).pop() as string;
+      // A password link's token is <company>.<secret> (resetLinkPath): the secret is after the last dot
+      const token = payload.link.kind === 'password' ? last.slice(last.lastIndexOf('.') + 1) : last;
       if (payload.link.kind === 'password') {
         const [l] = await ctx.tx.select({ usedAt: passwordTokens.usedAt, withdrawnAt: passwordTokens.withdrawnAt }).from(passwordTokens).where(eq(passwordTokens.tokenHash, hashOf(token))).limit(1);
         if (!l) return 'Its link is not known any more';

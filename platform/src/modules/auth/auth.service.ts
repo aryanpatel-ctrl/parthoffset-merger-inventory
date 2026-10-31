@@ -47,6 +47,8 @@ export const IMPERSONATE = 'user_impersonate';
 export const SESSION_ENDED = 'Session expired: sign in again';
 const IMPERSONATION_ENDED = 'The impersonation has ended: sign in again';
 const BAD_LOGIN = 'Invalid user name or password';
+/** The current app's words for an inactive account's sign-in (backend session.service.js MESSAGES.inactive) */
+export const INACTIVE_ACCOUNT = 'Your account is inactive. Ask the administrator.';
 const MAX_TEXT = 1024;
 
 // Checked when the user name is unknown, so the time taken does not tell an unknown name from a wrong password
@@ -92,11 +94,15 @@ export class AuthService {
     const tenant = await this.tenantForLogin(company);
     const key = attemptKey(meta.ip, userName);
     await this.lockout.assertAllowed(tenant.id, 'login', key);
-    const user = await this.db.forTenant(tenant.id, async (tx) => {
-      const [u] = await tx.select().from(users).where(and(eq(users.userName, userName), eq(users.status, ACTIVE))).limit(1);
+    const found = await this.db.forTenant(tenant.id, async (tx) => {
+      const [u] = await tx.select().from(users).where(eq(users.userName, userName)).limit(1);
       return u;
     });
+    const user = found?.status === ACTIVE ? found : undefined;
     const matches = await bcrypt.compare(password, user?.passwordHash ?? await dummy());
+    // An inactive account is told so, whatever the password (lead decision 2026-10-31, as the current app: refused before
+    // its password counts, so the answer says nothing about the password); it gets no tokens
+    if (found && !user) throw new DomainError(INACTIVE_ACCOUNT, 403);
     // One message for an unknown user and a wrong password: a login never tells which user names exist
     if (!user || !matches) {
       await this.lockout.record(tenant.id, 'login', key);

@@ -45,7 +45,7 @@ describe('the email allowlist', () => {
 
 describe('the account and return emails', () => {
   const x: T.Ctx = { company: { name: 'Acme Cartons', address: '5 Ring Road, Ahmedabad 380015', email: 'patelaryan2707+purchase@gmail.com' }, timeZone: 'Asia/Kolkata' };
-  const URL = 'https://erp.example.test/admin/resetpassword/acme/' + 'a'.repeat(64);
+  const URL = 'https://erp.example.test/admin/resetpassword/acme.' + 'a'.repeat(64);
 
   test('how long a link works, in words', () => {
     expect([duration(60), duration(72 * 60), duration(30), duration(90), duration(1)]).toEqual(['1 hour', '72 hours', '30 minutes', '90 minutes', '1 minute']);

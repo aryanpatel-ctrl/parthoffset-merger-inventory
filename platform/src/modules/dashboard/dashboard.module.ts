@@ -8,5 +8,7 @@ import { DashboardService } from './dashboard.service';
   imports: [InventoryModule],
   controllers: [DashboardController],
   providers: [DashboardService],
+  // The compatibility layer's dashboard routes (src/compat/admin) call it too
+  exports: [DashboardService],
 })
 export class DashboardModule {}

@@ -276,7 +276,11 @@ export class UsersService {
       .orderBy(asc(users.name), asc(users.userName)).limit(limit);
   }
 
-  /** ?q (name, user name, email, phone) &status (default active; 0; all) &departmentId &designationId &roleId */
+  /**
+   * ?q (name, user name, email, phone) &status (default active; 0; all) &departmentId &designationId &roleId; each row
+   * with its department's and designation's names and ids, its roles' names and ids (by name), and when it was made
+   * and last changed
+   */
   async list(ctx: Ctx, query: { q?: string; status?: string; departmentId?: string; designationId?: string; roleId?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);
@@ -289,9 +293,12 @@ export class UsersService {
       query.roleId ? sql`exists (select 1 from ${userRoles} ur where ur.user_id = users.id and ur.role_id = ${idOf(query.roleId, 'role')})` : undefined,
     );
     const roleNames = sql<string[]>`array(select distinct r.name from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = users.id order by 1)`;
+    // The same roles' ids, in the same order (by name): the current screens' user list shows each role by its id
+    const roleIds = sql<string[]>`array(select r.id::text from roles r where r.id in (select ur.role_id from user_roles ur where ur.user_id = users.id) order by r.name, r.id)`;
     const rows = await ctx.tx.select({
       id: users.id, userName: users.userName, name: users.name, email: users.email, phone: users.phone, status: users.status,
       department: departments.name, designation: designations.name, roles: roleNames, mustChangePassword: users.mustChangePassword,
+      departmentId: users.departmentId, designationId: users.designationId, roleIds, createdAt: users.createdAt, updatedAt: users.updatedAt,
     }).from(users)
       .leftJoin(departments, eq(departments.id, users.departmentId))
       .leftJoin(designations, eq(designations.id, users.designationId))

@@ -27,6 +27,8 @@ export type PendingQtyQuery = {
 export interface SetToZeroInput {
   jobSheetId?: string;
   orderId?: string;
+  /** The current page's row: its SOB number, naming the order when no orderId is sent */
+  sobNo?: string | null;
   batchId?: string | null;
   /** The current page's batch name ('-': none), when no batchId is sent */
   batchName?: string | null;
@@ -287,6 +289,20 @@ export class PendingQtyService {
   }
 
   /**
+   * The order a Set to 0 is for when only the sheet and the row's SOB number are sent (the current page): the order the
+   * sheet plans whose SOB has that number, or the sheet's only order; none: the current app's "Matching row not found"
+   */
+  private async orderOnSheet(ctx: Ctx, jobSheetId: string, sobNo: unknown): Promise<string> {
+    const sob = typeof sobNo === 'string' && sobNo.trim() && sobNo.trim() !== '-' ? sobNo.trim().toLowerCase() : null;
+    const res = await ctx.tx.execute<{ order_id: string; sob_number: string | null }>(sql`
+      select distinct r.order_id, sd.number as sob_number from job_sheet_rows r left join documents sd on sd.id = r.sob_id where r.sheet_id = ${jobSheetId}`);
+    const orders = [...new Set(res.rows.filter((r) => !sob || (r.sob_number ?? '').toLowerCase() === sob).map((r) => r.order_id))];
+    if (orders.length === 1) return orders[0];
+    if (!orders.length) throw new DomainError('Matching row not found in the job sheet.', 422);
+    throw new DomainError('The Job Sheet plans several orders: which one? (orderId or sobNo)', 422);
+  }
+
+  /**
    * Set to 0 on the order's latest Job Sheet (production's closePending: a reason of 5 characters or more, the pending
    * the person saw still being it), with the Set to 0 right for the sheet's plant
    */
@@ -295,7 +311,7 @@ export class PendingQtyService {
     const doc = await this.docs.get(ctx, jobSheetId);
     if (doc.docType !== 'JS') throw new DomainError('Job Sheet not found', 404);
     assertCan(who, PENDING_SET_ZERO, { companyId: doc.companyId, plantId: doc.plantId }, `set pending quantities to 0 on ${doc.label}`);
-    const orderId = idOf(input.orderId, 'order');
+    const orderId = input.orderId ? idOf(input.orderId, 'order') : await this.orderOnSheet(ctx, jobSheetId, input.sobNo);
     let batchId = input.batchId ?? null;
     const batchName = typeof input.batchName === 'string' ? input.batchName.trim() : '';
     if (!batchId && batchName && batchName !== '-') {

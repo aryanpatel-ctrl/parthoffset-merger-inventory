@@ -7,7 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { CompatError, NO_PERMISSION, oldErrorBody } from '../../src/compat/compat-http';
 import { LEGACY_ID, legacyId, legacyRange, movedUuid } from '../../src/compat/compat-ids';
 import { collectPages, conditionsOn, mongoIds, oldCode, oldListQuery, oldPage, oldWord, renamed, snakeCase, withMongoId } from '../../src/compat/compat-shapes';
-import { allCurrentKeys, RIGHT_PAIRS, toCurrentKeys, toPlatformRights, UNMAPPED_CURRENT_KEYS } from '../../src/compat/rights-map';
+import { allCurrentKeys, RIGHT_PAIRS, SIGNED_IN_KEYS, toCurrentKeys, toPlatformRights, UNMAPPED_CURRENT_KEYS } from '../../src/compat/rights-map';
 import { DomainError } from '../../src/core/domain-error';
 import { isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
 
@@ -136,7 +136,9 @@ describe('rights: the platform\'s and the current app\'s keys', () => {
 
   test('a Super Admin gets every current key of every platform right', () => {
     const all = allCurrentKeys();
-    expect(all).toEqual(toCurrentKeys(RIGHTS.map((r) => r.key)));
+    // Every platform right's keys, and the keys every signed-in user holds (the notifications)
+    expect(all).toEqual([...new Set([...toCurrentKeys(RIGHTS.map((r) => r.key)), ...SIGNED_IN_KEYS])].sort());
+    expect(all).toContain('notification_read');
     for (const k of ['vendorRFQ_read', 'inventoryStock_read', 'materialRequisition_approveOwn', 'user_read', 'dashboard_read']) expect(all).toContain(k);
     expect(all).not.toContain('rfq_read');
   });

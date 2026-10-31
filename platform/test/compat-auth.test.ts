@@ -103,7 +103,8 @@ describe('the current user (GET /auth/currentUser)', () => {
     expect(user.roles[0]._id).toBe(user.roles[0].id);
     const keys = ['inventoryStock_read', 'materialIssue_read', 'materialRequisition_approve', 'materialRequisition_approveOwn', 'materialRequisition_read', 'stockTransfer_read', 'vendorRFQ_read', 'vendorRFQ_update'];
     expect(user.roles[0].permissions).toEqual(keys);
-    expect(user.permissions).toEqual(keys);
+    // Every signed-in user also holds the notifications' key (lead decision 2026-10-31: notifications need no right)
+    expect(user.permissions).toEqual([...keys, 'notification_read'].sort());
     expect(user.permissions).not.toContain('rfq_read');
   });
 
@@ -117,7 +118,7 @@ describe('the current user (GET /auth/currentUser)', () => {
 
   test('a user with no role: signed in, no permission', async () => {
     const { accessToken } = await tokenOf('nobody');
-    expect((await currentUser(accessToken)).body.data).toMatchObject({ roles: [], permissions: [] });
+    expect((await currentUser(accessToken)).body.data).toMatchObject({ roles: [], permissions: ['notification_read'] });
   });
 
   test('no token, a forged token: 401 in the current shape (the screens go back to sign-in)', async () => {
