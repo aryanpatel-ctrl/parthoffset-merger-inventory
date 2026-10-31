@@ -1,0 +1,345 @@
+import { itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
+import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
+import { paperName } from '../../modules/masters/domain/item-types';
+import { UNITS } from '../../modules/masters/domain/units';
+import { Doc, num, optNum, text } from '../core';
+import { Move, Step } from '../context';
+
+/**
+ * Items (rule items.*): Paper and Ink & Chemical masters become items of type paper and ink; the films, packing and
+ * other goods the current app keeps without a master (typed on the documents and stock rows) become one item per type
+ * and name (spaces and case aside). Every document line and stock row finds its item through itemOf.
+ */
+export const ITEM_LINE_SOURCES: [collection: string, path: string | null][] = [
+  ['materialrequisitions', 'items'], ['vendorrfqs', 'items'], ['vendorquotes', 'items'], ['purchaseorders', 'items'], ['grns', 'items'],
+  ['purchasereturns', 'items'], ['stockadjustments', 'items'], ['inventoryaudits', 'items'], ['materialissues', 'items'], ['stocktransfers', 'items'],
+  ['inventorystocks', null],
+];
+
+const ITEM_TYPES = ['paper', 'ink', 'films', 'packing', 'other'] as const;
+const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
+const HSN = /^\d{4}(\d{2}(\d{2})?)?$/;
+const PATTERN: Record<string, { prefix: string; digits: number }> = {
+  paper: { prefix: 'PAP', digits: 5 }, ink: { prefix: 'INK', digits: 5 }, films: { prefix: 'FLM', digits: 5 }, packing: { prefix: 'PKG', digits: 5 }, other: { prefix: 'OTH', digits: 5 },
+};
+const key = (s: unknown) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/** A unit as the platform spells it (Sheets, Kg, Ream …): the current app's spelling, case aside; else null */
+export const unitName = (v: unknown): string | null => {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (!s) return null;
+  const alias: Record<string, string> = { kgs: 'Kg', kilogram: 'Kg', sheet: 'Sheets', reams: 'Ream', nos: 'Nos', no: 'Nos', pcs: 'Pcs', piece: 'Pcs', pieces: 'Pcs', ltr: 'Ltr', litre: 'Ltr', liter: 'Ltr' };
+  return Object.keys(UNITS).find((u) => u.toLowerCase() === s) ?? alias[s] ?? null;
+};
+
+export interface ItemIndex {
+  /** source key → platform item { id, stockUom, type, name } */
+  byMaster: Map<string, { id: string; stockUom: string; type: string; name: string }>;
+  byFreeText: Map<string, { id: string; stockUom: string; type: string; name: string }>;
+  /** Units each item is bought or counted in (from its master and its documents): uom → stock units */
+  uoms: Map<string, Map<string, number>>;
+}
+
+const cache = new WeakMap<Move, ItemIndex>();
+
+const masterKey = (model: string | null | undefined, id: string) => `${model === 'InkAndChemical' ? 'inkandchemicals' : 'paper'}:${id}`;
+
+/** Every item the move makes, worked out once per run */
+export const itemIndex = (m: Move): ItemIndex => {
+  const done = cache.get(m);
+  if (done) return done;
+  const idx: ItemIndex = { byMaster: new Map(), byFreeText: new Map(), uoms: new Map() };
+  for (const p of m.src.all('paper')) {
+    const name = paperName({ quality: String(p.quality ?? '').trim(), gsm: Number(p.gsm), mill: text(p.mill) ?? undefined });
+    idx.byMaster.set(`paper:${p._id}`, { id: m.id('paper', p._id), stockUom: unitName(p.stockUom) ?? 'Sheets', type: 'paper', name });
+  }
+  for (const i of m.src.all('inkandchemicals')) {
+    idx.byMaster.set(`inkandchemicals:${i._id}`, { id: m.id('inkandchemicals', i._id), stockUom: unitName(i.stockUom ?? i.unitSymbol) ?? 'Kg', type: 'ink', name: String(i.materialName ?? '').trim() });
+  }
+  const byName = new Map<string, { id: string; stockUom: string; type: string; name: string }>();
+  for (const it of idx.byMaster.values()) byName.set(`${it.type}|${key(it.name)}`, it);
+  // Free-text lines: their type and name
+  for (const [coll, path] of ITEM_LINE_SOURCES) {
+    for (const d of m.src.all(coll)) {
+      for (const line of path ? d[path] ?? [] : [d]) {
+        if (line.item || !line.itemName) continue;
+        const type = String(line.itemType ?? '');
+        if (!ITEM_TYPES.includes(type as (typeof ITEM_TYPES)[number])) continue;
+        const k = `${type}|${key(line.itemName)}`;
+        if (byName.has(k) || idx.byFreeText.has(k)) continue;
+        if (type === 'paper' || type === 'ink') continue; // stops in itemOf: paper and ink need their master
+        const stockUom = unitName(line.stockUom ?? line.unit) ?? 'Nos';
+        idx.byFreeText.set(k, { id: m.id('freeitem', k), stockUom, type, name: String(line.itemName).trim() });
+      }
+    }
+  }
+  cache.set(m, idx);
+  return idx;
+};
+
+/**
+ * The item of a document line or stock row (rule items.lines): its master (Paper / InkAndChemical), else the master of
+ * its type with the same name, else (films, packing, other) the item made for its type and name. A paper or ink line
+ * with no master stops the move.
+ */
+export const itemOf = (m: Move, line: Doc, what: string): { id: string; stockUom: string; type: string; name: string } | null => {
+  const idx = itemIndex(m);
+  if (line.item) {
+    const id = String(line.item);
+    const found = idx.byMaster.get(masterKey(line.itemModel, id)) ?? idx.byMaster.get(`paper:${id}`) ?? idx.byMaster.get(`inkandchemicals:${id}`);
+    if (!found) m.problems.stop('items.lines', `${what}: its item ${line.itemModel ?? ''} ${id} is not in the current app's paper or ink masters`);
+    return found ?? null;
+  }
+  const k = `${line.itemType}|${key(line.itemName)}`;
+  for (const it of idx.byMaster.values()) if (`${it.type}|${key(it.name)}` === k) return it;
+  const free = idx.byFreeText.get(k);
+  if (!free) m.problems.stop('items.lines', `${what}: "${line.itemName}" (${line.itemType}) has no master item and a ${line.itemType} item needs one`);
+  return free ?? null;
+};
+
+/** A line's quantity in its item's stock unit, and its unit (rule items.units): the line's conversion factor */
+export const stockQty = (m: Move, line: Doc, qty: number, what: string, item: { id: string; stockUom: string }): { stock: number; uom: string; factor: number } | null => {
+  const uom = unitName(line.unit ?? line.uom) ?? null;
+  if (!uom) { m.problems.stop('items.units', `${what}: unit "${line.unit}" is not one the platform knows`); return null; }
+  if (uom === item.stockUom) return { stock: qty, uom, factor: 1 };
+  const factor = Number(line.conversionFactor);
+  if (!(factor > 0) || factor === 1) {
+    m.problems.stop('items.units', `${what}: ${uom} is not its stock unit ${item.stockUom}, and the line gives no conversion`);
+    return null;
+  }
+  return { stock: qty * factor, uom, factor };
+};
+
+/** Items and suppliers (vendors with them, rule suppliers.vendors) */
+export const itemsStep: Step = {
+  type: 'items',
+  label: 'Items (paper, ink & chemicals, films, packing, other) and their units',
+  plan: (m: Move) => {
+    const b = m.builder('items', 'Items (paper, ink & chemicals, films, packing, other) and their units');
+    const idx = itemIndex(m);
+    // Units from the documents: every unit a line used with the factor it carried
+    const uoms = new Map<string, Map<string, number>>();
+    const addUom = (itemId: string, stockUom: string, uomRaw: unknown, factorRaw: unknown, what: string) => {
+      const uom = unitName(uomRaw);
+      if (!uom || uom === stockUom) return;
+      const factor = Number(factorRaw);
+      // A line in another unit without its factor gives no conversion (itemOf's caller stops on it)
+      if (!(factor > 0) || factor === 1) return;
+      const list = uoms.get(itemId) ?? new Map<string, number>();
+      const before = list.get(uom);
+      if (before !== undefined && Math.abs(before - factor) > 1e-9) m.problems.stop('items.units', `${what}: 1 ${uom} is ${factor} ${stockUom} here and ${before} elsewhere`);
+      list.set(uom, factor);
+      uoms.set(itemId, list);
+    };
+    const usedCodes = new Set<string>();
+    const rows: Record<string, unknown>[] = [];
+    const pending: { row: Record<string, unknown>; type: string; at: Date; source: { collection: string; id: string } }[] = [];
+    const counters: Record<string, number> = {};
+    const codeOf = (type: string, given: unknown, at: string): string | null => {
+      const c = text(given)?.toUpperCase() ?? null;
+      if (c && CODE.test(c) && !usedCodes.has(c)) { usedCodes.add(c); return c; }
+      if (c) b.note(`${at}: its code "${given}" is ${usedCodes.has(c) ? 'another item\'s too' : 'not a valid code'}: given a new one`);
+      return null;
+    };
+    const hsnOf = (v: unknown, at: string) => {
+      const h = text(v)?.replace(/\s+/g, '') ?? null;
+      if (h && !HSN.test(h)) { m.problems.stop('items.hsn', `${at}: HSN code "${v}" is not 4, 6 or 8 digits`); return null; }
+      return h;
+    };
+    const statusOf = (s: unknown) => (s === 1 ? 1 : 0);
+
+    for (const p of m.src.all('paper')) {
+      b.read += 1;
+      const it = idx.byMaster.get(`paper:${p._id}`)!;
+      const at = `Paper ${it.name} (${p._id})`;
+      const gsm = Number(p.gsm);
+      if (!text(p.quality) || !(Number.isInteger(gsm) && gsm > 0)) { m.problems.stop('items.paper', `${at}: a paper item needs its quality and a whole GSM`); continue; }
+      const widthIn = optNum(p.sizeWidth); const lengthIn = optNum(p.sizeLength);
+      const attributes: Record<string, unknown> = { quality: String(p.quality).trim(), gsm };
+      for (const [k, v] of [['mill', p.mill], ['finish', p.finish], ['caliper', p.caliper], ['packing', p.packing], ['unitPerPacking', p.unitPerPacking]] as const) if (text(v)) attributes[k] = text(v);
+      if (widthIn && widthIn > 0) attributes.widthIn = widthIn;
+      if (lengthIn && lengthIn > 0) attributes.lengthIn = lengthIn;
+      if (text(p.isStandardPaper)) attributes.isStandardPaper = ['true', 'yes', '1'].includes(String(p.isStandardPaper).toLowerCase());
+      const row = {
+        id: it.id, tenantId: m.tenantId, code: codeOf('paper', p.otherStockCode, at), itemType: 'paper', name: it.name, stockUom: it.stockUom, hsnCode: hsnOf(p.hsnCode, at),
+        rate: optNum(p.purchaseRate), rateUom: optNum(p.purchaseRate) !== null ? unitName(p.purchaseRateUom) ?? it.stockUom : null,
+        minStock: optNum(p.minimumStockLevel), reorderQty: optNum(p.reOrderQty), attributes, status: statusOf(p.status),
+        createdBy: m.user(p.createdBy, at), createdAt: p.createdAt ?? m.cfg.goLive, updatedAt: p.updatedAt ?? p.createdAt ?? m.cfg.goLive,
+      };
+      pending.push({ row, type: 'paper', at: p.createdAt ?? m.cfg.goLive, source: { collection: 'paper', id: String(p._id) } });
+      (p.purchaseUoms ?? []).forEach((u: Doc) => addUom(it.id, it.stockUom, u.uom, u.conversionFactor, at));
+      b.map('paper', p._id, 'items', it.id);
+    }
+    for (const i of m.src.all('inkandchemicals')) {
+      b.read += 1;
+      const it = idx.byMaster.get(`inkandchemicals:${i._id}`)!;
+      const at = `Ink & chemical ${it.name} (${i._id})`;
+      if (!it.name) { m.problems.stop('items.ink', `${at}: no material name`); continue; }
+      const attributes: Record<string, unknown> = {};
+      for (const [k, v] of [['materialQuality', i.materialQuality], ['density', i.density], ['packing', i.packing]] as const) if (text(v)) attributes[k] = text(v);
+      const row = {
+        id: it.id, tenantId: m.tenantId, code: codeOf('ink', i.itemCode, at), itemType: 'ink', name: it.name, stockUom: it.stockUom, hsnCode: hsnOf(i.hsnCode, at),
+        rate: optNum(i.purchaseRate), rateUom: optNum(i.purchaseRate) !== null ? unitName(i.purchaseRateUom) ?? it.stockUom : null,
+        minStock: optNum(i.minimumStockLevel), reorderQty: optNum(i.reOrderQuantity), attributes, status: statusOf(i.status),
+        createdBy: m.user(i.createdBy, at), createdAt: i.createdAt ?? m.cfg.goLive, updatedAt: i.updatedAt ?? i.createdAt ?? m.cfg.goLive,
+      };
+      pending.push({ row, type: 'ink', at: i.createdAt ?? m.cfg.goLive, source: { collection: 'inkandchemicals', id: String(i._id) } });
+      (i.purchaseUoms ?? []).forEach((u: Doc) => addUom(it.id, it.stockUom, u.uom, u.conversionFactor, at));
+      b.map('inkandchemicals', i._id, 'items', it.id);
+    }
+    for (const [k, it] of idx.byFreeText) {
+      b.read += 1;
+      pending.push({ row: { id: it.id, tenantId: m.tenantId, code: null, itemType: it.type, name: it.name, stockUom: it.stockUom, attributes: {}, status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive }, type: it.type, at: m.cfg.goLive, source: { collection: 'document lines', id: k } });
+      b.map('freeitem', k, 'items', it.id);
+      b.note(`Item made for the ${it.type} "${it.name}" the current app keeps without a master (${it.stockUom})`);
+    }
+    // Units the documents used (every unit with its factor, rule items.units)
+    for (const [coll, path] of ITEM_LINE_SOURCES) {
+      for (const d of m.src.all(coll)) {
+        for (const line of path ? d[path] ?? [] : [d]) {
+          if (!line.itemName && !line.item) continue;
+          const it = line.item ? (idx.byMaster.get(masterKey(line.itemModel, String(line.item))) ?? idx.byMaster.get(`paper:${line.item}`) ?? idx.byMaster.get(`inkandchemicals:${line.item}`)) : (idx.byFreeText.get(`${line.itemType}|${key(line.itemName)}`) ?? [...idx.byMaster.values()].find((x) => `${x.type}|${key(x.name)}` === `${line.itemType}|${key(line.itemName)}`));
+          if (!it) continue;
+          addUom(it.id, it.stockUom, line.unit, line.conversionFactor, `${coll} ${d._id}`);
+        }
+      }
+    }
+    // Codes: kept where valid and unique, else the type's pattern in the order the items were made (rule items.codes)
+    for (const p of pending.sort((a, x) => a.at.getTime() - x.at.getTime())) {
+      if (!p.row.code) {
+        const pat = PATTERN[p.type];
+        let n = counters[p.type] ?? 1;
+        let code = `${pat.prefix}${String(n).padStart(pat.digits, '0')}`;
+        while (usedCodes.has(code)) { n += 1; code = `${pat.prefix}${String(n).padStart(pat.digits, '0')}`; }
+        counters[p.type] = n + 1;
+        usedCodes.add(code);
+        p.row.code = code;
+      }
+      rows.push(p.row);
+      b.movedRecord('ITEM', String(p.row.id), p.source, (p.row.createdBy as string | null) ?? null, (p.row.createdAt as Date) ?? null);
+    }
+    b.rows(items, rows);
+    const uomRows: Record<string, unknown>[] = [];
+    for (const [itemId, list] of uoms) for (const [uom, factor] of list) uomRows.push({ tenantId: m.tenantId, itemId, uom, factor: String(factor) });
+    b.rows(itemUoms, uomRows, [itemUoms.itemId, itemUoms.uom]);
+    // The code counters continue after the highest code of each type's pattern
+    const counterRows = Object.entries(PATTERN).map(([type, pat]) => {
+      const re = new RegExp(`^${pat.prefix}(\\d+)$`);
+      const max = Math.max(0, ...[...usedCodes].map((c) => Number(c.match(re)?.[1] ?? 0)));
+      return { tenantId: m.tenantId, kind: `item.${type}`, nextValue: max + 1 };
+    }).filter((r) => r.nextValue > 1);
+    b.rows(masterCodeCounters, counterRows, [masterCodeCounters.tenantId, masterCodeCounters.kind]);
+    b.note(`${rows.length} items, ${uomRows.length} purchase / document units`);
+    return b.build();
+  },
+};
+
+const placeName = (v: unknown): string | null => (v && typeof v === 'object' ? text((v as Doc).name) : text(v));
+const PHONE = /^\+?[0-9][0-9 -]{5,19}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export const suppliersStep: Step = {
+  type: 'suppliers',
+  label: 'Suppliers (and the Vendor master, as suppliers with the tooling role)',
+  plan: (m: Move) => {
+    const b = m.builder('suppliers', 'Suppliers (and the Vendor master, as suppliers with the tooling role)');
+    const rows = new Map<string, Record<string, unknown>>();
+    const byGstin = new Map<string, string>();
+    const codes = new Map<string, string>();
+    const details = (d: Doc, at: string, kind: 'supplier' | 'vendor') => {
+      const gstinText = text(d.gstNo);
+      const registration = String(d.gstRegistrationType || (gstinText ? 'registered' : 'unregistered'));
+      if (!['registered', 'composition', 'unregistered', 'sez', 'overseas'].includes(registration)) { m.problems.stop('suppliers.gst', `${at}: GST registration "${registration}"`); return null; }
+      let gstin: string | null = null;
+      try {
+        if (['registered', 'composition', 'sez'].includes(registration)) {
+          if (!gstinText) { m.problems.stop('suppliers.gst', `${at}: a ${registration} ${kind} needs its GSTIN`); return null; }
+          gstin = normaliseGstin(gstinText);
+        } else if (gstinText) {
+          m.problems.stop('suppliers.gst', `${at}: an ${registration} ${kind} with GSTIN ${gstinText}: the platform keeps a GSTIN only for a registered one`);
+          return null;
+        }
+      } catch (e) { m.problems.stop('suppliers.gst', `${at}: ${(e as Error).message}`); return null; }
+      let pan = text(d.pan);
+      try { pan = pan ? normalisePan(pan) : null; } catch (e) { m.problems.stop('suppliers.gst', `${at}: ${(e as Error).message}`); return null; }
+      if (gstin) {
+        if (pan && pan !== panOf(gstin)) { m.problems.stop('suppliers.gst', `${at}: PAN ${pan} is not the one in GSTIN ${gstin}`); return null; }
+        pan = panOf(gstin);
+      }
+      const checks: [string, unknown, RegExp][] = [['email', d.email, EMAIL], ['contact email', d.concernPersonEmail, EMAIL], ['phone', d.phoneNo, PHONE], ['contact phone', d.concernPersonPhoneNo, PHONE], ['WhatsApp number', d.whatsappNumber, PHONE]];
+      for (const [field, v, re] of checks) if (text(v) && !re.test(String(v).trim())) { m.problems.stop('suppliers.details', `${at}: not a valid ${field}: ${v}`); return null; }
+      const country = placeName(d.country) ?? 'India';
+      const pincode = text(d.pincode);
+      if (pincode && country === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) { m.problems.stop('suppliers.details', `${at}: not a valid PIN code: ${pincode}`); return null; }
+      return {
+        mailingName: text(d.mailingName), gstRegistrationType: registration, gstin, pan, stateCode: gstin ? stateCodeOf(gstin) : null, country, state: placeName(d.state), city: placeName(d.city), pincode,
+        address: text(d.address) ?? text(d.officeAddress), factoryAddress: text(d.factoryAddress), phone: text(d.phoneNo), email: text(d.email)?.toLowerCase() ?? null, website: text(d.website),
+        contactName: text(d.concernPersonName), contactPhone: text(d.concernPersonPhoneNo), contactEmail: text(d.concernPersonEmail)?.toLowerCase() ?? null, paymentTerms: text(d.paymentTerms),
+        whatsappNumber: text(d.whatsappNumber),
+      };
+    };
+    for (const s of m.src.all('suppliers')) {
+      b.read += 1;
+      const at = `Supplier ${s.supplierCode ?? ''} ${s.supplierName ?? ''} (${s._id})`;
+      const name = text(s.supplierName);
+      const code = text(s.supplierCode)?.toUpperCase();
+      if (!name || !code) { m.problems.stop('suppliers.codes', `${at}: a supplier needs its name and its Supplier ID`); continue; }
+      if (codes.has(code)) { m.problems.stop('suppliers.codes', `${at}: Supplier ID ${code} is also ${codes.get(code)}'s`); continue; }
+      const det = details(s, at, 'supplier');
+      if (!det) continue;
+      const active = s.status === 1 ? 1 : 0;
+      if (det.gstin && active) {
+        if (byGstin.has(det.gstin)) { m.problems.stop('suppliers.gst', `${at}: GSTIN ${det.gstin} is also active supplier ${byGstin.get(det.gstin)}'s (one active supplier per GSTIN)`); continue; }
+        byGstin.set(det.gstin, code);
+      }
+      codes.set(code, String(s._id));
+      const id = m.id('suppliers', s._id);
+      const consent = s.whatsappConsent && s.whatsappConsent.given !== undefined
+        ? { given: !!s.whatsappConsent.given, at: s.whatsappConsent.at ?? null, by: s.whatsappConsent.by ? m.user(s.whatsappConsent.by, `${at}'s WhatsApp consent`) : null } : null;
+      const itemTypes = [...new Set((s.itemTypes ?? []).filter((t: string) => ITEM_TYPES.includes(t as (typeof ITEM_TYPES)[number])))];
+      rows.set(id, {
+        id, tenantId: m.tenantId, code, name, ...det, whatsappConsent: consent, itemTypes, roles: ['material'], status: active,
+        createdBy: m.user(s.createdBy, at), createdAt: s.createdAt ?? m.cfg.goLive, updatedAt: s.updatedAt ?? s.createdAt ?? m.cfg.goLive, sourceCollection: 'suppliers', sourceId: String(s._id),
+      });
+      b.map('suppliers', s._id, 'suppliers', id);
+    }
+    for (const v of m.src.all('vendors')) {
+      b.read += 1;
+      const at = `Vendor ${v.vendorCode ?? ''} ${v.vendorName ?? ''} (${v._id})`;
+      const det = details(v, at, 'vendor');
+      if (!det) continue;
+      const same = det.gstin ? [...rows.values()].find((r) => r.gstin === det.gstin) : undefined;
+      if (same) {
+        // The same business: one supplier with both roles (rule suppliers.vendors)
+        (same.roles as string[]).push('tooling');
+        m.src.byId('vendors', v._id);
+        b.map('vendors', v._id, 'suppliers', String(same.id));
+        b.note(`${at}: the same GSTIN as supplier ${same.code}: that supplier has the tooling role too`);
+        continue;
+      }
+      const name = text(v.vendorName);
+      const code = text(v.vendorCode)?.toUpperCase();
+      if (!name || !code) { m.problems.stop('suppliers.codes', `${at}: a vendor needs its name and its Vendor ID`); continue; }
+      if (codes.has(code)) { m.problems.stop('suppliers.codes', `${at}: Vendor ID ${code} is also supplier ${codes.get(code)}'s`); continue; }
+      codes.set(code, String(v._id));
+      const id = m.id('vendors', v._id);
+      rows.set(id, {
+        id, tenantId: m.tenantId, code, name, ...det, itemTypes: [], roles: ['tooling'], status: v.status === 1 ? 1 : 0,
+        createdBy: m.user(v.createdBy, at), createdAt: v.createdAt ?? m.cfg.goLive, updatedAt: v.updatedAt ?? v.createdAt ?? m.cfg.goLive, sourceCollection: 'vendors', sourceId: String(v._id),
+      });
+      b.map('vendors', v._id, 'suppliers', id);
+    }
+    const list = [...rows.values()];
+    for (const r of list) b.movedRecord('SUPPLIER', String(r.id), { collection: String(r.sourceCollection), id: String(r.sourceId) }, (r.createdBy as string | null) ?? null, (r.createdAt as Date) ?? null);
+    for (const r of list) { delete r.sourceCollection; delete r.sourceId; }
+    b.rows(suppliers, list);
+    // The current app's Supplier ID pattern (PARS0001) and its counter after the highest one (rule suppliers.codes)
+    const max = Math.max(0, ...list.map((r) => Number(String(r.code).match(/^PARS(\d+)$/)?.[1] ?? 0)));
+    b.row(settings, { id: m.id('setting', 'code_pattern.supplier'), tenantId: m.tenantId, key: 'code_pattern.supplier', value: 'PARS{####}' });
+    if (max) b.row(masterCodeCounters, { tenantId: m.tenantId, kind: 'supplier', nextValue: max + 1 }, [masterCodeCounters.tenantId, masterCodeCounters.kind]);
+    b.note(`${list.length} suppliers (${list.filter((r) => (r.roles as string[]).includes('tooling')).length} with the tooling role)`);
+    return b.build();
+  },
+};
+
+export { num };

@@ -1,0 +1,157 @@
+import { companies, departments, designations, plants, roles, storageLocations, tenants, userRoles, users } from '../../db/schema';
+import { Doc, text } from '../core';
+import { isDeleted, Move, Step } from '../context';
+import { ADMIN_ROLE_NAMES, mapRights, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH } from '../rights';
+
+/** The current app's location types → the platform's storage location kinds (rule org.locations) */
+export const LOCATION_KIND: Record<string, string | null> = {
+  warehouse: 'store', receiving: 'store', quarantine: 'quarantine', production: 'production', scrap: 'scrap', in_transit: 'transit',
+  // Job Work stock at a vendor: not on the platform
+  at_vendor: null,
+};
+
+const BCRYPT = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
+const nameKey = (s: unknown) => String(s ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+
+/** Organisation: the tenant, its company and plant (given on the command line), the storage locations */
+export const orgStep: Step = {
+  type: 'org',
+  label: 'Tenant, company, plant and storage locations',
+  plan: (m: Move) => {
+    const b = m.builder('org', 'Tenant, company, plant and storage locations');
+    const { cfg } = m;
+    b.row(tenants, { id: m.tenantId, code: cfg.tenantCode, name: cfg.tenantName });
+    b.row(companies, { id: m.companyId, tenantId: m.tenantId, code: cfg.company.code, name: cfg.company.name, legalName: cfg.company.legalName ?? null, gstin: cfg.company.gstin ?? null, stateCode: cfg.company.stateCode ?? null, timeZone: cfg.timeZone });
+    b.row(plants, { id: m.plantId, tenantId: m.tenantId, companyId: m.companyId, code: cfg.plant.code, name: cfg.plant.name, address: cfg.plant.address ?? null });
+    b.map('config', `company:${cfg.company.code}`, 'companies', m.companyId);
+    b.map('config', `plant:${cfg.plant.code}`, 'plants', m.plantId);
+    const codes = new Map<string, string>();
+    for (const loc of m.src.all('inventorylocations')) {
+      b.read += 1;
+      const at = `Location ${loc.locationCode} (${loc._id})`;
+      const type = String(loc.locationType ?? 'warehouse');
+      if (!(type in LOCATION_KIND)) {
+        m.problems.stop('org.locations', `${at}: location type "${type}" has no storage location kind`);
+        continue;
+      }
+      const kind = LOCATION_KIND[type];
+      if (kind === null) {
+        const held = m.src.all('inventorystocks').some((s) => String(s.location) === String(loc._id) && s.status === 1 && Number(s.quantity) !== 0);
+        if (held) m.problems.stop('org.locations', `${at}: a ${loc.locationType} location (Job Work, not on the platform) still holds stock`);
+        else b.note(`${at}: not moved (a ${loc.locationType} location, Job Work; it holds no stock)`);
+        continue;
+      }
+      const code = String(loc.locationCode || '').trim();
+      if (!code) { m.problems.stop('org.locations', `${at}: no location code`); continue; }
+      if (codes.has(code.toLowerCase())) { m.problems.stop('org.locations', `${at}: the code is also location ${codes.get(code.toLowerCase())}'s`); continue; }
+      codes.set(code.toLowerCase(), String(loc._id));
+      const id = m.id('inventorylocations', loc._id);
+      const active = loc.status === 1 && loc.isActive !== false ? 1 : 0;
+      b.row(storageLocations, { id, tenantId: m.tenantId, plantId: m.plantId, code, name: text(loc.fullName) ?? code, kind, status: active, createdAt: loc.createdAt ?? cfg.goLive });
+      b.map('inventorylocations', loc._id, 'storage_locations', id);
+    }
+    // Every quarantine the current app made by itself (rejected goods) is one of the locations above
+    b.note(`${codes.size} storage locations at plant ${cfg.plant.code}`);
+    return b.build();
+  },
+};
+
+/** Departments, designations, roles with their rights (the owner's rules added), users and their roles */
+export const peopleStep: Step = {
+  type: 'people',
+  label: 'Departments, designations, roles, rights and users',
+  plan: (m: Move) => {
+    const b = m.builder('people', 'Departments, designations, roles, rights and users');
+    const unique = (what: string, list: Doc[], key: (d: Doc) => string) => {
+      const seen = new Map<string, Doc>();
+      for (const d of list) {
+        const k = key(d);
+        const other = seen.get(k);
+        if (other) m.problems.stop('people.unique', `${what} "${k}" is both ${other._id} and ${d._id}: the platform keeps one per name (case aside)`);
+        seen.set(k, d);
+      }
+    };
+    // Departments and designations (one per name on the platform; a deleted one is moved inactive)
+    for (const [coll, table, label] of [['departments', departments, 'Department'], ['designations', designations, 'Designation']] as const) {
+      const list = m.src.all(coll);
+      unique(label, list, (d) => String(d.name ?? '').trim().toLowerCase());
+      for (const d of list) {
+        b.read += 1;
+        const id = m.id(coll, d._id);
+        const name = text(d.name);
+        if (!name) { m.problems.stop('people.unique', `${label} ${d._id} has no name`); continue; }
+        b.row(table, { id, tenantId: m.tenantId, name, status: d.status === 1 ? 1 : 0, createdBy: m.user(d.createdBy, `${label} ${name}`), createdAt: d.createdAt ?? m.cfg.goLive, updatedAt: d.updatedAt ?? d.createdAt ?? m.cfg.goLive });
+        b.map(coll, d._id, coll, id);
+        b.movedRecord(label.toUpperCase(), id, { collection: coll, id: String(d._id) }, m.user(d.createdBy, `${label} ${name}`), d.createdAt ?? null, d.status === 2 ? 'deleted there: inactive here' : undefined);
+      }
+    }
+
+    // Roles: their rights mapped (people.rights), then the owner's rules (people.added)
+    const roleList = m.src.all('roles');
+    unique('Role', roleList, (r) => String(r.roleName ?? '').trim().toLowerCase());
+    for (const r of roleList) {
+      b.read += 1;
+      const name = text(r.roleName);
+      if (!name) { m.problems.stop('people.unique', `Role ${r._id} has no name`); continue; }
+      const mapped = mapRights(r.permissions ?? []);
+      mapped.unknown.forEach((right) => m.problems.stop('people.rights', `Role ${name} holds "${right}", which the platform does not know and no rule renames or drops: say what it becomes`));
+      const added = new Set(mapped.rights);
+      const why: string[] = [];
+      // Every role can open the Dispatch and Shipping Label screens today (their menu entries and routes check no right)
+      SCREEN_RIGHTS_DISPATCH.forEach((x) => added.add(x));
+      why.push('dispatch_* and shippingLabel_* (every role opens those screens today)');
+      added.add('user_pick');
+      why.push('user_pick (every role)');
+      if (ADMIN_ROLE_NAMES.includes(name.trim().toLowerCase())) {
+        RIGHTS_BY_ROLE_NAME.forEach((x) => added.add(x));
+        why.push(`${RIGHTS_BY_ROLE_NAME.join(', ')} (the current app lets ${name} in by its name)`);
+      }
+      if ((r.permissions ?? []).includes('inventorySettings_read')) { added.add('settings_read'); why.push('settings_read (it holds inventorySettings_read)'); }
+      const isSuperAdmin = name.trim().toLowerCase() === 'super admin';
+      const permissions = isSuperAdmin ? [] : [...added].sort();
+      const id = m.id('roles', r._id);
+      b.row(roles, { id, tenantId: m.tenantId, name: isSuperAdmin ? 'Super Admin' : name, permissions, status: r.status === 1 ? 1 : 0, createdAt: r.createdAt ?? m.cfg.goLive, updatedAt: r.updatedAt ?? r.createdAt ?? m.cfg.goLive });
+      b.map('roles', r._id, 'roles', id);
+      b.movedRecord('ROLE', id, { collection: 'roles', id: String(r._id) }, m.user(r.createdBy, `Role ${name}`), r.createdAt ?? null);
+      if (isSuperAdmin) b.note(`Role ${name}: every right (the platform's Super Admin), nothing to map`);
+      else {
+        b.note(`Role ${name}: ${mapped.kept.length} kept, ${mapped.renamed.length} renamed (${mapped.renamed.map((x) => `${x.from} → ${x.to.join(' + ')}`).join('; ') || 'none'}), `
+          + `${mapped.dropped.length} not carried (${mapped.dropped.map((x) => x.right).join(', ') || 'none'}); added: ${why.join('; ')}`);
+      }
+    }
+
+    // Users: their password as its bcrypt hash; first login still to come → a change at the next login
+    const userRoleRows: Record<string, unknown>[] = [];
+    const userList = m.src.all('users');
+    unique('User name', userList, (u) => String(u.userName ?? '').trim().toLowerCase());
+    for (const u of userList) {
+      b.read += 1;
+      const at = `User ${u.userName ?? u._id} (${u._id})`;
+      const userName = text(u.userName);
+      if (!userName) { m.problems.stop('people.users', `${at}: no user name`); continue; }
+      const hash = String(u.password ?? '');
+      if (!BCRYPT.test(hash)) { m.problems.stop('people.passwords', `${at}: the stored password is not a bcrypt hash, so it can't be carried`); continue; }
+      const id = m.id('users', u._id);
+      const departmentId = u.department ? m.ref('departments', u.department, `${at}'s department`) : null;
+      const designationId = u.designation ? m.ref('designations', u.designation, `${at}'s designation`) : null;
+      b.row(users, {
+        id, tenantId: m.tenantId, userName, name: text(u.name) ?? userName, email: text(u.email)?.toLowerCase() ?? null, phone: text(u.number), departmentId, designationId,
+        passwordHash: hash, mustChangePassword: u.isFirstLogin === true, extraPermissions: mapRights(u.extraPermissions ?? []).rights,
+        revokedPermissions: mapRights(u.revokedPermissions ?? []).rights, status: u.status === 1 ? 1 : 0, tokenVersion: Math.max(1, Number(u.tokenVersion) || 1),
+        createdBy: m.user(u.createdBy, `${at} (created by)`), createdAt: u.createdAt ?? m.cfg.goLive, updatedAt: u.updatedAt ?? u.createdAt ?? m.cfg.goLive,
+      });
+      b.map('users', u._id, 'users', id);
+      [...mapRights(u.extraPermissions ?? []).unknown, ...mapRights(u.revokedPermissions ?? []).unknown]
+        .forEach((right) => m.problems.stop('people.rights', `${at} has its own right "${right}", which the platform does not know and no rule renames or drops`));
+      b.movedRecord('USER', id, { collection: 'users', id: String(u._id) }, m.user(u.createdBy, at), u.createdAt ?? null);
+      for (const role of u.roles ?? []) {
+        const roleId = m.ref('roles', role, `${at}'s role`);
+        if (roleId) userRoleRows.push({ id: m.id('user_roles', `${u._id}:${role}`), tenantId: m.tenantId, userId: id, roleId, createdAt: u.createdAt ?? m.cfg.goLive });
+      }
+    }
+    b.rows(userRoles, userRoleRows);
+    return b.build();
+  },
+};
+
+export { nameKey };

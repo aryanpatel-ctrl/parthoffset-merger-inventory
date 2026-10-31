@@ -13,7 +13,9 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node dist/db/migrate.js",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "data-move": "node dist/data-move/cli.js",
+    "test:data-move": "vitest run --config vitest.data-move.config.mts"
   },
   "dependencies": {
     "@nestjs/common": "12.3.2",
@@ -23,6 +25,7 @@
     "bcryptjs": "3.0.3",
     "drizzle-orm": "0.45.4",
     "exceljs": "4.4.0",
+    "mongodb": "6.17.0",
     "nodemailer": "10.1.7",
     "pdf-lib": "1.17.1",
     "pg": "8.23.1",
@@ -38,6 +41,7 @@
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
     "drizzle-kit": "0.31.11",
+    "mongodb-memory-server": "11.0.1",
     "supertest": "7.3.1",
     "ts-node": "10.9.2",
     "typescript": "6.0.3",
