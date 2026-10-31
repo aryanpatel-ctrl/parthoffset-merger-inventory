@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
-import { paged, parsePaging } from '../../common/paging';
+import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -13,6 +13,7 @@ import { Ctx } from '../../db/db.service';
 import { documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
+import { inScope, ReportScope } from '../reports/report-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
@@ -471,12 +472,12 @@ export class JobSheetService {
    * The Job Sheets: searched, and filtered as the current app's Job Sheet report (the days they were made on, status:
    * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
    */
-  async list(ctx: Ctx, query: JobSheetListQuery) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: JobSheetListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const orderIds = idsOf(query.orderId, 'order');
     const artworkIds = idsOf(query.artworkId, 'ArtWork');
     const where = and(
+      inScope(scope, jobSheets.companyId, jobSheets.plantId),
       oneOf(documents.status, statusesOf(query.status)),
       oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
       oneOf(jobSheets.plantId, idsOf(query.plantId, 'plant')),
@@ -488,7 +489,12 @@ export class JobSheetService {
     const rows = await ctx.tx.select({
       id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
       paperCut: jobSheets.paperCut, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${jobSheets.id})`,
-      createdAt: jobSheets.createdAt,
+      createdAt: jobSheets.createdAt, createdOn: localDayOf(jobSheets.createdAt, jobSheets.companyId), plantId: jobSheets.plantId,
+      // The Job Sheet report's columns: its ArtWorks and SOBs, how many ArtWorks are approved of all, a Job Card made (not cancelled)
+      artworkNumbers: sql<string[]>`array(select ad.number from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${jobSheets.id} order by r.line_no)`,
+      sobNumbers: sql<string[]>`array(select distinct sd.number from job_sheet_rows r join documents sd on sd.id = r.sob_id where r.sheet_id = ${jobSheets.id} order by 1)`,
+      artworkStatus: sql<string>`(select count(*) filter (where ad.status = 'approved') || '/' || count(*) from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${jobSheets.id})`,
+      jobCardFlag: sql<string>`case when exists (select 1 from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${jobSheets.id} and cd.status <> 'cancelled') then 'Done' else 'Pending' end`,
     }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id)).innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where)
       .orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
-import { paged, parsePaging } from '../../common/paging';
+import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -12,6 +12,7 @@ import { clients, documents, items, ordersReceived, products, salesOrderBookings
 import type { PrintSide } from '../../db/schema/sales';
 import { optionalText } from '../masters/domain/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
+import { inScope, ReportScope } from '../reports/report-scope';
 import { BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
@@ -179,11 +180,11 @@ export class SobService {
    * status: pending / complete / cancelled, the report's completed and deleted too), by client, product, category,
    * order or plant
    */
-  async list(ctx: Ctx, query: SobListQuery) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: SobListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
     const where = and(
+      inScope(scope, salesOrderBookings.companyId, salesOrderBookings.plantId),
       oneOf(documents.status, statusesOf(query.status)),
       oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
       oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
@@ -196,6 +197,8 @@ export class SobService {
     const from = () => ctx.tx.select({
       id: salesOrderBookings.id, number: documents.number, status: documents.status, orderId: salesOrderBookings.orderId, orderNumber: sql<string>`${orderDocs}`,
       clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity, processSide: salesOrderBookings.processSide, completedAt: salesOrderBookings.completedAt,
+      categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, referenceId: salesOrderBookings.referenceId, plantId: salesOrderBookings.plantId,
+      createdAt: salesOrderBookings.createdAt, createdOn: localDayOf(salesOrderBookings.createdAt, salesOrderBookings.companyId),
     }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id)).innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     const rows = await from().orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, notInArray, or, SQL, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
-import { paged, parsePaging } from '../../common/paging';
+import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -24,6 +24,7 @@ import { SuppliersService } from '../masters/suppliers.service';
 import { ToolsService } from '../masters/tools.service';
 import { SheetArtworksRemoved } from '../production/job-sheet-hooks';
 import { JobSheetService } from '../production/job-sheet.service';
+import { inScope, ReportScope } from '../reports/report-scope';
 import { SobService } from '../sales/sob.service';
 import {
   assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, emailsOf, needs, needsNone, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION,
@@ -73,6 +74,49 @@ export type SheetRow = RowProcess & {
 export type ProcessStepListQuery = ListFilterQuery & { kind?: string; jobSheetId?: string; supplierId?: string; artworkId?: string; orderId?: string; plantId?: string; sentFrom?: string; sentTo?: string };
 /** The process approval reports' words: complete is done */
 const STEP_STATUS_ALIASES = { ...STATUS_ALIASES, complete: 'done', completed: 'done', done: 'done' };
+
+/**
+ * What the current app's five process approval reports show of a step, beside the list's own fields (its Excel
+ * export): the SOBs' reference ids, the orders' PO numbers and products (a foils / emboss step's own, a sheet's step its
+ * rows'), the sheet's job size, the day it was first sent and the designer's approval (or rejection) of a die drawing,
+ * the machine's plate size, the plates (printing: front + back + extras; coating: its plates + extras), the extras'
+ * reasons, a coating plate's colour (K when none is given) and the colours printed on each side of the sheet (process
+ * colours, then its Pantone inks)
+ */
+const reportFields = () => {
+  const ps = processSteps;
+  const sobs = sql`(case when ${ps.sobId} is not null then array[${ps.sobId}] else array(select r.sob_id from job_sheet_rows r where r.sheet_id = ${ps.sheetId}) end)`;
+  const orders = sql`(case when ${ps.orderId} is not null then array[${ps.orderId}] else array(select r.order_id from job_sheet_rows r where r.sheet_id = ${ps.sheetId}) end)`;
+  const extras = sql`(${ps.details}->'extras')`;
+  const extraCount = sql`(case ${ps.kind} when 'printing_plate' then coalesce(jsonb_array_length(${extras}), 0) when 'coating_plate' then (select coalesce(sum((e->>'count')::int), 0) from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e) end)`;
+  const colours = (side: 'front' | 'back') => {
+    const printed = sql.raw(`b.${side}`);
+    return sql<string[]>`(case when ${ps.kind} = 'printing_plate' then array(select q.x from (
+        select v.x, v.o from (values ('C', 1, 'c'), ('M', 2, 'm'), ('Y', 3, 'y'), ('K', 4, 'k')) v(x, o, key)
+          where exists (select 1 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${ps.sheetId} and coalesce((${printed}->'colors'->>v.key)::boolean, false))
+        union
+        select i.name, 5 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id cross join jsonb_array_elements_text(coalesce(${printed}->'pantoneInkIds', '[]'::jsonb)) pid
+          join items i on i.id = pid::uuid where r.sheet_id = ${ps.sheetId}
+      ) q order by q.o, q.x) else '{}'::text[] end)`;
+  };
+  return {
+    createdOn: localDayOf(ps.createdAt, ps.companyId),
+    referenceIds: sql<string[]>`array(select distinct b.reference_id from sales_order_bookings b where b.id = any(${sobs}) and b.reference_id is not null order by 1)`,
+    poNumbers: sql<string[]>`array(select distinct o.po_no from orders_received o where o.id = any(${orders}) and o.po_no is not null order by 1)`,
+    productNames: sql<string[]>`array(select distinct p.name from orders_received o join products p on p.id = o.product_id where o.id = any(${orders}) order by 1)`,
+    jobSize: sql<string | null>`(select s.job_size from job_sheets s where s.id = ${ps.sheetId})`,
+    firstSentOn: sql<string | null>`(case when exists (select 1 from process_step_rounds r where r.step_id = ${ps.id}) then ${localDayOf(sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${ps.id})`, ps.companyId)} end)`,
+    approvedOn: sql<string | null>`(case when exists (select 1 from process_step_reviews v where v.step_id = ${ps.id} and v.decision in ('approved', 'rejected')) then ${localDayOf(sql`(select max(v.decided_at) from process_step_reviews v where v.step_id = ${ps.id} and v.decision in ('approved', 'rejected'))`, ps.companyId)} end)`,
+    plateSize: sql<string | null>`(select (m.plate_length_mm::float8)::text || ' x ' || (m.plate_width_mm::float8)::text from machines m where m.id = ${ps.machineId} and m.plate_length_mm is not null and m.plate_width_mm is not null)`,
+    extraPlates: sql<number | null>`${extraCount}::int`,
+    totalPlates: sql<number | null>`(case ${ps.kind} when 'printing_plate' then coalesce((${ps.details}->>'frontPlates')::int, 0) + coalesce((${ps.details}->>'backPlates')::int, 0) + ${extraCount}
+      when 'coating_plate' then coalesce((${ps.details}->>'plates')::int, 0) + ${extraCount} end)::int`,
+    extraReasons: sql<string[]>`(case when ${ps.kind} in ('printing_plate', 'coating_plate') then array(select distinct e->>'reason' from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e where e->>'reason' is not null order by 1) else '{}'::text[] end)`,
+    colour: sql<string | null>`(case when ${ps.kind} = 'coating_plate' then upper(coalesce(nullif(trim(${ps.details}->>'colourCode'), ''), 'K')) end)`,
+    frontColours: colours('front'),
+    backColours: colours('back'),
+  };
+};
 
 /**
  * Process steps (doc type PS, PS-{YYYY}-{####}): the five preparations of a Job Sheet in one document type, made from
@@ -589,6 +633,8 @@ export class ProcessStepsService {
       id: processSteps.id, number: documents.number, status: documents.status, kind: processSteps.kind, sheetId: processSteps.sheetId, sheetNumber: sheetNo,
       artworkId: processSteps.artworkId, artworkNumber: artworkNo, supplierName: suppliers.name, toolId: processSteps.toolId, toolCode: tools.code,
       currentRound: processSteps.currentRound, cancelReason: processSteps.cancelReason, createdAt: processSteps.createdAt, updatedAt: processSteps.updatedAt,
+      // The list (a page, or every row for its export) shows what the process approval reports showed
+      ...(paging ? reportFields() : {}),
     }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id)).leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId))
       .leftJoin(tools, eq(tools.id, processSteps.toolId)).where(where).orderBy(...order);
     const rows = paging ? await base.limit(paging.limit).offset(paging.offset) : await base;
@@ -601,8 +647,7 @@ export class ProcessStepsService {
    * vendor, ArtWork, order or plant, the days they were made on (a die drawing's report: the days it was first sent),
    * or a number / vendor / sheet number searched (the current app's five process approval reports)
    */
-  async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[] }) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }, paging: Paging = parsePaging(query)) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNo = sql`(select number from documents sd where sd.id = ${processSteps.sheetId})`;
     const range = dateRangeOf(query);
@@ -610,6 +655,8 @@ export class ProcessStepsService {
     const firstSent = sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${processSteps.id})`;
     const where = and(
       inArray(processSteps.kind, query.kinds.length ? query.kinds : ['-']),
+      // Each kind within the companies and plants where its read right is held
+      query.scopes ? or(...query.kinds.map((k) => and(eq(processSteps.kind, k), inScope(query.scopes?.[k] ?? { companyIds: [], plantIds: [] }, processSteps.companyId, processSteps.plantId)))) : undefined,
       oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)),
       oneOf(processSteps.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
       oneOf(processSteps.supplierId, idsOf(query.supplierId, 'supplier')),

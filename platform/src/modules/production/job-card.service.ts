@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
-import { paged, parsePaging } from '../../common/paging';
+import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { Principal } from '../../core/authz/authz';
@@ -18,6 +18,7 @@ import { MrService } from '../inventory/mr.service';
 import { ReservationService } from '../inventory/reservation.service';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
+import { inScope, ReportScope } from '../reports/report-scope';
 import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
@@ -474,11 +475,11 @@ export class JobCardService {
    * The Job Cards: searched, and filtered as the current app's Job Card Scheduling report (the days they were made on,
    * status: open / complete / cancelled, the report's pending, completed and deleted too), by paper, plant or Job Sheet
    */
-  async list(ctx: Ctx, query: JobCardListQuery) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: JobCardListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
     const where = and(
+      inScope(scope, jobCards.companyId, jobCards.plantId),
       oneOf(documents.status, statusesOf(query.status, JOB_CARD_STATUS_ALIASES)),
       oneOf(jobCards.paperItemId, idsOf(query.paperItemId, 'paper')),
       oneOf(jobCards.plantId, idsOf(query.plantId, 'plant')),
@@ -489,6 +490,12 @@ export class JobCardService {
     const rows = await ctx.tx.select({
       id: jobCards.id, number: documents.number, status: documents.status, sheetId: jobCards.sheetId, sheetNumber: sql<string>`${sheetNumber}`, paperName: jobCards.paperName,
       sheetQuantity: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, rows: jobCards.rows, createdAt: jobCards.createdAt,
+      createdOn: localDayOf(jobCards.createdAt, jobCards.companyId), plantId: jobCards.plantId,
+      // The Job Card report's columns: its SOBs (as the card keeps them), their reference ids, its orders' categories and GSMs
+      sobNumbers: sql<string[]>`array(select distinct x->>'sobNumber' from jsonb_array_elements(${jobCards.rows}) x order by 1)`,
+      referenceIds: sql<string[]>`array(select distinct b.reference_id from jsonb_array_elements(${jobCards.rows}) x join sales_order_bookings b on b.id = (x->>'sobId')::uuid where b.reference_id is not null order by 1)`,
+      categoryNames: sql<string[]>`array(select distinct c.name from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid join categories c on c.id = o.category_id order by 1)`,
+      gsms: sql<number[]>`array(select distinct o.gsm from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid order by 1)`,
     }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
     return paged(rows.map(({ rows: r, ...x }) => ({ ...x, orders: [...new Set(r.map((y) => y.orderNumber))], clients: [...new Set(r.map((y) => y.clientName))] })), total, paging);

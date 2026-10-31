@@ -319,6 +319,22 @@ the stock module's own list. The current app's other report pages are the docume
 category / paper type / paper / supplier / order / sheet / plant ids), and Cancelled Records is status=cancelled on
 each list; a cancelled document comes back only through its own lifecycle.
 
+Lists and Excel built (owner decision 2026-10-31: list pages + Excel on each list): every document has its list with
+the current app's filters and search, in the platform's answer shape (`{ data, pagination }`, page / limit), worked
+out in the database in a read-only transaction, showing only the companies and plants where the caller holds the
+document type's read right (any of them for an MR: its readers, approvers and buyers; for a quotation review: its
+readers and reviewers; a process step: its kind's), 403 without it anywhere. The new ones, under the routes of their
+documents: material requisitions, RFQs, quotation reviews, POs, GRNs (inQc=true: the Quality Check list), purchase
+returns, debit notes, stock adjustments and stock counts, each with the current app's list buttons' words for its
+statuses (the MR's submitted / rejected with a line waiting, the RFQ's awaiting / quotes_in, the review's
+pending_review / selected / returned, the PO's on_hold / overdue / received, the GRN's posted / retest, the return's
+not_sent / replacement / debit_note, the debit note's unsettled …), supplier / item / MR / RFQ / PO / GRN ids, plant
+and company. Every list, these and the order flow's (orders, SOBs, ArtWorks, Job Sheets, Job Cards, process steps),
+has its Excel export at `<list>/export` with the same query and right (`integration/excel/list-export.ts`): the
+current app's download where it had one (its columns, file and sheet names, now with the fields it showed: category,
+the SOB's date, reference ids, PO numbers, plates and colours, Job Card made …; one kind of process step as that
+kind's report), else the list screen's columns; `reports/domain/export-columns.ts` names them all.
+
 ## The outside world (`src/integration`)
 
 Email, WhatsApp, PDFs, files, Excel and the scheduler. Every adapter is chosen by the environment and is **off until

@@ -1,10 +1,14 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, Public, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
 import { idOf } from '../masters/domain/fields';
 import { ArtworkApprovalService, FeedbackInput } from './artwork-approval.service';
 import { ArtworkInput, ArtworkListQuery, ArtworkService, InternalApprovalInput, SendInput } from './artwork.service';
@@ -43,12 +47,22 @@ export class ArtworkController {
     }));
   }
 
-  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), clientId, productId, sobId, orderId, plantId */
-  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
+  /**
+   * ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), clientId, productId,
+   * sobId, orderId, plantId; the plants where the caller may read ArtWorks
+   */
   @Get()
   @RequirePermission(`${RIGHT}_read`)
   async list(@Auth() who: Principal, @Query() query: ArtworkListQuery) {
-    return ok('ArtWorks', await this.run(who, (ctx) => this.artworks.list(ctx, query)));
+    return ok('ArtWorks', await readFor(this.db, who, (ctx) => this.artworks.list(ctx, query, scopeOfAny(who, [`${RIGHT}_read`]), pagingOf(query))));
+  }
+
+  /** The list as the current app's ArtWork download (ArtWorkReport.xlsx): the same query, every row */
+  @Get('export')
+  @RequirePermission(`${RIGHT}_read`)
+  async export(@Auth() who: Principal, @Query() query: ArtworkListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.artworks.list(ctx, query, scopeOfAny(who, [`${RIGHT}_read`]), EXPORT_PAGING));
+    await sendListExport(res, 'artWork', page.data);
   }
 
   /** The SOB's open ArtWork (null: none) */
