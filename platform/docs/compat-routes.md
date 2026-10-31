@@ -16,10 +16,9 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | Status | Routes |
 |---|---|
 | mapped (S1) | 10 |
-| not yet (S1) | 1 (`POST /auth/check-password`) |
 | not yet (S2) | 252 |
 | not yet (S3) | 147 |
-| not yet (S4) | 48 |
+| not yet (S4) | 49 (with `POST /auth/check-password`, the Profile page) |
 | **called by the screens** | **458** |
 | not needed (never called) | 202 |
 
@@ -185,6 +184,80 @@ The seed, as the current one: a Super Admin "E2E Admin" (`e2e`) and a second Sup
 the supplier "Shree Paper Mart", the store bin "Main Store", in the tenant `test` (company TEST, plant MAIN); only the
 owner's email addresses. The current seed's `po_approval_threshold` setting has no platform counterpart.
 
+Also mapped, not called by the screens: `POST /auth/refresh` (the platform's token refresh; the current app has none and
+its screens never refresh: a 401 sends them to sign in) and `POST /user/:id/reset-password` (the current app has the
+route; the browser tests give a user a temporary password with it on both backends).
+
+### S1's browser tests
+
+The current suite has no browser test of signing in, out, the first login or the session (its specs store a token).
+They are in `platform/e2e-compat/auth-navigation.spec.mjs` and run on both targets:
+
+```bash
+cd frontend
+PW_TEST_DIR=../platform/e2e-compat PW_API_PORT=4714 npx playwright test                       # the current app
+PW_TEST_DIR=../platform/e2e-compat PW_TARGET=platform PW_API_PORT=4614 npx playwright test    # the platform
+```
+
+Sign-in (a wrong password refused on the form, the right one opens the app), first login (temporary password →
+new one → sign in with it), sign-out (from the user panel; the platform also ends the token: the current app's logout
+only forgets it in the browser, the intended change), the session (ended by an administrator's password reset, or a
+broken token: back to sign-in, no white screen), the sidebar (Super Admin: every section; a requester and an approver:
+only their pages) and the route guards (the 403 page outside the role, the pages inside open, the home page by the
+rights). Of the existing specs, `break/05-roles.spec.js` "Create forms outside the role" passes on both;
+`smoke.spec.js` (sidebar) passes its sidebar checks on the platform but fails its no-console-error check on the PO list's
+and the masters' routes (S2); `break/05-roles.spec.js` "Pages outside the role", `journey/08-roles.spec.js` "Screens
+follow the rights" and `break/08-network-and-input.spec.js` "session expired …" make their documents through S2 routes
+first (`POST /supplier`, `/inventory/material-requisition`).
+
+Worktrees whose `node_modules` is a link to another folder: Vite refuses the Poppins font files (403 "Failed to load
+resource" in the console), which fails `smoke.spec.js`'s console check on the current app too. Not a compat matter.
+
+
+## IDs: where the screens and their tests expect a 24-hex MongoDB id
+
+Found in `frontend/` (2026-10-31; `grep` for `{24}`, `ObjectId`, `isMongoId`, `OBJECT_ID` and the like). None needs
+a change: the compat layer answers 24-hex legacy ids (above). They are why: with UUIDs these places would drop or hide
+ids, so every compat answer must give legacy ids (`mongoIds`), never a raw UUID.
+
+What the screens do with a value that looks like a MongoDB id:
+
+| File (`frontend/src/…`) | Lines | What it does |
+|---|---|---|
+| `modules/order/pages/OrderReceived/OrderReceivedForm.jsx` | 1454, 1457, 1469, 1471–1474, 2106, 2107, 2116 | **Drops** `paperType`, `orderMode`, `client`, `category`, `product` from the saved order unless 24-hex; reads ids by the same test |
+| `modules/master/pages/Vendor/VendorUpdateForm.jsx` | 562 | **Drops** `machineId` from the save unless 24-hex |
+| `modules/process_approval/pages/EmbossUpdateForm.jsx` | 78, 84, 92, 95, 164–176, 303–315, 662–668, 817–821, 1790, 1793, 1803, 1807, 1916, 1969, 1987, 2145 | Job Card number vs id; designer / vendor names vs ids; **sends the vendor id only when 24-hex** (1987, 2145) |
+| `modules/process_approval/pages/FoilsUpdateForm.jsx` | 75, 81, 89, 92, 142–154, 304–316, 649–655, 759–763, 1677, 1729, 1749, 1907 | The same as Emboss (**vendor id sent only when 24-hex**: 1749, 1907) |
+| `modules/process_approval/pages/Foils.jsx`, `Emboss.jsx` | 177, 183, 191, 194, 606/626, 607/627, 619/639, 622/642 | Job Card number vs id in the lists |
+| `modules/process_approval/pages/JobCardGenerateForm.jsx` | 227, 232, 236, 774, 792, 807, 1831, 1835, 4769 | Names vs ids (inks, materials): an id not found among the masters shows nothing |
+| `modules/process_approval/pages/PrintingPlateUpdateForm.jsx` | 301, 316 | Ink name vs id |
+| `modules/process_approval/pages/DieDrawingUpdateForm.jsx` | 146 | Strips a `<24-hex>_<n>_` prefix from stored file names (the current app's file naming) |
+| `modules/process_approval/components/JobCardPrintView.jsx` | 207, 211, 236, 352, 358, 363 | Ink / name ids printed as nothing |
+| `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx` | 92, 97, 101, 692, 716, 736, 2010, 2011 | Names vs ids (materials) |
+| `modules/inventory/pages/MaterialRequisitionForm.jsx` | 85, 669, 683 | The department: 24-hex → `department` id, else the old `requestingDepartment` text; **an item is linked (`item`, `itemModel`) only when 24-hex** |
+| `modules/inventory/pages/MaterialRequisitionDoc.jsx` | 47, 216 | The department, as the form |
+| `modules/inventory/components/mr/mrForm.js` | 34, 195 | An item reference vs a typed name |
+| `modules/inventory/components/reorder/projectedQuery.js` | 10, 59, 62 | Projected stock asked by item id only when 24-hex, else by name |
+| `modules/inventory/utils/stepView.js` | 236, 241 | A user given as a bare id shows as nothing |
+| `modules/master/pages/Product/ProductUpdateForm.jsx` | 250 | Category id vs name for the code preview |
+| `modules/audit/pages/AuditLogs/AuditLogs.jsx` | 1197, 1251, 1534 | Change values that are ids resolved or hidden |
+| `modules/reports/pages/CancelledRecords.jsx` | 151, 157, 165, 168, 186, 187 | Job Card number vs id |
+| `modules/reports/pages/PrintingPlatereport.jsx`, `CoatingPlatereport.jsx`, `Foilsreport.jsx`, `Embossreport.jsx`, `ProductDetailReport.jsx` | 86–93; 40; 98–115; 98–115; 363 | Names vs ids in the report rows |
+| `Admin/components/ArtworkSelectionModal.jsx` | 109, 590, 613 | Names vs ids |
+| `Admin/components/topbar/Breadcumb.jsx` | 86, 108, 118, 198, 220 | A 24-hex URL segment is a document id: not a crumb of its own, not clickable, the title from the document |
+| `shared/components/forms/CreatedInfoFields.jsx` | 14, 18 | `createdBy` as an id vs a name |
+| `utils/dataUtils.js` | 145, 164 | Name fallback skips raw ids |
+
+The browser tests (`frontend/e2e`) wait for document URLs and match API paths with `[0-9a-f]{24}` (30 files):
+`fixtures.js` 76 (the PO send path); `adjustment.spec.js` 28; `aggr-mr-to-grn-journey.spec.js` 226, 369, 383, 469;
+`backward.spec.js` 45; `break/01-deeplinks.spec.js` 114; `break/02-double-clicks.spec.js` 139, 158, 218, 262, 307;
+`break/03-stale-tabs.spec.js` 168, 198; `break/04-forms.spec.js` 83, 94; `break/08-network-and-input.spec.js` 45, 50,
+88, 94, 134; `create-forms.spec.js` 36, 87; `erp-gaps.spec.js` 104, 178; `gate-entry.spec.js` 44; `issue.spec.js` 54;
+`journey/00-happy-path.spec.js` 65, 158, 282, 299, 373; `journey/01-mr.spec.js` 93, 283; `journey/03-rfq.spec.js` 254;
+`journey/04-po.spec.js` 232; `journey/05-gate-entry.spec.js` 116; `journey/06-grn.spec.js` 70, 132, 173;
+`journey/09-forward-back.spec.js` 176, 229, 298, 350; `journey/10-quotation-review.spec.js` 155, 322;
+`low-stock-reorder.spec.js` 73, 74; `order-increase.spec.js` 87, 115, 140; `perf/perf.spec.js` 147;
+`procure-to-stock.spec.js` 51; `rfq-per-type.spec.js` 68, 72; `rfq.spec.js` 133, 150, 250; `supplier-links.spec.js` 97.
 
 # Routes the screens call
 
@@ -192,7 +265,7 @@ owner's email addresses. The current seed's `po_approval_threshold` setting has 
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S1) | POST | `/auth/check-password` | `Admin/components/PasswordFields.jsx:39` | svc authService.checkPassword |
+| not yet (S4) | POST | `/auth/check-password` | `Admin/components/PasswordFields.jsx:39` | svc authService.checkPassword; the Profile page's password fields only. The screen reads `response.data.isSame` while the current app answers `isSame` at the top: it never warns today (a TypeError, caught and logged). Needs a PasswordsService method (is this the current password?) with the lock-out: not built in S1 |
 | mapped (S1) | GET | `/auth/currentUser` | `Admin/App.jsx:58`, `modules/auth/pages/Profile.jsx:43` | svc authService.getCurrentUser; camelCase `/auth/currentUser`; the dead constant ENDPOINTS.AUTH.CURRENT_USER and dead hook useAuth use `/auth/current-user` |
 | mapped (S1) | POST | `/auth/first-time-change-password` | `modules/auth/pages/Signin.jsx:290` | svc authService.firstTimeChangePassword |
 | mapped (S1) | POST | `/auth/forgot-password` | `modules/auth/pages/ForgotPassword.jsx:94` | svc authService.forgotPassword |
