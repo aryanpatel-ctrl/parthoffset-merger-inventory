@@ -152,8 +152,11 @@ moving-average value per lot; never below zero (also for a back-dated posting, a
 database check); reversals at the posted values, once; idempotent postings; lots locked in a fixed order (no
 overselling by two people at once); rights by plant; ledger lines append-only. Stock moved out of a lot without a batch
 keeps its age (owner decision 2026-10-30): the transfer's in line keeps the age that lot had at the posting (aged_from:
-its oldest stock since it was last empty, in part moves and moves of stock of several ages too), and a reversed transfer
-puts the stock back with the age it left with.
+its oldest stock since it was last empty, in part moves and moves of stock of several ages too); out of a batch into
+another batch or into no batch, the batch's age (the older of its first receipt and its lot's oldest stock; into the
+same batch nothing is kept when its first receipt gives that age); every reversal of an out movement (a transfer, an
+issue, scrap, a count difference) puts the stock back with the age it left with (its lot's just before it left), and
+stock in that was reversed (a receipt too) no longer counts toward a lot's age (owner decisions 2026-10-31).
 
 Batches, stock adjustments and counts built: a delivery's expiry is the supplier batch's (entered at the GRN), else the
 receipt date + the item's shelf life days, kept as received on the GRN line, on its batch (one batch, one expiry date;
@@ -320,7 +323,8 @@ aging (GET /admin/reports/stock-aging), the stock balance now or at the end of a
 lot (GET /admin/reports/stock-balance; both inventoryReport_read) and the ledger check (GET /admin/reports/ledger-check;
 stock_read) are worked out in the database from the stock ledger (window functions and GROUP BY, no ledger row loaded
 into the app); a lot's age is the older of its batch's first receipt and its oldest stock since it was last empty (moved
-stock without a batch as old as it was where it came from, a reversed transfer's stock counted where it went back), held
+stock as old as it was where it came from, out of a batch too, stock put back by a reversal as old as it left with,
+stock in that was reversed not counted), held
 stock is listed apart (setting reports.stock_aging_retest_days flags old lots without an expiry date). Low stock stays
 the stock module's own list. The current app's other report pages are the documents' own lists with their filters
 (fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /

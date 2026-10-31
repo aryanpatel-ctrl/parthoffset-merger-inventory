@@ -2,7 +2,8 @@
  * Stock reports on the database, through their routes, read from the stock ledger in SQL: stock aging now and as on
  * a day (a lot's age from its batch's first receipt or its oldest stock since it was last empty, whichever is older:
  * a transfer never makes old stock young, and stock without batches keeps its age when moved, in part, together with
- * younger stock, or back by a reversal; a reversed receipt doesn't count; held stock listed apart; the buckets,
+ * younger stock, or back by a reversal; out of a batch into another batch or none too; every reversal of an out
+ * movement puts the stock back with the age it left with; a reversed receipt doesn't count; held stock listed apart; the buckets,
  * totals, filters and paging), the stock balance now and at the end of a day grouped four ways, and the ledger check
  * (a balance that differs from its movements, a lot without a balance); each with its right and plants.
  */
@@ -246,6 +247,89 @@ describe('stock age survives moves', () => {
     const back = await inT((ctx) => app.get(StockLedgerService).reverse(ctx, moved.id, 'Moved to the wrong place'));
     expect(back.movements.map((m) => m.agedFrom)).toEqual([null, null]);
     expect(lotsOf(await aging())).toEqual([['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 10, 40, '31_60', false]]);
+  });
+
+  // Owner decisions 2026-10-31 (14, 15, 16)
+  const reverse = (id: string, reason = 'Posted by mistake') => inT((ctx) => app.get(StockLedgerService).reverse(ctx, id, reason));
+  /** A posting its document makes (a goods receipt, a count difference) */
+  const postDoc = (input: PostingInput) => inT((ctx) => app.get(StockLedgerService).post(ctx, input, { fromDocument: true }));
+
+  test('out of a batch into no batch, or into another batch: the stock keeps the batch\'s age (it started again), and moved on in that batch still keeps it', async () => {
+    await opening(t.ink, t.store, 10, 400, 40, 'INK-B');
+    const unbatched = await post({ lines: [{ movementType: 'transfer', itemId: t.ink, storageLocationId: t.store, batch: 'INK-B', quantity: 4, toStorageLocationId: t.production, toBatch: '' }] });
+    expect(unbatched.movements.map((m) => [m.batch, m.quantity, m.agedFrom])).toEqual([['INK-B', -4, null], ['', 4, receivedAt(40)]]);
+    const rebatched = await post({ lines: [{ movementType: 'transfer', itemId: t.ink, storageLocationId: t.store, batch: 'INK-B', quantity: 3, toStorageLocationId: t.vapiStore, toBatch: 'INK-C' }] });
+    expect(rebatched.movements.map((m) => [m.batch, m.agedFrom])).toEqual([['INK-B', null], ['INK-C', receivedAt(40)]]);
+    expect(lotsOf(await aging())).toEqual([
+      ['Process Cyan', 'Press floor', '', 'unrestricted', 4, 40, '31_60', false],
+      ['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 3, 40, '31_60', false],
+      ['Process Cyan', 'Vapi store', 'INK-C', 'unrestricted', 3, 40, '31_60', false],
+    ]);
+    // INK-C has no receipt of its own: moved on in it (to quality stock), it still keeps the age it came with
+    const onward = await post({ lines: [{ movementType: 'transfer', itemId: t.ink, storageLocationId: t.vapiStore, batch: 'INK-C', quantity: 1, toStockType: 'quality' }] });
+    expect(onward.movements[1].agedFrom).toEqual(receivedAt(40));
+    expect(lotsOf(await aging(`?location=${t.vapiStore}`))).toEqual([
+      ['Process Cyan', 'Vapi store', 'INK-C', 'unrestricted', 2, 40, '31_60', false],
+      ['Process Cyan', 'Vapi store', 'INK-C', 'quality', 1, 40, '31_60', true],
+    ]);
+    // Moved back into INK-B, which has its own first receipt: nothing to keep, it is 40 days old by it
+    const home = await post({ lines: [{ movementType: 'transfer', itemId: t.ink, storageLocationId: t.production, batch: '', quantity: 4, toStorageLocationId: t.store, toBatch: 'INK-B' }] });
+    expect(home.movements[1].agedFrom).toEqual(receivedAt(40));
+    expect(lotsOf(await aging(`?location=${t.store}`))).toEqual([['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 7, 40, '31_60', false]]);
+    // As on a day before the moves: all of it in INK-B at the store
+    expect(lotsOf(await aging(`?asOf=${daysAgo(1)}`))).toEqual([['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 10, 39, '31_60', false]]);
+  });
+
+  test('a reversed receipt no longer counts toward the lot\'s age, without a batch as in a batch; as on a day before the reversal it still did; moved stock keeps the age without it', async () => {
+    const first = await postDoc({ postingDate: daysAgo(40), lines: [{ movementType: 'receipt', itemId: t.board, storageLocationId: t.store, quantity: 50, rate: 20 }] });
+    await postDoc({ postingDate: daysAgo(5), lines: [{ movementType: 'receipt', itemId: t.board, storageLocationId: t.store, quantity: 20, rate: 22 }] });
+    await reverse(first.id, 'Received against the wrong PO');
+    expect(lotsOf(await aging())).toEqual([['Corrugated board', 'Main store', '', 'unrestricted', 20, 5, '0_30', false]]);
+    expect(lotsOf(await aging(`?asOf=${daysAgo(1)}`))).toEqual([['Corrugated board', 'Main store', '', 'unrestricted', 70, 39, '31_60', false]]);
+    const moved = await transfer(t.board, t.store, t.production, 20);
+    expect(moved.movements[1].agedFrom).toEqual(receivedAt(5));
+    expect(lotsOf(await aging())).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 20, 5, '0_30', false]]);
+
+    // The same in a batch: the lot ages from what is left, not from the reversed receipt
+    const old = await opening(t.ink, t.store, 10, 400, 40, 'INK-R');
+    await opening(t.ink, t.store, 5, 420, 5, 'INK-R');
+    await reverse(old.id);
+    expect(lotsOf(await aging(`?itemId=${t.ink}`))).toEqual([['Process Cyan', 'Main store', 'INK-R', 'unrestricted', 5, 5, '0_30', false]]);
+    expect(lotsOf(await aging(`?itemId=${t.ink}&asOf=${daysAgo(1)}`))).toEqual([['Process Cyan', 'Main store', 'INK-R', 'unrestricted', 15, 39, '31_60', false]]);
+  });
+
+  test('every reversal puts the stock back with the age it left with: an issue, scrap, a count difference; in a batch its first receipt gives it, nothing kept; a batch without a receipt of its own keeps it', async () => {
+    // An issue of all of it, reversed: the lot had emptied, the stock comes back 40 days old (it started again)
+    await opening(t.board, t.store, 50, 20, 40);
+    const issued = await post({ lines: [{ movementType: 'issue', itemId: t.board, storageLocationId: t.store, quantity: 50 }] });
+    const back = await reverse(issued.id, 'Issued to the wrong job');
+    expect(back.movements.map((m) => [m.quantity, m.agedFrom])).toEqual([[50, receivedAt(40)]]);
+    expect(lotsOf(await aging())).toEqual([['Corrugated board', 'Main store', '', 'unrestricted', 50, 40, '31_60', false]]);
+
+    // Scrap dated 5 days back, newer stock since: the scrap reversed brings back stock as old as when it left
+    await opening(t.board, t.production, 30, 20, 30);
+    const scrapped = await post({ postingDate: daysAgo(5), lines: [{ movementType: 'scrap', itemId: t.board, storageLocationId: t.production, quantity: 30 }] });
+    await opening(t.board, t.production, 10, 22, 2);
+    expect((await reverse(scrapped.id, 'Not torn after all')).movements[0].agedFrom).toEqual(receivedAt(30));
+    expect(lotsOf(await aging(`?location=${t.production}`))).toEqual([['Corrugated board', 'Press floor', '', 'unrestricted', 40, 30, '0_30', false]]);
+
+    // A count difference (less) reversed
+    await opening(t.ink, t.vapiStore, 8, 400, 70);
+    const counted = await postDoc({ lines: [{ movementType: 'adjustment_out', itemId: t.ink, storageLocationId: t.vapiStore, quantity: 8 }] });
+    expect((await reverse(counted.id, 'Counted the wrong rack')).movements[0].agedFrom).toEqual(receivedAt(70));
+    expect(lotsOf(await aging(`?location=${t.vapiStore}`))).toEqual([['Process Cyan', 'Vapi store', '', 'unrestricted', 8, 70, '61_90', false]]);
+
+    // In a batch: its first receipt gives the age, nothing is kept on the reversal
+    await opening(t.ink, t.store, 10, 400, 60, 'INK-B');
+    const batchIssue = await post({ lines: [{ movementType: 'issue', itemId: t.ink, storageLocationId: t.store, batch: 'INK-B', quantity: 10 }] });
+    expect((await reverse(batchIssue.id)).movements[0].agedFrom).toBeNull();
+    // A batch without a receipt of its own (made by a move out of stock without a batch): its age is kept
+    await opening(t.paper, t.store, 100, 9, 50);
+    await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 100, toStorageLocationId: t.production, toBatch: 'P-CUT' }] });
+    const cutIssue = await post({ lines: [{ movementType: 'issue', itemId: t.paper, storageLocationId: t.production, batch: 'P-CUT', quantity: 100 }] });
+    expect((await reverse(cutIssue.id)).movements[0].agedFrom).toEqual(receivedAt(50));
+    expect(lotsOf(await aging(`?itemId=${t.ink}&location=${t.store}`))).toEqual([['Process Cyan', 'Main store', 'INK-B', 'unrestricted', 10, 60, '31_60', false]]);
+    expect(lotsOf(await aging(`?itemId=${t.paper}`))).toEqual([['Art Card - 300 GSM - ITC', 'Press floor', 'P-CUT', 'unrestricted', 100, 50, '31_60', false]]);
   });
 });
 

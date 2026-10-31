@@ -87,8 +87,9 @@ export class StockReportsService {
    * Stock aging, now or as on a day: each lot with stock (item × storage location × batch × stock type), its age from
    * its receipt (the older of the batch's first receipt, not reversed, a batch made from another following that one,
    * and the lot's oldest stock since it was last empty: a transfer, a QC release or a return never makes old stock
-   * young; stock moved out of a lot without a batch keeps the age it had there, its movement's aged_from, and a
-   * reversed transfer's stock counts where it went back to), in the buckets 0–30, 31–60, 61–90, 91–180 and over 180
+   * young; moved stock keeps the age it had where it came from, out of a batch too, and stock put back by a reversal
+   * the age it left with, its movement's aged_from; stock in that was reversed, a receipt as a transfer, counts no
+   * more), in the buckets 0–30, 31–60, 61–90, 91–180 and over 180
    * days at its ledger value. Held stock (quality or blocked stock, a location that is not a store or production one,
    * a batch a retest blocked) is listed and flagged, kept out of the buckets and totals. Oldest first, then the most
    * valuable.
@@ -107,11 +108,11 @@ export class StockReportsService {
       with co as (${this.companiesAt(asOf)}),
       mv as (
         select m.storage_location_id, m.item_id, m.batch, m.stock_type, m.plant_id, m.company_id, m.moment, m.quantity, m.value,
-               -- The stock's own age: moved out of a lot without a batch it keeps that lot's (aged_from), else its moment;
-               -- a transfer in that was reversed (by then) gives none: its stock went back
+               -- The stock's own age: moved in, it keeps the age it had where it came from (aged_from), put back by a
+               -- reversal the age it left with, else its moment; stock in that was reversed (by then: a receipt, a
+               -- transfer in …) gives none: it went back out
                coalesce(m.aged_from, m.moment) as aged_at,
-               (m.movement_type = 'transfer' and m.quantity > 0
-                 and exists (select 1 from stock_movements rr where rr.reversal_of = m.id and rr.moment < co.cutoff)) as reversed_in,
+               (m.quantity > 0 and exists (select 1 from stock_movements rr where rr.reversal_of = m.id and rr.moment < co.cutoff)) as reversed_in,
                sum(m.quantity) over w as bal, row_number() over w as rn
         from stock_movements m join co on co.id = m.company_id
         where m.moment < co.cutoff ${filters.length ? sql`and ${sql.join(filters, sql` and `)}` : sql``} ${inStock}

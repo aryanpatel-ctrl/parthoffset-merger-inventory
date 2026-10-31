@@ -7,10 +7,12 @@ import { roundTo } from '../../inventory/domain/movement-types';
  *  - age per lot (item × storage location × batch × stock type) from its receipt: a batch's first receipt (goods
  *    receipt or opening stock, not reversed; a batch made from another one follows that one), or the lot's oldest
  *    stock since it was last empty, whichever is older; so a transfer, a QC release, a return from production or a
- *    top-up never makes old stock young. Stock moved out of a lot without a batch keeps the age it had there (owner
- *    decision 2026-10-30): the stock ledger keeps it on the movement (aged_from: that lot's age at the posting), and
- *    a transfer in that was reversed gives the lot no age (the stock went back, with the age it left with). Days are
- *    calendar days in the company's time zone
+ *    top-up never makes old stock young. Moved stock keeps the age it had where it came from (owner decisions
+ *    2026-10-30 and 2026-10-31): out of a lot without a batch that lot's age, out of a batch the batch's (into another
+ *    batch or none too); the stock ledger keeps it on the movement (aged_from: that lot's age at the posting). Every
+ *    reversal of an out movement (transfer, issue, scrap, count difference …) puts the stock back with the age it left
+ *    with; stock in that was reversed (a receipt, a transfer in …) gives the lot no age. Days are calendar days in the
+ *    company's time zone
  *  - buckets 0–30, 31–60, 61–90, 91–180, over 180 days (bucketOf); the value is the lot's ledger value
  *  - held: stock not usable (quality or blocked stock, a quarantine / scrap … location, a batch a retest blocked):
  *    listed and flagged, kept out of the bucket totals, the lot count and the total value (summary.held has them)
