@@ -77,6 +77,16 @@ export const runScenarios = async (target, { only = null } = {}) => {
     };
     let error = null;
     try { await mod.run(t); } catch (e) { error = e.message; }
+    // The owner's fix before the move (lead decision 2026-10-31: a client needs its state): the parity kit's client has
+    // only its office address text, so its office state is set through the current app's own client edit
+    if (!error && !id.startsWith('dataMove/')) {
+      const list = await t.api.get('/client?limit=100');
+      for (const c of list.body?.data?.data ?? []) {
+        if (c.officeState) continue;
+        const r = await t.api.put(`/client/${c._id}`, { clientName: c.clientName, officeAddress: c.officeAddress || 'Ahmedabad', officeState: { name: 'Gujarat', iso2: 'GJ' } });
+        if (r.status >= 400) error = `the owner's fix of client ${c.clientName} was refused: ${r.body?.message}`;
+      }
+    }
     const snapshot = `dm_${String(n).padStart(2, '0')}_${id.replace(/[^a-zA-Z0-9]+/g, '_')}`.slice(0, 60);
     const snap = await (await fetch(`${target.control}/snapshot`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: snapshot }) })).json();
     runs.push({ id, snapshot, docs: snap.docs, error, failedChecks: checks.filter((c) => !c.ok).map((c) => c.name) });

@@ -180,3 +180,17 @@ export const orderMastersChecks: Check[] = [
     },
   },
 ];
+
+// Review after the move (lead decision 2026-10-31): client addresses in India moved without their city, district or PIN
+orderMastersChecks.push({
+  name: 'order masters: client addresses to complete',
+  run: async (c) => {
+    const rows = await c.q(`select cl.code, cl.name, a.kind, a.city, a.district, a.pincode from client_addresses a join clients cl on cl.id = a.client_id
+      where a.country = 'India' and (a.city is null or a.district is null or a.pincode is null) order by cl.code, a.position`);
+    for (const r of rows) {
+      c.compared();
+      const gaps = [['city', r.city], ['district', r.district], ['PIN code', r.pincode]].filter(([, v]) => !v).map(([f]) => f);
+      c.note?.(`Client ${r.code} ${r.name}: its ${r.kind} address has no ${gaps.join(', ')} (only the state was required to move it)`);
+    }
+  },
+});

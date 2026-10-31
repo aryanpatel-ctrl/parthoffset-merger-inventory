@@ -6,6 +6,7 @@ import { Doc, MoveStopped, Plan, plain, Source } from './core';
 import { Move, MoveConfig, TargetState } from './context';
 import { STEPS, SOURCE_COLLECTIONS } from './steps';
 import { Written, writePlans } from './writer';
+import { startPlatform } from './platform';
 
 export interface MoveOptions {
   mongoUri: string;
@@ -112,7 +113,13 @@ export const runMove = async (o: MoveOptions): Promise<MoveReport> => {
     if (foreign.length) move.problems.stop('move.fresh_tenant', `Tenant ${o.config.tenantCode} already holds records the move did not write (${foreign.join(', ')}): the move writes into a new tenant, or one only it wrote into`);
     if (move.problems.stops.length) throw new MoveStopped(move.problems.stops);
     const runId = randomUUID();
-    const written = await writePlans(pool, plans, { tenantId: move.tenantId, runId, sourceDb: o.mongoDb, trial: !o.apply });
+    move.services = await startPlatform(o.databaseUrl);
+    let written: Written[];
+    try {
+      written = await writePlans(pool, plans, { tenantId: move.tenantId, runId, sourceDb: o.mongoDb, trial: !o.apply });
+    } finally {
+      await move.services.close();
+    }
     return {
       mode: o.apply ? 'apply' : 'dry_run', tenantId: move.tenantId, sourceDb: o.mongoDb, runId,
       plans: plans.map((p) => ({ type: p.type, label: p.label, read: p.read, rows: rowsOf(p), summary: p.summary })),

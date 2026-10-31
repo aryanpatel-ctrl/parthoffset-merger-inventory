@@ -276,8 +276,20 @@ export const clientsStep: Step = {
       const name = checked(m, 'clients.details', at, () => masterName(c.clientName, 'A client'));
       const status = statusOrStop(m, c, at);
       const inputs = clientAddressInputs(m, c);
-      // The platform's address checks (an address in India has its state, city, district and PIN code)
-      const addresses = checked(m, 'clients.addresses', at, () => checkAddresses(inputs));
+      // The platform's address checks, but only the state is required (lead decision 2026-10-31: GST needs the state):
+      // an address in India without its city, district or PIN code is moved with them empty, listed for review
+      const PENDING = '-';
+      const missing: string[] = [];
+      const filled = inputs.map((a, n) => {
+        if (!isIndia(a.country ?? 'India')) return a;
+        const gaps = (['city', 'district', 'pincode'] as const).filter((f) => !text(a[f]));
+        if (gaps.length) missing.push(`address ${n + 1}: ${gaps.map((f) => (f === 'pincode' ? 'PIN code' : f)).join(', ')}`);
+        return { ...a, city: text(a.city) ?? PENDING, district: text(a.district) ?? PENDING, pincode: text(a.pincode) ?? '999999' };
+      });
+      const addresses = checked(m, 'clients.addresses', at, () => checkAddresses(filled).map((a, n) => ({
+        ...a, city: text(inputs[n].city) ?? null, district: text(inputs[n].district) ?? null, pincode: text(inputs[n].pincode) ?? null,
+      })));
+      if (missing.length) b.note(`${at}: moved without ${missing.join('; ')} (only the state is required: complete them on the platform)`);
       if (!code || !name || status === null || !addresses || !codes(code, at)) continue;
       const gst = checked(m, 'clients.gst', at, () => clientGst(c, addresses));
       if (!gst) continue;

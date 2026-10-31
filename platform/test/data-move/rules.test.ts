@@ -51,11 +51,17 @@ describe('data move: rights', () => {
   });
 
   it('keeps, renames, drops with why, and names what no rule covers', () => {
-    const r = mapRights(['materialRequisition_read', 'vendorRFQ_read', 'paper_delete', 'grn_qcOwn', 'something_new', 'vendorRFQ_read']);
+    const r = mapRights(['materialRequisition_read', 'vendorRFQ_read', 'paper_delete', 'grn_qcOwn', 'jobWork_read', 'notification_read', 'inventoryDashboard_read', 'something_new', 'vendorRFQ_read']);
     expect(r.kept).toEqual(['materialRequisition_read']);
-    expect(r.renamed.map((x) => x.from)).toEqual(['vendorRFQ_read', 'grn_qcOwn']);
-    expect(r.dropped.map((x) => x.right)).toEqual(['paper_delete']);
+    expect(r.renamed.map((x) => x.from)).toEqual(['vendorRFQ_read', 'paper_delete', 'grn_qcOwn', 'inventoryDashboard_read']);
+    expect(r.dropped.map((x) => x.right)).toEqual(['jobWork_read', 'notification_read']);
     expect(r.unknown).toEqual(['something_new']);
-    expect(r.rights).toEqual(['grn_qc_own', 'materialRequisition_read', 'rfq_read']);
+    expect(r.rights).toEqual(['dashboard_read', 'grn_qc_own', 'item_update', 'materialRequisition_read', 'rfq_read']);
+  });
+
+  it("follows the compatibility layer's pairs (lead decision 2026-10-31), the broader ones too", () => {
+    expect(mapRights(['inventoryStock_read']).rights).toEqual(['stock_read']);
+    expect(mapRights(['materialIssue_read']).rights).toEqual(['stock_read']);
+    expect(mapRights(['vendorRFQ_update']).rights).toEqual(['rfq_quote', 'rfq_send']);
   });
 });

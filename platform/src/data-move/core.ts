@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { movedUuid as compatMovedUuid } from '../compat/compat-ids';
 
 /**
  * The data move's building blocks (no database here): deterministic ids, the problems a run collects, the source
@@ -33,9 +34,8 @@ export const uuidV5 = (name: string): string => {
  */
 export const OBJECT_ID = /^[0-9a-f]{24}$/i;
 export const movedUuid = (mongoId: string): string => {
-  const h = String(mongoId).toLowerCase();
-  if (!OBJECT_ID.test(h)) throw new Error(`Not a MongoDB ObjectId: ${mongoId}`);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 24)}00000000`;
+  if (!OBJECT_ID.test(String(mongoId))) throw new Error(`Not a MongoDB ObjectId: ${mongoId}`);
+  return compatMovedUuid(String(mongoId));
 };
 /** The screens' _id of a platform UUID (the compatibility layer's view): its first 24 hex characters */
 export const compatId = (uuid: string): string => uuid.replace(/-/g, '').slice(0, 24);

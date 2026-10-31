@@ -46,6 +46,14 @@ export class Move {
   readonly companyId: string;
   readonly plantId: string;
 
+  /** The platform's own services (set before writing: a review's comparison, number patterns) */
+  services: import('./platform').PlatformServices | null = null;
+
+  platform(): import('./platform').PlatformServices {
+    if (!this.services) throw new Error('The platform services are not started (run.ts starts them before writing)');
+    return this.services;
+  }
+
   constructor(readonly src: Source, readonly cfg: MoveConfig, target: TargetState) {
     this.tenantId = target.tenantId ?? uuidV5(`tenant:${cfg.tenantCode}`);
     this.companyId = target.companyId ?? this.id('company', cfg.company.code);

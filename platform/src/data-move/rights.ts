@@ -1,4 +1,9 @@
+import { RIGHT_PAIRS, UNMAPPED_CURRENT_KEYS } from '../compat/rights-map';
 import { isKnownRight } from '../modules/users/domain/permission-catalogue';
+
+/** The compatibility layer's pairs, read in: a current key → the platform rights that allow what it allowed */
+const PAIRED = new Map<string, string[]>();
+for (const p of RIGHT_PAIRS) for (const c of p.current) PAIRED.set(c, [...new Set([...(PAIRED.get(c) ?? []), p.platform])]);
 
 /**
  * The current app's rights → the platform's (rule people.rights in docs/data-move-rules.md). A right the platform
@@ -6,37 +11,17 @@ import { isKnownRight } from '../modules/users/domain/permission-catalogue';
  * stops the move (it is named, the owner says what it becomes). Then the owner's rules add rights (people.added).
  */
 export const RENAMED: Record<string, string[]> = {
-  // One item master for paper, ink & chemicals and the rest
-  paper_read: ['item_read'], paper_create: ['item_create'], paper_update: ['item_update'],
-  inkAndChemical_read: ['item_read'], inkAndChemical_create: ['item_create'], inkAndChemical_update: ['item_update'],
-  // Vendors (tooling) are suppliers with the tooling role
-  vendor_read: ['supplier_read'], vendor_create: ['supplier_create'], vendor_update: ['supplier_update'],
-  // RFQs: the current app's vendorRFQ_* (update covers sending, quotes and the deadline there)
-  vendorRFQ_read: ['rfq_read'], vendorRFQ_create: ['rfq_create'], vendorRFQ_update: ['rfq_send', 'rfq_quote'], vendorRFQ_cancel: ['rfq_create'],
-  // Stock: reading stock, the reorder levels, the stock reports
-  inventoryStock_read: ['stock_read'], inventoryStock_update: ['stock_update'], inventoryStock_adjust: ['stock_post'],
+  // Only the keys the compatibility layer's map (src/compat/rights-map.ts, approved by the lead 2026-10-31) leaves out
   inventoryReports_read: ['inventoryReport_read'],
-  // Settings: reading (the owner's rule people.added gives settings_read too) and changing them
-  inventorySettings_update: ['settings_manage'],
-  // The "own" rights: the current app spells them without the underscore
-  materialRequisition_approveOwn: ['materialRequisition_approve_own'], quotationReview_approveOwn: ['quotationReview_approve_own'],
-  grn_qcOwn: ['grn_qc_own'], stockAdjustment_approveOwn: ['stockAdjustment_approve_own'],
-  // Cancelling is part of editing on the platform
-  materialRequisition_cancel: ['materialRequisition_update'], materialRequisition_delete: ['materialRequisition_update'],
-  purchaseOrder_cancel: ['purchaseOrder_update'],
-  stockAdjustment_delete: ['stockAdjustment_update'],
-  inventoryAudit_delete: ['inventoryAudit_update'],
-  // The QC: the current app still lets grn_update record it until roles have grn_qc
-  grn_update: ['grn_create', 'grn_qc'], grn_post: ['grn_qc'], grn_skip_qc: ['grn_qc'],
-  purchaseReturn_create: ['purchaseReturn_update'],
-  debitNote_update: ['debitNote_settle'],
+  // Lead decision 2026-10-31: the inventory dashboard → the dashboard
+  inventoryDashboard_read: ['dashboard_read'],
   // Report pages: the platform's reports are the documents' own lists (their read right)
   artWorkReport_read: ['artWork_read'], jobSheetPreparationReport_read: ['jobSheetPreparation_read'], jobcardgeneratereport_read: ['jobcardgenerate_read'],
-  orderReceived_read: ['orderreceivedreport_read'], salesOrderBookingReport_read: ['salesOrderBooking_read'],
-  printingPlateReport_read: ['printingPlate_read'], coatingPlateReport_read: ['coatingPlate_read'], dieDrawingReport_read: ['dieDrawing_read'],
-  foilsReport_read: ['foils_read'], embossReport_read: ['emboss_read'],
+  salesOrderBookingReport_read: ['salesOrderBooking_read'], printingPlateReport_read: ['printingPlate_read'], coatingPlateReport_read: ['coatingPlate_read'],
+  dieDrawingReport_read: ['dieDrawing_read'], foilsReport_read: ['foils_read'], embossReport_read: ['emboss_read'],
   // A role holding the bare page name (the current menu accepts "dashboard" as dashboard_read)
   dashboard: ['dashboard_read'],
+  grn_skip_qc: ['grn_qc'], purchaseReturn_create: ['purchaseReturn_update'],
 };
 
 /** Not carried, with why: the platform has no such screen or check (nothing to give) */
@@ -70,6 +55,9 @@ notCarried('the list of rights is part of the role screens on the platform (role
 notCarried('an SOB is made by its order on the platform, never by hand', ['salesOrderBooking_create']);
 notCarried('the platform\'s notifications are each user\'s own inbox, open to every signed-in user', ['notification', 'notification_read']);
 
+// The compatibility map's pairs win over a "not carried" here (lead decision 2026-10-31)
+for (const k of PAIRED.keys()) delete NOT_CARRIED[k];
+
 export interface RoleRights { kept: string[]; renamed: { from: string; to: string[] }[]; dropped: { right: string; why: string }[]; unknown: string[]; rights: string[] }
 
 /** One role's rights on the platform (before the rights the owner's rules add) */
@@ -77,10 +65,11 @@ export const mapRights = (old: string[]): RoleRights => {
   const out: RoleRights = { kept: [], renamed: [], dropped: [], unknown: [], rights: [] };
   const rights = new Set<string>();
   for (const raw of [...new Set(old.map((r) => String(r).trim()).filter(Boolean))]) {
+    // Lead decisions first, then the compatibility map's pairs (some give more: broadens), the same name, the extras
+    const to = RENAMED[raw] ?? PAIRED.get(raw);
+    if (to && !(to.length === 1 && to[0] === raw)) { out.renamed.push({ from: raw, to }); to.forEach((r) => rights.add(r)); continue; }
     if (isKnownRight(raw)) { out.kept.push(raw); rights.add(raw); continue; }
-    const to = RENAMED[raw];
-    if (to) { out.renamed.push({ from: raw, to }); to.forEach((r) => rights.add(r)); continue; }
-    const why = NOT_CARRIED[raw];
+    const why = NOT_CARRIED[raw] ?? UNMAPPED_CURRENT_KEYS[raw];
     if (why) { out.dropped.push({ right: raw, why }); continue; }
     out.unknown.push(raw);
   }
