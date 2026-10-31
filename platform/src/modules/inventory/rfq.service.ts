@@ -28,7 +28,23 @@ export const QT = 'QT';
 /** Business events a mailer sends from (the raw link is only in RFQ.quote_link and in the sender's answer) */
 export const RFQ_QUOTE_LINK = 'RFQ.quote_link';
 export const RFQ_SUPPLIER_WITHDRAWN = 'RFQ.supplier_withdrawn';
+/**
+ * The quote deadline moved on a sent RFQ (changed, or extended after it passed; also when a supplier is added with a
+ * new deadline): { number, previous, quoteDeadline, reason, supplierIds } — the suppliers still asked then (not
+ * withdrawn, not declined; a supplier just added gets the RFQ itself). The mailer tells each where it was reached,
+ * with its live quote link (the current app's notifyDeadline)
+ */
+export const RFQ_DEADLINE_CHANGED = 'RFQ.deadline_changed';
+/**
+ * The RFQ takes quotes again (the quotation review sent it back): { number, quoteDeadline, supplierIds } — the
+ * suppliers still asked. The mailer emails each the current app's "Quotation Reopened" with its live link; the
+ * reviewer's remark stays internal
+ */
+export const RFQ_REOPENED = 'RFQ.reopened';
 const n = (v: string | null) => (v === null ? null : Number(v));
+/** A real calendar day written YYYY-MM-DD (2026-02-30 is not one) */
+const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+const MAX_DEADLINE_REASON = 500;
 
 export interface RfqInput {
   plantId?: string;
@@ -242,17 +258,21 @@ export class RfqService {
 
   /**
    * A supplier added after sending (or added back after a withdrawal), with its own quote link; a new deadline when
-   * the old one has passed (every live link then works until the new one plus the grace days)
+   * the old one has passed, or when one is given (the current app's "change the deadline" when adding): every live
+   * link then works until the new one plus the grace days, and the suppliers already asked are told of it
+   * (notifyExisting, by default; the reason with it), the supplier added gets the RFQ itself
    */
-  async addSupplier(ctx: Ctx, rfqId: string, supplierId: string, newDeadline?: string) {
+  async addSupplier(ctx: Ctx, rfqId: string, supplierId: string, newDeadline?: string, options: { deadlineReason?: unknown; notifyExisting?: unknown } = {}) {
     const rfq = await this.lockedOpen(ctx, rfqId, 'a supplier is added');
     await this.supplierIds(ctx, [supplierId]);
     const today = await this.today(ctx, rfq.companyId);
-    if ((rfq.quoteDeadline as string) < today) {
-      if (!newDeadline) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: give the new supplier a new deadline`, 422);
-      if (newDeadline < today) throw new DomainError(`The new deadline can't be in the past (${newDeadline})`, 422);
-      await ctx.tx.update(rfqs).set({ quoteDeadline: newDeadline, updatedAt: new Date() }).where(eq(rfqs.id, rfqId));
-      await this.links.followDeadline(ctx, { ...rfq, quoteDeadline: newDeadline });
+    if ((rfq.quoteDeadline as string) < today && !newDeadline) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: give the new supplier a new deadline`, 422);
+    const moving = !!newDeadline && newDeadline !== rfq.quoteDeadline;
+    const reason = moving ? this.deadlineReason(options.deadlineReason) : null;
+    if (moving) {
+      if (!isDay(newDeadline as string)) throw new DomainError(`Not a date for the new deadline: "${newDeadline}" (like 2026-11-30)`, 422);
+      if ((newDeadline as string) < today) throw new DomainError(`The new deadline can't be in the past (${newDeadline})`, 422);
+      await this.moveDeadline(ctx, rfq, newDeadline as string, reason);
     }
     const existing = rfq.suppliers.find((s) => s.supplierId === supplierId);
     if (existing?.status === 'invited') throw new DomainError(`${existing.name} is already asked`, 409);
@@ -260,7 +280,53 @@ export class RfqService {
     else await ctx.tx.insert(rfqSuppliers).values({ tenantId: ctx.tenantId, rfqId, supplierId });
     await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'update', changes: [{ field: 'supplier', from: existing ? 'withdrawn' : null, to: 'invited' }] });
     const link = await this.sendLink(ctx, await this.get(ctx, rfqId), supplierId, 'supplier_added');
-    return { ...(await this.get(ctx, rfqId)), links: [link] };
+    const notified = moving && options.notifyExisting !== false ? await this.announceDeadline(ctx, rfq, newDeadline as string, reason, [supplierId]) : [];
+    return { ...(await this.get(ctx, rfqId)), links: [link], deadline: moving ? { previous: rfq.quoteDeadline, quoteDeadline: newDeadline, notified } : null };
+  }
+
+  private deadlineReason(value: unknown): string | null {
+    if (value !== undefined && value !== null && typeof value !== 'string') throw new DomainError('The reason for the new deadline is text', 422);
+    const text = typeof value === 'string' && value.trim() ? value.trim() : null;
+    if (text && text.length > MAX_DEADLINE_REASON) throw new DomainError(`The reason for the new deadline is at most ${MAX_DEADLINE_REASON} characters`, 422);
+    return text;
+  }
+
+  /** The new deadline saved, with its change document; every live quote link follows it */
+  private async moveDeadline(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>, to: string, reason: string | null) {
+    await ctx.tx.update(rfqs).set({ quoteDeadline: to, updatedAt: new Date() }).where(eq(rfqs.id, rfq.id));
+    await this.links.followDeadline(ctx, { ...rfq, quoteDeadline: to });
+    await this.audit.record(ctx, { docType: RFQ, docId: rfq.id, action: 'update', changes: [{ field: 'quoteDeadline', from: rfq.quoteDeadline, to }], reason });
+  }
+
+  /** The suppliers still asked (not withdrawn, not declined), but `skip`, told of the new deadline; answers their names */
+  private async announceDeadline(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>, to: string, reason: string | null, skip: string[] = []): Promise<string[]> {
+    const told = rfq.suppliers.filter((s) => s.status === 'invited' && s.response !== 'declined' && !skip.includes(s.supplierId));
+    if (!told.length) return [];
+    await this.outbox.publish(ctx, { type: RFQ_DEADLINE_CHANGED, docType: RFQ, docId: rfq.id, payload: { number: rfq.number, previous: rfq.quoteDeadline, quoteDeadline: to, reason, supplierIds: told.map((s) => s.supplierId) } });
+    return told.map((s) => s.name);
+  }
+
+  /**
+   * The quote deadline changed, or extended once it has passed (the current app's changeDeadline): on a draft, or while
+   * the RFQ waits for quotes (not in quotation review, not after it): a real date, today or later, not the one it has.
+   * Every live quote link works until the new deadline plus the grace days, and the new deadline may have its own
+   * automatic reminder. Sent: the suppliers still asked are told where each was reached, with the reason
+   * (notifySuppliers: false tells nobody)
+   */
+  async changeDeadline(ctx: Ctx, rfqId: string, input: { quoteDeadline?: unknown; reason?: unknown; notifySuppliers?: unknown }, actor?: Principal) {
+    await ctx.tx.execute(sql`select id from documents where id = ${rfqId} for update`);
+    const rfq = await this.get(ctx, rfqId);
+    if (actor) assertCan(actor, 'rfq_send', { companyId: rfq.companyId, plantId: rfq.plantId }, `change the deadline of ${rfq.number}`);
+    if (rfq.status === 'sent_for_review') throw new DomainError(`${rfq.number} is in quotation review; the reviewer can send it back.`, 409);
+    if (!['draft', 'sent'].includes(rfq.status)) throw new DomainError('The deadline can only be changed before a supplier is selected', 409);
+    const to = typeof input.quoteDeadline === 'string' ? input.quoteDeadline.trim() : '';
+    if (!isDay(to)) throw new DomainError('Invalid deadline: give a date like 2026-11-30', 422);
+    if (to < (await this.today(ctx, rfq.companyId))) throw new DomainError('The new deadline must be in the future', 422);
+    if (to === rfq.quoteDeadline) throw new DomainError('The new deadline is the same as the current one', 422);
+    const reason = this.deadlineReason(input.reason);
+    await this.moveDeadline(ctx, rfq, to, reason);
+    const notified = rfq.status === 'sent' && input.notifySuppliers !== false ? await this.announceDeadline(ctx, rfq, to, reason) : [];
+    return { ...(await this.get(ctx, rfqId)), previousDeadline: rfq.quoteDeadline, notified };
   }
 
   /** The supplier is no longer asked: its link stops at once (the mailer may tell it no quote is needed; never why) */
@@ -484,6 +550,21 @@ export class RfqService {
     await this.docs.transition(ctx, { id: rfqId, action: 'cancel', reason });
     await this.links.stop(ctx, rfqId, 'cancelled');
     return this.get(ctx, rfqId);
+  }
+
+  /**
+   * Back from quotation review (the reviewer sent it back with a remark): the RFQ takes quotes and revisions again.
+   * The suppliers still asked are emailed that their quotation is open for revision until the deadline (event
+   * RFQ.reopened; notifySuppliers: false tells nobody); the remark stays internal
+   */
+  async reopen(ctx: Ctx, rfqId: string, remark: string, options: { notifySuppliers?: unknown } = {}) {
+    await this.docs.transition(ctx, { id: rfqId, action: 'reopen', reason: remark });
+    const rfq = await this.get(ctx, rfqId);
+    const asked = rfq.suppliers.filter((s) => s.status === 'invited' && s.response !== 'declined');
+    if (options.notifySuppliers !== false && asked.length) {
+      await this.outbox.publish(ctx, { type: RFQ_REOPENED, docType: RFQ, docId: rfqId, payload: { number: rfq.number, quoteDeadline: rfq.quoteDeadline, supplierIds: asked.map((s) => s.supplierId) } });
+    }
+    return rfq;
   }
 
   /** Done (the review sent it for PO): every quote link stops for good */

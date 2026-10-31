@@ -138,8 +138,11 @@ export class QuotationReviewService {
     return { review: await this.get(ctx, reviewId), poIds };
   }
 
-  /** Back to the buyer with the reviewer's remark: the RFQ takes quotes again; this review is done */
-  async sendBack(ctx: Ctx, actor: Principal, reviewId: string, remark: string) {
+  /**
+   * Back to the buyer with the reviewer's remark: the RFQ takes quotes again (its suppliers still asked are told, unless
+   * notifySuppliers is false); this review is done
+   */
+  async sendBack(ctx: Ctx, actor: Principal, reviewId: string, remark: string, options: { notifySuppliers?: unknown } = {}) {
     const review = await this.pending(ctx, actor, reviewId);
     await this.docs.transition(ctx, { id: reviewId, action: 'send_back', reason: remark });
     // This version kept as it was sent back; the choices start again on the next one
@@ -149,7 +152,7 @@ export class QuotationReviewService {
       sentBackBy: actor.userId, remark: remark.trim(),
     });
     await ctx.tx.delete(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
-    await this.docs.transition(ctx, { id: review.rfqId, action: 'reopen', reason: remark });
+    await this.rfqs.reopen(ctx, review.rfqId, remark, options);
     return this.get(ctx, reviewId);
   }
 

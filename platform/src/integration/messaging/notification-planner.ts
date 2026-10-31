@@ -11,9 +11,9 @@ import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
 import { localToday } from '../../modules/inventory/domain/posting-date';
 import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
-import { PoService } from '../../modules/inventory/po.service';
+import { PO_DELIVERY_REMINDER, PoService } from '../../modules/inventory/po.service';
 import { PR_REPLACEMENT_REMINDER, PR_RESEND, PR_REVIEWED, PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
-import { RfqService } from '../../modules/inventory/rfq.service';
+import { RFQ_DEADLINE_CHANGED, RFQ_REOPENED, RfqService } from '../../modules/inventory/rfq.service';
 import { STEP_KINDS, StepKind } from '../../modules/process-steps/domain/process-step-rules';
 import { CompanyProfile, CompanyProfileService } from '../company-profile.service';
 import { AlertSetting, MAIL_ALERTS, MAIL_REPLY_TO } from '../integration-settings';
@@ -22,13 +22,13 @@ import { duration, qty } from '../mail/format';
 import { Signer } from '../mail/letterhead';
 import { PoViewLinkService } from '../po-view-links.service';
 import * as W from '../whatsapp/whatsapp-templates';
-import { AttachmentSpec, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_INVITATION } from './outbound.service';
-import { ReminderPayload, RFQ_REMINDER, RFQ_REMINDER_PURPOSE } from './rfq-reminders.service';
+import { AttachmentSpec, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION, RFQ_REOPENED_PURPOSE } from './outbound.service';
+import { ReminderPayload, RFQ_REMINDER, RFQ_REMINDER_PURPOSE, RfqReminderService } from './rfq-reminders.service';
 
-/** The business events the mailer turns into messages, and the ones it publishes itself */
+/** The business events the mailer publishes itself (PO.delivery_reminder is the PO's own: PoService.remindDelivery) */
 export const PO_RESEND = 'PO.resend';
 export const PO_HOLD_REMINDER = 'PO.hold_reminder';
-export const PO_DELIVERY_REMINDER = 'PO.delivery_reminder';
+export { PO_DELIVERY_REMINDER };
 
 const NO_URL = 'The public address for links (PUBLIC_APP_URL) is not set, so the link could not be sent';
 const termsLabel = (value: string | null | undefined) => PAYMENT_TERMS.find((t) => t.value === value)?.label ?? value ?? null;
@@ -43,8 +43,10 @@ type Po = Awaited<ReturnType<PoService['get']>>;
  * modules' records (through their services or tables); what it writes are its own (the message log, the PO links).
  * Who gets what follows the current app:
  *  - RFQ: the invited supplier gets its quote link (and WhatsApp when it agreed); reminded where it was reached, with
- *    the same link (by hand: the full RFQ email when it was never reached); withdrawn: told no quote is needed, where
- *    it was reached, never why; quoted / declined: the buyer who sent it and the purchase alert list.
+ *    the same link (by hand: the full RFQ email when it was never reached); a new deadline: the suppliers still asked,
+ *    where each was reached, with the same live link (the full RFQ email to one never reached); reopened after the
+ *    quotation review: the suppliers still asked, by email; withdrawn: told no quote is needed, where it was reached,
+ *    never why; quoted / declined: the buyer who sent it and the purchase alert list.
  *  - PO: emailed (PDF attached, CC as given, the supplier's PO link) or sent on WhatsApp (PDF, the approved
  *    template; by email instead when WhatsApp can't reach the supplier); hold, resume, cancel and the reminders go
  *    where the PO reached it, to the address it was sent to (the delivery reminder with the order's CC).
@@ -70,6 +72,7 @@ export class NotificationPlanner {
     private readonly debitNotes: DebitNoteService,
     private readonly returns: PurchaseReturnService,
     private readonly poLinks: PoViewLinkService,
+    private readonly rfqReminders: RfqReminderService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -77,6 +80,8 @@ export class NotificationPlanner {
   readonly plans: Record<string, (ctx: Ctx, e: StoredEvent) => Promise<void>> = {
     'RFQ.quote_link': (ctx, e) => this.rfqLink(ctx, e),
     [RFQ_REMINDER]: (ctx, e) => this.rfqReminder(ctx, e),
+    [RFQ_DEADLINE_CHANGED]: (ctx, e) => this.rfqDeadline(ctx, e),
+    [RFQ_REOPENED]: (ctx, e) => this.rfqReopened(ctx, e),
     'RFQ.supplier_withdrawn': (ctx, e) => this.rfqWithdrawn(ctx, e),
     'RFQ.supplier_quoted': (ctx, e) => this.rfqResponse(ctx, e, 'quoted'),
     'RFQ.supplier_declined': (ctx, e) => this.rfqResponse(ctx, e, 'declined'),
@@ -234,6 +239,89 @@ export class NotificationPlanner {
     await this.outbound.queue(ctx, e, rfq.companyId, planned);
   }
 
+  /** The suppliers of the event still asked now (invited, not declined meanwhile), with their master record */
+  private async stillAsked(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>, ids: unknown) {
+    const wanted = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    const out: Supplier[] = [];
+    for (const id of wanted) {
+      if (rfq.suppliers.some((x) => x.supplierId === id && x.status === 'invited' && x.response !== 'declined')) out.push(await this.supplier(ctx, id));
+    }
+    return out;
+  }
+
+  /**
+   * A new deadline (the current app's notifyDeadline): each supplier still asked where it was reached, with its live
+   * quote link (never a new one): WhatsApp (the approved rfq_deadline_changed) where the RFQ reached it there; the
+   * email where it was emailed, else (never reached by email, and WhatsApp did not reach it or can't now) the full RFQ
+   * email. The deadline and reason are the event's own (a later change has its own event)
+   */
+  private async rfqDeadline(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { number: string; previous: string | null; quoteDeadline: string; reason?: string | null; supplierIds: string[] };
+    const rfq = await this.rfqs.get(ctx, e.docId as string);
+    if (rfq.status !== 'sent') return;
+    const head = await this.rfqHead(ctx, rfq.id);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const buyer = (await this.user(ctx, p.byUserId)) ?? (await this.user(ctx, head.sentBy));
+    const facts = { ...this.rfqFacts(rfq), quoteDeadline: p.quoteDeadline };
+    const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
+    const reason = str(p.reason);
+    const planned: Planned[] = [];
+    for (const s of await this.stillAsked(ctx, rfq, p.supplierIds)) {
+      const linkPath = await this.rfqReminders.liveLink(ctx, rfq.id, s.id);
+      const url = this.url(linkPath);
+      const skip = !linkPath ? 'Its quote link does not work any more: send it the link again' : url ? null : NO_URL;
+      const link = linkPath ? { kind: 'rfq' as const, linkPath } : undefined;
+      const reached = await this.outbound.reachedChannels(ctx, rfq.id, s.id, RFQ_INVITATION);
+      const byEmail = reached.find((x) => x.channel === 'email');
+      const byWhatsApp = reached.find((x) => x.channel === 'whatsapp');
+      let whatsAppFails = false;
+      if (byWhatsApp) {
+        const wa: Planned = { channel: 'whatsapp', to: byWhatsApp.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip,
+          message: W.rfqDeadline({ supplierName: s.name, number: rfq.number, quoteDeadline: p.quoteDeadline, reason, linkPath: linkPath ?? '/-/-', timeZone: profile.timeZone }) };
+        whatsAppFails = !!(await this.outbound.skipReason(ctx, wa));
+        planned.push(wa);
+      }
+      if (byEmail) {
+        planned.push({ channel: 'email', to: byEmail.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip, replyTo, attachments: this.logo(profile),
+          content: T.rfqDeadlineChanged(this.x(profile), { rfq: facts, previous: p.previous, supplier: this.party(s), url: url ?? '', buyer, reason }) });
+      } else if (!byWhatsApp || whatsAppFails) {
+        planned.push({ channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link, skip, replyTo, attachments: this.logo(profile),
+          content: T.rfqInvitation(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
+      }
+    }
+    await this.outbound.queue(ctx, e, rfq.companyId, planned);
+  }
+
+  /**
+   * Reopened after the quotation review (the current app's "Quotation Reopened" email; it has no WhatsApp template):
+   * each supplier still asked, by email where the RFQ was emailed to it, else at its master's address, with its live
+   * link, open for revision until the RFQ's deadline. Signed by the buyer who sent the RFQ. A deadline already passed
+   * can't be revised against: recorded as not sent (the buyer changes the deadline, which tells the suppliers)
+   */
+  private async rfqReopened(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { number: string; quoteDeadline: string; supplierIds: string[] };
+    const rfq = await this.rfqs.get(ctx, e.docId as string);
+    if (rfq.status !== 'sent') return;
+    const head = await this.rfqHead(ctx, rfq.id);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const buyer = (await this.user(ctx, head.sentBy)) ?? (await this.user(ctx, p.byUserId));
+    const facts = { ...this.rfqFacts(rfq), quoteDeadline: p.quoteDeadline };
+    const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
+    const passed = !p.quoteDeadline || p.quoteDeadline < localToday(profile.timeZone);
+    const planned: Planned[] = [];
+    for (const s of await this.stillAsked(ctx, rfq, p.supplierIds)) {
+      const linkPath = await this.rfqReminders.liveLink(ctx, rfq.id, s.id);
+      const url = this.url(linkPath);
+      const skip = passed ? `The quote deadline ${p.quoteDeadline} has passed: change the deadline to let the suppliers revise (they are told of it then)`
+        : !linkPath ? 'Its quote link does not work any more: send it the link again' : url ? null : NO_URL;
+      const [byEmail] = (await this.outbound.reachedChannels(ctx, rfq.id, s.id, RFQ_INVITATION)).filter((x) => x.channel === 'email');
+      planned.push({ channel: 'email', to: byEmail?.recipient ?? (s.email || s.contactEmail), recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REOPENED_PURPOSE, skip, replyTo, attachments: this.logo(profile),
+        ...(linkPath ? { link: { kind: 'rfq' as const, linkPath } } : {}),
+        content: T.rfqReopened(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer }) });
+    }
+    await this.outbound.queue(ctx, e, rfq.companyId, planned);
+  }
+
   private async rfqWithdrawn(ctx: Ctx, e: StoredEvent) {
     const p = e.payload as Payload & { number: string; supplierId: string; notifySupplier?: boolean };
     if (p.notifySupplier === false) return;
@@ -346,12 +434,16 @@ export class NotificationPlanner {
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }
 
-  /** Goods still due after the delivery date (the scheduler's event): where the PO reached, the email with its CC */
+  /**
+   * Goods still due after the delivery date (the buyer's "Remind supplier" on an overdue PO): where the PO reached the
+   * supplier, the email with its CC and the buyer's note; WhatsApp (the approved po_delivery_reminder, no note) where
+   * it reached it there. A PO handed over by hand reached nobody: nothing is sent (the buyer phones)
+   */
   private async poDeliveryReminder(ctx: Ctx, e: StoredEvent) {
-    const p = e.payload as Payload & { dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[] };
+    const p = e.payload as Payload & { dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[]; note?: string | null };
     const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
     const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
-      ? { channel: 'email' as const, to: r.recipient, cc: r.cc, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', replyTo, content: T.poDeliveryReminder(this.x(profile), { po: facts, dueDate: p.dueDate, daysLate: p.daysLate, pending: p.pending, buyer }), attachments: this.logo(profile) }
+      ? { channel: 'email' as const, to: r.recipient, cc: r.cc, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', replyTo, content: T.poDeliveryReminder(this.x(profile), { po: facts, dueDate: p.dueDate, daysLate: p.daysLate, pending: p.pending, note: str(p.note), buyer }), attachments: this.logo(profile) }
       : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', message: W.poDeliveryReminder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, dueDate: p.dueDate, timeZone: profile.timeZone }) }));
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
@@ -48,12 +48,12 @@ export class QuotationReviewController {
 
   @Post(':id/send-back')
   @RequirePermission('quotationReview_approve')
-  async sendBack(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { remark?: string }) {
-    return ok('Sent back to the buyer', await this.run(who, (ctx) => this.reviews.sendBack(ctx, who, id, body?.remark || '')));
+  async sendBack(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { remark?: string; notifySuppliers?: boolean }) {
+    return ok('Sent back to the buyer', await this.run(who, (ctx) => this.reviews.sendBack(ctx, who, id, body?.remark || '', { notifySuppliers: body?.notifySuppliers })));
   }
 }
 
-/** Purchase orders: complete a draft, send, hold / resume, cancel */
+/** Purchase orders: complete a draft, send, hold / resume, cancel, remind the supplier of an overdue delivery */
 @Controller('admin/purchase-orders')
 export class PoController {
   constructor(
@@ -87,6 +87,18 @@ export class PoController {
   @RequirePermission('purchaseOrder_send')
   async send(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { via?: string; cc?: string[] }) {
     return ok('PO sent', await this.run(who, (ctx) => this.pos.send(ctx, id, body?.via || 'manual', who, { cc: body?.cc })));
+  }
+
+  /**
+   * Overdue: remind the supplier of what is still due, the way the PO was sent (a PO handed over by hand: noted in its
+   * history, the buyer phones the supplier); not again within 10 minutes
+   */
+  @Post(':id/remind-delivery')
+  @HttpCode(200)
+  @RequirePermission('purchaseOrder_send')
+  async remindDelivery(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { note?: string }) {
+    const out = await this.run(who, (ctx) => this.pos.remindDelivery(ctx, who, id, body || {}));
+    return ok(out.noted ? 'Noted in the PO history: remind the supplier by phone (this PO was not sent by email or WhatsApp)' : `Delivery reminder queued for ${out.supplierName}: it goes the way the PO was sent`, out);
   }
 
   @Post(':id/hold')

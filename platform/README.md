@@ -197,7 +197,10 @@ advance or re-order line whose goods are received is not bought again.
 Money and RFQs built: the GST engine ported line for line from the current app and checked against it on 600 random
 documents (same rupees and paise). RFQs made from MR lines sent for RFQ (never more than still needed; the MR's "to
 RFQ" counts open RFQs, so a need is never asked twice); one set of payment terms per RFQ, copied into each quote;
-sent with suppliers, terms and a deadline; suppliers added (a new deadline when it passed), withdrawn, added back;
+sent with suppliers, terms and a deadline; the deadline changed or extended after it passed (PATCH
+/admin/rfqs/:id/deadline, rfq_send: a draft, or while it waits for quotes; a real date, today or later, not the same;
+the live links follow it); suppliers added (a new deadline when it passed, or when given; the suppliers already asked
+are told of it), withdrawn, added back;
 quotes in the unit the RFQ line asks in (never more than asked), IGST for another state, CGST + SGST for ours, GST 0%
 from a supplier that may not charge it, revisions kept, removed with a reason, declines; sent for quotation review
 (no more quotes after); cancelled RFQs give the need back.
@@ -225,7 +228,9 @@ was quoted or asked; Send for PO checks the quotes are still valid and makes one
 units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review. POs: lowered
 (never raised above the award; the rest goes back to the MR), charges edited, sent only with a delivery date and mode
 of transport, the supplier's and our details frozen at send, hold / resume with a reason, cancelled before receipt
-(the need goes back). The MR's "on order" counts open PO lines less what was received and what was closed short.
+(the need goes back). An overdue PO (with the supplier, not on hold, past its delivery date with something still to
+receive) has its supplier reminded by hand (POST /admin/purchase-orders/:id/remind-delivery, purchaseOrder_send, an
+optional note; not again within 10 minutes), noted in its history. The MR's "on order" counts open PO lines less what was received and what was closed short.
 
 GRNs, QC and purchase returns built: GRNs against a sent PO only (not a draft, cancelled or held one), their lines PO
 lines, never more than a line still has open (GRNs not yet checked count; no tolerance yet), a counted quantity that
@@ -342,10 +347,13 @@ logo from its record and the setting `company.letterhead`), with the current app
 |---|---|---|
 | `RFQ.quote_link` | RFQ with the supplier's own quote link (`rfq_invitation`), WhatsApp `rfq_request` when it agreed | the supplier |
 | `RFQ.reminder` (`POST /admin/rfqs/:id/remind`, rfq_send; the scheduler) | reminder with the same live link (`rfq_reminder`), where it was reached; by hand, never reached: the full RFQ email | suppliers that have not answered |
+| `RFQ.deadline_changed` (`PATCH /admin/rfqs/:id/deadline`; a supplier added with a new deadline) | the new deadline with the reason and the same live link (`rfq_deadline_changed`), WhatsApp `rfq_deadline_changed` where it was reached there; never reached by email (and not by WhatsApp now): the full RFQ email | suppliers still asked (not withdrawn, not declined; one that quoted may revise), not one just added |
+| `RFQ.reopened` (the quotation review sent it back; `notifySuppliers: false`: nobody) | "Quotation Reopened", open for revision until the deadline, the live link, never the remark (`rfq_reopened`, email only: no WhatsApp template); the deadline already passed: recorded as not sent | suppliers still asked, where the RFQ was emailed, else the master's email |
 | `RFQ.supplier_withdrawn` | no quotation needed, never why (`rfq_withdrawn`) | where it was reached |
 | `RFQ.supplier_quoted` / `_declined` | alert (`rfq_response_alert`) | the buyer, `mail.alert_emails.purchase` |
 | `PO.send`, `PO.resend` (`POST /admin/purchase-orders/:id/resend`) | the PO with its PDF and CC, or WhatsApp `po_order` (the email when WhatsApp can't reach it) (`po_order`) | the supplier |
 | `PO.hold` / `PO.resume` / `PO.hold_reminder` / `PO.cancel` | `po_hold_notice` / `po_resume_notice` / `po_hold_reminder` / `po_cancel_notice` | where the PO reached it |
+| `PO.delivery_reminder` (`POST /admin/purchase-orders/:id/remind-delivery`, purchaseOrder_send: overdue only, not on hold, not within 10 minutes) | what is still to come, the days late, the buyer's note (`po_delivery_reminder`), WhatsApp `po_delivery_reminder` (no note) when it is on; a PO handed over by hand: nothing sent, noted in its history | where the PO reached it, the email with the order's CC |
 | `PR.send` (via `email`), `PR.resend` (`POST /admin/purchase-returns/:id/resend`, purchaseReturn_update) | the return notice, no link (`purchase_return`) | the supplier's email (the master's, else its contact's) |
 | `PR.reviewed` (a sent return reviewed) | the notice with what changed (`purchase_return_update`) | where the notice reached the supplier |
 | `PR.replacement_reminder` (`POST /admin/purchase-returns/:id/remind`, purchaseReturn_update) | due / overdue, no link (`return_replacement_reminder`); not sent once the return no longer waits for it | the supplier's email |
