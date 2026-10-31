@@ -110,6 +110,12 @@ describe('the permission catalogue', () => {
     expect(RIGHTS.map((r) => r.key).filter((k) => !checked.has(k)).sort()).toEqual([]);
   });
 
+  test('the words of a right say what it allows: the order\'s update right also reopens an order for dispatch (owner decision 2026-10-31)', () => {
+    expect(RIGHTS.find((r) => r.key === 'orderreceivedreport_update')).toMatchObject({ module: 'Sales', label: 'Edit, complete and reopen orders' });
+    // The route that reopens an order for dispatch is checked with it
+    expect(sites.some((s) => s.file === 'modules/sales/sales.controller.ts' && (s.values ?? []).includes('orderreceivedreport_update'))).toBe(true);
+  });
+
   test('each right once, a module and words for it; an "_own" right names the right it goes with, which is listed', () => {
     const keys = RIGHTS.map((r) => r.key);
     expect(keys.length).toBe(new Set(keys).size);
