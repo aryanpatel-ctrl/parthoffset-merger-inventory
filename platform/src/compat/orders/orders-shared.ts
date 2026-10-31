@@ -1,0 +1,84 @@
+import { asc, eq } from 'drizzle-orm';
+import { readOnly } from '../../common/read-only';
+import { assertCan, can, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { Ctx, DbService } from '../../db/db.service';
+import { companies, documents, plants } from '../../db/schema';
+import { platformId } from '../compat-ids';
+import { CompatError } from '../compat-http';
+import { OLD_MAX_LIMIT } from '../compat-shapes';
+
+/**
+ * Shared by the S3 compat controllers (orders and production: masters, Order Received, SOB, ArtWork, Job Sheet, Job
+ * Card, process steps, dispatch, shipping labels). Access only (who may, which plant, which page): no business rule.
+ */
+
+/** The work in the signed-in user's company context (writes) */
+export const runAs = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Promise<T>): Promise<T> =>
+  db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+
+/** The same, read only (lists and pages: PostgreSQL refuses any write in it) */
+export const readAs = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Promise<T>): Promise<T> =>
+  db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => work(await readOnly(ctx)));
+
+/**
+ * A document id from the screens (legacy 24-hex or a full UUID) as the platform's, checked to be a document of that
+ * type. Not found, or another type: the current app's 404 with `notFound`.
+ */
+export const docOfType = async (ctx: Ctx, id: unknown, docType: string | string[], notFound: string) => {
+  const uuid = await platformId(ctx.tx, documents, id, notFound);
+  const [row] = await ctx.tx.select({ docType: documents.docType }).from(documents).where(eq(documents.id, uuid)).limit(1);
+  const types = Array.isArray(docType) ? docType : [docType];
+  if (!row || !types.includes(row.docType)) throw new CompatError(404, notFound);
+  return uuid;
+};
+
+/**
+ * docOfType, then the platform controller's own check: the caller holds `permission` for the document's company /
+ * plant (the platform's "owned")
+ */
+export const ownedDoc = async (docs: DocumentService, ctx: Ctx, who: Principal, id: unknown, docType: string | string[], permission: string, notFound: string) => {
+  const uuid = await docOfType(ctx, id, docType, notFound);
+  const doc = await docs.get(ctx, uuid);
+  assertCan(who, permission, { companyId: doc.companyId, plantId: doc.plantId }, `work on ${doc.label}`);
+  return uuid;
+};
+
+/**
+ * The plant a new document is made at. The current app has no plants: its documents are the factory's. Here: the plant
+ * sent (plantId, a legacy id), else the one plant the user may do `permission` at when their right is limited to one
+ * plant, else the tenant's only plant, else the first active plant (by company code, then plant code) where the user
+ * may do it. Assumption for the owner (docs/compat-routes.md): a tenant with several plants takes its screens' new
+ * documents at its first plant until the screens choose one.
+ */
+export const plantFor = async (ctx: Ctx, who: Principal, permission: string, given?: unknown): Promise<string> => {
+  if (given !== undefined && given !== null && given !== '') return platformId(ctx.tx, plants, given, 'Plant not found');
+  const rows = await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants)
+    .innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.status, 1)).orderBy(asc(companies.code), asc(plants.code));
+  const allowed = rows.filter((p) => can(who, permission, { companyId: p.companyId, plantId: p.id }));
+  if (!allowed.length) {
+    if (!rows.length) throw new CompatError(400, 'No plant is set up yet');
+    throw new CompatError(403, `You do not have the right to do this (${permission})`);
+  }
+  return allowed[0].id;
+};
+
+/**
+ * Paging for a platform list that takes one (orders, SOBs, ArtWorks, Job Sheets, Job Cards, process steps): the
+ * screens' page and limit as they send them, up to the current app's largest page (100000), in one query
+ */
+export const oldPaging = (query: { page?: unknown; limit?: unknown }, fallbackLimit = 10) => {
+  const one = (v: unknown) => (Array.isArray(v) ? v[0] : v);
+  const page = Math.max(1, Math.floor(Number(one(query.page)) || 1));
+  const limit = Math.min(OLD_MAX_LIMIT, Math.max(1, Math.floor(Number(one(query.limit)) || fallbackLimit)));
+  return { page, limit, offset: (page - 1) * limit };
+};
+
+/** A text query value (the first when sent twice) */
+export const textOf = (v: unknown): string => (typeof v === 'string' ? v : Array.isArray(v) && typeof v[0] === 'string' ? v[0] : '');
+
+/**
+ * The current app's record `status` of a document: 1 live, 3 cancelled (its list's Cancel and the Cancelled Records
+ * screen). The platform keeps one status: cancelled is status 3 here, anything else 1.
+ */
+export const recordStatus = (platformStatus: string | null | undefined): number => (platformStatus === 'cancelled' ? 3 : 1);

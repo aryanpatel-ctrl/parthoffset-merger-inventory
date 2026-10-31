@@ -40,8 +40,11 @@ export interface JobCardInput {
 /** Changed only while no MR of the card is open (the MR asks the paper they give) */
 const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machineName'] as const;
 
-/** The Job Card list's filters (the current app's Job Card Scheduling report's) */
-export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; jobSheetId?: string };
+/**
+ * The Job Card list's filters (the current app's Job Card Scheduling report's): its orders' category and paper type too
+ * (the Job Card screen's Category filter)
+ */
+export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; jobSheetId?: string; categoryId?: string; paperTypeId?: string };
 /** The Job Card Scheduling report's words: pending (not complete) is open */
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: 'open' };
 /** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
@@ -521,11 +524,15 @@ export class JobCardService {
   private listConditions(query: JobCardListQuery, scope: ReportScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
+    const categoryIds = idsOf(query.categoryId, 'category');
+    const paperTypeIds = idsOf(query.paperTypeId, 'paper type');
     const common = and(
       inScope(scope, jobCards.companyId, jobCards.plantId),
       oneOf(jobCards.paperItemId, idsOf(query.paperItemId, 'paper')),
       oneOf(jobCards.plantId, idsOf(query.plantId, 'plant')),
       oneOf(jobCards.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
+      categoryIds.length ? sql`exists (select 1 from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid where o.category_id in ${categoryIds})` : undefined,
+      paperTypeIds.length ? sql`exists (select 1 from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid where o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`${jobCards.rows}::text ilike ${`%${q}%`}`) : undefined,
     );

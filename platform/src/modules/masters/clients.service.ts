@@ -173,6 +173,19 @@ export class ClientsService {
     };
   }
 
+  /**
+   * The addresses of several clients at once, in their order (a list that shows them: the current app's client list
+   * and dropdown carry the office and factory addresses the order forms deliver to)
+   */
+  async addressesOf(ctx: Ctx, clientIds: string[]): Promise<Map<string, Address[]>> {
+    const out = new Map<string, Address[]>(clientIds.map((id) => [id, []]));
+    if (!clientIds.length) return out;
+    const rows = await ctx.tx.select().from(clientAddresses).where(inArray(clientAddresses.clientId, [...new Set(clientIds)]))
+      .orderBy(asc(clientAddresses.clientId), asc(clientAddresses.position));
+    for (const { tenantId: _t, clientId, position: _p, ...a } of rows) out.get(clientId)?.push({ ...a, kind: a.kind as Address['kind'] });
+    return out;
+  }
+
   /** Several clients by id (this tenant's only) */
   async getMany(ctx: Ctx, ids: string[]) {
     if (!ids.length) return [];

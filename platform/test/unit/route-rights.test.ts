@@ -95,6 +95,10 @@ describe('who may call each route', () => {
       // The current screens' sign-in, on the platform's (src/compat)
       "Public() /compat/admin/auth Post('first-time-change-password')", "Public() /compat/admin/auth Post('forgot-password')", "Public() /compat/admin/auth Post('login')",
       "Public() /compat/admin/auth Post('refresh')", "Public() /compat/admin/auth Post('reset-password')",
+      // The client's ArtWork approval page and the vendor attachment link of the current screens (the link is the key; src/compat/orders)
+      "Public() /compat/api/public Get('art-work/approval/:id')", "Public() /compat/api/public Post('art-work/approval/:id/submit')",
+      "Public() /compat/api/public Get('art-work/raw/:fileId')", "Public() /compat/api/public Post('upload-feedback')",
+      "Public() /compat/api/public Get('download-vendor-attachment/:modelName/:docId/:responseIndex')",
     ].sort());
     // Every route of a public page, and of a webhook, is public
     expect(routes.filter((r) => (r.controller.startsWith('/api/public') || r.controller.startsWith('/webhooks')) && r.access[0] !== 'Public()').map(named)).toEqual([]);
@@ -124,7 +128,9 @@ describe('who may call each route', () => {
     const tools = ["Get('tools')", "Get('tools/:id')", "Patch('tools/:id')", "Post('tools')", "Post('tools/:id/status')"].map((r) => `RightInService() /admin ${r}`);
     const documents = ["Get('documents/:id/changes')", "Get('documents/:id/flow')", "Get('documents/:id/messages')", "Get('documents/:id/files')", "Post('documents/:id/files')",
       "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')"].map((r) => `RightInService() /admin ${r}`);
-    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents].sort());
+    // The Job Sheet's "Send to process approval" of the current screens: the step kind's create right, as POST /admin/process-steps
+    const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')"];
+    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat].sort());
     // Each says what is checked: words, or a constant holding them
     expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
   });

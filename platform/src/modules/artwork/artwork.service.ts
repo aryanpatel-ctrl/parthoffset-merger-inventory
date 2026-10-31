@@ -220,7 +220,7 @@ export class ArtworkService {
     await this.docs.transition(ctx, { id, action: 'send' });
 
     const code = await this.tenantCode(ctx);
-    const links: SentLink[] = issued.map((r) => ({ email: r.email, kind: r.kind, linkPath: linkPathOf(code, r.secret.raw), expiresAt: expiresAt.toISOString() }));
+    const links: SentLink[] = issued.map((r) => ({ email: r.email, kind: r.kind, linkPath: linkPathOf(code, r.secret.raw, id), expiresAt: expiresAt.toISOString() }));
     await this.outbox.publish(ctx, {
       type: AW_SEND_LINK, docType: AW, docId: id,
       payload: {
@@ -255,7 +255,7 @@ export class ArtworkService {
         tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, kind: old.kind, email: old.email, tokenHash: secret.hash, expiresAt, deviceHash: old.deviceHash, deviceBoundAt: old.deviceBoundAt,
       }).returning({ id: artworkTokens.id });
       await ctx.tx.update(artworkTokens).set({ revokedAt: new Date(), revokedReason: 'replaced', replacedById: made.id }).where(eq(artworkTokens.id, old.id));
-      links.push({ email: old.email, kind: old.kind as TokenKind, linkPath: linkPathOf(code, secret.raw), expiresAt: expiresAt.toISOString() });
+      links.push({ email: old.email, kind: old.kind as TokenKind, linkPath: linkPathOf(code, secret.raw, id), expiresAt: expiresAt.toISOString() });
     }
     await ctx.tx.insert(artworkReminders).values({ tenantId: ctx.tenantId, artworkId: id, versionId: latest.id, reminderNo: n, recipients: links.map((l) => l.email), sentBy: ctx.userId });
     await ctx.tx.update(artworks).set({ updatedAt: new Date() }).where(eq(artworks.id, id));
