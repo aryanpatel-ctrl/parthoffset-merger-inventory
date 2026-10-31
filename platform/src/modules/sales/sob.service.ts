@@ -164,6 +164,20 @@ export class SobService {
     return this.get(ctx, id);
   }
 
+  /**
+   * A cancelled SOB restored (the Cancelled Records' Restore): only while its order is not cancelled and has no other
+   * open SOB; back to the status it had, its cancel reason taken off; its cancelled ArtWork stays cancelled
+   */
+  async restore(ctx: Ctx, id: string, reason?: string) {
+    const { order, sob } = await this.locked(ctx, id);
+    if (order.status === 'cancelled') throw new DomainError(`Restore ${order.number} first: ${sob.number} is made from it`, 409);
+    const open = await this.openOfOrder(ctx, sob.orderId);
+    if (open && open.id !== id) throw new DomainError(`${order.number} already has ${open.number} open: an order has one open SOB`, 409);
+    await this.docs.restore(ctx, { id, reason: optionalText(reason, 'Reason') ?? 'Restored from Cancelled Records' });
+    await ctx.tx.update(salesOrderBookings).set({ cancelReason: null, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    return this.get(ctx, id);
+  }
+
   /** The open SOB of an order (null: none, or only cancelled ones) */
   async openOfOrder(ctx: Ctx, orderId: string) {
     const rows = await ctx.tx.select({ id: salesOrderBookings.id }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))

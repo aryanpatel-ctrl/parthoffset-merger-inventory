@@ -17,14 +17,17 @@ import { ToolsService } from '../../../modules/masters/tools.service';
 import { platformId, platformIds } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { collectPages, mongoIds, oldListQuery, OldPage } from '../../compat-shapes';
+import { platformListStatus } from '../../admin/admin-shapes';
 import { readAs, runAs } from '../orders-shared';
 import {
-  addressesIn, dropdownStatus, idsIn, linkedId, listStatus, machineInput, oldCategory, oldClient, oldClientRow, oldHistoryRow, oldMachine, oldOption, oldOrderMode,
+  addressesIn, dropdownStatus, idsIn, linkedId, machineInput, oldCategory, oldClient, oldClientRow, oldHistoryRow, oldMachine, oldOption, oldOrderMode,
   oldPaperType, oldProduct, oldTool, paperTypeInput, productInput, reasonOf, sendsAddresses, statusSent, TOOL_OF_PATH, toolInput, ToolPath, withoutPrefix, clientInput,
 } from './master-shapes';
 
 type Row = Record<string, unknown>;
 type WithId = PgTable & { id: AnyPgColumn };
+/** The reason a deactivation from the current screens records when they send none */
+const DEACTIVATED = 'Deactivated on the screens';
 /** The largest dropdown the current app answers (its getDropdown) */
 const DROPDOWN_MAX = 5000;
 
@@ -76,7 +79,11 @@ const masterController = (spec: MasterSpec): Type => {
     @Get()
     @RequirePermission(`${spec.right}_read`)
     async list(@Auth() who: Principal, @Query() query: Row) {
-      const page = await readAs(this.db, who, (ctx) => this.page(ctx, query, listStatus(typeof query.status === 'string' ? query.status : undefined), false));
+      // The current app's Active tab shows active rows only (a Cancel takes a row off it), its Deleted tab the others (S4's rule)
+      const status = platformListStatus(query.status);
+      const page = status === null
+        ? { data: [], pagination: { total: 0, page: 1, limit: Number(query.limit) || 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } }
+        : await readAs(this.db, who, (ctx) => this.page(ctx, query, status, false));
       return oldOk(`${spec.many} fetched successfully`, mongoIds(page));
     }
 
@@ -115,8 +122,8 @@ const masterController = (spec: MasterSpec): Type => {
         if (fieldsOf(b).length) await spec.update(this.svc, ctx, uuid, b, reason);
         const status = statusSent(b);
         if (status !== undefined && Number((await spec.get(this.svc, ctx, uuid)).status) !== status) {
-          if (status === 0 && !reason) throw new CompatError(400, 'Reason is required');
-          await spec.setStatus(this.svc, ctx, uuid, status, reason);
+          // The current screens deactivate without a reason: the change document says where it was done
+          await spec.setStatus(this.svc, ctx, uuid, status, reason ?? (status === 0 ? DEACTIVATED : undefined));
         }
         return spec.shape(await spec.get(this.svc, ctx, uuid), false);
       });
@@ -305,7 +312,8 @@ export class CompatMasterExtrasController {
   @Get('category/all')
   @RequirePermission('category_read')
   async allCategories(@Auth() who: Principal, @Query() query: Row) {
-    const page = await readAs(this.db, who, (ctx) => collectPages<Row>({ page: 1, limit: query.limit ?? DROPDOWN_MAX }, (p, limit) => this.categoriesSvc.list(ctx, { status: listStatus(typeof query.status === 'string' ? query.status : 'all'), page: String(p), limit: String(limit) }) as Promise<OldPage<Row>>));
+    const status = platformListStatus(query.status) ?? '0';
+    const page = await readAs(this.db, who, (ctx) => collectPages<Row>({ page: 1, limit: query.limit ?? DROPDOWN_MAX }, (p, limit) => this.categoriesSvc.list(ctx, { status, page: String(p), limit: String(limit) }) as Promise<OldPage<Row>>));
     return oldOk('Categories fetched successfully', mongoIds(page.data.map((c) => oldCategory(c))));
   }
 

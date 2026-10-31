@@ -115,6 +115,13 @@ export class OrdersController extends Base {
     return ok('Order reopened for dispatch', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.orders.reopenForDispatch(ctx, id, typeof body?.reason === 'string' ? body.reason : ''); }));
   }
 
+  /** A cancelled order restored (Cancelled Records), its own right as cancel's */
+  @Post(':id/restore')
+  @RequirePermission(`${ORDER}_delete`)
+  async restore(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Order restored', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_delete`); return this.orders.restore(ctx, id, body?.reason); }));
+  }
+
   @Post(':id/cancel')
   @RequirePermission(`${ORDER}_delete`)
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
@@ -176,6 +183,13 @@ export class SobController extends Base {
   @RequirePermission(`${BOOKING}_update`)
   async reopen(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('SOB back to pending', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.sobs.reopen(ctx, id, body?.reason); }));
+  }
+
+  /** A cancelled SOB restored (Cancelled Records): its order not cancelled, no other open SOB of it */
+  @Post(':id/restore')
+  @RequirePermission(`${BOOKING}_delete`)
+  async restore(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('SOB restored', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_delete`); return this.sobs.restore(ctx, id, body?.reason); }));
   }
 
   @Post(':id/cancel')

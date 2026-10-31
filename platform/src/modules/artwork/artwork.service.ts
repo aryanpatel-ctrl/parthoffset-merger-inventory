@@ -331,6 +331,22 @@ export class ArtworkService {
     return this.get(ctx, id);
   }
 
+  /**
+   * A cancelled ArtWork restored (the Cancelled Records' Restore): only while its SOB is not cancelled and has no other
+   * open ArtWork; back to the status it had, but one that was waiting for the client comes back pending (its links
+   * stay withdrawn: send it again); its cancel reason taken off
+   */
+  async restore(ctx: Ctx, id: string, reason?: string) {
+    const { row, doc } = await this.locked(ctx, id);
+    const sob = await this.docs.get(ctx, row.sobId);
+    if (sob.status === 'cancelled') throw new DomainError(`Restore ${sob.label} first: ${doc.label} is made from it`, 409);
+    const open = (await this.docs.openSuccessors(ctx, row.sobId)).filter((f) => f.docType === AW && f.id !== id);
+    if (open.length) throw new DomainError(`${sob.label} already has ${open[0].label} open: an SOB has one open ArtWork`, 409);
+    await this.docs.restore(ctx, { id, reason: optionalText(reason, 'Reason') ?? 'Restored from Cancelled Records', to: (before) => (before === 'approval_pending' ? 'pending' : before) });
+    await ctx.tx.update(artworks).set({ cancelReason: null, updatedAt: new Date() }).where(eq(artworks.id, id));
+    return this.get(ctx, id);
+  }
+
   /** The open ArtWork of an SOB (null: none, or only cancelled ones); the Job Sheet reads its status (approved) */
   async openOfSob(ctx: Ctx, sobId: string) {
     const rows = await ctx.tx.select({ id: artworks.id }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))

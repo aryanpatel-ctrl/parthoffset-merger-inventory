@@ -338,6 +338,17 @@ export class OrdersService {
   }
 
   /**
+   * A cancelled order restored (the Cancelled Records' Restore): back to the status it had, its cancel reason taken off
+   * (kept in its change document); what was made from it stays as it is (a cancelled SOB is not reopened)
+   */
+  async restore(ctx: Ctx, id: string, reason?: string) {
+    await this.lock(ctx, id);
+    await this.docs.restore(ctx, { id, reason: optionalText(reason, 'Reason') ?? 'Restored from Cancelled Records' });
+    await ctx.tx.update(ordersReceived).set({ cancelReason: null, updatedAt: new Date() }).where(eq(ordersReceived.id, id));
+    return this.get(ctx, id);
+  }
+
+  /**
    * The order, its names and batches, and its place of supply (owner decision 2026-10-31: shown, nothing taxed yet):
    * the client's GST state against its company's, as they stand now (core/tax/place-of-supply.ts)
    */

@@ -270,9 +270,9 @@ export class CompatJobSheetController extends ProductionBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
       if (ask === 'cancel') await this.sheets.cancel(ctx, uuid, reasonOf(body) ?? '');
-      else if (ask === 'revoke') throw new CompatError(400, 'A cancelled Job Sheet is not brought back on the platform: plan a new sheet');
+      else if (ask === 'revoke') await this.sheets.restore(ctx, uuid, reasonOf(body));
       else {
         const fields = Object.keys(body).filter((k) => !['jobSheetStatus', 'status', 'isRevoked', 'editReasons', '_editReasons', 'reason', '_id', 'id'].includes(k));
         if (fields.length) {
@@ -414,29 +414,36 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job Card marked complete', mongoIds(doc));
   }
 
-  /** The stock check: the card's live material (needed, issued, reserved, free, short); nothing is stored */
-  private async stockCheck(who: Principal, id: string) {
-    const out = await readAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
-      const m = await this.cards.materials(ctx, uuid) as unknown as Parameters<typeof oldStockCheck>[0];
-      const ids = m.materials.map((x) => x.itemId);
+  /**
+   * The stock check, kept (the current app stores its Verify Stock result): auto works it out from the material now,
+   * verify-stock takes the user's status (jobCardStatus: stock_available / stock_shortfall) and remarks; both keep the
+   * figures of that moment, who and when (JobCardService.checkStock). The card answers with the stored status.
+   */
+  private async stockCheck(who: Principal, id: string, input: { method: 'auto' | 'manual'; result?: unknown; remarks?: unknown }) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      const check = await this.cards.checkStock(ctx, uuid, input);
+      const lines = (check?.figures.materials ?? []) as unknown as Parameters<typeof oldStockCheck>[0]['materials'];
+      const ids = lines.map((x) => x.itemId);
       const types = ids.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, ids)) : [];
-      const check = oldStockCheck(m, new Map(types.map((t) => [t.id, t.itemType])));
-      return { ...(await this.cardDoc(ctx, uuid)), ...check };
+      const words = oldStockCheck({ materials: lines, skipped: check?.figures.skipped ?? [] }, new Map(types.map((t) => [t.id, t.itemType])));
+      return { ...(await this.cardDoc(ctx, uuid)), ...words, jobCardStatus: check?.result ?? words.jobCardStatus };
     });
-    return oldOk(out.message, mongoIds(out));
+    return out;
   }
 
   @Put(':id/verify-stock')
-  @RequirePermission(`${CARD}_read`)
-  async verifyStock(@Auth() who: Principal, @Param('id') id: string) {
-    return this.stockCheck(who, id);
+  @RequirePermission(`${CARD}_update`)
+  async verifyStock(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await this.stockCheck(who, id, { method: 'manual', result: body?.jobCardStatus, remarks: body?.stockRemarks });
+    return oldOk('Stock verification updated successfully', mongoIds(out));
   }
 
   @Put(':id/auto-verify-stock')
-  @RequirePermission(`${CARD}_read`)
+  @RequirePermission(`${CARD}_update`)
   async autoVerifyStock(@Auth() who: Principal, @Param('id') id: string) {
-    return this.stockCheck(who, id);
+    const out = await this.stockCheck(who, id, { method: 'auto' });
+    return oldOk(out.message, mongoIds(out));
   }
 
   /** The card with its MRs and live material (the current popup's MRs, POs, GRNs and issues are on the inventory screens) */
@@ -448,8 +455,15 @@ export class CompatJobCardController extends ProductionBase {
       const jobCard = await this.cardDoc(ctx, uuid);
       const mrs = await this.mrs.ofJob(ctx, uuid);
       const materials = await this.cards.materials(ctx, uuid);
+      const check = (await this.cards.get(ctx, uuid)).stockCheck;
+      const day = (d: Date) => d.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' });
       return {
         jobCard,
+        // Point-in-time (owner rule): the material at the stock check, as it was decided, beside the material now
+        stock: {
+          atCheck: check ? { label: `At the stock check (${day(check.checkedAt)})`, result: check.result, method: check.method, remarks: check.remarks, checkedAt: check.checkedAt, checkedBy: check.checkedBy, materials: check.figures.materials, skipped: check.figures.skipped } : null,
+          now: { label: 'Now', ...materials },
+        },
         materialRequisitions: mrs.map((m) => ({ _id: m.id, id: m.id, requisitionNo: m.number, mrStatus: m.status, mrType: m.mrType, items: m.lines, purchaseOrders: [] })),
         materialIssues: [],
         materials,

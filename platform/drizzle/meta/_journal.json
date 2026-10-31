@@ -435,6 +435,20 @@
       "when": 1793465502544,
       "tag": "0061_s5a_po_revisions_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1793467478670,
+      "tag": "0062_job_card_stock_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1793467487341,
+      "tag": "0063_job_card_stock_checks_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

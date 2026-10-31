@@ -104,11 +104,20 @@ describe('masters, as the current screens keep them', () => {
     expect((await ok(api().get('/lamination/dropdown'))).map((l: { name: string }) => l.name)).toEqual(['Gloss Thermal']);
   });
 
-  test('the list Cancel deactivates with its reason; without one it is refused; the GST portal is refused in words', async () => {
+  test('the list Cancel deactivates, with its reason or the screens\' default one; the GST portal is refused in words', async () => {
     const mode = await ok(api().post('/order-mode', { name: 'Courier Service' }), 201);
-    expect((await api().put(`/order-mode/${mode._id}`, { status: 3 })).body).toMatchObject({ status: false, message: 'Reason is required' });
+    // No reason sent (the current screens send none): deactivated, the change document saying where
+    expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 3 }))).toMatchObject({ status: 0 });
+    const [change] = (await owner.query(`select reason from change_log where doc_id = (select id from order_modes where name = 'Courier Service') order by seq desc limit 1`)).rows;
+    expect(change.reason).toBe('Deactivated on the screens');
+    expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 1 }))).toMatchObject({ status: 1 });
     expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 3, cancelReason: 'not used' }))).toMatchObject({ status: 0 });
     expect((await ok(api().get('/order-mode/dropdown'))).some((m: { _id: string }) => m._id === mode._id)).toBe(false);
+    // The list's Active tab (no status, or all) shows active rows only: a Cancel takes the row off it; its Deleted tab shows it
+    const has = async (q: string) => (await ok(api().get(`/order-mode${q}`))).data.some((m: { _id: string }) => m._id === mode._id);
+    expect([await has(''), await has('?status=all'), await has('?status=1'), await has('?status=deleted'), await has('?status=3')]).toEqual([false, false, false, true, true]);
+    expect((await ok(api().get('/order-mode?status=2'))).data).toEqual([]);
+    expect((await ok(api().get('/category/all'))).every((c: { status: number }) => c.status === 1)).toBe(true);
     const gst = await api().get('/gst/getCaptcha');
     expect([gst.status, gst.body.message]).toEqual([400, 'GST verification through the GST portal is not available: type the GST details']);
   });
@@ -162,6 +171,43 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get('/order-received?status=deleted'))).data).toEqual([]);
   });
 
+  test('the Job Sheet form\'s artwork picker: what is still to plan of each ArtWork, by category and search, the chosen ones first', async () => {
+    // OR-1 grew to 16,000 after 10,000 were planned on its sheet: 6,000 still to plan
+    const page = await ok(api().get(`/art-work/batches-for-job-sheet?categoryIds=${ids.box}&page=1&limit=10`));
+    expect(page.data.map((a: { artWorkNo: string; calculatedPendingQty: number }) => [a.artWorkNo, a.calculatedPendingQty])).toEqual([['A-1', 6000]]);
+    expect(page.pagination).toMatchObject({ total: 1, page: 1, limit: 10 });
+    // Another category: none; a search that finds nothing: none
+    const other = await ok(api().post('/category', { name: 'Label', allowedPaperTypes: [ids.artCard] }), 201);
+    expect((await ok(api().get(`/art-work/batches-for-job-sheet?categoryIds=${other._id}`))).data).toEqual([]);
+    expect((await ok(api().get('/art-work/batches-for-job-sheet?search=NOTHING-LIKE-IT'))).data).toEqual([]);
+  });
+
+  test('the Job Card stock check is kept: its status on the card, the figures of that moment beside the live ones', async () => {
+    const auto = await ok(api().put(`/job-card-generate/${ids.card}/auto-verify-stock`));
+    // Nothing in stock: short of its paper
+    expect(auto).toMatchObject({ jobCardStatus: 'stock_shortfall', stockVerificationResult: 'partial_shortfall' });
+    expect(auto.shortfallItems.length).toBeGreaterThan(0);
+    expect((await ok(api().get(`/job-card-generate/${ids.card}`))).jobCardStatus).toBe('stock_shortfall');
+    const refused = await api().put(`/job-card-generate/${ids.card}/verify-stock`, { jobCardStatus: 'maybe' });
+    expect([refused.status, refused.body.message]).toEqual([400, 'Invalid stock status. Must be stock_available or stock_shortfall']);
+    const manual = await ok(api().put(`/job-card-generate/${ids.card}/verify-stock`, { jobCardStatus: 'stock_available', stockRemarks: 'Paper on the floor, not yet received' }));
+    expect(manual).toMatchObject({ jobCardStatus: 'stock_available', stockRemarks: 'Paper on the floor, not yet received' });
+    const card = await ok(api().get(`/job-card-generate/${ids.card}`));
+    expect(card).toMatchObject({ jobCardStatus: 'stock_available', stockVerificationResult: 'all_available' });
+    expect(card.stockVerifiedAt).toEqual(expect.any(String));
+    const full = await ok(api().get(`/job-card-generate/${ids.card}/full-details`));
+    expect(full.stock.atCheck).toMatchObject({ label: expect.stringMatching(/^At the stock check \(\d{2}\/\d{2}\/\d{4}\)$/), result: 'stock_available', method: 'manual' });
+    expect(full.stock.now.label).toBe('Now');
+    expect(full.stock.atCheck.materials.map((m: { itemId: string }) => m.itemId)).toEqual(full.stock.now.materials.map((m: { itemId: string }) => m.itemId));
+    // Each check is a change document of the card
+    expect((await owner.query(`select count(*)::int as n from change_log where doc_type = 'JC' and changes::text like '%stockCheck%'`)).rows[0].n).toBe(2);
+    // The platform's own route: the same check (auto), kept as the card's latest
+    const [{ id: cardUuid }] = (await owner.query('select id from job_cards')).rows;
+    const own = await http().post(`/admin/job-cards/${cardUuid}/stock-check`).set('Authorization', `Bearer ${token}`).send({ method: 'auto' });
+    expect([own.status, own.body.data.result, own.body.data.method]).toEqual([201, 'stock_shortfall', 'auto']);
+    expect((await http().get(`/admin/job-cards/${cardUuid}`).set('Authorization', `Bearer ${token}`)).body.data.stockCheck).toMatchObject({ result: 'stock_shortfall', method: 'auto' });
+  });
+
   test('a process step from the sheet ("Send to process approval"), its list, its Pending tab cancel and the revoke', async () => {
     const made = await ok(api().post(`/job-sheet-preparation/send-to-process-approval/${ids.sheet}`, { processType: 'printing-plate' }));
     expect(made.steps).toHaveLength(1);
@@ -204,6 +250,38 @@ describe('the client\'s public approval page', () => {
     expect(decided.status).toBe(200);
     expect(decided.body.data.isReadOnlyLink).toBe(true);
     expect((await ok(api().get(`/art-work/${artWork._id}`))).artWorkStatus).toBe('approved');
+  });
+});
+
+describe('Cancelled Records: cancel and restore (lead decision: the rejection reason removed)', () => {
+  test('a child is restored only while its parent is active; nothing made after the cancel comes back by itself', async () => {
+    const { order, sob, artWork } = await orderToArtwork('T3', 3000);
+    const sheet = await ok(api().post('/job-sheet-preparation', {
+      artWork: [artWork._id], quality: 'Art Card', mill: 'ITC', gsm: 300, jobPaperSize: '23x36', wastage: 10, frontImage: 'https://res.cloudinary.com/demo/image/upload/t3.jpg',
+      artWorkDetails: [{ ups: 4, productionQty: 3000 }],
+    }), 201);
+    const cancel = (path: string) => ok(api().put(path, { status: 3, cancelReason: 'client withdrew the order' }));
+    const restore = (path: string) => api().put(path, { status: 1, isRevoked: true });
+    expect((await cancel(`/job-sheet-preparation/${sheet._id}`)).status).toBe(3);
+    expect((await cancel(`/art-work/${artWork._id}`)).status).toBe(3);
+    expect((await cancel(`/sales-order-booking/${sob._id}`)).status).toBe(3);
+    expect((await cancel(`/order-received/${order._id}`)).status).toBe(3);
+    // The SOB waits for its order
+    const early = await restore(`/sales-order-booking/${sob._id}`);
+    expect([early.status, early.body.message]).toEqual([409, `Restore ${order.orderNo} first: ${sob.sobNo} is made from it`]);
+    const o = await ok(restore(`/order-received/${order._id}`));
+    expect(o).toMatchObject({ status: 1, orderReceivedStatus: 'complete' });
+    expect((await ok(api().get(`/sales-order-booking/${sob._id}`))).status).toBe(3);
+    expect(await ok(restore(`/sales-order-booking/${sob._id}`))).toMatchObject({ status: 1, salesOrderBookingStatus: 'complete' });
+    // The sheet waits for its ArtWork
+    const sheetEarly = await restore(`/job-sheet-preparation/${sheet._id}`);
+    expect([sheetEarly.status, sheetEarly.body.message]).toEqual([409, `Restore ${artWork.artWorkNo} first: it is on ${sheet.jobSheetNo}`]);
+    expect(await ok(restore(`/art-work/${artWork._id}`))).toMatchObject({ status: 1, artWorkStatus: 'pending' });
+    expect(await ok(restore(`/job-sheet-preparation/${sheet._id}`))).toMatchObject({ status: 1, jobSheetStatus: 'pending' });
+    // Not cancelled any more: a second restore is refused; each restore is a change document with its reason
+    expect((await restore(`/order-received/${order._id}`)).status).toBe(409);
+    const reasons = (await owner.query(`select reason from change_log where reason = 'Restored from Cancelled Records'`)).rows;
+    expect(reasons).toHaveLength(4);
   });
 });
 

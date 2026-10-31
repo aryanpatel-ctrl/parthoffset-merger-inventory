@@ -5,6 +5,7 @@ import { InventoryModule } from '../../modules/inventory/inventory.module';
 import { MastersModule } from '../../modules/masters/masters.module';
 import { ProcessStepsModule } from '../../modules/process-steps/process-steps.module';
 import { ProductionModule } from '../../modules/production/production.module';
+import { ReportsModule } from '../../modules/reports/reports.module';
 import { SalesModule } from '../../modules/sales/sales.module';
 import { UsersModule } from '../../modules/users/users.module';
 import { COMPAT_ARTWORK_CONTROLLERS } from './compat-artwork.controllers';
@@ -22,7 +23,7 @@ import { COMPAT_SALES_CONTROLLERS } from './compat-sales.controllers';
  * docs/compat-routes.md; shared access helpers: orders-shared.ts.
  */
 @Module({
-  imports: [UsersModule, MastersModule, SalesModule, ArtworkModule, InventoryModule, ProductionModule, ProcessStepsModule, DispatchModule],
+  imports: [UsersModule, MastersModule, SalesModule, ArtworkModule, InventoryModule, ProductionModule, ProcessStepsModule, DispatchModule, ReportsModule],
   controllers: [
     ...COMPAT_MASTERS_CONTROLLERS, ...COMPAT_SALES_CONTROLLERS, ...COMPAT_ARTWORK_CONTROLLERS, ...COMPAT_PRODUCTION_CONTROLLERS,
     ...COMPAT_PROCESS_STEPS_CONTROLLERS, ...COMPAT_DISPATCH_CONTROLLERS,

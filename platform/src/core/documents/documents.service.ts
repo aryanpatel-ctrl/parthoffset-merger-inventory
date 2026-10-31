@@ -235,6 +235,30 @@ export class DocumentService {
     return { id, number, status: to };
   }
 
+  /**
+   * A cancelled document back to the status it had before its cancel (lead decision 2026-11-01, SAP: the rejection
+   * reason removed), with its change document and its business event (<type>.restore). `to` may name another status
+   * for the one it had (an ArtWork that was waiting for the client comes back pending: its links stay withdrawn). The
+   * module checks its own conditions first (its parent active, no other open one); nothing made after the cancel is
+   * reopened here.
+   */
+  async restore(ctx: Ctx, { id, reason, to }: { id: string; reason: string; to?: (before: string) => string }) {
+    const res = await ctx.tx.execute<{ doc_type: string; number: string | null; status: string }>(sql`select doc_type, number, status from documents where id = ${id} for update`);
+    const doc = res.rows[0];
+    if (!doc) throw new DomainError('Document not found', 404);
+    const label = this.labelOf(doc.doc_type, doc.number);
+    if (doc.status !== 'cancelled') throw new DomainError(`${label} is not cancelled (it is ${doc.status.replace(/_/g, ' ')})`, 409);
+    const [last] = await ctx.tx.select({ changes: changeLog.changes }).from(changeLog)
+      .where(and(eq(changeLog.docId, id), eq(changeLog.action, 'cancel'))).orderBy(sql`${changeLog.seq} desc`).limit(1);
+    const before = ((last?.changes ?? []) as { field: string; from: unknown }[]).find((c) => c.field === 'status')?.from;
+    if (typeof before !== 'string' || before === 'cancelled') throw new DomainError(`${label}: its status before the cancel is not known, so it can't be restored`, 409);
+    const status = to ? to(before) : before;
+    await ctx.tx.update(documents).set({ status, updatedAt: new Date() }).where(eq(documents.id, id));
+    await this.audit.record(ctx, { docType: doc.doc_type, docId: id, action: 'transition', changes: [{ field: 'status', from: 'cancelled', to: status }], reason });
+    await this.outbox.publish(ctx, { type: `${doc.doc_type}.restore`, docType: doc.doc_type, docId: id, payload: { number: doc.number, from: 'cancelled', to: status, reason } });
+    return { id, number: doc.number, status };
+  }
+
   async link(ctx: Ctx, { fromId, toId, relation }: { fromId: string; toId: string; relation: string }): Promise<void> {
     if (fromId === toId) throw new DomainError('A document can\'t be made from itself', 422);
     await ctx.tx.insert(documentLinks).values({ tenantId: ctx.tenantId, fromId, toId, relation }).onConflictDoNothing();

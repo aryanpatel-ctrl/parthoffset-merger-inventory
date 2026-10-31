@@ -20,8 +20,7 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | mapped (S5a) | 11 |
 | not needed (S5a) | 3 |
 | not on platform (S2) | 72 (answered as true empties or a clear 400; see each row) |
-| mapped (S3) | 131 (6 of them answer a refusal in words) |
-| not yet (S3) | 1 (`GET /art-work/batches-for-job-sheet`) |
+| mapped (S3) | 132 (6 of them answer a refusal in words) |
 | not needed (Job Work: the owner has not decided it) | 14 |
 | mapped (S4) | 47 (src/compat/admin; tests: test/compat-admin.test.ts, browser: e2e-compat/admin-screens.spec.mjs) |
 | not yet (S4) | 2 (`POST /upload`: owner decision; `POST /auth/check-password`: left as it is) |
@@ -320,9 +319,18 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
   (company code, plant code) where the user holds the create right. A tenant with several plants takes the screens'
   new orders and Job Sheets at that plant until the screens choose one.
 - **Status 3 / revoke**: a list's Cancel (`PUT {status:3, cancelReason}`) is the platform's cancel (the `_delete` right);
-  the Cancelled Records' revoke (`{status:1, isRevoked:true}`) is the platform's way back where one exists (a Job Card's
-  revoke, a process step's reinstate) and a refusal in words for orders, SOBs, ArtWorks and Job Sheets (SAP: a
-  cancelled document is not reopened; a new one is made). A master's Cancel deactivates it with the reason.
+  the Cancelled Records' Restore (`{status:1, isRevoked:true}`, the same right) is the platform's way back: a Job Card's
+  revoke, a process step's reinstate, and (lead decision 2026-11-01, SAP: the rejection reason removed) the restore of
+  an order, SOB, ArtWork or Job Sheet (POST /admin/<list>/:id/restore): back to the status it had (an ArtWork waiting
+  for the client comes back pending), only while its parent is not cancelled and it has no open twin (an order's
+  other SOB, an SOB's other ArtWork; a sheet's production still pending), its change document saying "Restored from
+  Cancelled Records"; what was made after the cancel stays as it is. A master's Cancel deactivates it, with its reason
+  or "Deactivated on the screens" (the screens send none); a master list's Active tab (no status, all, 1) shows its
+  active rows only, its Deleted tab (deleted, 0, 3) the inactive ones, as the current app and S4's lists
+  (platformListStatus); the dropdowns keep the current getDropdown's (active; status=all both).
+- **Job Card stock check**: verify-stock (the user's status) and auto-verify-stock (worked out) are kept with the
+  material figures of that moment, who and when (job_card_stock_checks, migrations 0059/0060); the card answers the
+  latest status as jobCardStatus; the full details show `stock.atCheck` ("At the stock check (date)") and `stock.now`.
 - **ArtWork approved without the client** (`artWorkStatus: complete | approved` or `markAsFinalRevision`, no link to
   send): the platform's approve-internal, which needs the NVZ and the final design (image, Drive links or pages); the
   current app sets the status alone. `frontend/e2e/order-increase.spec.js` sends neither, so it stops there on the
@@ -333,11 +341,10 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
 - **Job Sheet body**: the paper by `paperItemId` or by its words (quality, GSM, mill, `jobPaperSize`); rows from
   `artWorkDetails` (each row's ArtWork: `artWorkId`, else the `artWork` list's at its place); the paper cut 1 when not
   sent; `jobCardNo` (the current form's typed number) is not kept: the platform numbers sheets and cards.
-- **Stock check on a Job Card** (`verify-stock`, `auto-verify-stock`): the card's live material (needed, issued,
-  reserved, free, short) in the current answer's words; nothing is stored (the platform keeps no stock statuses).
 - **SOB create** (`POST /sales-order-booking`): an SOB is made when its order is completed, so the create names its
   order (`orderReceivedId`) and completes it, then saves the process sent.
-- **Not built**: `GET /art-work/batches-for-job-sheet` (the Job Sheet form's artwork picker).
+- **The Job Sheet form's artwork picker** (`GET /art-work/batches-for-job-sheet`): the ArtWorks not cancelled with something
+  still to plan, the Pending Qty report's figures per order or batch (PendingQtyService.stillToPlanByLine).
 
 ## Phase S4 (users admin, audit logs, dashboard, reports): how the current screens' words are read
 
@@ -512,7 +519,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S3) | POST | `/art-work/:id/send-link` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1517`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:2502` | svc artWorkService.sendGoogleDriveLinks; body {googleDriveLinks,designerName,email,artWorkNumber,artworkPages,viewerEmails,isAttachmentRequired} |
 | mapped (S3) | POST | `/art-work/:id/send-reminder` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:525` | svc artWorkService.sendReminder |
 | mapped (S3) | POST | `/art-work/:id/sync-links` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:469` | svc artWorkService.syncGoogleDriveLinks; refused in words: reading a Google Drive folder needs Google's API, which the platform does not call |
-| not yet (S3) | GET | `/art-work/batches-for-job-sheet` | `Admin/components/ArtworkSelectionModal.jsx:354` | svc artWorkService.getBatchesForJobSheet; ?categoryIds&paperTypeIds&selectedArtworkIds&search&page&limit |
+| mapped (S3) | GET | `/art-work/batches-for-job-sheet` | `Admin/components/ArtworkSelectionModal.jsx:354` | svc artWorkService.getBatchesForJobSheet; ?categoryIds&paperTypeIds&selectedArtworkIds&search&page&limit |
 | mapped (S3) | GET | `/art-work/check-number-exists` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:387`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1503` | svc artWorkService.checkArtWorkNumberExists; ?artWorkNumber=&excludeId=&isRepeat= |
 | mapped (S3) | GET | `/coating-plate` | `modules/process_approval/pages/CoatingPlate.jsx:162` | list ?join=jobCardNo; Dashboard.jsx:316, PendingListing.jsx:356, CoatingPlatereport.jsx:436, CancelledRecords |
 | mapped (S3) | POST | `/coating-plate` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:422` | svc coatingPlateService.create |

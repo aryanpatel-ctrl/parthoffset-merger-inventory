@@ -103,6 +103,13 @@ export class JobSheetController extends Base {
     return ok('Job Sheet back to pending', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${SHEET}_update`); return this.sheets.reopen(ctx, id, body?.reason); }));
   }
 
+  /** A cancelled Job Sheet restored (Cancelled Records): its ArtWorks and orders not cancelled, its production still pending */
+  @Post(':id/restore')
+  @RequirePermission(`${SHEET}_delete`)
+  async restore(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Job Sheet restored', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${SHEET}_delete`); return this.sheets.restore(ctx, id, body?.reason); }));
+  }
+
   @Post(':id/cancel')
   @RequirePermission(`${SHEET}_delete`)
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
@@ -168,6 +175,13 @@ export class JobCardController extends Base {
   @RequirePermission(`${CARD}_read`)
   async materials(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Material for the Job Card', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.materials(ctx, id); }));
+  }
+
+  /** A stock check { method: auto | manual, result (manual: stock_available | stock_shortfall), remarks }, kept with its figures */
+  @Post(':id/stock-check')
+  @RequirePermission(`${CARD}_update`)
+  async stockCheck(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { method?: string; result?: string; remarks?: string }) {
+    return ok('Stock checked', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_update`); return this.cards.checkStock(ctx, id, body || {}); }));
   }
 
   @Patch(':id')

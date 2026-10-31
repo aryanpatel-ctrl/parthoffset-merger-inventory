@@ -121,6 +121,13 @@ export class ArtworkController {
     return ok('Approval reverted', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, REVERT); return this.artworks.revert(ctx, id, body?.reason || ''); }));
   }
 
+  /** A cancelled ArtWork restored (Cancelled Records): its SOB not cancelled, no other open ArtWork of it */
+  @Post(':id/restore')
+  @RequirePermission(`${RIGHT}_delete`)
+  async restore(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('ArtWork restored', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_delete`); return this.artworks.restore(ctx, id, body?.reason); }));
+  }
+
   @Post(':id/cancel')
   @RequirePermission(`${RIGHT}_delete`)
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {

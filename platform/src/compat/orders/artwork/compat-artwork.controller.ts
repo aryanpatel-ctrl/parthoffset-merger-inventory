@@ -3,7 +3,9 @@ import type { Request, Response } from 'express';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, clients, products, salesOrderBookings, users } from '../../../db/schema';
+import { inArray } from 'drizzle-orm';
+import { artworks, categories, clients, ordersReceived, paperTypes, products, salesOrderBookings, users } from '../../../db/schema';
+import { PendingQtyService } from '../../../modules/reports/pending-qty.service';
 import { ArtworkApprovalService } from '../../../modules/artwork/artwork-approval.service';
 import { AW, ArtworkInput, ArtworkService } from '../../../modules/artwork/artwork.service';
 import { Auth, Public, RequirePermission } from '../../../modules/auth/auth.guard';
@@ -28,6 +30,8 @@ import { oldArtwork, oldPublicPage, PlatformArtwork, PublicPage } from './artwor
 
 const RIGHT = 'artWork';
 const REVERT = 'artWork_revert';
+/** The Job Sheet form's artwork picker: any one of these, as the current app's route */
+export const PICKER_READERS = ['artWork_read', 'jobSheetPreparation_read', 'jobSheetPreparation_create', 'jobSheetPreparation_update'];
 const NOT_FOUND = 'ArtWork not found';
 type Body = Record<string, unknown>;
 const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
@@ -66,6 +70,7 @@ export class CompatArtworkController {
     private readonly docs: DocumentService,
     private readonly artworks: ArtworkService,
     private readonly sobs: SobService,
+    private readonly pending: PendingQtyService,
     clients: ClientsService, products: ProductsService, categories: CategoriesService, paperTypes: PaperTypesService,
     orderModes: OrderModesService, options: ProcessOptionsService, items: ItemsService, usersService: UsersService,
   ) {
@@ -176,6 +181,59 @@ export class CompatArtworkController {
     return oldOk('ArtWork created successfully', mongoIds(doc));
   }
 
+  /**
+   * The Job Sheet form's artwork picker (ArtworkSelectionModal): the ArtWorks not cancelled with something still to
+   * plan (the Pending Qty report's figures: per order, or per batch for an order in batches), by their orders'
+   * categories / paper types and the search; the ones already chosen (selectedArtworkIds) first and always shown. Each
+   * row is the ArtWork with calculatedPendingQty, its batches with theirs; pages of at most 100, as the current app
+   */
+  @Get('batches-for-job-sheet')
+  @RequirePermission(PICKER_READERS)
+  async batchesForJobSheet(@Auth() who: Principal, @Query() query: Body) {
+    const page = Math.max(1, Math.floor(Number(textOf(query.page)) || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(textOf(query.limit)) || 10)));
+    const words = (v: unknown) => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map((x) => String(x).trim()).filter(Boolean);
+    const out = await readAs(this.db, who, async (ctx) => {
+      const idsIn = async (table: Parameters<typeof platformId>[1], values: string[]) => {
+        const found: string[] = [];
+        for (const v of values) { const id = await platformId(ctx.tx, table, v).catch(() => null); if (id) found.push(id); }
+        return found;
+      };
+      const cats = await idsIn(categories, words(query.categoryIds));
+      const pts = await idsIn(paperTypes, words(query.paperTypeIds));
+      const selected = await idsIn(artworks, words(query.selectedArtworkIds));
+      const search = textOf(query.search).trim();
+      const scope = scopeOfAny(who, PICKER_READERS);
+      const got = await this.artworks.list(ctx, { status: 'pending,approval_pending,approved,correction_required,rejected', ...(search ? { q: search } : {}) }, scope, { page: 1, limit: 5000, offset: 0 });
+      const orderIds = [...new Set(got.data.map((r) => r.orderId))];
+      const heads = orderIds.length
+        ? await ctx.tx.select({ id: ordersReceived.id, categoryId: ordersReceived.categoryId, paperTypeId: ordersReceived.paperTypeId }).from(ordersReceived).where(inArray(ordersReceived.id, orderIds))
+        : [];
+      const lines = await this.pending.stillToPlanByLine(ctx, orderIds);
+      const rows = got.data
+        .filter((r) => {
+          const h = heads.find((x) => x.id === r.orderId);
+          if (cats.length && !(h && cats.includes(h.categoryId))) return false;
+          return !pts.length || !!(h?.paperTypeId && pts.includes(h.paperTypeId));
+        })
+        .map((r) => {
+          const ls = lines.filter((l) => l.orderId === r.orderId);
+          return { id: r.id, ls, left: ls.reduce((t, l) => t + l.left, 0), chosen: selected.includes(r.id) };
+        })
+        .filter((x) => x.left > 0 || x.chosen)
+        .sort((a, b) => Number(b.chosen) - Number(a.chosen));
+      const data = [];
+      for (const x of rows.slice((page - 1) * limit, page * limit)) {
+        const doc = await this.doc(ctx, x.id);
+        const batches = (doc.batches as Body[]).map((b) => ({ ...b, batchId: b._id, calculatedPendingQty: x.ls.find((l) => l.batchId === b._id)?.left ?? 0 }));
+        data.push({ ...doc, batches, pendingQty: x.left, calculatedPendingQty: x.left });
+      }
+      const total = rows.length;
+      return { data, pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 } };
+    });
+    return oldOk('ArtWork batches fetched successfully', mongoIds(out));
+  }
+
   /** Is this design number another order's? (the current form's check while typing): another order with it, not cancelled */
   @Get('check-number-exists')
   @RequirePermission(`${RIGHT}_read`)
@@ -229,13 +287,18 @@ export class CompatArtworkController {
    */
   private async edit(who: Principal, id: string, body: Body) {
     const cancel = Number(body.status) === 3 || Number(body.status) === 2;
+    const restore = body.isRevoked === true || body.isRevoked === 'true';
     const doc = await runAs(this.db, who, async (ctx) => {
-      const uuid = cancel ? await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_delete`, NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
+      const uuid = cancel || restore ? await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_delete`, NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
       if (cancel) {
         await this.artworks.cancel(ctx, uuid, reasonOf(body) ?? '');
         return this.doc(ctx, uuid);
       }
-      if (body.isRevoked === true || body.isRevoked === 'true') throw new CompatError(400, 'A cancelled ArtWork is not brought back on the platform: make a new one for its SOB');
+      // The Cancelled Records' Restore (its artWorkStatus sent is the one it had: the platform's own is used)
+      if (restore) {
+        await this.artworks.restore(ctx, uuid, reasonOf(body));
+        return this.doc(ctx, uuid);
+      }
       const input = await this.inputOf(ctx, body);
       if (Object.keys(input).some((k) => k !== 'reason')) await this.artworks.update(ctx, uuid, input);
       const send = (body.sendForApproval ?? {}) as Body;

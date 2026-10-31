@@ -18,6 +18,7 @@ import { STEP_KINDS, STEP_READ_RIGHTS } from '../../src/modules/process-steps/do
 import { catalogueByModule, isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
 import { roleRightsOf } from '../../src/modules/users/domain/user-rules';
 import { scanPermissions } from '../permission-scan';
+import { PICKER_READERS } from '../../src/compat/orders/artwork/compat-artwork.controller';
 
 const kindRights = (rights: string[], actions: string[]) => rights.flatMap((r) => actions.map((a) => `${r}_${a}`));
 const optionRights = kindRights(Object.keys(PROCESS_OPTION_KINDS), ['create', 'read', 'update']);
@@ -88,6 +89,8 @@ const DERIVED: Record<string, string[]> = {
   'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_read`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['read']), ...optionRights, ...toolRights],
   'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_create`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['create']), ...optionRights, ...toolRights],
   'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_update`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['update']), ...optionRights, ...toolRights],
+  // The Job Sheet form's artwork picker of the current screens: any one of its readers' rights, as the current app
+  'compat/orders/artwork/compat-artwork.controller.ts: PICKER_READERS': PICKER_READERS,
   // The current screens' process steps: the step kind's own rights (printingPlate_read, dieDrawing_delete …)
   'compat/orders/process-steps/compat-process-steps.controller.ts: stepRight(kind, action)': stepRights,
   'compat/orders/process-steps/compat-process-steps.controller.ts: `${right}_read`': stepRights,
