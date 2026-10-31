@@ -6,7 +6,7 @@
  *        the masters a sales order needs: client Mehta Pharma Pvt Ltd (office in Ahmedabad), its product Paracetamol
  *        500 mg Carton (category Box, 300 GSM), paper type Art Card (allowed for Box), the order mode EMail (the
  *        standard one), the paper Art Card - 300 GSM - ITC 23 x 36, CMYK process inks (set as production.process_inks)
- *        and Pantone 186 C, two paper suppliers (Mill One Papers, Mill Two Papers); made once, found again after
+ *        and Pantone 186 C, the lamination Gloss Thermal and the pesting Side+Bottom, two paper suppliers (Mill One Papers, Mill Two Papers); made once, found again after
  *   POST /seed-job-card { sheets? } → { id, jobCardNo }
  *        a real Job Card through the order flow: an order of `sheets` (default 1000) → its SOB (front CMYK) → its
  *        ArtWork approved by us (NVZ No, a design image) → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1:
@@ -24,6 +24,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     products: get('./dist/modules/masters/products.service.js', 'ProductsService'),
     items: get('./dist/modules/masters/items.service.js', 'ItemsService'),
     suppliers: get('./dist/modules/masters/suppliers.service.js', 'SuppliersService'),
+    options: get('./dist/modules/masters/process-options.service.js', 'ProcessOptionsService'),
     settings: get('./dist/core/settings/settings.service.js', 'SettingsService'),
     orders: get('./dist/modules/sales/orders.service.js', 'OrdersService'),
     flow: get('./dist/modules/sales/order-flow.service.js', 'OrderFlowService'),
@@ -63,6 +64,10 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       name, gstRegistrationType: 'unregistered', country: 'India', state: 'Gujarat', city: 'Ahmedabad', phone: '9876543210',
       email: `patelaryan2707+${tag}@gmail.com`, itemTypes: ['paper'],
     });
+    // The lamination the SOB names (the current app keeps its name; the platform its production option)
+    for (const [kind, name] of [['lamination', 'Gloss Thermal'], ['pesting', 'Side+Bottom']]) {
+      if (!(await found(svc.options, ctx, name, { kind }))) await svc.options.create(ctx, { kind, name }); // eslint-disable-line no-await-in-loop
+    }
     const millA = await mill('Mill One Papers', 'mill-one');
     const millB = await mill('Mill Two Papers', 'mill-two');
     return { artCard, box, email, client, product, paper, p186, millA, millB };
