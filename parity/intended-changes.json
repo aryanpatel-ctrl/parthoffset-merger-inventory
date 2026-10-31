@@ -476,5 +476,159 @@
     "toBuy": 0
    }
   }
+ },
+ {
+  "scenario": "inventory/02-advance-purchase-mr",
+  "fact": "created",
+  "path": "origin",
+  "note": "MR origin advance (the current app's advance_purchase): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "advance"
+ },
+ {
+  "scenario": "inventory/03-rfq-quotes",
+  "fact": "rfqAfterQuotes",
+  "path": "afterOne",
+  "note": "RFQ sent (the current app's partially_received / all_received: the compatibility layer works these out from the quote counts): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "inventory/03-rfq-quotes",
+  "fact": "rfqAfterQuotes",
+  "path": "afterThree.status",
+  "note": "RFQ sent (the current app's partially_received / all_received: the compatibility layer works these out from the quote counts): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "inventory/03-rfq-quotes",
+  "fact": "removed",
+  "path": "status",
+  "note": "RFQ sent (the current app's partially_received / all_received: the compatibility layer works these out from the quote counts): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "inventory/03-rfq-quotes",
+  "fact": "sentForReview",
+  "path": "cs.status",
+  "note": "quotation review pending (the current app's pending_review): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/03-rfq-quotes",
+  "fact": "sentForReview",
+  "path": "rfq.status",
+  "note": "RFQ sent_for_review while its review is open (the current app keeps partially_received / all_received: the compatibility layer works these out from the quote counts): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent_for_review"
+ },
+ {
+  "scenario": "inventory/03-rfq-quotes",
+  "fact": "sentForReview",
+  "path": "rfq.review",
+  "note": "quotation review pending (the current app's pending_review): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inReview",
+  "path": "paper.status",
+  "note": "quotation review pending (the current app's pending_review): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inReview",
+  "path": "ink.status",
+  "note": "quotation review pending (the current app's pending_review): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSentBack",
+  "path": "csAfter",
+  "note": "quotation review sent_back (the current app's returned): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent_back"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSentBack",
+  "path": "rfq.status",
+  "note": "RFQ sent (the current app's partially_received / all_received: the compatibility layer works these out from the quote counts): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSentBack",
+  "path": "rfq.review",
+  "note": "quotation review sent_back (the current app's returned): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent_back"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSentBack",
+  "path": "again.status",
+  "note": "quotation review pending (the current app's pending_review): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSelected",
+  "path": "cs.status",
+  "note": "quotation review pending with a supplier chosen (the current app's selected): when an RFQ closes (owner decision 2026-10-31, global-ERP way): the RFQ closes at Send for PO, not at select, and the quotation review stays pending until Send for PO (\"selected\" will be a derived flag: something chosen on it)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSelected",
+  "path": "rfq.status",
+  "note": "RFQ still sent_for_review at select (the current app closes it then): when an RFQ closes (owner decision 2026-10-31, global-ERP way): the RFQ closes at Send for PO, not at select, and the quotation review stays pending until Send for PO (\"selected\" will be a derived flag: something chosen on it)",
+  "expected": "sent_for_review"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "inkSelected",
+  "path": "rfq.review",
+  "note": "quotation review pending with a supplier chosen (the current app's selected): when an RFQ closes (owner decision 2026-10-31, global-ERP way): the RFQ closes at Send for PO, not at select, and the quotation review stays pending until Send for PO (\"selected\" will be a derived flag: something chosen on it)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/04-quotation-review",
+  "fact": "paperSplit",
+  "path": "cs.status",
+  "note": "quotation review pending with the split chosen (the current app's selected): when an RFQ closes (owner decision 2026-10-31, global-ERP way): the RFQ closes at Send for PO, not at select, and the quotation review stays pending until Send for PO (\"selected\" will be a derived flag: something chosen on it)",
+  "expected": "pending"
+ },
+ {
+  "scenario": "inventory/05-purchase-order",
+  "fact": "sent",
+  "path": "po.status",
+  "note": "PO sent (the current app's sent_to_vendor): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "inventory/05-purchase-order",
+  "fact": "held",
+  "path": "po.status",
+  "note": "PO sent (the current app's sent_to_vendor): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "inventory/05-purchase-order",
+  "fact": "resumed",
+  "path": "po.status",
+  "note": "PO sent (the current app's sent_to_vendor): the platform keeps its own status names; the compatibility layer (to be built) shows the current app's words to the screens (owner decision 2026-10-31, global-ERP way)",
+  "expected": "sent"
+ },
+ {
+  "scenario": "orderFlow/04-foils-emboss",
+  "fact": "foilsRemovedArtwork",
+  "path": "cancelReason",
+  "note": "the current app's words (\"Artwork removed from Job Sheet <its number>\"); the number is the platform's own Job Sheet number, JS-{YYYY}-{####} (owner decision: the platform numbers Job Sheets and Job Cards; the current app's is the Job Card No. typed on the sheet, JC-PAR-n here)",
+  "pattern": "^Artwork removed from Job Sheet JS-\\d{4}-\\d{4}$"
+ },
+ {
+  "scenario": "orderFlow/09-revoke-two-cards",
+  "fact": "orderIncreaseBeforeRevoke",
+  "path": "reason",
+  "note": "the current app's words (\"<Job Card> has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.\"); the number is the platform's own Job Card number, JC-{YYYY}-{####} (owner decision: the platform numbers Job Sheets and Job Cards; the current app names a card by the Job Card No. typed on its sheet, JC-PAR-n here)",
+  "pattern": "^JC-\\d{4}-\\d{4} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity\\.$"
  }
 ]

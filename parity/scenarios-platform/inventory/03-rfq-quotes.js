@@ -79,7 +79,7 @@ export const run = async (t) => {
   t.fact('removed', { short: answer(removeShort), answer: answer(removed), ...(await rfqFacts(t, rfq)) });
 
   const planBefore = await planOf(t, mr);
-  const cs = await sendForReview(t, rfq);
+  const cs = await sendForReview(t, rfq, 'Mumbai is cheapest, Ahmedabad faster');
   const lockedQuote = await recordQuote(t, rfq, small, line(1850));
   const planAfter = await planOf(t, mr);
   t.fact('sentForReview', { cs: await csFacts(t, cs), rfq: await rfqFacts(t, rfq), recordWhileInReview: answer(lockedQuote), mr: planAfter });

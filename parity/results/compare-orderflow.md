@@ -24,6 +24,16 @@ The current app's scenarios were changed in one way only: where a fact held a ba
 (code and message), so that it can be compared by refused-or-not (the platform answers 201 / 409 / 422 where the current
 app says 200 / 400). Their checks and their facts' values are as before.
 
+## Status (2026-10-31, parity close)
+
+Every check passes on both targets. Order flow: **3 unexpected differences, 10 agreed changes**; the three are 04's
+Foils / Emboss draft status and typed new / repeat mode (`foilsAfterSave`, `foilsOtherArtwork`, `embossAfterSave`),
+left for the owner / the track that builds them. 04 `foilsRemovedArtwork.cancelReason` and 09
+`orderIncreaseBeforeRevoke.reason` now use the current app's words ("Artwork removed from Job Sheet <number>", "<Job
+Card> has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity."); only the document
+number differs (the platform's own JS-{YYYY}-{####} / JC-{YYYY}-{####}, the current app's typed JC-PAR-n), agreed by
+`pattern` in `intended-changes.json`. The tables below are of 2026-10-30.
+
 ## Per scenario
 
 | Scenario | Checks: current app | Checks: platform | Facts equal | Intended | Unexplained |

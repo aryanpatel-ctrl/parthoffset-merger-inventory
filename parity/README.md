@@ -41,9 +41,9 @@ keeps the other values). Objects are compared whatever the order of their keys. 
 fact (`"path"`, `*` for any key or position; read on the fact as compared, so a path may end in an answer's
 `refused`); every other differing part is printed as `path: old → new`.
 
-Test mode extras the platform scenarios use (test mode only): `POST /__test/job-card { sobId }` (a Job Card stand-in:
-production is not built) and `GET /__test/allocation?itemId=&plantId=` (the reservation service's figures: the platform
-has no free-stock endpoint yet).
+Test mode extra the platform scenarios use (test mode only): `GET /__test/allocation?itemId=&plantId=` (the reservation
+service's figures: the platform has no free-stock endpoint yet). Both sets make their Job Cards through the order flow
+(the test mode's Job Card stand-in, `POST /__test/job-card`, is no longer used by them).
 
 `--only <text>` runs the scenarios whose id (`folder/file`) contains the text. Nothing here touches a real database:
 each scenario starts from an empty, freshly seeded one (`POST <control>/reset`), and its facts do not depend on which
@@ -67,7 +67,14 @@ When the new platform fixes an open problem on purpose, add it to `intended-chan
    "note": "revoke refused while a newer Job Card exists", "expected": { "revoke": { "refused": true }, "activeCardsOnSheet": 1 } }]
 ```
 
-A difference passes only when it is listed there and the new value is the agreed one; anything else is a bug.
+A difference passes only when it is listed there and the new value is the agreed one; anything else is a bug. A text
+holding a number the platform gives itself (its own Job Sheet / Job Card numbering, owner decision) is agreed by
+`"pattern"` (a regular expression, anchored) instead of `"expected"`:
+
+```json
+[{ "scenario": "orderFlow/04-foils-emboss", "fact": "foilsRemovedArtwork", "path": "cancelReason",
+   "note": "the current app's words, the platform's own Job Sheet number", "pattern": "^Artwork removed from Job Sheet JS-\\d{4}-\\d{4}$" }]
+```
 
 ## The control endpoints a backend must offer in test mode
 
@@ -91,7 +98,8 @@ A difference passes only when it is listed there and the new value is the agreed
 | `inventory/09` | One return settled part by replacement, part by debit note (split by quantity) |
 
 `scenarios-platform/inventory/01–09` and `scenarios-platform/orderFlow/01–09` are the same scenarios on the platform's
-API (the order-flow set through real orders, SOBs, ArtWorks, Job Sheets, Job Cards and process steps, no stand-in).
+API (both sets through real orders, SOBs, ArtWorks, Job Sheets and Job Cards, the order-flow set its process steps too;
+no stand-in).
 Receiving steps: `scenarios/inventory/_receiving.js` and `scenarios-platform/inventory/_receiving.js`; how the platform's
 answers are put in the current app's shapes is at the top of each platform `_setup.js` / `_receiving.js` / `_chain.js`.
 
