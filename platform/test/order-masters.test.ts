@@ -166,7 +166,7 @@ describe('clients', () => {
     // The place of supply must be known: no GSTIN, so an address with its state
     expect((await as(sales).post('/clients', { name: 'Local Print Buyer' })).body.message).toBe("Give the client's GSTIN or its address with the state: GST needs the place of supply");
     const first = (await as(sales).post('/clients', { name: 'Local Print Buyer', addresses: [factory] })).body.data;
-    expect(first).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'unregistered', gstin: null, addresses: [{ state: 'Gujarat' }], status: 1, warnings: [] });
+    expect(first).toMatchObject({ code: 'CLI0001', gstRegistrationType: 'unregistered', gstin: null, stateCode: '24', addresses: [{ state: 'Gujarat' }], status: 1, warnings: [] });
     expect((await as(admin).patch(`/clients/${first.id}`, { addresses: [] })).body.message).toBe("Give the client's GSTIN or its address with the state: GST needs the place of supply");
     expect((await as(sales).post('/clients', { name: 'Imported', code: 'cli0002', addresses: [factory] })).body.data.code).toBe('CLI0002');
     expect((await as(sales).get('/clients/next-code')).body.data.code).toBe('CLI0003');
@@ -212,8 +212,9 @@ describe('clients', () => {
     ]]);
     const other = gstin('24AAACA1234A1Z');
     expect((await as(admin).patch(`/clients/${next.id}`, { gstin: other, email: 'hetnpatel2004+buy-sunpharma-example@gmail.com' })).body.data).toMatchObject({ gstin: other, stateCode: '24', pan: 'AAACA1234A' });
-    // With no registration type sent, removing the GSTIN makes the client unregistered, adding one registered
-    expect((await as(admin).patch(`/clients/${next.id}`, { gstin: null })).body.data).toMatchObject({ gstRegistrationType: 'unregistered', gstin: null, pan: null, stateCode: null });
+    // With no registration type sent, removing the GSTIN makes the client unregistered (its GST state now from its
+    // office in Maharashtra), adding one registered
+    expect((await as(admin).patch(`/clients/${next.id}`, { gstin: null })).body.data).toMatchObject({ gstRegistrationType: 'unregistered', gstin: null, pan: null, stateCode: '27' });
     expect((await as(admin).patch(`/clients/${next.id}`, { gstin: other })).body.data).toMatchObject({ gstRegistrationType: 'registered', pan: 'AAACA1234A' });
     expect((await as(admin).patch(`/clients/${next.id}`, { gstRegistrationType: 'registered', gstin: null })).body.message).toBe('A registered client needs its GSTIN');
     expect((await as(admin).patch(`/clients/${next.id}`, { gstRegistrationType: 'sez' })).body.data.gstRegistrationType).toBe('sez');
@@ -221,6 +222,27 @@ describe('clients', () => {
     expect((await as(admin).post(`/clients/${c.id}/status`, { status: 1 })).body.data.status).toBe(1);
     expect((await changesOf(next.id)).map((x: unknown[]) => x[1])).toEqual([['code', 'name'], ['gstin', 'pan', 'stateCode', 'email'], ['gstRegistrationType', 'gstin', 'pan', 'stateCode'],
       ['gstRegistrationType', 'gstin', 'pan', 'stateCode'], ['gstRegistrationType']]);
+  });
+
+  test('an unregistered client\'s GST state is its billing address\'s (the office, else the first address), on the GST state list; overseas has none (export)', async () => {
+    const local = (await as(sales).post('/clients', { name: 'Local Print Buyer', addresses: [factory] })).body.data;
+    expect([local.gstRegistrationType, local.stateCode]).toEqual(['unregistered', '24']);
+    // The office is the billing address, wherever it is in the list; the list shows the state too
+    const both = (await as(admin).patch(`/clients/${local.id}`, { addresses: [factory, office], reason: 'billing office in Mumbai' })).body.data;
+    expect(both.stateCode).toBe('27');
+    expect((await as(sales).get(`/clients?q=${encodeURIComponent('Local Print')}`)).body.data.data.map((c: { stateCode: string }) => c.stateCode)).toEqual(['27']);
+    // Back to the factory alone; each change of the state in the change documents
+    expect((await as(admin).patch(`/clients/${local.id}`, { addresses: [both.addresses[0]] })).body.data.stateCode).toBe('24');
+    expect((await changesOf(local.id)).map((x: unknown[]) => x[1])).toEqual([['code', 'name'], ['stateCode', 'addresses'], ['stateCode', 'addresses']]);
+    // A state that is not on the list, or an address abroad without the client being overseas, is refused
+    const refused = async (addresses: object[]) => { const r = await as(sales).post('/clients', { name: 'Typo Traders', addresses }); return [r.status, r.body.message]; };
+    expect(await refused([{ ...factory, state: 'Gujrat' }])).toEqual([422, 'Factory address 1: "Gujrat" is not a state or union territory of India (GST state list): check its spelling']);
+    expect(await refused([{ kind: 'office', address: 'Unter den Linden 1', country: 'Germany', pincode: '10117' }]))
+      .toEqual([422, 'Office address 1 is in Germany: a client without a GSTIN takes its GST state from its address in India; make it overseas (export) or give its GSTIN']);
+    // A registered client's state stays its GSTIN's whatever its addresses say; an overseas client has none
+    expect((await as(sales).post('/clients', { ...sun, addresses: [factory] })).body.data.stateCode).toBe('27');
+    expect((await as(sales).post('/clients', { name: 'Berlin Pharma GmbH', gstRegistrationType: 'overseas', addresses: [{ kind: 'office', address: 'Unter den Linden 1', country: 'Germany', pincode: '10117' }] })).body.data)
+      .toMatchObject({ gstRegistrationType: 'overseas', stateCode: null });
   });
 
   test('addresses: one office and up to three factories, Indian ones complete; edits keep their ids; change documents', async () => {

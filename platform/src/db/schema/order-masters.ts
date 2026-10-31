@@ -79,7 +79,8 @@ export const clients = pgTable('clients', {
   gstRegistrationType: text('gst_registration_type').notNull(),
   gstin: text('gstin'),
   pan: text('pan'),
-  // The GST state code, from the GSTIN (place of supply: IGST or CGST + SGST)
+  // The GST state code (place of supply: IGST or CGST + SGST): from the GSTIN, else the billing address's state
+  // (owner decision 2026-10-31); none for an overseas client (export)
   stateCode: text('state_code'),
   // An overseas client's own tax number (VAT, EIN …)
   taxId: text('tax_id'),

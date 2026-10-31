@@ -7,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { clientAddresses, clients } from '../../db/schema';
 import { handCode, masterName, optionalText, statusOf, textOf } from './domain/fields';
-import { Address, AddressInput, checkAddresses, checkEmail, checkPhone, gstDetails } from './domain/parties';
+import { Address, AddressInput, checkAddresses, checkEmail, checkPhone, clientStateCode, gstDetails } from './domain/parties';
 import { MasterCodesService } from './master-codes.service';
 
 export interface ClientInput {
@@ -35,11 +35,12 @@ const content = ({ id: _id, ...a }: Address) => a;
 
 /**
  * Clients (SAP: business partner as customer; Dynamics 365: customers): GST details checked as for suppliers (a
- * registered client's GSTIN with its check character, the PAN and GST state from it); the state is always known (the
- * place of supply for GST): from the GSTIN, else from its address, except overseas. A GSTIN or email another active
- * client has is saved with a warning naming that client (SAP's business partner duplicate check: a warning, not a
- * refusal; one company's divisions may share both). An office and up to three factory addresses where orders are
- * delivered. Codes from the tenant's pattern (Parth Offset: PARC0001).
+ * registered client's GSTIN with its check character, the PAN and GST state from it); the GST state is always known
+ * (the place of supply): from the GSTIN, else the state of its billing address (the office, else the first; owner
+ * decision 2026-10-31), none for an overseas client (export). A GSTIN or email another active client has is saved with
+ * a warning naming that client (SAP's business partner duplicate check: a warning, not a refusal; one company's
+ * divisions may share both). An office and up to three factory addresses where orders are delivered. Codes from the
+ * tenant's pattern (Parth Offset: PARC0001).
  */
 @Injectable()
 export class ClientsService {
@@ -79,12 +80,6 @@ export class ClientsService {
     return warnings;
   }
 
-  /** The place of supply must be known: a GSTIN gives the state; without one, an address (in India it has its state) */
-  private assertStateKnown(v: { gstin: string | null; gstRegistrationType: string }, addresses: Address[]) {
-    if (v.gstin || v.gstRegistrationType === 'overseas' || addresses.length) return;
-    throw new DomainError('Give the client\'s GSTIN or its address with the state: GST needs the place of supply', 422);
-  }
-
   private async taken(ctx: Ctx, code: string): Promise<boolean> {
     return (await ctx.tx.select({ id: clients.id }).from(clients).where(eq(clients.code, code)).limit(1)).length > 0;
   }
@@ -107,7 +102,8 @@ export class ClientsService {
   async create(ctx: Ctx, input: ClientInput) {
     const v = this.values(input);
     const addresses = checkAddresses(input.addresses).map((a) => ({ ...a, id: null }));
-    this.assertStateKnown(v, addresses);
+    // The place of supply: from the GSTIN, else the billing address's state (owner decision 2026-10-31)
+    v.stateCode = clientStateCode(v, addresses);
     let code: string;
     if (textOf(input.code)) {
       code = handCode(textOf(input.code), 'Client');
@@ -144,7 +140,7 @@ export class ClientsService {
       const unknown = addresses.filter((a) => a.id && !before.addresses.some((b) => b.id === a.id));
       if (unknown.length) throw new DomainError(`Address ${unknown[0].id} is not one of this client's: send a new address without an id`, 422);
     }
-    this.assertStateKnown(v, addresses);
+    v.stateCode = clientStateCode(v, addresses);
     const changes = diff({ ...before, addresses: before.addresses.map(content) }, { ...v, addresses: addresses.map(content) }, [...FIELDS, 'addresses']);
     if (!changes.length) return { ...before, warnings: [] };
     await ctx.tx.update(clients).set({ ...v, updatedAt: new Date() }).where(eq(clients.id, id));

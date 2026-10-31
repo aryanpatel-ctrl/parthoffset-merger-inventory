@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DomainError } from '../../../core/domain-error';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../../core/tax/gstin';
+import { stateCodeOfName } from '../../../core/tax/indian-states';
 import { optionalText } from './fields';
 
 /**
@@ -139,4 +140,23 @@ export const checkAddresses = (list: unknown): Address[] => {
   const ids = addresses.map((a) => a.id).filter(Boolean);
   if (new Set(ids).size !== ids.length) throw new DomainError('An address is listed twice', 422);
   return addresses;
+};
+
+/**
+ * A client's GST state code, its place of supply: from its GSTIN; without one (an unregistered client) from its
+ * billing address (the office, else the first address) and the state written there, on the GST state list (owner
+ * decision 2026-10-31); none for an overseas client (export). Refused when it can't be known
+ */
+export const clientStateCode = (v: { gstin: string | null; gstRegistrationType: string; stateCode: string | null }, addresses: Address[]): string | null => {
+  if (v.gstin) return v.stateCode;
+  if (v.gstRegistrationType === 'overseas') return null;
+  const billing = addresses.find((a) => a.kind === 'office') ?? addresses[0];
+  if (!billing) throw new DomainError('Give the client\'s GSTIN or its address with the state: GST needs the place of supply', 422);
+  const at = `${billing.kind === 'office' ? 'Office address' : 'Factory address'} ${addresses.indexOf(billing) + 1}`;
+  if (!isIndia(billing.country)) {
+    throw new DomainError(`${at} is in ${billing.country}: a client without a GSTIN takes its GST state from its address in India; make it overseas (export) or give its GSTIN`, 422);
+  }
+  const code = stateCodeOfName(billing.state);
+  if (!code) throw new DomainError(`${at}: "${billing.state}" is not a state or union territory of India (GST state list): check its spelling`, 422);
+  return code;
 };
