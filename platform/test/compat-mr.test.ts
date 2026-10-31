@@ -254,14 +254,14 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
     const locks = (await approver.get(`${MR}/${id}/decision-locks`)).body.data;
     expect(locks.open).toBe(true);
     expect(locks.lines.find((l: { lineId: string }) => l.lineId === lineOf('Review thread')).locked).toBe('');
-    expect(locks.lines.find((l: { lineId: string }) => l.lineId === lineOf('Review glue')).locked).toMatch(/not on the platform yet/);
+    expect(locks.lines.find((l: { lineId: string }) => l.lineId === lineOf('Review glue')).locked).toBe('Sent for RFQ: Undo send first, or the buyer sends it back');
     const current = (await approver.get(`${MR}/${id}`)).body.data;
     const edit = await approver.put(`${MR}/${id}/review-lines/edit`, { reviewVersion: current.reviewHistory.length, lines: [{ lineId: lineOf('Review thread'), decision: 'approved' }] });
     expect(edit.status).toBe(200);
     expect(edit.body.message).toBe('1 decision changed.');
     const changeTaken = await approver.put(`${MR}/${id}/review-lines/edit`, { lines: [{ lineId: lineOf('Review tape'), decision: 'hold', reason: 'client payment pending' }] });
-    expect(changeTaken.status).toBe(400);
-    expect(changeTaken.body.message).toMatch(/not on the platform yet/);
+    // A decision taken is changed while nothing holds its line (not sent, in no RFQ / PO)
+    expect([changeTaken.status, changeTaken.body.message]).toEqual([200, '1 decision changed.']);
 
     // The requester accepts the rejected foil
     const accepted = await as(ravi.token).post(`${MR}/${id}/rejected-lines`, { lines: [{ lineId: lineOf('Review foil'), action: 'accept' }] });
@@ -321,7 +321,9 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
 
   test('the routes the platform does not have answer 400 with what to do; a re-order / increase panel read stays harmless for others', async () => {
     const id = (await as(ravi.token).post(MR, advance([other('Panel glue', 1)]))).body.data._id;
-    for (const path of ['undo-send', 'send-back', 'amend', 'reopen']) {
+    // Undo send / send back need the lines (and a reason): a draft has nothing sent
+    expect((await as(session.token).post(`${MR}/${id}/undo-send`, { lineIds: [] })).body.message).toBe('MR-2026-0001 is not approved and open.'.replace('MR-2026-0001', (await as(ravi.token).get(`${MR}/${id}`)).body.data.requisitionNo));
+    for (const path of ['amend', 'reopen']) {
       const res = await as(session.token).post(`${MR}/${id}/${path}`, { lineIds: [] });
       expect(res.status, path).toBe(400);
       expect(res.body.message, path).toMatch(/not on the platform yet/);

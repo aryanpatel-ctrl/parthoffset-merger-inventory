@@ -429,6 +429,89 @@ export class MrService {
   }
 
   /**
+   * The requester resubmits rejected lines of an approved MR (the current app's Resubmit on "Rejected items"), each
+   * with a new quantity in its own unit (or as it was): the line waits for the approver's decision again (pending; the
+   * rejection's reason kept in its change documents and the line's reason), its frozen review figures cleared. Only
+   * a rejection not accepted yet; materialRequisition_update at the MR's plant
+   */
+  async resubmitRejected(ctx: Ctx, actor: Principal, mrId: string, lines: { lineId: string; quantity?: number | null }[]) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+    const mr = await this.get(ctx, mrId);
+    assertCan(actor, 'materialRequisition_update', { companyId: mr.companyId, plantId: mr.plantId }, `resubmit lines of ${mr.number}`);
+    if (mr.status !== 'approved') {
+      throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: rejected items are resubmitted on an approved, open MR (a fully rejected MR is edited and submitted again).`, 422);
+    }
+    if (!lines.length) throw new DomainError('Choose Resubmit or Accept rejection for at least one rejected item.', 422);
+    const seen = new Set<string>();
+    const changes = [];
+    for (const r of lines) {
+      const line = mr.lines.find((l) => l.id === r.lineId);
+      if (!line) throw new DomainError(`An item is no longer on ${mr.number}. Reload the MR.`, 422);
+      if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" was given twice.`, 422);
+      seen.add(line.id);
+      if (!line.rejectionOpen) throw new DomainError(`"${line.itemName}" is not a rejected item waiting for you.`, 422);
+      const entry = r.quantity === undefined || r.quantity === null ? line.entryQuantity : r.quantity;
+      if (!(typeof entry === 'number' && Number.isFinite(entry) && entry > 0)) throw new DomainError(`"${line.itemName}": enter a quantity above 0 to resubmit it, or accept the rejection.`, 422);
+      if (entry > MAX_LINE_QUANTITY) throw new DomainError(`"${line.itemName}": Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
+      const quantity = roundTo(await this.items.toStockUnits(ctx, line.itemId, entry, line.entryUom), UNITS[line.uom as keyof typeof UNITS]?.decimals ?? 3);
+      await ctx.tx.update(mrLines).set({
+        decision: 'pending', quantity: String(quantity), entryQuantity: String(entry), approvedQty: null, atReview: null,
+        decisionReason: `Resubmitted (rejected: ${line.decisionReason ?? 'no reason'})`,
+      }).where(eq(mrLines.id, line.id));
+      changes.push({ field: `line ${line.lineNo} decision`, from: 'rejected', to: 'pending' });
+      if (quantity !== line.quantity) changes.push({ field: `line ${line.lineNo} quantity`, from: line.quantity, to: quantity });
+    }
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: 'Rejected items resubmitted for review' });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * Why each decided line of an approved MR keeps its decision (the current app's decision locks), or none: in an open
+   * RFQ or PO, sent for RFQ, stock issued to it, a rejection the requester accepted
+   */
+  async decisionLocks(ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (mr.status !== 'approved') return out;
+    const decided = mr.lines.filter((l) => l.decision === 'approved' || l.decision === 'rejected');
+    const busy = await this.procurement.buyingDocs(ctx, decided.map((l) => l.id));
+    for (const l of decided) {
+      const docs = busy.get(l.id);
+      if (docs?.length) out.set(l.id, `In ${docs.join(', ')}: cancel ${docs.length > 1 ? 'them' : 'it'} first`);
+      else if (l.sentForRfqAt) out.set(l.id, 'Sent for RFQ: Undo send first, or the buyer sends it back');
+      else if (l.issuedQty > 0) out.set(l.id, 'Stock is issued to it');
+      else if (l.decision === 'rejected' && !l.rejectionOpen) out.set(l.id, 'Its rejection was accepted by the requester');
+    }
+    return out;
+  }
+
+  /**
+   * Decisions changed on an approved MR (the current app's Edit decisions): an approved or rejected line decided again
+   * (approve / approve less / hold / reject) while nothing holds it: not sent for RFQ, in no open RFQ or PO, nothing
+   * issued, a rejection not accepted by the requester yet; held and pending lines as a review decides them. Each
+   * through the review (its rights, own-work right, reasons, the figures frozen anew), the earlier decision in the
+   * change documents
+   */
+  async changeDecisions(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[]) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: decisions are changed on an approved, open MR.`, 422);
+    const ids = (decisions || []).map((d) => d.lineId);
+    const locks = await this.decisionLocks(ctx, mr);
+    const locked = mr.lines.filter((l) => ids.includes(l.id) && locks.get(l.id)).map((l) => `"${l.itemName}": ${locks.get(l.id)}`);
+    if (locked.length) throw new DomainError(`${locked.join('; ')}, then change its decision.`, 422);
+    const reopened = mr.lines.filter((l) => ids.includes(l.id) && (l.decision === 'approved' || l.decision === 'rejected'));
+    if (reopened.length) {
+      // Open again for the review below, which decides them with its own checks (the earlier decision stays in the
+      // change documents)
+      await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null }).where(inArray(mrLines.id, reopened.map((l) => l.id)));
+      await this.audit.record(ctx, {
+        docType: MR, docId: mrId, action: 'update', reason: 'Decisions changed', changes: reopened.map((l) => ({ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' })),
+      });
+    }
+    return this.review(ctx, actor, mrId, decisions);
+  }
+
+  /**
    * A draft deleted (SAP deletion flag, lead decision 2026-10-31; the current app's Delete on its MR list): the MR is
    * kept and cancelled with the reason "Deleted while a draft", and flagged deleted with its change document (the
    * reason given, if any); the current screens no longer show it (compat). Only a draft

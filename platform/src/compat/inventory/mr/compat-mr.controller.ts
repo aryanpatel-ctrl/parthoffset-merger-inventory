@@ -34,7 +34,6 @@ const UPDATE = 'materialRequisition_update';
 const SELF_LOCKED = "You raised this MR: only a role with 'Approve own MR' may decide it";
 /** A feature of the current app's MR the platform does not have (docs/compat-routes.md): refused with what to do */
 const notOnPlatform = (text: string): never => { throw new CompatError(400, text); };
-const DECISION_EDIT = 'Changing a decision already taken (Edit decisions) is not on the platform yet: only items on hold are decided again';
 
 /** A platform refusal in the current app's words (oldMrMessage); 422 is its 400, other codes as the route maps them */
 const inOldWords = async <T>(action: 'approve' | 'decide' | 'reject', work: () => Promise<T>): Promise<T> => {
@@ -571,9 +570,10 @@ export class CompatMrController {
       await this.assertVersion(ctx, mr, body ?? {});
       const chosen = this.decisionsOf(mr, body?.lines);
       if (!chosen.length) throw new CompatError(400, 'Nothing changed: choose a new decision for at least one item.');
-      if (chosen.some((c) => c.line.decision === 'approved' || c.line.decision === 'rejected')) notOnPlatform(DECISION_EDIT);
       const decisions = chosen.map((c) => c.decision);
-      await inOldWords('decide', () => this.mrs.review(ctx, who, mr.id, decisions));
+      // A decision already taken is changed while nothing holds its line (the platform's changeDecisions); held and
+      // pending lines are decided as a review does
+      await inOldWords('decide', () => this.mrs.changeDecisions(ctx, who, mr.id, decisions));
       const after = await this.mrs.get(ctx, mr.id);
       return { mr: await this.old(ctx, after), outcome: after.status === 'rejected' ? 'rejected' : 'changed', counts: decisionCounts(decisions), changed: decisions.length };
     });
@@ -581,7 +581,7 @@ export class CompatMrController {
     return oldOk(result.outcome === 'rejected' ? 'Every item is rejected now: the MR went back to the requester.' : `${n} decision${n === 1 ? '' : 's'} changed.`, result);
   }
 
-  /** What Edit decisions may change: items on hold (or undecided) only; decisions taken are not changed on the platform */
+  /** What Edit decisions may change: every line but those the platform's decision locks hold (in an RFQ / PO, sent …) */
   @Get(':id/decision-locks')
   @RequirePermission(APPROVE)
   async decisionLocks(@Auth() who: Principal, @Param('id') id: string) {
@@ -589,10 +589,8 @@ export class CompatMrController {
       const mr = await this.mrOf(ctx, id);
       const org = { companyId: mr.companyId, plantId: mr.plantId };
       const selfLocked = mr.requestedBy === who.userId && !can(who, `${APPROVE}_own`, org) ? SELF_LOCKED : '';
-      return {
-        open: mr.status === 'approved', selfLocked,
-        lines: mr.lines.map((l) => ({ lineId: legacyId(l.id), locked: mr.status === 'approved' && (l.decision === 'approved' || l.decision === 'rejected') ? DECISION_EDIT : '' })),
-      };
+      const locks = await this.mrs.decisionLocks(ctx, mr);
+      return { open: mr.status === 'approved', selfLocked, lines: mr.lines.map((l) => ({ lineId: legacyId(l.id), locked: locks.get(l.id) ?? '' })) };
     }));
   }
 
@@ -620,20 +618,24 @@ export class CompatMrController {
   @OldStatus({ 409: 400 })
   async rejectedLines(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const lines = Array.isArray(body?.lines) ? (body.lines as Body[]) : [];
-    if (lines.some((l) => l?.action === 'resubmit')) notOnPlatform('Resubmitting a rejected item is not on the platform yet: accept the rejection and raise a new MR for what is still needed');
     const old = await run(this.db, who, async (ctx) => {
       const mr = await this.mrOf(ctx, id);
       assertCan(who, UPDATE, { companyId: mr.companyId, plantId: mr.plantId }, 'accept a rejection on this MR');
-      const ids = lines.map((l) => {
+      const lineOf = (l: Body) => {
         const lineId = String(refId(l?.lineId) ?? '').toLowerCase();
         const line = mr.lines.find((x) => legacyId(x.id) === lineId || x.id === lineId);
         if (!line) throw new CompatError(400, `An item is no longer on ${mr.number}. Reload the MR.`);
         return line.id;
-      });
-      await inOldWords('decide', () => this.mrs.acceptRejection(ctx, mr.id, ids));
-      return this.old(ctx, await this.mrs.get(ctx, mr.id));
+      };
+      const resubmit = lines.filter((l) => l?.action === 'resubmit').map((l) => ({ lineId: lineOf(l), quantity: l.quantity === undefined || l.quantity === null || l.quantity === '' ? null : Number(l.quantity) }));
+      const accept = lines.filter((l) => l?.action !== 'resubmit').map(lineOf);
+      if (resubmit.length) await inOldWords('decide', () => this.mrs.resubmitRejected(ctx, who, mr.id, resubmit));
+      if (accept.length) await inOldWords('decide', () => this.mrs.acceptRejection(ctx, mr.id, accept));
+      return { mr: await this.old(ctx, await this.mrs.get(ctx, mr.id)), resubmitted: resubmit.length, accepted: accept.length };
     });
-    return oldOk(`${old.requisitionNo}: rejection accepted.`, old);
+    const { mr } = old;
+    const said = [old.resubmitted ? `${old.resubmitted} item${old.resubmitted === 1 ? '' : 's'} resubmitted for review` : '', old.accepted ? 'rejection accepted' : ''].filter(Boolean).join('; ');
+    return oldOk(`${mr.requisitionNo}: ${said}.`, mr);
   }
 
   @Post(':id/cancel')

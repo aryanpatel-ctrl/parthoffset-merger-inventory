@@ -58,4 +58,24 @@ describe('MR one stage back', () => {
     const changes = (await owner.query(`select reason from change_log where doc_id = $1 and reason like 'Sent back%'`, [mr.id])).rows;
     expect(changes.map((c: { reason: string }) => c.reason)).toEqual([`Sent back to Review: ${ink.itemName} (wrong grade asked)`]);
   });
+
+  test('a rejected line resubmitted by the requester with a new quantity waits for the approver again; decisions taken are changed while nothing holds the line', async () => {
+    const mr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', purposeCategory: 'safety_stock', purpose: 'buffer', plantId: s.t.ahd, lines: [{ itemId: s.t.paper, quantity: 1000 }, { itemId: s.t.ink, quantity: 9 }] }), 'ravi');
+    const [paper, ink] = mr.lines;
+    await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, [{ lineId: paper.id, decision: 'approve' }, { lineId: ink.id, decision: 'reject', reason: 'too much, ask 4' }]), 'meena');
+    const again = await s.inT(async (ctx) => mrs().resubmitRejected(ctx, await s.who('ravi'), mr.id, [{ lineId: ink.id, quantity: 4 }]), 'ravi');
+    expect(again.lines[1]).toMatchObject({ decision: 'pending', quantity: 4, decisionReason: 'Resubmitted (rejected: too much, ask 4)' });
+    expect(await refusal(s.inT(async (ctx) => mrs().resubmitRejected(ctx, await s.who('ravi'), mr.id, [{ lineId: ink.id }]), 'ravi'))).toBe(`"${ink.itemName}" is not a rejected item waiting for you.`);
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, [{ lineId: ink.id, decision: 'approve' }]), 'meena');
+
+    // The paper's approval changed to hold (not sent yet); once sent for RFQ it is locked until Undo send
+    const held = await s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('meena'), mr.id, [{ lineId: paper.id, decision: 'hold', reason: 'price check' }]), 'meena');
+    expect(held.lines[0]).toMatchObject({ decision: 'held' });
+    await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), mr.id, [ink.id]), 'meena');
+    expect(await refusal(s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('meena'), mr.id, [{ lineId: ink.id, decision: 'hold', reason: 'price check' }]), 'meena')))
+      .toBe(`"${ink.itemName}": Sent for RFQ: Undo send first, or the buyer sends it back, then change its decision.`);
+    // The requester has no approve right: refused by the review
+    expect(await refusal(s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('ravi'), mr.id, [{ lineId: paper.id, decision: 'approve' }]), 'ravi'))).toMatch(/materialRequisition_approve/);
+  });
 });
