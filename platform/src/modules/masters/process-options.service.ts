@@ -10,6 +10,8 @@ import { masterName, optionalText, statusOf, textOf } from './domain/fields';
 
 export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting' } as const;
 export type ProcessOptionKind = keyof typeof PROCESS_OPTION_KINDS;
+/** Every option kind's read right (coating_read, lamination_read …): the readers of production options */
+export const OPTION_READ_RIGHTS: string[] = Object.keys(PROCESS_OPTION_KINDS).map((k) => `${k}_read`);
 
 export interface ProcessOptionInput { kind?: string; name?: string; needsPlate?: boolean; reason?: string }
 

@@ -6,12 +6,12 @@ import { Ctx } from '../db/db.service';
 import { documents } from '../db/schema';
 
 /**
- * The documents whose messages are shown (and, for the types that keep files, their files), and who may add or
- * remove their files: the rights of the document's own type, for its company and plant (the current app's attachment
- * rights). Who may READ them (list the messages and files, download a file) is the type's read rights, named where
- * the type is registered (DocumentType.readRights): one list for its history, flow, messages and files. `write`: the
- * right to add and remove files; `own`: a right that is enough on a document one made oneself (an MR's requester with
- * materialRequisition_create)
+ * Who may add or remove a document's files: the rights of the document's own type, for its company and plant (the
+ * current app's attachment rights). Who may READ them (list the files, download one) is the type's read rights, named
+ * where the type is registered (DocumentType.readRights): one list for its history, flow, messages and files. Every
+ * document type's messages are shown to its readers (owner decision 2026-10-31: messages/document); files only for
+ * FILE_DOC_TYPES. `write`: the right to add and remove files; `own`: a right that is enough on a document one made
+ * oneself (an MR's requester with materialRequisition_create)
  */
 export const DOC_RIGHTS: Record<string, { write: string; own?: string }> = {
   MR: { write: 'materialRequisition_update', own: 'materialRequisition_create' },
@@ -38,11 +38,11 @@ export const documentOf = async (ctx: Ctx, id: string): Promise<DocRow> => {
 
 const rightsOf = (doc: DocRow) => {
   const rights = DOC_RIGHTS[doc.docType];
-  if (!rights) throw new DomainError(`Messages and files are not shown for this kind of document (${doc.docType})`, 422);
+  if (!rights) throw new DomainError(`Files are not kept for this kind of document (${doc.docType})`, 422);
   return rights;
 };
 
-/** Its messages and files are shown, and this user holds one of its type's read rights for its company and plant */
+/** Its files are kept, and this user holds one of its type's read rights for its company and plant */
 export const assertRead = async (docs: DocumentService, ctx: Ctx, who: Principal, doc: DocRow): Promise<void> => {
   rightsOf(doc);
   await docs.assertRead(ctx, who, doc);

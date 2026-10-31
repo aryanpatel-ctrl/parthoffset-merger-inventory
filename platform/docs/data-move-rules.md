@@ -12,7 +12,7 @@ The platform checks rights the current app did not have. When roles are copied, 
 | `dispatch_read`, `dispatch_create`, `dispatch_update`, `dispatch_delete`, `shippingLabel_read`, `shippingLabel_create`, `shippingLabel_update`, `shippingLabel_delete` | every role that can open the Dispatch or Shipping Label screen in the current app today | the current app checks no right for them (2026-10-30, question 4) |
 | `user_pick` | every role | the user pickers on the PO and process forms list active users' names to anyone signed in today (2026-10-30, question 7) |
 | `pendingQty_update`, `productWiseProgress_read` | the roles the current app lets in by name: Admin and Super Admin | the current app checks the role name, not a right (2026-10-30, question 8) |
-| `settings_read` | every role that holds the current app's `inventorySettings_read` | reading a setting needs a right on the platform; the forms' GST, approval-rule and option lists stay open to anyone signed in, as today (2026-10-31, round 2 question 1) |
+| `settings_read` | every role that holds the current app's `inventorySettings_read` | reading a setting needs a right on the platform; the forms' GST, approval-rule and option lists stay open to anyone signed in, as today (2026-10-31, round 2 question 1; on the platform: GET /admin/form-settings, the fixed list in core/settings/form-settings.ts) |
 
 Which role "can open" a screen is read from the current app's role permissions and menu settings at the time of the
 move, and the list is shown to the owner before it is applied.

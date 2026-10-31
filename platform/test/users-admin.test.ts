@@ -441,6 +441,50 @@ describe("the user pickers on forms (user_pick; the current app's GET /admin/use
     expect((await as(t.ravi).get('/users/pick')).status).toBe(403);
     expect((await as(t.root).get('/users/pick')).body.data).toHaveLength(5);
   });
+
+  test('by a right (owner decision 2026-10-31: the designers by artWork_update): active users holding it somewhere, from an active role or their own extra right, less revoked; an unknown right refused', async () => {
+    await owner.query(`update roles set permissions = array_append(permissions, 'user_pick') where id = $1`, [role.Buyer]);
+    const bina = await tokenOf('bina');
+    const hash = await bcrypt.hash(PW, 4);
+    const [{ id: designer }, { id: oldDesigners }] = (await owner.query(`insert into roles (tenant_id, name, permissions, status) values
+      ($1, 'Designer', '{artWork_update,artWork_read}', 1), ($1, 'Old designers', '{artWork_update}', 0) returning id`, [tenantId])).rows;
+    const more = Object.fromEntries((await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash, status) values
+      ($1, 'dina', 'Dina Designer', 'patelaryan2707+dina@gmail.com', $2, 1), ($1, 'gone', 'Gita Gone', 'patelaryan2707+gita@gmail.com', $2, 0) returning id, user_name`, [tenantId, hash])).rows
+      .map((r) => [r.user_name, r.id]));
+    await owner.query(`insert into user_roles (tenant_id, user_id, role_id, company_id, plant_id) values
+      ($1, $2, $3, $4, $5), ($1, $6, $3, null, null), ($1, $7, $3, null, null), ($1, $8, $9, null, null)`,
+    [tenantId, more.dina, designer, org.companyId, org.vap, more.gone, ids.hr, ids.admin, oldDesigners]);
+    // Dina: the Designer role at Vapi only (somewhere is enough); Ravi: his own extra right; Hema: the role, but the right
+    // revoked; Pooja: extra and revoked (revoked wins); Gita: inactive; Asha: only an inactive role has it; Root: Super Admin
+    await owner.query(`update users set extra_permissions = '{artWork_update}' where id = $1`, [ids.ravi]);
+    await owner.query(`update users set revoked_permissions = '{artWork_update}' where id = $1`, [ids.hr]);
+    await owner.query(`update users set extra_permissions = '{artWork_update}', revoked_permissions = '{artWork_update}' where id = $1`, [ids.plant]);
+    // Another company's designer is never offered
+    const [{ id: bravoRole }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Designer', '{artWork_update}') returning id`, [bravoId])).rows;
+    const [{ id: boris }] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'boris', 'Boris of Bravo', 'hetnpatel2004+boris@gmail.com', 'x') returning id`, [bravoId])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [bravoId, boris, bravoRole]);
+
+    const designers = await as(bina).get('/users/pick?right=artWork_update');
+    expect([designers.status, designers.body.data]).toEqual([200, [
+      { id: more.dina, name: 'Dina Designer', userName: 'dina' }, { id: ids.ravi, name: 'Ravi', userName: 'ravi' }, { id: ids.root, name: 'Root', userName: 'root' },
+    ]]);
+    const names = async (query: string) => (await as(bina).get(`/users/pick${query}`)).body.data.map((u: { userName: string }) => u.userName);
+    // With q and limit; spaces around the right; other rights; no right asked: everyone active
+    expect(await names('?right=artWork_update&q=ra')).toEqual(['ravi']);
+    expect(await names('?right=artWork_update&limit=1')).toEqual(['dina']);
+    expect(await names('?right=%20artWork_update%20')).toEqual(['dina', 'ravi', 'root']);
+    expect(await names('?right=artWork_read')).toEqual(['dina', 'hr', 'root']);
+    expect(await names('?right=rfq_create')).toEqual(['bina', 'root']);
+    expect(await names('?right=')).toEqual(['admin', 'bina', 'dina', 'hr', 'plant', 'ravi', 'root']);
+    // A right the platform does not check, or every right: refused
+    for (const right of ['artWork_fly', '*', 'admin']) {
+      const res = await as(bina).get(`/users/pick?right=${encodeURIComponent(right)}`);
+      expect([right, res.status, res.body.message]).toEqual([right, 422, `Not a right the platform checks: ${right} (the list: GET /admin/permissions)`]);
+    }
+    // Still the picker's own right, still names only
+    expect((await as(t.ravi).get('/users/pick?right=artWork_update')).body.message).toBe('You do not have the right to do this (user_pick)');
+    expect(designers.body.data.map((u: object) => Object.keys(u).sort().join())).toEqual(Array(3).fill('id,name,userName'));
+  });
 });
 
 describe('tenant isolation', () => {

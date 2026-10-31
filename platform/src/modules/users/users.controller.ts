@@ -33,10 +33,13 @@ export class UsersController {
     return ok('Users', await this.run(who, (ctx) => this.users.list(ctx, query)));
   }
 
-  /** The names of the tenant's active users, for the user pickers on forms (PO, process steps …): id, name and user name only */
+  /**
+   * The names of the tenant's active users, for the user pickers on forms (PO, process steps …): id, name and user name
+   * only; ?right=artWork_update: only those who hold that right somewhere (the designers), an unknown right refused
+   */
   @Get('pick')
   @RequirePermission('user_pick')
-  async pick(@Auth() who: Principal, @Query() query: { q?: string; limit?: string }) {
+  async pick(@Auth() who: Principal, @Query() query: { q?: string; limit?: string; right?: string }) {
     return ok('Users', await this.run(who, (ctx) => this.users.pick(ctx, query || {})));
   }
 

@@ -71,6 +71,24 @@ plant or without the right gets 403. audit_read for the whole tenant still reads
 are not business documents (users, roles, masters) only with it. The user pickers on forms: GET /admin/users/pick
 (user_pick; the current app's GET /admin/user/dropdown): the tenant's active users as id, name and user name only, by
 q (name or user name) and limit. Settings are read with settings_read (the current app's inventorySettings_read).
+Owner decisions of 2026-10-31, built: the forms' own settings (core/settings/form-settings.ts, a fixed list:
+orders.max_days_back, mr.advance_purchase_purpose_required, production.max_over_order, stock.open_months_back,
+stock.gst_input_credit, stock.value_includes_po_charges) are read by anyone signed in (GET /admin/form-settings, all
+of them, and GET /admin/form-settings/:key; ?companyId &plantId), as the current app's GST, approval-rule and option
+lists; every other setting needs settings_read. GET /admin/users/pick?right=artWork_update: only the active users who
+hold that right somewhere (an active role at any scope, or their own extra right, unless revoked; the Super Admin
+role holds every right), an unknown right 422. audit_read for the whole tenant opens any document's flow. A master's
+readers see its history (GET /admin/documents/:id/changes and its approvals): each master registers its record type
+with its own read right (DocumentTypeRegistry.registerRecord: item_read, supplier_read, paperType_read, category_read,
+orderMode_read, client_read, product_read, machine_read; a tool and a production option their kind's), held anywhere
+as on the masters' screens; other records (users, roles, departments, settings, batches) still only with audit_read.
+On the Audit Logs screen (GET /admin/audit/documents/:id, deletelogs_read) a business document's readers see
+everyone's changes on it. Every document type's messages (GET /admin/documents/:id/messages, read only) for its
+readers (a process step's vendor emails with its kind's read right); files stay MR, RFQ and PO with their own rights.
+quotationReview_approve reads a quotation review everywhere it is read (QR_READERS: its page, the dashboard's count,
+its history). Whoever may decide an approval waiting for them (its current step's right for the document's company and
+plant, its _own on their own document, not a second step) sees that document's approvals
+(GET /admin/approvals/document/:docId) without its read right.
 
 Masters built: one item master for every type (paper, ink & chemical, films, packing, other) with checked details
 per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the
@@ -356,7 +374,8 @@ logo from its record and the setting `company.letterhead`), with the current app
 Each message is one row of `outbound_messages` (queued → sent, failed, or skipped with the reason) and is sent by its
 own outbox event (`MESSAGE.deliver`): one recipient never waits for another, temporary failures are retried by the
 outbox, permanent ones are not, nothing is sent twice. A purpose not in `MESSAGE_PURPOSES` is refused. The log:
-`GET /admin/messages` (messageLog_read), `GET /admin/messages/export` (Excel), `GET /admin/documents/:id/messages`.
+`GET /admin/messages` (messageLog_read), `GET /admin/messages/export` (Excel), `GET /admin/documents/:id/messages` (any
+document type's, for its readers).
 
 **Scheduled reminders** (`scheduler/scheduler.service.ts`, off unless `SCHEDULER=true`): the RFQ's one automatic
 reminder in the last 24 hours before its deadline (suppliers reached 12 hours or more before, not answered, no

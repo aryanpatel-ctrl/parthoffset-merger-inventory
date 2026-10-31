@@ -65,3 +65,14 @@ export const roleRightsOf = (value: unknown, what = "A role's rights"): string[]
   if (unknown.length) throw new DomainError(`Not a right the platform checks: ${unknown.map(String).join(', ')} (the list: GET /admin/permissions)`, 422);
   return [...new Set(list as string[])].sort();
 };
+
+/**
+ * The right a user picker asks for (GET /admin/users/pick?right=artWork_update: the designers), or null for none: a
+ * right the platform checks (never '*'), else refused (422)
+ */
+export const pickRightOf = (value: unknown): string | null => {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return null;
+  const right = typeof value === 'string' ? value.trim() : '';
+  if (!right || !isKnownRight(right)) throw new DomainError(`Not a right the platform checks: ${String(value).slice(0, 100)} (the list: GET /admin/permissions)`, 422);
+  return right;
+};

@@ -1,10 +1,11 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { PoService, PoUpdate } from './po.service';
-import { QuotationReviewService } from './quotation-review.service';
+import { QR, QR_READERS, QuotationReviewService } from './quotation-review.service';
 
 /** Quotation reviews (the reviewer chooses the supplier, sends for PO or back) */
 @Controller('admin/quotation-reviews')
@@ -12,18 +13,20 @@ export class QuotationReviewController {
   constructor(
     private readonly db: DbService,
     private readonly reviews: QuotationReviewService,
+    private readonly docs: DocumentService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
   }
 
+  /** Its readers and its reviewers (QR_READERS: the type's read rights) for its company and plant */
   @Get(':id')
-  @RequirePermission('quotationReview_read')
+  @RequirePermission(QR_READERS)
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Quotation review', await this.run(who, async (ctx) => {
       const review = await this.reviews.get(ctx, id);
-      assertCan(who, 'quotationReview_read', { companyId: review.companyId, plantId: review.plantId }, 'see this review');
+      await this.docs.assertRead(ctx, who, { id: review.id, docType: QR, number: review.number, companyId: review.companyId, plantId: review.plantId }, 'see this review');
       return review;
     }));
   }

@@ -1,9 +1,11 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
+import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { SettingsService } from '../../core/settings/settings.service';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
 import { ITEM_TYPES, ItemType } from './domain/item-types';
+import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
 import { ItemsService } from './items.service';
 import { MachinesService } from './machines.service';
 import { MasterCodesService } from './master-codes.service';
@@ -11,7 +13,7 @@ import { MastersController } from './masters.controller';
 import { OrderMastersController } from './order-masters.controller';
 import { OrderModesService } from './order-modes.service';
 import { PaperTypesService } from './paper-types.service';
-import { ProcessOptionsService } from './process-options.service';
+import { OPTION_READ_RIGHTS, ProcessOptionsService } from './process-options.service';
 import { ProductionMastersController } from './production-masters.controller';
 import { ProductsService } from './products.service';
 import { SuppliersService } from './suppliers.service';
@@ -34,9 +36,31 @@ export class MastersModule implements OnModuleInit {
   constructor(
     private readonly codes: MasterCodesService,
     private readonly settings: SettingsService,
+    private readonly types: DocumentTypeRegistry,
+    private readonly tools: ToolsService,
+    private readonly options: ProcessOptionsService,
   ) {}
 
   onModuleInit(): void {
+    // A master's readers see its change history (owner decision 2026-10-31): each master's own read right, held
+    // anywhere, as its screen (GET /admin/documents/:id/changes); by the doc_type its change documents carry
+    this.types.registerRecord({ type: 'ITEM', label: 'Item', readRights: ['item_read'] });
+    this.types.registerRecord({ type: 'SUPPLIER', label: 'Supplier', readRights: ['supplier_read'] });
+    this.types.registerRecord({ type: 'PAPER_TYPE', label: 'Paper type', readRights: ['paperType_read'] });
+    this.types.registerRecord({ type: 'CATEGORY', label: 'Category', readRights: ['category_read'] });
+    this.types.registerRecord({ type: 'ORDER_MODE', label: 'Order mode', readRights: ['orderMode_read'] });
+    this.types.registerRecord({ type: 'CLIENT', label: 'Client', readRights: ['client_read'] });
+    this.types.registerRecord({ type: 'PRODUCT', label: 'Product', readRights: ['product_read'] });
+    this.types.registerRecord({ type: 'MACHINE', label: 'Machine', readRights: ['machine_read'] });
+    // A tool and a production option: their kind's own read right, as their screens (an emboss block: embossBlock_read)
+    this.types.registerRecord({
+      type: 'TOOL', label: 'Tool', readRights: TOOL_READ_RIGHTS,
+      readRightsOf: async (ctx, id) => [`${TOOL_KINDS[(await this.tools.get(ctx, id)).kind].right}_read`],
+    });
+    this.types.registerRecord({
+      type: 'PROCESS_OPTION', label: 'Production option', readRights: OPTION_READ_RIGHTS,
+      readRightsOf: async (ctx, id) => [`${(await this.options.get(ctx, id)).kind}_read`],
+    });
     (Object.keys(ITEM_TYPES) as ItemType[]).forEach((type) => this.codes.defineKind(`item.${type}`, `${ITEM_TYPES[type].label} item`, ITEM_TYPES[type].codePattern));
     this.codes.defineKind('supplier', 'Supplier', 'SUP{####}');
     // Parth Offset sets PARC{####} for clients and P{#####}{CAT} for products (P00001BO: the category's code at the end)

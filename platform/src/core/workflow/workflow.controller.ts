@@ -11,7 +11,8 @@ import { WorkflowService } from './workflow.service';
  * Approvals (inbox, decisions, a document's approval history, rules) and role assignments. The inbox is the caller's
  * own (only the steps they may decide are in it); a decision needs the step's right for the document's company and
  * plant (and its "_own" right on one's own document), checked by the workflow; a document's approval history is read
- * like its change history: by its readers, or with audit_read for the whole tenant.
+ * like its change history: by its readers, or with audit_read for the whole tenant, and by whoever may decide an
+ * approval of it that is waiting for them (owner decision 2026-10-31), without its read right.
  */
 @Controller('admin')
 export class WorkflowController {
@@ -39,10 +40,10 @@ export class WorkflowController {
   }
 
   @Get('approvals/document/:docId')
-  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, or the right to decide an approval of it waiting for you (its current step's right there, its _own on your own document)")
   async history(@Auth() who: Principal, @Param('docId', ParseUUIDPipe) docId: string) {
     return ok('Approval history', await this.run(who, async (ctx) => {
-      await this.docs.assertHistoryRead(ctx, who, docId, 'see the approvals of');
+      if (!(await this.workflow.waitsFor(ctx, who, docId))) await this.docs.assertHistoryRead(ctx, who, docId, 'see the approvals of');
       return this.workflow.history(ctx, docId);
     }));
   }

@@ -8,7 +8,7 @@ import { Auth, Public, RequirePermission, RightInService } from '../../modules/a
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PoService } from '../../modules/inventory/po.service';
 import { RfqService } from '../../modules/inventory/rfq.service';
-import { assertRead, documentOf } from '../document-rights';
+import { documentOf } from '../document-rights';
 import { sendXlsx, XLSX_MAX_ROWS, XlsxColumn } from '../excel/xlsx';
 import { DocumentPdfService, PdfFile } from '../pdf/document-pdf.service';
 import { PoViewLinkService } from '../po-view-links.service';
@@ -75,12 +75,16 @@ export class MessagesController {
     await sendXlsx(res, 'messages', LOG_COLUMNS, rows, { sheetName: 'Messages' });
   }
 
-  /** One document's messages, for whoever may see the document (its type's read rights, DocumentType.readRights) */
+  /**
+   * One document's messages (read only), for whoever may see the document: its type's read rights for its company and
+   * plant (DocumentType.readRights), for every document type (owner decision 2026-10-31: a process step's vendor
+   * emails with its kind's read right)
+   */
   @Get('documents/:id/messages')
   @RightInService("the document type's read right for its company and plant (DocumentType.readRights)")
   async ofDocument(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: { page?: string; limit?: string }) {
     return ok('Messages', await this.run(who, async (ctx) => {
-      await assertRead(this.docs, ctx, who, await documentOf(ctx, id));
+      await this.docs.assertRead(ctx, who, await documentOf(ctx, id));
       return this.outbound.list(ctx, { ...query, docId: id });
     }));
   }

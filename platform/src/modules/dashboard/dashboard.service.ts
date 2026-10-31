@@ -4,7 +4,7 @@ import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
 import { localToday } from '../inventory/domain/posting-date';
 import { companiesWith, ReorderService, STOCK_READ } from '../inventory/reorder.service';
-import { addDays, CHART_DAYS, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { addDays, anyScope, CHART_DAYS, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
 
 type Scope = ReturnType<typeof scopesFor>;
 
@@ -60,7 +60,7 @@ export class DashboardService {
     const { pending, total } = this.pipeline(statusRows, who);
     const figures: Record<string, number | null> = {};
     for (const f of STATUS_FIGURES) {
-      const s = scope(f.right);
+      const s = anyScope(f.rights.map(scope));
       figures[f.key] = none(s) ? null : sumOf(tally(statusRows, f.docType, s), f.statuses);
     }
 

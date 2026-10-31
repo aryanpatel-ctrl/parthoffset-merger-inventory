@@ -19,20 +19,24 @@ export const PIPELINE = [
   { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: ['open'] },
 ] as const;
 
-/** Counts of documents in these statuses (the inventory dashboard's and dispatch's) */
+/**
+ * Counts of documents in these statuses (the inventory dashboard's and dispatch's), each within the plants where the
+ * caller holds any one of its rights: a quotation review's readers and its reviewers (QR_READERS, owner decision
+ * 2026-10-31: choosing the supplier is reading it)
+ */
 export const STATUS_FIGURES = [
   // Waiting for a decision: submitted, or held at review (the current app's PENDING_APPROVAL + UNDER_REVIEW)
-  { key: 'mrWaitingForReview', docType: 'MR', right: 'materialRequisition_read', statuses: ['pending_approval', 'under_review'] },
-  { key: 'stockAdjustmentsPendingApproval', docType: 'ADJ', right: 'stockAdjustment_read', statuses: ['pending_approval'] },
-  { key: 'rfqsOpen', docType: 'RFQ', right: 'rfq_read', statuses: ['draft', 'sent', 'sent_for_review'] },
-  { key: 'rfqsDraft', docType: 'RFQ', right: 'rfq_read', statuses: ['draft'] },
-  { key: 'rfqsWaitingForQuotes', docType: 'RFQ', right: 'rfq_read', statuses: ['sent'] },
-  { key: 'rfqsInReview', docType: 'RFQ', right: 'rfq_read', statuses: ['sent_for_review'] },
-  { key: 'quotationReviewsPending', docType: 'QR', right: 'quotationReview_read', statuses: ['pending'] },
-  { key: 'grnsInQc', docType: 'GRN', right: 'grn_read', statuses: ['sent_to_qc'] },
-  { key: 'grnsDraft', docType: 'GRN', right: 'grn_read', statuses: ['draft'] },
-  { key: 'purchaseReturnsOpen', docType: 'PRET', right: 'purchaseReturn_read', statuses: ['draft', 'sent', 'replacement_pending', 'debit_note_raised'] },
-  { key: 'dispatchDrafts', docType: 'DSP', right: 'dispatch_read', statuses: ['draft'] },
+  { key: 'mrWaitingForReview', docType: 'MR', rights: ['materialRequisition_read'], statuses: ['pending_approval', 'under_review'] },
+  { key: 'stockAdjustmentsPendingApproval', docType: 'ADJ', rights: ['stockAdjustment_read'], statuses: ['pending_approval'] },
+  { key: 'rfqsOpen', docType: 'RFQ', rights: ['rfq_read'], statuses: ['draft', 'sent', 'sent_for_review'] },
+  { key: 'rfqsDraft', docType: 'RFQ', rights: ['rfq_read'], statuses: ['draft'] },
+  { key: 'rfqsWaitingForQuotes', docType: 'RFQ', rights: ['rfq_read'], statuses: ['sent'] },
+  { key: 'rfqsInReview', docType: 'RFQ', rights: ['rfq_read'], statuses: ['sent_for_review'] },
+  { key: 'quotationReviewsPending', docType: 'QR', rights: ['quotationReview_read', 'quotationReview_approve'], statuses: ['pending'] },
+  { key: 'grnsInQc', docType: 'GRN', rights: ['grn_read'], statuses: ['sent_to_qc'] },
+  { key: 'grnsDraft', docType: 'GRN', rights: ['grn_read'], statuses: ['draft'] },
+  { key: 'purchaseReturnsOpen', docType: 'PRET', rights: ['purchaseReturn_read'], statuses: ['draft', 'sent', 'replacement_pending', 'debit_note_raised'] },
+  { key: 'dispatchDrafts', docType: 'DSP', rights: ['dispatch_read'], statuses: ['draft'] },
 ] as const;
 
 /** The current app's process approval chart, in its order, each kind under its own read right */
@@ -46,6 +50,13 @@ export const PROCESS_KINDS = [
 
 export type StatusRow = { doc_type: string; status: string; company_id: string; plant_id: string | null; n: number };
 type Scope = 'all' | { companyIds: string[]; plantIds: string[] };
+
+/** Where any one of several rights is held: the scopes of each, together */
+export const anyScope = (scopes: Scope[]): Scope => {
+  if (scopes.includes('all')) return 'all';
+  const held = scopes as { companyIds: string[]; plantIds: string[] }[];
+  return { companyIds: [...new Set(held.flatMap((x) => x.companyIds))], plantIds: [...new Set(held.flatMap((x) => x.plantIds))] };
+};
 
 /** One document type's count per status, within a scope (a company grant covers its plants, a plant grant that plant) */
 export const tally = (rows: StatusRow[], docType: string, scope: Scope): Map<string, number> => {
