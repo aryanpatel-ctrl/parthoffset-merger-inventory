@@ -149,24 +149,32 @@ export class PendingQtyService {
   /** What is still to plan of each order (production's pendingOf per batch or for the order, Set to 0s counted): for the progress report */
   async stillToPlan(ctx: Ctx, orderIds: string[]): Promise<Map<string, number>> {
     const out = new Map<string, number>();
-    if (!orderIds.length) return out;
-    const res = await ctx.tx.execute<{ order_id: string; quantity: number; planned: string; closed: string }>(sql`
-      select o.id as order_id, o.quantity,
+    for (const line of await this.stillToPlanByLine(ctx, orderIds)) out.set(line.orderId, (out.get(line.orderId) ?? 0) + line.left);
+    return out;
+  }
+
+  /**
+   * The same per line: an order without batches one line (batchId null), an order in batches one line per batch, each
+   * with its quantity and what is still to plan of it (the Job Sheet form's artwork picker shows them)
+   */
+  async stillToPlanByLine(ctx: Ctx, orderIds: string[]): Promise<{ orderId: string; batchId: string | null; quantity: number; left: number }[]> {
+    if (!orderIds.length) return [];
+    const res = await ctx.tx.execute<{ order_id: string; batch_id: string | null; quantity: number; planned: string; closed: string }>(sql`
+      select o.id as order_id, null::uuid as batch_id, o.quantity,
              coalesce((select sum(greatest(r.production_qty, r.completed_qty)) from job_sheet_rows r join documents sd on sd.id = r.sheet_id
                        where r.order_id = o.id and sd.status <> 'cancelled'), 0) as planned,
              coalesce((select sum(cl.pending_qty) from job_sheet_pending_closures cl where cl.order_id = o.id and cl.batch_id is null), 0) as closed
       from orders_received o where o.id in ${orderIds} and not o.batch_required
       union all
-      select b.order_id, b.quantity,
+      select b.order_id, b.id, b.quantity,
              coalesce((select sum(greatest(jb.production_qty, jb.completed_qty)) from job_sheet_batches jb join job_sheet_rows r on r.id = jb.row_id
                        join documents sd on sd.id = r.sheet_id where jb.batch_id = b.id and sd.status <> 'cancelled'), 0),
              coalesce((select sum(cl.pending_qty) from job_sheet_pending_closures cl where cl.order_id = b.order_id and cl.batch_id = b.id), 0)
       from order_batches b join orders_received o on o.id = b.order_id where b.order_id in ${orderIds} and o.batch_required`);
-    for (const r of res.rows) {
-      const left = pendingOf(r.quantity, [{ productionQty: Number(r.planned), completedQty: 0 }], Number(r.closed));
-      out.set(r.order_id, (out.get(r.order_id) ?? 0) + left);
-    }
-    return out;
+    return res.rows.map((r) => ({
+      orderId: r.order_id, batchId: r.batch_id, quantity: Number(r.quantity),
+      left: pendingOf(r.quantity, [{ productionQty: Number(r.planned), completedQty: 0 }], Number(r.closed)),
+    }));
   }
 
   private head(o: OrderHead) {

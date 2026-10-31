@@ -25,6 +25,8 @@ import {
 
 type Row = Record<string, unknown>;
 type WithId = PgTable & { id: AnyPgColumn };
+/** The reason a deactivation from the current screens records when they send none */
+const DEACTIVATED = 'Deactivated on the screens';
 /** The largest dropdown the current app answers (its getDropdown) */
 const DROPDOWN_MAX = 5000;
 
@@ -115,8 +117,8 @@ const masterController = (spec: MasterSpec): Type => {
         if (fieldsOf(b).length) await spec.update(this.svc, ctx, uuid, b, reason);
         const status = statusSent(b);
         if (status !== undefined && Number((await spec.get(this.svc, ctx, uuid)).status) !== status) {
-          if (status === 0 && !reason) throw new CompatError(400, 'Reason is required');
-          await spec.setStatus(this.svc, ctx, uuid, status, reason);
+          // The current screens deactivate without a reason: the change document says where it was done
+          await spec.setStatus(this.svc, ctx, uuid, status, reason ?? (status === 0 ? DEACTIVATED : undefined));
         }
         return spec.shape(await spec.get(this.svc, ctx, uuid), false);
       });

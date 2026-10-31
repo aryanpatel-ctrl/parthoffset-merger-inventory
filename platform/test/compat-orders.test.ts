@@ -104,9 +104,13 @@ describe('masters, as the current screens keep them', () => {
     expect((await ok(api().get('/lamination/dropdown'))).map((l: { name: string }) => l.name)).toEqual(['Gloss Thermal']);
   });
 
-  test('the list Cancel deactivates with its reason; without one it is refused; the GST portal is refused in words', async () => {
+  test('the list Cancel deactivates, with its reason or the screens\' default one; the GST portal is refused in words', async () => {
     const mode = await ok(api().post('/order-mode', { name: 'Courier Service' }), 201);
-    expect((await api().put(`/order-mode/${mode._id}`, { status: 3 })).body).toMatchObject({ status: false, message: 'Reason is required' });
+    // No reason sent (the current screens send none): deactivated, the change document saying where
+    expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 3 }))).toMatchObject({ status: 0 });
+    const [change] = (await owner.query(`select reason from change_log where doc_id = (select id from order_modes where name = 'Courier Service') order by seq desc limit 1`)).rows;
+    expect(change.reason).toBe('Deactivated on the screens');
+    expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 1 }))).toMatchObject({ status: 1 });
     expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 3, cancelReason: 'not used' }))).toMatchObject({ status: 0 });
     expect((await ok(api().get('/order-mode/dropdown'))).some((m: { _id: string }) => m._id === mode._id)).toBe(false);
     const gst = await api().get('/gst/getCaptcha');
