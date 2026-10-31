@@ -73,22 +73,27 @@ are not business documents (users, roles, masters) only with it. The user picker
 q (name or user name) and limit. Settings are read with settings_read (the current app's inventorySettings_read).
 Owner decisions of 2026-10-31, built: the forms' own settings (core/settings/form-settings.ts, a fixed list:
 orders.max_days_back, mr.advance_purchase_purpose_required, production.max_over_order, stock.open_months_back,
-stock.gst_input_credit, stock.value_includes_po_charges) are read by anyone signed in (GET /admin/form-settings, all
-of them, and GET /admin/form-settings/:key; ?companyId &plantId), as the current app's GST, approval-rule and option
-lists; every other setting needs settings_read. GET /admin/users/pick?right=artWork_update: only the active users who
-hold that right somewhere (an active role at any scope, or their own extra right, unless revoked; the Super Admin
-role holds every right), an unknown right 422. audit_read for the whole tenant opens any document's flow. A master's
-readers see its history (GET /admin/documents/:id/changes and its approvals): each master registers its record type
+stock.gst_input_credit, stock.value_includes_po_charges, masters.time_zone) are read by anyone signed in (GET
+/admin/form-settings, all of them, and GET /admin/form-settings/:key; ?companyId &plantId), as the current app's GST,
+approval-rule and option lists; every other setting needs settings_read. GET /admin/users/pick?right=artWork_update: only the active users
+given that right somewhere (an active role that names it, at any scope, or their own extra right, unless revoked),
+by assignment: the Super Admin role's every right puts nobody on a picker (SAP: picked by the roles given, not the
+superuser), an unknown right 422. audit_read for the whole tenant opens any document's flow, a process step's own
+route too (GET /admin/process-steps/:id/flow). A master's readers see its history (GET /admin/documents/:id/changes and its approvals): each master registers its record type
 with its own read right (DocumentTypeRegistry.registerRecord: item_read, supplier_read, paperType_read, category_read,
 orderMode_read, client_read, product_read, machine_read; a tool and a production option their kind's), held anywhere
-as on the masters' screens; other records (users, roles, departments, settings, batches) still only with audit_read.
-On the Audit Logs screen (GET /admin/audit/documents/:id, deletelogs_read) a business document's readers see
-everyone's changes on it. Every document type's messages (GET /admin/documents/:id/messages, read only) for its
+as on the masters' screens; records of a company their readers there, as their own screens (RecordType.canRead): a
+batch stock_read for its company or a plant where it has a lot, a reorder level stock_read anywhere in its company, a
+shipping label shippingLabel_read for its company and plant; other records (users, roles, departments, settings) still
+only with audit_read. On the Audit Logs screen (GET /admin/audit/documents/:id, deletelogs_read) a business
+document's readers see everyone's changes on it, and so do a master's or record's readers on it (client_read on a
+client …). Every document type's messages (GET /admin/documents/:id/messages, read only) for its
 readers (a process step's vendor emails with its kind's read right); files stay MR, RFQ and PO with their own rights.
 quotationReview_approve reads a quotation review everywhere it is read (QR_READERS: its page, the dashboard's count,
 its history). Whoever may decide an approval waiting for them (its current step's right for the document's company and
 plant, its _own on their own document, not a second step) sees that document's approvals
-(GET /admin/approvals/document/:docId) without its read right.
+(GET /admin/approvals/document/:docId) without its read right; whoever decided a step of one keeps sight of that
+approval afterwards, that approval only (SAP: the workflow log is visible to its participants).
 
 Masters built: one item master for every type (paper, ink & chemical, films, packing, other) with checked details
 per type, units and conversions (paper by the Kg from its GSM and size, following them), codes per type with the
@@ -369,8 +374,14 @@ into the app); a lot's age is the older of its batch's first receipt and its old
 stock as old as it was where it came from, out of a batch too, stock put back by a reversal as old as it left with,
 stock in that was reversed not counted), held
 stock is listed apart (setting reports.stock_aging_retest_days flags old lots without an expiry date). Low stock stays
-the stock module's own list. The current app's other report pages are the documents' own lists with their filters
-(fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /
+the stock module's own list. Each of these reports has its download (owner decision 2026-10-31; GET
+<report>/export: pending-qty, product-progress, stock-aging, stock-balance, ledger-check): its rows for the same query,
+every one, with the same right and plants, in a read-only transaction (reports/domain/report-exports.ts): the current
+app's PendingQtyReport.xlsx / PendingQtyHistoryReport.xlsx (an order with one entry one row, with more its row and each
+entry's) and its Product-Wise Progress export (Product_Wise_Progress_Report_<day>, its headings, the stage's number
+columns as the page leaves them out), the stock reports with their screens' columns (StockAgingReport,
+StockBalanceReport by its grouping, LedgerCheckReport). The current app's other report pages are the documents' own
+lists with their filters (fromDate / toDate, one or several statuses with the report tabs' words: completed, deleted …, client / product /
 category / paper type / paper / supplier / order / sheet / plant ids), and Cancelled Records is status=cancelled on
 each list; a cancelled document comes back only through its own lifecycle.
 
@@ -390,6 +401,15 @@ has its Excel export at `<list>/export` with the same query and right (`integrat
 current app's download where it had one (its columns, file and sheet names, now with the fields it showed: category,
 the SOB's date, reference ids, PO numbers, plates and colours, Job Card made …; one kind of process step as that
 kind's report), else the list screen's columns; `reports/domain/export-columns.ts` names them all.
+Every export writes statuses and names in the current app's words, from one map (`common/display-words.ts`, owner
+decision 2026-10-31; the compatibility layer will use it too): the current app's own value for the same state written
+as its downloads write a status (a PO sent "Sent to Vendor", a review pending "Pending Review", sent back "Returned",
+an MR origin advance "Advance Purchase", a sent RFQ "Partially Received" / "All Received" from its quotes), its
+download's word where it differs (Foils / Emboss done "Sent", a plate sent "Sent 2"), else its screen's. Every list has
+its tab counts (GET <list>/counts, owner decision 2026-10-31, as the current app's /counts and stats routes): for the
+list's own query, plants and right, the number per tab word (the list's status words: each document under one, so
+they add up to the list's total, each the list's total with ?status=<word>), views across them apart (a PO overdue, a
+GRN retest), the MR's Review queue tabs too; in a read-only transaction.
 
 ## The outside world (`src/integration`)
 
