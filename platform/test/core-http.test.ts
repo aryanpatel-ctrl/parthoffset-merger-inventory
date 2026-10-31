@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, inject, test } from 'vitest';
 import { z } from 'zod';
+import { FORM_SETTINGS } from '../src/core/settings/form-settings';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { startApp } from './helpers';
 
@@ -66,6 +67,38 @@ test('settings: read with settings_read (the current app\'s inventorySettings_re
   expect(bad.status).toBe(422);
   const set = await http().put('/admin/settings/mr_review_required').set('Authorization', `Bearer ${admin}`).send({ value: false });
   expect(set.body.data).toEqual({ value: false, from: 'tenant' });
+});
+
+test("the forms' own settings (owner decision 2026-10-31): anyone signed in reads them, for a company or plant; every other setting needs settings_read", async () => {
+  // A fixed list: a setting is opened by a decision, never by being defined
+  expect(FORM_SETTINGS).toEqual(['orders.max_days_back', 'mr.advance_purchase_purpose_required', 'production.max_over_order', 'stock.open_months_back', 'stock.gst_input_credit', 'stock.value_includes_po_charges']);
+  const as = (token: string) => (path: string) => http().get(`/admin${path}`).set('Authorization', `Bearer ${token}`);
+  const company = (await http().post('/admin/org/companies').set('Authorization', `Bearer ${admin}`).send({ code: 'BETA', name: 'Beta Boxes' })).body.data;
+  const plant = (await http().post('/admin/org/plants').set('Authorization', `Bearer ${admin}`).send({ companyId: company.id, code: 'SRT', name: 'Surat' })).body.data;
+  await http().put('/admin/settings/mr.advance_purchase_purpose_required').set('Authorization', `Bearer ${admin}`).send({ value: false, plantId: plant.id });
+  await http().put('/admin/settings/orders.max_days_back').set('Authorization', `Bearer ${admin}`).send({ value: 3 });
+
+  // The clerk holds no right at all: all of them at once, or one, as GET /admin/settings/:key answers
+  const all = await as(clerk)(`/form-settings?plantId=${plant.id}`);
+  expect([all.status, all.body.message, all.body.data]).toEqual([200, 'Form settings', {
+    'orders.max_days_back': { value: 3, from: 'tenant' }, 'mr.advance_purchase_purpose_required': { value: false, from: 'plant' }, 'production.max_over_order': { value: 5000, from: 'default' },
+    'stock.open_months_back': { value: 1, from: 'default' }, 'stock.gst_input_credit': { value: true, from: 'default' }, 'stock.value_includes_po_charges': { value: true, from: 'default' },
+  }]);
+  expect((await as(clerk)('/form-settings')).body.data['mr.advance_purchase_purpose_required']).toEqual({ value: true, from: 'default' });
+  expect((await as(clerk)(`/form-settings/mr.advance_purchase_purpose_required?plantId=${plant.id}`)).body).toEqual({ status: true, message: 'Setting', data: { value: false, from: 'plant' } });
+  expect((await as(clerk)(`/form-settings/mr.advance_purchase_purpose_required?companyId=${company.id}`)).body.data).toEqual({ value: true, from: 'default' });
+  // Any other setting: not one of the forms', and through the settings route only with settings_read
+  for (const key of ['auth.login_max_failures', 'mail.alert_emails', 'mr_review_required', 'no.such']) {
+    const res = await as(clerk)(`/form-settings/${key}`);
+    expect([key, res.status, res.body.message]).toEqual([key, 404, `${key} is not one of the forms' settings: reading it needs the right settings_read (GET /admin/settings/${key})`]);
+  }
+  for (const key of ['auth.login_max_failures', 'mr.advance_purchase_purpose_required']) {
+    expect([key, (await as(clerk)(`/settings/${key}`)).body]).toEqual([key, { status: false, message: 'You do not have the right to do this (settings_read)' }]);
+  }
+  // A plant that is not there; not signed in
+  expect((await as(clerk)('/form-settings?plantId=00000000-0000-4000-8000-000000000000')).status).toBe(404);
+  expect((await http().get('/admin/form-settings')).status).toBe(401);
+  expect((await http().get('/admin/form-settings/orders.max_days_back')).status).toBe(401);
 });
 
 test('a document id that is not a uuid, or not found: clear refusals', async () => {

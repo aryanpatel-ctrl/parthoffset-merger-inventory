@@ -15,6 +15,12 @@ import { RfqService } from './rfq.service';
 
 export const QR = 'QR';
 const REVIEW = 'quotationReview_approve';
+/**
+ * Who reads a quotation review, everywhere it is read (its page, its count on the dashboard, its history, messages,
+ * flow): its readers and its reviewers (owner decision 2026-10-31: choosing the supplier is reading it). The same
+ * list as its type's readRights (registered in inventory.module)
+ */
+export const QR_READERS = ['quotationReview_read', REVIEW];
 
 type Comparison = Awaited<ReturnType<RfqService['comparison']>>;
 

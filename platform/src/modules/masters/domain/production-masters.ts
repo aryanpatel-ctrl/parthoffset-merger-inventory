@@ -27,6 +27,9 @@ export const TOOL_KINDS = {
 } as const;
 export type ToolKind = keyof typeof TOOL_KINDS;
 
+/** Every tool kind's read right (offsetDie_read, embossBlock_read, foilsBlock_read): the readers of tools */
+export const TOOL_READ_RIGHTS: string[] = Object.values(TOOL_KINDS).map((k) => `${k.right}_read`);
+
 /** A tool kind, in our words or the current app's (offsetDie, emboss-block …) */
 export const toolKindOf = (value: unknown): ToolKind => {
   const v = typeof value === 'string' ? value.trim().replace(/([a-z])([A-Z])/g, '$1_$2').replace(/[-\s]+/g, '_').toLowerCase() : '';

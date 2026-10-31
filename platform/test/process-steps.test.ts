@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { DomainError } from '../src/core/domain-error';
+import { EventDispatcher } from '../src/core/events/event-dispatcher';
 import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
@@ -573,6 +574,32 @@ describe('API and rights', () => {
     const fresh = (resent.body.data.links[0].linkPath as string).split('/').at(-1) as string;
     expect([(await http().get(`/api/public/process-step/parth/${fresh}`)).status, (await respond(fresh)).status]).toEqual([200, 200]);
     expect((await http().get(`/admin/process-steps/by-sheet/${sheet.id}`)).status).toBe(401);
+  });
+
+  test("a step's message log, its vendor emails (owner decision 2026-10-31): its kind's readers at its plant, read only; not another kind's, the sheet's or another plant's readers", async () => {
+    const plate = await one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    await send(plate.id, { emailRecipients: { sendToVendor: true, sendToManual: true, manualEmail: 'hetnpatel2004+cc-parthoffset-in@gmail.com' } });
+    await app.get(EventDispatcher).drain();
+    const messages = async () => count('select count(*)::int as n from outbound_messages where doc_id = $1', [plate.id]);
+    const before = await messages();
+    expect(before).toBe(2);
+    const log = await http().get(`/admin/documents/${plate.id}/messages`).set(as('plates'));
+    expect([log.status, log.body.data.data.map((m: { purpose: string; recipient: string; recipientKind: string }) => [m.purpose, m.recipient, m.recipientKind]).sort()]).toEqual([200, [
+      ['process_step_link', 'hetnpatel2004+cc-parthoffset-in@gmail.com', 'manual'], ['process_step_link', 'patelaryan2707+orders-ajantaplates-in@gmail.com', 'vendor'],
+    ]]);
+    // Reading never writes, and nothing is written to it from here
+    expect(await messages()).toBe(before);
+    expect((await http().post(`/admin/documents/${plate.id}/messages`).set(as('plates')).send({})).status).toBe(404);
+    // Another kind's reader (the die designer), the sheet's readers: refused
+    for (const name of ['designer', 'planner']) {
+      const res = await http().get(`/admin/documents/${plate.id}/messages`).set(as(name));
+      expect([name, res.status, res.body.message]).toEqual([name, 403, `You do not have the right to see ${plate.number} for this company / plant (printingPlate_read)`]);
+    }
+    // A plate at Vapi: not the Ahmedabad plate maker's
+    const atVapi = await one((await plan([{ artworkId: (await order({ plantId: t.vapi, productId: t.product2 })).aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi })).id, 'printing_plate');
+    expect((await http().get(`/admin/documents/${atVapi.id}/messages`).set(as('plates'))).status).toBe(403);
+    // Files stay the file types' (MR, RFQ, PO)
+    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, RFQ, PO');
   });
 
   test('the link\'s days come from the company\'s setting', async () => {

@@ -6,17 +6,17 @@ import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { AccessService, assignmentsOf } from '../../core/authz/access.service';
 import { can, Grant, Principal } from '../../core/authz/authz';
-import { roleGrants, shortList, uncoveredGrants, withUserRights } from '../../core/authz/grants';
+import { roleGrants, shortList, SUPER_ADMIN_ROLE, uncoveredGrants, withUserRights } from '../../core/authz/grants';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { departments, designations, userRoles, users, userSessions } from '../../db/schema';
+import { departments, designations, roles, userRoles, users, userSessions } from '../../db/schema';
 import { AuthService } from '../auth/auth.service';
 import { generatePassword } from '../auth/domain/passwords';
 import { PasswordsService } from '../auth/passwords.service';
 import { idOf, optionalText, statusOf, textOf } from '../masters/domain/fields';
 import { checkPhone } from '../masters/domain/parties';
-import { personName, roleGrantsOf, roleRightsOf, suggestUserName, userEmailOf, userNameOf } from './domain/user-rules';
+import { personName, pickRightOf, roleGrantsOf, roleRightsOf, suggestUserName, userEmailOf, userNameOf } from './domain/user-rules';
 import { DepartmentsService, DesignationsService } from './people-masters.service';
 
 export interface UserInput {
@@ -248,23 +248,33 @@ export class UsersService {
     };
   }
 
-  /** ?q (name, user name, email, phone) &status (default active; 0; all) &departmentId &designationId &roleId */
   /**
    * The user pickers on forms (the current app's GET /admin/user/dropdown): the tenant's active users, by name, as
    * id, name and user name only (owner decision 2026-10-30: no email, phone, roles or rights). q: part of the name or
    * user name, any case (not the email, which is not shown); limit: as the current app, at most PICK_MAX (its dropdown
-   * limit), which is also what no limit or one that is not a number gives
+   * limit), which is also what no limit or one that is not a number gives. right: only those who hold that right
+   * somewhere (owner decision 2026-10-31: the designers by artWork_update, not by a role's name), worked out as their
+   * grants are (core/authz/grants: withUserRights): an active role that has it, for any company or plant, or their own
+   * extra right, unless they have it revoked; the Super Admin role holds every right and is never revoked. A right the
+   * platform does not check is refused (422)
    */
-  async pick(ctx: Ctx, query: { q?: string; limit?: string }) {
+  async pick(ctx: Ctx, query: { q?: string; limit?: string; right?: string }) {
     const q = textOf(query.q).slice(0, 100);
     const like = q ? `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
     const asked = Math.floor(Number(query.limit));
     const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, PICK_MAX) : PICK_MAX;
+    const right = pickRightOf(query.right);
+    // users.* written out: drizzle leaves a one-table query's columns unqualified, and user_roles has an id of its own
+    const holds = right ? sql`(
+      exists (select 1 from ${userRoles} ur join ${roles} r on r.id = ur.role_id and r.status = ${ACTIVE}
+        where ur.user_id = users.id and (r.name = ${SUPER_ADMIN_ROLE} or (${right} = any(r.permissions) and not (${right} = any(users.revoked_permissions)))))
+      or (${right} = any(users.extra_permissions) and not (${right} = any(users.revoked_permissions))))` : undefined;
     return ctx.tx.select({ id: users.id, name: users.name, userName: users.userName }).from(users)
-      .where(and(eq(users.status, ACTIVE), like ? or(ilike(users.name, like), ilike(users.userName, like)) : undefined))
+      .where(and(eq(users.status, ACTIVE), like ? or(ilike(users.name, like), ilike(users.userName, like)) : undefined, holds))
       .orderBy(asc(users.name), asc(users.userName)).limit(limit);
   }
 
+  /** ?q (name, user name, email, phone) &status (default active; 0; all) &departmentId &designationId &roleId */
   async list(ctx: Ctx, query: { q?: string; status?: string; departmentId?: string; designationId?: string; roleId?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);

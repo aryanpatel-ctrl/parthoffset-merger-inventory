@@ -5,15 +5,20 @@ import { Auth, RequirePermission, RightInService, SignedIn } from '../modules/au
 import { Principal } from '../modules/auth/auth.service';
 import { AuditService } from './audit/audit.service';
 import { DocumentService } from './documents/documents.service';
+import { DomainError } from './domain-error';
 import { OrgService } from './org/org.service';
+import { FORM_SETTINGS, isFormSetting } from './settings/form-settings';
 import { SettingsService } from './settings/settings.service';
+
+type SettingScope = { companyId?: string; plantId?: string };
 
 /**
  * The core's own endpoints: organisation structure, a document's flow and history, settings. Rights: the structure for
  * anyone signed in (the current app's location dropdown, every form picks a plant from it); a document's flow and
  * history for its readers (its type's read rights, DocumentType.readRights), every record's history with audit_read
  * for the whole tenant; settings read with settings_read (the current app's GET /inventory/settings/:key,
- * inventorySettings_read) and changed with settings_manage.
+ * inventorySettings_read) and changed with settings_manage; the forms' own settings (FORM_SETTINGS) read by anyone
+ * signed in (owner decision 2026-10-31, as the current app's GST, approval-rule and option lists).
  */
 @Controller('admin')
 export class CoreController {
@@ -55,14 +60,15 @@ export class CoreController {
 
   /**
    * Where a document came from and what was made from it (document flow), for its readers: its type's read rights for
-   * its company and plant (as the current app's MR connections, read with the MR's read rights)
+   * its company and plant (as the current app's MR connections, read with the MR's read rights); audit_read for the
+   * whole tenant opens any document's (owner decision 2026-10-31)
    */
   @Get('documents/:id/flow')
-  @RightInService("the document type's read right for its company and plant (DocumentType.readRights)")
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")
   async flow(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Document flow', await this.run(who, async (ctx) => {
       const document = await this.docs.get(ctx, id);
-      await this.docs.assertRead(ctx, who, document, `see the document flow of ${document.label}`);
+      await this.docs.assertFlowRead(ctx, who, document);
       return { document, flow: await this.docs.flow(ctx, id) };
     }));
   }
@@ -70,12 +76,13 @@ export class CoreController {
   /**
    * Who changed what on a document or record, when and why (SAP: the change documents, from the document's display).
    * A business document's readers read its history (its type's read rights for its company and plant, owner decision
-   * 2026-10-30: a reader of an MR sees the MR's history, not one of another plant); audit_read for the whole tenant
-   * reads every record's, a user's or a master's too (they have no readers of their own here). Your own changes in
-   * Audit Logs: GET /admin/audit/documents/:id (deletelogs_read).
+   * 2026-10-30: a reader of an MR sees the MR's history, not one of another plant); a master's readers its own (its
+   * screen's read right, held anywhere: a client's with client_read, owner decision 2026-10-31); audit_read for the
+   * whole tenant reads every record's, a user's or a role's too (they have no readers of their own here). The Audit
+   * Logs screen's view of one document: GET /admin/audit/documents/:id (deletelogs_read).
    */
   @Get('documents/:id/changes')
-  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")
+  @RightInService("the document type's read right for its company and plant (DocumentType.readRights), a master's read right (registerRecord), or audit_read for the whole tenant")
   async changes(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Change history', await this.run(who, async (ctx) => {
       await this.docs.assertHistoryRead(ctx, who, id, 'see the change history of');
@@ -83,6 +90,31 @@ export class CoreController {
     }));
   }
 
+  /**
+   * The forms' own settings, all of them, for a company or plant (?companyId &plantId): { key: { value, from } }. Anyone
+   * signed in, as the current app's GET /inventory/settings/gst, /approval-rules and /enums (form-settings.ts)
+   */
+  @Get('form-settings')
+  @SignedIn()
+  async formSettings(@Auth() who: Principal, @Query() query: SettingScope) {
+    const scope = { companyId: query?.companyId, plantId: query?.plantId };
+    return ok('Form settings', await this.run(who, async (ctx) => {
+      const out: Record<string, { value: unknown; from: string }> = {};
+      // One after the other: the reads share the request's transaction (one connection)
+      for (const key of FORM_SETTINGS) out[key] = await this.settings.get(ctx, key, scope);
+      return out;
+    }));
+  }
+
+  /** One of the forms' own settings (the answer of GET /admin/settings/:key); any other setting is not found here */
+  @Get('form-settings/:key')
+  @SignedIn()
+  async formSetting(@Auth() who: Principal, @Param('key') key: string, @Query() query: SettingScope) {
+    if (!isFormSetting(key)) throw new DomainError(`${key} is not one of the forms' settings: reading it needs the right settings_read (GET /admin/settings/${key})`, 404);
+    return ok('Setting', await this.run(who, (ctx) => this.settings.get(ctx, key, { companyId: query?.companyId, plantId: query?.plantId })));
+  }
+
+  /** Any setting, for a company or plant: settings_read (the forms' own: GET /admin/form-settings, anyone signed in) */
   @Get('settings/:key')
   @RequirePermission('settings_read')
   async getSetting(@Auth() who: Principal, @Param('key') key: string, @Query('companyId') companyId?: string, @Query('plantId') plantId?: string) {

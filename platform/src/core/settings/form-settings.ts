@@ -1,0 +1,27 @@
+/**
+ * The forms' own settings (owner decision 2026-10-31, round 2 question 1): read by anyone signed in, as the current
+ * app's GET /inventory/settings/gst, /approval-rules and /enums (checkPermission('authenticated')), so that a form
+ * offers what the server will accept and previews what it will save. Read with GET /admin/form-settings (all of
+ * them) or GET /admin/form-settings/:key; every other setting needs settings_read (GET /admin/settings/:key).
+ *
+ * A fixed list: a setting is opened here by a decision, never by being defined. The current app's three routes have
+ * no platform setting of their own (its GST round-off, receipt tolerance, GST rate list, PO self-approval and
+ * quotation-review switch are not settings here; one's own "_own" rights are in GET /admin/auth/me); these are the
+ * settings the platform's forms are checked against:
+ */
+export const FORM_SETTINGS: readonly string[] = [
+  // The order form: how many days back an order may be dated
+  'orders.max_days_back',
+  // The MR form: an advance purchase must say why it is bought ahead
+  'mr.advance_purchase_purpose_required',
+  // The Job Sheet form: how many pieces a row may plan above what is pending
+  'production.max_over_order',
+  // The stock forms (adjustments, transfers, receipts): how many months back stock may be posted
+  'stock.open_months_back',
+  // GST on the money screens: GST on purchases claimed back (kept out of the landed cost and the stock value)
+  'stock.gst_input_credit',
+  // The landed cost the money screens show: the PO's freight, packing and other charges in it
+  'stock.value_includes_po_charges',
+];
+
+export const isFormSetting = (key: string): boolean => FORM_SETTINGS.includes(key);

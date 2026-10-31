@@ -37,12 +37,29 @@ export interface DocumentType {
   approval?: { submit: string; approve: string; reject: string; defaultSteps: ApprovalStep[] };
 }
 
+/**
+ * A record that is not a business document but has a change history of its own and readers of its own: a master
+ * (owner decision 2026-10-31: a master record's readers see its history, a client with client_read). Masters belong to
+ * the whole tenant, so their read rights count wherever they are held, as on the masters' own screens.
+ */
+export interface RecordType {
+  /** The doc_type its change documents carry: 'ITEM', 'SUPPLIER' … */
+  type: string;
+  /** "Item": "see the change history of this item" */
+  label: string;
+  /** The rights that read a record of this type: its screen's read right (any one of them, held anywhere) */
+  readRights: string[];
+  /** For a type whose right depends on the record (a tool: its kind's own right): the rights of this one record */
+  readRightsOf?: (ctx: Ctx, id: string) => Promise<string[]>;
+}
+
 @Injectable()
 export class DocumentTypeRegistry {
   private readonly types = new Map<string, DocumentType>();
+  private readonly records = new Map<string, RecordType>();
 
   register(def: DocumentType): void {
-    if (this.types.has(def.type)) throw new Error(`Document type ${def.type} is registered twice`);
+    if (this.types.has(def.type) || this.records.has(def.type)) throw new Error(`Document type ${def.type} is registered twice`);
     validatePattern(def.numberPattern);
     if (!Array.isArray(def.readRights) || !def.readRights.length || def.readRights.some((r) => typeof r !== 'string' || !r)) {
       throw new Error(`${def.type}: name the rights that read it (readRights)`);
@@ -64,5 +81,19 @@ export class DocumentTypeRegistry {
 
   has(type: string): boolean {
     return this.types.has(type);
+  }
+
+  /** A record type with readers of its own (a master), by the doc_type of its change documents */
+  registerRecord(def: RecordType): void {
+    if (this.records.has(def.type) || this.types.has(def.type)) throw new Error(`Record type ${def.type} is registered twice`);
+    if (!Array.isArray(def.readRights) || !def.readRights.length || def.readRights.some((r) => typeof r !== 'string' || !r)) {
+      throw new Error(`${def.type}: name the rights that read it (readRights)`);
+    }
+    this.records.set(def.type, def);
+  }
+
+  /** The record type of these change documents, if it has readers of its own */
+  recordType(type: string): RecordType | undefined {
+    return this.records.get(type);
   }
 }

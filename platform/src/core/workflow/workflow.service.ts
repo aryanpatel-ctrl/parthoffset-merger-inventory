@@ -115,25 +115,49 @@ export class WorkflowService {
     return { status: 'approved', document: doc.label };
   }
 
-  /** The approvals waiting for this user: their current step is one they may decide (not their own without the right) */
-  async inbox(ctx: Ctx, actor: Principal) {
+  /**
+   * Pending approvals (all, or one document's) with what deciding them needs: the document's company / plant and who
+   * made it, the steps and the current one; and which of them this user decided a step of already (four eyes)
+   */
+  private async pendingFor(ctx: Ctx, actor: Principal, docId?: string) {
     const pending = await ctx.tx.select({
       requestId: approvalRequests.id, docId: documents.id, docType: documents.docType, number: documents.number, companyId: documents.companyId,
       plantId: documents.plantId, createdBy: documents.createdBy, steps: approvalRequests.steps, currentStep: approvalRequests.currentStep,
       amount: approvalRequests.amount, submittedBy: approvalRequests.submittedBy, submittedAt: approvalRequests.createdAt,
     }).from(approvalRequests).innerJoin(documents, eq(documents.id, approvalRequests.docId))
-      .where(eq(approvalRequests.status, 'pending')).orderBy(asc(approvalRequests.createdAt), asc(documents.number));
+      .where(and(eq(approvalRequests.status, 'pending'), docId ? eq(approvalRequests.docId, docId) : undefined)).orderBy(asc(approvalRequests.createdAt), asc(documents.number));
     const decidedByMe = new Set((pending.length ? await ctx.tx.select({ requestId: approvalDecisions.requestId }).from(approvalDecisions)
       .where(and(eq(approvalDecisions.userId, actor.userId), inArray(approvalDecisions.requestId, pending.map((p) => p.requestId)))) : []).map((d) => d.requestId));
-    return pending.filter((p) => {
-      const step = (p.steps as ApprovalStep[])[p.currentStep];
-      const org = { companyId: p.companyId, plantId: p.plantId };
-      const own = p.submittedBy === actor.userId || p.createdBy === actor.userId;
-      return can(actor, step.permission, org) && (!own || can(actor, `${step.permission}_own`, org)) && !decidedByMe.has(p.requestId);
-    }).map((p) => ({
+    return { pending, decidedByMe };
+  }
+
+  /**
+   * May this user decide the current step of this pending approval: the step's right for the document's company /
+   * plant, its "_own" right on their own document, and not a second step of it (as decide checks)
+   */
+  private mayDecide(actor: Principal, p: Awaited<ReturnType<WorkflowService['pendingFor']>>['pending'][number], decidedByMe: Set<string>): boolean {
+    const step = (p.steps as ApprovalStep[])[p.currentStep];
+    const org = { companyId: p.companyId, plantId: p.plantId };
+    const own = p.submittedBy === actor.userId || p.createdBy === actor.userId;
+    return can(actor, step.permission, org) && (!own || can(actor, `${step.permission}_own`, org)) && !decidedByMe.has(p.requestId);
+  }
+
+  /** The approvals waiting for this user: their current step is one they may decide (not their own without the right) */
+  async inbox(ctx: Ctx, actor: Principal) {
+    const { pending, decidedByMe } = await this.pendingFor(ctx, actor);
+    return pending.filter((p) => this.mayDecide(actor, p, decidedByMe)).map((p) => ({
       requestId: p.requestId, docId: p.docId, docType: p.docType, number: p.number, amount: num(p.amount),
       step: (p.steps as ApprovalStep[])[p.currentStep].label, stepNo: p.currentStep + 1, steps: (p.steps as ApprovalStep[]).length, submittedAt: p.submittedAt,
     }));
+  }
+
+  /**
+   * Is an approval of this document waiting for this user (one they may decide now, as in their inbox)? Whoever may
+   * decide it sees the document's approvals without its read right (owner decision 2026-10-31)
+   */
+  async waitsFor(ctx: Ctx, actor: Principal, docId: string): Promise<boolean> {
+    const { pending, decidedByMe } = await this.pendingFor(ctx, actor, docId);
+    return pending.some((p) => this.mayDecide(actor, p, decidedByMe));
   }
 
   /** A document's approvals (newest first) with every decision */

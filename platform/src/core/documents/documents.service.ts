@@ -1,13 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
-import { documentLinks, documents } from '../../db/schema';
+import { changeLog, documentLinks, documents } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
 import { can, Principal, scopesFor } from '../authz/authz';
 import { DomainError } from '../domain-error';
 import { OutboxService } from '../events/outbox.service';
 import { NumberingService } from '../numbering/numbering.service';
-import { DocumentTypeRegistry } from './document-types';
+import { DocumentTypeRegistry, RecordType } from './document-types';
 import { isOpen, nextStatus } from './lifecycle';
 
 /** Every record's history, for the whole tenant (the users admin's Audit Logs right) */
@@ -126,20 +126,53 @@ export class DocumentService {
     throw new DomainError(`You do not have the right to ${what ?? `see ${this.labelOf(doc.docType, doc.number)}`} for this company / plant (${rights.join(' or ')})`, 403);
   }
 
+  /** Is this a business document this user reads (one of its read rights for its company and plant)? false: no such document */
+  async readsDocument(ctx: Ctx, who: Pick<Principal, 'grants'>, id: string): Promise<boolean> {
+    const [doc] = await ctx.tx.select().from(documents).where(eq(documents.id, id)).limit(1);
+    return !!doc && this.canRead(ctx, who, doc);
+  }
+
+  /**
+   * May this user read a document's flow: its readers, or audit_read for the whole tenant (owner decision 2026-10-31:
+   * the auditor follows any document's flow, as its history)
+   */
+  async assertFlowRead(ctx: Ctx, who: Pick<Principal, 'grants'>, doc: ReadableDoc): Promise<void> {
+    if (scopesFor(who, AUDIT_READ) === 'all') return;
+    await this.assertRead(ctx, who, doc, `see the document flow of ${this.labelOf(doc.docType, doc.number)}`);
+  }
+
+  /**
+   * The record type with readers of its own (a master) that a record which is not a business document belongs to:
+   * the type its change documents carry (one type; none, or a type without readers of its own: undefined)
+   */
+  private async recordTypeOf(ctx: Ctx, id: string): Promise<RecordType | undefined> {
+    const rows = await ctx.tx.selectDistinct({ docType: changeLog.docType }).from(changeLog).where(eq(changeLog.docId, id)).limit(2);
+    return rows.length === 1 ? this.types.recordType(rows[0].docType) : undefined;
+  }
+
   /**
    * May this user read a record's history (its change documents, its approvals): audit_read for the whole tenant
    * reads every record's; otherwise a business document's readers read its own (owner decision 2026-10-30, SAP: the
-   * change documents from the document's display). A record that is not a business document (a user, a role, a
-   * master) has no readers of its own here: audit_read for the whole tenant only. `what`: "see the change history of"
+   * change documents from the document's display), and a master's readers its own (owner decision 2026-10-31: a
+   * client's with client_read, held anywhere, as the masters' own screens; DocumentTypeRegistry.registerRecord). Any
+   * other record (a user, a role, a department, a setting) has no readers of its own here: audit_read for the whole
+   * tenant only. `what`: "see the change history of"
    */
   async assertHistoryRead(ctx: Ctx, who: Pick<Principal, 'grants'>, id: string, what: string): Promise<void> {
     if (scopesFor(who, AUDIT_READ) === 'all') return;
     const [doc] = await ctx.tx.select().from(documents).where(eq(documents.id, id)).limit(1);
-    if (!doc) {
-      if (!can(who, AUDIT_READ)) throw new DomainError(`You do not have the right to do this (${AUDIT_READ})`, 403);
-      throw new DomainError(`The change log needs the right ${AUDIT_READ} for the whole tenant`, 403);
+    if (doc) {
+      await this.assertRead(ctx, who, doc, `${what} ${this.labelOf(doc.docType, doc.number)}`);
+      return;
     }
-    await this.assertRead(ctx, who, doc, `${what} ${this.labelOf(doc.docType, doc.number)}`);
+    const record = await this.recordTypeOf(ctx, id);
+    if (record) {
+      const rights = record.readRightsOf ? await record.readRightsOf(ctx, id) : record.readRights;
+      if (rights.some((r) => can(who, r))) return;
+      throw new DomainError(`You do not have the right to ${what} this ${record.label.toLowerCase()} (${rights.join(' or ')}, or ${AUDIT_READ} for the whole tenant)`, 403);
+    }
+    if (!can(who, AUDIT_READ)) throw new DomainError(`You do not have the right to do this (${AUDIT_READ})`, 403);
+    throw new DomainError(`The change log needs the right ${AUDIT_READ} for the whole tenant`, 403);
   }
 
   /** A document's name in messages: its number, or "Draft <type>" before a late-numbered one has one */

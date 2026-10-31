@@ -5,9 +5,10 @@
  */
 import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
+import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
-import { TOOL_KINDS } from '../../src/modules/masters/domain/production-masters';
-import { PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
+import { TOOL_KINDS, TOOL_READ_RIGHTS } from '../../src/modules/masters/domain/production-masters';
+import { OPTION_READ_RIGHTS, PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
 import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
 import { DOC_RIGHTS } from '../../src/integration/document-rights';
 import { STEP_KINDS, STEP_READ_RIGHTS } from '../../src/modules/process-steps/domain/process-step-rules';
@@ -43,12 +44,17 @@ const DERIVED: Record<string, string[]> = {
   'core/workflow/workflow.service.ts: `${step.permission}_own`': stepPermissions.map((p) => `${p}_own`),
   // The dashboard's figures: each needs its document's own read right (an order stage, a status figure, a process step kind)
   'modules/dashboard/dashboard.service.ts: p.right': PIPELINE.map((p) => p.right),
-  'modules/dashboard/dashboard.service.ts: right': STATUS_FIGURES.map((f) => f.right),
+  'modules/dashboard/dashboard.service.ts: right': STATUS_FIGURES.flatMap((f) => f.rights),
   'modules/dashboard/dashboard.service.ts: `${k.right}_read`': PROCESS_KINDS.map((k) => `${k.right}_read`),
   // A document's readers (its history, flow, approvals, messages, files): the read rights its type names where it is
-  // registered (readRights, read above), a process step's its kind's
-  'core/documents/documents.service.ts: r': [...readRights, ...STEP_READ_RIGHTS],
+  // registered (readRights, read above), a process step's its kind's; a master's readers (its history): the read
+  // rights its record type names (registerRecord), a tool's and a production option's their kind's
+  'core/documents/documents.service.ts: r': [...readRights, ...STEP_READ_RIGHTS, ...TOOL_READ_RIGHTS, ...OPTION_READ_RIGHTS],
   'modules/process-steps/process-steps.module.ts: STEP_READ_RIGHTS': STEP_READ_RIGHTS,
+  'modules/masters/masters.module.ts: TOOL_READ_RIGHTS': TOOL_READ_RIGHTS,
+  'modules/masters/masters.module.ts: OPTION_READ_RIGHTS': OPTION_READ_RIGHTS,
+  // A quotation review's page: its readers and its reviewers (its type's read rights)
+  'modules/inventory/purchasing.controller.ts: QR_READERS': QR_READERS,
   // A document's files: the rights of its own type (write; own: on one's own)
   'integration/document-rights.ts: r.write': Object.values(DOC_RIGHTS).map((d) => d.write),
   'integration/document-rights.ts: r.own': Object.values(DOC_RIGHTS).flatMap((d) => (d.own ? [d.own] : [])),
@@ -79,6 +85,8 @@ describe('the permission catalogue', () => {
     expect(stepPermissions).toEqual(expect.arrayContaining(['materialRequisition_approve', 'stockAdjustment_approve']));
     // Each document type's readers, where it is registered
     expect(readRights).toEqual(expect.arrayContaining(['materialRequisition_read', 'rfq_read', 'quotationReview_approve', 'stock_read', 'jobcardgenerate_read', 'dispatch_read']));
+    // Each master's readers, where its record type is registered (registerRecord)
+    expect(readRights).toEqual(expect.arrayContaining(['item_read', 'supplier_read', 'paperType_read', 'category_read', 'orderMode_read', 'client_read', 'product_read', 'machine_read']));
     for (const right of ['user_pick', 'settings_read', 'dieDrawing_read']) expect(checked).toContain(right);
   });
 

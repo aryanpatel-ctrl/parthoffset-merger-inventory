@@ -169,7 +169,7 @@ export class InventoryModule implements OnModuleInit {
     this.types.register({
       type: QR,
       label: 'Quotation review',
-      // As the current app's review page and activity: its readers and the reviewers
+      // As the current app's review page and activity: its readers and the reviewers (QR_READERS)
       readRights: ['quotationReview_read', 'quotationReview_approve'],
       numberPattern: 'CS-{YYYY}-{####}',
       lifecycle: defineLifecycle({

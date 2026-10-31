@@ -93,9 +93,11 @@ describe('who may call each route', () => {
     expect(routes.filter((r) => r.controller.startsWith('/api/public') && r.access[0] !== 'Public()').map(named)).toEqual([]);
   });
 
-  test('signed in, no right: your own account, your own inboxes (notifications, approvals waiting for you), the organisation structure', () => {
+  test("signed in, no right: your own account, your own inboxes (notifications, approvals waiting for you), the organisation structure, the forms' own settings", () => {
     expect(byMarker('SignedIn')).toEqual([
       "SignedIn() /admin Get('approvals/inbox')", "SignedIn() /admin Get('org/structure')",
+      // The forms' own settings (FORM_SETTINGS, owner decision 2026-10-31), as the current app's GST, approval-rule and option lists
+      "SignedIn() /admin Get('form-settings')", "SignedIn() /admin Get('form-settings/:key')",
       "SignedIn() /admin/auth Delete('sessions/:id')", "SignedIn() /admin/auth Get('me')", "SignedIn() /admin/auth Get('sessions')",
       "SignedIn() /admin/auth Post('change-password')", "SignedIn() /admin/auth Post('logout')", "SignedIn() /admin/auth Post('logout-everywhere')",
       "SignedIn() /admin/notification Get('unread-count')", "SignedIn() /admin/notification Get()", "SignedIn() /admin/notification Patch(':id/read')",
@@ -115,13 +117,19 @@ describe('who may call each route', () => {
     expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
   });
 
-  test("a record's change history: the document's readers, or audit_read for the whole tenant; its flow: its readers; settings and the user pickers: their rights", () => {
+  test("a record's change history: the document's or master's readers, or audit_read for the whole tenant; its flow and approvals: theirs too; settings, the user pickers and a quotation review: their rights", () => {
     const core = routesOf('core/core.controller.ts');
     expect(core.find((r) => r.route === "Get('documents/:id/changes')")?.access).toEqual([
+      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), a master\'s read right (registerRecord), or audit_read for the whole tenant")',
+    ]);
+    expect(core.find((r) => r.route === "Get('documents/:id/flow')")?.access).toEqual([
       'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), or audit_read for the whole tenant")',
     ]);
-    expect(core.find((r) => r.route === "Get('documents/:id/flow')")?.access).toEqual(['RightInService("the document type\'s read right for its company and plant (DocumentType.readRights)")']);
+    expect(routesOf('core/workflow/workflow.controller.ts').find((r) => r.route === "Get('approvals/document/:docId')")?.access).toEqual([
+      'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, or the right to decide an approval of it waiting for you (its current step\'s right there, its _own on your own document)")',
+    ]);
     expect(core.find((r) => r.route === "Get('settings/:key')")?.access).toEqual(["RequirePermission('settings_read')"]);
+    expect(routesOf('modules/inventory/purchasing.controller.ts').find((r) => r.route === "Get(':id')")?.access).toEqual(['RequirePermission(QR_READERS)']);
     expect(routesOf('modules/inventory/reorder.controller.ts').find((r) => r.route === "Get('projected')")?.access).toEqual(['RequirePermission(PROJECTED_READERS)']);
     expect(routesOf('modules/users/users.controller.ts').find((r) => r.route === "Get('pick')")?.access).toEqual(["RequirePermission('user_pick')"]);
   });
