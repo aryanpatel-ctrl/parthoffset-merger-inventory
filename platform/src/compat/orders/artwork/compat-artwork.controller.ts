@@ -30,6 +30,8 @@ import { oldArtwork, oldPublicPage, PlatformArtwork, PublicPage } from './artwor
 
 const RIGHT = 'artWork';
 const REVERT = 'artWork_revert';
+/** The Job Sheet form's artwork picker: any one of these, as the current app's route */
+export const PICKER_READERS = ['artWork_read', 'jobSheetPreparation_read', 'jobSheetPreparation_create', 'jobSheetPreparation_update'];
 const NOT_FOUND = 'ArtWork not found';
 type Body = Record<string, unknown>;
 const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
@@ -186,7 +188,7 @@ export class CompatArtworkController {
    * row is the ArtWork with calculatedPendingQty, its batches with theirs; pages of at most 100, as the current app
    */
   @Get('batches-for-job-sheet')
-  @RequirePermission([`${RIGHT}_read`, 'jobSheetPreparation_read', 'jobSheetPreparation_create', 'jobSheetPreparation_update'])
+  @RequirePermission(PICKER_READERS)
   async batchesForJobSheet(@Auth() who: Principal, @Query() query: Body) {
     const page = Math.max(1, Math.floor(Number(textOf(query.page)) || 1));
     const limit = Math.min(100, Math.max(1, Math.floor(Number(textOf(query.limit)) || 10)));
@@ -201,7 +203,7 @@ export class CompatArtworkController {
       const pts = await idsIn(paperTypes, words(query.paperTypeIds));
       const selected = await idsIn(artworks, words(query.selectedArtworkIds));
       const search = textOf(query.search).trim();
-      const scope = scopeOfAny(who, [`${RIGHT}_read`, 'jobSheetPreparation_read', 'jobSheetPreparation_create', 'jobSheetPreparation_update']);
+      const scope = scopeOfAny(who, PICKER_READERS);
       const got = await this.artworks.list(ctx, { status: 'pending,approval_pending,approved,correction_required,rejected', ...(search ? { q: search } : {}) }, scope, { page: 1, limit: 5000, offset: 0 });
       const orderIds = [...new Set(got.data.map((r) => r.orderId))];
       const heads = orderIds.length
