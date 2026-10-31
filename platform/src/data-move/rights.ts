@@ -41,7 +41,7 @@ notCarried('no such screen on the platform yet (material issue slips, stock tran
   'materialIssue_cancel', 'materialIssue_create', 'materialIssue_issue', 'materialIssue_read', 'materialIssue_update',
   'stockTransfer_create', 'stockTransfer_delete', 'stockTransfer_post', 'stockTransfer_read', 'stockTransfer_update',
   'supplierTerms_approve', 'supplierTerms_manage', 'vendorManagement_read', 'vendorManagement_update', 'documentManagement_create',
-  'documentManagement_delete', 'documentManagement_read', 'inventoryApprovals_read', 'inventoryApprovals_update', 'inventoryDashboard_read',
+  'documentManagement_delete', 'documentManagement_read', 'inventoryApprovals_read', 'inventoryApprovals_update',
   'jobcardgenerate_stock', 'jobcardgenerate_stock_update', 'materialRequisition_substitute_signoff',
 ]);
 notCarried('storage locations are the organisation structure on the platform (org_manage), not given by this right', [

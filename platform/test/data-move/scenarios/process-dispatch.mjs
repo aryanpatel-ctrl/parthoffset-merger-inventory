@@ -52,7 +52,7 @@ const send = async (col, id, { n, by, fileUrl, requirements, token, kindStatus, 
   await col.updateOne({ _id: new ObjectId(id) }, {
     $set: {
       plateStatus: 'Sent to Vendor', sendPlate: 'Yes', plateFileUrl: fileUrl, plateRequirements: requirements, plateToken: token,
-      plateMessageId: `<plate-${id}-${at.getTime()}@parthoffset.com>`, emailRecipients: { sendToVendor: true, sendToManual: false, manualEmail: '' },
+      plateMessageId: `<patelaryan2707+plate-${id}-${at.getTime()}@gmail.com>`, emailRecipients: { sendToVendor: true, sendToManual: false, manualEmail: '' },
       ...(kindStatus ? { [kindStatus]: `Sent ${n}` } : {}), 'plateTimestamps.sentDate': at, updatedAt: at,
     },
     $push: { plateLogs: { _id: new ObjectId(), action: logAction ?? `Sent to Vendor (Sent ${n})`, performedBy: new ObjectId(by), performedByName: 'E2E Admin', performedByRole: 'Designer', comments: requirements || `Plate details sent to recipient(s) (Sent ${n})`, fileUrl, token, timestamp: at } },
@@ -65,7 +65,7 @@ const reply = async (col, id, { comments, fileUrl, from }) => {
   await col.updateOne({ _id: new ObjectId(id) }, {
     $set: { plateStatus: 'Vendor Response Received', 'plateTimestamps.vendorResponseDate': at, plateFileUrl: '', plateRequirements: '', updatedAt: at },
     $push: {
-      vendorResponses: { _id: new ObjectId(), comments, fileUrl, emailFrom: from, emailMessageId: `<reply-${id}-${at.getTime()}@parthoffset.com>`, receivedAt: at },
+      vendorResponses: { _id: new ObjectId(), comments, fileUrl, emailFrom: from, emailMessageId: `<patelaryan2707+reply-${id}-${at.getTime()}@gmail.com>`, receivedAt: at },
       plateLogs: { _id: new ObjectId(), action: 'Vendor Replied', performedByRole: 'Vendor', performedByName: 'Ajanta Plates', comments, fileUrl, timestamp: at },
     },
   });
