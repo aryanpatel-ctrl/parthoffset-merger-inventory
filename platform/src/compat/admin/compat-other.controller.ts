@@ -8,7 +8,7 @@ import { RolesService } from '../../modules/users/roles.service';
 import { UsersService } from '../../modules/users/users.service';
 import { CompatController, CompatError } from '../compat-http';
 import { legacyId } from '../compat-ids';
-import { collectPages } from '../compat-shapes';
+import { collectPages, OldPage } from '../compat-shapes';
 
 /** What the duplicate check reads for each of the users admin's collections (the current screens' blur checks) */
 const CHECKS: Record<string, { right: string; fields: Record<string, string> }> = {
@@ -65,13 +65,12 @@ export class CompatOtherController {
     if (!key || !check || !platformField || !can(who, check.right)) return free;
     const wanted = String(value).trim().toLowerCase();
     const self = typeof objectId === 'string' ? objectId.toLowerCase() : null;
-    const rows = await this.read(who, (ctx) => collectPages({ page: 1, limit: 1000 }, (p, l) => {
+    const rows = await this.read(who, (ctx) => collectPages<Record<string, unknown>>({ page: 1, limit: 1000 }, (p, l) => {
       const query = { q: String(value).trim(), status: 'all', page: String(p), limit: String(l) };
-      if (key === 'users') return this.users.list(ctx, query);
-      if (key === 'roles') return this.roles.list(ctx, query);
-      return (key === 'departments' ? this.departments : this.designations).list(ctx, query);
+      const list = key === 'users' ? this.users.list(ctx, query) : key === 'roles' ? this.roles.list(ctx, query) : (key === 'departments' ? this.departments : this.designations).list(ctx, query);
+      return list as Promise<OldPage<Record<string, unknown>>>;
     }));
-    const taken = (rows.data as Record<string, unknown>[]).some((r) => String(r[platformField] ?? '').trim().toLowerCase() === wanted
+    const taken = rows.data.some((r) => String(r[platformField] ?? '').trim().toLowerCase() === wanted
       && (!self || (legacyId(r.id) as string) !== self && r.id !== self));
     return taken ? { status: false, message: `${field} already exists in ${collection}` } : free;
   }

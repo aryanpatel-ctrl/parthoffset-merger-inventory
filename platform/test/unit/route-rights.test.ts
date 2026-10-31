@@ -117,6 +117,8 @@ describe('who may call each route', () => {
       "SignedIn() /compat/admin/auth Get('currentUser')", "SignedIn() /compat/admin/auth Post('logout')",
       "SignedIn() /compat/admin/notification Get()", "SignedIn() /compat/admin/notification Patch(':id/read')",
       "SignedIn() /compat/admin/notification Patch('read-all')",
+          // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
+      "SignedIn() /compat/admin Get('location/pincode/:pincode')",
     ].sort());
   });
 
@@ -130,7 +132,7 @@ describe('who may call each route', () => {
       "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')"].map((r) => `RightInService() /admin ${r}`);
     // The Job Sheet's "Send to process approval" of the current screens: the step kind's create right, as POST /admin/process-steps
     const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')"];
-    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat].sort());
+    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, "RightInService() /compat/admin Post('custom-api/existingField')"].sort());
     // Each says what is checked: words, or a constant holding them
     expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
   });

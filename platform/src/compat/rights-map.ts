@@ -67,7 +67,22 @@ export const RIGHT_PAIRS: RightPair[] = [
   { platform: 'stockAdjustment_update', current: ['stockAdjustment_update', 'stockAdjustment_delete'], broadens: true, note: 'edit, submit, cancel' },
   { platform: 'stockAdjustment_approve_own', current: ['stockAdjustment_approveOwn'], note: 'own-work right' },
   { platform: 'inventoryAudit_update', current: ['inventoryAudit_update', 'inventoryAudit_delete'], broadens: true, note: 'stock counts: count, submit, cancel' },
+  // Dashboard and reports (lead decisions 2026-10-31)
+  { platform: 'dashboard_read', current: ['dashboard_read', 'inventoryDashboard_read'], broadens: true, note: "the inventory dashboard is the dashboard's inventory figures (each still under its document's read right)" },
+  // The report pages are the documents' own lists (owner decision 2026-10-30): a report key is the document's read right
+  ...[
+    ['salesOrderBooking_read', ['salesOrderBookingReport_read']], ['artWork_read', ['artWorkReport_read']],
+    ['jobSheetPreparation_read', ['jobSheetPreparationReport_read', 'jobSheetReport_read']], ['jobcardgenerate_read', ['jobcardgeneratereport_read']],
+    ['foils_read', ['foilsReport_read']], ['emboss_read', ['embossReport_read']], ['dieDrawing_read', ['dieDrawingReport_read']],
+    ['printingPlate_read', ['printingPlateReport_read']], ['coatingPlate_read', ['coatingPlateReport_read']],
+  ].map(([platform, reports]): RightPair => ({ platform: platform as string, current: [platform as string, ...(reports as string[])], broadens: true, note: "the report is the document's own list: its read right (the documents' pages too)" })),
 ];
+
+/**
+ * Keys every signed-in user holds on the screens: what the platform opens to anyone signed in (the notifications,
+ * lead decision 2026-10-31: the screens' /notifications route asks notification_read)
+ */
+export const SIGNED_IN_KEYS: readonly string[] = ['notification_read'];
 
 /**
  * Current keys the platform has no right for (the feature works another way there, or waits for an owner decision):
@@ -81,8 +96,7 @@ export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
   debitNote_update: 'a debit note is settled (debitNote_settle); no send / accept / dispute',
   salesOrderBooking_create: 'an SOB is made when its order is completed',
   materialRequisition_substitute_signoff: 'no substitutes on the platform yet',
-  inventoryDashboard_read: 'question: the inventory dashboard screen (no platform endpoint yet)',
-  notification_read: 'question: the platform opens notifications to anyone signed in (the screens\' /notifications route asks this key)',
+  notification_read: 'anyone signed in reads their notifications (SIGNED_IN_KEYS: every user holds it on the screens)',
   impersonationLog_read: 'question: impersonations are in the user\'s change log (audit_read)',
 };
 
@@ -111,4 +125,4 @@ export const toPlatformRights = (keys: Iterable<string>): string[] => {
 };
 
 /** Every current key a Super Admin holds (the current app gives it every permission: auth.controller.js currentUser) */
-export const allCurrentKeys = (): string[] => toCurrentKeys(PLATFORM_RIGHTS);
+export const allCurrentKeys = (): string[] => [...new Set([...toCurrentKeys(PLATFORM_RIGHTS), ...SIGNED_IN_KEYS])].sort();

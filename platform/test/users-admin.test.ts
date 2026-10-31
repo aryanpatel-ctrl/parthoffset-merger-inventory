@@ -91,7 +91,7 @@ describe('users', () => {
     expect(JSON.stringify(made)).not.toMatch(/passwordHash|password_hash/);
     // The welcome link goes to the mailer (USER.welcome); never the password
     const events = (await owner.query(`select type, doc_id, payload from outbox_events where type like 'USER.%'`)).rows;
-    expect(events).toEqual([{ type: 'USER.welcome', doc_id: made.id, payload: { userId: made.id, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\/[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 72 * 60, byUserId: ids.admin } }]);
+    expect(events).toEqual([{ type: 'USER.welcome', doc_id: made.id, payload: { userId: made.id, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\.[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 72 * 60, byUserId: ids.admin } }]);
     expect(JSON.stringify(events)).not.toContain(made.temporaryPassword);
     expect(new Date(events[0].payload.expiresAt).getTime() - Date.now()).toBeGreaterThan(71 * 3600000);
     expect((await login(made.userName, made.temporaryPassword)).body.requirePasswordChange).toBe(true);
@@ -181,7 +181,9 @@ describe('users', () => {
     const off = await as(t.admin).post(`/users/${ids.ravi}/status`, { status: 0, reason: 'left the company' });
     expect([off.body.message, off.body.data.status]).toEqual(['User status changed', 0]);
     expect((await as(t.ravi).get('/auth/me')).status).toBe(401);
-    expect((await login('ravi')).status).toBe(401);
+    // An inactive account is told so (as the current app), whatever the password
+    expect((await login('ravi')).body).toEqual({ status: false, message: 'Your account is inactive. Ask the administrator.' });
+    expect((await login('ravi')).status).toBe(403);
     await as(t.admin).post(`/users/${ids.ravi}/status`, { status: 1 });
     expect((await as(t.ravi).get('/auth/me')).status).toBe(401);
     expect((await login('ravi')).status).toBe(200);

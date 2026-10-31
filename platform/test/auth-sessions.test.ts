@@ -205,7 +205,7 @@ describe('the forgotten password', () => {
     expect((await ask('not-an-email')).body.message).toBe('Enter a valid email address');
     // One event, for the account in this company only; the raw link only in it, its hash only in the database
     const events = await linkEvents();
-    expect(events).toEqual([{ userId: ids.ravi, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\/[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 60 }]);
+    expect(events).toEqual([{ userId: ids.ravi, linkPath: expect.stringMatching(/^\/admin\/resetpassword\/acme\.[0-9a-f]{64}$/), expiresAt: expect.any(String), validMinutes: 60 }]);
     const raw = tokenFromLink(events[0].linkPath);
     expect((await owner.query(`select count(*)::int as n from password_tokens where token_hash = $1`, [raw])).rows[0].n).toBe(0);
     expect(new Date(events[0].expiresAt).getTime() - Date.now()).toBeGreaterThan(59 * 60000);
