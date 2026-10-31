@@ -143,7 +143,7 @@ export class JobSheetService {
       const order = sob.order;
       if (sob.status === 'cancelled') throw new DomainError(`${at}: ${sob.number} is cancelled`, 409);
       if (order.status === 'cancelled') throw new DomainError(`${at}: ${order.number} is cancelled`, 409);
-      if (order.status === ORDER_CLOSED && !sheet.onSheet.includes(order.id)) throw new DomainError(`${order.number} is closed (fully dispatched): reopen it for dispatch first`, 409);
+      if (order.status === ORDER_CLOSED && !sheet.onSheet.includes(order.id)) throw new DomainError(`${order.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`, 409);
       if (sob.plantId !== sheet.plantId) throw new DomainError(`${at}: ${order.number} is made at another plant`, 422);
       if (seenOrders.has(order.id)) throw new DomainError(`${at} is for ${order.number} again (row ${seenOrders.get(order.id)})`, 422);
       seenOrders.set(order.id, i + 1);

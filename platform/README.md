@@ -109,7 +109,8 @@ it is open. Versions, decisions and reminders append-only; reading never writes.
 Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks of one or more orders on one paper
 (an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
 sheets until nothing is pending); a closed order (fully dispatched) is never put on a new sheet nor added to one until
-it is opened for dispatch again (owner decision 2026-10-30; a sheet that had it before keeps its row); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
+it is opened for dispatch again ("Reopen for dispatch" on the order, owner decisions 2026-10-30 and 2026-10-31; a sheet
+that had it before keeps its row); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
 setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
@@ -272,7 +273,10 @@ edited as a whole (not its plant); dispatched (or dispatched at once, the curren
 the figures it was checked on (ordered, produced, dispatched before, balance, Open / Partial / Completed / Completed
 (Extra)), checked with its orders locked: nothing for an order (batch) fully dispatched, more than ordered only within
 what its Job Cards (not cancelled) produce. An order fully dispatched is closed (sales closes it: no edit, no cancel,
-no more dispatch) and opened again when a dispatch of it is cancelled or its quantity grows; Update Quantity never goes
+no more dispatch) and opened again when a dispatch of it is cancelled or its quantity grows, or by hand ("Reopen for
+dispatch", POST /admin/orders-received/:id/reopen-for-dispatch: orderreceivedreport_update for its plant and a reason
+of 5 characters or more, in its change log, event OR.reopen_dispatch; so it may go on a new Job Sheet, owner decision
+2026-10-31; a dispatch still takes only what is left of it); Update Quantity never goes
 below what went, and a batch on a dispatch is never taken off. Once dispatched only the transport details change (a
 whole-document save that changes nothing else is taken); cancelled with a reason (the current app's delete). The
 orders that can go now and one order's dispatch status (ordered, produced, dispatched, pending, per batch) are read

@@ -311,10 +311,14 @@ export class OrdersService {
     return this.get(ctx, id);
   }
 
-  /** Back to complete from closed: a dispatch of it was cancelled, or its quantity grew (the dispatch module asks) */
+  /**
+   * Back to complete from closed, with a reason (at least 5 characters): a dispatch of it was cancelled, or its quantity
+   * grew (the dispatch module asks), or by hand ("Reopen for dispatch", owner decision 2026-10-31: so it may go on a
+   * new Job Sheet or a new dispatch). Recorded in its change log and announced (OR.reopen_dispatch)
+   */
   async reopenForDispatch(ctx: Ctx, id: string, reason: string) {
     await this.lock(ctx, id);
-    await this.docs.transition(ctx, { id, action: 'reopen_dispatch', reason });
+    await this.docs.transition(ctx, { id, action: 'reopen_dispatch', reason: reason.trim() });
     return this.get(ctx, id);
   }
 
