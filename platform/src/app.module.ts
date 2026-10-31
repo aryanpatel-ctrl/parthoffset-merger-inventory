@@ -1,5 +1,6 @@
 import { DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { CompatModule } from './compat/compat.module';
 import { Env } from './config/env';
 import { CoreModule } from './core/core.module';
 import { ArtworkModule } from './modules/artwork/artwork.module';
@@ -28,6 +29,8 @@ export class AppModule {
       imports: [
         CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, InventoryModule,
         ProductionModule, ProcessStepsModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
+        // The current screens' paths and shapes under /compat/admin (src/compat)
+        CompatModule,
       ],
       controllers: [HealthController, ...(env.TEST_MODE === 'true' ? [TestModeController] : [])],
       providers: [

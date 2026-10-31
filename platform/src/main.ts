@@ -10,6 +10,8 @@ export const createApp = async (env = loadEnv()) => {
   const app = await NestFactory.create(AppModule.forRoot(env), { logger: env.NODE_ENV === 'test' ? ['error'] : ['log', 'warn', 'error'], rawBody: true });
   // Each request's own store (the impersonating administrator, for the change log), before any route
   app.use(requestScope);
+  // The current screens from their own site (CORS_ORIGINS): their token goes in the Authorization header, no cookies
+  if (env.CORS_ORIGINS.length) app.enableCors({ origin: env.CORS_ORIGINS, exposedHeaders: ['Content-Disposition'] });
   app.useGlobalFilters(new EnvelopeExceptionFilter());
   app.enableShutdownHooks();
   return app;

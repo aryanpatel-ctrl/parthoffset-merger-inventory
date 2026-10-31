@@ -6,8 +6,36 @@ import { defineConfig } from "@playwright/test";
 const API_PORT = Number(process.env.PW_API_PORT || 4104);
 const WEB_PORT = API_PORT - 1000;
 
+// PW_TARGET=platform: the same screens and tests on the new platform (../platform, NestJS + PostgreSQL) through its
+// compatibility layer: platform/scripts/e2e-platform-server.mjs (a throwaway local PostgreSQL database, the same
+// control endpoints) instead of backend/scripts/e2e-server.js, and the screens' VITE_SERVER_URL ending in /compat/admin.
+// Without PW_TARGET everything is as before. Give it a port no current-app server uses (e.g. PW_API_PORT=4614): a
+// server already listening on the port is reused.
+const PLATFORM = process.env.PW_TARGET === "platform";
+const API_BASE = PLATFORM ? `http://localhost:${API_PORT}/compat/admin` : `http://localhost:${API_PORT}/admin`;
+const apiServer = PLATFORM
+  ? {
+      command: `E2E_PORT=${API_PORT} node scripts/e2e-platform-server.mjs`,
+      cwd: "../platform",
+      url: `http://localhost:${API_PORT}/health`,
+      reuseExistingServer: !process.env.CI,
+      // It builds the platform and migrates a new database first
+      timeout: 240_000,
+      // SIGTERM: it drops its database before it stops
+      gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
+    }
+  : {
+      command: `E2E_PORT=${API_PORT} node scripts/e2e-server.js`,
+      cwd: "../backend",
+      url: `http://localhost:${API_PORT}/health`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    };
+
 export default defineConfig({
-  testDir: "./e2e",
+  // PW_TEST_DIR: another folder of specs on the same servers (the compatibility layer's sign-in and navigation specs,
+  // ../platform/e2e-compat, run on both targets)
+  testDir: process.env.PW_TEST_DIR || "./e2e",
   // A second suite at the same time keeps its own results folder (a run empties its folder when it starts)
   outputDir: process.env.PW_OUT || "test-results",
   timeout: 90_000,
@@ -26,15 +54,9 @@ export default defineConfig({
     video: process.env.PW_VIDEO ? "on" : "off",
   },
   webServer: [
+    apiServer,
     {
-      command: `E2E_PORT=${API_PORT} node scripts/e2e-server.js`,
-      cwd: "../backend",
-      url: `http://localhost:${API_PORT}/health`,
-      reuseExistingServer: !process.env.CI,
-      timeout: 120_000,
-    },
-    {
-      command: `VITE_SERVER_URL=http://localhost:${API_PORT}/admin VITE_PHOTO_URL=http://localhost:${API_PORT}/uploads npx vite --port ${WEB_PORT} --strictPort`,
+      command: `VITE_SERVER_URL=${API_BASE} VITE_PHOTO_URL=http://localhost:${API_PORT}/uploads npx vite --port ${WEB_PORT} --strictPort`,
       url: `http://localhost:${WEB_PORT}`,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
