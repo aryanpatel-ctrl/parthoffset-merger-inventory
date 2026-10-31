@@ -34,6 +34,39 @@ export const linkExpiry = (quoteDeadline: string, graceDays: number, timeZone: s
 export const linkUsable = (link: { revokedAt: Date | null; expiresAt: Date }, rfqStatus: string, supplierStatus: string | null, now: Date): boolean =>
   !link.revokedAt && link.expiresAt.getTime() > now.getTime() && rfqStatus === 'sent' && supplierStatus === 'invited';
 
+/**
+ * A link the RFQ's close stopped (sent for PO) still opens the supplier's page, read-only, until its expiry, while the
+ * supplier is still asked and has a quote on it: only to ask for that quote to stay valid longer (owner decision
+ * 2026-10-31; the current app's quote page lets a supplier extend its quote once the RFQ is closed). Never once the RFQ
+ * is cancelled, nor a link withdrawn or replaced
+ */
+export const linkOpensClosed = (link: { revokedReason: string | null; expiresAt: Date }, rfqStatus: string, supplierStatus: string | null, hasQuote: boolean, now: Date): boolean =>
+  rfqStatus === 'closed' && link.revokedReason === 'closed' && link.expiresAt.getTime() > now.getTime() && supplierStatus === 'invited' && hasQuote;
+
+export interface ExtensionAsk { validUntil?: unknown; reason?: unknown; contactName?: unknown }
+
+/**
+ * A request to extend a quote's validity, as the current app checks its "Extend validity": a real date, today or
+ * later, after the quote's validity, at most a year ahead; with why (5 to 500 characters)
+ */
+export const checkExtensionAsk = (input: ExtensionAsk, current: string, today: string) => {
+  const contactName = optionalText(input.contactName, 'Your name', 100);
+  const until = checkNewValidity(input.validUntil, current, today);
+  const reason = optionalText(input.reason, 'The reason', 500);
+  if (!reason || reason.length < 5) throw new DomainError('Please give a short reason (at least 5 characters)', 422);
+  return { validUntil: until, reason, contactName };
+};
+
+/** A quote's new validity date: a real date, today or later, after its current validity, at most a year from today */
+export const checkNewValidity = (value: unknown, current: string, today: string): string => {
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (!DATE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`)) || new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) !== v) throw new DomainError('Give the new validity date (like 2026-11-30)', 422);
+  if (v < today) throw new DomainError('The new validity date must be today or later.', 422);
+  if (v <= current) throw new DomainError(`The new date must be after the current validity (${current}).`, 422);
+  if (v > addDays(today, MAX_LINK_VALIDITY_DAYS)) throw new DomainError('A quotation can be extended by at most one year.', 422);
+  return v;
+};
+
 /** open: the supplier may quote or decline; deadline_passed: the page is read-only (the deadline day itself is open) */
 export const pageState = (quoteDeadline: string, today: string): 'open' | 'deadline_passed' => (today > quoteDeadline ? 'deadline_passed' : 'open');
 

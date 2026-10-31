@@ -209,7 +209,7 @@ describe('the list buttons\' words and the exports', () => {
 
   test('every list has its sheet: the current app\'s downloads kept as they were, file names .xlsx, each heading once', () => {
     expect(Object.keys(EXPORT_SHEETS).sort()).toEqual(['artWork', 'coatingPlate', 'debitNote', 'dieDrawing', 'emboss', 'foils', 'grn', 'jobCard', 'jobSheet', 'materialRequisition', 'orderReceived',
-      'printingPlate', 'processSteps', 'purchaseOrder', 'purchaseReturn', 'quotationReview', 'rfq', 'salesOrderBooking', 'stockAdjustment', 'stockCount']);
+      'printingPlate', 'processSteps', 'purchaseOrder', 'purchaseReturn', 'quotationReview', 'rfq', 'salesOrderBooking', 'stockAdjustment', 'stockCount', 'waitingToBuy']);
     for (const [key, sheet] of Object.entries(EXPORT_SHEETS)) {
       expect(sheet.fileName, key).toMatch(/^[A-Za-z]+\.xlsx$/);
       expect(sheet.sheetName.length, key).toBeLessThanOrEqual(31);
@@ -230,7 +230,7 @@ describe('the list buttons\' words and the exports', () => {
     expect(Object.fromEntries(Object.entries(EXPORT_SHEETS).map(([k, x]) => [k, x.columns.filter((c) => c.type === 'status').map((c) => ('words' in c ? c.words : null))]))).toEqual({
       orderReceived: ['order'], salesOrderBooking: ['sob'], artWork: ['artwork'], foils: ['processStepReport'], emboss: ['processStepReport'], dieDrawing: ['dieDrawingType', 'processStepReport'],
       printingPlate: ['processStepReport'], coatingPlate: ['processStepReport'], processSteps: ['processStep'], jobSheet: ['jobSheet'], jobCard: ['jobCard'], materialRequisition: ['mr'],
-      rfq: ['itemType', 'rfqProgress'], quotationReview: ['quotationReview'], purchaseOrder: ['po'], grn: ['grn'], purchaseReturn: ['returnDecision', 'purchaseReturn'], debitNote: ['debitNote'],
+      rfq: ['itemType', 'rfqProgress'], waitingToBuy: [], quotationReview: ['quotationReview'], purchaseOrder: ['po'], grn: ['grn'], purchaseReturn: ['returnDecision', 'purchaseReturn'], debitNote: ['debitNote'],
       stockAdjustment: ['adjustmentType', 'adjustmentReason', 'stockAdjustment'], stockCount: ['stockCount'],
     });
     const cols = exportColumnsOf(EXPORT_SHEETS.debitNote);
@@ -242,6 +242,8 @@ describe('the list buttons\' words and the exports', () => {
     // The die drawing's type, in the download's words
     const type = exportColumnsOf(EXPORT_SHEETS.dieDrawing).find((c) => c.header === 'Type')?.value as (r: object) => unknown;
     expect([type({ drawingType: 'auto' }), type({ drawingType: 'manual' })]).toEqual(['Auto', 'Manual']);
+    // The MR list's columns as the current list screen (owner decision 2026-10-31: department and urgency kept)
+    expect(EXPORT_SHEETS.materialRequisition.columns.map((c) => c.header)).toEqual(['MR number', 'Job Card', 'SOB No.', 'Department', 'Customer', 'Items', 'Urgency', 'Status', 'Required by']);
     // A row's other fields in its words: a PO's stage, an RFQ's quotes, a step's kind
     const statusOf = (key: keyof typeof EXPORT_SHEETS, row: object, header = 'Status') => (exportColumnsOf(EXPORT_SHEETS[key]).find((c) => c.header.endsWith(header))?.value as (r: object) => unknown)(row);
     // Names too: an RFQ's item types, an adjustment's type and reason, as the current app's screens name them

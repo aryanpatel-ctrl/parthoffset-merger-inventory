@@ -379,6 +379,20 @@
       "when": 1793434245357,
       "tag": "0053_procure_earlier_quote_debit_charges",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1793444051878,
+      "tag": "0054_procure_decisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1793444053287,
+      "tag": "0055_procure_decisions_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

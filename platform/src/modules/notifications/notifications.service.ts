@@ -6,6 +6,7 @@ import { DomainError } from '../../core/domain-error';
 import { EventDispatcher, StoredEvent } from '../../core/events/event-dispatcher';
 import { Ctx } from '../../db/db.service';
 import { artworks, artworkVersions, documents, notifications, processSteps, processStepRounds, users } from '../../db/schema';
+import { poBuyerOf } from '../inventory/po.service';
 import { idOf } from '../masters/domain/fields';
 import { KINDS, NotificationRule, Recipient, RULES } from './domain/notification-rules';
 
@@ -60,6 +61,8 @@ export class NotificationsService {
       }
       return [];
     }
+    // A PO's buyer (the RFQ's sender when it came from one, else its maker); any other document's maker
+    if (to === 'po_buyer') return this.active(ctx, [await poBuyerOf(ctx, event.docId)]);
     const [d] = await ctx.tx.select({ createdBy: documents.createdBy }).from(documents).where(eq(documents.id, event.docId)).limit(1);
     return this.active(ctx, [d?.createdBy]);
   }

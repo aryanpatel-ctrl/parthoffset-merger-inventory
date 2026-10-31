@@ -9,7 +9,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, items, outboxEvents, poLines, purchaseOrders, suppliers } from '../../db/schema';
+import { companies, items, outboxEvents, poLines, purchaseOrders, rfqs, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
@@ -48,6 +48,18 @@ const ccOf = (value: unknown, own: (string | null)[]): string[] => {
 };
 /** The steps a PO can be held at (it keeps its step while held) */
 const HOLDABLE = ['draft', 'sent', 'partially_received'];
+
+/**
+ * The PO's buyer (owner decision 2026-10-31: who hears a supplier's WhatsApp reply about it): the buyer who sent its
+ * RFQ when it came from an RFQ through the quotation review, else whoever made it (a PO from an earlier quote: the
+ * buyer who made it), never the reviewer who pressed Send for PO. null: the PO is not found
+ */
+export const poBuyerOf = async (ctx: Ctx, poId: string): Promise<string | null> => {
+  const [po] = await ctx.tx.select({ source: purchaseOrders.source, createdBy: purchaseOrders.createdBy, rfqSentBy: rfqs.sentBy }).from(purchaseOrders)
+    .leftJoin(rfqs, eq(rfqs.id, purchaseOrders.rfqId)).where(eq(purchaseOrders.id, poId)).limit(1);
+  if (!po) return null;
+  return (po.source === 'rfq' ? po.rfqSentBy : null) ?? po.createdBy ?? null;
+};
 
 export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
 
@@ -123,17 +135,17 @@ export class PoService {
   }
 
   /**
-   * A draft PO for one MR line from an earlier quote (the current app's "Create PO from the earlier quotes"; called by
-   * EarlierQuotePoService): the quote's unit, rate, discount and GST (locked) and its RFQ's payment terms (locked), its
-   * charges for the part ordered; made from the quote in the document flow (quote → PO), its source old_quote with the
-   * quote and its number
+   * A draft PO for MR lines from an earlier quote, a PO line per MR line (the current app's "Create PO from the earlier
+   * quotes"; called by EarlierQuotePoService): the quote's unit, rate, discount and GST (locked) and its RFQ's payment
+   * terms (locked), its charges for the part ordered; made from the quote in the document flow (quote → PO), its source
+   * old_quote with the quote and its number
    */
   async createFromEarlierQuote(ctx: Ctx, input: {
     companyId: string; plantId: string; supplierId: string; rfqId: string; quoteId: string; quoteDocId: string; quoteNumber: string; reason: 'debit_note' | 'order_increase' | null;
     paymentTerms: string; isInterState: boolean; discountPercent: number; freightCharges: number; packingCharges: number; otherCharges: number; deliveryDate: string; remarks: string;
-    line: { itemId: string; mrLineId: string; rfqLineId: string; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number };
+    lines: { itemId: string; mrLineId: string; rfqLineId: string; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number }[];
   }) {
-    const money = calculateDocument({ items: [input.line], discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
+    const money = calculateDocument({ items: input.lines, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, from: { id: input.quoteDocId, relation: 'ordered_as' } });
     await ctx.tx.insert(purchaseOrders).values({
@@ -141,12 +153,11 @@ export class PoService {
       sourceQuoteId: input.quoteId, sourceRef: input.quoteNumber, sourceReason: input.reason, paymentTerms: input.paymentTerms, termsLocked: true, isInterState: input.isInterState,
       deliveryDate: input.deliveryDate, remarks: input.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
     });
-    const [m] = money.items;
-    await ctx.tx.insert(poLines).values({
-      tenantId: ctx.tenantId, poId: id, lineNo: 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
+    await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
+      tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
       quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
-    });
+    })));
     return id;
   }
 

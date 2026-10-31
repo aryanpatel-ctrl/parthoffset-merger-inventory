@@ -225,7 +225,7 @@ describe('a supplier\'s reply', () => {
     expect(await replyEvents()).toEqual([{ type: 'RFQ.whatsapp_reply', payload: expect.objectContaining({ number: rfq.number, supplierId: s.t.local, supplierName: 'Gujarat Board House', name: 'Ramesh Shah', from: NUMBER, messageId: 'wamid.in-1' }) }]);
   });
 
-  test('about the PO, when that went last: the PO\'s maker is told; a picture is told as [image]; a number never written to: nothing', async () => {
+  test('about the PO, when that went last: the PO\'s buyer (who sent its RFQ, not the reviewer who made it) is told; a picture is told as [image]; a number never written to: nothing', async () => {
     await s.sentRfq();
     const { po: draft } = await s.sentPo('local', { send: false });
     const po = await s.inT(async (ctx) => pos().send(ctx, draft.id, 'whatsapp', await s.who('nita')), 'nita');
@@ -233,10 +233,12 @@ describe('a supplier\'s reply', () => {
     mail.clear();
     await deliver(reply('', 'wamid.in-2', { type: 'image' }));
     await drain();
-    // The PO was made by the reviewer's Send for PO (the current app: the PO's createdBy)
-    expect(mail.sent.map((m) => [m.to, m.subject]).sort()).toEqual([[BUYING, `Gujarat Board House replied on WhatsApp about ${po.number}`], [KAVYA, `Gujarat Board House replied on WhatsApp about ${po.number}`]]);
-    expect(mail.to(KAVYA)[0].text).toContain(`Gujarat Board House (Ramesh Shah) wrote on WhatsApp about ${po.number}:\n\n"[image]"`);
-    expect((await inbox('kavya')).map((n) => [n.eventType, n.message])).toEqual([['PO.whatsapp_reply', `Gujarat Board House (Ramesh Shah) wrote on WhatsApp about ${po.number}: "[image]"`]]);
+    // The PO was made by the reviewer's Send for PO from Nita's RFQ: Nita, its buyer, is told (owner decision 2026-10-31),
+    // not the reviewer
+    expect(mail.sent.map((m) => [m.to, m.subject]).sort()).toEqual([[BUYING, `Gujarat Board House replied on WhatsApp about ${po.number}`], [NITA, `Gujarat Board House replied on WhatsApp about ${po.number}`]]);
+    expect(mail.to(NITA)[0].text).toContain(`Gujarat Board House (Ramesh Shah) wrote on WhatsApp about ${po.number}:\n\n"[image]"`);
+    expect((await inbox('nita')).map((n) => [n.eventType, n.message])).toEqual([['PO.whatsapp_reply', `Gujarat Board House (Ramesh Shah) wrote on WhatsApp about ${po.number}: "[image]"`]]);
+    expect(await inbox('kavya')).toEqual([]);
 
     mail.clear();
     await deliver(reply('Hello?', 'wamid.in-3', { from: '919000000001', name: 'Someone' }));

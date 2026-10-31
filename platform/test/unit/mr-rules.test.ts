@@ -4,8 +4,16 @@
  */
 import { describe, expect, test } from 'vitest';
 import {
-  allocate, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, lineFigures, mrOutcome, rejectionOpen, repeatedLine, specificationKey, stillToIssue,
+  allocate, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, lineFigures, mrOutcome, rejectionOpen, repeatedLine, specificationKey, stillToIssue, URGENCY_RANK, urgencyOf,
 } from '../../src/modules/inventory/domain/mr-rules';
+
+describe('urgency (the current app\'s urgencyLevel, owner decision 2026-10-31)', () => {
+  test('normal, high or critical (any case); none given: normal; critical first in the buying queue', () => {
+    expect([urgencyOf(undefined), urgencyOf(null), urgencyOf(''), urgencyOf('High'), urgencyOf(' critical '), urgencyOf('normal')]).toEqual(['normal', 'normal', 'normal', 'high', 'critical', 'normal']);
+    for (const bad of ['urgent', 'low', 3]) expect(() => urgencyOf(bad)).toThrow('The urgency is one of: normal, high, critical');
+    expect(Object.entries(URGENCY_RANK).sort((a, b) => a[1] - b[1]).map(([u]) => u)).toEqual(['critical', 'high', 'normal']);
+  });
+});
 
 describe('allocation', () => {
   test('oldest first, never more than each needs; the rest is free; nothing on hand → nothing reserved', () => {

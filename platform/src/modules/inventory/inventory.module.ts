@@ -18,6 +18,7 @@ import { QT, RFQ, RfqService } from './rfq.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
+import { QuoteExtensionService } from './quote-extension.service';
 import { EarlierQuotePoService } from './earlier-quote-po.service';
 import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
@@ -47,7 +48,7 @@ import { InventoryListsService } from './inventory-lists.service';
   controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService,
   ],
   exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })

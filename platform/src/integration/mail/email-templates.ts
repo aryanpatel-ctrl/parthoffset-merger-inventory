@@ -144,29 +144,33 @@ export const rfqDeadlineChanged = (x: Ctx, { rfq, previous, supplier, url, buyer
 /**
  * The RFQ takes quotes again after the quotation review sent it back (the current app's rfqRevisionReopened, "Quotation
  * Reopened"): open for revision until the RFQ's deadline, with the supplier's own live link; the reviewer's remark
- * stays internal
+ * stays internal. To a supplier that never quoted (owner decision 2026-10-31): "The RFQ is open again for your
+ * quotation" instead of "We have reopened your quotation"
  */
-export const rfqReopened = (x: Ctx, { rfq, supplier, url, buyer }: { rfq: RfqFacts; supplier: SupplierParty; url: string; buyer: L.Signer | null }): EmailContent => {
+export const rfqReopened = (x: Ctx, { rfq, supplier, url, buyer, quoted = true }: { rfq: RfqFacts; supplier: SupplierParty; url: string; buyer: L.Signer | null; quoted?: boolean }): EmailContent => {
   const c = x.company;
   const until = day(rfq.quoteDeadline, x.timeZone);
-  const subject = `${rfq.number}: your quotation is open for revision until ${until}`;
+  const subject = quoted ? `${rfq.number}: your quotation is open for revision until ${until}` : `${rfq.number}: the RFQ is open again for your quotation until ${until}`;
+  const said = quoted
+    ? (n: string) => `We have reopened your quotation for ${n}. You can submit a revised quotation (new rates or validity) until`
+    : (n: string) => `The RFQ ${n} is open again for your quotation. You can submit your quotation until`;
   const html = L.page({
     title: subject,
-    preheader: `Your quotation for ${rfq.number} is open for revision until ${until}`,
+    preheader: quoted ? `Your quotation for ${rfq.number} is open for revision until ${until}` : `${rfq.number} is open again for your quotation until ${until}`,
     company: c,
-    heading: 'Quotation Reopened',
+    heading: quoted ? 'Quotation Reopened' : 'RFQ Open Again',
     meta: [['RFQ No.', rfq.number], ['Date', day(new Date(), x.timeZone)]],
     footerNote: PERSONAL,
     body: [
       rfqParties(c, supplier),
-      L.facts([{ label: 'RFQ No.', value: rfq.number }, { label: 'Revise by', value: until, alert: true }]),
-      L.intro(supplier.name, `We have reopened your quotation for ${L.b(rfq.number)}. You can submit a revised quotation (new rates or validity) until the date shown above.`),
+      L.facts([{ label: 'RFQ No.', value: rfq.number }, { label: quoted ? 'Revise by' : 'Quote by', value: until, alert: true }]),
+      L.intro(supplier.name, `${said(L.b(rfq.number))} the date shown above.`),
       rfqItems(rfq.lines),
-      L.button(url, 'Revise My Quotation'),
+      L.button(url, quoted ? 'Revise My Quotation' : 'Submit My Quotation'),
       L.signOff({ buyer, company: c }),
     ].join(''),
   });
-  const text = `Dear ${supplier.name},\n\nWe have reopened your quotation for ${rfq.number}. You can submit a revised quotation (new rates or validity) until ${until}.\n\n${textItems(rfq.lines)}\n\nRevise it here: ${url}\n\n${c.name}`;
+  const text = `Dear ${supplier.name},\n\n${said(rfq.number)} ${until}.\n\n${textItems(rfq.lines)}\n\n${quoted ? 'Revise it here' : 'Quote here'}: ${url}\n\n${c.name}`;
   return { subject, html, text };
 };
 
@@ -193,13 +197,21 @@ export const rfqWithdrawn = (x: Ctx, { number, supplier, buyer }: { number: stri
   return { subject, html, text };
 };
 
-/** Internal alert to the buyer when a supplier submits, revises or declines */
-export const buyerResponseAlert = (x: Ctx, { number, supplierName, action, total, reason, quoteNumber }: { number: string; supplierName: string; action: 'submitted' | 'revised' | 'declined'; total?: number | null; reason?: string | null; quoteNumber?: string | null }): EmailContent => {
+/**
+ * Internal alert to the buyer when a supplier submits, revises or declines, or asks to extend its quotation's validity
+ * (the current app's alert, "extended the validity of its quotation"; on the platform the supplier asks and the buyer
+ * decides: validUntil the quotation's validity now, requestedUntil the date asked)
+ */
+export const buyerResponseAlert = (x: Ctx, { number, supplierName, action, total, reason, quoteNumber, validUntil = null, requestedUntil = null }: {
+  number: string; supplierName: string; action: 'submitted' | 'revised' | 'declined' | 'extension_requested'; total?: number | null; reason?: string | null; quoteNumber?: string | null;
+  validUntil?: string | null; requestedUntil?: string | null;
+}): EmailContent => {
   const c = x.company;
-  const what = action === 'declined' ? 'declined to quote' : action === 'revised' ? 'revised its quotation' : 'submitted a quotation';
+  const extension = action === 'extension_requested';
+  const what = action === 'declined' ? 'declined to quote' : action === 'revised' ? 'revised its quotation' : extension ? 'asked to extend the validity of its quotation' : 'submitted a quotation';
   const subject = `${supplierName} ${what} for ${number}`;
   const amount = total !== null && total !== undefined ? inr(total) : '';
-  const response = action === 'declined' ? 'Declined' : action === 'revised' ? 'Revised' : 'Submitted';
+  const response = action === 'declined' ? 'Declined' : action === 'revised' ? 'Revised' : extension ? 'Validity extension requested' : 'Submitted';
   const html = L.page({
     title: subject,
     preheader: `${subject}${amount ? ` - ${amount}` : ''}`,
@@ -215,13 +227,17 @@ export const buyerResponseAlert = (x: Ctx, { number, supplierName, action, total
         { label: 'Quotation', value: quoteNumber || '' },
         { label: 'Response', value: response, tone: action === 'declined' ? 'bad' : 'good' },
         { label: 'Quoted total', value: amount },
+        { label: 'Valid until', value: validUntil ? day(validUntil, x.timeZone) : '' },
+        { label: 'New date asked', value: requestedUntil ? day(requestedUntil, x.timeZone) : '' },
         { label: 'Reason', value: reason || '' },
       ]),
       amount ? L.note('Note', 'The quoted total includes GST and the charges entered by the supplier. Open the RFQ to compare it with the other quotations.') : '',
+      extension ? L.note('What to do', 'Open the RFQ and accept the extension (with this date or another) or refuse it. The quotation stays valid only until its present date unless you accept.') : '',
       L.closing('This is an internal notification generated by the purchase system.'),
     ].join(''),
   });
-  const text = `${supplierName} ${what} for ${number}.${amount ? `\nTotal: ${amount}` : ''}${reason ? `\nReason: ${reason}` : ''}\n\n${c.name}`;
+  const dates = extension ? `${quoteNumber ? `\nQuotation: ${quoteNumber}` : ''}${validUntil ? `\nValid until: ${day(validUntil, x.timeZone)}` : ''}${requestedUntil ? `\nNew date asked: ${day(requestedUntil, x.timeZone)}` : ''}` : '';
+  const text = `${supplierName} ${what} for ${number}.${amount ? `\nTotal: ${amount}` : ''}${dates}${reason ? `\nReason: ${reason}` : ''}\n\n${c.name}`;
   return { subject, html, text };
 };
 

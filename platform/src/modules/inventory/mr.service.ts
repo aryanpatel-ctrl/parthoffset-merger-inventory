@@ -8,14 +8,14 @@ import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
-import { approvalRequests, companies, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
-import { optionalText } from '../masters/domain/fields';
+import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
+import { idOf, optionalText } from '../masters/domain/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import {
   assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
-  ReviewDecision, reviewNote, stillToIssue,
+  ReviewDecision, reviewNote, stillToIssue, urgencyOf,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from './domain/posting-date';
@@ -45,6 +45,12 @@ export interface MrInput {
   purpose?: string | null;
   requiredBy?: string | null;
   remarks?: string | null;
+  /** The requesting department (a department of the users module), or none; the current screens' `department` too */
+  departmentId?: string | null;
+  department?: string | null;
+  /** normal (default) / high / critical; the current screens' `urgencyLevel` too */
+  urgency?: string | null;
+  urgencyLevel?: string | null;
   lines?: MrLineInput[];
 }
 
@@ -81,6 +87,29 @@ export class MrService {
       .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
     if (!p || p.status !== 1) throw new DomainError('Plant not found', 404);
     return p;
+  }
+
+  /**
+   * The requesting department given (`departmentId`, or the current screens' `department`): undefined when neither is
+   * given, null to have none; a new one must be an active department of the tenant (one the MR already has is kept as
+   * it is, even if made inactive since)
+   */
+  private async departmentOf(ctx: Ctx, input: MrInput, kept: string | null = null): Promise<string | null | undefined> {
+    const given = input.departmentId !== undefined ? input.departmentId : input.department;
+    if (given === undefined) return undefined;
+    if (given === null || given === '') return null;
+    const id = idOf(given, 'department');
+    if (id === kept) return id;
+    const [d] = await ctx.tx.select({ name: departments.name, status: departments.status }).from(departments).where(eq(departments.id, id)).limit(1);
+    if (!d) throw new DomainError('Department not found', 404);
+    if (d.status !== 1) throw new DomainError(`${d.name} is an inactive department`, 422);
+    return id;
+  }
+
+  /** The urgency given (`urgency`, or the current screens' `urgencyLevel`): undefined when neither is given */
+  private urgencyGiven(input: MrInput) {
+    const given = input.urgency !== undefined ? input.urgency : input.urgencyLevel;
+    return given === undefined ? undefined : urgencyOf(given);
   }
 
   /**
@@ -128,7 +157,11 @@ export class MrService {
     return category;
   }
 
-  async create(ctx: Ctx, input: MrInput, actor?: Principal) {
+  /**
+   * A new MR (a draft). `inherited`: the department of the MR it is made from (a re-order, an order increase), kept
+   * even when that department was made inactive since
+   */
+  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null } = {}) {
     const type = mrTypeOf(String(input.mrType || ''));
     const plant = await this.plant(ctx, input.plantId);
     if (actor) assertCan(actor, 'materialRequisition_create', { companyId: plant.companyId, plantId: plant.id }, 'raise an MR');
@@ -137,11 +170,13 @@ export class MrService {
     const lines = await this.lineValues(ctx, input.lines);
     await this.checkParents(ctx, type, lines);
     await this.checkJob(ctx, { stage: 'create', mrId: null, mrType: type, plantId: plant.id, jobDocId: input.jobDocId ?? null, lines });
+    const departmentId = (await this.departmentOf(ctx, input, inherited.departmentId ?? null)) ?? null;
+    const urgency = this.urgencyGiven(input) ?? 'normal';
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined });
     await ctx.tx.insert(materialRequisitions).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeCategory,
-      purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId,
+      purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId, departmentId, urgency,
     });
     await ctx.tx.insert(mrLines).values(lines.map(({ id: _given, ...l }) => ({ tenantId: ctx.tenantId, mrId: id, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
     return this.get(ctx, id);
@@ -161,8 +196,17 @@ export class MrService {
       const to = typeof next[field] === 'string' ? (next[field] as string).trim() || null : null;
       if (to !== mr[field]) changes.push({ field, from: mr[field], to });
     }
+    // The department and urgency: changed only when given (the department by its name in the change history)
+    const departmentId = await this.departmentOf(ctx, input, mr.departmentId);
+    const urgency = this.urgencyGiven(input);
+    if (departmentId !== undefined && departmentId !== mr.departmentId) {
+      const [to] = departmentId ? await ctx.tx.select({ name: departments.name }).from(departments).where(eq(departments.id, departmentId)) : [];
+      changes.push({ field: 'department', from: mr.departmentName, to: to?.name ?? null });
+    }
+    if (urgency !== undefined && urgency !== mr.urgency) changes.push({ field: 'urgency', from: mr.urgency, to: urgency });
     await ctx.tx.update(materialRequisitions).set({
-      purposeCategory, purpose: next.purpose?.trim() || null, requiredBy: next.requiredBy || null, remarks: next.remarks?.trim() || null, updatedAt: new Date(),
+      purposeCategory, purpose: next.purpose?.trim() || null, requiredBy: next.requiredBy || null, remarks: next.remarks?.trim() || null,
+      ...(departmentId !== undefined ? { departmentId } : {}), ...(urgency !== undefined ? { urgency } : {}), updatedAt: new Date(),
     }).where(eq(materialRequisitions.id, mrId));
     if (input.lines) {
       const lines = await this.lineValues(ctx, input.lines, new Map(mr.lines.map((l) => [l.id, { itemId: l.itemId, hsnCode: l.hsnCode }])));
@@ -384,8 +428,10 @@ export class MrService {
 
   async get(ctx: Ctx, mrId: string) {
     const doc = await this.docs.get(ctx, mrId);
-    const [head] = await ctx.tx.select().from(materialRequisitions).where(eq(materialRequisitions.id, mrId)).limit(1);
-    if (!head) throw new DomainError('MR not found', 404);
+    const [row] = await ctx.tx.select({ head: materialRequisitions, departmentName: departments.name }).from(materialRequisitions)
+      .leftJoin(departments, eq(departments.id, materialRequisitions.departmentId)).where(eq(materialRequisitions.id, mrId)).limit(1);
+    if (!row) throw new DomainError('MR not found', 404);
+    const { head } = row;
     const lines = await ctx.tx.select({ line: mrLines, itemCode: items.code, itemName: items.name, uom: items.stockUom })
       .from(mrLines).innerJoin(items, eq(items.id, mrLines.itemId)).where(eq(mrLines.mrId, mrId)).orderBy(asc(mrLines.lineNo));
     // Covered by re-order MRs: derived from their lines, never stored on this one
@@ -394,6 +440,7 @@ export class MrService {
     return {
       id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
+      departmentId: head.departmentId, departmentName: row.departmentName ?? null, urgency: head.urgency,
       // Rejected lines waiting for the requester to accept them (the current app's "partly rejected")
       rejectedOpen: lines.filter((l) => open(l.line)).length,
       lines: lines.map(({ line: l, itemCode, itemName, uom }) => {

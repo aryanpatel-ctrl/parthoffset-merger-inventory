@@ -11,34 +11,48 @@ import { debitNoteLines, debitNotes, items, suppliers } from '../../db/schema';
 export const DN = 'DN';
 /** The words of a debit note's charges line (owner decision 2026-10-31) */
 export const CHARGES_LINE = 'Freight and charges on rejected goods';
+/** The words of its unloading line (the current app's "Unloading / handling on rejected goods"; not on the PO) */
+export const HANDLING_LINE = 'Unloading / handling on rejected goods';
 /** Setting: the GST % of that line (the current app's debit_note_recovered_charges_gst_percent; 0 = not creditable) */
 export const CHARGES_GST = 'debit_note.charges_gst_percent';
 
 export interface DebitLine { returnLineId: string; poLineId: string; itemId: string; quantity: number; uom: string; unitValue: number; gstPercent: number }
-/** The PO's freight and other charges on the debited goods: on the debit note as its own line, or left out with why */
-export interface DebitCharges { amount: number; gstPercent: number; leftOutReason?: string | null }
+/**
+ * The PO's freight and other charges on the debited goods: on the debit note as its own line at `amount`, or left out
+ * with why. `proposed`: the share worked out from the PO (the amount when not said); `reason`: why `amount` differs
+ */
+export interface DebitCharges { amount: number; gstPercent: number; leftOutReason?: string | null; proposed?: number; reason?: string | null }
+/** The unloading / handling paid on the rejected goods, recovered on its own line */
+export interface DebitHandling { amount: number; gstPercent: number }
+const differ = (a: number, b: number) => Math.abs(a - b) >= 0.005;
 
 /**
  * Debit notes: raised only by a purchase return's debit-note decision (no manual debit notes), for the quantity the
  * PO line stopped waiting for, at the return lines' receipt values, and the PO's freight and other charges that belong
- * to those goods as their own line, "Freight and charges on rejected goods" (owner decision 2026-10-31; whoever raises
- * it may leave that line out, with the reason, kept with the amount it would have been). GST engine: IGST for another
- * state, CGST + SGST for ours. Amounts and the supplier's details are frozen when it is raised; it is recorded settled
- * once.
+ * to those goods as their own line, "Freight and charges on rejected goods" (owner decisions 2026-10-31: that share is
+ * the proposal; whoever raises it may charge another amount, with the reason when it differs, or leave the line out,
+ * with the reason, kept with the amount it would have been; and may add an "Unloading / handling on rejected goods"
+ * line, as the current app; both at setting debit_note.charges_gst_percent; each kept on the debit note and in its
+ * history). GST engine: IGST for another state, CGST + SGST for ours. Amounts and the supplier's details are frozen
+ * when it is raised; it is recorded settled once.
  */
 @Injectable()
 export class DebitNoteService {
   constructor(private readonly docs: DocumentService, private readonly audit: AuditService) {}
 
   /** Called by the purchase return (its decision), in its transaction */
-  async raise(ctx: Ctx, input: { returnId: string; companyId: string; plantId: string; poId: string; supplierId: string; isInterState: boolean; lines: DebitLine[]; charges?: DebitCharges | null }) {
+  async raise(ctx: Ctx, input: { returnId: string; companyId: string; plantId: string; poId: string; supplierId: string; isInterState: boolean; lines: DebitLine[]; charges?: DebitCharges | null; handling?: DebitHandling | null }) {
     if (!input.lines.length) throw new DomainError('A debit note needs at least one line', 422);
-    const due = input.charges && input.charges.amount > 0 ? input.charges : null;
-    const charged = due && !due.leftOutReason ? due : null;
-    const leftOut = due?.leftOutReason ? due : null;
+    const c = input.charges ?? null;
+    const proposed = c ? round2(c.proposed ?? c.amount) : null;
+    // Left out (with why): the amount it would have been, the proposal
+    const leftOut = c?.leftOutReason && (proposed ?? 0) > 0 ? { reason: c.leftOutReason, amount: proposed as number } : null;
+    const charged = c && !c.leftOutReason && c.amount > 0 ? { amount: round2(c.amount), gstPercent: c.gstPercent } : null;
+    const handling = input.handling && input.handling.amount > 0 ? { amount: round2(input.handling.amount), gstPercent: input.handling.gstPercent } : null;
+    const extra = [...(charged ? [{ ...charged, description: CHARGES_LINE }] : []), ...(handling ? [{ ...handling, description: HANDLING_LINE }] : [])];
     const money = priceTaxableLines([
       ...input.lines.map((l) => ({ amount: round2(l.quantity * l.unitValue), gstPercent: l.gstPercent })),
-      ...(charged ? [{ amount: charged.amount, gstPercent: charged.gstPercent }] : []),
+      ...extra.map((x) => ({ amount: x.amount, gstPercent: x.gstPercent })),
     ], { isInterState: input.isInterState });
     const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId));
     const id = randomUUID();
@@ -48,7 +62,8 @@ export class DebitNoteService {
       isInterState: input.isInterState, taxableAmount: String(money.subtotal), cgstAmount: String(money.cgstAmount), sgstAmount: String(money.sgstAmount),
       igstAmount: String(money.igstAmount), totalAmount: String(money.totalAmount),
       supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
-      chargesLeftOutReason: leftOut?.leftOutReason ?? null, chargesLeftOutAmount: leftOut ? String(leftOut.amount) : null,
+      chargesLeftOutReason: leftOut?.reason ?? null, chargesLeftOutAmount: leftOut ? String(leftOut.amount) : null,
+      chargesProposed: proposed === null ? null : String(proposed), chargesReason: c?.reason ?? null,
       createdBy: ctx.userId,
     });
     const priced = (i: number) => ({
@@ -60,14 +75,20 @@ export class DebitNoteService {
         tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, kind: 'goods', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId,
         quantity: String(l.quantity), uom: l.uom, unitValue: String(l.unitValue), ...priced(i),
       })),
-      ...(charged ? [{
-        tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + 1, kind: 'charges', description: CHARGES_LINE, quantity: '1', uom: null,
-        unitValue: String(charged.amount), ...priced(input.lines.length),
-      }] : []),
+      ...extra.map((x, i) => ({
+        tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + 1 + i, kind: 'charges', description: x.description, quantity: '1', uom: null,
+        unitValue: String(x.amount), ...priced(input.lines.length + i),
+      })),
     ]);
-    // Left out by whoever raised it: the reason and the amount, in the debit note's change documents too
+    // Left out, or charged at another amount than the proposal, by whoever raised it: the reason and the amounts, in
+    // the debit note's change documents too; the unloading added likewise
     if (leftOut) {
-      await this.audit.record(ctx, { docType: DN, docId: id, action: 'update', changes: [{ field: 'freight and charges on rejected goods', from: leftOut.amount, to: 'left out' }], reason: leftOut.leftOutReason ?? null });
+      await this.audit.record(ctx, { docType: DN, docId: id, action: 'update', changes: [{ field: 'freight and charges on rejected goods', from: leftOut.amount, to: 'left out' }], reason: leftOut.reason });
+    } else if (c && proposed !== null && differ(charged?.amount ?? 0, proposed)) {
+      await this.audit.record(ctx, { docType: DN, docId: id, action: 'update', changes: [{ field: 'freight and charges on rejected goods', from: proposed, to: charged?.amount ?? 0 }], reason: c.reason ?? null });
+    }
+    if (handling) {
+      await this.audit.record(ctx, { docType: DN, docId: id, action: 'update', changes: [{ field: 'unloading / handling on rejected goods', from: null, to: handling.amount }] });
     }
     return { id, number: registered.label };
   }
@@ -102,6 +123,14 @@ export class DebitNoteService {
       goodsAmount: round2(lines.filter((l) => l.kind === 'goods').reduce((t, l) => t + l.taxableAmount, 0)),
       chargesAmount: round2(lines.filter((l) => l.kind === 'charges').reduce((t, l) => t + l.taxableAmount, 0)),
       chargesLeftOut: h.chargesLeftOutReason ? { reason: h.chargesLeftOutReason, amount: Number(h.chargesLeftOutAmount) } : null,
+      // Its charge lines: the freight and charges (the proposal worked out from the PO, what was charged, why it
+      // differs) and the unloading / handling
+      charges: {
+        proposed: h.chargesProposed === null ? null : Number(h.chargesProposed),
+        freight: round2(lines.filter((l) => l.kind === 'charges' && l.itemName === CHARGES_LINE).reduce((t, l) => t + l.taxableAmount, 0)),
+        handling: round2(lines.filter((l) => l.kind === 'charges' && l.itemName === HANDLING_LINE).reduce((t, l) => t + l.taxableAmount, 0)),
+        reason: h.chargesReason,
+      },
       supplierSnapshot: h.supplierSnapshot as Record<string, unknown>, settledAt: h.settledAt, settledBy: h.settledBy,
       settlementReference: h.settlementReference, settlementRemarks: h.settlementRemarks, createdBy: h.createdBy,
       lines,

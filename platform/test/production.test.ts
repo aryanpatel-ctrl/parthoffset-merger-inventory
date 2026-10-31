@@ -419,21 +419,28 @@ describe('Job Cards', () => {
     // It asks the grown card's paper sheets
     expect(made.mr.lines[0].quantity).toBe(grown.card.paperSheets);
     const other = await cardFor(await order({ productId: t.product2, paperTypeId: t.paperType }));
-    const typed = await inT(async (ctx) => cards().raiseMr(ctx, await who('admin'), other.card.id, { remarks: 'for the night shift' }));
-    expect(typed.mr.remarks).toBe('for the night shift');
+    // The header the current form gives: remarks, the requesting department and the urgency (owner decision 2026-10-31)
+    const [{ id: printing }] = (await owner.query(`insert into departments (tenant_id, name) values ($1, 'Printing') returning id`, [t.tenantId])).rows;
+    const typed = await http().post(`/admin/job-cards/${other.card.id}/material-requisition`).set({ Authorization: `Bearer ${t.users.admin.token}` }).send({ remarks: 'for the night shift', department: printing, urgencyLevel: 'critical' });
+    expect(typed.body.data.mr).toMatchObject({ remarks: 'for the night shift', departmentId: printing, departmentName: 'Printing', urgency: 'critical' });
+    expect(made.mr).toMatchObject({ departmentId: null, urgency: 'normal' });
   });
 
   test('the order increase: the card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper (inside the limit), cancelling it takes the increase back', async () => {
     const a = await order();
     const { card } = await cardFor(a);
-    const { mr: main } = await raiseMr(card.id);
+    const [{ id: printing }] = (await owner.query(`insert into departments (tenant_id, name) values ($1, 'Printing') returning id`, [t.tenantId])).rows;
+    const { mr: main } = await inT(async (ctx) => cards().raiseMr(ctx, await who('admin'), card.id, { departmentId: printing, urgency: 'high' }));
     await inT((ctx) => mrs().submit(ctx, main.id));
+    // The department may be made inactive meanwhile: the increase MR still takes the main MR's
+    await owner.query(`update departments set status = 0 where id = $1`, [printing]);
     expect(await refusal(inT((ctx) => cards().orderIncrease(ctx, undefined, card.id)))).toBe(`${a.order.number} has 10000; ${card.number} was made for 10000: nothing to add`);
     await inT((ctx) => flow().updateQuantity(ctx, a.sob.id, { quantity: 16000, reason: 'client increased the order' }));
     const grown = await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), card.id));
     // 6,000 more at 4 UPS → +1,500 sheets: 4,000; (4,000 + 100) ÷ 2 = 2,050 paper sheets (+750)
     expect([grown.card.sheetQuantity, grown.card.paperSheets, grown.card.rows[0].orderQuantity, grown.card.rows[0].productionQty, grown.extraSheets, grown.extraPaper]).toEqual([4000, 2050, 16000, 16000, 1500, 750]);
-    expect(grown.mr).toMatchObject({ mrType: 'supplementary', status: 'draft', jobDocId: card.id });
+    // For the main MR's department, at normal urgency (the current app's order increase MR)
+    expect(grown.mr).toMatchObject({ mrType: 'supplementary', status: 'draft', jobDocId: card.id, departmentId: printing, departmentName: 'Printing', urgency: 'normal' });
     expect(grown.mr?.lines.map((l) => [l.itemId, l.quantity])).toEqual([[t.paper, 750]]);
     // The increase MR counts in the card's paper: 1,300 + 750 = 2,050; asking more is refused
     const increaseMr = grown.mr as NonNullable<typeof grown.mr>;

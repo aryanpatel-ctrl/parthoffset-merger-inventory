@@ -69,6 +69,25 @@ describe('the RFQ emails (the current app\'s wording)', () => {
     expect(m.html).not.toContain('REASON');
   });
 
+  test('reopened to a supplier that never quoted (owner decision 2026-10-31): "The RFQ is open again for your quotation", not "We have reopened your quotation"', () => {
+    const m = T.rfqReopened(x, { rfq, supplier, url: URL, buyer: nita, quoted: false });
+    expect(m.subject).toBe('RFQ-2026-0007: the RFQ is open again for your quotation until 09 Nov 2026');
+    expect(m.text).toBe(`Dear Shree Paper Mart,\n\nThe RFQ RFQ-2026-0007 is open again for your quotation. You can submit your quotation until 09 Nov 2026.\n\n1. Art Card - 300 GSM - ITC: 3,000 Sheets\n\nQuote here: ${URL}\n\nAcme Cartons`);
+    for (const piece of ['RFQ OPEN AGAIN', 'QUOTE BY', 'Submit My Quotation', 'Art Card - 300 GSM - ITC', `href="${URL}"`]) expect(m.html).toContain(piece);
+    expect(m.html + m.text).not.toContain('reopened your quotation');
+  });
+
+  test('a supplier asks to extend its quotation\'s validity: the buyer\'s alert in the current app\'s words, with the dates and why', () => {
+    const m = T.buyerResponseAlert(x, { number: 'RFQ-2026-0007', supplierName: 'Shree Paper Mart', action: 'extension_requested', quoteNumber: 'QT-2026-0004', validUntil: '2026-11-20', requestedUntil: '2026-12-15', reason: 'Mill rates hold' });
+    expect(m.subject).toBe('Shree Paper Mart asked to extend the validity of its quotation for RFQ-2026-0007');
+    expect(m.text).toBe('Shree Paper Mart asked to extend the validity of its quotation for RFQ-2026-0007.\nQuotation: QT-2026-0004\nValid until: 20 Nov 2026\nNew date asked: 15 Dec 2026\nReason: Mill rates hold\n\nAcme Cartons');
+    for (const piece of ['SUPPLIER RESPONSE', 'Validity extension requested', 'QT-2026-0004', '20 Nov 2026', '15 Dec 2026', 'Mill rates hold', 'WHAT TO DO']) expect(m.html).toContain(piece);
+    // A quote's alert is unchanged
+    const quoted = T.buyerResponseAlert(x, { number: 'RFQ-2026-0007', supplierName: 'Shree Paper Mart', action: 'submitted', total: 1000, quoteNumber: 'QT-2026-0004' });
+    expect(quoted.text).toBe('Shree Paper Mart submitted a quotation for RFQ-2026-0007.\nTotal: ₹1,000.00\n\nAcme Cartons');
+    expect(quoted.html).not.toContain('WHAT TO DO');
+  });
+
   test('a supplier\'s WhatsApp reply to the buyer: its words quoted, on the letterhead, internal', () => {
     const m = T.whatsappReplyAlert(x, { number: 'PO-2026-0003', supplierName: 'Gujarat Board House', name: 'Ramesh', text: 'Truck leaves <today>' });
     expect(m.subject).toBe('Gujarat Board House replied on WhatsApp about PO-2026-0003');

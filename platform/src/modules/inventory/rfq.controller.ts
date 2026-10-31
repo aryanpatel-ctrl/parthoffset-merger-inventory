@@ -8,8 +8,9 @@ import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, Public, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../reports/report-scope';
-import { InventoryListsService, RfqListQuery } from './inventory-lists.service';
-import { LinkQuoteInput } from './domain/quote-rules';
+import { InventoryListsService, RfqListQuery, WaitingListQuery } from './inventory-lists.service';
+import { ExtensionAsk, LinkQuoteInput } from './domain/quote-rules';
+import { EXTENSION_RIGHT, QuoteExtensionService } from './quote-extension.service';
 import { QuotationReviewService } from './quotation-review.service';
 import { QuoteInput, RfqInput, RfqService } from './rfq.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
@@ -28,6 +29,7 @@ export class RfqController {
     private readonly rfqs: RfqService,
     private readonly reviews: QuotationReviewService,
     private readonly lists: InventoryListsService,
+    private readonly extensions: QuoteExtensionService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -74,6 +76,33 @@ export class RfqController {
   }
 
   /**
+   * The approved MR lines waiting to be bought (SAP: open purchase requisitions; the current RFQ list's "Waiting to buy"
+   * rows), one per MR line, the buyers' (the same rights as the earlier quotes): ?itemId, itemType, supplierId (supplier
+   * history: the item bought from or quoted by it before), mrId, mrType, jobDocId (jobCardId), urgency, departmentId,
+   * plantId, companyId, fromDate / toDate (sent for RFQ on), q, page, limit
+   */
+  @Get('waiting-to-buy')
+  @RequirePermission(EARLIER_QUOTE_READERS)
+  async waitingToBuy(@Auth() who: Principal, @Query() query: WaitingListQuery) {
+    return ok('Waiting to buy', await readFor(this.db, who, (ctx) => this.lists.waitingToBuy(ctx, query, scopeOfAny(who, EARLIER_QUOTE_READERS), pagingOf(query))));
+  }
+
+  /** Its counts for the same filters: lines, MRs, items, overdue (needed before today), per urgency and item type */
+  @Get('waiting-to-buy/counts')
+  @RequirePermission(EARLIER_QUOTE_READERS)
+  async waitingToBuyCounts(@Auth() who: Principal, @Query() query: WaitingListQuery) {
+    return ok('Waiting to buy', await readFor(this.db, who, (ctx) => this.lists.waitingToBuyCounts(ctx, query, scopeOfAny(who, EARLIER_QUOTE_READERS))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('waiting-to-buy/export')
+  @RequirePermission(EARLIER_QUOTE_READERS)
+  async waitingToBuyExport(@Auth() who: Principal, @Query() query: WaitingListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.waitingToBuy(ctx, query, scopeOfAny(who, EARLIER_QUOTE_READERS), EXPORT_PAGING));
+    await sendListExport(res, 'waitingToBuy', page.data);
+  }
+
+  /**
    * An MR line's earlier quotes that still hold, for buying it again without a new RFQ (after its PO was cancelled, a
    * re-order after a debit note, an order increase): POST /admin/purchase-orders/from-earlier-quote makes the PO
    */
@@ -83,10 +112,28 @@ export class RfqController {
     return ok('Earlier quotes', await this.run(who, (ctx) => this.rfqs.earlierQuotes(ctx, mrLineId, who)));
   }
 
+  /** The RFQ, with its suppliers' requests to extend their quotes' validity (extensionRequests) */
   @Get(':id')
   @RequirePermission('rfq_read')
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('RFQ', await this.run(who, (ctx) => this.owned(ctx, who, id, 'rfq_read')));
+    return ok('RFQ', await this.run(who, async (ctx) => ({ ...(await this.owned(ctx, who, id, 'rfq_read')), extensionRequests: await this.extensions.ofRfq(ctx, id) })));
+  }
+
+  /**
+   * A supplier's request to extend its quote's validity, accepted: the quote is valid until the date asked, or the one
+   * given (validUntil); a note. The buyers who record quotes (rfq_quote, the current app's right for it)
+   */
+  @Post(':id/extension-requests/:requestId/accept')
+  @RequirePermission(EXTENSION_RIGHT)
+  async acceptExtension(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('requestId', ParseUUIDPipe) requestId: string, @Body() body: { validUntil?: string; note?: string }) {
+    return ok('Quote validity extended', await this.run(who, async (ctx) => ({ ...(await this.extensions.accept(ctx, who, id, requestId, body || {})), extensionRequests: await this.extensions.ofRfq(ctx, id) })));
+  }
+
+  /** Refused with the reason: the quote keeps its validity */
+  @Post(':id/extension-requests/:requestId/refuse')
+  @RequirePermission(EXTENSION_RIGHT)
+  async refuseExtension(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('requestId', ParseUUIDPipe) requestId: string, @Body() body: { reason?: string }) {
+    return ok('Extension refused', await this.run(who, async (ctx) => ({ ...(await this.extensions.refuse(ctx, who, id, requestId, body || {})), extensionRequests: await this.extensions.ofRfq(ctx, id) })));
   }
 
   @Get(':id/comparison')
@@ -200,5 +247,13 @@ export class PublicSupplierQuoteController {
   @HttpCode(200)
   async decline(@Param('company') company: string, @Param('token') token: string, @Body() body: { reason?: unknown; contactName?: unknown }) {
     return ok('Thank you for letting us know', await this.pages.decline(company, token, body || {}));
+  }
+
+  /** The supplier asks for its quote to stay valid longer: { validUntil, reason, contactName? }; the buyer decides */
+  @Public()
+  @Post(':company/:token/extension-request')
+  @HttpCode(200)
+  async requestExtension(@Param('company') company: string, @Param('token') token: string, @Body() body: ExtensionAsk) {
+    return ok('Thank you: your request to extend the validity has been sent to the buyer', await this.pages.requestExtension(company, token, body || {}));
   }
 }

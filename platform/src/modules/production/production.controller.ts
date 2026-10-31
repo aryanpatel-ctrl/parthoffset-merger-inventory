@@ -195,11 +195,16 @@ export class JobCardController extends Base {
     return ok('Job Card revoked', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_delete`); return this.cards.revoke(ctx, id, body?.reason); }));
   }
 
-  /** Its MR (draft): the card's paper sheets and 1 Kg per ink; the MR right is checked for the card's plant */
+  /**
+   * Its MR (draft): the card's paper sheets and 1 Kg per ink; the MR right is checked for the card's plant. The header
+   * the current form gives: required by, remarks, the requesting department and the urgency (departmentId / department,
+   * urgency / urgencyLevel)
+   */
   @Post(':id/material-requisition')
   @RequirePermission('materialRequisition_create')
-  async raiseMr(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { requiredBy?: string | null; remarks?: string | null }) {
-    const made = await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.raiseMr(ctx, who, id, body || {}); });
+  async raiseMr(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { requiredBy?: string | null; remarks?: string | null; departmentId?: string | null; department?: string | null; urgency?: string | null; urgencyLevel?: string | null }) {
+    const input = { requiredBy: body?.requiredBy, remarks: body?.remarks, departmentId: body?.departmentId !== undefined ? body.departmentId : body?.department, urgency: body?.urgency !== undefined ? body.urgency : body?.urgencyLevel };
+    const made = await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.raiseMr(ctx, who, id, input); });
     return ok(made.skipped.length ? `MR saved as draft; not asked: ${made.skipped.join('; ')}` : 'MR saved as draft', made);
   }
 

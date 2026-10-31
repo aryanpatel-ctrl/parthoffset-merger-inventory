@@ -4,7 +4,35 @@
  * and the complete / lowest flags.
  */
 import { describe, expect, test } from 'vitest';
-import { addDays, checkLinkDecline, checkLinkQuote, isComplete, linkExpiry, linkUsable, lowestQuotes, pageState, quoteLanded, quoteLinkPathOf, rankOffers } from '../../src/modules/inventory/domain/quote-rules';
+import {
+  addDays, checkExtensionAsk, checkLinkDecline, checkLinkQuote, checkNewValidity, isComplete, linkExpiry, linkOpensClosed, linkUsable, lowestQuotes, pageState, quoteLanded, quoteLinkPathOf, rankOffers,
+} from '../../src/modules/inventory/domain/quote-rules';
+
+describe('a quote\'s validity extension (owner decision 2026-10-31)', () => {
+  test('asked with a real date, today or later, after the validity, a year at most, and why; the name is optional', () => {
+    expect(checkExtensionAsk({ validUntil: ' 2026-12-15 ', reason: ' Mill rates hold ', contactName: ' Ramesh ' }, '2026-11-20', '2026-11-01')).toEqual({ validUntil: '2026-12-15', reason: 'Mill rates hold', contactName: 'Ramesh' });
+    expect(() => checkExtensionAsk({ validUntil: '2026-12-15', reason: 'ok' }, '2026-11-20', '2026-11-01')).toThrow('Please give a short reason (at least 5 characters)');
+    expect(() => checkExtensionAsk({ validUntil: '2026-12-15' }, '2026-11-20', '2026-11-01')).toThrow('Please give a short reason (at least 5 characters)');
+    expect(() => checkExtensionAsk({ validUntil: '2026-12-15', reason: 'x'.repeat(501) }, '2026-11-20', '2026-11-01')).toThrow('The reason is at most 500 characters');
+    expect(checkNewValidity('2026-11-01', '2026-10-20', '2026-11-01')).toBe('2026-11-01');
+    expect(checkNewValidity('2027-11-01', '2026-11-20', '2026-11-01')).toBe('2027-11-01');
+    expect(() => checkNewValidity('2027-11-02', '2026-11-20', '2026-11-01')).toThrow('A quotation can be extended by at most one year.');
+    expect(() => checkNewValidity('2026-11-20', '2026-11-20', '2026-11-01')).toThrow('The new date must be after the current validity (2026-11-20).');
+    expect(() => checkNewValidity('2026-10-31', '2026-10-20', '2026-11-01')).toThrow('The new validity date must be today or later.');
+    for (const bad of ['2026-02-30', '15-12-2026', '', null, 20261215]) expect(() => checkNewValidity(bad, '2026-11-20', '2026-11-01')).toThrow('Give the new validity date (like 2026-11-30)');
+  });
+
+  test('a link the RFQ\'s close stopped still opens the page (read-only, to ask) while unexpired, its supplier asked and with a quote; never cancelled, withdrawn or replaced', () => {
+    const now = new Date('2026-11-01T10:00:00Z');
+    const closed = { revokedReason: 'closed', expiresAt: new Date('2026-12-01T00:00:00Z') };
+    expect(linkOpensClosed(closed, 'closed', 'invited', true, now)).toBe(true);
+    expect(linkOpensClosed(closed, 'closed', 'invited', false, now)).toBe(false);
+    expect(linkOpensClosed(closed, 'closed', 'withdrawn', true, now)).toBe(false);
+    expect(linkOpensClosed({ ...closed, expiresAt: new Date('2026-11-01T09:00:00Z') }, 'closed', 'invited', true, now)).toBe(false);
+    for (const reason of ['cancelled', 'withdrawn', 'replaced', null]) expect(linkOpensClosed({ ...closed, revokedReason: reason }, 'closed', 'invited', true, now)).toBe(false);
+    for (const status of ['sent', 'sent_for_review', 'cancelled']) expect(linkOpensClosed(closed, status, 'invited', true, now)).toBe(false);
+  });
+});
 
 describe('quote links', () => {
   test('the page path carries the company and the token; the link works until the end of the deadline day + grace, in the company\'s time zone', () => {

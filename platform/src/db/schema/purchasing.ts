@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { tenants } from './core';
+import { departments, tenants } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
 import { companies, plants } from './org';
@@ -29,6 +29,10 @@ export const materialRequisitions = pgTable('material_requisitions', {
   requiredBy: date('required_by'),
   remarks: text('remarks'),
   requestedBy: uuid('requested_by'),
+  // The requesting department (the users module's departments; the current app's department) and how urgent it is
+  // (the current app's urgencyLevel: normal / high / critical)
+  departmentId: uuid('department_id'),
+  urgency: text('urgency').notNull().default('normal'),
   // When it last went for review
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -42,6 +46,9 @@ export const materialRequisitions = pgTable('material_requisitions', {
   foreignKey({ name: 'material_requisitions_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'material_requisitions_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'material_requisitions_job_fk', columns: [t.tenantId, t.jobDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'material_requisitions_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+  check('material_requisitions_urgency', sql`${t.urgency} in ('normal', 'high', 'critical')`),
+  index('material_requisitions_department').on(t.tenantId, t.departmentId),
 ]);
 
 /**
@@ -271,6 +278,47 @@ export const quoteLines = pgTable('quote_lines', {
   uniqueIndex('quote_lines_line').on(t.quoteId, t.rfqLineId),
   foreignKey({ name: 'quote_lines_quote_fk', columns: [t.tenantId, t.quoteId], foreignColumns: [quotes.tenantId, quotes.id] }).onDelete('cascade'),
   foreignKey({ name: 'quote_lines_rfq_line_fk', columns: [t.tenantId, t.rfqLineId], foreignColumns: [rfqLines.tenantId, rfqLines.id] }),
+]);
+
+/**
+ * A supplier's request to keep its quote valid for longer (owner decision 2026-10-31; SAP: the quotation's binding
+ * period changed only by the buyer): asked on the supplier's quote page with the new date and why, decided by the
+ * buyer (accepted with a date, or refused with the reason). Only an accepted request changes the quote's validity
+ * (quotes.valid_until of its current revision, in the quote's change documents). One open request per quote
+ */
+export const quoteExtensionRequests = pgTable('quote_extension_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rfqId: uuid('rfq_id').notNull(),
+  // The quote document (QT): its revisions keep it
+  quoteDocId: uuid('quote_doc_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  // The link it came through, and who at the supplier asked (as they typed it)
+  linkId: uuid('link_id'),
+  contactName: text('contact_name'),
+  // The quote's validity when it was asked, the date asked for, and why
+  validUntil: date('valid_until').notNull(),
+  requestedUntil: date('requested_until').notNull(),
+  reason: text('reason').notNull(),
+  // pending / accepted / refused
+  status: text('status').notNull().default('pending'),
+  // The buyer's decision: the date accepted (the one asked, or another), or the reason for refusing; a note
+  decidedUntil: date('decided_until'),
+  decisionNote: text('decision_note'),
+  decidedBy: uuid('decided_by'),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('quote_extension_requests_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('quote_extension_requests_one_open').on(t.quoteDocId).where(sql`${t.status} = 'pending'`),
+  index('quote_extension_requests_rfq').on(t.tenantId, t.rfqId),
+  check('quote_extension_requests_status', sql`${t.status} in ('pending', 'accepted', 'refused')`),
+  check('quote_extension_requests_decision', sql`(${t.status} = 'pending' and ${t.decidedAt} is null) or (${t.status} = 'accepted' and ${t.decidedUntil} is not null and ${t.decidedAt} is not null)
+    or (${t.status} = 'refused' and ${t.decisionNote} is not null and ${t.decidedAt} is not null)`),
+  foreignKey({ name: 'quote_extension_requests_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }).onDelete('cascade'),
+  foreignKey({ name: 'quote_extension_requests_doc_fk', columns: [t.tenantId, t.quoteDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'quote_extension_requests_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'quote_extension_requests_link_fk', columns: [t.tenantId, t.linkId], foreignColumns: [rfqSupplierLinks.tenantId, rfqSupplierLinks.id] }),
 ]);
 
 /**

@@ -23,6 +23,16 @@ move, and the list is shown to the owner before it is applied.
   receipt), stored as the line's age (`stock_movements.aged_from`). Otherwise every lot would age from go-live
   (2026-10-31, round 2 question 17).
 
+## Material requisitions
+
+- Each MR keeps its requesting department and its urgency (2026-10-31): the current app's `department` (a Department
+  master record) becomes `department_id`, the moved department of that record; an MR with only the older text
+  `requestingDepartment` (pre-press, printing, post-press, packing, production, store, other, or an id) takes the moved
+  department of that name (spaces, hyphens and case aside) or of that id. An MR whose department can't be found that
+  way stops the script and is named (the owner adds the department, e.g. "Production" for the Job Card MRs, or says
+  which one it is); an MR with neither keeps none. `urgencyLevel` (normal, high, critical) becomes `urgency` as it
+  is; none: normal.
+
 ## Clients
 
 - A client without a GSTIN (unregistered) takes its GST state code from the state of its billing address: the office

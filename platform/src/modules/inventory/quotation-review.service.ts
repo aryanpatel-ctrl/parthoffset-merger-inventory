@@ -26,6 +26,15 @@ export const QR_READERS = ['quotationReview_read', REVIEW];
 type Comparison = Awaited<ReturnType<RfqService['comparison']>>;
 
 /**
+ * Every line of the review has its choice: each line some supplier quoted has a supplier chosen (one or split), and
+ * at least one is chosen
+ */
+export const selectedAll = (lines: { rfqLineId: string; offers: unknown[] }[], awarded: string[]): boolean => {
+  const chosen = new Set(awarded);
+  return chosen.size > 0 && lines.every((l) => !l.offers.length || chosen.has(l.rfqLineId));
+};
+
+/**
  * Quotation review (comparative statement), as agreed 2026-10-25: the buyer's last RFQ step sends the quotes here;
  * the reviewer (a right of its own; not the person who sent it, unless they hold its "_own" right) chooses the
  * supplier of each line, one or split by quantity, on the comparison as it was sent (frozen), then sends for PO: one
@@ -174,8 +183,9 @@ export class QuotationReviewService {
   }
 
   /**
-   * Back to the buyer with the reviewer's remark: the RFQ takes quotes again (its suppliers still asked are told, unless
-   * notifySuppliers is false); this review is done
+   * Back to the buyer with the remark: the RFQ takes quotes again; whoever sends it back chooses whether its suppliers
+   * still asked are told (notifySuppliers, default true: "Quotation Reopened", or "open again" to one that never
+   * quoted); this review is done. Answers the review and who was told (suppliersTold, notToldReason)
    */
   async sendBack(ctx: Ctx, actor: Principal, reviewId: string, remark: string, options: { notifySuppliers?: unknown } = {}) {
     const review = await this.pending(ctx, actor, reviewId);
@@ -187,8 +197,8 @@ export class QuotationReviewService {
       sentBackBy: actor.userId, remark: remark.trim(),
     });
     await ctx.tx.delete(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
-    await this.rfqs.reopen(ctx, review.rfqId, remark, options);
-    return this.get(ctx, reviewId);
+    const { notice } = await this.rfqs.reopen(ctx, review.rfqId, remark, options);
+    return { ...(await this.get(ctx, reviewId)), ...notice };
   }
 
   /**
@@ -212,11 +222,15 @@ export class QuotationReviewService {
     const awards = (await ctx.tx.select({ a: reviewAwards }).from(reviewAwards).innerJoin(rfqLines, eq(rfqLines.id, reviewAwards.rfqLineId))
       .where(eq(reviewAwards.reviewId, reviewId)).orderBy(asc(rfqLines.lineNo), asc(reviewAwards.awardedAt), asc(reviewAwards.id))).map((r) => r.a);
     const earlier = await ctx.tx.select().from(quotationReviewVersions).where(eq(quotationReviewVersions.reviewId, reviewId)).orderBy(asc(quotationReviewVersions.version));
+    const comparison = h.comparison as Comparison;
     return {
       id: h.id, number: doc.label, status: doc.status, version: h.version, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentAt: h.createdAt, sentForPoAt: h.sentForPoAt,
       earlierVersions: earlier.map((v) => ({ version: v.version, sentBy: v.sentBy, sentAt: v.sentAt, sentBackBy: v.sentBackBy, sentBackAt: v.sentBackAt, remark: v.remark, awards: v.awards as { rfqLineId: string; supplierId: string; quantity: number }[], comparison: v.comparison as Comparison })),
-      comparison: h.comparison as Comparison,
+      comparison,
       awards: awards.map((a) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy })),
+      // Every line has its choice (owner decision 2026-10-31; a line nobody quoted has none to make): the review stays
+      // pending until Send for PO, which closes the RFQ
+      selected: selectedAll(comparison.lines, awards.map((a) => a.rfqLineId)),
     };
   }
 }

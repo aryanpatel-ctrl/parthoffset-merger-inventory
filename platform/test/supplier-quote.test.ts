@@ -126,7 +126,7 @@ describe('quote links', () => {
     expect(await refusal(s.inT(async (ctx) => rfqs().resendLink(ctx, rfq.id, s.t.local, await s.who('nita')), 'nita'))).toBe('That supplier is not asked on this RFQ');
   });
 
-  test('links stop while the RFQ is in quotation review (and work again when it is sent back), and for good when it is closed or cancelled', async () => {
+  test('links stop while the RFQ is in quotation review (and work again when it is sent back), and for good when it is cancelled; closed, only a supplier with a quote there still opens its page, read-only', async () => {
     const { rfq, links } = await s.sentRfq();
     const [paper] = rfq.lines;
     const local = linkOf(links, s.t.local);
@@ -139,8 +139,14 @@ describe('quote links', () => {
     await s.inT(async (ctx) => reviews().award(ctx, await s.who('kavya'), review.id, paper.id, [{ supplierId: s.t.mumbai }]), 'kavya');
     await s.inT(async (ctx) => reviews().sendForPo(ctx, await s.who('kavya'), review.id), 'kavya');
     expect((await get(rfq.id)).status).toBe('closed');
-    for (const l of links) expect((await page(tokenOf(l))).body).toEqual(NOT_VALID);
     expect((await owner.query('select revoked_reason from rfq_supplier_links where rfq_id = $1', [rfq.id])).rows.map((r) => r.revoked_reason)).toEqual(['closed', 'closed']);
+    // Closed (owner decision 2026-10-31): Gujarat never quoted, so its link is done; Shree's opens its page read-only,
+    // to ask for its quote to stay valid longer, and takes no quote or decline
+    expect((await page(local)).body).toEqual(NOT_VALID);
+    const shree = linkOf(links, s.t.mumbai);
+    expect((await page(shree)).body.data).toMatchObject({ state: 'closed', stateMessage: 'This RFQ is closed. Thank you for your response.', canSubmit: false, canDecline: false, canRequestExtension: true });
+    expect((await sendQuote(shree, { validUntil: inDays(20), lines: [{ rfqLineId: paper.id, quantity: 3000, rate: 8, gstPercent: 12, deliveryDays: 7 }, { rfqLineId: rfq.lines[1].id, available: false }] })).body).toEqual(NOT_VALID);
+    expect((await decline(shree, { reason: 'no longer interested' })).body).toEqual(NOT_VALID);
 
     const other = await s.sentRfq();
     await s.inT((ctx) => rfqs().cancel(ctx, other.rfq.id, 'client postponed the job'), 'nita');
@@ -178,7 +184,7 @@ describe('the supplier\'s page', () => {
     const res = await page(token);
     expect([res.status, res.body.message]).toEqual([200, 'Request for quotation']);
     expect(res.body.data).toEqual({
-      state: 'open', stateMessage: null, canSubmit: true, canDecline: true,
+      state: 'open', stateMessage: null, canSubmit: true, canDecline: true, canRequestExtension: false, extension: null,
       company: { name: 'Acme Cartons', legalName: 'Acme Cartons Pvt Ltd', gstin: gstin('24AAACA1234A1Z') },
       supplier: { name: 'Shree Paper Mart' },
       rfq: {

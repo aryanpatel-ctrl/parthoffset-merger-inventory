@@ -96,10 +96,16 @@ export class QuotationReviewController {
     }));
   }
 
+  /**
+   * Back to the buyer with the remark; notifySuppliers (default true): the suppliers still asked are told it is open
+   * again (false: nobody). The answer says who was told
+   */
   @Post(':id/send-back')
   @RequirePermission('quotationReview_approve')
   async sendBack(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { remark?: string; notifySuppliers?: boolean }) {
-    return ok('Sent back to the buyer', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.sendBack(ctx, who, id, body?.remark || '', { notifySuppliers: body?.notifySuppliers }), who)));
+    const back = await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.sendBack(ctx, who, id, body?.remark || '', { notifySuppliers: body?.notifySuppliers }), who));
+    const n = back.suppliersTold.length;
+    return ok(n ? `Sent back to the buyer; ${n} supplier${n === 1 ? '' : 's'} to be told it is open again` : 'Sent back to the buyer; no supplier told', back);
   }
 
   /** Cancelled with a reason while pending: the RFQ is the buyer's again (the current app's cancel of a review) */
@@ -157,13 +163,17 @@ export class PoController {
   }
 
   /**
-   * A draft PO for what an MR line still needs, straight from one of its earlier quotes (GET /admin/rfqs/earlier-quotes/
-   * :mrLineId), without a new RFQ: { mrLineId, quoteId, quantity? (in the quote's unit; default all the line needs) }
+   * A draft PO for what MR lines still need, straight from one of their earlier quotes (GET /admin/rfqs/earlier-quotes/
+   * :mrLineId), without a new RFQ: { mrLineId, quoteId, quantity? (in the quote's unit; default all the line needs) },
+   * or ONE PO for several lines the same supplier's quote covers: { mrId, quoteId } (the MR's lines that still need
+   * buying) or { mrLineIds, quoteId }, each line for all it needs
    */
   @Post('from-earlier-quote')
   @RequirePermission('purchaseOrder_create')
   async fromEarlierQuote(@Auth() who: Principal, @Body() body: EarlierQuotePoInput) {
-    return ok('Draft PO created from the earlier quote. It gets its PO number when it is sent.', await this.run(who, (ctx) => this.earlier.create(ctx, who, body || {})));
+    const po = await this.run(who, (ctx) => this.earlier.create(ctx, who, body || {}));
+    const n = po.lines.length;
+    return ok(`Draft PO created from the earlier quote${n > 1 ? ` (${n} lines)` : ''}. It gets its PO number when it is sent.`, po);
   }
 
   @Get(':id')
