@@ -11,7 +11,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobCardIncreases, jobCards, ordersReceived, paperTypes } from '../../db/schema';
+import { documents, items, jobCardIncreases, jobCards, jobCardStockChecks, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../inventory/domain/movement-types';
 import { MrJobCancelled, MrJobCheck } from '../inventory/mr-job-hooks';
@@ -489,7 +489,41 @@ export class JobCardService {
       paperSheetsAfter: jobCardIncreases.paperSheetsAfter, mrId: jobCardIncreases.mrId, undoneAt: jobCardIncreases.undoneAt, createdAt: jobCardIncreases.createdAt })
       .from(jobCardIncreases).where(eq(jobCardIncreases.cardId, id)).orderBy(jobCardIncreases.createdAt);
     const { tenantId: _t, ...rest } = h;
-    return { ...rest, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases };
+    return { ...rest, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases, stockCheck: await this.latestStockCheck(ctx, id) };
+  }
+
+  /**
+   * A stock check of an open card (the current app's Verify Stock and auto verify): auto works the result out from
+   * the material now (a line short: stock_shortfall, else stock_available); by hand the user says it (stock_available
+   * or stock_shortfall, as the current app). Kept with the material figures of that moment, by whom and when
+   * (point-in-time, owner rule), beside the live material (materials); the latest is the card's stock status.
+   */
+  async checkStock(ctx: Ctx, id: string, input: { method?: unknown; result?: unknown; remarks?: unknown }) {
+    const card = await this.locked(ctx, id);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: its stock is checked while it is open`, 409);
+    const method = input.method === 'manual' ? 'manual' : 'auto';
+    const figures = await this.materials(ctx, id);
+    const short = figures.materials.some((m) => m.short > 0);
+    let result: string;
+    if (method === 'auto') result = short ? 'stock_shortfall' : 'stock_available';
+    else if (input.result === 'stock_available' || input.result === 'stock_shortfall') result = input.result;
+    else throw new DomainError('Invalid stock status. Must be stock_available or stock_shortfall', 422);
+    const remarks = optionalText(input.remarks, 'Stock remarks', 1000);
+    const [made] = await ctx.tx.insert(jobCardStockChecks).values({
+      tenantId: ctx.tenantId, cardId: id, result, method, remarks, figures: { materials: figures.materials, skipped: figures.skipped }, checkedBy: ctx.userId,
+    }).returning({ id: jobCardStockChecks.id });
+    const before = await this.latestStockCheck(ctx, id, made.id);
+    await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'stockCheck', from: before?.result ?? null, to: result }], reason: remarks ?? undefined });
+    return this.latestStockCheck(ctx, id);
+  }
+
+  /** The card's latest stock check (null: never checked); `except`: the one just made, to read the one before it */
+  async latestStockCheck(ctx: Ctx, id: string, except?: string) {
+    const rows = await ctx.tx.select().from(jobCardStockChecks).where(eq(jobCardStockChecks.cardId, id)).orderBy(desc(jobCardStockChecks.checkedAt), desc(jobCardStockChecks.id)).limit(2);
+    const row = rows.find((r) => r.id !== except);
+    if (!row) return null;
+    const { tenantId: _t, ...rest } = row;
+    return rest;
   }
 
   /**

@@ -177,6 +177,32 @@ export const jobCards = pgTable('job_cards', {
  * by ceil(extra ÷ UPS) printing sheets and a supplementary MR asks the extra paper. Undone (the card back as it was)
  * when that MR is cancelled.
  */
+/**
+ * A Job Card's stock checks (the current app's Verify Stock / auto verify): the result decided then (stock available /
+ * shortfall), how (by hand or worked out from the stock), and the material figures at that moment (point-in-time: kept
+ * beside the live ones, owner rule), by whom and when. Append-only: the latest one is the card's stock status.
+ */
+export const jobCardStockChecks = pgTable('job_card_stock_checks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  // stock_available / stock_shortfall
+  result: text('result').notNull(),
+  // manual (the user's decision) / auto (worked out from the stock at that moment)
+  method: text('method').notNull(),
+  remarks: text('remarks'),
+  // The material at the check: each line's needed, issued, reserved, free and short, as JobCardService.materials gave them
+  figures: jsonb('figures').$type<{ materials: unknown[]; skipped: string[] }>().notNull(),
+  checkedBy: uuid('checked_by'),
+  checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_card_stock_checks_tenant_id').on(t.tenantId, t.id),
+  index('job_card_stock_checks_card').on(t.tenantId, t.cardId, t.checkedAt),
+  check('job_card_stock_checks_result', sql`${t.result} in ('stock_available', 'stock_shortfall')`),
+  check('job_card_stock_checks_method', sql`${t.method} in ('manual', 'auto')`),
+  foreignKey({ name: 'job_card_stock_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+]);
+
 export const jobCardIncreases = pgTable('job_card_increases', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
