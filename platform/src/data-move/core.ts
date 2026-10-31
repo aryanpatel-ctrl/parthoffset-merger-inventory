@@ -25,6 +25,21 @@ export const uuidV5 = (name: string): string => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 };
 
+/**
+ * The platform id of a record that had a MongoDB _id (lead decision 2026-10-31): the 24 hex characters of the ObjectId
+ * followed by 00000000, as a UUID (6ae33a168421af3055df5a89 → 6ae33a16-8421-af30-55df-5a8900000000). The compatibility
+ * layer shows a platform UUID's first 24 hex characters as the screens' _id, so old ids, URLs and links in old emails
+ * keep working after the move (platform/src/compat/compat-ids.ts movedUuid, on track/compat-s1: the same formula).
+ */
+export const OBJECT_ID = /^[0-9a-f]{24}$/i;
+export const movedUuid = (mongoId: string): string => {
+  const h = String(mongoId).toLowerCase();
+  if (!OBJECT_ID.test(h)) throw new Error(`Not a MongoDB ObjectId: ${mongoId}`);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 24)}00000000`;
+};
+/** The screens' _id of a platform UUID (the compatibility layer's view): its first 24 hex characters */
+export const compatId = (uuid: string): string => uuid.replace(/-/g, '').slice(0, 24);
+
 /** A problem no rule covers: the run stops (nothing is written), naming the rule and the record */
 export interface Stop { rule: string; what: string }
 

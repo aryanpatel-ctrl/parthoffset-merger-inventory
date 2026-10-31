@@ -1,6 +1,6 @@
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { changeLog, documentLinks, documents } from '../db/schema';
-import { Doc, IdRow, Op, Plan, Problems, Source, refId, uuidV5 } from './core';
+import { Doc, IdRow, movedUuid, OBJECT_ID, Op, Plan, Problems, Source, refId, uuidV5 } from './core';
 
 /** What the owner gives on the command line about the platform side (the current app has no companies or plants) */
 export interface MoveConfig {
@@ -52,9 +52,15 @@ export class Move {
     this.plantId = target.plantId ?? this.id('plant', cfg.plant.code);
   }
 
-  /** The platform id of the current app's record `oldId` of this kind (a collection, or a sub-document path) */
+  /**
+   * The platform id of the current app's record `oldId` of this kind (a collection, or a sub-document path): a record
+   * with a MongoDB _id keeps it (movedUuid: the _id + 00000000); anything else (a line without an _id: its parent's id
+   * and position, a code) a UUID v5 of the tenant, the kind and that key, so reruns give the same id
+   */
   id(kind: string, oldId: unknown): string {
-    return uuidV5(`${this.tenantId}|${kind}|${String(oldId)}`);
+    const key = String(oldId);
+    if (OBJECT_ID.test(key)) return movedUuid(key);
+    return uuidV5(`${this.tenantId}|${kind}|${key}`);
   }
 
   /**
