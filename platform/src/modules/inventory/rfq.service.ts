@@ -266,8 +266,10 @@ export class RfqService {
     const rfq = await this.lockedOpen(ctx, rfqId, 'a supplier is added');
     await this.supplierIds(ctx, [supplierId]);
     const today = await this.today(ctx, rfq.companyId);
-    if ((rfq.quoteDeadline as string) < today && !newDeadline) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: give the new supplier a new deadline`, 422);
-    const moving = !!newDeadline && newDeadline !== rfq.quoteDeadline;
+    const passed = (rfq.quoteDeadline as string) < today;
+    if (passed && !newDeadline) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: give the new supplier a new deadline`, 422);
+    // Passed: the new deadline is checked even when it is the old one again (refused: in the past)
+    const moving = !!newDeadline && (passed || newDeadline !== rfq.quoteDeadline);
     const reason = moving ? this.deadlineReason(options.deadlineReason) : null;
     if (moving) {
       if (!isDay(newDeadline as string)) throw new DomainError(`Not a date for the new deadline: "${newDeadline}" (like 2026-11-30)`, 422);

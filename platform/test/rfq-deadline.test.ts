@@ -155,6 +155,9 @@ describe('the deadline changed or extended', () => {
     await drain();
     mail.clear();
     await owner.query(`update rfqs set quote_deadline = $1 where id = $2`, [inDays(-1), rfq.id]);
+    // A supplier added now needs a new deadline, not the passed one again
+    const late = await newSupplier('Late Comer Papers', '24AABCL1234C1Z', THIRD);
+    expect(await refusal(s.inT((ctx) => rfqs().addSupplier(ctx, rfq.id, late.id, inDays(-1)), 'nita'))).toBe(`The new deadline can't be in the past (${inDays(-1)})`);
     expect((await deadline(rfq.id, { quoteDeadline: inDays(4) })).status).toBe(200);
     await drain();
     expect(mail.sent.map((m) => [m.to, m.subject]).sort()).toEqual([
@@ -169,8 +172,7 @@ describe('the deadline changed or extended', () => {
 
     // A supplier added with a new deadline (the deadline had not passed): the RFQ to it, the new deadline to the others
     mail.clear();
-    const third = await newSupplier('Late Comer Papers', '24AABCL1234C1Z', THIRD);
-    const added = await http().post(`/admin/rfqs/${rfq.id}/suppliers`).set(as('nita')).send({ supplierId: third.id, newDeadline: inDays(7), deadlineReason: 'More time for the new supplier' });
+    const added = await http().post(`/admin/rfqs/${rfq.id}/suppliers`).set(as('nita')).send({ supplierId: late.id, newDeadline: inDays(7), deadlineReason: 'More time for the new supplier' });
     expect(added.body.data.deadline).toEqual({ previous: inDays(4), quoteDeadline: inDays(7), notified: ['Gujarat Board House', 'Shree Paper Mart'] });
     await drain();
     expect(mail.sent.map((m) => [m.to, m.subject]).sort()).toEqual([
