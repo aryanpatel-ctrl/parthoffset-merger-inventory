@@ -90,6 +90,10 @@ export const flagOf = (value: unknown, what: string): boolean | undefined => {
 /** The search words of a list (?q), '' for none */
 export const searchOf = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
+/** Document numbers asked for (?number=OR-1201,OR-1202): comma-separated, as written; none: [] */
+export const documentNumbersOf = (value: unknown): string[] => [...new Set((Array.isArray(value) ? value : [value])
+  .flatMap((v) => (typeof v === 'string' ? v.split(',') : [])).map((v) => v.trim()).filter(Boolean))];
+
 /** One id or several (comma-separated), each checked; none: [] */
 export const idsOf = (value: unknown, what: string): string[] => {
   const raw = (Array.isArray(value) ? value : [value]).flatMap((v) => (typeof v === 'string' ? v.split(',') : [])).map((v) => v.trim()).filter(Boolean);

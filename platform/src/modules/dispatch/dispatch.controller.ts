@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { assertCan, Principal, scopesFor } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -101,7 +102,7 @@ export class DispatchController extends Base {
   }
 }
 
-/** Shipping labels: typed or filled from a dispatch line, edited, deleted (kept); the data the PDF prints */
+/** Shipping labels: typed or filled from a dispatch line, edited, deleted (kept); the data the PDF prints, and the PDF */
 @Controller('admin/shipping-label')
 export class ShippingLabelController extends Base {
   constructor(db: DbService, private readonly labels: ShippingLabelService) {
@@ -137,6 +138,17 @@ export class ShippingLabelController extends Base {
   @RequirePermission(`${LABEL}_read`)
   async printData(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return ok('Shipping label print data', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${LABEL}_read`); return this.labels.printData(ctx, id); }));
+  }
+
+  /** The labels' PDF, one label per shipper, 8 to an A4 page (the current app's GET /shipping-label/:id/download) */
+  @Get(':id/pdf')
+  @RequirePermission(`${LABEL}_read`)
+  async pdf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+    const file = await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${LABEL}_read`); return this.labels.pdf(ctx, id); });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(file.content);
   }
 
   @Patch(':id')

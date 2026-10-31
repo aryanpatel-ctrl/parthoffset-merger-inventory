@@ -717,12 +717,20 @@ export class ProcessStepsService {
       id: processSteps.id, number: documents.number, status: documents.status, kind: processSteps.kind, sheetId: processSteps.sheetId, sheetNumber: sheetNo,
       artworkId: processSteps.artworkId, artworkNumber: artworkNo, supplierName: suppliers.name, toolId: processSteps.toolId, toolCode: tools.code,
       currentRound: processSteps.currentRound, cancelReason: processSteps.cancelReason, createdAt: processSteps.createdAt, updatedAt: processSteps.updatedAt,
-      // The list (a page, or every row for its export) shows what the process approval reports showed
-      ...(paging ? reportFields() : {}),
+      // The list (a page, or every row for its export) shows what the process approval reports showed, and the step's
+      // own vendor, machine, designer, details and last file (the current screens' list columns read them)
+      ...(paging ? {
+        ...reportFields(), supplierId: processSteps.supplierId, machineId: processSteps.machineId, designerId: processSteps.designerId, details: processSteps.details,
+        fileUrl: processSteps.fileUrl, machineName: sql<string | null>`(select m.name from machines m where m.id = ${processSteps.machineId})`,
+      } : {}),
     }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id)).leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId))
       .leftJoin(tools, eq(tools.id, processSteps.toolId)).where(where).orderBy(...order);
     const rows = paging ? await base.limit(paging.limit).offset(paging.offset) : await base;
-    return rows.map((r) => ({ ...r, number: r.number as string, kind: r.kind as StepKind, kindLabel: STEP_KINDS[r.kind as StepKind].label, plateStatus: plateStatusOf(r.status) }));
+    return rows.map((r) => ({
+      ...r, number: r.number as string, kind: r.kind as StepKind, kindLabel: STEP_KINDS[r.kind as StepKind].label, plateStatus: plateStatusOf(r.status),
+      // A step saved before the modes and the die drawing's type existed: new, auto (as its page reads it)
+      ...('details' in r && r.details ? { details: normalDetails(r.details as StepDetails) } : {}),
+    }));
   }
 
   /** The steps of the kinds the user may read: by kind, status, sheet, or a number / vendor / sheet number searched */

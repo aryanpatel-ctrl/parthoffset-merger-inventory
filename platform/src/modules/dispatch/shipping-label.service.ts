@@ -9,6 +9,7 @@ import { companies, plants, shippingLabels } from '../../db/schema';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { DispatchService, Scope } from './dispatch.service';
 import { addressLine, checkLabel, LABEL_LAYOUT, labelBoxes, LabelInput, shipperSizeText, weightText } from './domain/shipping-label-rules';
+import { renderShippingLabels } from './shipping-label-pdf';
 
 /** Change documents of shipping labels (not a numbered document: a print record, as the current app's) */
 export const SHIPPING_LABEL = 'SHIPPING_LABEL';
@@ -144,6 +145,13 @@ export class ShippingLabelService {
       productName: l.productName, batchNo: l.contact, shipperSize: shipperSizeText(l.shipperDimension), netWt: weightText(l.netWt), grossWt: weightText(l.grossWt),
       quantity: l.quantity, totalBoxes: l.totalBoxes, boxes,
     };
+  }
+
+  /** The labels' PDF: the print data rendered (shipping-label-pdf.ts), dated by the label's last change (the same label, the same file) */
+  async pdf(ctx: Ctx, id: string): Promise<{ fileName: string; content: Buffer }> {
+    const l = await this.row(ctx, id);
+    const print = await this.printData(ctx, id);
+    return { fileName: print.fileName, content: await renderShippingLabels(print, l.updatedAt) };
   }
 
   /** Labels of the caller's plants, newest first: active (default), deleted, or all; searched as the current list */

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
+import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -66,7 +66,8 @@ const addressText = (a: { name: string | null; address: string; city: string | n
   [a.name, a.address, a.city, a.district, [a.state, a.pincode].filter(Boolean).join(' '), a.country === 'India' ? null : a.country].filter(Boolean).join(', ');
 
 /** The order list's filters (the current app's Order Received report's, and the Pending Qty report's category / paper type) */
-export type OrderListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; paperTypeId?: string; plantId?: string };
+/** number: one order number or several (comma-separated), as the current screens look an order up by its OR number */
+export type OrderListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; paperTypeId?: string; plantId?: string; number?: string };
 
 /**
  * Orders received (doc type OR, OR-{#} as the current app): taken in pending, completed (its SOB is made then), back
@@ -360,6 +361,36 @@ export class OrdersService {
   }
 
   /**
+   * Several orders as get() gives each (the same shape, in the order of `ids`; ids of no order are left out), in a few
+   * queries for a whole list page (the compatibility layer's list rows are whole orders, as the current app's)
+   */
+  async getMany(ctx: Ctx, ids: string[]): Promise<Awaited<ReturnType<OrdersService['get']>>[]> {
+    const wanted = [...new Set(ids)];
+    if (!wanted.length) return [];
+    const docRows = await ctx.tx.select().from(documents).where(inArray(documents.id, wanted));
+    const rows = await ctx.tx.select({
+      h: ordersReceived, client: clients.name, clientCode: clients.code, product: products.name, productCode: products.code, orderMode: orderModes.name,
+      gstRegistrationType: clients.gstRegistrationType, clientStateCode: clients.stateCode, companyStateCode: companies.stateCode,
+    }).from(ordersReceived).innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
+      .innerJoin(orderModes, eq(orderModes.id, ordersReceived.orderModeId)).innerJoin(companies, eq(companies.id, ordersReceived.companyId)).where(inArray(ordersReceived.id, wanted));
+    const batchRows = await ctx.tx.select().from(orderBatches).where(inArray(orderBatches.orderId, wanted)).orderBy(asc(orderBatches.orderId), asc(orderBatches.lineNo));
+    const out: Awaited<ReturnType<OrdersService['get']>>[] = [];
+    for (const id of ids) {
+      const doc = docRows.find((d) => d.id === id);
+      const r = rows.find((x) => x.h.id === id);
+      if (!doc || !r) continue;
+      const { tenantId: _t, createdBy: _c, rate, ...rest } = r.h;
+      out.push({
+        ...rest, number: this.docs.labelOf(doc.docType, doc.number), status: doc.status, rate: n(rate), clientName: r.client, clientCode: r.clientCode, productName: r.product, productCode: r.productCode,
+        orderModeName: r.orderMode, createdBy: r.h.createdBy,
+        batches: batchRows.filter((b) => b.orderId === id).map((b) => ({ id: b.id, lineNo: b.lineNo, name: b.name, quantity: b.quantity, mfgDate: b.mfgDate, expDate: b.expDate, duration: b.duration })),
+        placeOfSupply: placeOfSupplyView({ stateCode: r.companyStateCode }, { gstRegistrationType: r.gstRegistrationType, stateCode: r.clientStateCode }),
+      });
+    }
+    return out;
+  }
+
+  /**
    * The orders received: searched, and filtered as the current app's Order Received report (order dates, status:
    * pending / complete / cancelled, the report's completed and deleted too) and its Pending Qty report (category, paper
    * type), by client, product or plant; within the companies and plants of `scope` (the caller's read right). The same
@@ -397,6 +428,7 @@ export class OrdersService {
       oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
       oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
       oneOf(ordersReceived.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(documents.number, documentNumbersOf(query.number)),
       onDates(ordersReceived.orderDate, dateRangeOf(query)),
       q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
     );
