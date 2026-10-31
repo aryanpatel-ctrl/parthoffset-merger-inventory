@@ -126,7 +126,7 @@ export class RolesService {
     );
     // Written out: in a select from one table the column would lose its table name, and ur.id would be compared
     const holders = sql<number>`(select count(distinct ur.user_id)::int from user_roles ur where ur.role_id = roles.id)`;
-    const rows = await ctx.tx.select({ id: roles.id, name: roles.name, permissions: roles.permissions, status: roles.status, holders })
+    const rows = await ctx.tx.select({ id: roles.id, name: roles.name, permissions: roles.permissions, status: roles.status, holders, createdAt: roles.createdAt, updatedAt: roles.updatedAt })
       .from(roles).where(where).orderBy(asc(roles.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(roles).where(where);
     return paged(rows.map((r) => ({ ...r, permissions: [...r.permissions].sort(), superAdmin: r.name === SUPER_ADMIN_ROLE })), total, paging);

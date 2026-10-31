@@ -601,7 +601,7 @@ describe('purchase returns', () => {
 describe('account emails', () => {
   const SHUBH = 'patelaryan2707+shubh@gmail.com';
   const MEENA = 'patelaryan2707+meena@gmail.com';
-  const LINK = new RegExp(`${BASE.replace(/\./g, '\\.')}(/admin/resetpassword/acme/[0-9a-f]{64})`);
+  const LINK = new RegExp(`${BASE.replace(/\./g, '\\.')}(/admin/resetpassword/acme\\.[0-9a-f]{64})`);
 
   test('a new user: the welcome email with a link to set the password, never the password (in no event, message row, change, log or email); the link works once', async () => {
     await owner.query(`update roles set permissions = array_cat(permissions, '{user_create,user_read,messageLog_read}') where name = 'nita role'`);

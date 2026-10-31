@@ -71,6 +71,10 @@ const DERIVED: Record<string, string[]> = {
   'integration/document-rights.ts: r.own': Object.values(DOC_RIGHTS).flatMap((d) => (d.own ? [d.own] : [])),
   // The Pending Qty report: any one of its rights, as the current app
   'modules/reports/reports.controller.ts: PENDING_READ': PENDING_READ,
+  // The same through the current screens' paths (src/compat/admin)
+  'compat/admin/compat-reports.controller.ts: PENDING_READ': PENDING_READ,
+  // The forms' duplicate check: the users admin's collection's own read right
+  'compat/admin/compat-other.controller.ts: check.right': ['user_read', 'role_read', 'department_read', 'designation_read'],
   // One item's projected stock: any one of its readers' rights, as the current app
   'modules/inventory/reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   // The MR and quotation review lists (and their exports): any one of their document type's read rights

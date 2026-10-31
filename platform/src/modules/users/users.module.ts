@@ -15,6 +15,7 @@ import { UsersService } from './users.service';
 @Module({
   controllers: [UsersController, RolesController, PeopleMastersController, AuditController],
   providers: [UsersService, RolesService, DepartmentsService, DesignationsService, AuditViewsService],
-  exports: [UsersService, RolesService, DepartmentsService, DesignationsService],
+  // AuditViewsService: the compatibility layer's Audit Logs routes (src/compat/admin) read it too
+  exports: [UsersService, RolesService, DepartmentsService, DesignationsService, AuditViewsService],
 })
 export class UsersModule {}

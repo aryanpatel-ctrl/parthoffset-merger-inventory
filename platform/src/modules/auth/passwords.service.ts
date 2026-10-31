@@ -26,8 +26,20 @@ const MAX_TEXT = 1024;
 
 export type LinkPurpose = 'reset' | 'welcome';
 
-/** Where the page that sets the password is (the mailer puts the site's address in front; the current app's path + the company) */
-export const resetLinkPath = (tenantCode: string, rawToken: string): string => `/admin/resetpassword/${encodeURIComponent(tenantCode)}/${rawToken}`;
+/**
+ * Where the page that sets the password is (the mailer puts the site's address in front): the current screens' route
+ * /admin/resetpassword/:token, the token being <company>.<secret> (lead decision 2026-10-31), so the page sends the
+ * company back with the secret
+ */
+export const resetLinkPath = (tenantCode: string, rawToken: string): string => `/admin/resetpassword/${encodeURIComponent(tenantCode)}.${rawToken}`;
+
+/** A token as the link carries it (<company>.<secret>) or the secret alone (the company sent apart): its parts */
+export const resetTokenParts = (token: unknown, company: unknown): { token: unknown; company: unknown } => {
+  if (typeof token !== 'string') return { token, company };
+  const at = token.lastIndexOf('.');
+  if (at <= 0) return { token, company };
+  return { token: token.slice(at + 1), company: company ?? decodeURIComponent(token.slice(0, at)) };
+};
 
 const plain = (value: unknown, what: string): string => {
   if (typeof value !== 'string' || value.length > MAX_TEXT) throw new DomainError(`${what} must be plain text`, 400);
@@ -119,9 +131,10 @@ export class PasswordsService {
   /** The password set from a link (reset or welcome): once, before it expires, for an active user */
   async reset(input: { token?: unknown; password?: unknown; company?: unknown }, meta: ClientMeta = {}): Promise<void> {
     if (!input.token || !input.password) throw new DomainError('Token and password are required', 400);
-    if (!isSecret(input.token)) throw new DomainError('Invalid reset token', 400);
-    const token = input.token;
-    const tenant = await this.auth.tenantForLogin(input.company).catch(() => null);
+    const parts = resetTokenParts(input.token, input.company);
+    if (!isSecret(parts.token)) throw new DomainError('Invalid reset token', 400);
+    const token = parts.token;
+    const tenant = await this.auth.tenantForLogin(parts.company).catch(() => null);
     if (!tenant) throw new DomainError('Invalid reset token', 400);
     await this.lockout.hit(tenant.id, 'reset', attemptKey(meta.ip));
     await this.db.inContext({ tenantId: tenant.id }, async (ctx) => {

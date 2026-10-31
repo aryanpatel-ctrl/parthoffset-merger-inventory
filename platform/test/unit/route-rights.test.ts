@@ -138,6 +138,8 @@ describe('who may call each route', () => {
       "SignedIn() /compat/admin/inventory/locations Get('dropdown')", "SignedIn() /compat/admin/inventory/locations Get()",
       "SignedIn() /compat/admin/inventory/settings Get('approval-rules')", "SignedIn() /compat/admin/inventory/settings Get('enums')",
       "SignedIn() /compat/admin/inventory/settings Get('gst')", "SignedIn() /compat/admin/inventory/whatsapp Get('enabled')",
+      // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
+      "SignedIn() /compat/admin Get('location/pincode/:pincode')",
     ].sort());
   });
 
@@ -153,7 +155,7 @@ describe('who may call each route', () => {
     const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')"];
     // Phase S2: an MR's, RFQ's or PO's files through the current screens' paths: the document's own rights (FilesService)
     const attachments = ["Get(':docType/:id')", "Post(':docType/:id')", "Get(':docType/:id/:attachmentId/download')", "Delete(':docType/:id/:attachmentId')"].map((r) => `RightInService() /compat/admin/inventory/attachments ${r}`);
-    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments].sort());
+    expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments, "RightInService() /compat/admin Post('custom-api/existingField')"].sort());
     // Each says what is checked: words, or a constant holding them
     expect(routes.filter((r) => r.access[0]?.startsWith('RightInService(') && !/^RightInService\((["'`].{20,}|[A-Z_]+\))/s.test(r.access[0])).map(named)).toEqual([]);
   });

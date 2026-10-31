@@ -18,7 +18,7 @@ import { ProcessStepListQuery, ProcessStepsService, ReviewInput, SendInput, Step
 type Action = 'create' | 'read' | 'update' | 'delete';
 
 /** Each kind's report download in the current app (reports/domain/export-columns.ts) */
-const EXPORT_SHEET_OF_KIND = { printing_plate: 'printingPlate', coating_plate: 'coatingPlate', die_drawing: 'dieDrawing', foils: 'foils', emboss: 'emboss' } as const satisfies Record<StepKind, string>;
+export const EXPORT_SHEET_OF_KIND = { printing_plate: 'printingPlate', coating_plate: 'coatingPlate', die_drawing: 'dieDrawing', foils: 'foils', emboss: 'emboss' } as const satisfies Record<StepKind, string>;
 
 /** A step's routes name no right: it is the step kind's, for the sheet's plant, checked here (owned, docOwned) */
 const KIND_RIGHT = "the step kind's own right for the sheet's company and plant: printingPlate_update, dieDrawing_delete … (owned)";

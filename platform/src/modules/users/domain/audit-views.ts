@@ -19,6 +19,14 @@ export type AuditScope = 'all' | 'own';
 export const auditScope = (who: Pick<Principal, 'grants'>): AuditScope => (scopesFor(who, AUDIT_READ) === 'all' ? 'all' : 'own');
 
 export const EVERYONES = `You may see only your own changes: everyone's need the right ${AUDIT_READ} for the whole tenant`;
+
+/**
+ * Asking for someone else's changes by name (?userId) is refused when the caller reads only their own: never silently
+ * answered with their own (the Audit Logs routes, the platform's and the compatibility layer's)
+ */
+export const assertMayAskFor = (who: Pick<Principal, 'grants' | 'userId'>, userId?: unknown, scope: AuditScope = auditScope(who)): void => {
+  if (typeof userId === 'string' && userId && userId.toLowerCase() !== who.userId && scope === 'own') throw new DomainError(EVERYONES, 403);
+};
 export const WHOLE_LOG = `The change log needs the right ${AUDIT_READ} for the whole tenant`;
 
 /** The actions a change document records (core/audit) */

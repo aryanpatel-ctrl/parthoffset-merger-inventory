@@ -208,6 +208,13 @@ describe('Pending Qty', () => {
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Over Quantity Printed Mistake' })).body.message).toBe('Please select a user.');
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Testing', previousPendingQty: 400 })).body.message)
       .toBe(`The pending quantity of ${a.order.number} is now 500 (not 400): look at it again before setting it to 0`);
+    // Without orderId (the current page sends the sheet and the row's SOB number): the sheet's order with that SOB, or its only order
+    const sobNo = (await owners('select number from documents where id = $1', [a.sob])).rows[0].number;
+    for (const named of [{ sobNo }, { sobNo: '-' }, {}]) {
+      expect((await setZero({ jobSheetId: s2.id, ...named, setToZeroReason: 'Testing', previousPendingQty: 400 })).body.message)
+        .toBe(`The pending quantity of ${a.order.number} is now 500 (not 400): look at it again before setting it to 0`);
+    }
+    expect((await setZero({ jobSheetId: s2.id, sobNo: 'SOB-NONE', setToZeroReason: 'Testing' })).body).toEqual({ status: false, message: 'Matching row not found in the job sheet.' });
     // Its own right, for the sheet's plant (the current app: Super Admin only)
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Testing' }, 'reader')).status).toBe(403);
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id, setToZeroReason: 'Testing' }, 'vapiCloser')).body.message).toMatch(/^You do not have the right to set pending quantities to 0 on JS-\d{4}-0002 for this company \/ plant \(pendingQty_update\)$/);
