@@ -49,9 +49,10 @@ export const PURCHASE_RETURN = 'purchase_return';
 export const RETURN_REPLACEMENT_REMINDER = 'return_replacement_reminder';
 export const RFQ_DEADLINE_PURPOSE = 'rfq_deadline_changed';
 export const RFQ_REOPENED_PURPOSE = 'rfq_reopened';
+export const WHATSAPP_REPLY_ALERT = 'whatsapp_reply_alert';
 /** Every kind of message the mailer and WhatsApp send (a message of another purpose is refused: a programming error) */
 export const MESSAGE_PURPOSES = [
-  RFQ_INVITATION, 'rfq_reminder', RFQ_DEADLINE_PURPOSE, RFQ_REOPENED_PURPOSE, 'rfq_withdrawn', 'rfq_response_alert',
+  RFQ_INVITATION, 'rfq_reminder', RFQ_DEADLINE_PURPOSE, RFQ_REOPENED_PURPOSE, 'rfq_withdrawn', 'rfq_response_alert', WHATSAPP_REPLY_ALERT,
   PO_ORDER, 'po_hold_notice', 'po_resume_notice', 'po_hold_reminder', 'po_cancel_notice', 'po_delivery_reminder',
   PURCHASE_RETURN, 'purchase_return_update', RETURN_REPLACEMENT_REMINDER, 'debit_note', 'welcome', 'password_reset',
   'artwork_link', 'artwork_reminder', 'artwork_sent_alert', 'artwork_decision_alert', 'artwork_decision_copy',

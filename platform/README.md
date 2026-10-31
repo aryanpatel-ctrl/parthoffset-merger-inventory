@@ -292,7 +292,8 @@ and orders ready to dispatch), and the current app's summary-counts, chart-stats
 shapes over the same figures (its dashboard page reads these; none of its sample figures); each within the plants the
 caller may read that document in, left out (null) without the right. Notifications: a per-user inbox fed from
 business events (a client's ArtWork decision to its designer in the current app's words, with the product; a vendor
-opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; nobody to name:
+opening or answering a process step to its designer; a supplier's quote or decline to the RFQ's maker; a supplier's
+WhatsApp message to the RFQ's or PO's maker (the current app's words); nobody to name:
 the Super Admins), once per event; unread count, mark read and mark all read on one's own (the current app's mark all
 read marks every user's); a Super Admin, as the current app, sees everyone's, or one user's (userId / userFilter), and
 marks one of them read, but mark all read marks only their own, as for everyone (owner decision 2026-10-30); reading
@@ -335,6 +336,7 @@ it is set up**; the tests use only the in-memory doubles and the local disk (not
 | `MAIL_ALLOWED_RECIPIENTS` | not set | Test servers: emails go only to these addresses (comma-separated). A `+tag` of one counts as it; every other to / cc is dropped; when only a cc is left it becomes the "to"; nobody left: recorded as not sent with "Not sent: no recipient is on this server's allowed list (MAIL_ALLOWED_RECIPIENTS)", never retried. Applied when a message is recorded and again just before it is sent; the dropped addresses are kept on the message. Not set: no change |
 | `WHATSAPP_ENABLED` | `false` | The switch: unless `true`, nothing reaches Meta and each message is recorded as not sent with the reason |
 | `WHATSAPP_TRANSPORT` | `disabled` | `meta` (with `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`); `memory`: tests only |
+| `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | not set | Meta's webhook (`/webhooks/whatsapp`): every delivery must be signed with the app secret (X-Hub-Signature-256); Meta's address check is answered only with the verify token. Not set: the webhook refuses everything |
 | `FILE_STORAGE` | `disabled` | `disk` (`FILE_STORAGE_DIR`) or `cloudinary` (`CLOUDINARY_*`, private raw files); `FILE_MAX_MB` (10) per file |
 | `SCHEDULER` | `false` | `true` runs the reminders every `SCHEDULER_INTERVAL_MINUTES` (60) |
 | `PUBLIC_APP_URL` | not set | Where the public pages are (the links in messages); without it a message with a link is recorded as not sent |
@@ -351,6 +353,8 @@ logo from its record and the setting `company.letterhead`), with the current app
 | `RFQ.reopened` (the quotation review sent it back; `notifySuppliers: false`: nobody) | "Quotation Reopened", open for revision until the deadline, the live link, never the remark (`rfq_reopened`, email only: no WhatsApp template); the deadline already passed: recorded as not sent | suppliers still asked, where the RFQ was emailed, else the master's email |
 | `RFQ.supplier_withdrawn` | no quotation needed, never why (`rfq_withdrawn`) | where it was reached |
 | `RFQ.supplier_quoted` / `_declined` | alert (`rfq_response_alert`) | the buyer, `mail.alert_emails.purchase` |
+| `RFQ.whatsapp_reply` / `PO.whatsapp_reply` (the webhook: a supplier wrote to our number) | "<supplier> (<name>) wrote on WhatsApp about <RFQ / PO>: …", the current app's words (`whatsapp_reply_alert`), and the same in the inbox; nothing is sent back (no free-form replies) | the RFQ's or PO's maker (as the current app: its createdBy), `mail.alert_emails.purchase` |
+| `RFQ.whatsapp_failed` / `PO.whatsapp_failed` (the webhook: Meta could not deliver a WhatsApp-only message) | the full RFQ email with the same live link, to a supplier still to answer never emailed it; the PO by email with its PDF, never emailed, while it is sent and not on hold; once | the supplier |
 | `PO.send`, `PO.resend` (`POST /admin/purchase-orders/:id/resend`) | the PO with its PDF and CC, or WhatsApp `po_order` (the email when WhatsApp can't reach it) (`po_order`) | the supplier |
 | `PO.hold` / `PO.resume` / `PO.hold_reminder` / `PO.cancel` | `po_hold_notice` / `po_resume_notice` / `po_hold_reminder` / `po_cancel_notice` | where the PO reached it |
 | `PO.delivery_reminder` (`POST /admin/purchase-orders/:id/remind-delivery`, purchaseOrder_send: overdue only, not on hold, not within 10 minutes) | what is still to come, the days late, the buyer's note (`po_delivery_reminder`), WhatsApp `po_delivery_reminder` (no note) when it is on; a PO handed over by hand: nothing sent, noted in its history | where the PO reached it, the email with the order's CC |
@@ -365,6 +369,17 @@ Each message is one row of `outbound_messages` (queued → sent, failed, or skip
 own outbox event (`MESSAGE.deliver`): one recipient never waits for another, temporary failures are retried by the
 outbox, permanent ones are not, nothing is sent twice. A purpose not in `MESSAGE_PURPOSES` is refused. The log:
 `GET /admin/messages` (messageLog_read), `GET /admin/messages/export` (Excel), `GET /admin/documents/:id/messages`.
+
+**WhatsApp webhook** (`whatsapp/whatsapp-webhook*.ts`, the current app's whatsappWebhook.routes.js; Meta's Callback URL
+`<server>/webhooks/whatsapp`, the "messages" field): `GET` answers Meta's address check (hub.mode=subscribe with
+`WHATSAPP_VERIFY_TOKEN`) with its challenge, else 403; `POST` is refused (401) unless X-Hub-Signature-256 is the
+HMAC-SHA256 of the exact bytes with `WHATSAPP_APP_SECRET` (not JSON: 400). One WhatsApp number serves every company of
+the server, so each item finds the company whose message it names: a delivery report (sent, delivered, read, failed)
+moves the matching `outbound_messages` row forward (`delivery_status`, `delivered_at`, `read_at`; never back: read
+stays read), or marks it failed with Meta's reason; a supplier's message (its text, a button's, or "[image]") goes to
+the buyer of the RFQ or PO last sent on WhatsApp to that number, once per Meta message id; an unknown number is
+ignored. Each item on its own (one failing is logged, never stops the others); the answer comes after they are
+applied.
 
 **Scheduled reminders** (`scheduler/scheduler.service.ts`, off unless `SCHEDULER=true`): the RFQ's one automatic
 reminder in the last 24 hours before its deadline (suppliers reached 12 hours or more before, not answered, no

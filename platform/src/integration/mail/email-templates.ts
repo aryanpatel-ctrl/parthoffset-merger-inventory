@@ -225,6 +225,30 @@ export const buyerResponseAlert = (x: Ctx, { number, supplierName, action, total
   return { subject, html, text };
 };
 
+/**
+ * A supplier wrote to our WhatsApp number about an RFQ or a PO (the current app's alertBuyer, on the letterhead): its
+ * words, quoted; the ERP sends no free-form reply
+ */
+export const whatsappReplyAlert = (x: Ctx, { number, supplierName, name, text: said }: { number: string; supplierName: string; name: string; text: string }): EmailContent => {
+  const c = x.company;
+  const subject = `${supplierName} replied on WhatsApp about ${number}`;
+  const body = `${supplierName} (${name}) wrote on WhatsApp about ${number}:\n\n"${said}"\n\nAnswer from the WhatsApp Business app or by phone; the ERP does not send free-form replies.`;
+  const html = L.page({
+    title: subject,
+    preheader: subject,
+    company: c,
+    heading: 'WhatsApp Reply',
+    meta: [['Document', number], ['Received', dayTime(new Date(), x.timeZone)]],
+    footerNote: internalFooter(c),
+    body: [
+      L.intro('', `${L.b(supplierName)} (${esc(name)}) wrote on WhatsApp about ${L.b(number)}:`),
+      L.note('Message', esc(`"${said}"`).replace(/\n/g, '<br>')),
+      L.closing('Answer from the WhatsApp Business app or by phone; the ERP does not send free-form replies.'),
+    ].join(''),
+  });
+  return { subject, html, text: `${body}\n\n${c.name}` };
+};
+
 // ------------------------------------------------------------------ PO (the current app's poEmail.templates.js)
 
 export interface PoLine { itemName: string; specification?: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number; amount: number }

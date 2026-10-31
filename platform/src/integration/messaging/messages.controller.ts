@@ -33,6 +33,9 @@ const LOG_COLUMNS: XlsxColumn<LogRow>[] = [
   { header: 'Tries', value: 'attempts', type: 'number' },
   { header: 'Error / reason', value: 'lastError' },
   { header: 'Sent at', value: 'sentAt', type: 'datetime' },
+  { header: 'WhatsApp delivery', value: 'deliveryStatus' },
+  { header: 'Delivered at', value: 'deliveredAt', type: 'datetime' },
+  { header: 'Read at', value: 'readAt', type: 'datetime' },
 ];
 
 const sendPdf = (res: Response, pdf: PdfFile) => {

@@ -22,7 +22,8 @@ import { duration, qty } from '../mail/format';
 import { Signer } from '../mail/letterhead';
 import { PoViewLinkService } from '../po-view-links.service';
 import * as W from '../whatsapp/whatsapp-templates';
-import { AttachmentSpec, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION, RFQ_REOPENED_PURPOSE } from './outbound.service';
+import { PO_WHATSAPP_FAILED, PO_WHATSAPP_REPLY, RFQ_WHATSAPP_FAILED, RFQ_WHATSAPP_REPLY } from '../whatsapp/whatsapp-webhook';
+import { AttachmentSpec, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION, RFQ_REOPENED_PURPOSE, WHATSAPP_REPLY_ALERT } from './outbound.service';
 import { ReminderPayload, RFQ_REMINDER, RFQ_REMINDER_PURPOSE, RfqReminderService } from './rfq-reminders.service';
 
 /** The business events the mailer publishes itself (PO.delivery_reminder is the PO's own: PoService.remindDelivery) */
@@ -83,6 +84,11 @@ export class NotificationPlanner {
     [RFQ_DEADLINE_CHANGED]: (ctx, e) => this.rfqDeadline(ctx, e),
     [RFQ_REOPENED]: (ctx, e) => this.rfqReopened(ctx, e),
     'RFQ.supplier_withdrawn': (ctx, e) => this.rfqWithdrawn(ctx, e),
+    [RFQ_WHATSAPP_FAILED]: (ctx, e) => this.rfqWhatsAppFailed(ctx, e),
+    [RFQ_WHATSAPP_REPLY]: (ctx, e) => this.whatsappReply(ctx, e),
+    [PO_WHATSAPP_REPLY]: (ctx, e) => this.whatsappReply(ctx, e),
+    // A WhatsApp-only PO Meta could not deliver: the order by email instead (the event says via email)
+    [PO_WHATSAPP_FAILED]: (ctx, e) => this.poOrder(ctx, e, false),
     'RFQ.supplier_quoted': (ctx, e) => this.rfqResponse(ctx, e, 'quoted'),
     'RFQ.supplier_declined': (ctx, e) => this.rfqResponse(ctx, e, 'declined'),
     'PO.send': (ctx, e) => this.poOrder(ctx, e, false),
@@ -349,6 +355,44 @@ export class NotificationPlanner {
     const content = T.buyerResponseAlert(this.x(profile), { number: p.number, supplierName: p.supplierName, action, total: what === 'quoted' ? p.totalAmount : null, reason: p.reason ?? null, quoteNumber: p.quoteNumber ?? null });
     const to = [...(buyer?.email ? [buyer.email] : []), ...(await this.alerts(ctx, rfq.companyId, 'purchase'))];
     await this.outbound.queue(ctx, e, rfq.companyId, this.internal(to, 'rfq_response_alert', content, this.logo(profile)));
+  }
+
+  /**
+   * The RFQ never reached the supplier: its WhatsApp message failed at Meta, it was never emailed (the current app's
+   * onWhatsAppStatus): the full RFQ email instead, with the same live link
+   */
+  private async rfqWhatsAppFailed(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { supplierId: string; linkPath: string };
+    const rfq = await this.rfqs.get(ctx, e.docId as string);
+    if (rfq.status !== 'sent') return;
+    const head = await this.rfqHead(ctx, rfq.id);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const buyer = await this.user(ctx, head.sentBy);
+    const s = await this.supplier(ctx, p.supplierId);
+    const url = this.url(p.linkPath);
+    await this.outbound.queue(ctx, e, rfq.companyId, [{
+      channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_INVITATION, link: { kind: 'rfq', linkPath: p.linkPath }, skip: url ? null : NO_URL,
+      replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile),
+      content: T.rfqInvitation(this.x(profile), { rfq: this.rfqFacts(rfq), supplier: this.party(s), url: url ?? '', buyer }),
+    }]);
+  }
+
+  /**
+   * A supplier wrote on WhatsApp about an RFQ or a PO (the current app's alertBuyer): the document's maker (as the
+   * current app: the RFQ's or PO's createdBy) and the purchase alert list, in the current app's words. Nothing is sent
+   * to the supplier: the ERP sends no free-form replies
+   */
+  private async whatsappReply(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { number?: string; supplierName?: string; name?: string; from?: string; text?: string };
+    const [d] = await ctx.tx.select({ companyId: documents.companyId, createdBy: documents.createdBy, number: documents.number }).from(documents).where(eq(documents.id, e.docId as string)).limit(1);
+    if (!d) return;
+    const profile = await this.profiles.of(ctx, d.companyId);
+    const [maker] = d.createdBy ? await ctx.tx.select({ email: users.email, status: users.status }).from(users).where(eq(users.id, d.createdBy)).limit(1) : [];
+    const to = [...(maker?.status === 1 && maker.email ? [maker.email] : []), ...(await this.alerts(ctx, d.companyId, 'purchase'))];
+    const content = T.whatsappReplyAlert(this.x(profile), {
+      number: str(p.number) ?? d.number ?? '-', supplierName: str(p.supplierName) ?? 'The supplier', name: str(p.name) ?? str(p.from) ?? '-', text: typeof p.text === 'string' ? p.text : '',
+    });
+    await this.outbound.queue(ctx, e, d.companyId, this.internal(to, WHATSAPP_REPLY_ALERT, content, this.logo(profile)));
   }
 
   // ------------------------------------------------------------------ PO

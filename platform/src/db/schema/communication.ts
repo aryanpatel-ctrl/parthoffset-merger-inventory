@@ -46,6 +46,11 @@ export const outboundMessages = pgTable('outbound_messages', {
   attempts: integer('attempts').notNull().default(0),
   lastError: text('last_error'),
   providerMessageId: text('provider_message_id'),
+  // WhatsApp: how far Meta delivered it (its webhook's delivery reports): sent → delivered → read, never back; or
+  // failed (then the message's status is failed too, with Meta's reason)
+  deliveryStatus: text('delivery_status'),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  readAt: timestamp('read_at', { withTimezone: true }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -55,9 +60,13 @@ export const outboundMessages = pgTable('outbound_messages', {
   uniqueIndex('outbound_messages_once').on(t.tenantId, t.eventId, t.channel, t.recipient, t.purpose),
   index('outbound_messages_doc').on(t.tenantId, t.docId, t.createdAt),
   index('outbound_messages_recent').on(t.tenantId, t.createdAt),
+  // Meta's delivery reports name the message by its id; a supplier's reply by its number
+  index('outbound_messages_provider').on(t.tenantId, t.providerMessageId),
+  index('outbound_messages_recipient').on(t.tenantId, t.channel, t.recipient, t.createdAt),
   foreignKey({ name: 'outbound_messages_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   check('outbound_messages_channel', sql`${t.channel} in ('email', 'whatsapp')`),
   check('outbound_messages_status', sql`${t.status} in ('queued', 'sent', 'failed', 'skipped')`),
+  check('outbound_messages_delivery', sql`${t.deliveryStatus} is null or ${t.deliveryStatus} in ('sent', 'delivered', 'read', 'failed')`),
 ]);
 
 /**

@@ -4,7 +4,8 @@
  *    (the version's designer, else the ArtWork's), with the current app's words
  *  - a vendor opening a process step's file (the current app: a die drawing's plate file) → the step's designer
  *  - a vendor's answer on a process step (the current app: its email reply) → the step's designer
- * Added (the events say notifyInternal): a supplier's quote or decline through the quote link → whoever made the RFQ.
+ * Added (the events say notifyInternal): a supplier's quote or decline through the quote link → whoever made the RFQ;
+ * a supplier's WhatsApp message about an RFQ or a PO → whoever made it (the current app's alertBuyer, in its words).
  * Nobody to name (no designer, an inactive user): the notification goes to Super Admins, as the current app's.
  */
 export const KINDS = ['Approved', 'Correction Required', 'Rejected', 'System Notification'] as const;
@@ -29,6 +30,13 @@ const AW_DECISIONS: Record<string, { kind: Kind; message: string }> = {
   correction_required: { kind: 'Correction Required', message: 'Artwork requires correction.' },
   rejected: { kind: 'Rejected', message: 'Artwork has been rejected by client.' },
 };
+
+/** "<supplier> (<WhatsApp name>) wrote on WhatsApp about <RFQ / PO>: "…"" (the current app's words) */
+const whatsappReply = (what: string) => (p: Record<string, unknown>): Built => ({
+  kind: 'System Notification',
+  message: `${text(p.supplierName) ?? 'The supplier'} (${text(p.name) ?? text(p.from) ?? '-'}) wrote on WhatsApp about ${text(p.number) ?? what}: "${typeof p.text === 'string' ? p.text : ''}"`,
+  actor: who(p.name, p.supplierName),
+});
 
 export const RULES: NotificationRule[] = [
   {
@@ -68,4 +76,6 @@ export const RULES: NotificationRule[] = [
       actor: who(p.contactName, p.supplierName),
     }),
   },
+  { event: 'RFQ.whatsapp_reply', to: 'document_owner', build: whatsappReply('the RFQ') },
+  { event: 'PO.whatsapp_reply', to: 'document_owner', build: whatsappReply('the PO') },
 ];
