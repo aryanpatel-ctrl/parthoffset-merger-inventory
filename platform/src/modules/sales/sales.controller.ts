@@ -1,9 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
 import { BatchInput } from './domain/order-rules';
 import { OrderFlowService } from './order-flow.service';
 import { OrderInput, OrderListQuery, OrdersService } from './orders.service';
@@ -44,12 +49,22 @@ export class OrdersController extends Base {
     }));
   }
 
-  /** ?q, status (one or several; cancelled: the current app's Cancelled Records), fromDate / toDate (order date), clientId, productId, categoryId, paperTypeId, plantId */
-  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
+  /**
+   * ?q, status (one or several; cancelled: the current app's Cancelled Records), fromDate / toDate (order date),
+   * clientId, productId, categoryId, paperTypeId, plantId; the plants where the caller may read orders
+   */
   @Get()
   @RequirePermission(`${ORDER}_read`)
   async list(@Auth() who: Principal, @Query() query: OrderListQuery) {
-    return ok('Orders received', await this.run(who, (ctx) => this.orders.list(ctx, query)));
+    return ok('Orders received', await readFor(this.db, who, (ctx) => this.orders.list(ctx, query, scopeOfAny(who, [`${ORDER}_read`]), pagingOf(query))));
+  }
+
+  /** The list as the current app's Order Received download (OrderReceivedReport.xlsx): the same query, every row */
+  @Get('export')
+  @RequirePermission(`${ORDER}_read`)
+  async export(@Auth() who: Principal, @Query() query: OrderListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.orders.list(ctx, query, scopeOfAny(who, [`${ORDER}_read`]), EXPORT_PAGING));
+    await sendListExport(res, 'orderReceived', page.data);
   }
 
   @Get(':id')
@@ -107,12 +122,22 @@ export class SobController extends Base {
     super(db, docs);
   }
 
-  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), clientId, productId, categoryId, orderId, plantId */
-  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
+  /**
+   * ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), clientId, productId,
+   * categoryId, orderId, plantId; the plants where the caller may read SOBs
+   */
   @Get()
   @RequirePermission(`${BOOKING}_read`)
   async list(@Auth() who: Principal, @Query() query: SobListQuery) {
-    return ok('Sales order bookings', await this.run(who, (ctx) => this.sobs.list(ctx, query)));
+    return ok('Sales order bookings', await readFor(this.db, who, (ctx) => this.sobs.list(ctx, query, scopeOfAny(who, [`${BOOKING}_read`]), pagingOf(query))));
+  }
+
+  /** The list as the current app's Sales Order Booking download (SalesOrderBookingReport.xlsx): the same query, every row */
+  @Get('export')
+  @RequirePermission(`${BOOKING}_read`)
+  async export(@Auth() who: Principal, @Query() query: SobListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.sobs.list(ctx, query, scopeOfAny(who, [`${BOOKING}_read`]), EXPORT_PAGING));
+    await sendListExport(res, 'salesOrderBooking', page.data);
   }
 
   @Get(':id')

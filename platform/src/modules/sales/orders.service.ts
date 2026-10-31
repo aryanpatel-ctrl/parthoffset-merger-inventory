@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
-import { paged, parsePaging } from '../../common/paging';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -14,6 +14,7 @@ import { categoryPaperTypes, clientAddresses, clients, companies, documents, ord
 import { localToday } from '../inventory/domain/posting-date';
 import { optionalText } from '../masters/domain/fields';
 import { ProductsService } from '../masters/products.service';
+import { inScope, ReportScope } from '../reports/report-scope';
 import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, dateOf, quantityOf } from './domain/order-rules';
 import { JOB_CARD, OR, QuantityChange } from './order-flow-hooks';
 
@@ -349,12 +350,13 @@ export class OrdersService {
   /**
    * The orders received: searched, and filtered as the current app's Order Received report (order dates, status:
    * pending / complete / cancelled, the report's completed and deleted too) and its Pending Qty report (category, paper
-   * type), by client, product or plant
+   * type), by client, product or plant; within the companies and plants of `scope` (the caller's read right). The same
+   * query with every row (`paging`) is its Excel export
    */
-  async list(ctx: Ctx, query: OrderListQuery) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: OrderListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const where = and(
+      inScope(scope, ordersReceived.companyId, ordersReceived.plantId),
       oneOf(documents.status, statusesOf(query.status)),
       oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
       oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
@@ -367,6 +369,7 @@ export class OrdersService {
     const base = () => ctx.tx.select({
       id: ordersReceived.id, number: documents.number, status: documents.status, orderDate: ordersReceived.orderDate, poNo: ordersReceived.poNo, clientName: clients.name,
       productName: products.name, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, artworkNumber: ordersReceived.artworkNumber,
+      categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, plantId: ordersReceived.plantId,
     }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     const rows = await base().orderBy(desc(ordersReceived.orderDate), desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);

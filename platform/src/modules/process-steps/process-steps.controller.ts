@@ -1,9 +1,14 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, Paging, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, Public, RequirePermission, RightInService } from '../auth/auth.guard';
+import { ReportScope, scopeOfAny } from '../reports/report-scope';
 import { toolRight } from '../masters/tooling-masters.controller';
 import { idOf } from '../masters/domain/fields';
 import { STEP_KINDS, StepKind, stepKindOf, stepRight } from './domain/process-step-rules';
@@ -11,6 +16,9 @@ import { ProcessStepLinksService, ResponseInput } from './process-step-links.ser
 import { ProcessStepListQuery, ProcessStepsService, ReviewInput, SendInput, StepEditInput, ToolRegistration } from './process-steps.service';
 
 type Action = 'create' | 'read' | 'update' | 'delete';
+
+/** Each kind's report download in the current app (reports/domain/export-columns.ts) */
+const EXPORT_SHEET_OF_KIND = { printing_plate: 'printingPlate', coating_plate: 'coatingPlate', die_drawing: 'dieDrawing', foils: 'foils', emboss: 'emboss' } as const satisfies Record<StepKind, string>;
 
 /** A step's routes name no right: it is the step kind's, for the sheet's plant, checked here (owned, docOwned) */
 const KIND_RIGHT = "the step kind's own right for the sheet's company and plant: printingPlate_update, dieDrawing_delete … (owned)";
@@ -59,20 +67,37 @@ export class ProcessStepsController {
     return ok(made.notes.length ? `${message}; ${made.notes.join('; ')}` : message, made);
   }
 
+  /** The list of the kinds asked (?kind= one, else every kind the user may read), each within the plants where its read right is held */
+  private listOf(who: Principal, query: ProcessStepListQuery, paging: Paging) {
+    const readable = (Object.keys(STEP_KINDS) as StepKind[]).filter((k) => can(who, stepRight(k, 'read')));
+    const kinds = query.kind ? [stepKindOf(query.kind)] : readable;
+    const missing = kinds.find((k) => !readable.includes(k)) ?? (kinds.length ? null : 'printing_plate');
+    if (missing) throw new ForbiddenException(`You do not have the right to do this (${stepRight(missing as StepKind, 'read')})`);
+    const scopes = Object.fromEntries(kinds.map((k) => [k, scopeOfAny(who, [stepRight(k, 'read')])])) as Partial<Record<StepKind, ReportScope>>;
+    return { kinds, run: () => readFor(this.db, who, (ctx) => this.steps.list(ctx, { ...query, kinds, scopes }, paging)) };
+  }
+
   /**
    * The kinds the user may read (?kind= for one): ?q, status (cancelled: the current app's Cancelled Records),
    * fromDate / toDate (made on), sentFrom / sentTo (first sent: the Die Drawing report's sending date), jobSheetId,
    * supplierId, artworkId, orderId, plantId
    */
-  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
   @Get()
   @RightInService(KIND_RIGHT)
   async list(@Auth() who: Principal, @Query() query: ProcessStepListQuery) {
-    const readable = (Object.keys(STEP_KINDS) as StepKind[]).filter((k) => can(who, stepRight(k, 'read')));
-    const kinds = query.kind ? [stepKindOf(query.kind)] : readable;
-    const missing = kinds.find((k) => !readable.includes(k)) ?? (kinds.length ? null : 'printing_plate');
-    if (missing) throw new ForbiddenException(`You do not have the right to do this (${stepRight(missing as StepKind, 'read')})`);
-    return ok('Process steps', await this.run(who, (ctx) => this.steps.list(ctx, { ...query, kinds })));
+    return ok('Process steps', await this.listOf(who, query, pagingOf(query)).run());
+  }
+
+  /**
+   * The list as an Excel file (the same query, every row): one kind as the current app's download of its report
+   * (FoilsReport.xlsx, DieDrawingReport.xlsx …), several kinds as one sheet of steps
+   */
+  @Get('export')
+  @RightInService(KIND_RIGHT)
+  async export(@Auth() who: Principal, @Query() query: ProcessStepListQuery, @Res() res: Response) {
+    const { kinds, run } = this.listOf(who, query, EXPORT_PAGING);
+    const sheet = kinds.length === 1 ? EXPORT_SHEET_OF_KIND[kinds[0]] : 'processSteps';
+    await sendListExport(res, sheet, (await run()).data);
   }
 
   /** A Job Sheet's steps and the kinds it needs (with the sheet's read right) */

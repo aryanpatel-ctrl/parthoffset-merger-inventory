@@ -2,10 +2,17 @@
  * Report rules without a database: the Pending Qty report's running balance per order and batch (Set to 0 only on
  * the latest Job Sheet, the active view, the current app's display), Product-Wise Progress (stages from the document
  * flow, timing and status, the detail page's stages, the Job Card track's workflow steps), the aging buckets and
- * ledger differences, and the list filters the old report pages become (dates, statuses, ids).
+ * ledger differences, the list filters the old report pages become (dates, statuses, ids) and every list's export.
  */
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
-import { dateRangeOf, filterDateOf, idsOf, statusesOf } from '../../src/common/list-filters';
+import { codesOf, dateRangeOf, filterDateOf, flagOf, idsOf, searchOf, statusesOf, statusWhere } from '../../src/common/list-filters';
+import { EXPORT_PAGING, pagingOf } from '../../src/common/paging';
+import { exportColumnsOf } from '../../src/integration/excel/list-export';
+import { XLSX_MAX_ROWS } from '../../src/integration/excel/xlsx';
+import { COUNT_STATUS_WORDS, MR_STATUS_WORDS, PO_STATUS_WORDS, RETURN_STATUS_WORDS } from '../../src/modules/inventory/inventory-lists.service';
+import { displayStatus, EXPORT_SHEETS } from '../../src/modules/reports/domain/export-columns';
 import { activeGroupsOf, matchesSearch, orderPendingOf, pendingDisplayOf, pendingGroupsOf, stillToPlanOf } from '../../src/modules/reports/domain/pending-rules';
 import { daysCounted, paperSpecOf, stageOf, stageOfInput, stagesOf, stepTrackOf, timingOf, Trail } from '../../src/modules/reports/domain/progress-rules';
 import { bucketOf, isBucket, ledgerDifferenceOf } from '../../src/modules/reports/domain/stock-report-rules';
@@ -163,5 +170,63 @@ describe('stock reports and list filters', () => {
     expect(idsOf(`${a}, ${b.toUpperCase()},`, 'client')).toEqual([a, b]);
     expect(idsOf(undefined, 'client')).toEqual([]);
     expect(() => idsOf('nope', 'client')).toThrow('Not a valid client id: nope');
+  });
+});
+
+describe('the list buttons\' words and the exports', () => {
+  const dialect = new PgDialect();
+  const text = (q: ReturnType<typeof statusWhere>) => (q ? (({ sql: t, params }) => ({ sql: t, params }))(dialect.sqlToQuery(q)) : null);
+
+  test('a word for several statuses; a view that is a condition of its own; codes, flags and search words checked', () => {
+    expect(statusesOf('received, partly_received', { received: ['received', 'closed'], partly_received: 'partially_received' })).toEqual(['received', 'closed', 'partially_received']);
+    // The inventory lists' words: a count is completed, the PO list's Received, the return's Not sent, the MR's Partly fulfilled
+    expect(statusesOf('completed,deleted', COUNT_STATUS_WORDS)).toEqual(['completed', 'cancelled']);
+    expect(statusesOf('sent_to_vendor,received', PO_STATUS_WORDS)).toEqual(['sent', 'received']);
+    expect(statusesOf('not_sent,submitted,credit_received', RETURN_STATUS_WORDS)).toEqual(['draft', 'closed']);
+    expect(statusesOf('partially_fulfilled', MR_STATUS_WORDS)).toEqual(['approved']);
+    const status = sql.raw('d.status');
+    expect(statusWhere(status, null)).toBeUndefined();
+    expect(text(statusWhere(status, ['draft']))).toEqual({ sql: 'd.status = $1', params: ['draft'] });
+    expect(text(statusWhere(status, ['draft', 'on_hold'], { on_hold: sql`held` }))).toEqual({ sql: '(d.status = $1 or held)', params: ['draft'] });
+    expect(text(statusWhere(status, ['ready'], { ready: undefined }))).toEqual({ sql: 'false', params: [] });
+    expect(codesOf('job, Advance', ['job', 'advance', 'reorder'], 'The MR type')).toEqual(['job', 'advance']);
+    expect(codesOf(undefined, ['job'], 'The MR type')).toEqual([]);
+    expect(() => codesOf('job,urgent', ['job'], 'The MR type')).toThrow('The MR type is job ("urgent")');
+    expect([flagOf('true', 'Overdue'), flagOf('0', 'Overdue'), flagOf(undefined, 'Overdue'), flagOf(['yes'], 'Overdue')]).toEqual([true, false, undefined, true]);
+    expect(() => flagOf('maybe', 'Overdue')).toThrow('Overdue is true or false ("maybe")');
+    expect([searchOf('  PO-7 '), searchOf(['x']), searchOf(undefined)]).toEqual(['PO-7', '', '']);
+  });
+
+  test('an export reads every row of its list in one page, one more than a file takes (a longer list is refused, not cut)', () => {
+    expect(EXPORT_PAGING).toEqual({ page: 1, limit: XLSX_MAX_ROWS + 1, offset: 0 });
+    expect(pagingOf({ page: '3', limit: '20' })).toEqual({ page: 3, limit: 20, offset: 40 });
+    expect(pagingOf({ page: '3', limit: '20' }, true)).toBe(EXPORT_PAGING);
+  });
+
+  test('every list has its sheet: the current app\'s downloads kept as they were, file names .xlsx, each heading once', () => {
+    expect(Object.keys(EXPORT_SHEETS).sort()).toEqual(['artWork', 'coatingPlate', 'debitNote', 'dieDrawing', 'emboss', 'foils', 'grn', 'jobCard', 'jobSheet', 'materialRequisition', 'orderReceived',
+      'printingPlate', 'processSteps', 'purchaseOrder', 'purchaseReturn', 'quotationReview', 'rfq', 'salesOrderBooking', 'stockAdjustment', 'stockCount']);
+    for (const [key, sheet] of Object.entries(EXPORT_SHEETS)) {
+      expect(sheet.fileName, key).toMatch(/^[A-Za-z]+\.xlsx$/);
+      expect(sheet.sheetName.length, key).toBeLessThanOrEqual(31);
+      expect(new Set(sheet.columns.map((c) => c.header)).size, key).toBe(sheet.columns.length);
+    }
+    // The current downloads' headings and file names, unchanged; only the die drawing's Type is not kept by the platform
+    expect(EXPORT_SHEETS.orderReceived.columns.map((c) => c.header)).toEqual(['Order No', 'Date', 'Client', 'Product', 'PO', 'Category', 'Qty', 'Order Received Status']);
+    expect(EXPORT_SHEETS.jobCard.columns.map((c) => c.header)).toEqual(['Job Card No', 'Created Date', 'Sob No', 'Reference ID', 'Category', 'Paper Type', 'GSM', 'Status']);
+    expect(Object.values(EXPORT_SHEETS).filter((x) => x.currentRoute).map((x) => x.fileName).sort()).toEqual(['ArtWorkReport.xlsx', 'CoatingPlateReport.xlsx', 'DieDrawingReport.xlsx',
+      'EmbossReport.xlsx', 'FoilsReport.xlsx', 'JobCardReport.xlsx', 'JobSheetReport.xlsx', 'OrderReceivedReport.xlsx', 'PrintingPlateReport.xlsx', 'SalesOrderBookingReport.xlsx']);
+    expect(Object.entries(EXPORT_SHEETS).flatMap(([k, x]) => x.columns.filter((c) => c.field === null).map((c) => `${k}: ${c.header}`))).toEqual(['dieDrawing: Type']);
+  });
+
+  test('a status in the current downloads\' words; the columns read the row\'s fields', () => {
+    expect([displayStatus('approval_pending'), displayStatus('sent_for_po'), displayStatus('PENDING'), displayStatus(''), displayStatus(null)]).toEqual(['Approval Pending', 'Sent For Po', 'Pending', '', '']);
+    const cols = exportColumnsOf(EXPORT_SHEETS.debitNote);
+    const row = { number: 'DN-2026-0001', returnNumber: 'PR-2026-0001', supplierName: 'Shree Paper Mart', createdOn: '2026-10-31', totalAmount: 2860.8, settledAmount: 0, status: 'raised' };
+    expect(cols.map((c) => [c.header, c.type ?? 'text', typeof c.value === 'function' ? c.value(row) : c.value])).toEqual([
+      ['Debit Note #', 'text', 'DN-2026-0001'], ['Purchase Return', 'text', 'PR-2026-0001'], ['Supplier', 'text', 'Shree Paper Mart'], ['Date', 'date', '2026-10-31'],
+      ['Total Amount', 'money', 2860.8], ['Settled', 'money', 0], ['Status', 'text', 'Raised'],
+    ]);
+    expect((exportColumnsOf(EXPORT_SHEETS.dieDrawing).find((c) => c.header === 'Type')?.value as (r: object) => unknown)({ type: 'auto' })).toBeNull();
   });
 });

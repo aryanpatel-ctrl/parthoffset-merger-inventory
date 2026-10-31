@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
+import { MR_READERS } from '../../src/modules/inventory/mr.controller';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from '../../src/modules/masters/domain/production-masters';
 import { OPTION_READ_RIGHTS, PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
@@ -62,6 +63,8 @@ const DERIVED: Record<string, string[]> = {
   'modules/reports/reports.controller.ts: PENDING_READ': PENDING_READ,
   // One item's projected stock: any one of its readers' rights, as the current app
   'modules/inventory/reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
+  // The MR and quotation review lists (and their exports): any one of their document type's read rights
+  'modules/inventory/mr.controller.ts: MR_READERS': MR_READERS,
   // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the
   // rights a report passes for its plant scope (the ones its route names), and comparing two people's grants
   'modules/auth/auth.guard.ts: p': [],

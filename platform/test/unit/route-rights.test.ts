@@ -106,7 +106,8 @@ describe('who may call each route', () => {
   });
 
   test('a right that depends on the record, checked by the service: a kind\'s (options, tools, process steps), a document type\'s, an approval step\'s', () => {
-    const steps = ['Get()', "Get(':id')", "Get(':id/flow')", "Patch(':id')", 'Post()', "Post(':id/cancel')", "Post(':id/designer-action')", "Post(':id/done')",
+    // The list and its Excel export: the kinds the user may read, each for its plants
+    const steps = ['Get()', "Get('export')", "Get(':id')", "Get(':id/flow')", "Patch(':id')", 'Post()', "Post(':id/cancel')", "Post(':id/designer-action')", "Post(':id/done')",
       "Post(':id/make-new')", "Post(':id/register-tool')", "Post(':id/reinstate')", "Post(':id/reuse')", "Post(':id/send')"].map((r) => `RightInService() /admin/process-steps ${r}`);
     const options = ['Get()', "Get(':id')", "Patch(':id')", 'Post()', "Post(':id/status')"].map((r) => `RightInService() /admin/process-options ${r}`);
     const tools = ["Get('tools')", "Get('tools/:id')", "Patch('tools/:id')", "Post('tools')", "Post('tools/:id/status')"].map((r) => `RightInService() /admin ${r}`);

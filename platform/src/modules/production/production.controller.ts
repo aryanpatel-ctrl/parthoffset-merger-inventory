@@ -1,9 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
 import { JobCardInput, JobCardListQuery, JobCardService } from './job-card.service';
 import { JobSheetInput, JobSheetListQuery, JobSheetService } from './job-sheet.service';
 
@@ -42,12 +47,22 @@ export class JobSheetController extends Base {
     }));
   }
 
-  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId, orderId, artworkId */
-  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
+  /**
+   * ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId,
+   * orderId, artworkId; the plants where the caller may read Job Sheets
+   */
   @Get()
   @RequirePermission(`${SHEET}_read`)
   async list(@Auth() who: Principal, @Query() query: JobSheetListQuery) {
-    return ok('Job Sheets', await this.run(who, (ctx) => this.sheets.list(ctx, query)));
+    return ok('Job Sheets', await readFor(this.db, who, (ctx) => this.sheets.list(ctx, query, scopeOfAny(who, [`${SHEET}_read`]), pagingOf(query))));
+  }
+
+  /** The list as the current app's Job Sheet download (JobSheetReport.xlsx): the same query, every row */
+  @Get('export')
+  @RequirePermission(`${SHEET}_read`)
+  async export(@Auth() who: Principal, @Query() query: JobSheetListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.sheets.list(ctx, query, scopeOfAny(who, [`${SHEET}_read`]), EXPORT_PAGING));
+    await sendListExport(res, 'jobSheet', page.data);
   }
 
   @Get(':id')
@@ -104,12 +119,22 @@ export class JobCardController extends Base {
     }));
   }
 
-  /** ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId, jobSheetId */
-  // TODO(export): the generic Excel exporter reads this list with the same query (common/list-filters.ts; columns: reports/domain/export-columns.ts)
+  /**
+   * ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId,
+   * jobSheetId; the plants where the caller may read Job Cards
+   */
   @Get()
   @RequirePermission(`${CARD}_read`)
   async list(@Auth() who: Principal, @Query() query: JobCardListQuery) {
-    return ok('Job Cards', await this.run(who, (ctx) => this.cards.list(ctx, query)));
+    return ok('Job Cards', await readFor(this.db, who, (ctx) => this.cards.list(ctx, query, scopeOfAny(who, [`${CARD}_read`]), pagingOf(query))));
+  }
+
+  /** The list as the current app's Job Card download (JobCardReport.xlsx): the same query, every row */
+  @Get('export')
+  @RequirePermission(`${CARD}_read`)
+  async export(@Auth() who: Principal, @Query() query: JobCardListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.cards.list(ctx, query, scopeOfAny(who, [`${CARD}_read`]), EXPORT_PAGING));
+    await sendListExport(res, 'jobCard', page.data);
   }
 
   @Get(':id')

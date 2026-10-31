@@ -1,11 +1,22 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
+import { InventoryListsService, PoListQuery, ReviewListQuery } from './inventory-lists.service';
 import { PoService, PoUpdate } from './po.service';
 import { QR, QR_READERS, QuotationReviewService } from './quotation-review.service';
+
+/**
+ * Who reads quotation reviews, and so their list: the review type's readers (DocumentType.readRights: its readers and
+ * the reviewers, as the current app's list and page), any one of them, each for its companies and plants
+ */
 
 /** Quotation reviews (the reviewer chooses the supplier, sends for PO or back) */
 @Controller('admin/quotation-reviews')
@@ -14,10 +25,30 @@ export class QuotationReviewController {
     private readonly db: DbService,
     private readonly reviews: QuotationReviewService,
     private readonly docs: DocumentService,
+    private readonly lists: InventoryListsService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
+  }
+
+  /**
+   * The Quotation Review list: ?q (CS, RFQ or MR number), status (its buttons' words: pending_review, selected,
+   * sent_for_po, returned, cancelled), fromDate / toDate (sent on), rfqId, supplierId (chosen), mrId, plantId,
+   * companyId, page, limit
+   */
+  @Get()
+  @RequirePermission(QR_READERS)
+  async list(@Auth() who: Principal, @Query() query: ReviewListQuery) {
+    return ok('Quotation reviews', await readFor(this.db, who, (ctx) => this.lists.reviews(ctx, query, scopeOfAny(who, QR_READERS), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission(QR_READERS)
+  async export(@Auth() who: Principal, @Query() query: ReviewListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.reviews(ctx, query, scopeOfAny(who, QR_READERS), EXPORT_PAGING));
+    await sendListExport(res, 'quotationReview', page.data);
   }
 
   /** Its readers and its reviewers (QR_READERS: the type's read rights) for its company and plant */
@@ -62,6 +93,7 @@ export class PoController {
   constructor(
     private readonly db: DbService,
     private readonly pos: PoService,
+    private readonly lists: InventoryListsService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -72,6 +104,25 @@ export class PoController {
     const po = await this.pos.get(ctx, id);
     assertCan(who, permission, { companyId: po.companyId, plantId: po.plantId }, `work on ${po.number}`);
     return po;
+  }
+
+  /**
+   * The PO list: ?q (number, supplier, remarks, MR, RFQ, item), status (its buttons' words: draft, sent,
+   * partly_received, on_hold, overdue, received, cancelled; a PO on hold only under on_hold), fromDate / toDate (made
+   * on), supplierId, itemId, mrId, rfqId, reviewId, source, overdue, onHold, plantId, companyId, page, limit
+   */
+  @Get()
+  @RequirePermission('purchaseOrder_read')
+  async list(@Auth() who: Principal, @Query() query: PoListQuery) {
+    return ok('Purchase orders', await readFor(this.db, who, (ctx) => this.lists.pos(ctx, query, scopeOfAny(who, ['purchaseOrder_read']), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission('purchaseOrder_read')
+  async export(@Auth() who: Principal, @Query() query: PoListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.pos(ctx, query, scopeOfAny(who, ['purchaseOrder_read']), EXPORT_PAGING));
+    await sendListExport(res, 'purchaseOrder', page.data);
   }
 
   @Get(':id')

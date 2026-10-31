@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
-import { dateRangeOf, idsOf, ListFilterQuery, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
-import { paged, parsePaging } from '../../common/paging';
+import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
+import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -15,6 +15,7 @@ import { Ctx } from '../../db/db.service';
 import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, products, tenants, users } from '../../db/schema';
 import { idOf, optionalText } from '../masters/domain/fields';
 import { ClientsService } from '../masters/clients.service';
+import { inScope, ReportScope } from '../reports/report-scope';
 import { SobService } from '../sales/sob.service';
 import { checkDesign, checkNvz, checkReminder, checkRevisions, emailOf, hasDesign, MAX_REMINDERS, nextVersion, recipientsOf, TokenKind } from './domain/artwork-rules';
 import { linkPathOf, newSecret } from './domain/tokens';
@@ -374,12 +375,12 @@ export class ArtworkService {
    * pending / approval_pending / approved / correction_required / rejected / cancelled, the report's need_correction
    * and deleted too), by client, product, SOB, order or plant
    */
-  async list(ctx: Ctx, query: ArtworkListQuery) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: ArtworkListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
     const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;
     const where = and(
+      inScope(scope, artworks.companyId, artworks.plantId),
       oneOf(documents.status, statusesOf(query.status, ARTWORK_STATUS_ALIASES)),
       oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
       oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
@@ -393,7 +394,8 @@ export class ArtworkService {
     const rows = await ctx.tx.select({
       id: artworks.id, number: documents.number, status: documents.status, sobId: artworks.sobId, sobNumber: sql<string>`${sobNo}`, orderId: artworks.orderId, orderNumber: sql<string>`${orderNo}`,
       artworkNumber: ordersReceived.artworkNumber, clientArtworkNumber: artworks.clientArtworkNumber, clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity,
-      currentVersion: artworks.currentVersion, approvedAt: artworks.approvedAt, createdAt: artworks.createdAt,
+      currentVersion: artworks.currentVersion, approvedAt: artworks.approvedAt, createdAt: artworks.createdAt, createdOn: localDayOf(artworks.createdAt, artworks.companyId),
+      categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, plantId: artworks.plantId,
     }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id)).innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
       .where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);

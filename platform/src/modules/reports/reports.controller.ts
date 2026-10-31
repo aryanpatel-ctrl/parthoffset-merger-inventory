@@ -19,8 +19,8 @@ import { INVENTORY_REPORT_READ, LEDGER_CHECK_READ, StockReportQuery, StockReport
  *   /admin/inventory/stock/reconcile                 → GET  /admin/reports/ledger-check
  * Every route needs its right (the current app's report downloads had none); what a report shows is limited to the
  * companies and plants where the user holds it.
- * TODO(export): the generic Excel exporter reads these with the same query; the current downloads' columns are in
- * domain/export-columns.ts (Pending Qty: domain/pending-rules.ts PENDING_COLUMNS / HISTORY_COLUMNS).
+ * The document lists' downloads are each list's own export (GET <list>/export, domain/export-columns.ts).
+ * TODO(export): these reports' own downloads (Pending Qty: domain/pending-rules.ts PENDING_COLUMNS / HISTORY_COLUMNS).
  */
 @Controller('admin/reports')
 export class ReportsController {

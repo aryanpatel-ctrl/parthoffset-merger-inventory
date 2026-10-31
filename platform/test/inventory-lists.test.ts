@@ -1,0 +1,406 @@
+/**
+ * The inventory documents' lists and their Excel exports, through their routes: MRs, RFQs, quotation reviews, POs,
+ * GRNs (and the Quality Check list), purchase returns, debit notes, stock adjustments and stock counts. Each with the
+ * current app's filters and search (dates, statuses with its list buttons' words, cancelled for Cancelled Records,
+ * supplier / item / MR / RFQ / PO …, plant), paging, only the companies and plants where the caller holds the
+ * document type's read right (403 without it anywhere), and the export: the same rows, in the same order, with the
+ * export sheet's columns and file name, for the same query.
+ */
+import type { INestApplication } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { AccessService } from '../src/core/authz/access.service';
+import { DocumentTypeRegistry } from '../src/core/documents/document-types';
+import { OrgService } from '../src/core/org/org.service';
+import { GrnService } from '../src/modules/inventory/grn.service';
+import { MR_READERS } from '../src/modules/inventory/mr.controller';
+import { MrInput, MrService } from '../src/modules/inventory/mr.service';
+import { PoService } from '../src/modules/inventory/po.service';
+import { QR_READERS } from '../src/modules/inventory/quotation-review.service';
+import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
+import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
+import { RfqService } from '../src/modules/inventory/rfq.service';
+import { AdjustmentInput, StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';
+import { CountInput, StockCountService } from '../src/modules/inventory/stock-count.service';
+import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
+import { expectExportMatchesList } from './fixtures/list-export';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let owner: Pool;
+let s: Awaited<ReturnType<typeof buyingSetup>>;
+let vapiStore: string;
+
+const READS = ['materialRequisition_read', 'rfq_read', 'quotationReview_read', 'purchaseOrder_read', 'grn_read', 'purchaseReturn_read', 'debitNote_read', 'stockAdjustment_read', 'inventoryAudit_read'];
+/** Besides the buying setup's users (all at Ahmedabad): the store's adjustments and counts, every reader at Vapi or everywhere, someone with none */
+const EXTRA: [string, string[], 'ahd' | 'vapi' | null][] = [
+  ['store', ['stockAdjustment_create', 'stockAdjustment_update', 'stockAdjustment_read', 'inventoryAudit_create', 'inventoryAudit_update', 'inventoryAudit_read', 'stock_read', 'stock_post'], 'ahd'],
+  ['vapiAll', [...READS, 'materialRequisition_create', 'stockAdjustment_create', 'inventoryAudit_create'], 'vapi'],
+  ['boss', READS, null],
+  ['outsider', ['stock_read'], 'ahd'],
+];
+
+beforeAll(async () => {
+  ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme' }));
+  owner = new Pool({ connectionString: inject('ownerUrl') });
+  registerTestJob(app);
+});
+afterAll(async () => { await app.close(); await owner.end(); });
+beforeEach(async () => {
+  s = await buyingSetup(app, owner, http);
+  const hash = await bcrypt.hash('pw', 4);
+  for (const [name, perms, plant] of EXTRA) {
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [s.t.tenantId, `${name} role`, perms])).rows;
+    const [{ id }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, $2, $2, $3) returning id`, [s.t.tenantId, name, hash])).rows;
+    await s.inT((ctx) => app.get(AccessService).assignRole(ctx, { userId: id, roleId, plantId: plant ? s.t[plant] : null }));
+    s.t.users[name] = { id, token: (await http().post('/admin/auth/login').send({ userName: name, password: 'pw' })).body.accessToken };
+  }
+  vapiStore = (await s.inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: s.t.vapi, code: 'STORE', name: 'Vapi store' }))).id;
+});
+
+const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
+const page = async (path: string, name: string) => {
+  const res = await http().get(path).set(as(name));
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.data as { data: Record<string, unknown>[]; pagination: Record<string, unknown> };
+};
+/** The numbers a list gives (sorted), as this user */
+const numbers = async (path: string, name: string) => (await page(path, name)).data.map((r) => String(r.number ?? r.label)).sort();
+const refused = async (path: string, name: string) => {
+  const res = await http().get(path).set(as(name));
+  return [res.status, res.body.message];
+};
+const today = inDays(0);
+const mrs = () => app.get(MrService);
+const raise = (input: MrInput, by = 'ravi') => s.inT(async (ctx) => mrs().create(ctx, { plantId: s.t.ahd, ...input }, await s.who(by)), by);
+const advance = (lines: MrInput['lines'], extra: MrInput = {}, by = 'ravi') => raise({ mrType: 'advance', purposeCategory: 'bulk_discount', lines, ...extra }, by);
+
+describe('the routes and their rights', () => {
+  test('MR and quotation review lists: any of the document type\'s read rights, as registered', () => {
+    const types = app.get(DocumentTypeRegistry);
+    expect(types.get('MR').readRights).toEqual(MR_READERS);
+    expect(types.get('QR').readRights).toEqual(QR_READERS);
+  });
+
+  test('every inventory list and its export: 403 without the read right anywhere, an empty page where it is held but nothing is there', async () => {
+    const lists = [
+      ['/admin/material-requisitions', 'materialRequisition_read or materialRequisition_approve or rfq_read'], ['/admin/rfqs', 'rfq_read'],
+      ['/admin/quotation-reviews', 'quotationReview_read or quotationReview_approve'], ['/admin/purchase-orders', 'purchaseOrder_read'], ['/admin/grns', 'grn_read'],
+      ['/admin/purchase-returns', 'purchaseReturn_read'], ['/admin/debit-notes', 'debitNote_read'], ['/admin/stock-adjustments', 'stockAdjustment_read'], ['/admin/stock-counts', 'inventoryAudit_read'],
+    ];
+    for (const [path, right] of lists) {
+      expect(await refused(path, 'outsider'), path).toEqual([403, `You do not have the right to do this (${right})`]);
+      expect(await refused(`${path}/export`, 'outsider'), path).toEqual([403, `You do not have the right to do this (${right})`]);
+      expect(await page(path, 'boss')).toEqual({ data: [], pagination: { total: 0, page: 1, limit: 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } });
+      await expectExportMatchesList(http, path, as('boss'), ({
+        '/admin/material-requisitions': 'materialRequisition', '/admin/rfqs': 'rfq', '/admin/quotation-reviews': 'quotationReview', '/admin/purchase-orders': 'purchaseOrder', '/admin/grns': 'grn',
+        '/admin/purchase-returns': 'purchaseReturn', '/admin/debit-notes': 'debitNote', '/admin/stock-adjustments': 'stockAdjustment', '/admin/stock-counts': 'stockCount',
+      } as const)[path as '/admin/rfqs']);
+    }
+    // Wrong filters are refused with what is wrong
+    expect(await refused('/admin/material-requisitions?mrType=urgent', 'boss')).toEqual([422, 'The MR type is job, advance, supplementary, reorder ("urgent")']);
+    expect(await refused('/admin/purchase-orders?fromDate=31-10-2026', 'boss')).toEqual([422, 'From date is a date like 2026-10-30 ("31-10-2026")']);
+    expect(await refused('/admin/grns?fromDate=2026-10-31&toDate=2026-10-01', 'boss')).toEqual([422, 'To date can\'t be earlier than from date']);
+    expect(await refused('/admin/purchase-orders?overdue=maybe', 'boss')).toEqual([422, 'Overdue is true or false ("maybe")']);
+    expect(await refused('/admin/rfqs?supplierId=12', 'boss')).toEqual([422, expect.stringMatching(/supplier/)]);
+    expect(await refused('/admin/stock-adjustments/export?reasonCode=stolen', 'boss')).toEqual([422, 'The reason is damaged, lost, found, expired, correction, opening, transfer, audit, other ("stolen")']);
+  });
+});
+
+describe('MRs', () => {
+  test('the MR list: its buttons\' words (a rejected line waiting: Rejected), type, item, job, dates, search, paging; plants and readers; the export', async () => {
+    const job = await s.approvedMr();
+    const draft = await advance([{ itemId: s.t.ink, quantity: 10 }], { remarks: 'for the Diwali rush' });
+    const gone = await advance([{ itemId: s.t.paper, quantity: 200 }]);
+    await s.inT((ctx) => mrs().cancel(ctx, gone.id, 'raised twice'), 'ravi');
+    const part = await advance([{ itemId: s.t.paper, quantity: 500 }, { itemId: s.t.ink, quantity: 4 }], { requiredBy: inDays(9) });
+    await s.inT((ctx) => mrs().submit(ctx, part.id), 'ravi');
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), part.id, [{ lineId: part.lines[0].id, decision: 'approve' }, { lineId: part.lines[1].id, decision: 'reject', reason: 'ink in stock' }]), 'meena');
+    const vapi = await advance([{ itemId: s.t.paper, quantity: 50 }], { plantId: s.t.vapi }, 'vapiAll');
+    const L = '/admin/material-requisitions';
+    const all = [job.number, draft.number, gone.number, part.number].sort();
+
+    expect(await numbers(L, 'ravi')).toEqual(all);
+    expect(await numbers(`${L}?status=draft`, 'ravi')).toEqual([draft.number]);
+    expect(await numbers(`${L}?status=deleted`, 'ravi')).toEqual([gone.number]);
+    expect(await numbers(`${L}?status=cancelled,draft`, 'ravi')).toEqual([draft.number, gone.number].sort());
+    // Approved with a rejected line the requester has not accepted: under Rejected ("Partly rejected"), not Approved
+    expect(await numbers(`${L}?status=approved`, 'ravi')).toEqual([job.number]);
+    expect(await numbers(`${L}?status=rejected`, 'ravi')).toEqual([part.number]);
+    expect(await numbers(`${L}?status=submitted`, 'ravi')).toEqual([]);
+    expect(await numbers(`${L}?status=all`, 'ravi')).toEqual(all);
+    expect(await numbers(`${L}?mrType=job`, 'ravi')).toEqual([job.number]);
+    expect(await numbers(`${L}?mrType=advance&itemId=${s.t.ink}`, 'ravi')).toEqual([draft.number, part.number].sort());
+    expect(await numbers(`${L}?jobDocId=${job.jobDocId}`, 'ravi')).toEqual([job.number]);
+    expect(await numbers(`${L}?q=diwali`, 'ravi')).toEqual([draft.number]);
+    expect(await numbers(`${L}?q=process cyan`, 'ravi')).toEqual([job.number, draft.number, part.number].sort());
+    expect(await numbers(`${L}?q=${job.number}`, 'ravi')).toEqual([job.number]);
+    expect(await numbers(`${L}?fromDate=${today}&toDate=${today}`, 'ravi')).toEqual(all);
+    expect(await numbers(`${L}?toDate=${inDays(-1)}`, 'ravi')).toEqual([]);
+    expect(await numbers(`${L}?plantId=${s.t.vapi}`, 'ravi')).toEqual([]);
+    // Paging: newest first
+    const first = await page(`${L}?limit=3`, 'ravi');
+    expect(first.pagination).toEqual({ total: 4, page: 1, limit: 3, totalPages: 2, hasNextPage: true, hasPrevPage: false });
+    expect(first.data.map((r) => r.number)).toEqual([part.number, gone.number, draft.number]);
+    expect((await page(`${L}?limit=3&page=2`, 'ravi')).data.map((r) => r.number)).toEqual([job.number]);
+    // The row: the job, the lines, the stage the pill shows
+    const rows = (await page(L, 'ravi')).data;
+    expect(rows.find((r) => r.id === job.id)).toMatchObject({ status: 'approved', stage: 'approved', mrType: 'job', jobNumber: expect.stringMatching(/^JC-/), items: 2, plantName: 'Ahmedabad', sobNumbers: [], customers: [] });
+    expect(rows.find((r) => r.id === part.id)).toMatchObject({ status: 'approved', stage: 'partly_rejected', items: 2, requiredBy: inDays(9), createdOn: today });
+
+    // Plants: each sees the MRs of the plants where it holds a reader's right; the approver and the buyer read them too
+    expect(await numbers(L, 'vapiAll')).toEqual([vapi.number]);
+    expect(await numbers(L, 'boss')).toEqual([...all, vapi.number].sort());
+    expect(await numbers(L, 'meena')).toEqual(all);
+    expect(await numbers(L, 'nita')).toEqual(all);
+
+    // The Review queue's tabs: approved with a rejection waiting is in process; a submitted one nothing decided on is pending
+    const waiting = await advance([{ itemId: s.t.ink, quantity: 3 }]);
+    await s.inT((ctx) => mrs().submit(ctx, waiting.id), 'ravi');
+    expect(await numbers(`${L}?reviewStatus=pending`, 'meena')).toEqual([waiting.number]);
+    expect(await numbers(`${L}?status=submitted`, 'meena')).toEqual([waiting.number]);
+    expect(await numbers(`${L}?reviewStatus=in_process`, 'meena')).toEqual([part.number]);
+    expect(await numbers(`${L}?reviewStatus=approved`, 'meena')).toEqual([job.number]);
+    expect(await numbers(`${L}?reviewStatus=rejected,ended`, 'meena')).toEqual([]);
+    // A draft cancelled before it was submitted never came to review
+    expect(await numbers(`${L}?reviewStatus=all`, 'meena')).toEqual([job.number, part.number, waiting.number].sort());
+    expect(await refused(`${L}?reviewStatus=later`, 'meena')).toEqual([422, 'The review tab is pending, in_process, approved, rejected, ended, all ("later")']);
+
+    // The export: the list's rows for the same query
+    const out = await expectExportMatchesList(http, L, as('ravi'), 'materialRequisition');
+    expect(out.cells.find((c) => c[0] === part.number)).toEqual([part.number, null, null, null, 2, 'Partly Rejected', new Date(`${inDays(9)}T00:00:00Z`)]);
+    await expectExportMatchesList(http, `${L}?status=draft,cancelled&q=a`, as('ravi'), 'materialRequisition');
+    await expectExportMatchesList(http, L, as('boss'), 'materialRequisition');
+  });
+});
+
+describe('RFQs, quotation reviews and POs', () => {
+  test('their lists: the buttons\' words (awaiting quotes, quotes in, supplier selected, on hold, overdue …), supplier, item, MR, RFQ, search; plants; the exports', async () => {
+    const rfqs = app.get(RfqService);
+    const reviews = app.get(QuotationReviewService);
+    const a = await s.sentPo('local');
+    const m = await s.sentPo('mumbai', { send: false });
+    const b = await s.sentRfq();
+    const [paperB, inkB] = b.rfq.lines;
+    for (const supplierId of [s.t.local, s.t.mumbai]) await s.quote(b.rfq.id, { supplierId, validUntil: inDays(10), lines: [{ rfqLineId: paperB.id, rate: 9, gstPercent: 12 }, { rfqLineId: inkB.id, rate: 790, gstPercent: 18 }] });
+    const c = await s.sentRfq();
+    const rfqA = (await s.inT((ctx) => app.get(PoService).get(ctx, a.po.id))).rfqId as string;
+    const R = '/admin/rfqs';
+    const rfqNo = async (id: string) => (await s.inT((ctx) => rfqs.get(ctx, id))).number as string;
+    const [nA, nM, nB, nC] = [await rfqNo(rfqA), await rfqNo((await s.inT((ctx) => app.get(PoService).get(ctx, m.po.id))).rfqId as string), b.rfq.number as string, c.rfq.number as string];
+
+    expect(await numbers(R, 'nita')).toEqual([nA, nM, nB, nC].sort());
+    expect(await numbers(`${R}?status=awaiting`, 'nita')).toEqual([nC]);
+    expect(await numbers(`${R}?status=quotes_in`, 'nita')).toEqual([nB]);
+    expect(await numbers(`${R}?status=partially_received,all_received`, 'nita')).toEqual([nB, nC].sort());
+    expect(await numbers(`${R}?status=closed`, 'nita')).toEqual([nA, nM].sort());
+    expect(await numbers(`${R}?mrId=${a.mr.id}`, 'nita')).toEqual([nA]);
+    expect(await numbers(`${R}?itemType=ink&supplierId=${s.t.mumbai}`, 'nita')).toEqual([nA, nM, nB, nC].sort());
+    expect(await numbers(`${R}?q=${a.mr.number}`, 'nita')).toEqual([nA]);
+    expect(await numbers(`${R}?q=shree paper`, 'nita')).toEqual([nA, nM, nB, nC].sort());
+    await s.inT((ctx) => rfqs.cancel(ctx, c.rfq.id, 'bought from stock instead'), 'nita');
+    expect(await numbers(`${R}?status=cancelled`, 'nita')).toEqual([nC]);
+    const rfqRows = (await page(R, 'nita')).data;
+    expect(rfqRows.find((r) => r.number === nB)).toMatchObject({ status: 'sent', mrNumbers: [b.mr.number], items: 2, suppliers: 2, quotes: 2, itemTypes: ['ink', 'paper'], itemTypeLabels: ['Ink & chemical', 'Paper'], quoteDeadline: inDays(5) });
+    expect(rfqRows.find((r) => r.number === nA)).toMatchObject({ status: 'closed', reviewNumber: expect.stringMatching(/^CS-/) });
+    expect(await numbers(R, 'vapiAll')).toEqual([]);
+    await expectExportMatchesList(http, R, as('nita'), 'rfq');
+    await expectExportMatchesList(http, `${R}?status=closed,cancelled`, as('boss'), 'rfq');
+
+    // Quotation reviews: pending review, then supplier selected once a line is chosen
+    const qB = await s.inT(async (ctx) => reviews.sendRfqForReview(ctx, b.rfq.id, await s.who('nita')), 'nita');
+    const Q = '/admin/quotation-reviews';
+    const csNumbers = (await page(Q, 'kavya')).data;
+    const csOf = (rfqNumber: string) => csNumbers.find((r) => r.rfqNumber === rfqNumber)?.number as string;
+    expect(csNumbers.map((r) => r.rfqNumber).sort()).toEqual([nA, nM, nB].sort());
+    expect(await numbers(`${Q}?status=pending_review`, 'kavya')).toEqual([qB.number]);
+    expect(await numbers(`${Q}?status=sent_for_po`, 'kavya')).toEqual([csOf(nA), csOf(nM)].sort());
+    await s.inT(async (ctx) => reviews.award(ctx, await s.who('kavya'), qB.id, paperB.id, [{ supplierId: s.t.local }]), 'kavya');
+    expect(await numbers(`${Q}?status=selected`, 'kavya')).toEqual([qB.number]);
+    expect(await numbers(`${Q}?status=pending_review`, 'kavya')).toEqual([]);
+    expect(await numbers(`${Q}?supplierId=${s.t.mumbai}`, 'kavya')).toEqual([csOf(nM)]);
+    expect(await numbers(`${Q}?rfqId=${rfqA}`, 'kavya')).toEqual([csOf(nA)]);
+    expect(await numbers(`${Q}?q=${b.mr.number}`, 'kavya')).toEqual([qB.number]);
+    expect(await numbers(`${Q}?status=returned`, 'kavya')).toEqual([]);
+    const qRows = (await page(Q, 'kavya')).data;
+    expect(qRows.find((r) => r.number === csOf(nA))).toMatchObject({ status: 'sent_for_po', stage: 'sent_for_po', mrNumbers: [a.mr.number], suppliers: 1, selectedSuppliers: ['Gujarat Board House'], poNumbers: [a.po.number] });
+    expect(qRows.find((r) => r.number === csOf(nM))).toMatchObject({ poNumbers: ['Draft PO'], selectedSuppliers: ['Shree Paper Mart'] });
+    expect(qRows.find((r) => r.number === qB.number)).toMatchObject({ status: 'pending', stage: 'supplier_selected', suppliers: 2, lowestTotal: expect.any(Number), sentByName: 'nita' });
+    expect(await numbers(Q, 'vapiAll')).toEqual([]);
+    expect(await numbers(Q, 'nita')).toEqual([csOf(nA), csOf(nM), qB.number].sort());
+    await expectExportMatchesList(http, Q, as('kavya'), 'quotationReview');
+
+    // POs: a draft has no number yet (Draft PO); on hold is only under On hold; overdue: the delivery date passed, goods still due
+    const P = '/admin/purchase-orders';
+    expect(await numbers(P, 'nita')).toEqual([a.po.number, 'Draft PO'].sort());
+    expect(await numbers(`${P}?status=draft`, 'nita')).toEqual(['Draft PO']);
+    expect(await numbers(`${P}?status=sent`, 'nita')).toEqual([a.po.number]);
+    expect(await numbers(`${P}?supplierId=${s.t.mumbai}`, 'nita')).toEqual(['Draft PO']);
+    expect(await numbers(`${P}?mrId=${a.mr.id}&itemId=${s.t.ink}`, 'nita')).toEqual([a.po.number]);
+    expect(await numbers(`${P}?rfqId=${rfqA}`, 'nita')).toEqual([a.po.number]);
+    expect(await numbers(`${P}?q=shree`, 'nita')).toEqual(['Draft PO']);
+    expect(await numbers(`${P}?q=${a.mr.number}`, 'nita')).toEqual([a.po.number]);
+    expect(await numbers(`${P}?overdue=true`, 'nita')).toEqual([]);
+    await owner.query('update purchase_orders set delivery_date = $2 where id = $1', [a.po.id, inDays(-2)]);
+    expect(await numbers(`${P}?overdue=true`, 'nita')).toEqual([a.po.number]);
+    expect(await numbers(`${P}?status=overdue`, 'nita')).toEqual([a.po.number]);
+    await s.inT((ctx) => app.get(PoService).hold(ctx, a.po.id, 'client payment pending'), 'nita');
+    expect(await numbers(`${P}?status=on_hold`, 'nita')).toEqual([a.po.number]);
+    expect(await numbers(`${P}?status=sent`, 'nita')).toEqual([]);
+    expect(await numbers(`${P}?onHold=false`, 'nita')).toEqual(['Draft PO']);
+    expect(await numbers(`${P}?status=received,cancelled`, 'nita')).toEqual([]);
+    const poRows = (await page(P, 'nita')).data;
+    expect(poRows.find((r) => r.id === a.po.id)).toMatchObject({
+      label: a.po.number, status: 'sent', stage: 'on_hold', onHold: true, overdue: true, supplierName: 'Gujarat Board House', supplierGstin: expect.stringMatching(/^24AABCG1234B1Z/),
+      mrNumbers: [a.mr.number], rfqNumber: nA, rfqOrSource: nA, items: 2, totalAmount: a.po.totalAmount, deliveryDate: inDays(-2),
+    });
+    expect(poRows.find((r) => r.id === m.po.id)).toMatchObject({ number: null, label: 'Draft PO', status: 'draft', stage: 'draft', supplierName: 'Shree Paper Mart', items: 1 });
+    expect(await numbers(P, 'vapiAll')).toEqual([]);
+    expect(await numbers(P, 'kavya')).toEqual([a.po.number, 'Draft PO'].sort());
+    await expectExportMatchesList(http, P, as('nita'), 'purchaseOrder');
+    await expectExportMatchesList(http, `${P}?status=on_hold,draft`, as('boss'), 'purchaseOrder');
+  });
+});
+
+describe('GRNs, purchase returns and debit notes', () => {
+  test('their lists: GRN and Quality Check words (sent to QC, posted, retest …), in QC, supplier, PO, item, receipt dates; return and debit note words; plants; the exports', async () => {
+    const grns = app.get(GrnService);
+    const returns = app.get(PurchaseReturnService);
+    const a = await s.sentPo('local');
+    const m = await s.sentPo('mumbai');
+    const made = await s.inT(async (ctx) => grns.create(ctx, { poId: a.po.id, storageLocationId: s.t.store, challanNo: 'CH-7781', lines: a.po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.sendToQc(ctx, made.id, await s.who('sunil')), 'sunil');
+    const done = await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), made.id, { lines: [{ lineId: made.lines[0].id, rejected: 300, reason: 'gsm_not_matching' }, { lineId: made.lines[1].id, accepted: 5 }] }), 'qadir');
+    const draft = await s.inT(async (ctx) => grns.create(ctx, { poId: m.po.id, storageLocationId: s.t.store, lines: [{ poLineId: m.po.lines[0].id, quantity: 2 }] }, await s.who('sunil')), 'sunil');
+    // Received the day before (an earlier challan)
+    await owner.query('update grns set receipt_date = $2 where id = $1', [draft.id, inDays(-1)]);
+    const gone = await s.inT(async (ctx) => grns.create(ctx, { poId: m.po.id, storageLocationId: s.t.store, lines: [{ poLineId: m.po.lines[0].id, quantity: 1 }] }, await s.who('sunil')), 'sunil');
+    await s.inT(async (ctx) => grns.cancel(ctx, gone.id, 'wrong challan', await s.who('sunil')), 'sunil');
+    const G = '/admin/grns';
+    const all = [made.number, draft.number, gone.number].sort();
+
+    expect(await numbers(G, 'sunil')).toEqual(all);
+    expect(await numbers(`${G}?status=posted`, 'sunil')).toEqual([made.number]);
+    expect(await numbers(`${G}?status=qc_passed,qc_failed`, 'sunil')).toEqual([made.number]);
+    expect(await numbers(`${G}?status=sent_to_qc`, 'sunil')).toEqual([]);
+    expect(await numbers(`${G}?status=draft`, 'sunil')).toEqual([draft.number]);
+    expect(await numbers(`${G}?status=deleted`, 'sunil')).toEqual([gone.number]);
+    // The Quality Check list: only GRNs that reached QC; its Not posted is empty (QC posts at once)
+    expect(await numbers(`${G}?inQc=true`, 'sunil')).toEqual([made.number]);
+    expect(await numbers(`${G}?inQc=true&status=cancelled`, 'sunil')).toEqual([]);
+    expect(await numbers(`${G}?status=ready`, 'sunil')).toEqual([]);
+    expect(await numbers(`${G}?supplierId=${s.t.mumbai}`, 'sunil')).toEqual([draft.number, gone.number].sort());
+    expect(await numbers(`${G}?poId=${a.po.id}&itemId=${s.t.ink}`, 'sunil')).toEqual([made.number]);
+    expect(await numbers(`${G}?toDate=${inDays(-1)}`, 'sunil')).toEqual([draft.number]);
+    expect(await numbers(`${G}?q=ch-7781`, 'sunil')).toEqual([made.number]);
+    expect(await numbers(`${G}?q=${m.po.number}`, 'sunil')).toEqual([draft.number, gone.number].sort());
+    expect(await numbers(`${G}?storageLocationId=${s.t.store}&plantId=${s.t.ahd}`, 'sunil')).toEqual(all);
+    const grnRows = (await page(G, 'sunil')).data;
+    expect(grnRows.find((r) => r.id === made.id)).toMatchObject({ status: 'qc_done', poNumber: a.po.number, supplierName: 'Gujarat Board House', items: 2, receiptDate: today, storageLocationName: 'Main store', returnNumber: expect.stringMatching(/^PR-/), retestPending: false, challanNo: 'CH-7781' });
+    // Newest receipt first, then the newest made
+    expect(grnRows.map((r) => r.number)).toEqual([gone.number, made.number, draft.number]);
+    expect(await numbers(G, 'vapiAll')).toEqual([]);
+    expect(await numbers(G, 'mohan')).toEqual(all);
+    await expectExportMatchesList(http, G, as('sunil'), 'grn');
+
+    // The purchase return the QC made: not sent → sent → the supplier's debit note; retest while one is waiting
+    const R = '/admin/purchase-returns';
+    const prId = done.purchaseReturnId as string;
+    const pr = await s.inT((ctx) => returns.get(ctx, prId));
+    expect(await numbers(`${R}?status=not_sent`, 'mohan')).toEqual([pr.number]);
+    await s.inT(async (ctx) => returns.review(ctx, await s.who('mohan'), prId, { note: 'ask the lab', lines: [{ lineId: pr.lines[0].id, retest: 100 }] }), 'mohan');
+    expect(await numbers(`${G}?status=retest`, 'sunil')).toEqual([made.number]);
+    await s.inT(async (ctx) => returns.retestResult(ctx, await s.who('qadir'), prId, { lines: [{ lineId: pr.lines[0].id, failed: 100 }], note: 'gsm low' }), 'qadir');
+    expect(await numbers(`${G}?status=retest`, 'sunil')).toEqual([]);
+    await s.inT(async (ctx) => returns.send(ctx, await s.who('mohan'), prId, { via: 'manual' }), 'mohan');
+    expect(await numbers(`${R}?status=sent`, 'mohan')).toEqual([pr.number]);
+    expect(await numbers(`${R}?status=not_sent`, 'mohan')).toEqual([]);
+    await s.inT(async (ctx) => returns.decide(ctx, await s.who('mohan'), prId, { decision: 'debit_note' }), 'mohan');
+    expect(await numbers(`${R}?status=debit_note`, 'mohan')).toEqual([pr.number]);
+    expect(await numbers(`${R}?decision=debit_note&supplierId=${s.t.local}&grnId=${made.id}&poId=${a.po.id}&itemId=${s.t.paper}`, 'mohan')).toEqual([pr.number]);
+    expect(await numbers(`${R}?decision=replacement`, 'mohan')).toEqual([]);
+    expect(await numbers(`${R}?status=cancelled`, 'mohan')).toEqual([]);
+    expect(await numbers(`${R}?q=${made.number}`, 'mohan')).toEqual([pr.number]);
+    expect(await numbers(`${R}?fromDate=${inDays(1)}`, 'mohan')).toEqual([]);
+    const prRow = (await page(R, 'mohan')).data[0];
+    expect(prRow).toMatchObject({ number: pr.number, status: 'debit_note_raised', grnNumber: made.number, poNumber: a.po.number, supplierName: 'Gujarat Board House', rejected: 300, decision: 'debit_note', debitNoteNumber: expect.stringMatching(/^DN-/), createdOn: today });
+    expect(await numbers(R, 'vapiAll')).toEqual([]);
+    expect(await refused(R, 'nita')).toEqual([403, 'You do not have the right to do this (purchaseReturn_read)']);
+    await expectExportMatchesList(http, R, as('mohan'), 'purchaseReturn');
+
+    // The debit note: unsettled until settled
+    const D = '/admin/debit-notes';
+    const dnNumber = prRow.debitNoteNumber as string;
+    expect(await numbers(`${D}?status=unsettled`, 'mohan')).toEqual([dnNumber]);
+    expect(await numbers(`${D}?status=settled`, 'mohan')).toEqual([]);
+    expect(await numbers(`${D}?returnId=${prId}&supplierId=${s.t.local}&poId=${a.po.id}`, 'mohan')).toEqual([dnNumber]);
+    expect(await numbers(`${D}?q=${pr.number}`, 'mohan')).toEqual([dnNumber]);
+    const dnId = (await page(D, 'mohan')).data[0].id as string;
+    await s.inT(async (ctx) => returns.settleDebitNote(ctx, await s.who('mohan'), dnId, { reference: 'CN/2026/118' }), 'mohan');
+    expect(await numbers(`${D}?status=settled&q=cn/2026`, 'mohan')).toEqual([dnNumber]);
+    expect((await page(D, 'mohan')).data[0]).toMatchObject({ status: 'settled', returnNumber: pr.number, poNumber: a.po.number, supplierName: 'Gujarat Board House', settlementReference: 'CN/2026/118' });
+    const dn = (await page(D, 'mohan')).data[0];
+    expect(dn.settledAmount).toBe(dn.totalAmount);
+    expect(await numbers(D, 'vapiAll')).toEqual([]);
+    await expectExportMatchesList(http, D, as('mohan'), 'debitNote');
+    await expectExportMatchesList(http, `${D}?status=unsettled`, as('boss'), 'debitNote');
+  });
+});
+
+describe('stock adjustments and counts', () => {
+  test('their lists: status, type, reason, item, location, count, posting / count dates, search; plants; the exports', async () => {
+    const adjustments = app.get(StockAdjustmentService);
+    const counts = app.get(StockCountService);
+    await s.inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: 2500, rate: 4 }] }));
+    const adj = (input: AdjustmentInput, by = 'store') => s.inT(async (ctx) => adjustments.create(ctx, { plantId: s.t.ahd, reasonCode: 'damaged', ...input }, await s.who(by)), by);
+    const found = await adj({ adjustmentType: 'increase', reasonCode: 'found', reasonText: 'behind the cutter', postingDate: inDays(-1), lines: [{ itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: 2, rate: 450 }] });
+    const torn = await adj({ adjustmentType: 'decrease', lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: -100 }] });
+    await s.inT(async (ctx) => adjustments.submit(ctx, torn.id, await s.who('store')), 'store');
+    const gone = await adj({ adjustmentType: 'write_off', lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'OPEN-P1', quantity: -5 }] });
+    await s.inT(async (ctx) => adjustments.cancel(ctx, gone.id, 'made by mistake', await s.who('store')), 'store');
+    const vapi = await adj({ plantId: s.t.vapi, adjustmentType: 'increase', reasonCode: 'found', lines: [{ itemId: s.t.ink, storageLocationId: vapiStore, quantity: 1, rate: 400 }] }, 'vapiAll');
+    const A = '/admin/stock-adjustments';
+    const all = [found.number, torn.number, gone.number].sort();
+
+    expect(await numbers(A, 'store')).toEqual(all);
+    expect(await numbers(`${A}?status=pending_approval`, 'store')).toEqual([torn.number]);
+    expect(await numbers(`${A}?status=draft,deleted`, 'store')).toEqual([found.number, gone.number].sort());
+    expect(await numbers(`${A}?adjustmentType=increase`, 'store')).toEqual([found.number]);
+    expect(await numbers(`${A}?reasonCode=damaged`, 'store')).toEqual([torn.number, gone.number].sort());
+    expect(await numbers(`${A}?itemId=${s.t.paper}&storageLocationId=${s.t.store}`, 'store')).toEqual([torn.number, gone.number].sort());
+    expect(await numbers(`${A}?toDate=${inDays(-1)}`, 'store')).toEqual([found.number]);
+    expect(await numbers(`${A}?fromDate=${today}`, 'store')).toEqual([torn.number, gone.number].sort());
+    expect(await numbers(`${A}?q=cutter`, 'store')).toEqual([found.number]);
+    expect(await numbers(`${A}?q=process cyan`, 'store')).toEqual([found.number]);
+    expect(await numbers(A, 'vapiAll')).toEqual([vapi.number]);
+    expect(await numbers(A, 'boss')).toEqual([...all, vapi.number].sort());
+    expect((await page(`${A}?status=draft`, 'store')).data[0]).toMatchObject({ number: found.number, adjustmentType: 'increase', typeLabel: 'Increase', reasonCode: 'found', reasonLabel: 'Found', items: 1, postingDate: inDays(-1), countNumber: null });
+    expect((await page(`${A}?limit=2&page=2`, 'store')).pagination).toEqual({ total: 3, page: 2, limit: 2, totalPages: 2, hasNextPage: false, hasPrevPage: true });
+    await expectExportMatchesList(http, A, as('store'), 'stockAdjustment');
+    await expectExportMatchesList(http, `${A}?adjustmentType=increase`, as('boss'), 'stockAdjustment');
+
+    const count = (input: CountInput, by = 'store') => s.inT(async (ctx) => counts.create(ctx, { plantId: s.t.ahd, ...input }, await s.who(by)), by);
+    const october = await count({ title: 'October cycle count', countType: 'cycle', locationIds: [s.t.store] });
+    const started = await count({ title: 'Inks', countType: 'spot', remarks: 'after the audit' });
+    await s.inT(async (ctx) => counts.start(ctx, started.id, await s.who('store')), 'store');
+    const dropped = await count({ title: 'Full count', countDate: inDays(-3) });
+    await s.inT(async (ctx) => counts.cancel(ctx, dropped.id, 'moved to November', await s.who('store')), 'store');
+    const vapiCount = await count({ plantId: s.t.vapi, title: 'Vapi count' }, 'vapiAll');
+    const C = '/admin/stock-counts';
+    expect(await numbers(C, 'store')).toEqual([october.number, started.number, dropped.number].sort());
+    expect(await numbers(`${C}?status=in_progress`, 'store')).toEqual([started.number]);
+    expect(await numbers(`${C}?status=cancelled`, 'store')).toEqual([dropped.number]);
+    expect(await numbers(`${C}?status=completed`, 'store')).toEqual([]);
+    expect(await numbers(`${C}?countType=cycle`, 'store')).toEqual([october.number]);
+    expect(await numbers(`${C}?toDate=${inDays(-1)}`, 'store')).toEqual([dropped.number]);
+    expect(await numbers(`${C}?q=october`, 'store')).toEqual([october.number]);
+    expect(await numbers(`${C}?q=after the audit`, 'store')).toEqual([started.number]);
+    expect(await numbers(C, 'vapiAll')).toEqual([vapiCount.number]);
+    expect((await page(`${C}?status=in_progress`, 'store')).data[0]).toMatchObject({ title: 'Inks', countType: 'spot', typeLabel: 'Spot check', lines: 1, counted: 0, adjustmentNumber: null, countDate: today });
+    await expectExportMatchesList(http, C, as('store'), 'stockCount');
+    await expectExportMatchesList(http, C, as('boss'), 'stockCount');
+  });
+});

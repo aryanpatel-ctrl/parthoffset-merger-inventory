@@ -1,9 +1,15 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
+import { AdjustmentListQuery, InventoryListsService } from './inventory-lists.service';
 import { AdjustmentInput, StockAdjustmentService } from './stock-adjustment.service';
 
 const run = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
@@ -15,6 +21,7 @@ export class StockAdjustmentController {
     private readonly db: DbService,
     private readonly adjustments: StockAdjustmentService,
     private readonly workflow: WorkflowService,
+    private readonly lists: InventoryListsService,
   ) {}
 
   /** The adjustment with its approvals (each decision) */
@@ -26,6 +33,25 @@ export class StockAdjustmentController {
   @RequirePermission('stockAdjustment_create')
   async create(@Auth() who: Principal, @Body() body: AdjustmentInput) {
     return ok('Stock adjustment saved as draft', await run(this.db, who, async (ctx) => this.view(ctx, (await this.adjustments.create(ctx, body || {}, who)).id)));
+  }
+
+  /**
+   * The Stock Adjustment list: ?q (number, reason, remarks, stock count, item), status (draft, pending_approval,
+   * approved, rejected, posted, cancelled), fromDate / toDate (posting date: the list's Adjustment Date),
+   * adjustmentType, reasonCode, itemId, storageLocationId, countId, plantId, companyId, page, limit
+   */
+  @Get()
+  @RequirePermission('stockAdjustment_read')
+  async list(@Auth() who: Principal, @Query() query: AdjustmentListQuery) {
+    return ok('Stock adjustments', await readFor(this.db, who, (ctx) => this.lists.adjustments(ctx, query, scopeOfAny(who, ['stockAdjustment_read']), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission('stockAdjustment_read')
+  async export(@Auth() who: Principal, @Query() query: AdjustmentListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.adjustments(ctx, query, scopeOfAny(who, ['stockAdjustment_read']), EXPORT_PAGING));
+    await sendListExport(res, 'stockAdjustment', page.data);
   }
 
   @Get(':id')
