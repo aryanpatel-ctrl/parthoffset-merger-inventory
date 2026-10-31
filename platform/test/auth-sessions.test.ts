@@ -150,8 +150,10 @@ describe('the lock-out', () => {
     expect((await http().post('/admin/auth/login').send({ userName: { $ne: null }, password: PW })).body).toEqual({ status: false, message: 'User name and password must be plain text' });
     expect((await http().post('/admin/auth/login').send({ userName: 'ravi' })).body.message).toBe('User name and password are required');
     expect((await login('ravi', 'wrong')).body).toEqual((await login('nobody', 'wrong')).body);
+    // An inactive account is told so, whatever the password (lead decision 2026-10-31, as the current app)
     await owner.query(`update users set status = 0 where id = $1`, [ids.bina]);
-    expect((await login('bina')).body).toEqual({ status: false, message: 'Invalid user name or password' });
+    expect((await login('bina')).body).toEqual({ status: false, message: 'Your account is inactive. Ask the administrator.' });
+    expect((await login('bina', 'wrong')).status).toBe(403);
   });
 });
 
