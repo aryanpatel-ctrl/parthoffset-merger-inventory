@@ -427,7 +427,11 @@ export class JobSheetService {
     return { closure: rest, sheet: await this.get(ctx, sheet.id) };
   }
 
-  /** The sheet with its rows; each row with its ArtWork, SOB and order now, and what of the order is still pending */
+  /**
+   * The sheet with its rows; each row with its ArtWork, SOB and order now, and what of the order is still pending.
+   * warnings (as a client's duplicate GSTIN / email): on a pending sheet, each order on it that is closed (fully
+   * dispatched; it stays on the sheet it was on before it closed, owner decision 2026-10-31)
+   */
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
     const [h] = await ctx.tx.select().from(jobSheets).where(eq(jobSheets.id, id)).limit(1);
@@ -436,10 +440,12 @@ export class JobSheetService {
     const rows = await ctx.tx.select().from(jobSheetRows).where(eq(jobSheetRows.sheetId, id)).orderBy(asc(jobSheetRows.lineNo));
     const lines = rows.length ? await ctx.tx.select().from(jobSheetBatches).where(inArray(jobSheetBatches.rowId, rows.map((r) => r.id))).orderBy(asc(jobSheetBatches.lineNo)) : [];
     const out = [];
+    const warnings: string[] = [];
     for (const r of rows) {
       const aw = await this.docs.get(ctx, r.artworkId);
       const sob = await this.docs.get(ctx, r.sobId);
       const order = await this.orders.get(ctx, r.orderId);
+      if (doc.status === 'pending' && order.status === ORDER_CLOSED) warnings.push(`${order.number} is closed (fully dispatched)`);
       // Pending after every sheet not cancelled, this one included (what is left to plan)
       const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty };
       const elsewhere = await this.plannedElsewhere(ctx, r.orderId, id);
@@ -463,7 +469,7 @@ export class JobSheetService {
     const { tenantId: _t, ...rest } = h;
     return {
       ...rest, number: doc.label, status: doc.status, paperCode: paper.code, paperName: paper.name,
-      paperSheets: h.sheetQuantity > 0 ? paperSheetsOf(h) : 0, rows: out,
+      paperSheets: h.sheetQuantity > 0 ? paperSheetsOf(h) : 0, rows: out, warnings,
     };
   }
 

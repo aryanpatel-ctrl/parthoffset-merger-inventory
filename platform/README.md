@@ -110,7 +110,8 @@ Job Sheets and Job Cards built: Job Sheets (JS-{YYYY}-{####}) put the artworks o
 (an item of type paper), with UPS and production per row, or per batch for an order in batches (a batch split across
 sheets until nothing is pending); a closed order (fully dispatched) is never put on a new sheet nor added to one until
 it is opened for dispatch again ("Reopen for dispatch" on the order, owner decisions 2026-10-30 and 2026-10-31; a sheet
-that had it before keeps its row); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
+that had it before keeps its row, and while that sheet is pending its answer warns: warnings "OR-… is closed (fully
+dispatched)", as a client's duplicate GSTIN); printing sheets the most any position needs, ceil(production ÷ UPS) (owner decision 2026-10-30); production at most what is pending +
 setting production.max_over_order (5000), checked by the server; completed only when every ArtWork on it is approved
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an

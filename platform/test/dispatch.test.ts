@@ -387,6 +387,39 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
   });
 });
 
+describe('a closed order on a pending Job Sheet (owner decision 2026-10-31)', () => {
+  test('not refused: the sheet it was on before it closed keeps it, and the sheet\'s answer warns, naming the order; never on a complete sheet; gone once the order is reopened for dispatch', async () => {
+    const o = await order();
+    const other = await order({ productId: t.product2 });
+    const sheets = () => app.get(JobSheetService);
+    const sheetOf = (rows: JobSheetInput['rows']) => inT((ctx) => sheets().create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows }));
+    const before = await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 500 }]);
+    const both = await sheetOf([{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }]);
+    expect([before.warnings, both.warnings]).toEqual([[], []]);
+    const jc = await card([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], [o.aw]);
+    await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
+    expect((await orderOf(o.order.id)).status).toBe('closed');
+
+    const closed = `${o.order.number} is closed (fully dispatched)`;
+    const read = async (id: string) => {
+      const res = await http().get(`/admin/job-sheets/${id}`).set(as('admin'));
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body.data;
+    };
+    expect([(await read(before.id)).warnings, (await read(both.id)).warnings]).toEqual([[closed], [closed]]);
+    // Still edited (its row kept), the warning with the answer
+    const edited = await inT((ctx) => sheets().update(ctx, both.id, { notes: 'the closed one stays planned' }));
+    expect([edited.notes, edited.rows.map((r) => [r.orderNumber, r.productionQty]), edited.warnings]).toEqual(['the closed one stays planned', [[other.order.number, 2000], [o.order.number, 100]], [closed]]);
+    // A complete sheet (the Job Card's) has none
+    const cardSheet = (await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).sheetId;
+    expect(await read(cardSheet)).toMatchObject({ status: 'complete', warnings: [] });
+
+    // Reopened for dispatch: no warning
+    await inT((ctx) => app.get(OrdersService).reopenForDispatch(ctx, o.order.id, 'more pieces asked by the client'));
+    expect([(await read(before.id)).warnings, (await read(both.id)).warnings]).toEqual([[], []]);
+  });
+});
+
 describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
   test('a closed order back to complete by hand: its right for the order\'s plant and a reason of 5 characters or more; in its change log, its event; it may go on a new Job Sheet again; a dispatch still takes only what is left of it', async () => {
     // 10000 on a Job Card and dispatched; 2000 more asked: the card grows (the order increase), the 2000 go too and the
