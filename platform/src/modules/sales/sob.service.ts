@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
+import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -40,6 +41,9 @@ export interface SobInput {
 const FIELDS = ['sizeInMm', 'boxStyle', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
   'backToBackPesting', 'windowPesting', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
+
+/** The SOB list's tabs for its counts: its statuses */
+export const SOB_TABS = ['pending', 'complete', 'cancelled'] as const;
 
 /** The SOB list's filters (the current app's Sales Order Booking report's) */
 export type SobListQuery = ListFilterQuery & { clientId?: string; productId?: string; categoryId?: string; orderId?: string; plantId?: string };
@@ -181,19 +185,8 @@ export class SobService {
    * order or plant
    */
   async list(ctx: Ctx, query: SobListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
-    const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
-    const where = and(
-      inScope(scope, salesOrderBookings.companyId, salesOrderBookings.plantId),
-      oneOf(documents.status, statusesOf(query.status)),
-      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
-      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
-      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
-      oneOf(salesOrderBookings.orderId, idsOf(query.orderId, 'order')),
-      oneOf(salesOrderBookings.plantId, idsOf(query.plantId, 'plant')),
-      onLocalDays(salesOrderBookings.createdAt, salesOrderBookings.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${orderDocs} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
-    );
+    const { common, orderDocs } = this.listConditions(query, scope);
+    const where = and(common, oneOf(documents.status, statusesOf(query.status)));
     const from = () => ctx.tx.select({
       id: salesOrderBookings.id, number: documents.number, status: documents.status, orderId: salesOrderBookings.orderId, orderNumber: sql<string>`${orderDocs}`,
       clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity, processSide: salesOrderBookings.processSide, completedAt: salesOrderBookings.completedAt,
@@ -206,5 +199,30 @@ export class SobService {
       .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     return paged(rows, total, paging);
+  }
+
+  /** The list's counts per status (GET /admin/sales-order-bookings/counts): the same query but its status */
+  async counts(ctx: Ctx, query: SobListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
+      .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
+      .innerJoin(products, eq(products.id, ordersReceived.productId)).where(this.listConditions(query, scope).common).groupBy(documents.status);
+    return statusCountsOf(rows, SOB_TABS);
+  }
+
+  /** The list's conditions but its status */
+  private listConditions(query: SobListQuery, scope: ReportScope) {
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
+    const common = and(
+      inScope(scope, salesOrderBookings.companyId, salesOrderBookings.plantId),
+      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
+      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
+      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
+      oneOf(salesOrderBookings.orderId, idsOf(query.orderId, 'order')),
+      oneOf(salesOrderBookings.plantId, idsOf(query.plantId, 'plant')),
+      onLocalDays(salesOrderBookings.createdAt, salesOrderBookings.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, `%${q}%`), sql`${orderDocs} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+    );
+    return { common, orderDocs };
   }
 }

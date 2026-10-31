@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { filterDateOf, idsOf } from '../../common/list-filters';
-import { parsePaging } from '../../common/paging';
+import { Paging, parsePaging } from '../../common/paging';
 import { SettingsService } from '../../core/settings/settings.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
@@ -92,13 +92,12 @@ export class StockReportsService {
    * more), in the buckets 0–30, 31–60, 61–90, 91–180 and over 180
    * days at its ledger value. Held stock (quality or blocked stock, a location that is not a store or production one,
    * a batch a retest blocked) is listed and flagged, kept out of the buckets and totals. Oldest first, then the most
-   * valuable.
+   * valuable. `paging`: the page asked (50 a page), or every lot (the download)
    */
-  async aging(ctx: Ctx, query: StockReportQuery, scope: ReportScope) {
+  async aging(ctx: Ctx, query: StockReportQuery, scope: ReportScope, paging: Paging = parsePaging({ page: query.page, limit: query.limit ?? 50 })) {
     const asOf = await this.asOfOf(ctx, query.asOf);
     if (query.bucket && !isBucket(query.bucket)) throw new DomainError(`Bucket is one of: ${AGING_BUCKETS.join(', ')}`, 422);
     const bucket = (query.bucket || null) as AgingBucket | null;
-    const paging = parsePaging({ page: query.page, limit: query.limit ?? 50 });
     const retest = await this.retestDaysOf(ctx);
     const filters = this.lotFilters(scope, query);
     // Now: only lots with stock now (their history is still read whole)
@@ -157,7 +156,7 @@ export class StockReportsService {
       select
         (select json_agg(x) from (
           select storage_location_id, item_id, batch, stock_type, plant_id, company_id, item_code, item_name, item_type, stock_uom, location_name, location_kind,
-                 quantity, value, since, on_date::text as on_date, age_days, bucket, expiry_date::text as expiry_date, batch_status, held, expired, retest_suggested
+                 quantity, value, since, (since at time zone time_zone)::date::text as since_on, on_date::text as on_date, age_days, bucket, expiry_date::text as expiry_date, batch_status, held, expired, retest_suggested
           from chosen order by age_days desc, value desc, item_name, location_name, batch limit ${paging.limit} offset ${paging.offset}) x) as rows,
         (select count(*)::int from chosen) as total,
         (select json_agg(s) from (
@@ -171,7 +170,7 @@ export class StockReportsService {
       return {
         stockId: lotKey(r), itemId: r.item_id, itemType: r.item_type, itemName: r.item_name, itemCode: r.item_code, batchNumber: r.batch, stockType: r.stock_type,
         location: r.storage_location_id, storageLocationId: r.storage_location_id, locationName: r.location_name, plantId: r.plant_id, quantity, unit: r.stock_uom,
-        rate: quantity ? roundTo(num(r.value) / quantity, 6) : 0, value, since: r.since, ageDays: num(r.age_days), bucket: r.bucket, expiryDate: r.expiry_date, expired: r.expired,
+        rate: quantity ? roundTo(num(r.value) / quantity, 6) : 0, value, since: r.since, sinceOn: r.since_on ?? null, ageDays: num(r.age_days), bucket: r.bucket, expiryDate: r.expiry_date, expired: r.expired,
         // The platform has no retest date: a retest gives the batch a new expiry date (BatchQualityService)
         retestDue: false, retestSuggested: r.retest_suggested, held: r.held, batchStatus: r.batch_status ?? null,
       };

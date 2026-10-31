@@ -65,6 +65,13 @@ export class ArtworkController {
     await sendListExport(res, 'artWork', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(`${RIGHT}_read`)
+  async counts(@Auth() who: Principal, @Query() query: ArtworkListQuery) {
+    return ok('ArtWork counts', await readFor(this.db, who, (ctx) => this.artworks.counts(ctx, query || {}, scopeOfAny(who, [`${RIGHT}_read`]))));
+  }
+
   /** The SOB's open ArtWork (null: none) */
   @Get('by-sob/:sobId')
   @RequirePermission(`${RIGHT}_read`)

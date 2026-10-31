@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, onDates } from '../../common/list-filters';
-import { parsePaging } from '../../common/paging';
+import { Paging, parsePaging } from '../../common/paging';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
@@ -199,10 +199,10 @@ export class PendingQtyService {
   /**
    * The report: the active view (orders with something left on the order or a batch, only those batches, the
    * latest activity first) or, with showClosedHistory=true, every Set to 0 with the figures it was closed on (latest
-   * first). Filters: order dates, category, paper type, client, plant, a search over the current page's fields
+   * first). Filters: order dates, category, paper type, client, plant, a search over the current page's fields.
+   * `paging`: the page asked, or every row (the download, EXPORT_PAGING)
    */
-  async list(ctx: Ctx, query: PendingQtyQuery, scope: ReportScope) {
-    const paging = parsePaging(query);
+  async list(ctx: Ctx, query: PendingQtyQuery, scope: ReportScope, paging: Paging = parsePaging(query)) {
     const search = String(query.q ?? query.search ?? '');
     const orders = await this.orders(ctx, { scope, query });
     const f = await this.figures(ctx, orders);

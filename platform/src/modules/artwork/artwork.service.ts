@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
+import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -54,6 +55,8 @@ export interface SentLink { email: string; kind: TokenKind; linkPath: string; ex
 export type ArtworkListQuery = ListFilterQuery & { clientId?: string; productId?: string; sobId?: string; orderId?: string; plantId?: string };
 /** The ArtWork report's words for the statuses */
 const ARTWORK_STATUS_ALIASES = { ...STATUS_ALIASES, need_correction: 'correction_required' };
+/** The ArtWork list's tabs for its counts: its statuses (the ArtWork report's pending / approval_pending / approved / correction_required / rejected / deleted) */
+export const ARTWORK_TABS = ['pending', 'approval_pending', 'approved', 'correction_required', 'rejected', 'cancelled'] as const;
 
 /**
  * ArtWorks (doc type AW, A-{#} as the current app): the design approval of one SOB, made when the SOB is completed
@@ -376,21 +379,8 @@ export class ArtworkService {
    * and deleted too), by client, product, SOB, order or plant
    */
   async list(ctx: Ctx, query: ArtworkListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
-    const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
-    const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;
-    const where = and(
-      inScope(scope, artworks.companyId, artworks.plantId),
-      oneOf(documents.status, statusesOf(query.status, ARTWORK_STATUS_ALIASES)),
-      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
-      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
-      oneOf(artworks.sobId, idsOf(query.sobId, 'SOB')),
-      oneOf(artworks.orderId, idsOf(query.orderId, 'order')),
-      oneOf(artworks.plantId, idsOf(query.plantId, 'plant')),
-      onLocalDays(artworks.createdAt, artworks.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${sobNo} ilike ${`%${q}%`}`, sql`${orderNo} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`),
-        ilike(artworks.clientArtworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
-    );
+    const { common, sobNo, orderNo } = this.listConditions(query, scope);
+    const where = and(common, oneOf(documents.status, statusesOf(query.status, ARTWORK_STATUS_ALIASES)));
     const rows = await ctx.tx.select({
       id: artworks.id, number: documents.number, status: documents.status, sobId: artworks.sobId, sobNumber: sql<string>`${sobNo}`, orderId: artworks.orderId, orderNumber: sql<string>`${orderNo}`,
       artworkNumber: ordersReceived.artworkNumber, clientArtworkNumber: artworks.clientArtworkNumber, clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity,
@@ -403,5 +393,32 @@ export class ArtworkService {
       .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     return paged(rows, total, paging);
+  }
+
+  /** The list's counts per status (GET /admin/art-work/counts): the same query but its status */
+  async counts(ctx: Ctx, query: ArtworkListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
+      .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
+      .innerJoin(products, eq(products.id, ordersReceived.productId)).where(this.listConditions(query, scope).common).groupBy(documents.status);
+    return statusCountsOf(rows, ARTWORK_TABS);
+  }
+
+  /** The list's conditions but its status */
+  private listConditions(query: ArtworkListQuery, scope: ReportScope) {
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
+    const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;
+    const common = and(
+      inScope(scope, artworks.companyId, artworks.plantId),
+      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
+      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
+      oneOf(artworks.sobId, idsOf(query.sobId, 'SOB')),
+      oneOf(artworks.orderId, idsOf(query.orderId, 'order')),
+      oneOf(artworks.plantId, idsOf(query.plantId, 'plant')),
+      onLocalDays(artworks.createdAt, artworks.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, `%${q}%`), sql`${sobNo} ilike ${`%${q}%`}`, sql`${orderNo} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`),
+        ilike(artworks.clientArtworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+    );
+    return { common, sobNo, orderNo };
   }
 }

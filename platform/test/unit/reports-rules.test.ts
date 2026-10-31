@@ -7,14 +7,16 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
+import { statusCountsOf, tabCountColumns, tabCountsOf } from '../../src/common/list-counts';
 import { codesOf, dateRangeOf, filterDateOf, flagOf, idsOf, searchOf, statusesOf, statusWhere } from '../../src/common/list-filters';
 import { EXPORT_PAGING, pagingOf } from '../../src/common/paging';
 import { exportColumnsOf } from '../../src/integration/excel/list-export';
 import { XLSX_MAX_ROWS } from '../../src/integration/excel/xlsx';
 import { COUNT_STATUS_WORDS, MR_STATUS_WORDS, PO_STATUS_WORDS, RETURN_STATUS_WORDS } from '../../src/modules/inventory/inventory-lists.service';
-import { displayStatus, EXPORT_SHEETS } from '../../src/modules/reports/domain/export-columns';
+import { EXPORT_SHEETS } from '../../src/modules/reports/domain/export-columns';
 import { activeGroupsOf, matchesSearch, orderPendingOf, pendingDisplayOf, pendingGroupsOf, stillToPlanOf } from '../../src/modules/reports/domain/pending-rules';
 import { daysCounted, paperSpecOf, stageOf, stageOfInput, stagesOf, stepTrackOf, timingOf, Trail } from '../../src/modules/reports/domain/progress-rules';
+import { LEDGER_CHECK_SHEET, pendingExportRows, pendingSheet, progressSheet, STOCK_AGING_SHEET, stockBalanceSheet } from '../../src/modules/reports/domain/report-exports';
 import { bucketOf, isBucket, ledgerDifferenceOf } from '../../src/modules/reports/domain/stock-report-rules';
 
 const at = (s: string) => new Date(`${s}Z`);
@@ -219,14 +221,81 @@ describe('the list buttons\' words and the exports', () => {
     expect(Object.entries(EXPORT_SHEETS).flatMap(([k, x]) => x.columns.filter((c) => c.field === null).map((c) => `${k}: ${c.header}`))).toEqual(['dieDrawing: Type']);
   });
 
-  test('a status in the current downloads\' words; the columns read the row\'s fields', () => {
-    expect([displayStatus('approval_pending'), displayStatus('sent_for_po'), displayStatus('PENDING'), displayStatus(''), displayStatus(null)]).toEqual(['Approval Pending', 'Sent For Po', 'Pending', '', '']);
+  test('a status in the current app\'s words (the one display-words map); the columns read the row\'s fields', () => {
+    // Every status column names its words
+    expect(Object.entries(EXPORT_SHEETS).flatMap(([k, x]) => x.columns.filter((c) => c.type === 'status' && !('words' in c && c.words)).map((c) => `${k}: ${c.header}`))).toEqual([]);
+    expect(Object.fromEntries(Object.entries(EXPORT_SHEETS).map(([k, x]) => [k, x.columns.filter((c) => c.type === 'status').map((c) => ('words' in c ? c.words : null))]))).toEqual({
+      orderReceived: ['order'], salesOrderBooking: ['sob'], artWork: ['artwork'], foils: ['processStepReport'], emboss: ['processStepReport'], dieDrawing: ['processStepReport'],
+      printingPlate: ['processStepReport'], coatingPlate: ['processStepReport'], processSteps: ['processStep'], jobSheet: ['jobSheet'], jobCard: ['jobCard'], materialRequisition: ['mr'],
+      rfq: ['itemType', 'rfqProgress'], quotationReview: ['quotationReview'], purchaseOrder: ['po'], grn: ['grn'], purchaseReturn: ['returnDecision', 'purchaseReturn'], debitNote: ['debitNote'],
+      stockAdjustment: ['adjustmentType', 'adjustmentReason', 'stockAdjustment'], stockCount: ['stockCount'],
+    });
     const cols = exportColumnsOf(EXPORT_SHEETS.debitNote);
     const row = { number: 'DN-2026-0001', returnNumber: 'PR-2026-0001', supplierName: 'Shree Paper Mart', createdOn: '2026-10-31', totalAmount: 2860.8, settledAmount: 0, status: 'raised' };
     expect(cols.map((c) => [c.header, c.type ?? 'text', typeof c.value === 'function' ? c.value(row) : c.value])).toEqual([
       ['Debit Note #', 'text', 'DN-2026-0001'], ['Purchase Return', 'text', 'PR-2026-0001'], ['Supplier', 'text', 'Shree Paper Mart'], ['Date', 'date', '2026-10-31'],
-      ['Total Amount', 'money', 2860.8], ['Settled', 'money', 0], ['Status', 'text', 'Raised'],
+      ['Total Amount', 'money', 2860.8], ['Settled', 'money', 0], ['Status', 'text', 'Unsettled'],
     ]);
+    // A row's other fields in its words: a PO's stage, an RFQ's quotes, a step's kind
+    const statusOf = (key: keyof typeof EXPORT_SHEETS, row: object, header = 'Status') => (exportColumnsOf(EXPORT_SHEETS[key]).find((c) => c.header.endsWith(header))?.value as (r: object) => unknown)(row);
+    // Names too: an RFQ's item types, an adjustment's type and reason, as the current app's screens name them
+    expect([statusOf('rfq', { itemTypes: ['ink', 'paper'] }, 'Item type'), statusOf('stockAdjustment', { adjustmentType: 'write_off' }, 'Type'), statusOf('stockAdjustment', { reasonCode: 'found' }, 'Reason')])
+      .toEqual(['Ink & chemicals, Paper', 'Write off (damage / loss)', 'Found / recovered']);
+    expect([statusOf('purchaseOrder', { stage: 'sent' }), statusOf('purchaseOrder', { stage: 'on_hold' }), statusOf('quotationReview', { stage: 'sent_back' })]).toEqual(['Sent to Vendor', 'On Hold', 'Returned']);
+    expect([statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 1 }), statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 2 })]).toEqual(['Partially Received', 'All Received']);
+    expect([statusOf('foils', { kind: 'foils', status: 'done' }), statusOf('printingPlate', { kind: 'printing_plate', status: 'sent', currentRound: 2 }), statusOf('jobCard', { status: 'open' })]).toEqual(['Sent', 'Sent 2', 'Pending']);
     expect((exportColumnsOf(EXPORT_SHEETS.dieDrawing).find((c) => c.header === 'Type')?.value as (r: object) => unknown)({ type: 'auto' })).toBeNull();
+  });
+});
+
+describe("the reports' own downloads (domain/report-exports.ts)", () => {
+  const head = { date: '2026-10-20', productName: 'Pantop 40 carton', poNo: 'PO-7781', artworkNumber: '-', sobNo: 'SOB-12', clientName: 'Sun Pharma Ltd', categoryName: 'Box', paperTypeName: 'Art Card' };
+  const entry = (batchName: string, jobCardNo: string, orderQty: number, productionQty: number, pendingQtyDisplay: string) => ({ batchName, jobCardNo, orderQty, productionQty, pendingQtyDisplay });
+  test('Pending Qty: an order with one entry (or none yet) one row; with more, its row and then each entry\'s; the history one row per Set to 0', () => {
+    const one = { ...head, jobCardNo: 'JC-1', orderQty: 10000, productionQty: 6000, pendingQtyDisplay: '-4000', batches: [entry('B1', 'JC-1', 10000, 6000, '-4000')] };
+    const none = { ...head, jobCardNo: '-', orderQty: 5000, productionQty: 0, pendingQtyDisplay: '-5000', batches: [] };
+    const two = { ...head, jobCardNo: 'JC-1, JC-2', orderQty: 10000, productionQty: 9500, pendingQtyDisplay: '-500', batches: [entry('-', 'JC-1', 10000, 6000, '-4000'), entry('-', 'JC-2', 4000, 3500, '-500')] };
+    const pick = (r: Record<string, unknown>) => [r.batchName, r.jobCardNumber, r.orderQty, r.productionQty, r.pendingQtyDisplay, r.sobNumber];
+    expect(pendingExportRows([one, none, two], false).map(pick)).toEqual([
+      ['B1', 'JC-1', 10000, 6000, '-4000', 'SOB-12'], ['-', '-', 5000, 0, '-5000', 'SOB-12'],
+      ['-', 'JC-1, JC-2', 10000, 9500, '-500', 'SOB-12'], ['-', 'JC-1', 10000, 6000, '-4000', 'SOB-12'], ['-', 'JC-2', 4000, 3500, '-500', 'SOB-12'],
+    ]);
+    const closed = { ...head, batchName: 'B2', jobCardNo: '-', orderQty: 4000, productionQty: 1000, pendingQtyDisplay: '0', earlierPendingQtyDisplay: '-3000', closedReason: 'Client took less' };
+    expect(pendingExportRows([closed], true).map((r) => [r.batchName, r.pendingQtyDisplay, r.earlierPendingQtyDisplay, r.closedReason])).toEqual([['B2', '0', '-3000', 'Client took less']]);
+    expect([pendingSheet(false).fileName, pendingSheet(true).fileName, pendingSheet(true).columns.map((c) => c.header).slice(-2)]).toEqual(['PendingQtyReport.xlsx', 'PendingQtyHistoryReport.xlsx', ['OLD PENDING QTY', 'CLOSED REASON']]);
+  });
+
+  test('Product-Wise Progress: the stage\'s number columns as the current page leaves them out; the product with its code; Stage n/6', () => {
+    const headers = (step: number | null) => progressSheet(step, '2026-10-31').columns.map((c) => c.header).filter((h) => h.endsWith(' NO'));
+    expect([1, 2, 3, 4, 5, 6, null].map((step) => [step, headers(step)])).toEqual([
+      [1, []], [2, ['SOB NO']], [3, ['SOB NO']], [4, ['SOB NO', 'JOB SHEET NO']], [5, ['SOB NO', 'JOB CARD NO']], [6, ['SOB NO', 'JOB SHEET NO', 'JOB CARD NO']], [null, ['SOB NO', 'JOB SHEET NO', 'JOB CARD NO']],
+    ]);
+    const sheet = progressSheet(null, '2026-10-31');
+    expect(sheet.fileName).toBe('Product_Wise_Progress_Report_2026-10-31.xlsx');
+    const value = (header: string, row: object) => (sheet.columns.find((c) => c.header === header)?.value as (r: object) => unknown)(row);
+    expect([value('PRODUCT NAME', { productName: 'Pantop', productCode: 'P00001BO' }), value('PRODUCT NAME', { productName: 'P00001BO Pantop', productCode: 'P00001BO' }), value('PRODUCT NAME', { productName: 'Pantop', productCode: '-' })])
+      .toEqual(['Pantop (P00001BO)', 'P00001BO Pantop', 'Pantop']);
+    expect([value('STAGE PROGRESS', { stageProgress: { step: 4 } }), value('SOB NO', { sobNo: '' }), value('QTY', { qty: '12' })]).toEqual(['Stage 4/6', '-', 12]);
+  });
+
+  test('the stock reports: the balance\'s columns by its grouping; every file and sheet named', () => {
+    expect(['itemType', 'location', 'item', 'lot', 'anything'].map((g) => stockBalanceSheet(g).columns[0].header)).toEqual(['Item Type', 'Bin', 'Item', 'Item', 'Item Type']);
+    expect([STOCK_AGING_SHEET.fileName, stockBalanceSheet('lot').fileName, LEDGER_CHECK_SHEET.fileName]).toEqual(['StockAgingReport.xlsx', 'StockBalanceReport.xlsx', 'LedgerCheckReport.xlsx']);
+    const flags = STOCK_AGING_SHEET.columns.find((c) => c.header === 'Flags')?.value as (r: object) => unknown;
+    expect([flags({ expired: true, held: true }), flags({ retestSuggested: true }), flags({})]).toEqual([['Expired', 'Held'], ['Re-test'], []]);
+  });
+});
+
+describe('a list\'s tab counts (common/list-counts.ts)', () => {
+  test('one count query: the total and each condition, tabs first then views, in the order given; a list of statuses counted per status', () => {
+    const dialect = new PgDialect();
+    const cols = tabCountColumns([sql`status = 'draft'`, undefined]);
+    expect(Object.keys(cols)).toEqual(['total', 't0', 't1']);
+    expect(dialect.sqlToQuery(cols.t0).sql).toBe(`(count(*) filter (where status = 'draft'))::int`);
+    expect(dialect.sqlToQuery(cols.t1).sql).toBe('count(*)::int');
+    expect(tabCountsOf({ total: 5, t0: 2, t1: 3, t2: 1 }, ['draft', 'sent'], ['overdue'])).toEqual({ total: 5, byStatus: { draft: 2, sent: 3 }, views: { overdue: 1 } });
+    expect(tabCountsOf(undefined, ['draft'])).toEqual({ total: 0, byStatus: { draft: 0 }, views: {} });
+    // Per status: every tab, 0 for none; a status not among the tabs still counts in the total (so the sum check finds it)
+    expect(statusCountsOf([{ status: 'open', n: 2 }, { status: 'odd', n: 1 }], ['open', 'complete'])).toEqual({ total: 3, byStatus: { open: 2, complete: 0 }, views: {} });
   });
 });

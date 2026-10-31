@@ -25,6 +25,11 @@ import { AdjustmentInput, StockAdjustmentService } from '../src/modules/inventor
 import { CountInput, StockCountService } from '../src/modules/inventory/stock-count.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
+import { DISPLAY_WORDS, processStepReportWord, WordSet } from '../src/common/display-words';
+import { statusesOf } from '../src/core/documents/lifecycle';
+import { LIST_TABS } from '../src/modules/inventory/inventory-lists.service';
+import { STEP_KINDS } from '../src/modules/process-steps/domain/process-step-rules';
+import { expectCountsMatchList } from './fixtures/list-counts';
 import { expectExportMatchesList } from './fixtures/list-export';
 import { startApp } from './helpers';
 
@@ -94,6 +99,10 @@ describe('the routes and their rights', () => {
     for (const [path, right] of lists) {
       expect(await refused(path, 'outsider'), path).toEqual([403, `You do not have the right to do this (${right})`]);
       expect(await refused(`${path}/export`, 'outsider'), path).toEqual([403, `You do not have the right to do this (${right})`]);
+      // Its tab counts: the same right; every tab 0 where it is held and nothing is there
+      expect(await refused(`${path}/counts`, 'outsider'), path).toEqual([403, `You do not have the right to do this (${right})`]);
+      const empty = (await http().get(`${path}/counts`).set(as('boss'))).body.data;
+      expect([path, empty.total, Object.values(empty.byStatus).every((n) => n === 0), Object.values(empty.views).every((n) => n === 0)]).toEqual([path, 0, true, true]);
       expect(await page(path, 'boss')).toEqual({ data: [], pagination: { total: 0, page: 1, limit: 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } });
       await expectExportMatchesList(http, path, as('boss'), ({
         '/admin/material-requisitions': 'materialRequisition', '/admin/rfqs': 'rfq', '/admin/quotation-reviews': 'quotationReview', '/admin/purchase-orders': 'purchaseOrder', '/admin/grns': 'grn',
@@ -107,6 +116,24 @@ describe('the routes and their rights', () => {
     expect(await refused('/admin/purchase-orders?overdue=maybe', 'boss')).toEqual([422, 'Overdue is true or false ("maybe")']);
     expect(await refused('/admin/rfqs?supplierId=12', 'boss')).toEqual([422, expect.stringMatching(/supplier/)]);
     expect(await refused('/admin/stock-adjustments/export?reasonCode=stolen', 'boss')).toEqual([422, 'The reason is damaged, lost, found, expired, correction, opening, transfer, audit, other ("stolen")']);
+    // The counts check their filters as the list does
+    expect(await refused('/admin/material-requisitions/counts?mrType=urgent', 'boss')).toEqual([422, 'The MR type is job, advance, supplementary, reorder ("urgent")']);
+    expect(await refused('/admin/material-requisitions/counts?reviewStatus=later', 'boss')).toEqual([422, 'The review tab is pending, in_process, approved, rejected, ended, all ("later")']);
+    expect(await refused('/admin/purchase-orders/counts?overdue=maybe', 'boss')).toEqual([422, 'Overdue is true or false ("maybe")']);
+  });
+});
+
+describe('the one display-words map (owner decision 2026-10-31)', () => {
+  test('every status of every document type the lists show has its word in its set, a process step\'s in each kind\'s download too', () => {
+    const types = app.get(DocumentTypeRegistry);
+    const SETS: [string, WordSet][] = [
+      ['OR', 'order'], ['SOB', 'sob'], ['AW', 'artwork'], ['JS', 'jobSheet'], ['JC', 'jobCard'], ['PS', 'processStep'], ['MR', 'mr'], ['RFQ', 'rfq'], ['QR', 'quotationReview'],
+      ['PO', 'po'], ['GRN', 'grn'], ['PR', 'purchaseReturn'], ['DN', 'debitNote'], ['ADJ', 'stockAdjustment'], ['AUD', 'stockCount'],
+    ];
+    const missing = SETS.flatMap(([type, set]) => statusesOf(types.get(type).lifecycle).filter((st) => !Object.prototype.hasOwnProperty.call(DISPLAY_WORDS[set], st)).map((st) => `${type}: ${st}`));
+    expect(missing).toEqual([]);
+    const steps = statusesOf(types.get('PS').lifecycle);
+    expect(Object.keys(STEP_KINDS).flatMap((kind) => steps.filter((status) => !processStepReportWord({ kind, status, currentRound: 1 })).map((st) => `${kind}: ${st}`))).toEqual([]);
   });
 });
 
@@ -169,6 +196,21 @@ describe('MRs', () => {
     expect(await numbers(`${L}?reviewStatus=all`, 'meena')).toEqual([job.number, part.number, waiting.number].sort());
     expect(await refused(`${L}?reviewStatus=later`, 'meena')).toEqual([422, 'The review tab is pending, in_process, approved, rejected, ended, all ("later")']);
 
+    // The counts of its buttons and of the Review queue's tabs: as the list gives each (owner decision 2026-10-31)
+    const mrCounts = await expectCountsMatchList(http, L, as('ravi'), LIST_TABS.mr, { reviewTabs: ['pending', 'in_process', 'approved', 'rejected', 'ended'] });
+    expect(mrCounts).toEqual({
+      total: 5, byStatus: { draft: 1, submitted: 1, approved: 1, fulfilled: 0, rejected: 1, closed: 0, cancelled: 1 }, views: {},
+      reviewTabs: { total: 3, byTab: { pending: 1, in_process: 1, approved: 1, rejected: 0, ended: 0 } },
+    });
+    // With the list's filters, and each plant's readers their own; a status asked is not a filter of the counts
+    await expectCountsMatchList(http, `${L}?mrType=advance&q=a`, as('ravi'), LIST_TABS.mr, { reviewTabs: ['pending', 'in_process', 'approved', 'rejected', 'ended'] });
+    await expectCountsMatchList(http, `${L}?reviewStatus=pending,in_process&status=rejected`, as('meena'), LIST_TABS.mr, { reviewTabs: ['pending', 'in_process', 'approved', 'rejected', 'ended'] });
+    // (the buttons' counts leave the status asked out; the Review queue's tabs keep it, as its own filter there: no draft is in review)
+    const draftAsked = (await http().get(`${L}/counts?status=draft`).set(as('ravi'))).body.data;
+    expect([draftAsked.total, draftAsked.byStatus, draftAsked.reviewTabs.total]).toEqual([mrCounts.total, mrCounts.byStatus, 0]);
+    expect((await http().get(`${L}/counts`).set(as('vapiAll'))).body.data).toMatchObject({ total: 1, byStatus: { draft: 1 }, reviewTabs: { total: 0 } });
+    await expectCountsMatchList(http, L, as('boss'), LIST_TABS.mr, { reviewTabs: ['pending', 'in_process', 'approved', 'rejected', 'ended'] });
+
     // The export: the list's rows for the same query
     const out = await expectExportMatchesList(http, L, as('ravi'), 'materialRequisition');
     expect(out.cells.find((c) => c[0] === part.number)).toEqual([part.number, null, null, null, 2, 'Partly Rejected', new Date(`${inDays(9)}T00:00:00Z`)]);
@@ -209,6 +251,11 @@ describe('RFQs, quotation reviews and POs', () => {
     expect(await numbers(R, 'vapiAll')).toEqual([]);
     await expectExportMatchesList(http, R, as('nita'), 'rfq');
     await expectExportMatchesList(http, `${R}?status=closed,cancelled`, as('boss'), 'rfq');
+    // The RFQ's words in its export: a sent one as its quotes stand (both quoted: All Received), closed: PO Generated
+    const rfqCells = (await expectExportMatchesList(http, R, as('nita'), 'rfq')).cells;
+    expect(Object.fromEntries(rfqCells.map((c) => [c[0], c[7]]))).toEqual({ [nA]: 'PO Generated', [nM]: 'PO Generated', [nB]: 'All Received', [nC]: 'Cancelled' });
+    expect(await expectCountsMatchList(http, R, as('nita'), LIST_TABS.rfq)).toEqual({ total: 4, byStatus: { draft: 0, awaiting: 0, quotes_in: 1, sent_for_review: 0, closed: 2, cancelled: 1 }, views: {} });
+    await expectCountsMatchList(http, `${R}?supplierId=${s.t.mumbai}&itemType=paper`, as('boss'), LIST_TABS.rfq);
 
     // Quotation reviews: pending review, then supplier selected once a line is chosen
     const qB = await s.inT(async (ctx) => reviews.sendRfqForReview(ctx, b.rfq.id, await s.who('nita')), 'nita');
@@ -232,6 +279,8 @@ describe('RFQs, quotation reviews and POs', () => {
     expect(await numbers(Q, 'vapiAll')).toEqual([]);
     expect(await numbers(Q, 'nita')).toEqual([csOf(nA), csOf(nM), qB.number].sort());
     await expectExportMatchesList(http, Q, as('kavya'), 'quotationReview');
+    expect(await expectCountsMatchList(http, Q, as('kavya'), LIST_TABS.quotationReview)).toEqual({ total: 3, byStatus: { pending_review: 0, selected: 1, sent_for_po: 2, returned: 0, cancelled: 0 }, views: {} });
+    expect((await http().get(`${Q}/counts`).set(as('vapiAll'))).body.data.total).toBe(0);
 
     // POs: a draft has no number yet (Draft PO); on hold is only under On hold; overdue: the delivery date passed, goods still due
     const P = '/admin/purchase-orders';
@@ -262,6 +311,17 @@ describe('RFQs, quotation reviews and POs', () => {
     expect(await numbers(P, 'kavya')).toEqual([a.po.number, 'Draft PO'].sort());
     await expectExportMatchesList(http, P, as('nita'), 'purchaseOrder');
     await expectExportMatchesList(http, `${P}?status=on_hold,draft`, as('boss'), 'purchaseOrder');
+    // The PO's words in its export: on hold, as its pill; a draft Draft
+    const poCells = (await expectExportMatchesList(http, P, as('nita'), 'purchaseOrder')).cells;
+    expect(Object.fromEntries(poCells.map((c) => [c[0], c[7]]))).toEqual({ [a.po.number as string]: 'On Hold', 'Draft PO': 'Draft' });
+    // The counts: on hold apart from sent, overdue across them (not in the sum)
+    expect(await expectCountsMatchList(http, P, as('nita'), LIST_TABS.po)).toEqual({
+      total: 2, byStatus: { draft: 1, sent: 0, partly_received: 0, on_hold: 1, received: 0, cancelled: 0 }, views: { overdue: 1 },
+    });
+    await expectCountsMatchList(http, `${P}?supplierId=${s.t.local}&onHold=true`, as('boss'), LIST_TABS.po);
+    await s.inT((ctx) => app.get(PoService).resume(ctx, a.po.id, 'paid'), 'nita');
+    expect((await expectCountsMatchList(http, P, as('nita'), LIST_TABS.po)).byStatus).toMatchObject({ sent: 1, on_hold: 0 });
+    expect((await expectExportMatchesList(http, `${P}?status=sent`, as('nita'), 'purchaseOrder')).cells.map((c) => c[7])).toEqual(['Sent to Vendor']);
   });
 });
 
@@ -305,6 +365,9 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(G, 'vapiAll')).toEqual([]);
     expect(await numbers(G, 'mohan')).toEqual(all);
     await expectExportMatchesList(http, G, as('sunil'), 'grn');
+    expect(await expectCountsMatchList(http, G, as('sunil'), LIST_TABS.grn)).toEqual({ total: 3, byStatus: { draft: 1, sent_to_qc: 0, qc_done: 1, cancelled: 1 }, views: { retest: 0 } });
+    // The Quality Check list's (inQc=true): only GRNs that reached QC
+    expect(await expectCountsMatchList(http, `${G}?inQc=true`, as('sunil'), LIST_TABS.grn)).toEqual({ total: 1, byStatus: { draft: 0, sent_to_qc: 0, qc_done: 1, cancelled: 0 }, views: { retest: 0 } });
 
     // The purchase return the QC made: not sent → sent → the supplier's debit note; retest while one is waiting
     const R = '/admin/purchase-returns';
@@ -313,6 +376,7 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(`${R}?status=not_sent`, 'mohan')).toEqual([pr.number]);
     await s.inT(async (ctx) => returns.review(ctx, await s.who('mohan'), prId, { note: 'ask the lab', lines: [{ lineId: pr.lines[0].id, retest: 100 }] }), 'mohan');
     expect(await numbers(`${G}?status=retest`, 'sunil')).toEqual([made.number]);
+    expect((await expectCountsMatchList(http, `${G}?inQc=true`, as('sunil'), LIST_TABS.grn)).views).toEqual({ retest: 1 });
     await s.inT(async (ctx) => returns.retestResult(ctx, await s.who('qadir'), prId, { lines: [{ lineId: pr.lines[0].id, failed: 100 }], note: 'gsm low' }), 'qadir');
     expect(await numbers(`${G}?status=retest`, 'sunil')).toEqual([]);
     await s.inT(async (ctx) => returns.send(ctx, await s.who('mohan'), prId, { via: 'manual' }), 'mohan');
@@ -330,6 +394,9 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(R, 'vapiAll')).toEqual([]);
     expect(await refused(R, 'nita')).toEqual([403, 'You do not have the right to do this (purchaseReturn_read)']);
     await expectExportMatchesList(http, R, as('mohan'), 'purchaseReturn');
+    expect((await expectExportMatchesList(http, R, as('mohan'), 'purchaseReturn')).cells[0].slice(6)).toEqual(['Debit Note', new Date(`${today}T00:00:00Z`), 'Debit Note Raised']);
+    expect(await expectCountsMatchList(http, R, as('mohan'), LIST_TABS.purchaseReturn)).toEqual({ total: 1, byStatus: { not_sent: 0, sent: 0, replacement: 0, debit_note: 1, closed: 0 }, views: {} });
+    expect(await refused(`${R}/counts`, 'nita')).toEqual([403, 'You do not have the right to do this (purchaseReturn_read)']);
 
     // The debit note: unsettled until settled
     const D = '/admin/debit-notes';
@@ -347,6 +414,8 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(D, 'vapiAll')).toEqual([]);
     await expectExportMatchesList(http, D, as('mohan'), 'debitNote');
     await expectExportMatchesList(http, `${D}?status=unsettled`, as('boss'), 'debitNote');
+    expect(await expectCountsMatchList(http, D, as('mohan'), LIST_TABS.debitNote)).toEqual({ total: 1, byStatus: { unsettled: 0, settled: 1 }, views: {} });
+    expect((await expectExportMatchesList(http, D, as('mohan'), 'debitNote')).cells[0][6]).toBe('Settled');
   });
 });
 
@@ -381,6 +450,11 @@ describe('stock adjustments and counts', () => {
     expect((await page(`${A}?limit=2&page=2`, 'store')).pagination).toEqual({ total: 3, page: 2, limit: 2, totalPages: 2, hasNextPage: false, hasPrevPage: true });
     await expectExportMatchesList(http, A, as('store'), 'stockAdjustment');
     await expectExportMatchesList(http, `${A}?adjustmentType=increase`, as('boss'), 'stockAdjustment');
+    expect(await expectCountsMatchList(http, A, as('store'), LIST_TABS.stockAdjustment)).toEqual({
+      total: 3, byStatus: { draft: 1, pending_approval: 1, approved: 0, rejected: 0, posted: 0, cancelled: 1 }, views: {},
+    });
+    expect((await expectCountsMatchList(http, A, as('boss'), LIST_TABS.stockAdjustment)).total).toBe(4);
+    await expectCountsMatchList(http, `${A}?reasonCode=damaged&fromDate=${today}`, as('store'), LIST_TABS.stockAdjustment);
 
     const count = (input: CountInput, by = 'store') => s.inT(async (ctx) => counts.create(ctx, { plantId: s.t.ahd, ...input }, await s.who(by)), by);
     const october = await count({ title: 'October cycle count', countType: 'cycle', locationIds: [s.t.store] });
@@ -402,5 +476,7 @@ describe('stock adjustments and counts', () => {
     expect((await page(`${C}?status=in_progress`, 'store')).data[0]).toMatchObject({ title: 'Inks', countType: 'spot', typeLabel: 'Spot check', lines: 1, counted: 0, adjustmentNumber: null, countDate: today });
     await expectExportMatchesList(http, C, as('store'), 'stockCount');
     await expectExportMatchesList(http, C, as('boss'), 'stockCount');
+    expect(await expectCountsMatchList(http, C, as('store'), LIST_TABS.stockCount)).toEqual({ total: 3, byStatus: { draft: 1, in_progress: 1, pending_review: 0, completed: 0, cancelled: 1 }, views: {} });
+    expect((await expectCountsMatchList(http, C, as('vapiAll'), LIST_TABS.stockCount)).total).toBe(1);
   });
 });

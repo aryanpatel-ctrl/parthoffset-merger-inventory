@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
+import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -55,6 +56,9 @@ type RowValue = {
   artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number;
   batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
 };
+
+/** The Job Sheet list's tabs for its counts: its statuses (the Job Sheet report's pending / completed / deleted) */
+export const JOB_SHEET_TABS = ['pending', 'complete', 'cancelled'] as const;
 
 /** The Job Sheet list's filters (the current app's Job Sheet report's) */
 export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string };
@@ -479,19 +483,7 @@ export class JobSheetService {
    * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
    */
   async list(ctx: Ctx, query: JobSheetListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
-    const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const orderIds = idsOf(query.orderId, 'order');
-    const artworkIds = idsOf(query.artworkId, 'ArtWork');
-    const where = and(
-      inScope(scope, jobSheets.companyId, jobSheets.plantId),
-      oneOf(documents.status, statusesOf(query.status)),
-      oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
-      oneOf(jobSheets.plantId, idsOf(query.plantId, 'plant')),
-      orderIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.order_id in ${orderIds})` : undefined,
-      artworkIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.artwork_id in ${artworkIds})` : undefined,
-      onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
-    );
+    const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const rows = await ctx.tx.select({
       id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
       paperCut: jobSheets.paperCut, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${jobSheets.id})`,
@@ -506,5 +498,28 @@ export class JobSheetService {
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
       .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where);
     return paged(rows.map((r) => ({ ...r, paperSheets: r.sheetQuantity > 0 ? paperSheetsOf(r) : 0 })), total, paging);
+  }
+
+  /** The list's counts per status (GET /admin/job-sheets/counts): the same query but its status */
+  async counts(ctx: Ctx, query: JobSheetListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
+      .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(this.listWhere(query, scope)).groupBy(documents.status);
+    return statusCountsOf(rows, JOB_SHEET_TABS);
+  }
+
+  /** The list's conditions but its status */
+  private listWhere(query: JobSheetListQuery, scope: ReportScope) {
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const orderIds = idsOf(query.orderId, 'order');
+    const artworkIds = idsOf(query.artworkId, 'ArtWork');
+    return and(
+      inScope(scope, jobSheets.companyId, jobSheets.plantId),
+      oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
+      oneOf(jobSheets.plantId, idsOf(query.plantId, 'plant')),
+      orderIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.order_id in ${orderIds})` : undefined,
+      artworkIds.length ? sql`exists (select 1 from job_sheet_rows r where r.sheet_id = ${jobSheets.id} and r.artwork_id in ${artworkIds})` : undefined,
+      onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
+    );
   }
 }

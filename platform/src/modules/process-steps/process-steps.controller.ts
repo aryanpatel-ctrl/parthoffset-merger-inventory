@@ -69,13 +69,19 @@ export class ProcessStepsController {
     return ok(made.notes.length ? `${message}; ${made.notes.join('; ')}` : message, made);
   }
 
-  /** The list of the kinds asked (?kind= one, else every kind the user may read), each within the plants where its read right is held */
-  private listOf(who: Principal, query: ProcessStepListQuery, paging: Paging) {
+  /** The kinds asked (?kind= one, else every kind the user may read), each within the plants where its read right is held */
+  private kindsOf(who: Principal, query: ProcessStepListQuery) {
     const readable = (Object.keys(STEP_KINDS) as StepKind[]).filter((k) => can(who, stepRight(k, 'read')));
     const kinds = query.kind ? [stepKindOf(query.kind)] : readable;
     const missing = kinds.find((k) => !readable.includes(k)) ?? (kinds.length ? null : 'printing_plate');
     if (missing) throw new ForbiddenException(`You do not have the right to do this (${stepRight(missing as StepKind, 'read')})`);
     const scopes = Object.fromEntries(kinds.map((k) => [k, scopeOfAny(who, [stepRight(k, 'read')])])) as Partial<Record<StepKind, ReportScope>>;
+    return { kinds, scopes };
+  }
+
+  /** The list of the kinds asked, each within the plants where its read right is held */
+  private listOf(who: Principal, query: ProcessStepListQuery, paging: Paging) {
+    const { kinds, scopes } = this.kindsOf(who, query);
     return { kinds, run: () => readFor(this.db, who, (ctx) => this.steps.list(ctx, { ...query, kinds, scopes }, paging)) };
   }
 
@@ -100,6 +106,14 @@ export class ProcessStepsController {
     const { kinds, run } = this.listOf(who, query, EXPORT_PAGING);
     const sheet = kinds.length === 1 ? EXPORT_SHEET_OF_KIND[kinds[0]] : 'processSteps';
     await sendListExport(res, sheet, (await run()).data);
+  }
+
+  /** The list's tab counts per status (the current app's /counts): the same kinds, query and plants; each tab as the list gives it */
+  @Get('counts')
+  @RightInService(KIND_RIGHT)
+  async counts(@Auth() who: Principal, @Query() query: ProcessStepListQuery) {
+    const { kinds, scopes } = this.kindsOf(who, query || {});
+    return ok('Process step counts', await readFor(this.db, who, (ctx) => this.steps.counts(ctx, { ...(query || {}), kinds, scopes })));
   }
 
   /** A Job Sheet's steps and the kinds it needs (with the sheet's read right) */

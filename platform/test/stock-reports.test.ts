@@ -18,6 +18,8 @@ import { Ctx, DbService } from '../src/db/db.service';
 import { endOfLocalDay, localToday } from '../src/modules/inventory/domain/posting-date';
 import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
+import { XLSX_MIME } from '../src/integration/excel/xlsx';
+import { download, readSheet } from './fixtures/list-export';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -39,6 +41,14 @@ const aging = async (query = '', who = 'admin') => {
   return res.body.data;
 };
 const lotsOf = (data: { data: Record<string, unknown>[] }) => data.data.map((r) => [r.itemName, r.locationName, r.batchNumber, r.stockType, r.quantity, r.ageDays, r.bucket, r.held]);
+/** A report's download: its file name, sheet, headings and rows (each cell's value) */
+const sheetOf = async (path: string, who = 'admin') => {
+  const file = await download(http, path, { Authorization: `Bearer ${t.tokens[who]}` });
+  expect(file.status, String(file.body)).toBe(200);
+  expect(file.headers['content-type']).toBe(XLSX_MIME);
+  return { disposition: file.headers['content-disposition'], ...(await readSheet(file.body as Buffer)) };
+};
+const day = (d: string | null) => (d ? new Date(`${d}T00:00:00Z`) : null);
 
 beforeAll(async () => {
   ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme' }));
@@ -151,6 +161,26 @@ describe('stock aging', () => {
     expect((await get('/admin/reports/stock-aging?bucket=1_2')).body.message).toBe('Bucket is one of: 0_30, 31_60, 61_90, 91_180, over_180');
     expect((await get(`/admin/reports/stock-aging?asOf=${localToday('Asia/Kolkata', new Date(Date.now() + 3 * 864e5))}`)).body.message).toBe('The "as on" date cannot be in the future');
     expect((await get('/admin/reports/stock-aging?itemType=gold')).body.message).toMatch(/^Item type is one of: paper, ink/);
+  });
+
+  test('its download (StockAgingReport.xlsx): every lot of the same query, not a page, the screen\'s columns, in the same order; its right and plants', async () => {
+    await stockUp();
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'reports.stock_aging_retest_days', 90, { companyId: t.companyId }));
+    const lots = (await aging('?limit=200')).data as Record<string, unknown>[];
+    const file = await sheetOf('/admin/reports/stock-aging/export?limit=2&page=2');
+    expect([file.disposition, file.name]).toEqual(['attachment; filename="StockAgingReport.xlsx"', 'Stock Aging']);
+    expect(file.header).toEqual(['Item', 'Item Code', 'Item Type', 'Batch', 'Bin', 'Stock Type', 'First Received', 'Age (days)', 'Age Bucket', 'Qty', 'Unit', 'Rate', 'Value', 'Expiry Date', 'Flags']);
+    expect(file.rows).toHaveLength(6);
+    expect(file.rows.map((r) => [r[0], r[3], r[4], r[9], r[7]])).toEqual(lots.map((l) => [l.itemName, l.batchNumber || null, l.locationName, l.quantity, l.ageDays]));
+    // The oldest lot as the screen shows it: received 200 days ago (its company's day), over 180, re-test (no expiry date, older than 90 days)
+    expect(file.rows[0]).toEqual(['Process Cyan', lots[0].itemCode, 'Ink & chemicals', 'INK-OLD', 'Main store', 'Unrestricted', day(daysAgo(200)), 200, 'Over 180 days', 6, 'Kg', 400, 2400, null, 'Re-test']);
+    // Held stock in its words, flagged
+    expect(file.rows[5]).toEqual(['Art Card - 300 GSM - ITC', lots[5].itemCode, 'Paper', 'P-1', 'QC area', 'Quality Inspection', day(daysAgo(10)), 10, '0–30 days', 1000, 'Sheets', 9, 9000, null, 'Held']);
+    // The same filters; the plants of the right; the right itself
+    expect((await sheetOf('/admin/reports/stock-aging/export?bucket=over_180')).rows.map((r) => r[4])).toEqual(['Main store', 'Press floor']);
+    expect((await sheetOf('/admin/reports/stock-aging/export', 'vapi')).rows.map((r) => r[3])).toEqual(['INK-V']);
+    expect((await get('/admin/reports/stock-aging/export', 'poster')).body).toEqual({ status: false, message: 'You do not have the right to do this (inventoryReport_read)' });
+    expect((await get('/admin/reports/stock-aging/export?bucket=1_2')).body.message).toBe('Bucket is one of: 0_30, 31_60, 61_90, 91_180, over_180');
   });
 });
 
@@ -353,6 +383,21 @@ describe('stock balance and the ledger check', () => {
     expect(byLot).toEqual([expect.objectContaining({ batchNumber: 'INK-V', locationName: 'Vapi store', totalQuantity: 3, rate: 420, totalValue: 1260, stockType: 'unrestricted' })]);
     expect((await get('/admin/reports/stock-balance?groupBy=bin')).body.message).toBe('Group by one of: itemType, location, item, lot');
     expect((await get('/admin/reports/stock-balance', 'poster')).status).toBe(403);
+
+    // Its download (StockBalanceReport.xlsx): the same query's groups, the columns of its grouping
+    const types = await sheetOf('/admin/reports/stock-balance/export');
+    expect([types.disposition, types.name, types.header]).toEqual(['attachment; filename="StockBalanceReport.xlsx"', 'Stock Balance', ['Item Type', 'Items', 'Lots', 'Quantity', 'Value']]);
+    expect(types.rows).toEqual([['Paper', 1, 1, 1000, 9000], ['Ink & chemicals', 1, 4, 18, 7510], ['Other', 1, 1, 20, 440]]);
+    const items = await sheetOf(`/admin/reports/stock-balance/export?groupBy=item&asOf=${daysAgo(30)}`);
+    expect([items.header, items.rows]).toEqual([['Item', 'Item Code', 'Type', 'Quantity', 'Unit', 'Avg Rate', 'Value', 'Bins', 'Lots'],
+      [['Process Cyan', byItem.data[0].itemCode, 'Ink & chemicals', 20, 'Kg', 418.5, 8370, 'Main store, Vapi store', 4]]]);
+    const bins = await sheetOf('/admin/reports/stock-balance/export?groupBy=location', 'store');
+    expect(bins.rows.map((r) => [r[0], r[2], r[4]])).toEqual(byLocation.map((r: Record<string, unknown>) => [r.locationName, r.totalItems, r.totalValue]));
+    const lots = await sheetOf(`/admin/reports/stock-balance/export?groupBy=lot&itemId=${t.ink}`, 'vapi');
+    expect([lots.header, lots.rows]).toEqual([['Item', 'Item Code', 'Item Type', 'Batch', 'Bin', 'Stock Type', 'Quantity', 'Unit', 'Rate', 'Value', 'Expiry Date', 'Expired'],
+      [['Process Cyan', byLot[0].itemCode, 'Ink & chemicals', 'INK-V', 'Vapi store', 'Unrestricted', 3, 'Kg', 420, 1260, null, 'No']]]);
+    expect((await get('/admin/reports/stock-balance/export', 'poster')).status).toBe(403);
+    expect((await get('/admin/reports/stock-balance/export?groupBy=bin')).body.message).toBe('Group by one of: itemType, location, item, lot');
   });
 
   test('the ledger check: every balance matches its movements; a balance changed behind the ledger\'s back, or gone, is listed', async () => {
@@ -369,5 +414,16 @@ describe('stock balance and the ledger check', () => {
     // For the plants held: Ahmedabad sees its own difference only
     expect((await get('/admin/reports/ledger-check', 'store')).body.data.mismatches.map((m: { batch: string }) => m.batch)).toEqual(['INK-NEW']);
     expect((await get('/admin/reports/ledger-check', 'poster')).body).toEqual({ status: false, message: 'You do not have the right to do this (stock_read)' });
+
+    // Its download (LedgerCheckReport.xlsx): the rows that differ, as the check lists them; for the plants held; its right
+    const file = await sheetOf('/admin/reports/ledger-check/export');
+    expect([file.disposition, file.name, file.header]).toEqual(['attachment; filename="LedgerCheckReport.xlsx"', 'Ledger Check',
+      ['Item', 'Location', 'Batch', 'Stock Type', 'Stored Qty', 'Ledger Qty', 'Difference', 'Stored Value', 'Ledger Value', 'Value Difference', 'No Stock Row']]);
+    expect(file.rows).toEqual([
+      ['Process Cyan', 'Main store', 'INK-NEW', 'Unrestricted', 6.5, 5, 1.5, check.data.mismatches[0].balanceValue, check.data.mismatches[0].ledgerValue, 0, 'No'],
+      ['Process Cyan', 'Vapi store', 'INK-V', 'Unrestricted', null, 3, -3, null, 1260, -1260, 'Yes'],
+    ]);
+    expect((await sheetOf('/admin/reports/ledger-check/export', 'store')).rows.map((r) => r[2])).toEqual(['INK-NEW']);
+    expect((await get('/admin/reports/ledger-check/export', 'poster')).body).toEqual({ status: false, message: 'You do not have the right to do this (stock_read)' });
   });
 });

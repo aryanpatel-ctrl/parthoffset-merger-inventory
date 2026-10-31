@@ -66,6 +66,13 @@ export class RfqController {
     await sendListExport(res, 'rfq', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('rfq_read')
+  async counts(@Auth() who: Principal, @Query() query: RfqListQuery) {
+    return ok('RFQ counts', await readFor(this.db, who, (ctx) => this.lists.rfqCounts(ctx, query || {}, scopeOfAny(who, ['rfq_read']))));
+  }
+
   /**
    * An MR line's earlier quotes that still hold, for buying it again without a new RFQ (after its PO was cancelled, a
    * re-order after a debit note, an order increase): POST /admin/purchase-orders/from-earlier-quote makes the PO

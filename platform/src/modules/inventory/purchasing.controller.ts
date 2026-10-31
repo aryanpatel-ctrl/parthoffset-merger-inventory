@@ -52,6 +52,13 @@ export class QuotationReviewController {
     await sendListExport(res, 'quotationReview', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(QR_READERS)
+  async counts(@Auth() who: Principal, @Query() query: ReviewListQuery) {
+    return ok('Quotation review counts', await readFor(this.db, who, (ctx) => this.lists.reviewCounts(ctx, query || {}, scopeOfAny(who, QR_READERS))));
+  }
+
   /** Its readers and its reviewers (QR_READERS: the type's read rights) for its company and plant */
   @Get(':id')
   @RequirePermission(QR_READERS)
@@ -125,6 +132,13 @@ export class PoController {
   async export(@Auth() who: Principal, @Query() query: PoListQuery, @Res() res: Response) {
     const page = await readFor(this.db, who, (ctx) => this.lists.pos(ctx, query, scopeOfAny(who, ['purchaseOrder_read']), EXPORT_PAGING));
     await sendListExport(res, 'purchaseOrder', page.data);
+  }
+
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('purchaseOrder_read')
+  async counts(@Auth() who: Principal, @Query() query: PoListQuery) {
+    return ok('Purchase order counts', await readFor(this.db, who, (ctx) => this.lists.poCounts(ctx, query || {}, scopeOfAny(who, ['purchaseOrder_read']))));
   }
 
   /**

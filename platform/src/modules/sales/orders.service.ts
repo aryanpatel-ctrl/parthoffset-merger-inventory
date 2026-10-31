@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
+import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -53,6 +54,9 @@ export interface OrderInput {
 
 const FIELDS = ['orderDate', 'orderModeId', 'poNo', 'poDate', 'clientId', 'productId', 'categoryId', 'paperTypeId', 'gsm', 'rate', 'quantity', 'batchRequired', 'batchMode',
   'deliveryClientId', 'deliveryAddressId', 'deliveryAddress', 'consigneeName', 'consigneeAddress', 'consigneeGstin', 'artworkKind', 'artworkNumber', 'etcDays', 'extraNotes'] as const;
+/** The order list's tabs for its counts: its statuses (the Order Received report's pending / completed / deleted are pending, complete, cancelled) */
+export const ORDER_TABS = ['pending', 'complete', 'closed', 'cancelled'] as const;
+
 /** Fixed once the order is complete (its SOB is made for this client and product at this plant) */
 const FIXED_AFTER_COMPLETE = ['plantId', 'clientId', 'productId'] as const;
 
@@ -354,18 +358,7 @@ export class OrdersService {
    * query with every row (`paging`) is its Excel export
    */
   async list(ctx: Ctx, query: OrderListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
-    const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const where = and(
-      inScope(scope, ordersReceived.companyId, ordersReceived.plantId),
-      oneOf(documents.status, statusesOf(query.status)),
-      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
-      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
-      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
-      oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
-      oneOf(ordersReceived.plantId, idsOf(query.plantId, 'plant')),
-      onDates(ordersReceived.orderDate, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
-    );
+    const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const base = () => ctx.tx.select({
       id: ordersReceived.id, number: documents.number, status: documents.status, orderDate: ordersReceived.orderDate, poNo: ordersReceived.poNo, clientName: clients.name,
       productName: products.name, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, artworkNumber: ordersReceived.artworkNumber,
@@ -376,5 +369,28 @@ export class OrdersService {
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     return paged(rows, total, paging);
+  }
+
+  /** The list's counts per status (GET /admin/orders-received/counts): the same query but its status, each tab as the list gives it */
+  async counts(ctx: Ctx, query: OrderListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+      .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
+      .where(this.listWhere(query, scope)).groupBy(documents.status);
+    return statusCountsOf(rows, ORDER_TABS);
+  }
+
+  /** The list's conditions but its status */
+  private listWhere(query: OrderListQuery, scope: ReportScope) {
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    return and(
+      inScope(scope, ordersReceived.companyId, ordersReceived.plantId),
+      oneOf(ordersReceived.clientId, idsOf(query.clientId, 'client')),
+      oneOf(ordersReceived.productId, idsOf(query.productId, 'product')),
+      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
+      oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
+      oneOf(ordersReceived.plantId, idsOf(query.plantId, 'plant')),
+      onDates(ordersReceived.orderDate, dateRangeOf(query)),
+      q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+    );
   }
 }
