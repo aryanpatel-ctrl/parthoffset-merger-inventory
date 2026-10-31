@@ -142,7 +142,13 @@ describe('users', () => {
     expect((await as(t.admin).get(`/users?roleId=${role.Store}`)).body.data.pagination.total).toBe(1);
     const page = (await as(t.admin).get('/users?limit=2&page=2')).body.data;
     expect(page.pagination).toEqual({ total: 5, page: 2, limit: 2, totalPages: 3, hasNextPage: true, hasPrevPage: true });
-    expect(page.data[0]).toEqual({ id: ids.plant, userName: 'plant', name: 'Pooja Plant', email: 'patelaryan2707+pooja@gmail.com', phone: null, status: 1, department: null, designation: null, roles: ['Plant Admin'], mustChangePassword: false });
+    expect(page.data[0]).toEqual({
+      id: ids.plant, userName: 'plant', name: 'Pooja Plant', email: 'patelaryan2707+pooja@gmail.com', phone: null, status: 1, department: null, designation: null, roles: ['Plant Admin'], mustChangePassword: false,
+      departmentId: null, designationId: null, roleIds: [role['Plant Admin']], createdAt: expect.any(String), updatedAt: expect.any(String),
+    });
+    // Each role's id next to its name, in the same order (the current screens show a user's roles by their ids)
+    const bina = (await as(t.admin).get('/users?q=BUYER')).body.data.data[0];
+    expect([bina.roles, bina.roleIds, bina.departmentId]).toEqual([['Buyer'], [role.Buyer], dept.id]);
     expect((await as(t.ravi).get('/users')).body).toEqual({ status: false, message: 'You do not have the right to do this (user_read)' });
     const one = (await as(t.admin).get(`/users/${ids.plant}`)).body.data;
     expect(one.roles).toEqual([expect.objectContaining({ role: 'Plant Admin', company: 'Acme Cartons', plant: 'Ahmedabad', plantId: org.ahd })]);
@@ -338,7 +344,7 @@ describe('departments and designations', () => {
     expect((await as(t.admin).patch(`/users/${ids.ravi}`, { name: 'Ravi K' })).body.data.department).toMatchObject({ name: 'Main Stores', status: 0 });
     expect((await as(t.admin).patch(`/users/${ids.bina}`, { departmentId: id })).body.message).toBe('Department Main Stores is inactive');
     expect((await as(t.admin).get('/departments')).body.data.data).toEqual([]);
-    expect((await as(t.admin).get('/departments?status=all')).body.data.data).toEqual([{ id, name: 'Main Stores', status: 0, activeUsers: 1 }]);
+    expect((await as(t.admin).get('/departments?status=all')).body.data.data).toEqual([{ id, name: 'Main Stores', status: 0, activeUsers: 1, createdAt: expect.any(String), updatedAt: expect.any(String) }]);
     expect(await changesOf(id)).toEqual([['create', ['name'], null], ['update', ['name'], 'renamed'], ['update', ['status'], 'closed']]);
     expect((await as(t.ravi).get('/departments')).body.message).toBe('You do not have the right to do this (department_read)');
     expect((await as(t.plant).post('/departments', { name: 'Dispatch' })).status).toBe(201);

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CompatAdminModule } from './admin/compat-admin.module';
 import { CompatAuthModule } from './auth/compat-auth.module';
 
 /**
@@ -24,8 +25,9 @@ import { CompatAuthModule } from './auth/compat-auth.module';
  *
  * One sub-module per phase, each listing its own controllers, so the phases add one line here:
  *   S1 CompatAuthModule (auth, current user, passwords, notifications)
+ *   S4 CompatAdminModule (users, roles, rights, departments, designations, audit logs, dashboard, reports)
  */
 @Module({
-  imports: [CompatAuthModule],
+  imports: [CompatAuthModule, CompatAdminModule],
 })
 export class CompatModule {}
