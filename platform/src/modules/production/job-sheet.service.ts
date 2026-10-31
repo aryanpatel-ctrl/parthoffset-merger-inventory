@@ -322,6 +322,26 @@ export class JobSheetService {
   }
 
   /**
+   * A cancelled Job Sheet restored (the Cancelled Records' Restore): only while every ArtWork on it and its order are
+   * not cancelled, and its production still within what is pending (checked as an edit is); back to the status it had,
+   * its cancel reason taken off; its cancelled process steps and Job Card stay cancelled
+   */
+  async restore(ctx: Ctx, id: string, reason?: string) {
+    const sheet = await this.locked(ctx, id);
+    for (const r of sheet.rows) {
+      const aw = await this.docs.get(ctx, r.artworkId);
+      const order = await this.docs.get(ctx, r.orderId);
+      for (const parent of [order, aw]) if (parent.status === 'cancelled') throw new DomainError(`Restore ${parent.label} first: it is on ${sheet.number}`, 409);
+    }
+    await this.rowValues(ctx, { id, plantId: sheet.plantId, onSheet: sheet.rows.map((r) => r.artworkId) }, sheet.rows.map((r) => ({
+      artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.length ? r.batches.map((b) => ({ batchId: b.batchId ?? undefined, ups: b.ups, productionQty: b.productionQty })) : undefined,
+    })));
+    await this.docs.restore(ctx, { id, reason: optionalText(reason, 'Reason') ?? 'Restored from Cancelled Records' });
+    await ctx.tx.update(jobSheets).set({ cancelReason: null, updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    return this.get(ctx, id);
+  }
+
+  /**
    * An order's quantity changed (Update Quantity or an edit; the order flow's hook, in its transaction). On the open,
    * pending sheets of the order, production follows where it was not planned by hand (still equal to the old order
    * or batch quantity) and the sheet's quantity is worked out again; a batch the order dropped leaves the plan (and

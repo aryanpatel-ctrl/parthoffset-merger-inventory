@@ -139,11 +139,12 @@ export class CompatOrderReceivedController extends SalesBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_delete`, ORDER_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_update`, ORDER_NOT_FOUND);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_delete`, ORDER_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_update`, ORDER_NOT_FOUND);
       if (ask === 'cancel') {
         await this.orders.cancel(ctx, uuid, reasonOf(body) ?? '');
       } else if (ask === 'revoke') {
-        throw new CompatError(400, 'A cancelled order is not brought back on the platform: take a new order');
+        // The Cancelled Records' Restore: back as it was, its SOB left as it is
+        await this.orders.restore(ctx, uuid, reasonOf(body));
       } else {
         if (editFields(body, 'orderReceivedStatus').length) {
           const before = await this.orders.get(ctx, uuid);
@@ -253,11 +254,11 @@ export class CompatSobController extends SalesBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_delete`, SOB_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_update`, SOB_NOT_FOUND);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_delete`, SOB_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_update`, SOB_NOT_FOUND);
       if (ask === 'cancel') {
         await this.sobs.cancel(ctx, uuid, reasonOf(body) ?? '');
       } else if (ask === 'revoke') {
-        throw new CompatError(400, 'A cancelled SOB is not brought back on the platform: complete its order again once it is back to pending');
+        await this.sobs.restore(ctx, uuid, reasonOf(body));
       } else {
         if (editFields(body, 'salesOrderBookingStatus').length) {
           const input = await sobInputOf(ctx, body, await this.sobs.get(ctx, uuid));

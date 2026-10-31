@@ -307,9 +307,16 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
   (company code, plant code) where the user holds the create right. A tenant with several plants takes the screens'
   new orders and Job Sheets at that plant until the screens choose one.
 - **Status 3 / revoke**: a list's Cancel (`PUT {status:3, cancelReason}`) is the platform's cancel (the `_delete` right);
-  the Cancelled Records' revoke (`{status:1, isRevoked:true}`) is the platform's way back where one exists (a Job Card's
-  revoke, a process step's reinstate) and a refusal in words for orders, SOBs, ArtWorks and Job Sheets (SAP: a
-  cancelled document is not reopened; a new one is made). A master's Cancel deactivates it with the reason.
+  the Cancelled Records' Restore (`{status:1, isRevoked:true}`, the same right) is the platform's way back: a Job Card's
+  revoke, a process step's reinstate, and (lead decision 2026-11-01, SAP: the rejection reason removed) the restore of
+  an order, SOB, ArtWork or Job Sheet (POST /admin/<list>/:id/restore): back to the status it had (an ArtWork waiting
+  for the client comes back pending), only while its parent is not cancelled and it has no open twin (an order's
+  other SOB, an SOB's other ArtWork; a sheet's production still pending), its change document saying "Restored from
+  Cancelled Records"; what was made after the cancel stays as it is. A master's Cancel deactivates it, with its reason
+  or "Deactivated on the screens" (the screens send none).
+- **Job Card stock check**: verify-stock (the user's status) and auto-verify-stock (worked out) are kept with the
+  material figures of that moment, who and when (job_card_stock_checks, migrations 0059/0060); the card answers the
+  latest status as jobCardStatus; the full details show `stock.atCheck` ("At the stock check (date)") and `stock.now`.
 - **ArtWork approved without the client** (`artWorkStatus: complete | approved` or `markAsFinalRevision`, no link to
   send): the platform's approve-internal, which needs the NVZ and the final design (image, Drive links or pages); the
   current app sets the status alone. `frontend/e2e/order-increase.spec.js` sends neither, so it stops there on the
@@ -320,8 +327,6 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
 - **Job Sheet body**: the paper by `paperItemId` or by its words (quality, GSM, mill, `jobPaperSize`); rows from
   `artWorkDetails` (each row's ArtWork: `artWorkId`, else the `artWork` list's at its place); the paper cut 1 when not
   sent; `jobCardNo` (the current form's typed number) is not kept: the platform numbers sheets and cards.
-- **Stock check on a Job Card** (`verify-stock`, `auto-verify-stock`): the card's live material (needed, issued,
-  reserved, free, short) in the current answer's words; nothing is stored (the platform keeps no stock statuses).
 - **SOB create** (`POST /sales-order-booking`): an SOB is made when its order is completed, so the create names its
   order (`orderReceivedId`) and completes it, then saves the process sent.
 - **The Job Sheet form's artwork picker** (`GET /art-work/batches-for-job-sheet`): the ArtWorks not cancelled with something

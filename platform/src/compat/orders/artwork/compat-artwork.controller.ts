@@ -285,13 +285,18 @@ export class CompatArtworkController {
    */
   private async edit(who: Principal, id: string, body: Body) {
     const cancel = Number(body.status) === 3 || Number(body.status) === 2;
+    const restore = body.isRevoked === true || body.isRevoked === 'true';
     const doc = await runAs(this.db, who, async (ctx) => {
-      const uuid = cancel ? await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_delete`, NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
+      const uuid = cancel || restore ? await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_delete`, NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
       if (cancel) {
         await this.artworks.cancel(ctx, uuid, reasonOf(body) ?? '');
         return this.doc(ctx, uuid);
       }
-      if (body.isRevoked === true || body.isRevoked === 'true') throw new CompatError(400, 'A cancelled ArtWork is not brought back on the platform: make a new one for its SOB');
+      // The Cancelled Records' Restore (its artWorkStatus sent is the one it had: the platform's own is used)
+      if (restore) {
+        await this.artworks.restore(ctx, uuid, reasonOf(body));
+        return this.doc(ctx, uuid);
+      }
       const input = await this.inputOf(ctx, body);
       if (Object.keys(input).some((k) => k !== 'reason')) await this.artworks.update(ctx, uuid, input);
       const send = (body.sendForApproval ?? {}) as Body;

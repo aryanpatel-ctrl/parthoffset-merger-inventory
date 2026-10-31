@@ -270,9 +270,9 @@ export class CompatJobSheetController extends ProductionBase {
   private async edit(who: Principal, id: string, body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
-      const uuid = ask === 'cancel' ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
       if (ask === 'cancel') await this.sheets.cancel(ctx, uuid, reasonOf(body) ?? '');
-      else if (ask === 'revoke') throw new CompatError(400, 'A cancelled Job Sheet is not brought back on the platform: plan a new sheet');
+      else if (ask === 'revoke') await this.sheets.restore(ctx, uuid, reasonOf(body));
       else {
         const fields = Object.keys(body).filter((k) => !['jobSheetStatus', 'status', 'isRevoked', 'editReasons', '_editReasons', 'reason', '_id', 'id'].includes(k));
         if (fields.length) {

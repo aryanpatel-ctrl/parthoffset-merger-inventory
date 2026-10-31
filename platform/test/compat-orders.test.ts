@@ -248,6 +248,38 @@ describe('the client\'s public approval page', () => {
   });
 });
 
+describe('Cancelled Records: cancel and restore (lead decision: the rejection reason removed)', () => {
+  test('a child is restored only while its parent is active; nothing made after the cancel comes back by itself', async () => {
+    const { order, sob, artWork } = await orderToArtwork('T3', 3000);
+    const sheet = await ok(api().post('/job-sheet-preparation', {
+      artWork: [artWork._id], quality: 'Art Card', mill: 'ITC', gsm: 300, jobPaperSize: '23x36', wastage: 10, frontImage: 'https://res.cloudinary.com/demo/image/upload/t3.jpg',
+      artWorkDetails: [{ ups: 4, productionQty: 3000 }],
+    }), 201);
+    const cancel = (path: string) => ok(api().put(path, { status: 3, cancelReason: 'client withdrew the order' }));
+    const restore = (path: string) => api().put(path, { status: 1, isRevoked: true });
+    expect((await cancel(`/job-sheet-preparation/${sheet._id}`)).status).toBe(3);
+    expect((await cancel(`/art-work/${artWork._id}`)).status).toBe(3);
+    expect((await cancel(`/sales-order-booking/${sob._id}`)).status).toBe(3);
+    expect((await cancel(`/order-received/${order._id}`)).status).toBe(3);
+    // The SOB waits for its order
+    const early = await restore(`/sales-order-booking/${sob._id}`);
+    expect([early.status, early.body.message]).toEqual([409, `Restore ${order.orderNo} first: ${sob.sobNo} is made from it`]);
+    const o = await ok(restore(`/order-received/${order._id}`));
+    expect(o).toMatchObject({ status: 1, orderReceivedStatus: 'complete' });
+    expect((await ok(api().get(`/sales-order-booking/${sob._id}`))).status).toBe(3);
+    expect(await ok(restore(`/sales-order-booking/${sob._id}`))).toMatchObject({ status: 1, salesOrderBookingStatus: 'complete' });
+    // The sheet waits for its ArtWork
+    const sheetEarly = await restore(`/job-sheet-preparation/${sheet._id}`);
+    expect([sheetEarly.status, sheetEarly.body.message]).toEqual([409, `Restore ${artWork.artWorkNo} first: it is on ${sheet.jobSheetNo}`]);
+    expect(await ok(restore(`/art-work/${artWork._id}`))).toMatchObject({ status: 1, artWorkStatus: 'pending' });
+    expect(await ok(restore(`/job-sheet-preparation/${sheet._id}`))).toMatchObject({ status: 1, jobSheetStatus: 'pending' });
+    // Not cancelled any more: a second restore is refused; each restore is a change document with its reason
+    expect((await restore(`/order-received/${order._id}`)).status).toBe(409);
+    const reasons = (await owner.query(`select reason from change_log where reason = 'Restored from Cancelled Records'`)).rows;
+    expect(reasons).toHaveLength(4);
+  });
+});
+
 describe('dispatch and shipping labels', () => {
   test('the lists answer in the current shape (empty before anything is dispatched)', async () => {
     expect(await ok(api().get('/dispatch?sort=-createdAt&limit=1000'))).toMatchObject({ data: [], pagination: { total: 0 } });
