@@ -38,6 +38,8 @@ export const grns = pgTable('grns', {
 }, (t) => [
   unique('grns_tenant_id').on(t.tenantId, t.id),
   index('grns_po').on(t.tenantId, t.poId),
+  // The GRN list: the newest receipt first
+  index('grns_list').on(t.tenantId, t.receiptDate, t.createdAt),
   foreignKey({ name: 'grns_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'grns_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }),
   foreignKey({ name: 'grns_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
@@ -170,6 +172,8 @@ export const purchaseReturns = pgTable('purchase_returns', {
   unique('purchase_returns_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('purchase_returns_one_per_grn').on(t.grnId),
   index('purchase_returns_po').on(t.tenantId, t.poId),
+  // The purchase return list: newest first
+  index('purchase_returns_list').on(t.tenantId, t.createdAt),
   foreignKey({ name: 'purchase_returns_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'purchase_returns_grn_fk', columns: [t.tenantId, t.grnId], foreignColumns: [grns.tenantId, grns.id] }),
   foreignKey({ name: 'purchase_returns_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }),
@@ -250,6 +254,8 @@ export const debitNotes = pgTable('debit_notes', {
 }, (t) => [
   unique('debit_notes_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('debit_notes_one_per_return').on(t.returnId),
+  // The debit note list: newest first
+  index('debit_notes_list').on(t.tenantId, t.createdAt),
   foreignKey({ name: 'debit_notes_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'debit_notes_return_fk', columns: [t.tenantId, t.returnId], foreignColumns: [purchaseReturns.tenantId, purchaseReturns.id] }),
   foreignKey({ name: 'debit_notes_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }),

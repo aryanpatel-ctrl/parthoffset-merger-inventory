@@ -1,8 +1,14 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
+import { DebitNoteListQuery, GrnListQuery, InventoryListsService, ReturnListQuery } from './inventory-lists.service';
 import { DebitNoteService } from './debit-note.service';
 import { ReviewLineInput, SettlementLineInput } from './domain/return-rules';
 import { GrnInput, GrnService, QcInput } from './grn.service';
@@ -16,12 +22,32 @@ export class GrnController {
   constructor(
     private readonly db: DbService,
     private readonly grns: GrnService,
+    private readonly lists: InventoryListsService,
   ) {}
 
   @Post()
   @RequirePermission('grn_create')
   async create(@Auth() who: Principal, @Body() body: GrnInput) {
     return ok('GRN saved as draft', await run(this.db, who, (ctx) => this.grns.create(ctx, body || {}, who)));
+  }
+
+  /**
+   * The GRN list (and the Quality Check list: inQc=true): ?q (number, PO, supplier, challan, vehicle, remarks), status
+   * (its buttons' words: draft, sent_to_qc / pending, qc_done / posted, retest, cancelled), fromDate / toDate (receipt
+   * date), supplierId, poId, itemId, storageLocationId, inQc, plantId, companyId, page, limit
+   */
+  @Get()
+  @RequirePermission('grn_read')
+  async list(@Auth() who: Principal, @Query() query: GrnListQuery) {
+    return ok('GRNs', await readFor(this.db, who, (ctx) => this.lists.grns(ctx, query, scopeOfAny(who, ['grn_read']), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission('grn_read')
+  async export(@Auth() who: Principal, @Query() query: GrnListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.grns(ctx, query, scopeOfAny(who, ['grn_read']), EXPORT_PAGING));
+    await sendListExport(res, 'grn', page.data);
   }
 
   @Get(':id')
@@ -68,7 +94,27 @@ export class PurchaseReturnController {
   constructor(
     private readonly db: DbService,
     private readonly returns: PurchaseReturnService,
+    private readonly lists: InventoryListsService,
   ) {}
+
+  /**
+   * The Purchase Return list: ?q (number, GRN, PO, supplier, debit note), status (its buttons' words: not_sent, sent,
+   * replacement, debit_note, closed), fromDate / toDate (made on), supplierId, grnId, poId, itemId, decision, plantId,
+   * companyId, page, limit
+   */
+  @Get()
+  @RequirePermission('purchaseReturn_read')
+  async list(@Auth() who: Principal, @Query() query: ReturnListQuery) {
+    return ok('Purchase returns', await readFor(this.db, who, (ctx) => this.lists.returns(ctx, query, scopeOfAny(who, ['purchaseReturn_read']), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission('purchaseReturn_read')
+  async export(@Auth() who: Principal, @Query() query: ReturnListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.returns(ctx, query, scopeOfAny(who, ['purchaseReturn_read']), EXPORT_PAGING));
+    await sendListExport(res, 'purchaseReturn', page.data);
+  }
 
   @Get(':id')
   @RequirePermission('purchaseReturn_read')
@@ -137,7 +183,26 @@ export class DebitNoteController {
     private readonly db: DbService,
     private readonly debitNotes: DebitNoteService,
     private readonly returns: PurchaseReturnService,
+    private readonly lists: InventoryListsService,
   ) {}
+
+  /**
+   * The Debit Note list: ?q (number, purchase return, PO, supplier, settlement reference), status (its buttons'
+   * words: unsettled, settled), fromDate / toDate (raised on), supplierId, returnId, poId, plantId, companyId, page, limit
+   */
+  @Get()
+  @RequirePermission('debitNote_read')
+  async list(@Auth() who: Principal, @Query() query: DebitNoteListQuery) {
+    return ok('Debit notes', await readFor(this.db, who, (ctx) => this.lists.debitNotes(ctx, query, scopeOfAny(who, ['debitNote_read']), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission('debitNote_read')
+  async export(@Auth() who: Principal, @Query() query: DebitNoteListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.debitNotes(ctx, query, scopeOfAny(who, ['debitNote_read']), EXPORT_PAGING));
+    await sendListExport(res, 'debitNote', page.data);
+  }
 
   @Get(':id')
   @RequirePermission('debitNote_read')

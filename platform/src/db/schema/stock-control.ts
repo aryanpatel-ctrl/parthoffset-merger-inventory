@@ -104,6 +104,8 @@ export const stockCounts = pgTable('stock_counts', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('stock_counts_tenant_id').on(t.tenantId, t.id),
+  // The stock count list: the latest count date first
+  index('stock_counts_list').on(t.tenantId, t.countDate, t.createdAt),
   foreignKey({ name: 'stock_counts_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'stock_counts_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'stock_counts_adjustment_fk', columns: [t.tenantId, t.adjustmentId], foreignColumns: [documents.tenantId, documents.id] }),
@@ -178,6 +180,8 @@ export const stockAdjustments = pgTable('stock_adjustments', {
 }, (t) => [
   unique('stock_adjustments_tenant_id').on(t.tenantId, t.id),
   index('stock_adjustments_count').on(t.tenantId, t.countId),
+  // The stock adjustment list: the latest posting date first
+  index('stock_adjustments_list').on(t.tenantId, t.postingDate, t.createdAt),
   foreignKey({ name: 'stock_adjustments_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'stock_adjustments_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'stock_adjustments_count_fk', columns: [t.tenantId, t.countId], foreignColumns: [stockCounts.tenantId, stockCounts.id] }),

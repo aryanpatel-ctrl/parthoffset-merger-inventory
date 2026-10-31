@@ -1,11 +1,23 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
 import { ReviewDecision } from './domain/mr-rules';
+import { InventoryListsService, MrListQuery } from './inventory-lists.service';
 import { MrInput, MrService } from './mr.service';
 import { ProjectedStockService } from './projected-stock.service';
+
+/**
+ * Who reads MRs, and so their list: the MR type's readers (DocumentType.readRights, inventory.module.ts: its readers,
+ * its approvers and the buyers, as the current app's MR page), any one of them, each for its companies and plants
+ */
+export const MR_READERS = ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'];
 
 /**
  * Material requisitions: raise, edit, submit, review line by line, send for RFQ, accept a rejection, cancel, issue
@@ -17,6 +29,7 @@ export class MrController {
     private readonly db: DbService,
     private readonly mrs: MrService,
     private readonly projected: ProjectedStockService,
+    private readonly lists: InventoryListsService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -38,6 +51,25 @@ export class MrController {
   @RequirePermission('materialRequisition_create')
   async create(@Auth() who: Principal, @Body() body: MrInput) {
     return ok('MR saved as draft', await this.run(who, async (ctx) => this.view(ctx, (await this.mrs.create(ctx, body || {}, who)).id)));
+  }
+
+  /**
+   * The MR list (the current app's MR list and Review queue): ?q (number, remarks, purpose, job, item), status (one or
+   * several; its buttons' words: draft, submitted, approved, fulfilled, rejected, closed, cancelled), fromDate / toDate
+   * (made on), mrType, itemId, jobDocId (jobCardId), plantId, companyId, page, limit
+   */
+  @Get()
+  @RequirePermission(MR_READERS)
+  async list(@Auth() who: Principal, @Query() query: MrListQuery) {
+    return ok('Material requisitions', await readFor(this.db, who, (ctx) => this.lists.mrs(ctx, query, scopeOfAny(who, MR_READERS), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission(MR_READERS)
+  async export(@Auth() who: Principal, @Query() query: MrListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.mrs(ctx, query, scopeOfAny(who, MR_READERS), EXPORT_PAGING));
+    await sendListExport(res, 'materialRequisition', page.data);
   }
 
   @Get(':id')

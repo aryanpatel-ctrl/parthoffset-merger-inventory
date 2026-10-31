@@ -32,6 +32,7 @@ import { DebitNoteController, GrnController, PurchaseReturnController } from './
 import { DebitNoteService, DN } from './debit-note.service';
 import { GRN, GrnService } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
+import { InventoryListsService } from './inventory-lists.service';
 
 /**
  * Inventory: the stock ledger (material documents, balances, valuation), batches (expiry, retests), stock adjustments
@@ -43,7 +44,7 @@ import { PRET, PurchaseReturnService } from './purchase-return.service';
   controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService,
   ],
   exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })

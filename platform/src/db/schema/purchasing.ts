@@ -36,6 +36,8 @@ export const materialRequisitions = pgTable('material_requisitions', {
 }, (t) => [
   unique('material_requisitions_tenant_id').on(t.tenantId, t.id),
   index('material_requisitions_job').on(t.tenantId, t.jobDocId),
+  // The MR list: newest first
+  index('material_requisitions_list').on(t.tenantId, t.createdAt),
   foreignKey({ name: 'material_requisitions_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'material_requisitions_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'material_requisitions_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
@@ -113,6 +115,8 @@ export const rfqs = pgTable('rfqs', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('rfqs_tenant_id').on(t.tenantId, t.id),
+  // The RFQ list: newest first
+  index('rfqs_list').on(t.tenantId, t.createdAt),
   foreignKey({ name: 'rfqs_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'rfqs_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);
@@ -290,6 +294,9 @@ export const quotationReviews = pgTable('quotation_reviews', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('quotation_reviews_tenant_id').on(t.tenantId, t.id),
+  // The review list (newest first; by RFQ) and an RFQ's review on the RFQ list
+  index('quotation_reviews_list').on(t.tenantId, t.createdAt),
+  index('quotation_reviews_rfq').on(t.tenantId, t.rfqId),
   foreignKey({ name: 'quotation_reviews_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'quotation_reviews_rfq_fk', columns: [t.tenantId, t.rfqId], foreignColumns: [rfqs.tenantId, rfqs.id] }),
 ]);
@@ -377,6 +384,10 @@ export const purchaseOrders = pgTable('purchase_orders', {
 }, (t) => [
   unique('purchase_orders_tenant_id').on(t.tenantId, t.id),
   index('purchase_orders_supplier').on(t.tenantId, t.supplierId),
+  // The PO list (newest first; by RFQ) and a review's POs on the review list
+  index('purchase_orders_list').on(t.tenantId, t.createdAt),
+  index('purchase_orders_review').on(t.tenantId, t.reviewId),
+  index('purchase_orders_rfq').on(t.tenantId, t.rfqId),
   foreignKey({ name: 'purchase_orders_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'purchase_orders_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'purchase_orders_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),

@@ -1,8 +1,14 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { ok } from '../../common/http';
+import { EXPORT_PAGING, pagingOf } from '../../common/paging';
+import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
+import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, Public, RequirePermission } from '../auth/auth.guard';
+import { scopeOfAny } from '../reports/report-scope';
+import { InventoryListsService, RfqListQuery } from './inventory-lists.service';
 import { LinkQuoteInput } from './domain/quote-rules';
 import { QuotationReviewService } from './quotation-review.service';
 import { QuoteInput, RfqInput, RfqService } from './rfq.service';
@@ -15,6 +21,7 @@ export class RfqController {
     private readonly db: DbService,
     private readonly rfqs: RfqService,
     private readonly reviews: QuotationReviewService,
+    private readonly lists: InventoryListsService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -32,6 +39,25 @@ export class RfqController {
   @RequirePermission('rfq_create')
   async create(@Auth() who: Principal, @Body() body: RfqInput) {
     return ok('RFQ saved as draft', await this.run(who, (ctx) => this.rfqs.create(ctx, body || {}, who)));
+  }
+
+  /**
+   * The RFQ list: ?q (number, remarks, MR, supplier, item), status (its buttons' words: draft, awaiting, quotes_in,
+   * sent_for_review, closed, cancelled), fromDate / toDate (made on), supplierId (asked), itemId, itemType, mrId,
+   * plantId, companyId, page, limit
+   */
+  @Get()
+  @RequirePermission('rfq_read')
+  async list(@Auth() who: Principal, @Query() query: RfqListQuery) {
+    return ok('RFQs', await readFor(this.db, who, (ctx) => this.lists.rfqs(ctx, query, scopeOfAny(who, ['rfq_read']), pagingOf(query))));
+  }
+
+  /** The list as an Excel file (the same query, every row) */
+  @Get('export')
+  @RequirePermission('rfq_read')
+  async export(@Auth() who: Principal, @Query() query: RfqListQuery, @Res() res: Response) {
+    const page = await readFor(this.db, who, (ctx) => this.lists.rfqs(ctx, query, scopeOfAny(who, ['rfq_read']), EXPORT_PAGING));
+    await sendListExport(res, 'rfq', page.data);
   }
 
   /** An MR line's earlier quotes that still hold, for buying it again (e.g. after its PO was cancelled) */

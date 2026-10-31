@@ -1,0 +1,389 @@
+import { Injectable } from '@nestjs/common';
+import { and, desc, eq, ilike, inArray, not, notInArray, or, SQL, sql } from 'drizzle-orm';
+import {
+  codesOf, dateRangeOf, flagOf, idsOf, ListFilterQuery, localDayOf, onDates, oneOf, onLocalDays, searchOf, STATUS_ALIASES, StatusAliases, statusesOf, statusWhere,
+} from '../../common/list-filters';
+import { paged, Paging } from '../../common/paging';
+import { Ctx } from '../../db/db.service';
+import {
+  debitNotes, documents, grns, materialRequisitions, plants, purchaseOrders, purchaseReturns, quotationReviews, rfqs, stockAdjustments, stockCounts, storageLocations, suppliers,
+} from '../../db/schema';
+import { ITEM_TYPES } from '../masters/domain/item-types';
+import { inScope, ReportScope } from '../reports/report-scope';
+import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
+import { MR_TYPES } from './domain/mr-rules';
+
+/** What every inventory list takes: the common filters, the plant or company, and its own ids */
+type Base = ListFilterQuery & { plantId?: string; companyId?: string };
+export type MrListQuery = Base & { mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string };
+export type RfqListQuery = Base & { supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
+export type ReviewListQuery = Base & { rfqId?: string; supplierId?: string; mrId?: string };
+export type PoListQuery = Base & { supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
+export type GrnListQuery = Base & { supplierId?: string; poId?: string; itemId?: string; storageLocationId?: string; inQc?: string };
+export type ReturnListQuery = Base & { supplierId?: string; grnId?: string; poId?: string; itemId?: string; decision?: string };
+export type DebitNoteListQuery = Base & { supplierId?: string; returnId?: string; poId?: string };
+export type AdjustmentListQuery = Base & { adjustmentType?: string; reasonCode?: string; itemId?: string; storageLocationId?: string; countId?: string };
+export type CountListQuery = Base & { countType?: string };
+
+/**
+ * The current app's list buttons' words for each list's statuses (listConfigs.js: MR_VIEWS, RFQ_VIEWS, CS_VIEWS,
+ * PO_VIEWS, STATUS_VIEWS), besides the report tabs' (deleted: cancelled …) and the platform's own statuses. A word that
+ * is a condition of its own (an MR's Rejected, a PO's On hold) is a view of the list, below
+ */
+export const MR_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, partially_fulfilled: 'approved' };
+export const RFQ_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, partially_received: 'awaiting', all_received: 'quotes_in' };
+export const REVIEW_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, returned: 'sent_back' };
+export const PO_STATUS_WORDS: StatusAliases = {
+  ...STATUS_ALIASES, pending_approval: 'draft', approved: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', supplier_rejected: 'sent', partially_received: 'partly_received',
+};
+export const GRN_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, pending: 'sent_to_qc', pending_qc: 'sent_to_qc', qc_passed: 'qc_done', qc_failed: 'qc_done', posted: 'qc_done' };
+export const RETURN_STATUS_WORDS: StatusAliases = {
+  ...STATUS_ALIASES, not_sent: 'draft', submitted: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', disputed: 'sent', replacement: 'replacement_pending',
+  debit_note: 'debit_note_raised', replacement_received: 'closed', credit_received: 'closed',
+};
+export const DEBIT_NOTE_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, unsettled: 'raised', draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'raised' };
+
+/** How a PO was made, as the current PO list's "RFQ / Source" column says it without an RFQ (poSource.js) */
+const PO_SOURCE_SHORT: Record<string, string> = {
+  rfq: 'RFQ', old_quote: 'RFQ (quote reused)', rate_contract: 'Rate contract', last_purchase: 'No RFQ · last purchase', supplier_master: 'No RFQ · supplier master', manual: 'No RFQ (manual)',
+};
+const PO_SOURCES = Object.keys(PO_SOURCE_SHORT);
+const DECISIONS = ['replacement', 'debit_note', 'mixed'];
+
+const like = (q: string) => `%${q}%`;
+const total = sql<number>`count(*)::int`;
+const num = (v: SQL) => sql<number>`(${v})::float8`;
+
+/**
+ * The inventory documents' lists (the current app's MR, Vendor RFQ, Quotation Review, Purchase Order, GRN / Quality
+ * Check, Purchase Return, Debit Note, Stock Adjustment lists and its inventory audits): read only, worked out in the
+ * database (one page and its count; nothing loaded to count), within the companies and plants the caller may read that
+ * document in (`scope`, from the list's read right). Each takes the common filters (fromDate / toDate, status: one or
+ * several, the current list buttons' words too, cancelled for Cancelled Records; q; page / limit), the plant or company
+ * and its own ids; the same query gives the Excel export (every row, the same order).
+ */
+@Injectable()
+export class InventoryListsService {
+  /** Material requisitions: made on (fromDate / toDate), status (the MR list's buttons), type, item, job, plant */
+  async mrs(ctx: Ctx, query: MrListQuery, scope: ReportScope, paging: Paging) {
+    const mr = materialRequisitions;
+    const q = searchOf(query.q);
+    const itemIds = idsOf(query.itemId, 'item');
+    const jobNo = sql<string | null>`(select jd.number from documents jd where jd.id = ${mr.jobDocId})`;
+    // A rejected line the requester has not accepted yet: the MR is under Rejected ("Partly rejected") until then
+    const rejectedOpen = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.decision = 'rejected' and l.rejection_accepted_at is null)`;
+    const status = documents.status;
+    const where = and(
+      inScope(scope, mr.companyId, mr.plantId),
+      statusWhere(status, statusesOf(query.status, MR_STATUS_WORDS), {
+        submitted: and(inArray(status, ['pending_approval', 'under_review']), not(rejectedOpen)),
+        approved: and(eq(status, 'approved'), not(rejectedOpen)),
+        fulfilled: and(eq(status, 'fulfilled'), not(rejectedOpen)),
+        rejected: or(eq(status, 'rejected'), and(rejectedOpen, notInArray(status, ['closed', 'cancelled']))),
+      }),
+      oneOf(mr.mrType, codesOf(query.mrType, MR_TYPES, 'The MR type')),
+      oneOf(mr.jobDocId, idsOf(query.jobDocId ?? query.jobCardId, 'Job Card')),
+      oneOf(mr.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(mr.companyId, idsOf(query.companyId, 'company')),
+      itemIds.length ? sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.item_id in ${itemIds})` : undefined,
+      onLocalDays(mr.createdAt, mr.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), ilike(mr.remarks, like(q)), ilike(mr.purpose, like(q)), sql`${jobNo} ilike ${like(q)}`,
+        sql`exists (select 1 from mr_lines l join items i on i.id = l.item_id where l.mr_id = ${mr.id} and i.name ilike ${like(q)})`) : undefined,
+    );
+    // The Job Card's SOBs and clients (its rows, as it was made)
+    const ofCard = (field: string) => sql<string[]>`array(select distinct x->>${field} from job_cards jc, jsonb_array_elements(jc.rows) x where jc.id = ${mr.jobDocId} order by 1)`;
+    const rows = await ctx.tx.select({
+      id: mr.id, number: documents.number, status, stage: sql<string>`case when ${status} not in ('rejected', 'closed', 'cancelled') and ${rejectedOpen} then 'partly_rejected' else ${status} end`,
+      mrType: mr.mrType, companyId: mr.companyId, plantId: mr.plantId, plantName: plants.name, jobDocId: mr.jobDocId, jobNumber: jobNo,
+      sobNumbers: ofCard('sobNumber'), customers: ofCard('clientName'), items: sql<number>`(select count(*)::int from mr_lines l where l.mr_id = ${mr.id})`,
+      purposeCategory: mr.purposeCategory, requiredBy: mr.requiredBy, remarks: mr.remarks, requestedByName: sql<string | null>`(select u.name from users u where u.id = ${mr.requestedBy})`,
+      submittedAt: mr.submittedAt, createdAt: mr.createdAt, createdOn: localDayOf(mr.createdAt, mr.companyId),
+    }).from(mr).innerJoin(documents, eq(documents.id, mr.id)).innerJoin(plants, eq(plants.id, mr.plantId)).where(where)
+      .orderBy(desc(mr.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(mr).innerJoin(documents, eq(documents.id, mr.id)).where(where);
+    return paged(rows, n, paging);
+  }
+
+  /** RFQs: made on, status (the RFQ list's buttons: awaiting quotes, quotes in …), supplier asked, item, item type, MR, plant */
+  async rfqs(ctx: Ctx, query: RfqListQuery, scope: ReportScope, paging: Paging) {
+    const r = rfqs;
+    const q = searchOf(query.q);
+    const supplierIds = idsOf(query.supplierId, 'supplier');
+    const itemIds = idsOf(query.itemId, 'item');
+    const mrIds = idsOf(query.mrId, 'MR');
+    const itemTypes = codesOf(query.itemType, Object.keys(ITEM_TYPES), 'The item type');
+    // A supplier still asked who has not answered (quoted or declined)
+    const waiting = sql`exists (select 1 from rfq_suppliers s where s.rfq_id = ${r.id} and s.status = 'invited' and s.response = 'pending')`;
+    const status = documents.status;
+    const mrNumbers = sql<string[]>`array(select distinct md.number from rfq_lines l join mr_lines ml on ml.id = l.mr_line_id join documents md on md.id = ml.mr_id where l.rfq_id = ${r.id} order by 1)`;
+    const where = and(
+      inScope(scope, r.companyId, r.plantId),
+      statusWhere(status, statusesOf(query.status, RFQ_STATUS_WORDS), { awaiting: and(eq(status, 'sent'), waiting), quotes_in: and(eq(status, 'sent'), not(waiting)) }),
+      supplierIds.length ? sql`exists (select 1 from rfq_suppliers s where s.rfq_id = ${r.id} and s.supplier_id in ${supplierIds})` : undefined,
+      itemIds.length ? sql`exists (select 1 from rfq_lines l where l.rfq_id = ${r.id} and l.item_id in ${itemIds})` : undefined,
+      mrIds.length ? sql`exists (select 1 from rfq_lines l join mr_lines ml on ml.id = l.mr_line_id where l.rfq_id = ${r.id} and ml.mr_id in ${mrIds})` : undefined,
+      itemTypes.length ? sql`exists (select 1 from rfq_lines l join items i on i.id = l.item_id where l.rfq_id = ${r.id} and i.item_type in ${itemTypes})` : undefined,
+      oneOf(r.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(r.companyId, idsOf(query.companyId, 'company')),
+      onLocalDays(r.createdAt, r.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), ilike(r.remarks, like(q)), sql`array_to_string(${mrNumbers}, ' ') ilike ${like(q)}`,
+        sql`exists (select 1 from rfq_suppliers s join suppliers sp on sp.id = s.supplier_id where s.rfq_id = ${r.id} and sp.name ilike ${like(q)})`,
+        sql`exists (select 1 from rfq_lines l join items i on i.id = l.item_id where l.rfq_id = ${r.id} and i.name ilike ${like(q)})`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: r.id, number: documents.number, status, companyId: r.companyId, plantId: r.plantId, plantName: plants.name, mrNumbers,
+      itemTypes: sql<string[]>`array(select distinct i.item_type from rfq_lines l join items i on i.id = l.item_id where l.rfq_id = ${r.id} order by 1)`,
+      items: sql<number>`(select count(*)::int from rfq_lines l where l.rfq_id = ${r.id})`,
+      suppliers: sql<number>`(select count(*)::int from rfq_suppliers s where s.rfq_id = ${r.id} and s.status = 'invited')`,
+      quotes: sql<number>`(select count(*)::int from rfq_suppliers s where s.rfq_id = ${r.id} and s.status = 'invited' and s.response = 'quoted')`,
+      quoteDeadline: r.quoteDeadline, paymentTerms: r.paymentTerms,
+      reviewNumber: sql<string | null>`(select qd.number from quotation_reviews qr join documents qd on qd.id = qr.id where qr.rfq_id = ${r.id} and qd.status <> 'cancelled' order by qr.created_at desc limit 1)`,
+      sentAt: r.sentAt, createdAt: r.createdAt, createdOn: localDayOf(r.createdAt, r.companyId),
+    }).from(r).innerJoin(documents, eq(documents.id, r.id)).innerJoin(plants, eq(plants.id, r.plantId)).where(where)
+      .orderBy(desc(r.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(r).innerJoin(documents, eq(documents.id, r.id)).where(where);
+    return paged(rows.map((x) => ({ ...x, itemTypeLabels: x.itemTypes.map((t) => ITEM_TYPES[t as keyof typeof ITEM_TYPES]?.label ?? t) })), n, paging);
+  }
+
+  /** Quotation reviews (CS): sent on, status (pending review, supplier selected, sent for PO, sent back, cancelled), RFQ, supplier chosen, MR, plant */
+  async reviews(ctx: Ctx, query: ReviewListQuery, scope: ReportScope, paging: Paging) {
+    const qr = quotationReviews;
+    const q = searchOf(query.q);
+    const supplierIds = idsOf(query.supplierId, 'supplier');
+    const mrIds = idsOf(query.mrId, 'MR');
+    const chosen = sql`exists (select 1 from review_awards a where a.review_id = ${qr.id})`;
+    const status = documents.status;
+    const rfqNo = sql<string>`(select rd.number from documents rd where rd.id = ${qr.rfqId})`;
+    const mrNumbers = sql<string[]>`array(select distinct md.number from rfq_lines l join mr_lines ml on ml.id = l.mr_line_id join documents md on md.id = ml.mr_id where l.rfq_id = ${qr.rfqId} order by 1)`;
+    const where = and(
+      inScope(scope, qr.companyId, qr.plantId),
+      statusWhere(status, statusesOf(query.status, REVIEW_STATUS_WORDS), { pending_review: and(eq(status, 'pending'), not(chosen)), selected: and(eq(status, 'pending'), chosen) }),
+      oneOf(qr.rfqId, idsOf(query.rfqId, 'RFQ')),
+      supplierIds.length ? sql`exists (select 1 from review_awards a where a.review_id = ${qr.id} and a.supplier_id in ${supplierIds})` : undefined,
+      mrIds.length ? sql`exists (select 1 from rfq_lines l join mr_lines ml on ml.id = l.mr_line_id where l.rfq_id = ${qr.rfqId} and ml.mr_id in ${mrIds})` : undefined,
+      oneOf(qr.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(qr.companyId, idsOf(query.companyId, 'company')),
+      onLocalDays(qr.createdAt, qr.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), sql`${rfqNo} ilike ${like(q)}`, sql`array_to_string(${mrNumbers}, ' ') ilike ${like(q)}`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: qr.id, number: documents.number, status, stage: sql<string>`case when ${status} = 'pending' then (case when ${chosen} then 'supplier_selected' else 'pending_review' end) else ${status} end`,
+      version: qr.version, companyId: qr.companyId, plantId: qr.plantId, rfqId: qr.rfqId, rfqNumber: rfqNo, mrNumbers,
+      sentByName: sql<string | null>`(select u.name from users u where u.id = ${qr.sentBy})`, sentAt: qr.createdAt,
+      suppliers: sql<number>`coalesce(jsonb_array_length(${qr.comparison}->'suppliers'), 0)`,
+      lowestTotal: sql<number | null>`(select min((s->>'totalAmount')::float8) from jsonb_array_elements(${qr.comparison}->'suppliers') s)`,
+      selectedSuppliers: sql<string[]>`array(select distinct sp.name from review_awards a join suppliers sp on sp.id = a.supplier_id where a.review_id = ${qr.id} order by 1)`,
+      poNumbers: sql<string[]>`array(select coalesce(pd.number, 'Draft PO') from purchase_orders p join documents pd on pd.id = p.id where p.review_id = ${qr.id} order by p.created_at, pd.number)`,
+      sentForPoAt: qr.sentForPoAt, createdOn: localDayOf(qr.createdAt, qr.companyId),
+    }).from(qr).innerJoin(documents, eq(documents.id, qr.id)).where(where).orderBy(desc(qr.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(qr).innerJoin(documents, eq(documents.id, qr.id)).where(where);
+    return paged(rows, n, paging);
+  }
+
+  /**
+   * Purchase orders: made on, status (the PO list's buttons: draft, sent, partly received, on hold, overdue, received,
+   * cancelled; on hold only under On hold), supplier, item, MR, RFQ, review, how it was made, overdue, on hold, plant
+   */
+  async pos(ctx: Ctx, query: PoListQuery, scope: ReportScope, paging: Paging) {
+    const po = purchaseOrders;
+    const q = searchOf(query.q);
+    const itemIds = idsOf(query.itemId, 'item');
+    const mrIds = idsOf(query.mrId, 'MR');
+    const status = documents.status;
+    const today = sql`(now() at time zone (select c.time_zone from companies c where c.id = ${po.companyId}))::date`;
+    // The delivery date passed and goods are still due (the current app's ?overdue=true)
+    const overdue = and(inArray(status, ['sent', 'partially_received']), sql`${po.deliveryDate} < ${today}`) as SQL;
+    const held = and(eq(po.onHold, true), notInArray(status, ['cancelled', 'received', 'closed'])) as SQL;
+    const rfqNo = sql<string | null>`(select rd.number from documents rd where rd.id = ${po.rfqId})`;
+    const mrNumbers = sql<string[]>`array(select distinct md.number from po_lines l join mr_lines ml on ml.id = l.mr_line_id join documents md on md.id = ml.mr_id where l.po_id = ${po.id} order by 1)`;
+    const supplierName = sql<string>`coalesce(${po.supplierSnapshot}->>'name', ${suppliers.name})`;
+    const overdueFlag = flagOf(query.overdue, 'Overdue');
+    const holdFlag = flagOf(query.onHold, 'On hold');
+    const where = and(
+      inScope(scope, po.companyId, po.plantId),
+      statusWhere(status, statusesOf(query.status, PO_STATUS_WORDS), {
+        draft: and(eq(status, 'draft'), not(held)), sent: and(eq(status, 'sent'), not(held)), partly_received: and(eq(status, 'partially_received'), not(held)),
+        on_hold: held, overdue, received: inArray(status, ['received', 'closed']),
+      }),
+      oneOf(po.supplierId, idsOf(query.supplierId, 'supplier')),
+      oneOf(po.rfqId, idsOf(query.rfqId, 'RFQ')),
+      oneOf(po.reviewId, idsOf(query.reviewId, 'quotation review')),
+      oneOf(po.source, codesOf(query.source, PO_SOURCES, 'How the PO was made (source)')),
+      itemIds.length ? sql`exists (select 1 from po_lines l where l.po_id = ${po.id} and l.item_id in ${itemIds})` : undefined,
+      mrIds.length ? sql`exists (select 1 from po_lines l join mr_lines ml on ml.id = l.mr_line_id where l.po_id = ${po.id} and ml.mr_id in ${mrIds})` : undefined,
+      overdueFlag === undefined ? undefined : overdueFlag ? overdue : not(overdue),
+      holdFlag === undefined ? undefined : holdFlag ? held : not(held),
+      oneOf(po.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(po.companyId, idsOf(query.companyId, 'company')),
+      onLocalDays(po.createdAt, po.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), sql`${supplierName} ilike ${like(q)}`, ilike(po.remarks, like(q)), sql`${rfqNo} ilike ${like(q)}`,
+        sql`array_to_string(${mrNumbers}, ' ') ilike ${like(q)}`, sql`exists (select 1 from po_lines l join items i on i.id = l.item_id where l.po_id = ${po.id} and i.name ilike ${like(q)})`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: po.id, number: documents.number, label: sql<string>`coalesce(${documents.number}, 'Draft PO')`, status, onHold: po.onHold,
+      stage: sql<string>`case when ${held} then 'on_hold' else ${status} end`, companyId: po.companyId, plantId: po.plantId, plantName: plants.name,
+      supplierId: po.supplierId, supplierName, supplierGstin: sql<string | null>`coalesce(${po.supplierSnapshot}->>'gstin', ${suppliers.gstin})`, mrNumbers, rfqId: po.rfqId, rfqNumber: rfqNo,
+      source: po.source, items: sql<number>`(select count(*)::int from po_lines l where l.po_id = ${po.id})`, totalAmount: num(sql`${po.totalAmount}`), deliveryDate: po.deliveryDate,
+      overdue: sql<boolean>`coalesce(${overdue}, false)`, modeOfTransport: po.modeOfTransport, sentAt: po.sentAt, createdAt: po.createdAt, createdOn: localDayOf(po.createdAt, po.companyId),
+    }).from(po).innerJoin(documents, eq(documents.id, po.id)).innerJoin(suppliers, eq(suppliers.id, po.supplierId)).innerJoin(plants, eq(plants.id, po.plantId)).where(where)
+      .orderBy(desc(po.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(po).innerJoin(documents, eq(documents.id, po.id)).innerJoin(suppliers, eq(suppliers.id, po.supplierId)).where(where);
+    return paged(rows.map((x) => ({ ...x, rfqOrSource: x.rfqNumber ?? PO_SOURCE_SHORT[x.source] ?? 'No RFQ' })), n, paging);
+  }
+
+  /**
+   * GRNs (the GRN and Quality Check lists): receipt date, status (the lists' buttons: draft, sent to QC / pending QC,
+   * QC done / posted, retest, cancelled), inQc (only GRNs sent to QC: the Quality Check list), supplier, PO, item,
+   * store location, plant
+   */
+  async grns(ctx: Ctx, query: GrnListQuery, scope: ReportScope, paging: Paging) {
+    const g = grns;
+    const q = searchOf(query.q);
+    const itemIds = idsOf(query.itemId, 'item');
+    const status = documents.status;
+    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${g.poId})`;
+    // Rejected goods the manager sent back for a retest (Material Review), not yet retested
+    const retest = sql`exists (select 1 from purchase_returns pr join purchase_return_lines prl on prl.return_id = pr.id where pr.grn_id = ${g.id} and prl.retest_stock > 0)`;
+    const inQc = flagOf(query.inQc, 'In QC');
+    const where = and(
+      inScope(scope, g.companyId, g.plantId),
+      // QC posts at once on the platform: nothing is "QC done, not posted" (the Quality Check list's Not posted)
+      statusWhere(status, statusesOf(query.status, GRN_STATUS_WORDS), { retest: and(eq(status, 'qc_done'), retest), ready: sql`false` }),
+      inQc === undefined ? undefined : inQc ? sql`${g.sentToQcAt} is not null` : sql`${g.sentToQcAt} is null`,
+      oneOf(g.supplierId, idsOf(query.supplierId, 'supplier')),
+      oneOf(g.poId, idsOf(query.poId, 'PO')),
+      oneOf(g.storageLocationId, idsOf(query.storageLocationId, 'storage location')),
+      itemIds.length ? sql`exists (select 1 from grn_lines l where l.grn_id = ${g.id} and l.item_id in ${itemIds})` : undefined,
+      oneOf(g.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(g.companyId, idsOf(query.companyId, 'company')),
+      onDates(g.receiptDate, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), sql`${poNo} ilike ${like(q)}`, ilike(suppliers.name, like(q)), ilike(g.challanNo, like(q)), ilike(g.vehicleNo, like(q)), ilike(g.remarks, like(q))) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: g.id, number: documents.number, status, companyId: g.companyId, plantId: g.plantId, plantName: plants.name, poId: g.poId, poNumber: poNo, supplierId: g.supplierId,
+      supplierName: suppliers.name, receiptDate: g.receiptDate, items: sql<number>`(select count(*)::int from grn_lines l where l.grn_id = ${g.id})`,
+      storageLocationId: g.storageLocationId, storageLocationName: storageLocations.name, challanNo: g.challanNo, challanDate: g.challanDate, vehicleNo: g.vehicleNo,
+      sentToQcAt: g.sentToQcAt, returnNumber: sql<string | null>`(select rd.number from purchase_returns pr join documents rd on rd.id = pr.id where pr.grn_id = ${g.id})`,
+      retestPending: sql<boolean>`${retest}`, createdAt: g.createdAt,
+    }).from(g).innerJoin(documents, eq(documents.id, g.id)).innerJoin(suppliers, eq(suppliers.id, g.supplierId)).innerJoin(plants, eq(plants.id, g.plantId))
+      .innerJoin(storageLocations, eq(storageLocations.id, g.storageLocationId)).where(where)
+      .orderBy(desc(g.receiptDate), desc(g.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(g).innerJoin(documents, eq(documents.id, g.id)).innerJoin(suppliers, eq(suppliers.id, g.supplierId)).where(where);
+    return paged(rows, n, paging);
+  }
+
+  /** Purchase returns: made on, status (not sent, sent, replacement expected, debit note raised, closed), supplier, GRN, PO, item, decision, plant */
+  async returns(ctx: Ctx, query: ReturnListQuery, scope: ReportScope, paging: Paging) {
+    const pr = purchaseReturns;
+    const q = searchOf(query.q);
+    const itemIds = idsOf(query.itemId, 'item');
+    const grnNo = sql<string>`(select gd.number from documents gd where gd.id = ${pr.grnId})`;
+    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${pr.poId})`;
+    const dnNo = sql<string | null>`(select dd.number from documents dd where dd.id = ${pr.debitNoteId})`;
+    const where = and(
+      inScope(scope, pr.companyId, pr.plantId),
+      statusWhere(documents.status, statusesOf(query.status, RETURN_STATUS_WORDS)),
+      oneOf(pr.supplierId, idsOf(query.supplierId, 'supplier')),
+      oneOf(pr.grnId, idsOf(query.grnId, 'GRN')),
+      oneOf(pr.poId, idsOf(query.poId, 'PO')),
+      oneOf(pr.decision, codesOf(query.decision, DECISIONS, 'The decision')),
+      itemIds.length ? sql`exists (select 1 from purchase_return_lines l where l.return_id = ${pr.id} and l.item_id in ${itemIds})` : undefined,
+      oneOf(pr.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(pr.companyId, idsOf(query.companyId, 'company')),
+      onLocalDays(pr.createdAt, pr.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), sql`${grnNo} ilike ${like(q)}`, sql`${poNo} ilike ${like(q)}`, ilike(suppliers.name, like(q)), sql`${dnNo} ilike ${like(q)}`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: pr.id, number: documents.number, status: documents.status, companyId: pr.companyId, plantId: pr.plantId, grnId: pr.grnId, grnNumber: grnNo, poId: pr.poId, poNumber: poNo,
+      supplierId: pr.supplierId, supplierName: suppliers.name, rejected: sql<number>`(select coalesce(sum(l.rejected_stock), 0)::float8 from purchase_return_lines l where l.return_id = ${pr.id})`,
+      totalAmount: num(sql`${pr.totalAmount}`), decision: pr.decision, promisedDate: pr.promisedDate, debitNoteId: pr.debitNoteId, debitNoteNumber: dnNo, sentAt: pr.sentAt,
+      closedAt: pr.closedAt, createdAt: pr.createdAt, createdOn: localDayOf(pr.createdAt, pr.companyId),
+    }).from(pr).innerJoin(documents, eq(documents.id, pr.id)).innerJoin(suppliers, eq(suppliers.id, pr.supplierId)).where(where)
+      .orderBy(desc(pr.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(pr).innerJoin(documents, eq(documents.id, pr.id)).innerJoin(suppliers, eq(suppliers.id, pr.supplierId)).where(where);
+    return paged(rows, n, paging);
+  }
+
+  /** Debit notes: raised on, status (unsettled, settled), supplier, purchase return, PO, plant */
+  async debitNotes(ctx: Ctx, query: DebitNoteListQuery, scope: ReportScope, paging: Paging) {
+    const dn = debitNotes;
+    const q = searchOf(query.q);
+    const returnNo = sql<string>`(select rd.number from documents rd where rd.id = ${dn.returnId})`;
+    const poNo = sql<string | null>`(select pd.number from documents pd where pd.id = ${dn.poId})`;
+    const supplierName = sql<string>`coalesce(${dn.supplierSnapshot}->>'name', ${suppliers.name})`;
+    const where = and(
+      inScope(scope, dn.companyId, dn.plantId),
+      statusWhere(documents.status, statusesOf(query.status, DEBIT_NOTE_STATUS_WORDS)),
+      oneOf(dn.supplierId, idsOf(query.supplierId, 'supplier')),
+      oneOf(dn.returnId, idsOf(query.returnId, 'purchase return')),
+      oneOf(dn.poId, idsOf(query.poId, 'PO')),
+      oneOf(dn.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(dn.companyId, idsOf(query.companyId, 'company')),
+      onLocalDays(dn.createdAt, dn.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), sql`${returnNo} ilike ${like(q)}`, sql`${poNo} ilike ${like(q)}`, sql`${supplierName} ilike ${like(q)}`, ilike(dn.settlementReference, like(q))) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: dn.id, number: documents.number, status: documents.status, companyId: dn.companyId, plantId: dn.plantId, returnId: dn.returnId, returnNumber: returnNo, poId: dn.poId, poNumber: poNo,
+      supplierId: dn.supplierId, supplierName, totalAmount: num(sql`${dn.totalAmount}`), settledAmount: sql<number>`(case when ${dn.settledAt} is null then 0 else ${dn.totalAmount} end)::float8`,
+      settledAt: dn.settledAt, settlementReference: dn.settlementReference, createdAt: dn.createdAt, createdOn: localDayOf(dn.createdAt, dn.companyId),
+    }).from(dn).innerJoin(documents, eq(documents.id, dn.id)).innerJoin(suppliers, eq(suppliers.id, dn.supplierId)).where(where)
+      .orderBy(desc(dn.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(dn).innerJoin(documents, eq(documents.id, dn.id)).innerJoin(suppliers, eq(suppliers.id, dn.supplierId)).where(where);
+    return paged(rows, n, paging);
+  }
+
+  /** Stock adjustments: posting date (the list's Adjustment Date), status, type, reason, item, location, stock count, plant */
+  async adjustments(ctx: Ctx, query: AdjustmentListQuery, scope: ReportScope, paging: Paging) {
+    const a = stockAdjustments;
+    const q = searchOf(query.q);
+    const itemIds = idsOf(query.itemId, 'item');
+    const locationIds = idsOf(query.storageLocationId, 'storage location');
+    const countNo = sql<string | null>`(select cd.number from documents cd where cd.id = ${a.countId})`;
+    const where = and(
+      inScope(scope, a.companyId, a.plantId),
+      statusWhere(documents.status, statusesOf(query.status)),
+      oneOf(a.adjustmentType, codesOf(query.adjustmentType, Object.keys(ADJUSTMENT_TYPES), 'The adjustment type')),
+      oneOf(a.reasonCode, codesOf(query.reasonCode, Object.keys(ADJUSTMENT_REASONS), 'The reason')),
+      oneOf(a.countId, idsOf(query.countId, 'stock count')),
+      itemIds.length ? sql`exists (select 1 from stock_adjustment_lines l where l.adjustment_id = ${a.id} and l.item_id in ${itemIds})` : undefined,
+      locationIds.length ? sql`exists (select 1 from stock_adjustment_lines l where l.adjustment_id = ${a.id} and l.storage_location_id in ${locationIds})` : undefined,
+      oneOf(a.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(a.companyId, idsOf(query.companyId, 'company')),
+      onDates(a.postingDate, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), ilike(a.reasonText, like(q)), ilike(a.remarks, like(q)), sql`${countNo} ilike ${like(q)}`,
+        sql`exists (select 1 from stock_adjustment_lines l join items i on i.id = l.item_id where l.adjustment_id = ${a.id} and i.name ilike ${like(q)})`) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: a.id, number: documents.number, status: documents.status, companyId: a.companyId, plantId: a.plantId, plantName: plants.name, adjustmentType: a.adjustmentType,
+      reasonCode: a.reasonCode, reasonText: a.reasonText, items: sql<number>`(select count(*)::int from stock_adjustment_lines l where l.adjustment_id = ${a.id})`, postingDate: a.postingDate,
+      countId: a.countId, countNumber: countNo, submittedValue: num(sql`${a.submittedValue}`), postedValue: num(sql`${a.postedValue}`), createdAt: a.createdAt,
+    }).from(a).innerJoin(documents, eq(documents.id, a.id)).innerJoin(plants, eq(plants.id, a.plantId)).where(where)
+      .orderBy(desc(a.postingDate), desc(a.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(a).innerJoin(documents, eq(documents.id, a.id)).where(where);
+    return paged(rows.map((x) => ({ ...x, typeLabel: ADJUSTMENT_TYPES[x.adjustmentType] ?? x.adjustmentType, reasonLabel: ADJUSTMENT_REASONS[x.reasonCode] ?? x.reasonCode })), n, paging);
+  }
+
+  /** Stock counts (the current app's inventory audits): count date, status, type, plant */
+  async counts(ctx: Ctx, query: CountListQuery, scope: ReportScope, paging: Paging) {
+    const sc = stockCounts;
+    const q = searchOf(query.q);
+    const where = and(
+      inScope(scope, sc.companyId, sc.plantId),
+      statusWhere(documents.status, statusesOf(query.status)),
+      oneOf(sc.countType, codesOf(query.countType, Object.keys(COUNT_TYPES), 'The count type')),
+      oneOf(sc.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(sc.companyId, idsOf(query.companyId, 'company')),
+      onDates(sc.countDate, dateRangeOf(query)),
+      q ? or(ilike(documents.number, like(q)), ilike(sc.title, like(q)), ilike(sc.remarks, like(q))) : undefined,
+    );
+    const rows = await ctx.tx.select({
+      id: sc.id, number: documents.number, status: documents.status, companyId: sc.companyId, plantId: sc.plantId, plantName: plants.name, title: sc.title, countType: sc.countType,
+      countDate: sc.countDate, lines: sql<number>`(select count(*)::int from stock_count_lines l where l.count_id = ${sc.id})`,
+      counted: sql<number>`(select count(*)::int from stock_count_lines l where l.count_id = ${sc.id} and (l.counted is not null or l.recounted is not null))`,
+      adjustmentId: sc.adjustmentId, adjustmentNumber: sql<string | null>`(select ad.number from documents ad where ad.id = ${sc.adjustmentId})`, createdAt: sc.createdAt,
+    }).from(sc).innerJoin(documents, eq(documents.id, sc.id)).innerJoin(plants, eq(plants.id, sc.plantId)).where(where)
+      .orderBy(desc(sc.countDate), desc(sc.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: total }).from(sc).innerJoin(documents, eq(documents.id, sc.id)).where(where);
+    return paged(rows.map((x) => ({ ...x, typeLabel: COUNT_TYPES[x.countType] ?? x.countType })), n, paging);
+  }
+}
