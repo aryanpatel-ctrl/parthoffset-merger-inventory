@@ -15,17 +15,19 @@ type Row = Record<string, unknown>;
 // ------------------------------------------------------------------ list status and edit bodies
 
 /**
- * A list screen's ?status as the platform list's: the current app's default (none, 'all') is active and inactive,
- * 'deleted' (its Deleted tab and Cancelled Records: everything not active) is inactive here, a number that status.
- * null: no row can match (2 deleted, 3 revoked: the platform deactivates, it keeps no such rows)
+ * A list screen's ?status as the platform list's. The current app's Active tab (none, 'all') shows its active and
+ * inactive rows but not the cancelled ones (status 3, the list's Cancel), and its Deleted tab ('deleted', Cancelled
+ * Records) every row not active. The screens make a row inactive only with that Cancel (their forms send the status
+ * as loaded), and the platform keeps one inactive state: so the Active tab is the platform's active rows and the
+ * Deleted tab its inactive ones (a cancelled row leaves the list, as now). A number: that status. null: no row can
+ * match (2 deleted: the platform keeps no such rows)
  */
 export const platformListStatus = (status: unknown): 'all' | '0' | '1' | null => {
   const text = typeof status === 'string' ? status.trim().toLowerCase() : status === undefined || status === null ? '' : String(status);
-  if (!text || text === 'all') return 'all';
-  if (text === 'deleted' || text === '0') return '0';
-  if (text === '1') return '1';
-  if (text === '2' || text === '3') return null;
-  return 'all';
+  if (!text || text === 'all' || text === '1') return '1';
+  if (text === 'deleted' || text === '0' || text === '3') return '0';
+  if (text === '2') return null;
+  return '1';
 };
 
 /**

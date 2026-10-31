@@ -107,6 +107,8 @@ describe('users, as the current Users screen reads and writes them', () => {
     const cancelled = await as('root').put(`/user/${id}`, { status: 3, editReasons: 'left the company', cancelReason: 'left the company' });
     expect(cancelled.body.data.status).toBe(0);
     expect((await as('root').get('/user?status=deleted')).body.data.data.map((r: { _id: string }) => r._id)).toEqual([id]);
+    // It leaves the Active tab (status=all), as the current app's Cancel
+    expect((await as('root').get('/user?status=all&limit=50')).body.data.data.map((r: { _id: string }) => r._id)).not.toContain(id);
     // An inactive account is told so at sign-in (lead decision 2026-10-31, the current app's words)
     const signIn = await http().post('/compat/admin/auth/login').send({ userName: made.body.data.userName, password: made.body.data._generatedPassword });
     expect([signIn.status, signIn.body.message]).toEqual([403, 'Your account is inactive. Ask the administrator.']);
