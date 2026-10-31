@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, AnyColumn, asc, desc, eq, ilike, inArray, isNull, notInArray, or, SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
+import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -76,6 +77,8 @@ export type SheetRow = RowProcess & {
 export type ProcessStepListQuery = ListFilterQuery & { kind?: string; jobSheetId?: string; supplierId?: string; artworkId?: string; orderId?: string; plantId?: string; sentFrom?: string; sentTo?: string };
 /** The process approval reports' words: complete is done */
 const STEP_STATUS_ALIASES = { ...STATUS_ALIASES, complete: 'done', completed: 'done', done: 'done' };
+/** The process step list's tabs for its counts: a step's statuses (its kind's report: pending, complete is done, deleted is cancelled) */
+export const STEP_TABS = ['pending', 'sent', 'viewed', 'responded', 'correction_required', 'rejected', 'approved', 'done', 'reused', 'cancelled'] as const;
 
 /**
  * Does the sheet row's SOB (b) ask for a step of the step's kind: needs() of the process step rules, in SQL (a printing
@@ -729,16 +732,31 @@ export class ProcessStepsService {
    * or a number / vendor / sheet number searched (the current app's five process approval reports)
    */
   async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }, paging: Paging = parsePaging(query)) {
+    const where = and(this.listWhere(query), oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)));
+    const rows = await this.rowsList(ctx, where, [desc(documents.createdAt), desc(documents.number)], paging);
+    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
+      .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(where);
+    return paged(rows, total, paging);
+  }
+
+  /** The list's counts per status (GET /admin/process-steps/counts): the same kinds and query but its status */
+  async counts(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }): Promise<TabCounts> {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
+      .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(this.listWhere(query)).groupBy(documents.status);
+    return statusCountsOf(rows, STEP_TABS);
+  }
+
+  /** The list's conditions but its status: the kinds asked, each within its plants */
+  private listWhere(query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNo = sql`(select number from documents sd where sd.id = ${processSteps.sheetId})`;
     const range = dateRangeOf(query);
     const sentRange = dateRangeOf({ fromDate: query.sentFrom, toDate: query.sentTo });
     const firstSent = sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${processSteps.id})`;
-    const where = and(
+    return and(
       inArray(processSteps.kind, query.kinds.length ? query.kinds : ['-']),
       // Each kind within the companies and plants where its read right is held
       query.scopes ? or(...query.kinds.map((k) => and(eq(processSteps.kind, k), inScope(query.scopes?.[k] ?? { companyIds: [], plantIds: [] }, processSteps.companyId, processSteps.plantId)))) : undefined,
-      oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)),
       oneOf(processSteps.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
       oneOf(processSteps.supplierId, idsOf(query.supplierId, 'supplier')),
       oneOf(processSteps.artworkId, idsOf(query.artworkId, 'ArtWork')),
@@ -748,9 +766,5 @@ export class ProcessStepsService {
       sentRange.from || sentRange.to ? and(sql`${firstSent} is not null`, onLocalDays(firstSent, processSteps.companyId, sentRange)) : undefined,
       q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNo} ilike ${`%${q}%`}`, ilike(suppliers.name, `%${q}%`)) : undefined,
     );
-    const rows = await this.rowsList(ctx, where, [desc(documents.createdAt), desc(documents.number)], paging);
-    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
-      .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(where);
-    return paged(rows, total, paging);
   }
 }

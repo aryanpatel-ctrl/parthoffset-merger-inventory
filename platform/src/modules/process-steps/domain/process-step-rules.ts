@@ -1,3 +1,4 @@
+import { displayWord } from '../../../common/display-words';
 import { DomainError } from '../../../core/domain-error';
 import type { PrintSide } from '../../../db/schema/sales';
 import type { DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails, StepMode } from '../../../db/schema/process-steps';
@@ -44,12 +45,8 @@ export const stepRight = (kind: StepKind, action: 'create' | 'read' | 'update' |
 /** The rights that read a process step: each kind's own read right (a step is read with its kind's: printingPlate_read …) */
 export const STEP_READ_RIGHTS = (Object.keys(STEP_KINDS) as StepKind[]).map((k) => stepRight(k, 'read'));
 
-/** The current app's plate status words, from a step's status */
-const PLATE_STATUS: Record<string, string> = {
-  pending: 'Not Sent', draft: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',
-  rejected: 'Rejected', approved: 'Approved', done: 'Done', reused: 'Reused', cancelled: 'Cancelled',
-};
-export const plateStatusOf = (status: string): string => PLATE_STATUS[status] ?? status;
+/** The current app's plate status words, from a step's status (the one display-words map, common/display-words.ts) */
+export const plateStatusOf = (status: string): string => displayWord('processStep', status) || status;
 
 /** What an artwork on the sheet asks of the process steps: its SOB's process, and whether a coating of it needs a plate */
 export interface RowProcess {

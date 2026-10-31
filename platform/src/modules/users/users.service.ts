@@ -253,10 +253,11 @@ export class UsersService {
    * id, name and user name only (owner decision 2026-10-30: no email, phone, roles or rights). q: part of the name or
    * user name, any case (not the email, which is not shown); limit: as the current app, at most PICK_MAX (its dropdown
    * limit), which is also what no limit or one that is not a number gives. right: only those who hold that right
-   * somewhere (owner decision 2026-10-31: the designers by artWork_update, not by a role's name), worked out as their
-   * grants are (core/authz/grants: withUserRights): an active role that has it, for any company or plant, or their own
-   * extra right, unless they have it revoked; the Super Admin role holds every right and is never revoked. A right the
-   * platform does not check is refused (422)
+   * somewhere (owner decision 2026-10-31: the designers by artWork_update, not by a role's name), by assignment: an
+   * active role that names it, for any company or plant, or their own extra right, unless they have it revoked. The
+   * Super Admin role's every right ('*') does not put anyone on a picker (owner decision 2026-10-31, SAP: users are
+   * picked by the roles assigned to them, not by a superuser profile): a Super Admin is listed only when another
+   * role of theirs, or their own extra right, names it. A right the platform does not check is refused (422)
    */
   async pick(ctx: Ctx, query: { q?: string; limit?: string; right?: string }) {
     const q = textOf(query.q).slice(0, 100);
@@ -265,10 +266,11 @@ export class UsersService {
     const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, PICK_MAX) : PICK_MAX;
     const right = pickRightOf(query.right);
     // users.* written out: drizzle leaves a one-table query's columns unqualified, and user_roles has an id of its own
-    const holds = right ? sql`(
+    // The Super Admin role names no right (its '*' is not a grant of this one): it is left out even if its list held some
+    const holds = right ? sql`(not (${right} = any(users.revoked_permissions)) and (
       exists (select 1 from ${userRoles} ur join ${roles} r on r.id = ur.role_id and r.status = ${ACTIVE}
-        where ur.user_id = users.id and (r.name = ${SUPER_ADMIN_ROLE} or (${right} = any(r.permissions) and not (${right} = any(users.revoked_permissions)))))
-      or (${right} = any(users.extra_permissions) and not (${right} = any(users.revoked_permissions))))` : undefined;
+        where ur.user_id = users.id and r.name <> ${SUPER_ADMIN_ROLE} and ${right} = any(r.permissions))
+      or ${right} = any(users.extra_permissions)))` : undefined;
     return ctx.tx.select({ id: users.id, name: users.name, userName: users.userName }).from(users)
       .where(and(eq(users.status, ACTIVE), like ? or(ilike(users.name, like), ilike(users.userName, like)) : undefined, holds))
       .orderBy(asc(users.name), asc(users.userName)).limit(limit);

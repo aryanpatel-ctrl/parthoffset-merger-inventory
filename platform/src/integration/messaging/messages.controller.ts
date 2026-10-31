@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { displayWord } from '../../common/display-words';
 import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -22,18 +23,19 @@ export const MESSAGE_LOG_READ = 'messageLog_read';
 type LogRow = Awaited<ReturnType<OutboundService['all']>>[number];
 const LOG_COLUMNS: XlsxColumn<LogRow>[] = [
   { header: 'Queued at', value: 'createdAt', type: 'datetime' },
-  { header: 'Channel', value: 'channel' },
+  // Statuses and channels in their words (the one display-words map)
+  { header: 'Channel', value: (r) => displayWord('messageChannel', r.channel) },
   { header: 'Event', value: 'eventType' },
   { header: 'Purpose', value: 'purpose' },
   { header: 'To', value: 'recipient' },
   { header: 'CC', value: 'cc' },
   { header: 'Not sent to (allowed list)', value: 'blockedRecipients' },
   { header: 'Subject / template', value: 'subject' },
-  { header: 'Status', value: 'status' },
+  { header: 'Status', value: (r) => displayWord('message', r.status) },
   { header: 'Tries', value: 'attempts', type: 'number' },
   { header: 'Error / reason', value: 'lastError' },
   { header: 'Sent at', value: 'sentAt', type: 'datetime' },
-  { header: 'WhatsApp delivery', value: 'deliveryStatus' },
+  { header: 'WhatsApp delivery', value: (r) => displayWord('messageDelivery', r.deliveryStatus) },
   { header: 'Delivered at', value: 'deliveredAt', type: 'datetime' },
   { header: 'Read at', value: 'readAt', type: 'datetime' },
 ];

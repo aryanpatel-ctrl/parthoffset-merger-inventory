@@ -7,7 +7,8 @@ import ExcelJS from 'exceljs';
 import type supertest from 'supertest';
 import { expect } from 'vitest';
 import { XLSX_MIME } from '../../src/integration/excel/xlsx';
-import { displayStatus, EXPORT_SHEETS, ExportSheetKey, ExportType } from '../../src/modules/reports/domain/export-columns';
+import { rowWord } from '../../src/common/display-words';
+import { EXPORT_SHEETS, ExportColumn, ExportSheetKey } from '../../src/modules/reports/domain/export-columns';
 
 type Http = () => supertest.Agent;
 type Headers = Record<string, string>;
@@ -32,10 +33,13 @@ export const readSheet = async (file: Buffer) => {
   return { name: sheet.name, header: rows[0] as string[], rows: rows.slice(1) };
 };
 
-/** What the export writes for a list row's value (xlsx.ts): a list comma-separated, a status in words, dates as dates */
-const cellOf = (v: unknown, type?: ExportType): unknown => {
+/** What the export writes for a list row's value (xlsx.ts): a list comma-separated, a status in its words, dates as dates */
+const cellOf = (row: Record<string, unknown>, col: ExportColumn): unknown => {
+  if (col.field === null) return null;
+  const v = row[col.field];
+  const type = col.type;
+  if (type === 'status') return rowWord(col.words as NonNullable<ExportColumn['words']>, row, col.field) || null;
   if (v === null || v === undefined || v === '') return null;
-  if (type === 'status') return displayStatus(v) || null;
   if (type === 'date' || type === 'datetime') return new Date(typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00Z` : String(v));
   if (type === 'number' || type === 'money') return Number(v);
   if (Array.isArray(v)) return v.length ? v.map(String).join(', ') : null;
@@ -66,6 +70,6 @@ export const expectExportMatchesList = async (http: Http, path: string, headers:
   expect(got.header).toEqual(sheet.columns.map((c) => c.header));
   // Every field the sheet names is one the list gives
   for (const c of sheet.columns) if (c.field !== null && rows.length) expect(rows[0], `${key}: ${c.header} (${c.field})`).toHaveProperty(c.field);
-  expect(got.rows.map((r) => r.map(norm))).toEqual(rows.map((r) => sheet.columns.map((c) => norm(c.field === null ? null : cellOf(r[c.field], c.type)))));
+  expect(got.rows.map((r) => r.map(norm))).toEqual(rows.map((r) => sheet.columns.map((c) => norm(cellOf(r, c)))));
   return { rows, cells: got.rows };
 };

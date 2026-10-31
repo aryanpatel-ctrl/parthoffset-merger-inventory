@@ -73,6 +73,13 @@ export class MrController {
     await sendListExport(res, 'materialRequisition', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(MR_READERS)
+  async counts(@Auth() who: Principal, @Query() query: MrListQuery) {
+    return ok('Material requisition counts', await readFor(this.db, who, (ctx) => this.lists.mrCounts(ctx, query || {}, scopeOfAny(who, MR_READERS))));
+  }
+
   @Get(':id')
   @RequirePermission('materialRequisition_read')
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {

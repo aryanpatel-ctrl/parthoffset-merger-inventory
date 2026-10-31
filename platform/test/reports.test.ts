@@ -30,6 +30,8 @@ import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sh
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
+import { XLSX_MIME } from '../src/integration/excel/xlsx';
+import { download, readSheet } from './fixtures/list-export';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -89,6 +91,15 @@ const pendingRows = async (query = '', name = 'admin') => {
   return res.body;
 };
 const setZero = (body: Record<string, unknown>, name = 'closer') => http().post('/admin/reports/pending-qty/set-pending-zero').set(as(name)).send(body);
+/** A report's download: its file name, sheet, headings and rows (each cell's value) */
+const sheetOf = async (path: string, name = 'admin') => {
+  const file = await download(http, path, as(name));
+  expect(file.status, String(file.body)).toBe(200);
+  expect(file.headers['content-type']).toBe(XLSX_MIME);
+  return { disposition: file.headers['content-disposition'], ...(await readSheet(file.body as Buffer)) };
+};
+const day = (d: string) => new Date(`${d}T00:00:00Z`);
+const PENDING_HEADINGS = ['Date', 'Product Name', 'PO NO.', 'Artwork No', 'SOB ID', 'Batch No.', 'Client', 'Category', 'Paper Type', 'Job Card No.', 'Order Qty', 'Prod. Qty', 'Pending Qty'];
 const progress = async (query = '', name = 'admin') => {
   const res = await http().get(`/admin/reports/product-progress${query}`).set(as(name));
   expect(res.status).toBe(200);
@@ -173,6 +184,23 @@ describe('Pending Qty', () => {
     // An order on no Job Sheet: all of it pending; an order still pending (no SOB): not in the report
     expect(page.data.find((r: { orderId: string }) => r.orderId === unplanned.order.id)).toMatchObject({ pendingQuantity: 5000, canClosePendingQty: false, batches: [] });
 
+    // The download (the current app's PendingQtyReport.xlsx): every order of the report, in its order; an order with
+    // more than one entry: its row, then each entry's (what was left before it, what it counts, what is left after)
+    const file = await sheetOf('/admin/reports/pending-qty/export?limit=1');
+    expect([file.disposition, file.name, file.header]).toEqual(['attachment; filename="PendingQtyReport.xlsx"', 'Pending Qty Report', PENDING_HEADINGS]);
+    const head = (r: Record<string, unknown>) => [day(r.date as string), r.productName, r.poNo, r.artworkNumber, r.sobNo];
+    const aRow = page.data.find((r: { orderId: string }) => r.orderId === a.order.id);
+    const uRow = page.data.find((r: { orderId: string }) => r.orderId === unplanned.order.id);
+    const rowsOfA = [
+      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', jc.number, 10000, 9500, '-500'],
+      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', jc.number, 10000, 6000, '-4000'],
+      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', '-', 4000, 3500, '-500'],
+    ];
+    const rowsOfU = [[...head(uRow), '-', 'Sun Pharma Ltd', 'Box', 'Duplex Board', '-', 5000, 0, '-5000']];
+    expect(file.rows).toEqual(page.data[0].orderId === a.order.id ? [...rowsOfA, ...rowsOfU] : [...rowsOfU, ...rowsOfA]);
+    // Its right, as the report's
+    expect((await http().get('/admin/reports/pending-qty/export').set(as('manager'))).body).toEqual({ status: false, message: 'You do not have the right to do this (artWork_read or pendingQty_read or pendingQtyReportUpdated_read)' });
+
     // Only on the latest sheet; a reason (the current page's list) and the pending the person saw
     expect((await setZero({ jobSheetId: s1.id, orderId: a.order.id, setToZeroReason: 'Production Adjustment' })).body).toEqual({ status: false, message: `Set the pending of ${a.order.number} to 0 on ${s2.number}, its latest Job Sheet` });
     expect((await setZero({ jobSheetId: s2.id, orderId: a.order.id })).body.message).toBe('Please select a reason.');
@@ -198,6 +226,12 @@ describe('Pending Qty', () => {
       orderId: a.order.id, jobSheetId: s2.id, jobSheetNumber: s2.number, orderQty: 10000, productionQty: 9500, pendingQuantity: 0, earlierPendingQty: 500, earlierPendingQtyDisplay: '-500',
       closedReason: 'Over Quantity Printed Mistake by Reader Shah', closedByName: 'Closer Shah', pendingQtyManuallyClosed: true,
     });
+    // The history's download (PendingQtyHistoryReport.xlsx): each Set to 0 with the pending it closed and why
+    const closedFile = await sheetOf('/admin/reports/pending-qty/export?showClosedHistory=true');
+    expect([closedFile.disposition, closedFile.name, closedFile.header]).toEqual(['attachment; filename="PendingQtyHistoryReport.xlsx"', 'Pending Qty History Report', [...PENDING_HEADINGS, 'OLD PENDING QTY', 'CLOSED REASON']]);
+    expect(closedFile.rows).toEqual([[day(history.data[0].date), 'Pantop 40 carton', 'PO-7781', history.data[0].artworkNumber, history.data[0].sobNo, '-', 'Sun Pharma Ltd', 'Box', 'Art Card', '-', 10000, 9500, '0', '-500', 'Over Quantity Printed Mistake by Reader Shah']]);
+    // The active one now: only the order still pending
+    expect((await sheetOf('/admin/reports/pending-qty/export')).rows.map((r) => r[11])).toEqual([0]);
     // The change log of the sheet keeps it
     const changes = (await http().get(`/admin/documents/${s2.id}/changes`).set(as('admin'))).body.data;
     expect(changes.some((c: { reason: string }) => c.reason === 'Over Quantity Printed Mistake by Reader Shah')).toBe(true);
@@ -218,6 +252,8 @@ describe('Pending Qty', () => {
     expect(over.body.data.closure).toMatchObject({ batchId: b1.id, batchName: 'B1', pendingQty: -500 });
     const [left] = (await pendingRows()).data;
     expect(left.groups.map((g: { batchName: string }) => g.batchName)).toEqual(['B2']);
+    // The download: an order in batches with one entry left is one row, with its batch's name
+    expect((await sheetOf('/admin/reports/pending-qty/export')).rows.map((r) => [r[5], r[10], r[11], r[12]])).toEqual([['B2', 4000, 1000, '-3000']]);
     expect(left).toMatchObject({ pendingQuantity: 3000, exceedQtyTotal: 0 });
     // The Job Sheet counts it as production does: nothing more to plan for B1
     const s2 = await plan([{ artworkId: b.aw, batches: [{ batchId: b2.id, ups: 2, productionQty: 3000 }] }]);
@@ -244,6 +280,12 @@ describe('Pending Qty', () => {
     // Any of the current app's rights reads it, for the plants they hold it at
     expect(await ids('', 'designer')).toEqual([a, b, c].map((x) => x.order.number).sort());
     expect(await ids('', 'vapiCloser')).toEqual([d.order.number]);
+    // The download takes the same filters and plants: one row per order here (none is on a Job Sheet), every one, no page
+    const sobsOf = async (q: string, name = 'admin') => (await sheetOf(`/admin/reports/pending-qty/export?limit=1&${q}`, name)).rows.map((r) => r[4]).sort();
+    const sobOf = async (q: string, name = 'admin') => (await pendingRows(`?limit=100&${q}`, name)).data.map((r: { sobNo: string }) => r.sobNo).sort();
+    for (const q of ['', `categoryIds=${t.label}`, `fromDate=${daysAgo(5)}&toDate=${daysAgo(2)}`, 'q=lbl-9', `clientId=${t.client}`]) expect([q, await sobsOf(q)]).toEqual([q, await sobOf(q)]);
+    expect(await sobsOf('', 'vapiCloser')).toEqual(await sobOf('', 'vapiCloser'));
+    expect(await sobsOf('', 'designer')).toHaveLength(3);
     expect((await http().get('/admin/reports/pending-qty').set(as('manager'))).body).toEqual({ status: false, message: 'You do not have the right to do this (artWork_read or pendingQty_read or pendingQtyReportUpdated_read)' });
     expect((await http().get('/admin/reports/pending-qty?fromDate=2026-10-30&toDate=2026-10-01').set(as('admin'))).body).toEqual({ status: false, message: 'To date can\'t be earlier than from date' });
     expect((await http().get('/admin/reports/pending-qty?categoryId=nope').set(as('admin'))).body.message).toBe('Not a valid category id: nope');
@@ -300,6 +342,28 @@ describe('Product-Wise Progress', () => {
     expect(await orders(`?q=${encodeURIComponent(jc.number)}`)).toEqual([atDispatch.order.number]);
     expect(await orders('?search=pantop label')).toEqual([atArtwork.order.number]);
     expect((await progress('?all=true&limit=2')).data).toHaveLength(6);
+
+    // The download (the current page's export, as Excel): every order of the same query, its stage's number columns
+    const everyOrder = (await progress('?all=true')).data as Record<string, unknown>[];
+    const file = await sheetOf('/admin/reports/product-progress/export?limit=2');
+    expect([file.disposition, file.name]).toEqual([`attachment; filename="Product_Wise_Progress_Report_${today()}.xlsx"`, 'Product Wise Progress']);
+    expect(file.header).toEqual(['PRODUCT NAME', 'SOB NO', 'JOB SHEET NO', 'JOB CARD NO', 'CLIENT', 'ORDER ID', 'QTY', 'CURRENT STAGE', 'STAGE PROGRESS', 'DAYS ELAPSED', 'DUE DATE', 'STATUS']);
+    expect(file.rows.map((r) => r[5])).toEqual(everyOrder.map((r) => r.orderNo));
+    const atDispatchRow = everyOrder.find((r) => r.orderId === atDispatch.order.id) as Record<string, unknown>;
+    expect(file.rows.find((r) => r[5] === atDispatch.order.number)).toEqual([
+      `Pantop 40 carton (${atDispatchRow.productCode})`, atDispatchRow.sobNo, sheet2.number, jc.number, 'Sun Pharma Ltd', atDispatch.order.number, 4000, 'Dispatch', 'Stage 6/6', '13 days',
+      day(atDispatchRow.dueOn as string), 'At Risk',
+    ]);
+    // A stage asked: its columns as the current page shows them (Job Card: no Job Sheet number; Order Received: no numbers)
+    const atCardFile = await sheetOf('/admin/reports/product-progress/export?stage=Job Card');
+    expect([atCardFile.header, atCardFile.rows.map((r) => r[4])]).toEqual([['PRODUCT NAME', 'SOB NO', 'JOB CARD NO', 'CLIENT', 'ORDER ID', 'QTY', 'CURRENT STAGE', 'STAGE PROGRESS', 'DAYS ELAPSED', 'DUE DATE', 'STATUS'], [atCard.order.number]]);
+    expect((await sheetOf('/admin/reports/product-progress/export?stage=Order Received')).header.slice(0, 3)).toEqual(['PRODUCT NAME', 'CLIENT', 'ORDER ID']);
+    expect((await sheetOf('/admin/reports/product-progress/export?stage=Job Sheet')).header.slice(0, 4)).toEqual(['PRODUCT NAME', 'SOB NO', 'JOB SHEET NO', 'CLIENT']);
+    expect((await sheetOf('/admin/reports/product-progress/export?status=at risk')).rows.map((r) => r[5]).sort()).toEqual([atSheet.order.number, atDispatch.order.number].sort());
+    // Its right and plants, as the report's
+    expect((await http().get('/admin/reports/product-progress/export').set(as('reader'))).status).toBe(403);
+    expect((await sheetOf('/admin/reports/product-progress/export', 'vapiCloser')).rows).toEqual([]);
+    expect((await http().get('/admin/reports/product-progress/export?stage=Printing').set(as('admin'))).body.message).toBe('Stage is one of: Order Received, SOB, ArtWork, Job Sheet, Job Card, Dispatch');
     expect((await http().get('/admin/reports/product-progress?stage=Printing').set(as('admin'))).body.message).toBe('Stage is one of: Order Received, SOB, ArtWork, Job Sheet, Job Card, Dispatch');
     // Its own right (the current app: Admins and Super Admins), for the plants held
     expect((await http().get('/admin/reports/product-progress').set(as('reader'))).status).toBe(403);

@@ -442,7 +442,7 @@ describe("the user pickers on forms (user_pick; the current app's GET /admin/use
     expect((await as(t.root).get('/users/pick')).body.data).toHaveLength(5);
   });
 
-  test('by a right (owner decision 2026-10-31: the designers by artWork_update): active users holding it somewhere, from an active role or their own extra right, less revoked; an unknown right refused', async () => {
+  test('by a right (owner decisions 2026-10-31: the designers by artWork_update, by assignment): active users given it somewhere by an active role or as their own extra right, less revoked, never through the Super Admin role alone; an unknown right refused', async () => {
     await owner.query(`update roles set permissions = array_append(permissions, 'user_pick') where id = $1`, [role.Buyer]);
     const bina = await tokenOf('bina');
     const hash = await bcrypt.hash(PW, 4);
@@ -456,6 +456,7 @@ describe("the user pickers on forms (user_pick; the current app's GET /admin/use
     [tenantId, more.dina, designer, org.companyId, org.vap, more.gone, ids.hr, ids.admin, oldDesigners]);
     // Dina: the Designer role at Vapi only (somewhere is enough); Ravi: his own extra right; Hema: the role, but the right
     // revoked; Pooja: extra and revoked (revoked wins); Gita: inactive; Asha: only an inactive role has it; Root: Super Admin
+    // only (its every right is not an assignment of this one: SAP picks by the roles given, never by the superuser)
     await owner.query(`update users set extra_permissions = '{artWork_update}' where id = $1`, [ids.ravi]);
     await owner.query(`update users set revoked_permissions = '{artWork_update}' where id = $1`, [ids.hr]);
     await owner.query(`update users set extra_permissions = '{artWork_update}', revoked_permissions = '{artWork_update}' where id = $1`, [ids.plant]);
@@ -466,16 +467,30 @@ describe("the user pickers on forms (user_pick; the current app's GET /admin/use
 
     const designers = await as(bina).get('/users/pick?right=artWork_update');
     expect([designers.status, designers.body.data]).toEqual([200, [
-      { id: more.dina, name: 'Dina Designer', userName: 'dina' }, { id: ids.ravi, name: 'Ravi', userName: 'ravi' }, { id: ids.root, name: 'Root', userName: 'root' },
+      { id: more.dina, name: 'Dina Designer', userName: 'dina' }, { id: ids.ravi, name: 'Ravi', userName: 'ravi' },
     ]]);
     const names = async (query: string) => (await as(bina).get(`/users/pick${query}`)).body.data.map((u: { userName: string }) => u.userName);
-    // With q and limit; spaces around the right; other rights; no right asked: everyone active
+    // With q and limit; spaces around the right; other rights; no right asked: everyone active (the Super Admin too)
     expect(await names('?right=artWork_update&q=ra')).toEqual(['ravi']);
     expect(await names('?right=artWork_update&limit=1')).toEqual(['dina']);
-    expect(await names('?right=%20artWork_update%20')).toEqual(['dina', 'ravi', 'root']);
-    expect(await names('?right=artWork_read')).toEqual(['dina', 'hr', 'root']);
-    expect(await names('?right=rfq_create')).toEqual(['bina', 'root']);
+    expect(await names('?right=%20artWork_update%20')).toEqual(['dina', 'ravi']);
+    expect(await names('?right=artWork_read')).toEqual(['dina', 'hr']);
+    expect(await names('?right=rfq_create')).toEqual(['bina']);
+    expect(await names('?right=user_read')).toEqual(['admin', 'hr', 'plant']);
     expect(await names('?right=')).toEqual(['admin', 'bina', 'dina', 'hr', 'plant', 'ravi', 'root']);
+    // A Super Admin is listed once the right is given to them by another role or as their own; a revoked right still
+    // keeps them off (the Super Admin role's every right stays theirs, but it is not an assignment of this one)
+    await owner.query(`update users set extra_permissions = '{rfq_create}' where id = $1`, [ids.root]);
+    await owner.query(`insert into user_roles (tenant_id, user_id, role_id, company_id, plant_id) values ($1, $2, $3, $4, $5)`, [tenantId, ids.root, designer, org.companyId, org.ahd]);
+    expect(await names('?right=rfq_create')).toEqual(['bina', 'root']);
+    expect(await names('?right=artWork_update')).toEqual(['dina', 'ravi', 'root']);
+    await owner.query(`update users set revoked_permissions = '{artWork_update}' where id = $1`, [ids.root]);
+    expect(await names('?right=artWork_update')).toEqual(['dina', 'ravi']);
+    expect(await names('?right=artWork_read')).toEqual(['dina', 'hr', 'root']);
+    // The Super Admin role gives none to the picker even when its list names the right (its rights are '*')
+    await owner.query(`delete from user_roles where user_id = $1 and role_id = $2`, [ids.root, designer]);
+    await owner.query(`update roles set permissions = '{artWork_read}' where id = $1`, [role['Super Admin']]);
+    expect(await names('?right=artWork_read')).toEqual(['dina', 'hr']);
     // A right the platform does not check, or every right: refused
     for (const right of ['artWork_fly', '*', 'admin']) {
       const res = await as(bina).get(`/users/pick?right=${encodeURIComponent(right)}`);
@@ -483,7 +498,7 @@ describe("the user pickers on forms (user_pick; the current app's GET /admin/use
     }
     // Still the picker's own right, still names only
     expect((await as(t.ravi).get('/users/pick?right=artWork_update')).body.message).toBe('You do not have the right to do this (user_pick)');
-    expect(designers.body.data.map((u: object) => Object.keys(u).sort().join())).toEqual(Array(3).fill('id,name,userName'));
+    expect(designers.body.data.map((u: object) => Object.keys(u).sort().join())).toEqual(Array(2).fill('id,name,userName'));
   });
 });
 

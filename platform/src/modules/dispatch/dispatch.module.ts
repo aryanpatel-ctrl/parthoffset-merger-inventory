@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { can } from '../../core/authz/authz';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { ProductionModule } from '../production/production.module';
@@ -6,7 +8,7 @@ import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { DispatchController, ShippingLabelController } from './dispatch.controller';
 import { DispatchService, DSP } from './dispatch.service';
-import { ShippingLabelService } from './shipping-label.service';
+import { SHIPPING_LABEL, ShippingLabelService } from './shipping-label.service';
 
 /**
  * Dispatch (SAP SD shipping: outbound delivery and goods issue): dispatches against orders (order → dispatch in the
@@ -45,5 +47,15 @@ export class DispatchModule implements OnModuleInit {
       }),
     });
     this.orderFlow.onQuantityChanged((ctx, change) => this.dispatches.followQuantity(ctx, change));
+    // A shipping label's history for its readers (owner decision 2026-10-31): shippingLabel_read for its company and
+    // plant, as its own screen (GET /admin/shipping-label/:id), deleted ones too
+    this.types.registerRecord({
+      type: SHIPPING_LABEL, label: 'Shipping label', readRights: ['shippingLabel_read'],
+      canRead: async (ctx, who, id) => {
+        const res = await ctx.tx.execute<{ company_id: string; plant_id: string }>(sql`select company_id, plant_id from shipping_labels where id = ${id}`);
+        const label = res.rows[0];
+        return !!label && can(who, 'shippingLabel_read', { companyId: label.company_id, plantId: label.plant_id });
+      },
+    });
   }
 }

@@ -3,7 +3,7 @@ import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { EXPORT_PAGING, Paging, pagingOf } from '../../common/paging';
 import { readFor } from '../../common/read-only';
-import { assertCan, can, Principal } from '../../core/authz/authz';
+import { assertCan, can, Principal, scopesFor } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
@@ -22,6 +22,8 @@ const EXPORT_SHEET_OF_KIND = { printing_plate: 'printingPlate', coating_plate: '
 
 /** A step's routes name no right: it is the step kind's, for the sheet's plant, checked here (owned, docOwned) */
 const KIND_RIGHT = "the step kind's own right for the sheet's company and plant: printingPlate_update, dieDrawing_delete … (owned)";
+/** Every record's history and every document's flow, for the whole tenant (the users admin's Audit Logs right) */
+const AUDIT_READ = 'audit_read';
 
 /**
  * Process steps: made from a Job Sheet per kind, listed, seen (rounds, links, responses, the designer's decisions,
@@ -70,13 +72,19 @@ export class ProcessStepsController {
     return ok(made.notes.length ? `${message}; ${made.notes.join('; ')}` : message, made);
   }
 
-  /** The list of the kinds asked (?kind= one, else every kind the user may read), each within the plants where its read right is held */
-  private listOf(who: Principal, query: ProcessStepListQuery, paging: Paging) {
+  /** The kinds asked (?kind= one, else every kind the user may read), each within the plants where its read right is held */
+  private kindsOf(who: Principal, query: ProcessStepListQuery) {
     const readable = (Object.keys(STEP_KINDS) as StepKind[]).filter((k) => can(who, stepRight(k, 'read')));
     const kinds = query.kind ? [stepKindOf(query.kind)] : readable;
     const missing = kinds.find((k) => !readable.includes(k)) ?? (kinds.length ? null : 'printing_plate');
     if (missing) throw new ForbiddenException(`You do not have the right to do this (${stepRight(missing as StepKind, 'read')})`);
     const scopes = Object.fromEntries(kinds.map((k) => [k, scopeOfAny(who, [stepRight(k, 'read')])])) as Partial<Record<StepKind, ReportScope>>;
+    return { kinds, scopes };
+  }
+
+  /** The list of the kinds asked, each within the plants where its read right is held */
+  private listOf(who: Principal, query: ProcessStepListQuery, paging: Paging) {
+    const { kinds, scopes } = this.kindsOf(who, query);
     return { kinds, run: () => readFor(this.db, who, (ctx) => this.steps.list(ctx, { ...query, kinds, scopes }, paging)) };
   }
 
@@ -101,6 +109,14 @@ export class ProcessStepsController {
     const { kinds, run } = this.listOf(who, query, EXPORT_PAGING);
     const sheet = kinds.length === 1 ? EXPORT_SHEET_OF_KIND[kinds[0]] : 'processSteps';
     await sendListExport(res, sheet, (await run()).data);
+  }
+
+  /** The list's tab counts per status (the current app's /counts): the same kinds, query and plants; each tab as the list gives it */
+  @Get('counts')
+  @RightInService(KIND_RIGHT)
+  async counts(@Auth() who: Principal, @Query() query: ProcessStepListQuery) {
+    const { kinds, scopes } = this.kindsOf(who, query || {});
+    return ok('Process step counts', await readFor(this.db, who, (ctx) => this.steps.counts(ctx, { ...(query || {}), kinds, scopes })));
   }
 
   /** A Job Sheet's steps and the kinds it needs (with the sheet's read right) */
@@ -129,10 +145,18 @@ export class ProcessStepsController {
     return ok('Process step', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'read'); return this.steps.get(ctx, id); }));
   }
 
+  /**
+   * Its flow: the kind's read right for the sheet's plant, or audit_read for the whole tenant (owner decision
+   * 2026-10-31: the auditor follows any document's flow, here as at GET /admin/documents/:id/flow)
+   */
   @Get(':id/flow')
-  @RightInService(KIND_RIGHT)
+  @RightInService(`${KIND_RIGHT}, or audit_read for the whole tenant`)
   async flowOf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Document flow', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'read'); return this.docs.flow(ctx, id); }));
+    return ok('Document flow', await this.run(who, async (ctx) => {
+      if (scopesFor(who, AUDIT_READ) === 'all') await this.steps.head(ctx, id);
+      else await this.owned(ctx, who, id, 'read');
+      return this.docs.flow(ctx, id);
+    }));
   }
 
   @Patch(':id')

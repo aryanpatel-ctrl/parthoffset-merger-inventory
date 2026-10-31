@@ -325,7 +325,8 @@ describe('the message log', () => {
     const sheet = book.getWorksheet('Messages') as ExcelJS.Worksheet;
     expect(sheet.getRow(1).getCell(5).value).toBe('To');
     expect([2, 3].map((r) => sheet.getRow(r).getCell(5).value).sort()).toEqual([GBH, SHREE]);
-    expect(sheet.getRow(2).getCell(9).value).toBe('sent');
+    // In words (the one display-words map): the status and the channel
+    expect([sheet.getRow(2).getCell(9).value, sheet.getRow(2).getCell(2).value]).toEqual(['Sent', 'Email']);
     // Another company: its own transaction sees none of these rows
     const [{ id: other }] = (await owner.query(`insert into tenants (code, name) values ('bravo', 'Bravo') returning id`)).rows;
     const seen = await app.get(DbService).forTenant(other, (tx) => tx.execute('select count(*)::int as n from outbound_messages'));

@@ -134,6 +134,29 @@ export class DocumentService {
   }
 
   /**
+   * Is this user one of the record's own readers: a business document's (its read rights for its company and plant),
+   * a master's (its read right held anywhere) or another registered record's (a batch's, a reorder level's, a shipping
+   * label's: its read right for its company or plant)? audit_read aside. false: no such record, or none with readers
+   */
+  async readsHistory(ctx: Ctx, who: Pick<Principal, 'grants'>, id: string): Promise<boolean> {
+    if (await this.readsDocument(ctx, who, id)) return true;
+    const record = await this.recordTypeOf(ctx, id);
+    return !!record && this.readsRecord(ctx, who, record, id);
+  }
+
+  /** May this user read the record's history: audit_read for the whole tenant, or one of its own readers (readsHistory) */
+  async mayReadHistory(ctx: Ctx, who: Pick<Principal, 'grants'>, id: string): Promise<boolean> {
+    return scopesFor(who, AUDIT_READ) === 'all' || this.readsHistory(ctx, who, id);
+  }
+
+  /** One of a registered record's readers: where the record is (canRead), else one of its read rights held anywhere */
+  private async readsRecord(ctx: Ctx, who: Pick<Principal, 'grants'>, record: RecordType, id: string): Promise<boolean> {
+    if (record.canRead) return record.canRead(ctx, who, id);
+    const rights = record.readRightsOf ? await record.readRightsOf(ctx, id) : record.readRights;
+    return rights.some((r) => can(who, r));
+  }
+
+  /**
    * May this user read a document's flow: its readers, or audit_read for the whole tenant (owner decision 2026-10-31:
    * the auditor follows any document's flow, as its history)
    */
@@ -155,9 +178,11 @@ export class DocumentService {
    * May this user read a record's history (its change documents, its approvals): audit_read for the whole tenant
    * reads every record's; otherwise a business document's readers read its own (owner decision 2026-10-30, SAP: the
    * change documents from the document's display), and a master's readers its own (owner decision 2026-10-31: a
-   * client's with client_read, held anywhere, as the masters' own screens; DocumentTypeRegistry.registerRecord). Any
-   * other record (a user, a role, a department, a setting) has no readers of its own here: audit_read for the whole
-   * tenant only. `what`: "see the change history of"
+   * client's with client_read, held anywhere, as the masters' own screens; DocumentTypeRegistry.registerRecord); a
+   * record of a company or plant its readers there (owner decision 2026-10-31: a batch and a reorder level with
+   * stock_read, a shipping label with shippingLabel_read, as their own screens). Any other record (a user, a role, a
+   * department, a setting) has no readers of its own here: audit_read for the whole tenant only. `what`: "see the
+   * change history of"
    */
   async assertHistoryRead(ctx: Ctx, who: Pick<Principal, 'grants'>, id: string, what: string): Promise<void> {
     if (scopesFor(who, AUDIT_READ) === 'all') return;
@@ -168,9 +193,10 @@ export class DocumentService {
     }
     const record = await this.recordTypeOf(ctx, id);
     if (record) {
+      if (await this.readsRecord(ctx, who, record, id)) return;
       const rights = record.readRightsOf ? await record.readRightsOf(ctx, id) : record.readRights;
-      if (rights.some((r) => can(who, r))) return;
-      throw new DomainError(`You do not have the right to ${what} this ${record.label.toLowerCase()} (${rights.join(' or ')}, or ${AUDIT_READ} for the whole tenant)`, 403);
+      const where = record.canRead ? ' for its company / plant' : '';
+      throw new DomainError(`You do not have the right to ${what} this ${record.label.toLowerCase()}${where} (${rights.join(' or ')}, or ${AUDIT_READ} for the whole tenant)`, 403);
     }
     if (!can(who, AUDIT_READ)) throw new DomainError(`You do not have the right to do this (${AUDIT_READ})`, 403);
     throw new DomainError(`The change log needs the right ${AUDIT_READ} for the whole tenant`, 403);

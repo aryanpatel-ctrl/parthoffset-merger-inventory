@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
+import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -43,6 +44,8 @@ const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machi
 export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; jobSheetId?: string };
 /** The Job Card Scheduling report's words: pending (not complete) is open */
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: 'open' };
+/** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
+export const JOB_CARD_TABS = ['open', 'complete', 'cancelled'] as const;
 
 /**
  * Job Cards (doc type JC, JC-{YYYY}-{####}; a number may be typed for an import): made from a complete Job Sheet
@@ -489,17 +492,8 @@ export class JobCardService {
    * status: open / complete / cancelled, the report's pending, completed and deleted too), by paper, plant or Job Sheet
    */
   async list(ctx: Ctx, query: JobCardListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
-    const q = typeof query.q === 'string' ? query.q.trim() : '';
-    const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
-    const where = and(
-      inScope(scope, jobCards.companyId, jobCards.plantId),
-      oneOf(documents.status, statusesOf(query.status, JOB_CARD_STATUS_ALIASES)),
-      oneOf(jobCards.paperItemId, idsOf(query.paperItemId, 'paper')),
-      oneOf(jobCards.plantId, idsOf(query.plantId, 'plant')),
-      oneOf(jobCards.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
-      onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`${jobCards.rows}::text ilike ${`%${q}%`}`) : undefined,
-    );
+    const { common, sheetNumber } = this.listConditions(query, scope);
+    const where = and(common, oneOf(documents.status, statusesOf(query.status, JOB_CARD_STATUS_ALIASES)));
     const rows = await ctx.tx.select({
       id: jobCards.id, number: documents.number, status: documents.status, sheetId: jobCards.sheetId, sheetNumber: sql<string>`${sheetNumber}`, paperName: jobCards.paperName,
       sheetQuantity: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, rows: jobCards.rows, createdAt: jobCards.createdAt,
@@ -512,6 +506,28 @@ export class JobCardService {
     }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
     return paged(rows.map(({ rows: r, ...x }) => ({ ...x, orders: [...new Set(r.map((y) => y.orderNumber))], clients: [...new Set(r.map((y) => y.clientName))] })), total, paging);
+  }
+
+  /** The list's counts per status (GET /admin/job-cards/counts): the same query but its status */
+  async counts(ctx: Ctx, query: JobCardListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
+      .where(this.listConditions(query, scope).common).groupBy(documents.status);
+    return statusCountsOf(rows, JOB_CARD_TABS);
+  }
+
+  /** The list's conditions but its status */
+  private listConditions(query: JobCardListQuery, scope: ReportScope) {
+    const q = typeof query.q === 'string' ? query.q.trim() : '';
+    const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
+    const common = and(
+      inScope(scope, jobCards.companyId, jobCards.plantId),
+      oneOf(jobCards.paperItemId, idsOf(query.paperItemId, 'paper')),
+      oneOf(jobCards.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(jobCards.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
+      onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
+      q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`${jobCards.rows}::text ilike ${`%${q}%`}`) : undefined,
+    );
+    return { common, sheetNumber };
   }
 }
 

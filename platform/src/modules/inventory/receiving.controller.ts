@@ -50,6 +50,13 @@ export class GrnController {
     await sendListExport(res, 'grn', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('grn_read')
+  async counts(@Auth() who: Principal, @Query() query: GrnListQuery) {
+    return ok('GRN counts', await readFor(this.db, who, (ctx) => this.lists.grnCounts(ctx, query || {}, scopeOfAny(who, ['grn_read']))));
+  }
+
   @Get(':id')
   @RequirePermission('grn_read')
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
@@ -114,6 +121,13 @@ export class PurchaseReturnController {
   async export(@Auth() who: Principal, @Query() query: ReturnListQuery, @Res() res: Response) {
     const page = await readFor(this.db, who, (ctx) => this.lists.returns(ctx, query, scopeOfAny(who, ['purchaseReturn_read']), EXPORT_PAGING));
     await sendListExport(res, 'purchaseReturn', page.data);
+  }
+
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('purchaseReturn_read')
+  async counts(@Auth() who: Principal, @Query() query: ReturnListQuery) {
+    return ok('Purchase return counts', await readFor(this.db, who, (ctx) => this.lists.returnCounts(ctx, query || {}, scopeOfAny(who, ['purchaseReturn_read']))));
   }
 
   @Get(':id')
@@ -206,6 +220,13 @@ export class DebitNoteController {
   async export(@Auth() who: Principal, @Query() query: DebitNoteListQuery, @Res() res: Response) {
     const page = await readFor(this.db, who, (ctx) => this.lists.debitNotes(ctx, query, scopeOfAny(who, ['debitNote_read']), EXPORT_PAGING));
     await sendListExport(res, 'debitNote', page.data);
+  }
+
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('debitNote_read')
+  async counts(@Auth() who: Principal, @Query() query: DebitNoteListQuery) {
+    return ok('Debit note counts', await readFor(this.db, who, (ctx) => this.lists.debitNoteCounts(ctx, query || {}, scopeOfAny(who, ['debitNote_read']))));
   }
 
   @Get(':id')

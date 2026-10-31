@@ -46,6 +46,13 @@ export class StockCountController {
     await sendListExport(res, 'stockCount', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('inventoryAudit_read')
+  async tabCounts(@Auth() who: Principal, @Query() query: CountListQuery) {
+    return ok('Stock count counts', await readFor(this.db, who, (ctx) => this.lists.countCounts(ctx, query || {}, scopeOfAny(who, ['inventoryAudit_read']))));
+  }
+
   @Get(':id')
   @RequirePermission('inventoryAudit_read')
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {

@@ -67,6 +67,13 @@ export class OrdersController extends Base {
     await sendListExport(res, 'orderReceived', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(`${ORDER}_read`)
+  async counts(@Auth() who: Principal, @Query() query: OrderListQuery) {
+    return ok('Order counts', await readFor(this.db, who, (ctx) => this.orders.counts(ctx, query || {}, scopeOfAny(who, [`${ORDER}_read`]))));
+  }
+
   @Get(':id')
   @RequirePermission(`${ORDER}_read`)
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
@@ -138,6 +145,13 @@ export class SobController extends Base {
   async export(@Auth() who: Principal, @Query() query: SobListQuery, @Res() res: Response) {
     const page = await readFor(this.db, who, (ctx) => this.sobs.list(ctx, query, scopeOfAny(who, [`${BOOKING}_read`]), EXPORT_PAGING));
     await sendListExport(res, 'salesOrderBooking', page.data);
+  }
+
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(`${BOOKING}_read`)
+  async counts(@Auth() who: Principal, @Query() query: SobListQuery) {
+    return ok('Sales order booking counts', await readFor(this.db, who, (ctx) => this.sobs.counts(ctx, query || {}, scopeOfAny(who, [`${BOOKING}_read`]))));
   }
 
   @Get(':id')

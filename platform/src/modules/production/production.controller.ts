@@ -65,6 +65,13 @@ export class JobSheetController extends Base {
     await sendListExport(res, 'jobSheet', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(`${SHEET}_read`)
+  async counts(@Auth() who: Principal, @Query() query: JobSheetListQuery) {
+    return ok('Job Sheet counts', await readFor(this.db, who, (ctx) => this.sheets.counts(ctx, query || {}, scopeOfAny(who, [`${SHEET}_read`]))));
+  }
+
   @Get(':id')
   @RequirePermission(`${SHEET}_read`)
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
@@ -135,6 +142,13 @@ export class JobCardController extends Base {
   async export(@Auth() who: Principal, @Query() query: JobCardListQuery, @Res() res: Response) {
     const page = await readFor(this.db, who, (ctx) => this.cards.list(ctx, query, scopeOfAny(who, [`${CARD}_read`]), EXPORT_PAGING));
     await sendListExport(res, 'jobCard', page.data);
+  }
+
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission(`${CARD}_read`)
+  async counts(@Auth() who: Principal, @Query() query: JobCardListQuery) {
+    return ok('Job Card counts', await readFor(this.db, who, (ctx) => this.cards.counts(ctx, query || {}, scopeOfAny(who, [`${CARD}_read`]))));
   }
 
   @Get(':id')

@@ -54,6 +54,13 @@ export class StockAdjustmentController {
     await sendListExport(res, 'stockAdjustment', page.data);
   }
 
+  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
+  @Get('counts')
+  @RequirePermission('stockAdjustment_read')
+  async counts(@Auth() who: Principal, @Query() query: AdjustmentListQuery) {
+    return ok('Stock adjustment counts', await readFor(this.db, who, (ctx) => this.lists.adjustmentCounts(ctx, query || {}, scopeOfAny(who, ['stockAdjustment_read']))));
+  }
+
   @Get(':id')
   @RequirePermission('stockAdjustment_read')
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
