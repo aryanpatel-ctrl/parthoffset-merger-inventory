@@ -1,12 +1,16 @@
 import { displayWord, titleWords, WordSet } from '../common/display-words';
+import { legacyId } from './compat-ids';
 
 /**
  * The current app's answer shapes, for the compat controllers (pure: no database). The screens read MongoDB-style
  * documents: `_id`, the current app's field names, its list shape and its status values. Keep each compat route's
  * mapping in its own small function (row in → old row out) built from these helpers.
  *
- *   withMongoId(row)               { id, … } → { _id: id, id, … } (one level)
- *   mongoIds(value)                the same, deep: every object with an `id` in a value (lists, nested parties …)
+ *   withMongoId(row)               { id, … } → { _id, id, … } with every id in the current app's form (one level)
+ *   mongoIds(value)                the same, deep: lists, nested parties, lines …
+ * Ids (compat-ids.ts, lead decision 2026-10-31): every id the compat layer answers is a 24-hex legacy id, the first 24
+ * hex characters of the platform UUID: `_id` and `id`, and every UUID-valued field (supplierId, mrId, createdBy,
+ * docId …), nested ones too. Ids sent back are read with platformId(tx, table, id) before calling a service.
  *   renamed(row, { from: 'to' })   platform field names → the current app's (a field not named stays as it is)
  *   oldPage(page, mapRow)          the platform's { data, pagination } → the current app's (the same shape), rows mapped
  *   collectPages(limit, fetchPage) a list asked with more than the platform's 200 a page (the screens ask 500 … 20000):
@@ -28,15 +32,27 @@ type Row = Record<string, unknown>;
 
 const isPlainObject = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Date) && !Buffer.isBuffer(v);
 
-/** { id, … } → { _id: id, id, … }: the current app's id field first, the platform's kept */
-export const withMongoId = <T extends Row>(row: T): T & { _id: unknown } => (row && 'id' in row ? { _id: row.id, ...row } : (row as T & { _id: unknown }));
+/** A value's UUIDs as legacy ids: a UUID string, or every UUID string of an object one level down */
+const legacyValue = (v: unknown): unknown => legacyId(v);
 
-/** Every object with an `id` in a value gets its `_id` (lists, nested objects); dates and other values as they are */
+/**
+ * { id, … } → { _id, id, … }: the current app's id field first, both the legacy id; every other UUID-valued field of the
+ * row as a legacy id too (one level: use mongoIds for nested values)
+ */
+export const withMongoId = <T extends Row>(row: T): Row => {
+  if (!isPlainObject(row)) return row;
+  const out: Row = {};
+  if ('id' in row) out._id = legacyValue(row.id);
+  for (const [k, v] of Object.entries(row)) out[k] = Array.isArray(v) ? v.map(legacyValue) : legacyValue(v);
+  return out;
+};
+
+/** The same, deep: every object with an `id` gets its `_id`, every UUID string anywhere is its legacy id; dates stay */
 export const mongoIds = <T>(value: T): T => {
   if (Array.isArray(value)) return value.map((v) => mongoIds(v)) as unknown as T;
-  if (!isPlainObject(value)) return value;
+  if (!isPlainObject(value)) return legacyValue(value) as T;
   const out: Row = {};
-  if ('id' in value) out._id = value.id;
+  if ('id' in value) out._id = legacyValue(value.id);
   for (const [k, v] of Object.entries(value)) out[k] = mongoIds(v);
   return out as T;
 };

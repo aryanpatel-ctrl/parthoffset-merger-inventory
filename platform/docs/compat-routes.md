@@ -34,8 +34,9 @@ imported once in `src/compat/compat.module.ts`. Use the helpers, keep each mappi
 | `oldOk(message, data)` | `compat-http.ts` | `{ status: true, message, data }` |
 | `CompatError(status, message, extra)` | `compat-http.ts` | An error answered exactly so (the current app's own 400 words, `errorCode: 'ERR_3004'` for a version conflict …) |
 | `@OldStatus({ 409: 400 })` | `compat-http.ts` | A route's own code changes, where the current app answers a refusal with another code than the platform |
-| `platformId(id, 'MR not found')` | `compat-http.ts` | An id from the path as the platform's (UUID), else the current app's 404 (a MongoDB id from an old link) |
-| `withMongoId`, `mongoIds` | `compat-shapes.ts` | `_id` next to `id` (one level / deep) |
+| `legacyId(uuid)` | `compat-ids.ts` | A platform UUID as the screens' 24-hex id: its first 24 hex characters |
+| `platformId(tx, table, id, 'MR not found')`, `platformIds(…)` | `compat-ids.ts` | An id the screens send (24-hex legacy id, or a UUID) as the row's UUID, by a primary-key range query in the caller's transaction; the current app's 404 when there is none |
+| `withMongoId`, `mongoIds` | `compat-shapes.ts` | `_id` next to `id`, and every UUID-valued field (`supplierId`, `createdBy`, nested lines …) as its legacy id (one level / deep) |
 | `renamed(row, { from: 'to' })` | `compat-shapes.ts` | Platform field names to the current app's |
 | `oldPage(page, mapRow)` | `compat-shapes.ts` | The list shape `data: { data: [...], pagination: { total, page, limit, totalPages, hasNextPage, hasPrevPage } }` |
 | `collectPages(query, fetchPage)` | `compat-shapes.ts` | Lists asked with `limit` above the platform's 200 (the screens ask 500 … 20000): read in pages of 200 |
@@ -70,8 +71,15 @@ Things every phase meets:
   `PUT <list>/:id { status: 3, editReasons, cancelReason }`.
 - **Public pages.** The screens' public base is `VITE_SERVER_URL` without `/admin`: `/compat/api/public/...` here
   (the artwork approval page). The supplier pages are the platform's own `/api/public/...` (links it builds itself).
-- **Ids.** Platform ids are UUIDs, given as `_id`; places in the screens that expect a 24-hex MongoDB id are listed
-  below (IDs).
+- **Ids** (lead decision 2026-10-31). The screens and their browser tests keep 24-hex MongoDB-style ids (they test
+  them with `/^[0-9a-f]{24}$/` in many places, listed below): every id the compat layer answers is the record's
+  **legacy id**, the first 24 hex characters of its platform UUID without dashes (`legacyId`; `withMongoId` /
+  `mongoIds` turn `_id`, `id` and every UUID-valued field into it, nested ones too), and every id it is sent goes
+  through `platformId(tx, table, id)`: `id between <legacy>00000000 and <legacy>ffffffff` on the primary key (its
+  index, no new column, fine in read-only transactions), the current app's 404 when not found (409 in the negligible
+  case of two rows). The data move gives each moved row the UUID `<MongoDB _id>00000000`, so the current app's ids and
+  the links in old emails resolve unchanged; new rows keep `gen_random_uuid()`. The control server of the browser
+  tests answers and takes legacy ids too.
 
 ## Rights: the platform's and the current app's keys
 

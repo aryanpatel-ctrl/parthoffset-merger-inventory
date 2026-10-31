@@ -21,6 +21,8 @@
  * app's paths: on this server /admin/… is answered by /compat/admin/… too (the platform's own /admin API is not used by
  * the browser tests). Set E2E_ADMIN_ALIAS=false to turn that off.
  *
+ * Every id the control server answers or takes is a 24-hex legacy id, as the compat layer's (src/compat/compat-ids.ts).
+ *
  * Control server (E2E_PORT + 1), the same endpoints as the current app's:
  *   GET  /session        → { token, user, approver: { id, name, token }, supplier, bin, org }
  *   POST /reset          → empties the database and seeds again (a Super Admin, an approver, a supplier, the store bin)
@@ -98,11 +100,15 @@ const drop = async () => { if (dropped) return; dropped = true; await admin((c) 
 
 let app = null;
 let control = null;
-const stop = async (code = 0) => {
-  try { if (control) control.close(); if (app) await app.close(); } catch (e) { console.error(e); }
+// One stop, whoever asks (our SIGTERM handler, then Nest's shutdown hook raising SIGTERM again after it closed the app)
+let stopping = null;
+const stop = (code = 0) => (stopping ??= (async () => {
+  try { if (control) control.close(); } catch (e) { console.error(e); }
+  // Nest's shutdown hook may be closing the app at the same time: a second close only finds the pool ended
+  try { if (app) await app.close(); } catch (e) { if (!/end on pool more than once/.test(String(e?.message))) console.error(e); }
   try { await drop(); log(`dropped ${dbName}`); } catch (e) { console.error(e); }
   process.exit(code);
-};
+})());
 process.on('SIGTERM', () => stop(0));
 process.on('SIGINT', () => stop(0));
 
@@ -137,6 +143,9 @@ try {
   const { PasswordsService } = requirePlatform('./dist/modules/auth/passwords.service.js');
   const { SuppliersService } = requirePlatform('./dist/modules/masters/suppliers.service.js');
   const { toPlatformRights, toCurrentKeys } = requirePlatform('./dist/compat/rights-map.js');
+  // Ids as the screens and the tests keep them: 24-hex legacy ids (src/compat/compat-ids.ts)
+  const { legacyId, platformId } = requirePlatform('./dist/compat/compat-ids.js');
+  const schema = requirePlatform('./dist/db/schema/index.js');
   const svc = {
     auth: app.get(AuthService, { strict: false }), db: app.get(DbService, { strict: false }), users: app.get(UsersService, { strict: false }),
     roles: app.get(RolesService, { strict: false }), passwords: app.get(PasswordsService, { strict: false }), suppliers: app.get(SuppliersService, { strict: false }),
@@ -150,8 +159,8 @@ try {
     return svc.db.inContext({ tenantId, userId: who.userId }, (ctx) => work(ctx, who));
   };
   const tokenFor = (userId) => svc.db.forTenant(tenantId, async (tx) => {
-    const { users } = requirePlatform('./dist/db/schema/index.js');
     const { eq } = requirePlatform('drizzle-orm');
+    const { users } = schema;
     const [u] = await tx.select({ id: users.id, tokenVersion: users.tokenVersion }).from(users).where(eq(users.id, userId)).limit(1);
     if (!u) throw new Error(`No user ${userId}`);
     return (await svc.auth.openSession(tx, tenantId, u)).accessToken;
@@ -163,13 +172,21 @@ try {
     if (!res.ok) throw new Error(`reset: ${res.status} ${await res.text()}`);
     const base = await res.json();
     tenantId = (await svc.auth.principal(base.token)).tenantId;
-    session = { ...base };
+    session = { token: base.token };
     const supplier = await asAdmin((ctx) => svc.suppliers.create(ctx, {
       name: 'Shree Paper Mart', gstRegistrationType: 'unregistered', country: 'India', state: 'Gujarat', city: 'Ahmedabad', phone: '9876543210',
       email: 'patelaryan2707+e2e-supplier@gmail.com', itemTypes: ['paper', 'ink', 'other'],
     }));
     createdUsers = 0;
-    session = { ...base, supplier: { id: supplier.id, name: supplier.name ?? 'Shree Paper Mart' }, bin: { id: base.org.storeId, name: 'Main Store' } };
+    const L = legacyId;
+    session = {
+      token: base.token,
+      user: { id: L(base.user.id), name: base.user.name },
+      approver: { id: L(base.approver.id), name: base.approver.name, token: base.approver.token },
+      supplier: { id: L(supplier.id), name: supplier.name ?? 'Shree Paper Mart' },
+      bin: { id: L(base.org.storeId), name: 'Main Store' },
+      org: { companyId: L(base.org.companyId), plantId: L(base.org.plantId), storeId: L(base.org.storeId) },
+    };
     return session;
   };
 
@@ -187,10 +204,10 @@ try {
         const user = await svc.users.create(ctx, who, { name, userName: `${slug.replace(/\./g, '')}${n}`, email: `patelaryan2707+${tag}@gmail.com`, roles: [{ roleId: role.id }] });
         return user;
       });
-      return { id: made.id, name: made.name, userName: made.userName, temporaryPassword: made.temporaryPassword, token: await tokenFor(made.id), permissions };
+      return { id: legacyId(made.id), name: made.name, userName: made.userName, temporaryPassword: made.temporaryPassword, token: await tokenFor(made.id), permissions };
     },
     'POST /grant': async ({ userId, permissions = [], remove = false }) => asAdmin(async (ctx, who) => {
-      const user = await svc.users.get(ctx, userId);
+      const user = await svc.users.get(ctx, await platformId(ctx.tx, schema.users, userId, `No user ${userId}`));
       const roleIds = [...new Set(user.roles.map((a) => a.roleId))];
       const rights = new Set(toPlatformRights(permissions));
       const after = [];
@@ -204,7 +221,7 @@ try {
     }),
     // A known password (the sign-in tests type it); temporary: changed at the next login (the first-login form)
     'POST /set-password': async ({ userId, password, temporary = false }) => asAdmin(async (ctx) => {
-      await svc.passwords.save(ctx, userId, await svc.passwords.hash(await svc.passwords.checked(ctx, password)), { temporary: !!temporary, reason: 'browser test' });
+      await svc.passwords.save(ctx, await platformId(ctx.tx, schema.users, userId, `No user ${userId}`), await svc.passwords.hash(await svc.passwords.checked(ctx, password)), { temporary: !!temporary, reason: 'browser test' });
       return { ok: true };
     }),
   };

@@ -4,8 +4,10 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, SignedIn } from '../../modules/auth/auth.guard';
 import { Principal } from '../../modules/auth/auth.service';
 import { NotificationsService } from '../../modules/notifications/notifications.service';
-import { CompatController, oldOk, platformId } from '../compat-http';
-import { collectPages } from '../compat-shapes';
+import { notifications } from '../../db/schema';
+import { CompatController, oldOk } from '../compat-http';
+import { platformId } from '../compat-ids';
+import { collectPages, mongoIds } from '../compat-shapes';
 
 type Row = {
   id: string; type: string; message: string; isRead: boolean; readAt: Date | null; createdBy: string | null; recipientUserId: string | null; recipientName: string | null;
@@ -13,8 +15,7 @@ type Row = {
 };
 
 /** A notification as the current app's model (backend/modules/notification/models/notification.model.js) */
-const oldNotification = (r: Row) => ({
-  _id: r.id,
+const oldNotification = (r: Row) => mongoIds({
   id: r.id,
   type: r.type,
   message: r.message,
@@ -58,7 +59,6 @@ export class CompatNotificationsController {
   @Patch(':id/read')
   @SignedIn()
   async markRead(@Auth() who: Principal, @Param('id') id: string) {
-    platformId(id, 'Notification not found');
-    return oldOk('Notification marked as read', await this.run(who, (ctx) => this.inbox.markRead(ctx, who, id)));
+    return oldOk('Notification marked as read', mongoIds(await this.run(who, async (ctx) => this.inbox.markRead(ctx, who, await platformId(ctx.tx, notifications, id, 'Notification not found')))));
   }
 }
