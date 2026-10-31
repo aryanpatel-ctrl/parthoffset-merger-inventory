@@ -189,6 +189,26 @@ The seed, as the current one: a Super Admin "E2E Admin" (`e2e`) and a second Sup
 the supplier "Shree Paper Mart", the store bin "Main Store", in the tenant `test` (company TEST, plant MAIN); only the
 owner's email addresses. The current seed's `po_approval_threshold` setting has no platform counterpart.
 
+S2 adds to every seed (scripts/e2e-s2/seed.mjs, `afterSeed`): a storage location "Quarantine" (kind quarantine), the
+departments the MR form offers without a Department master (Pre-Press, Printing, Post-Press, Packing, Production,
+Store, Other) and supplier codes PARS{####}.
+
+S2 browser results on the platform (2026-10-31): journey 13 of 68, the other inventory specs 43 of 176. What keeps the
+rest from passing is mostly not the compat layer:
+- direct POs (`POST /inventory/purchase-order`, journey `sentPo`): not on the platform (a PO comes from a quotation
+  review or an earlier quote) — about 90 tests set up with one
+- the specs' GSTINs (`24AAACA1234A1Z5`, `27AAACB1234B1Z5`, `24AAACO1234O1Z5`) fail the platform's check character
+  (valid: …1ZQ, …1ZH, …1ZJ) — the happy path and 9-forward-back
+- `/seed-job-card` (S3) — every Job Card MR test
+- not on the platform: gate entries, stock transfers, material issues, MR send-back / undo-send / amend / reopen /
+  resubmitting a rejected line / changing a decision taken, PO revise / amend / short close, RFQ release (drop-award,
+  reaward), a separate GRN post and reset QC, debit-note send / accept / dispute, an adjustment approved by itself
+  below a value, recording a quote already expired, an expected delivery set on a PO made from a review
+- other phases' routes the pages load (`/category`, `/paper-type`, `/department/dropdown` …: 404 until S3 / S4) and
+  the platform's rights on master pickers (`/paper/dropdown`, `/ink-and-chemical/dropdown` need item_read; the current
+  app opened them to anyone signed in): the break specs count those refusals
+
+
 
 # Routes the screens call
 
