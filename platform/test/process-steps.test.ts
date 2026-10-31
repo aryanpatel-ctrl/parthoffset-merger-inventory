@@ -227,7 +227,7 @@ describe('made from a Job Sheet', () => {
     await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: b.aw, ups: 2, productionQty: 10000 }] }));
     expect((await get(foils.id)).status).toBe('pending');
     await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: a.aw, ups: 4, productionQty: 10000 }], reason: 'B printed alone' }));
-    expect(await get(foils.id)).toMatchObject({ status: 'cancelled', cancelReason: `${b.awNumber} is no longer on ${sheet.number}`, artwork: { number: b.awNumber, onSheet: false } });
+    expect(await get(foils.id)).toMatchObject({ status: 'cancelled', cancelReason: `Artwork removed from Job Sheet ${sheet.number}`, artwork: { number: b.awNumber, onSheet: false } });
     expect(await rowOf(emboss.id)).toEqual(before.emboss);
     expect([await changes(die.id), await changes(emboss.id), await changes(plate.id)]).toEqual([logged.die, logged.emboss, logged.plate]);
     expect(await refusal(inT((ctx) => steps().reinstate(ctx, foils.id)))).toBe(`Can't reinstate ${foils.number}: ${b.awNumber} is no longer on ${sheet.number}`);
@@ -247,7 +247,7 @@ describe('an order\'s quantity change', () => {
     const foils = await one(sheet.id, 'foils');
     await inT((ctx) => flow().updateQuantity(ctx, d.sobId, { quantity: 6000, reason: 'client dropped D2', batches: [{ id: d1.id, name: 'D1', quantity: 6000 }] }));
     expect((await inT((ctx) => sheets().get(ctx, sheet.id))).rows).toEqual([]);
-    expect(await get(foils.id)).toMatchObject({ status: 'cancelled', cancelReason: `${d.awNumber} is no longer on ${sheet.number}` });
+    expect(await get(foils.id)).toMatchObject({ status: 'cancelled', cancelReason: `Artwork removed from Job Sheet ${sheet.number}` });
   });
 });
 

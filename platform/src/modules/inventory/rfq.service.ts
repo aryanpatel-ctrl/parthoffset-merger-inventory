@@ -619,13 +619,16 @@ export class RfqService {
     return options.filter((o) => !o.expired && !o.debited).map(({ quoteDocId: _d, itemId: _i, perUnit: _p, needStock: _n, freeStock: _f, expired: _e, debited: _b, ...o }) => o);
   }
 
-  /** The buyer's last step: the quotes go to the reviewer, who chooses the supplier. The RFQ takes no more quotes */
-  async sendForReview(ctx: Ctx, rfqId: string, actor?: Principal) {
+  /**
+   * The buyer's last step: the quotes go to the reviewer, who chooses the supplier. The RFQ takes no more quotes. The
+   * buyer's remark, if any, is the reason of the RFQ's change document
+   */
+  async sendForReview(ctx: Ctx, rfqId: string, actor?: Principal, remark?: string) {
     const rfq = await this.sentAndOpen(ctx, rfqId, 'it is sent for quotation review');
     if (actor) assertCan(actor, 'rfq_send', { companyId: rfq.companyId, plantId: rfq.plantId }, `send ${rfq.number} for quotation review`);
     const invited = new Set(rfq.suppliers.filter((s) => s.status === 'invited').map((s) => s.supplierId));
     if (!rfq.quotes.some((q) => q.status === 'current' && invited.has(q.supplierId))) throw new DomainError(`${rfq.number} has no quote to review yet`, 409);
-    await this.docs.transition(ctx, { id: rfqId, action: 'send_for_review' });
+    await this.docs.transition(ctx, { id: rfqId, action: 'send_for_review', reason: remark });
     return this.get(ctx, rfqId);
   }
 

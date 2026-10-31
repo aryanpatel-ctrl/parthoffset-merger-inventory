@@ -7,6 +7,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, quotationReviews, quotationReviewVersions, quotes, reviewAwards, rfqLines } from '../../db/schema';
+import { optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
@@ -30,7 +31,8 @@ type Comparison = Awaited<ReturnType<RfqService['comparison']>>;
  * supplier of each line, one or split by quantity, on the comparison as it was sent (frozen), then sends for PO: one
  * draft PO per chosen supplier at the quoted rates. Or sends it back to the buyer with a remark (the RFQ reopens); sent
  * again, it is the same review (its number kept, as the current app) in its next version, the earlier version kept
- * as it was sent back (its comparison, what had been chosen, the remark).
+ * as it was sent back (its comparison, what had been chosen, the remark). Or cancels it (the RFQ is the buyer's
+ * again). Each step's remark is kept with its change document: sent for review, sent back, sent again, chosen.
  */
 @Injectable()
 export class QuotationReviewService {
@@ -42,20 +44,25 @@ export class QuotationReviewService {
     private readonly audit: AuditService,
   ) {}
 
-  /** The RFQ's last step and the review it opens (or, sent back before, its next version), in one transaction */
-  async sendRfqForReview(ctx: Ctx, rfqId: string, actor?: Principal) {
-    const rfq = await this.rfqs.sendForReview(ctx, rfqId, actor);
+  /**
+   * The RFQ's last step and the review it opens (or, sent back before, its next version), in one transaction. The
+   * buyer's remark (the current app's remarks: "Mumbai is cheapest, Ahmedabad faster") is kept as the reason of the
+   * review's change document of that step (its create, or its resend) and of the RFQ's
+   */
+  async sendRfqForReview(ctx: Ctx, rfqId: string, actor?: Principal, remark?: unknown) {
+    const text = optionalText(remark, 'The remark', 1000) ?? undefined;
+    const rfq = await this.rfqs.sendForReview(ctx, rfqId, actor, text);
     const comparison = await this.rfqs.comparison(ctx, rfqId);
     const [back] = await ctx.tx.select({ id: quotationReviews.id, version: quotationReviews.version }).from(quotationReviews)
       .innerJoin(documents, eq(documents.id, quotationReviews.id)).where(and(eq(quotationReviews.rfqId, rfqId), eq(documents.status, 'sent_back'))).limit(1);
     if (back) {
       await ctx.tx.update(quotationReviews).set({ comparison, version: back.version + 1, sentBy: ctx.userId, createdAt: new Date() }).where(eq(quotationReviews.id, back.id));
-      await this.docs.transition(ctx, { id: back.id, action: 'resend' });
+      await this.docs.transition(ctx, { id: back.id, action: 'resend', reason: text });
       await this.audit.record(ctx, { docType: QR, docId: back.id, action: 'update', changes: [{ field: 'version', from: back.version, to: back.version + 1 }] });
       return this.get(ctx, back.id);
     }
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: QR, companyId: rfq.companyId, plantId: rfq.plantId, from: { id: rfqId, relation: 'reviewed_in' } });
+    await this.docs.register(ctx, { id, docType: QR, companyId: rfq.companyId, plantId: rfq.plantId, from: { id: rfqId, relation: 'reviewed_in' }, reason: text ?? null });
     await ctx.tx.insert(quotationReviews).values({ id, tenantId: ctx.tenantId, rfqId, companyId: rfq.companyId, plantId: rfq.plantId, comparison, sentBy: ctx.userId });
     return this.get(ctx, id);
   }
@@ -70,10 +77,32 @@ export class QuotationReviewService {
   }
 
   /**
-   * Choose the supplier(s) of one RFQ line: each from its offer in the comparison, never more than it quoted, and
-   * together never more than the line asks. Replaces the line's earlier choice
+   * What the caller may do on the review now: the current app's actions and canSelect (its review page shows only
+   * these). A reviewer for its company and plant (its sender only with the "_own" right) chooses, and once something
+   * is chosen undoes it or sends for PO; sends it back or cancels it; all while it is pending. Nothing is dropped or
+   * re-awarded on a review (owner decision: a cancelled PO's need goes straight back to the MR)
    */
-  async award(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, choices: { supplierId: string; quantity?: number }[]) {
+  actionsFor(review: { status: string; companyId: string; plantId: string; sentBy: string | null; awards: unknown[] }, actor: Principal) {
+    const org = { companyId: review.companyId, plantId: review.plantId };
+    const decides = can(actor, REVIEW, org) && !(review.sentBy === actor.userId && !can(actor, `${REVIEW}_own`, org));
+    const open = decides && review.status === 'pending';
+    const chosen = review.awards.length > 0;
+    const actions = { select: open, undoSelection: open && chosen, sendForPo: open && chosen, sendBack: open, cancel: open, dropAward: false, reaward: false };
+    return { canSelect: actions.select, actions };
+  }
+
+  /** The review as its page reads it: with what the caller may do on it */
+  withActions<T extends Parameters<QuotationReviewService['actionsFor']>[0]>(review: T, actor: Principal) {
+    return { ...review, ...this.actionsFor(review, actor) };
+  }
+
+  /**
+   * Choose the supplier(s) of one RFQ line: each from its offer in the comparison, never more than it quoted, and
+   * together never more than the line asks. Replaces the line's earlier choice. The reviewer's remark (the current
+   * app's selection reason) is kept as the reason of its change document
+   */
+  async award(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, choices: { supplierId: string; quantity?: number }[], remark?: unknown) {
+    const text = optionalText(remark, 'The remark', 1000);
     const review = await this.pending(ctx, actor, reviewId);
     const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
     if (!line) throw new DomainError('That line is not on this review', 422);
@@ -94,7 +123,7 @@ export class QuotationReviewService {
     if (roundTo(total - line.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${total} ${line.uom} chosen, more than the ${line.quantity} asked`, 422);
     await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
     await ctx.tx.insert(reviewAwards).values(rows);
-    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: null, to: rows.map((r) => ({ supplierId: r.supplierId, quantity: Number(r.quantity) })) }] });
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: null, to: rows.map((r) => ({ supplierId: r.supplierId, quantity: Number(r.quantity) })) }], reason: text });
     return this.get(ctx, reviewId);
   }
 
@@ -159,6 +188,19 @@ export class QuotationReviewService {
     });
     await ctx.tx.delete(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
     await this.rfqs.reopen(ctx, review.rfqId, remark, options);
+    return this.get(ctx, reviewId);
+  }
+
+  /**
+   * Cancelled by the reviewer with a reason, while pending (the current app's cancel of a review): what was chosen is
+   * dropped and the RFQ is back with the buyer, taking quotes again (its suppliers are not told), to be sent for review
+   * again (a new review) or cancelled
+   */
+  async cancel(ctx: Ctx, actor: Principal, reviewId: string, reason: string) {
+    const review = await this.pending(ctx, actor, reviewId);
+    await this.docs.transition(ctx, { id: reviewId, action: 'cancel', reason });
+    await ctx.tx.delete(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
+    await this.rfqs.reopen(ctx, review.rfqId, `${review.number} cancelled: ${reason.trim()}`, { notifySuppliers: false });
     return this.get(ctx, reviewId);
   }
 

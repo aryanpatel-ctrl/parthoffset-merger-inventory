@@ -143,17 +143,19 @@ orders locked while one is open; complete and cancel only while no MR of it is o
 produces for has gone out on a dispatch (dispatched, not cancelled; found through the flow order → dispatch: cancel the
 dispatch first; owner decision 2026-10-30), revoke only while its sheet is unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
 sheets and 1 Kg per process colour (ink items from setting production.process_inks; a colour without one is said) and
-per Pantone ink; one main MR per card; its job MRs never ask more paper than the card's paper sheets (create, edit,
+per Pantone ink, its remarks unless typed the current app's "Auto-generated from Job Card (Paper: <the orders' paper
+type>, Colors: <its ink lines>)"; one main MR per card; its job MRs never ask more paper than the card's paper sheets (create, edit,
 submit; checked by production through an inventory hook); no MR on a cancelled or complete card. The material a card
 needs is shown live (needed, asked, issued, on hand, reserved for it and for others, free, short), no stock statuses.
 The order increase: an open card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper,
-cancelling it takes the increase back.
+cancelling it takes the increase back; before the card has an MR it says so in the current app's words ("<card> has no
+MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.").
 Process steps built (owner decisions of 2026-10-30): the current app's five Process Approval screens as one document
 (PS-{YYYY}-{####}): printing plate (the sheet's colours, its plates, extra plates with their reasons, the machine's
 plate size), coating plate (only with a coating that needs one), die drawing (reference, revisions), one per sheet;
 foils and emboss, one per ArtWork on the sheet that has them. Made from the Job Sheet per kind, one open per sheet,
 kind and ArtWork, linked from the sheet; a sheet edit never revives or rewrites a cancelled step (an ArtWork taken off
-cancels its open ones). Sent to a supplier with the tooling role and / or typed emails, only when each has an email,
+cancels its open ones, "Artwork removed from Job Sheet <its number>", the current app's words). Sent to a supplier with the tooling role and / or typed emails, only when each has an email,
 with the file (a plate's or die drawing's a CDR or PDF), as rounds kept as sent; one hashed tracking link per
 recipient for the company's days (setting process_steps.link_valid_days), the earlier ones withdrawn; the links go to
 the mailer in business events (PS.send_link, PS.response, PS.designer_action). The vendor answers on the public page
@@ -201,7 +203,9 @@ unrestricted stock only); scrap, transfers out of usable stock and count differe
 refusal names the MRs); an issue to an MR line may take its own reservation. MRs: job / advance / supplementary /
 re-order; no item + specification twice; edited only as a draft or after a rejection (lines keep their identity);
 reviewed line by line at the last approval step (approve, approve less with a reason, hold, reject with a reason;
-held lines decided later); the figures each decision was made on frozen with it; sent for RFQ line by line (nothing
+held lines decided later; the review's note in the current app's words, the reviewer's own comment then "Approved for
+less: <item> <approved> of <asked> <unit> (<reason>). On hold: <item>. Rejected: <item> (<reason>)", kept as its change
+document's reason and, for a rejected MR, as the rejection's); the figures each decision was made on frozen with it; sent for RFQ line by line (nothing
 sent when stock covers it); issued against their reservations. Change history and business events keep the order
 they happened in.
 
@@ -210,7 +214,7 @@ is bought ahead (price_increase, bulk_discount, safety_stock, long_lead_time, re
 while setting mr.advance_purchase_purpose_required is on (the default); each MR line keeps its item's HSN code of the
 moment it was made; the same item + specification twice (spaces and case aside) refused on create, edit and submit;
 the requester accepts a rejected line of an approved MR (it stops waiting for them, never decided or bought again on
-that MR; materialRequisition_update). Reorder levels: one per item for the whole company (level, quantity, lead time
+that MR; materialRequisition_update; each line shows its rejection trail, rejectionLog: rejected, then accepted). Reorder levels: one per item for the whole company (level, quantity, lead time
 0–365 days), set with the company's stock_update right, seen by its stock readers, removed with their history.
 Projected stock per company = usable stock + open PO lines (drafts too) + open RFQ lines + what MRs will still buy
 (advance and re-order lines, approved job lines short of stock) − what approved job lines need (held ones too); job
@@ -252,7 +256,14 @@ line for all it asks) and lowest (cheapest landed among complete quotes, once tw
 Quotation review and POs built: the review (CS) opens with the RFQ's last step, its comparison frozen; only a
 reviewer chooses (the one who sent it needs the "_own" right), per line, one supplier or split, never beyond what
 was quoted or asked; Send for PO checks the quotes are still valid and makes one draft PO per supplier at the quoted
-units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review. POs: lowered
+units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised quotes and a new review; cancelled by a reviewer with a reason
+while pending (POST /admin/quotation-reviews/:id/cancel: the choices dropped, the RFQ the buyer's again, taking quotes,
+its suppliers not told). Each step's remark is kept as the reason of the review's change document: the buyer's on Send
+for Quotation Review (remark, or the current screens' remarks; the RFQ's too), sent back, sent again, and the
+reviewer's with each choice (remark, or the current screens' selectionReason). Every review answer says what the caller
+may do on it, as the current app's page reads it: canSelect and actions { select, undoSelection, sendForPo, sendBack,
+cancel, dropAward, reaward } (a reviewer of its company and plant, its sender only with the _own right, while pending;
+nothing to drop or re-award on the platform). POs: lowered
 (never raised above the award; the rest goes back to the MR), charges edited, sent only with a delivery date and mode
 of transport, the supplier's and our details frozen at send, hold / resume with a reason, cancelled before receipt
 (the need goes back). An overdue PO (with the supplier, not on hold, past its delivery date with something still to

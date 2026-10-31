@@ -75,9 +75,10 @@ export class DocumentService {
    * A new document: its number (from the number range; none yet for a type numbered late), its first status, its
    * change document and its event '<type>.create'. `from`: the document it was made from (document flow).
    * `number`: a number typed for it (an import of documents numbered elsewhere), used instead of the range's when the
-   * module allows it; refused when a document of the type already has it.
+   * module allows it; refused when a document of the type already has it. `reason`: why it is made (kept on its
+   * create change document, as a transition's reason)
    */
-  async register(ctx: Ctx, doc: { id: string; docType: string; companyId: string; plantId?: string | null; at?: Date; from?: { id: string; relation?: string }; number?: string | null }) {
+  async register(ctx: Ctx, doc: { id: string; docType: string; companyId: string; plantId?: string | null; at?: Date; from?: { id: string; relation?: string }; number?: string | null; reason?: string | null }) {
     const def = this.types.get(doc.docType);
     let number: string | null;
     if (doc.number !== undefined && doc.number !== null) {
@@ -93,7 +94,7 @@ export class DocumentService {
       id: doc.id, tenantId: ctx.tenantId, docType: doc.docType, number, status, companyId: doc.companyId, plantId: doc.plantId ?? null, createdBy: ctx.userId,
     });
     if (doc.from) await this.link(ctx, { fromId: doc.from.id, toId: doc.id, relation: doc.from.relation || 'created_from' });
-    await this.audit.record(ctx, { docType: doc.docType, docId: doc.id, action: 'create', changes: [{ field: 'status', from: null, to: status }, ...(number ? [{ field: 'number', from: null, to: number }] : [])] });
+    await this.audit.record(ctx, { docType: doc.docType, docId: doc.id, action: 'create', changes: [{ field: 'status', from: null, to: status }, ...(number ? [{ field: 'number', from: null, to: number }] : [])], reason: doc.reason ?? null });
     await this.outbox.publish(ctx, { type: `${doc.docType}.create`, docType: doc.docType, docId: doc.id, payload: { number } });
     return { id: doc.id, number, label: this.labelOf(doc.docType, number), status };
   }

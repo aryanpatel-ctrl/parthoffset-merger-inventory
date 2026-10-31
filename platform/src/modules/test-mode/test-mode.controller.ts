@@ -22,7 +22,8 @@ import { OrderModesService } from '../masters/order-modes.service';
  * and two for the inventory parity scenarios (parity/scenarios-platform), for what the platform has not built yet:
  *   POST /__test/job-card { sobId? }          -> { id, number }: a Job Card stand-in (a test job document, TJC-n), an
  *                                                open document at the seeded plant, made from the SOB when given;
- *                                                what a job MR points at (jobDocId)
+ *                                                what a job MR points at (jobDocId). No parity set uses it any more:
+ *                                                both make real Job Cards through the order flow
  *   GET  /__test/allocation?itemId=&plantId=  -> the reservation service's figures for an item at a plant (usable
  *                                                on hand, free, each approved job MR line's reservation with its MR
  *                                                number): what the current app's MR form reads from

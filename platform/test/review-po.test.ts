@@ -34,13 +34,13 @@ beforeEach(async () => { s = await buyingSetup(app, owner, http); });
 const reviews = () => app.get(QuotationReviewService);
 const pos = () => app.get(PoService);
 /** Both suppliers quote the paper in the unit the RFQ asks in: by the Sheet (9.00 and 9.20), or by the Ream (4500 and 4600) */
-const toReview = async (paperIn: 'Sheets' | 'Ream' = 'Sheets') => {
+const toReview = async (paperIn: 'Sheets' | 'Ream' = 'Sheets', remark?: string) => {
   const { mr, rfq } = await s.sentRfq({ paperIn });
   const [paper, ink] = rfq.lines;
   const [mumbaiRate, localRate] = paperIn === 'Ream' ? [4500, 4600] : [9, 9.2];
   await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, rate: mumbaiRate, gstPercent: 12 }] });
   await s.quote(rfq.id, { supplierId: s.t.local, validUntil: inDays(10), freightCharges: 500, lines: [{ rfqLineId: paper.id, rate: localRate, gstPercent: 12 }, { rfqLineId: ink.id, rate: 800, gstPercent: 18 }] });
-  const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
+  const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita'), remark), 'nita');
   return { mr, rfq, review, paper, ink };
 };
 const award = (reviewId: string, lineId: string, choices: { supplierId: string; quantity?: number }[], by = 'kavya') => s.inT(async (ctx) => reviews().award(ctx, await s.who(by), reviewId, lineId, choices), by);
@@ -104,6 +104,71 @@ describe('quotation review', () => {
     await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
     await owner.query(`update quotes set valid_until = $1 where supplier_id = $2`, [inDays(-1), s.t.mumbai]);
     expect(await refusal(sendForPo(review.id))).toBe(`The quote of Shree Paper Mart was valid until ${inDays(-1)}: send it back to the buyer to have it extended`);
+  });
+});
+
+describe('the review\'s remarks, actions and cancel', () => {
+  const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
+  const none = { select: false, undoSelection: false, sendForPo: false, sendBack: false, cancel: false, dropAward: false, reaward: false };
+
+  test('each step\'s remark is kept with its change document (sent for review, chosen, sent back, sent again), the RFQ\'s too; the current screens\' names taken', async () => {
+    const { rfq, review, paper } = await toReview('Sheets', 'Shree is cheapest, Gujarat faster');
+    await s.inT(async (ctx) => reviews().award(ctx, await s.who('kavya'), review.id, paper.id, [{ supplierId: s.t.local }], 'faster delivery'), 'kavya');
+    await s.inT(async (ctx) => reviews().sendBack(ctx, await s.who('kavya'), review.id, 'ask Shree to beat 9.00 a sheet'), 'kavya');
+    await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(10), lines: [{ rfqLineId: paper.id, rate: 8.8, gstPercent: 12 }] });
+    const tooLong = await http().post(`/admin/rfqs/${rfq.id}/send-for-review`).set(as('nita')).send({ remark: 'x'.repeat(1001) });
+    expect([tooLong.status, tooLong.body.message]).toEqual([422, 'The remark is at most 1000 characters']);
+    expect((await http().post(`/admin/rfqs/${rfq.id}/send-for-review`).set(as('nita')).send({ remarks: 'Shree revised its rate' })).status).toBe(201);
+    const chose = await http().post(`/admin/quotation-reviews/${review.id}/lines/${paper.id}/award`).set(as('kavya')).send({ choices: [{ supplierId: s.t.mumbai }], selectionReason: 'lowest after revision' });
+    expect(chose.status).toBe(201);
+    const log = (await owner.query(`select action, reason from change_log where doc_id = $1 order by seq`, [review.id])).rows.map((r) => [r.action, r.reason]);
+    expect(log).toEqual([
+      ['create', 'Shree is cheapest, Gujarat faster'], ['update', 'faster delivery'], ['transition', 'ask Shree to beat 9.00 a sheet'],
+      ['transition', 'Shree revised its rate'], ['update', null], ['update', 'lowest after revision'],
+    ]);
+    // The document's history (its readers' GET /admin/documents/:id/changes) gives them back
+    const changes = (await http().get(`/admin/documents/${review.id}/changes`).set(as('kavya'))).body.data as { reason: string | null }[];
+    expect(changes.map((c) => c.reason)).toEqual(log.map(([, reason]) => reason));
+    const rfqLog = (await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'transition' order by seq`, [rfq.id])).rows
+      .filter((r) => r.changes.some((c: { to: string }) => c.to === 'sent_for_review')).map((r) => r.reason);
+    expect(rfqLog).toEqual(['Shree is cheapest, Gujarat faster', 'Shree revised its rate']);
+  });
+
+  test('the review answers what the caller may do on it (the current app\'s actions and canSelect); its sender without the _own right nothing', async () => {
+    const { review, paper } = await toReview();
+    const page = async (name: string) => (await http().get(`/admin/quotation-reviews/${review.id}`).set(as(name))).body.data;
+    expect(await page('kavya')).toMatchObject({ canSelect: true, actions: { ...none, select: true, sendBack: true, cancel: true } });
+    // The buyer reads it and may do nothing on it
+    expect(await page('nita')).toMatchObject({ canSelect: false, actions: none });
+    // A reviewer who sent it, without quotationReview_approve_own
+    expect(reviews().actionsFor({ ...review, sentBy: s.t.users.kavya.id }, await s.who('kavya'))).toEqual({ canSelect: false, actions: none });
+    const chosen = await http().post(`/admin/quotation-reviews/${review.id}/lines/${paper.id}/award`).set(as('kavya')).send({ choices: [{ supplierId: s.t.mumbai }] });
+    expect(chosen.body.data).toMatchObject({ canSelect: true, actions: { ...none, select: true, undoSelection: true, sendForPo: true, sendBack: true, cancel: true } });
+    const undone = await http().post(`/admin/quotation-reviews/${review.id}/lines/${paper.id}/undo`).set(as('kavya'));
+    expect(undone.body.data.actions).toEqual({ ...none, select: true, sendBack: true, cancel: true });
+    await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
+    const sent = await http().post(`/admin/quotation-reviews/${review.id}/send-for-po`).set(as('kavya'));
+    expect(sent.body.data.review).toMatchObject({ status: 'sent_for_po', canSelect: false, actions: none });
+  });
+
+  test('cancelled by a reviewer with a reason while pending: the choices dropped, the RFQ the buyer\'s again (no supplier told), sent for review again as a new review', async () => {
+    const { rfq, review, paper } = await toReview();
+    await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
+    const byBuyer = await http().post(`/admin/quotation-reviews/${review.id}/cancel`).set(as('nita')).send({ reason: 'wrong suppliers asked' });
+    expect([byBuyer.status, byBuyer.body.message]).toEqual([403, 'You do not have the right to do this (quotationReview_approve)']);
+    expect(await refusal(s.inT(async (ctx) => reviews().cancel(ctx, await s.who('kavya'), review.id, 'no'), 'kavya'))).toBe(`The reason to cancel ${review.number} needs at least 5 characters`);
+    const res = await http().post(`/admin/quotation-reviews/${review.id}/cancel`).set(as('kavya')).send({ reason: 'wrong suppliers asked' });
+    expect(res.body).toMatchObject({ status: true, message: 'Quotation review cancelled', data: { status: 'cancelled', awards: [], canSelect: false, actions: none } });
+    const back = await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id));
+    expect(back.status).toBe('sent');
+    expect((await owner.query(`select count(*)::int as n from outbox_events where type = 'RFQ.reopened'`)).rows[0].n).toBe(0);
+    const reopened = (await owner.query(`select reason from change_log where doc_id = $1 and action = 'transition' order by seq desc limit 1`, [rfq.id])).rows[0].reason;
+    expect(reopened).toBe(`${review.number} cancelled: wrong suppliers asked`);
+    expect(await refusal(s.inT(async (ctx) => reviews().cancel(ctx, await s.who('kavya'), review.id, 'again please'), 'kavya'))).toBe(`${review.number} is cancelled`);
+    const next = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
+    expect([next.id === review.id, next.status, next.version, next.awards]).toEqual([false, 'pending', 1, []]);
+    expect((await s.inT((ctx) => app.get(DocumentService).flow(ctx, rfq.id))).filter((f) => f.docType === 'QR').map((f) => [f.label, f.status]).sort())
+      .toEqual([[review.number, 'cancelled'], [next.number, 'pending']].sort());
   });
 });
 

@@ -542,15 +542,15 @@ export class ProcessStepsService {
 
   /**
    * ArtWorks taken off a Job Sheet (production's hook, in its transaction, the sheet locked): their open foils and
-   * emboss steps are cancelled, with why. Closed and cancelled steps are left as they are.
+   * emboss steps are cancelled, with why, in the current app's words (jobSheetPreparation.service: "Artwork removed
+   * from Job Sheet <its number>"; the step is its ArtWork's). Closed and cancelled steps are left as they are.
    */
   async artworksRemoved(ctx: Ctx, e: SheetArtworksRemoved) {
-    const open = await ctx.tx.select({ id: processSteps.id, artworkId: processSteps.artworkId }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
+    const open = await ctx.tx.select({ id: processSteps.id }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
       .where(and(eq(processSteps.sheetId, e.sheetId), inArray(processSteps.artworkId, e.artworkIds), notInArray(documents.status, CLOSED))).orderBy(asc(processSteps.id));
     for (const s of open) {
       await this.locked(ctx, s.id);
-      const aw = e.artworkNumbers[e.artworkIds.indexOf(s.artworkId as string)] ?? 'The ArtWork';
-      await this.cancelLocked(ctx, s.id, `${aw} is no longer on ${e.sheetNumber}`);
+      await this.cancelLocked(ctx, s.id, `Artwork removed from Job Sheet ${e.sheetNumber}`);
     }
   }
 

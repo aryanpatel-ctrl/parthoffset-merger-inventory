@@ -112,6 +112,50 @@ export const checkReview = (lines: { id: string; lineNo: number; quantity: numbe
   return chosen;
 };
 
+/**
+ * The review's note, in the current app's words (materialRequisition.service reviewLines): the reviewer's own
+ * comment, then what was approved for less, held and rejected, in the order decided:
+ * "Approved for less: <item> <approved> of <asked> <unit> (<reason>). On hold: <item>. Rejected: <item> (<reason>)",
+ * the two joined by " · "; null when there is neither
+ */
+export const reviewNote = (
+  lines: { id: string; itemName: string; quantity: number; uom: string }[], chosen: Map<string, ReviewDecision>, comment: string | null = null,
+): string | null => {
+  const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+  const cut: string[] = [];
+  const hold: string[] = [];
+  const rejected: string[] = [];
+  for (const [lineId, d] of chosen) {
+    const line = lines.find((l) => l.id === lineId);
+    if (!line) continue;
+    const reason = d.reason?.trim() || '';
+    if (d.decision === 'approve') {
+      if (d.quantity !== undefined && r6(d.quantity) < r6(line.quantity)) cut.push(`${line.itemName} ${r6(d.quantity)} of ${r6(line.quantity)} ${line.uom} (${reason})`);
+    } else if (d.decision === 'hold') hold.push(line.itemName);
+    else rejected.push(`${line.itemName} (${reason})`);
+  }
+  const summary = [
+    cut.length ? `Approved for less: ${cut.join('; ')}` : '',
+    hold.length ? `On hold: ${hold.join('; ')}` : '',
+    rejected.length ? `Rejected: ${rejected.join('; ')}` : '',
+  ].filter(Boolean).join('. ');
+  return [comment?.trim() || '', summary].filter(Boolean).join(' · ') || null;
+};
+
+/**
+ * A line's rejection trail (the current app's rejectionLog), from the line itself: rejected (by, when, why), then
+ * accepted by the requester (by, when); empty for a line not rejected
+ */
+export const rejectionLogOf = (l: {
+  decision: LineDecision; decidedAt: Date | null; decidedBy: string | null; decisionReason: string | null; rejectionAcceptedAt: Date | null; rejectionAcceptedBy: string | null;
+}) => {
+  if (l.decision !== 'rejected') return [];
+  return [
+    { event: 'rejected' as const, at: l.decidedAt, by: l.decidedBy, reason: l.decisionReason },
+    ...(l.rejectionAcceptedAt ? [{ event: 'accepted' as const, at: l.rejectionAcceptedAt, by: l.rejectionAcceptedBy, reason: null }] : []),
+  ];
+};
+
 /** The MR's status from its lines' decisions (null: no decision made yet) */
 export const mrOutcome = (decisions: LineDecision[]): 'approved' | 'under_review' | 'rejected' | null => {
   if (decisions.some((d) => d === 'approved')) return 'approved';

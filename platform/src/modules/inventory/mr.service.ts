@@ -9,11 +9,13 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
 import { approvalRequests, companies, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
+import { optionalText } from '../masters/domain/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import {
-  assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionOpen, ReviewDecision, stillToIssue,
+  assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
+  ReviewDecision, reviewNote, stillToIssue,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from './domain/posting-date';
@@ -203,9 +205,12 @@ export class MrService {
    * The reviewer's decisions, line by line (at the last approval step; an MR with held lines afterwards). The MR
    * follows: a line approved → approved; only holds → under review; all rejected → rejected. Each decided line keeps
    * the figures it was decided on: an approved or rejected line its figures with the decision made (approved less: to
-   * buy only for that), a held line the need it was held on (the current app).
+   * buy only for that), a held line the need it was held on (the current app). The review's note, kept as its change
+   * document's reason, is the current app's: the reviewer's own comment, then what was approved for less, held and
+   * rejected (reviewNote)
    */
-  async review(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[]) {
+  async review(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[], comment?: unknown) {
+    const text = optionalText(comment, 'The comment', 2000);
     const mr = await this.get(ctx, mrId);
     let requestId: string | null = null;
     if (mr.status === 'pending_approval' || mr.status === 'under_review') {
@@ -260,12 +265,13 @@ export class MrService {
         await ctx.tx.update(mrLines).set({ atReview: { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString(), ...projection(itemId) } }).where(eq(mrLines.id, lineId));
       }
     }
-    const reasons = [...chosen.values()].filter((d) => d.reason?.trim()).map((d) => d.reason?.trim()).join('; ');
-    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: reasons || null });
+    const note = reviewNote(mr.lines, chosen, text);
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: note });
 
     const outcome = mrOutcome([...after.values()]);
-    if (requestId && outcome === 'approved') await this.workflow.decide(ctx, actor, { requestId, decision: 'approve' });
-    else if (requestId && outcome === 'rejected') await this.workflow.decide(ctx, actor, { requestId, decision: 'reject', comment: reasons || 'All lines rejected' });
+    // As the current app: the approval keeps the reviewer's own comment, a rejection the whole note
+    if (requestId && outcome === 'approved') await this.workflow.decide(ctx, actor, { requestId, decision: 'approve', comment: text ?? undefined });
+    else if (requestId && outcome === 'rejected') await this.workflow.decide(ctx, actor, { requestId, decision: 'reject', comment: note || 'All lines rejected' });
     else if (requestId && outcome === 'under_review' && mr.status === 'pending_approval') await this.docs.transition(ctx, { id: mrId, action: 'hold' });
     return this.get(ctx, mrId);
   }
@@ -396,6 +402,8 @@ export class MrService {
           id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemCode, itemName, uom, hsnCode: l.hsnCode, specification: l.specification, quantity: state.quantity,
           entryQuantity: Number(l.entryQuantity), entryUom: l.entryUom, decision: state.decision, approvedQty: state.approvedQty, decisionReason: l.decisionReason,
           decidedBy: l.decidedBy, decidedAt: l.decidedAt, rejectionOpen: open(l), rejectionAcceptedBy: l.rejectionAcceptedBy, rejectionAcceptedAt: l.rejectionAcceptedAt,
+          // Rejected → accepted, from the line (the current app's rejectionLog)
+          rejectionLog: rejectionLogOf({ ...l, decision: state.decision }),
           atReview: l.atReview as { available: number; toRfq: number; at: string; projected?: number; projection?: StockProjection } | null,
           issuedQty: state.issuedQty, reorderedQty: state.reorderedQty, parentLineId: l.parentLineId, sentForRfqAt: l.sentForRfqAt,
           stillToIssue: stillToIssue(state),

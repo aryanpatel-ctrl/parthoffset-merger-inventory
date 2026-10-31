@@ -156,11 +156,11 @@ export class RfqController {
     return ok('Quote removed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'rfq_quote'); return this.rfqs.removeQuote(ctx, id, supplierId, body?.reason || ''); }));
   }
 
+  /** The RFQ's last step and the review it opens, together; the buyer's remark (or the current screens' remarks) kept */
   @Post(':id/send-for-review')
   @RequirePermission('rfq_send')
-  async sendForReview(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    // The RFQ's last step and the review it opens, together
-    return ok('Sent for quotation review', await this.run(who, (ctx) => this.reviews.sendRfqForReview(ctx, id, who)));
+  async sendForReview(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { remark?: string; remarks?: string }) {
+    return ok('Sent for quotation review', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.sendRfqForReview(ctx, id, who, body?.remark ?? body?.remarks), who)));
   }
 
   @Post(':id/cancel')
