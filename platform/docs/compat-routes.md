@@ -150,6 +150,16 @@ Current keys with no platform right (dropped when read in, never answered):
 | `notification_read` | question: the platform opens notifications to anyone signed in (the screens' /notifications route asks this key) |
 | `impersonationLog_read` | question: impersonations are in the user's change log (audit_read) |
 
+Other current keys the screens or the current backend check that have no platform right, so a role that has only
+them opens nothing on the platform (each to be paired, or left out, by the phase that maps its screen; for the owner
+where it is a decision): the report pages' own keys (`orderReceivedReport_*`, `salesOrderBookingReport_*`,
+`artWorkReport_*`, `jobSheetPreparationReport_*` / `jobSheetReport_read`, `jobcardgeneratereport_read`,
+`printingPlateReport_*`, `coatingPlateReport_*`, `dieDrawingReport_*`, `foilsReport_*`, `embossReport_*`,
+`pendingQtyReport_*`: the platform reads these reports with the documents' own read rights), `vendor_*` (the Vendor
+master), `jobWork_*` / `jobWorkInward_*` / `jobWorkOutward_*`, `supplierTerms_*`, `jobcardgenerate_stock_*`,
+`processApproval_*` and `jobCard_*` (the screens' older spellings), `permission_create` / `_update` / `_delete` (the
+platform's rights list is fixed in code), `deleteLogs_create` / `_update` / `_delete`, `whatsapp_read`.
+
 "Broadens" marks a current key whose platform right also allows more: reading the current roles in (the data move, the
 browser-test server's `/create-user`) gives that more. For the owner to confirm before the data move.
 
