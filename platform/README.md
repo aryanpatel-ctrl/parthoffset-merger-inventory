@@ -240,7 +240,9 @@ GST. The return: the manager's review first (keep: usable at the value it entere
 before sending, recorded by an inspector; scrap: written off, the PO line closed short, so the MR needs it again);
 sent to the supplier by email (the default: the current app's return notice to the supplier master's email, without
 its choice link, owner decision 2026-10-30: the supplier answers us and staff record its choice) or recorded as sent by
-hand; emailed again (POST /admin/purchase-returns/:id/resend); a review after sending tells the supplier what it is
+hand (POST /admin/purchase-returns/:id/send: `via`, or the current screens' `sendVia`, email or manual, email when
+neither says; both given and different: refused, owner decision 2026-10-31); emailed again (POST
+/admin/purchase-returns/:id/resend); a review after sending tells the supplier what it is
 (no longer) asked to take back, where the notice reached it; the supplier's decision, for the whole return or split
 per line: replacement (stays open on the PO,
 later deliveries replace it counting last) and / or debit note (the PO line closed short, a debit note at the receipt
