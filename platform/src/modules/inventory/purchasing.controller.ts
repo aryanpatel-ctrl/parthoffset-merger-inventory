@@ -237,6 +237,27 @@ export class PoController {
     return ok('PO cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.cancel(ctx, id, body?.reason || ''); }));
   }
 
+  /** Revise a PO the supplier has: { reason } → a revision prepared on it (sent with send) */
+  @Post(':id/revise')
+  @RequirePermission('purchaseOrder_send')
+  async revise(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Revision prepared', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_send'); return this.pos.revise(ctx, id, body?.reason || ''); }));
+  }
+
+  /** The revision being prepared discarded: back to the version last sent */
+  @Post(':id/discard-revision')
+  @RequirePermission('purchaseOrder_update')
+  async discardRevision(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Revision discarded', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.discardRevision(ctx, id); }));
+  }
+
+  /** The versions sent to the supplier, oldest first (point in time) */
+  @Get(':id/versions')
+  @RequirePermission('purchaseOrder_read')
+  async versions(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('PO versions', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_read'); return this.pos.versions(ctx, id); }));
+  }
+
   /** Close short by hand (SAP delivery completed): { lines: [{ lineId, quantity (the line's unit) }], reason } */
   @Post(':id/short-close')
   @RequirePermission('purchaseOrder_update')

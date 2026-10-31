@@ -129,6 +129,7 @@ export class CompatPoController {
       cancelled: cancel ? { by: person(users, cancel.userId), at: cancel.at, reason: cancel.reason } : null,
       overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),
       messages,
+      versions: await this.pos.versions(ctx, po.id),
     };
     return oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
   }
@@ -452,13 +453,29 @@ export class CompatPoController {
   @RequirePermission('purchaseOrder_update')
   reject() { return notOnPlatform('PO approval is not on the platform: a PO is sent without an approval step'); }
 
+  /** Revise PO: { reason } → a revision prepared on the PO (the platform's revise; sent with Send to supplier) */
   @Post(':id/revise')
   @RequirePermission('purchaseOrder_send')
-  revise() { return notOnPlatform('Revising a sent PO is not on the platform yet: cancel it before goods are received and order again'); }
+  @HttpCode(200)
+  async revise(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_send');
+      return this.full(ctx, await inOldWords(current, () => this.pos.revise(ctx, current.id, typeof body?.reason === 'string' ? body.reason : '')));
+    });
+    return oldOk(`Revision ${po.revision} of ${po.poNumber} is a draft: change it, then send it to the supplier`, po);
+  }
 
+  /** Discard the revision being prepared: back to the version last sent */
   @Post(':id/discard-revision')
   @RequirePermission('purchaseOrder_update')
-  discardRevision() { return notOnPlatform('Revising a sent PO is not on the platform yet: there is no revision to discard'); }
+  @HttpCode(200)
+  async discardRevision(@Auth() who: Principal, @Param('id') id: string) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      return this.full(ctx, await inOldWords(current, () => this.pos.discardRevision(ctx, current.id)));
+    });
+    return oldOk(`Revision discarded: ${po.poNumber} is as last sent`, po);
+  }
 
   @Post(':id/reopen')
   @RequirePermission('purchaseOrder_send')

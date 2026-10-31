@@ -81,3 +81,31 @@ describe('PO short close and draft delete', () => {
     expect((await s.inT((ctx) => app.get(PoService).get(ctx, po.id))).status).toBe('cancelled');
   });
 });
+
+describe('PO revisions (point in time)', () => {
+  test('revise a sent PO with a reason, change it, send it: the supplier gets revision 1, version 0 stays as sent; a revision discarded goes back', async () => {
+    const { po } = await s.sentPo('local');
+    const pos = app.get(PoService);
+    const paper = po.lines[0];
+    const call = (path: string, body: object = {}) => http().post(`/admin/purchase-orders/${po.id}/${path}`).set(as('nita')).send(body);
+    expect((await call('revise', { reason: 'x' })).body.message).toBe('Give the reason for the revision (at least 5 characters)');
+    const opened = await call('revise', { reason: 'mill asks fewer sheets' });
+    expect(opened.body.data).toMatchObject({ status: 'sent', revision: 1, revisionOpen: true });
+    expect((await call('revise', { reason: 'again please' })).body.message).toMatch(/has revision 1 being prepared/);
+    await s.inT((ctx) => pos.update(ctx, po.id, { lines: [{ lineId: paper.id, quantity: 2500 }] }), 'nita');
+    await s.inT(async (ctx) => pos.send(ctx, po.id, 'manual', await s.who('nita')), 'nita');
+    const after = await s.inT((ctx) => pos.get(ctx, po.id));
+    expect(after).toMatchObject({ status: 'sent', revision: 1, revisionOpen: false, number: po.number ?? after.number });
+    const versions = (await http().get(`/admin/purchase-orders/${po.id}/versions`).set(as('nita'))).body.data;
+    expect(versions.map((v: { revision: number; lines: { quantity: number }[] }) => [v.revision, v.lines[0].quantity])).toEqual([[0, 3000], [1, 2500]]);
+    // Another revision, discarded: back to revision 1 as sent
+    await call('revise', { reason: 'rate check again' });
+    await s.inT((ctx) => pos.update(ctx, po.id, { lines: [{ lineId: paper.id, quantity: 2000 }] }), 'nita');
+    const back = await call('discard-revision');
+    expect(back.body.data).toMatchObject({ revision: 1, revisionOpen: false });
+    expect(back.body.data.lines[0].quantity).toBe(2500);
+    // A draft is edited, not revised
+    const draft = await s.sentPo('mumbai', { send: false });
+    expect((await http().post(`/admin/purchase-orders/${draft.po.id}/revise`).set(as('nita')).send({ reason: 'not yet sent' })).body.message).toMatch(/edit the draft instead/);
+  });
+});

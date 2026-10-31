@@ -435,6 +435,11 @@ export const purchaseOrders = pgTable('purchase_orders', {
   // A draft deleted (SAP deletion flag, S5a): kept, cancelled "Deleted while a draft", gone from the current screens
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   deletedBy: uuid('deleted_by'),
+  // Revisions of a sent PO (S5a, SAP: a changed PO output again): the revision number (0: as first sent), whether one
+  // is being prepared (the PO is edited; receiving goes on) and why; each version sent is kept in po_versions
+  revision: integer('revision').notNull().default(0),
+  revisionOpen: boolean('revision_open').notNull().default(false),
+  revisionReason: text('revision_reason'),
   onHold: boolean('on_hold').notNull().default(false),
   holdReason: text('hold_reason'),
   heldAt: timestamp('held_at', { withTimezone: true }),
@@ -489,4 +494,25 @@ export const poLines = pgTable('po_lines', {
   foreignKey({ name: 'po_lines_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }).onDelete('cascade'),
   foreignKey({ name: 'po_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'po_lines_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+]);
+
+/**
+ * Each version of a PO as it was sent to the supplier (S5a, point in time): the first send is revision 0, every
+ * revision sent adds one. Its head (terms, delivery, charges, money) and lines (item, quantity, unit, rate, GST,
+ * amounts) as they were then; a revision discarded goes back to the last one
+ */
+export const poVersions = pgTable('po_versions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  poId: uuid('po_id').notNull(),
+  revision: integer('revision').notNull(),
+  reason: text('reason'),
+  head: jsonb('head').notNull(),
+  lines: jsonb('lines').notNull(),
+  sentVia: text('sent_via'),
+  sentBy: uuid('sent_by'),
+  sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('po_versions_po_revision').on(t.tenantId, t.poId, t.revision),
+  foreignKey({ name: 'po_versions_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }),
 ]);
