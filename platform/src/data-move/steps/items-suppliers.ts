@@ -234,6 +234,19 @@ export const itemsStep: Step = {
   },
 };
 
+/**
+ * The platform supplier of a current-app Vendor (rule suppliers.vendors): the supplier with the same GSTIN when there
+ * is one (it has the tooling role too), else the vendor's own supplier row. Null (and a stop) for a vendor not there.
+ */
+export const supplierOfVendor = (m: Move, vendorId: unknown, what: string): string | null => {
+  const v = m.src.byId('vendors', vendorId);
+  if (!v) { m.problems.stop('reference.dangling', `${what} names vendor ${String(vendorId)}, which the current app does not have`); return null; }
+  let gstin: string | null = null;
+  try { gstin = text(v.gstNo) ? normaliseGstin(String(v.gstNo)) : null; } catch { gstin = null; }
+  const same = gstin ? m.src.all('suppliers').find((s) => { try { return text(s.gstNo) && normaliseGstin(String(s.gstNo)) === gstin; } catch { return false; } }) : undefined;
+  return same ? m.id('suppliers', same._id) : m.id('vendors', v._id);
+};
+
 const placeName = (v: unknown): string | null => (v && typeof v === 'object' ? text((v as Doc).name) : text(v));
 const PHONE = /^\+?[0-9][0-9 -]{5,19}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
