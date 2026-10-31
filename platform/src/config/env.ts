@@ -16,6 +16,13 @@ const schema = z.object({
   TEST_MODE: z.enum(['true', 'false']).default('false'),
   // Business events are processed every second in the background; tests turn it off and process them on demand
   OUTBOX_POLL: z.enum(['true', 'false']).default('true'),
+  // The websites that may call this API from a browser (comma-separated origins: the current screens on another host
+  // or port, through the compatibility layer /compat/admin). Not set: no cross-origin calls are answered
+  CORS_ORIGINS: z.string().optional().transform((v, issue) => {
+    const list = [...new Set(String(v ?? '').split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean))];
+    for (const o of list) if (!/^https?:\/\/[^/\s]+$/.test(o)) issue.addIssue({ code: 'custom', message: `not an origin (scheme://host[:port]): ${o}` });
+    return list;
+  }),
 
   // ---- The outside world (src/integration): every adapter is off ("disabled") until it is set up
   // Where the public pages are (the links in emails and WhatsApp messages: https://erp.example.com)

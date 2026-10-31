@@ -34,10 +34,12 @@ const controllers = walk(SRC).flatMap((file) => {
   const visit = (node: ts.Node) => {
     if (ts.isClassDeclaration(node)) {
       const decorators = decoratorsOf(node, sf);
-      const controller = decorators.find((d) => d.startsWith('Controller('));
+      // A compat controller (src/compat/compat-http.ts) is a controller at /compat/admin/<its path>
+      const controller = decorators.find((d) => d.startsWith('Controller(') || d.startsWith('CompatController('));
       if (controller) {
         const rel = path.relative(SRC, file);
-        const at = `/${controller.replace(/^Controller\(|\)$/g, '').replace(/['"`]/g, '')}`;
+        const own = controller.replace(/^(Compat)?Controller\(|\)$/g, '').replace(/['"`]/g, '');
+        const at = controller.startsWith('Compat') ? `/compat/admin${own ? `/${own}` : ''}` : `/${own}`;
         const routes = node.members.filter(ts.isMethodDeclaration).flatMap((m) => {
           const ds = decoratorsOf(m, sf);
           const route = ds.find((d) => HTTP.test(d));
@@ -90,6 +92,9 @@ describe('who may call each route', () => {
       "Public() /api/public/supplier-quote Get(':company/:token')", "Public() /api/public/supplier-quote Post(':company/:token/decline')",
       "Public() /api/public/supplier-quote Post(':company/:token/extension-request')", "Public() /api/public/supplier-quote Post(':company/:token/quote')",
       "Public() /webhooks/whatsapp Get()", "Public() /webhooks/whatsapp Post()",
+      // The current screens' sign-in, on the platform's (src/compat)
+      "Public() /compat/admin/auth Post('first-time-change-password')", "Public() /compat/admin/auth Post('forgot-password')", "Public() /compat/admin/auth Post('login')",
+      "Public() /compat/admin/auth Post('refresh')", "Public() /compat/admin/auth Post('reset-password')",
     ].sort());
     // Every route of a public page, and of a webhook, is public
     expect(routes.filter((r) => (r.controller.startsWith('/api/public') || r.controller.startsWith('/webhooks')) && r.access[0] !== 'Public()').map(named)).toEqual([]);
@@ -104,6 +109,10 @@ describe('who may call each route', () => {
       "SignedIn() /admin/auth Post('change-password')", "SignedIn() /admin/auth Post('logout')", "SignedIn() /admin/auth Post('logout-everywhere')",
       "SignedIn() /admin/notification Get('unread-count')", "SignedIn() /admin/notification Get()", "SignedIn() /admin/notification Patch(':id/read')",
       "SignedIn() /admin/notification Patch('read-all')",
+      // The same through the current screens' paths (src/compat)
+      "SignedIn() /compat/admin/auth Get('currentUser')", "SignedIn() /compat/admin/auth Post('logout')",
+      "SignedIn() /compat/admin/notification Get()", "SignedIn() /compat/admin/notification Patch(':id/read')",
+      "SignedIn() /compat/admin/notification Patch('read-all')",
     ].sort());
   });
 
