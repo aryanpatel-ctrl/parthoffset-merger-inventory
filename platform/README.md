@@ -326,7 +326,8 @@ document type's read right (any of them for an MR: its readers, approvers and bu
 readers and reviewers; a process step: its kind's), 403 without it anywhere. The new ones, under the routes of their
 documents: material requisitions, RFQs, quotation reviews, POs, GRNs (inQc=true: the Quality Check list), purchase
 returns, debit notes, stock adjustments and stock counts, each with the current app's list buttons' words for its
-statuses (the MR's submitted / rejected with a line waiting, the RFQ's awaiting / quotes_in, the review's
+statuses (the MR's submitted / rejected with a line waiting, and its Review queue's tabs as reviewStatus: pending,
+in_process, approved, rejected, ended; the RFQ's awaiting / quotes_in, the review's
 pending_review / selected / returned, the PO's on_hold / overdue / received, the GRN's posted / retest, the return's
 not_sent / replacement / debit_note, the debit note's unsettled …), supplier / item / MR / RFQ / PO / GRN ids, plant
 and company. Every list, these and the order flow's (orders, SOBs, ArtWorks, Job Sheets, Job Cards, process steps),

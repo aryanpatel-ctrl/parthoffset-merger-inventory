@@ -55,8 +55,9 @@ export class MrController {
 
   /**
    * The MR list (the current app's MR list and Review queue): ?q (number, remarks, purpose, job, item), status (one or
-   * several; its buttons' words: draft, submitted, approved, fulfilled, rejected, closed, cancelled), fromDate / toDate
-   * (made on), mrType, itemId, jobDocId (jobCardId), plantId, companyId, page, limit
+   * several; its buttons' words: draft, submitted, approved, fulfilled, rejected, closed, cancelled), reviewStatus (the
+   * Review queue's tabs: pending, in_process, approved, rejected, ended, all), fromDate / toDate (made on), mrType,
+   * itemId, jobDocId (jobCardId), plantId, companyId, page, limit
    */
   @Get()
   @RequirePermission(MR_READERS)

@@ -157,6 +157,18 @@ describe('MRs', () => {
     expect(await numbers(L, 'meena')).toEqual(all);
     expect(await numbers(L, 'nita')).toEqual(all);
 
+    // The Review queue's tabs: approved with a rejection waiting is in process; a submitted one nothing decided on is pending
+    const waiting = await advance([{ itemId: s.t.ink, quantity: 3 }]);
+    await s.inT((ctx) => mrs().submit(ctx, waiting.id), 'ravi');
+    expect(await numbers(`${L}?reviewStatus=pending`, 'meena')).toEqual([waiting.number]);
+    expect(await numbers(`${L}?status=submitted`, 'meena')).toEqual([waiting.number]);
+    expect(await numbers(`${L}?reviewStatus=in_process`, 'meena')).toEqual([part.number]);
+    expect(await numbers(`${L}?reviewStatus=approved`, 'meena')).toEqual([job.number]);
+    expect(await numbers(`${L}?reviewStatus=rejected,ended`, 'meena')).toEqual([]);
+    // A draft cancelled before it was submitted never came to review
+    expect(await numbers(`${L}?reviewStatus=all`, 'meena')).toEqual([job.number, part.number, waiting.number].sort());
+    expect(await refused(`${L}?reviewStatus=later`, 'meena')).toEqual([422, 'The review tab is pending, in_process, approved, rejected, ended, all ("later")']);
+
     // The export: the list's rows for the same query
     const out = await expectExportMatchesList(http, L, as('ravi'), 'materialRequisition');
     expect(out.cells.find((c) => c[0] === part.number)).toEqual([part.number, null, null, null, 2, 'Partly Rejected', new Date(`${inDays(9)}T00:00:00Z`)]);
@@ -381,6 +393,7 @@ describe('stock adjustments and counts', () => {
     expect(await numbers(C, 'store')).toEqual([october.number, started.number, dropped.number].sort());
     expect(await numbers(`${C}?status=in_progress`, 'store')).toEqual([started.number]);
     expect(await numbers(`${C}?status=cancelled`, 'store')).toEqual([dropped.number]);
+    expect(await numbers(`${C}?status=completed`, 'store')).toEqual([]);
     expect(await numbers(`${C}?countType=cycle`, 'store')).toEqual([october.number]);
     expect(await numbers(`${C}?toDate=${inDays(-1)}`, 'store')).toEqual([dropped.number]);
     expect(await numbers(`${C}?q=october`, 'store')).toEqual([october.number]);

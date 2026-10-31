@@ -11,6 +11,7 @@ import { codesOf, dateRangeOf, filterDateOf, flagOf, idsOf, searchOf, statusesOf
 import { EXPORT_PAGING, pagingOf } from '../../src/common/paging';
 import { exportColumnsOf } from '../../src/integration/excel/list-export';
 import { XLSX_MAX_ROWS } from '../../src/integration/excel/xlsx';
+import { COUNT_STATUS_WORDS, MR_STATUS_WORDS, PO_STATUS_WORDS, RETURN_STATUS_WORDS } from '../../src/modules/inventory/inventory-lists.service';
 import { displayStatus, EXPORT_SHEETS } from '../../src/modules/reports/domain/export-columns';
 import { activeGroupsOf, matchesSearch, orderPendingOf, pendingDisplayOf, pendingGroupsOf, stillToPlanOf } from '../../src/modules/reports/domain/pending-rules';
 import { daysCounted, paperSpecOf, stageOf, stageOfInput, stagesOf, stepTrackOf, timingOf, Trail } from '../../src/modules/reports/domain/progress-rules';
@@ -178,6 +179,11 @@ describe('the list buttons\' words and the exports', () => {
 
   test('a word for several statuses; a view that is a condition of its own; codes, flags and search words checked', () => {
     expect(statusesOf('received, partly_received', { received: ['received', 'closed'], partly_received: 'partially_received' })).toEqual(['received', 'closed', 'partially_received']);
+    // The inventory lists' words: a count is completed, the PO list's Received, the return's Not sent, the MR's Partly fulfilled
+    expect(statusesOf('completed,deleted', COUNT_STATUS_WORDS)).toEqual(['completed', 'cancelled']);
+    expect(statusesOf('sent_to_vendor,received', PO_STATUS_WORDS)).toEqual(['sent', 'received']);
+    expect(statusesOf('not_sent,submitted,credit_received', RETURN_STATUS_WORDS)).toEqual(['draft', 'closed']);
+    expect(statusesOf('partially_fulfilled', MR_STATUS_WORDS)).toEqual(['approved']);
     const status = sql.raw('d.status');
     expect(statusWhere(status, null)).toBeUndefined();
     expect(text(statusWhere(status, ['draft']))).toEqual({ sql: 'd.status = $1', params: ['draft'] });

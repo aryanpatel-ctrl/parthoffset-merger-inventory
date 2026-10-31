@@ -15,7 +15,7 @@ import { MR_TYPES } from './domain/mr-rules';
 
 /** What every inventory list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
-export type MrListQuery = Base & { mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string };
+export type MrListQuery = Base & { mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string };
 export type RfqListQuery = Base & { supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
 export type ReviewListQuery = Base & { rfqId?: string; supplierId?: string; mrId?: string };
 export type PoListQuery = Base & { supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
@@ -42,6 +42,10 @@ export const RETURN_STATUS_WORDS: StatusAliases = {
   debit_note: 'debit_note_raised', replacement_received: 'closed', credit_received: 'closed',
 };
 export const DEBIT_NOTE_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, unsettled: 'raised', draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'raised' };
+/** A stock count is completed (not the report tabs' complete) */
+export const COUNT_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, complete: 'completed', completed: 'completed', done: 'completed' };
+/** The current app's Review queue tabs (Inventory › Review, ?reviewStatus=), each MR in one of them; drafts never in it */
+export const MR_REVIEW_TABS = ['pending', 'in_process', 'approved', 'rejected', 'ended', 'all'] as const;
 
 /** How a PO was made, as the current PO list's "RFQ / Source" column says it without an RFQ (poSource.js) */
 const PO_SOURCE_SHORT: Record<string, string> = {
@@ -64,7 +68,10 @@ const num = (v: SQL) => sql<number>`(${v})::float8`;
  */
 @Injectable()
 export class InventoryListsService {
-  /** Material requisitions: made on (fromDate / toDate), status (the MR list's buttons), type, item, job, plant */
+  /**
+   * Material requisitions: made on (fromDate / toDate), status (the MR list's buttons), reviewStatus (the Review
+   * queue's tabs), type, item, job, plant
+   */
   async mrs(ctx: Ctx, query: MrListQuery, scope: ReportScope, paging: Paging) {
     const mr = materialRequisitions;
     const q = searchOf(query.q);
@@ -73,8 +80,25 @@ export class InventoryListsService {
     // A rejected line the requester has not accepted yet: the MR is under Rejected ("Partly rejected") until then
     const rejectedOpen = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.decision = 'rejected' and l.rejection_accepted_at is null)`;
     const status = documents.status;
+    // The Review queue (the current app's REVIEW_SCOPES): pending: nothing decided yet; in process: some lines decided,
+    // or approved with a line held or a rejection the requester has not accepted; approved: every line done; rejected;
+    // ended: closed, or cancelled once submitted
+    const decided = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.decision <> 'pending')`;
+    const unfinished = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and (l.decision in ('held', 'pending') or (l.decision = 'rejected' and l.rejection_accepted_at is null)))`;
+    const waitingReview = inArray(status, ['pending_approval', 'under_review']);
+    const approvedOnce = inArray(status, ['approved', 'fulfilled']);
+    const review: Record<string, SQL | undefined> = {
+      pending: and(waitingReview, not(decided)),
+      in_process: or(and(waitingReview, decided), and(approvedOnce, unfinished)),
+      approved: and(approvedOnce, not(unfinished)),
+      rejected: eq(status, 'rejected'),
+      ended: or(eq(status, 'closed'), and(eq(status, 'cancelled'), sql`${mr.submittedAt} is not null`)),
+    };
+    review.all = or(...Object.values(review));
+    const tabs = codesOf(query.reviewStatus, MR_REVIEW_TABS, 'The review tab');
     const where = and(
       inScope(scope, mr.companyId, mr.plantId),
+      tabs.length ? or(...tabs.map((tab) => review[tab])) : undefined,
       statusWhere(status, statusesOf(query.status, MR_STATUS_WORDS), {
         submitted: and(inArray(status, ['pending_approval', 'under_review']), not(rejectedOpen)),
         approved: and(eq(status, 'approved'), not(rejectedOpen)),
@@ -369,7 +393,7 @@ export class InventoryListsService {
     const q = searchOf(query.q);
     const where = and(
       inScope(scope, sc.companyId, sc.plantId),
-      statusWhere(documents.status, statusesOf(query.status)),
+      statusWhere(documents.status, statusesOf(query.status, COUNT_STATUS_WORDS)),
       oneOf(sc.countType, codesOf(query.countType, Object.keys(COUNT_TYPES), 'The count type')),
       oneOf(sc.plantId, idsOf(query.plantId, 'plant')),
       oneOf(sc.companyId, idsOf(query.companyId, 'company')),
