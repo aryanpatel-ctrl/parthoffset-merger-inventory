@@ -50,7 +50,8 @@ export const run = async (t) => {
   t.fact('debitNote', {
     answer: answer(debited), return: await returnFacts(t, d2.pr), debitNote: dn, reorder: await reorderFacts(t, d2.pr, mr), ...(await figures()), mrPaper: await mrPaperFacts(t, mr),
   });
-  t.check('the debit note is for the rejected goods at the receipt rate', dn ? [dn.taxable, dn.gst, dn.total] : null, [800, 96, 896]);
+  // With the PO's freight on those goods as its own line (owner decision 2026-10-31): 0.4 of the 4 Ream's 400 = 40, GST 0%
+  t.check('the debit note is for the rejected goods at the receipt rate', dn ? [dn.taxable, dn.gst, dn.total] : null, [840, 96, 936]);
 
   // Delivery 3: 0.8 Ream, all good: 0.4 completes the order, 0.4 replaces return 1
   await delivery(t, m, po, 0.8, 0.8, 0, 'MILL-B3');

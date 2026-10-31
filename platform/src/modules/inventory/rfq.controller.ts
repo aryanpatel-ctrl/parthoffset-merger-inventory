@@ -14,6 +14,12 @@ import { QuotationReviewService } from './quotation-review.service';
 import { QuoteInput, RfqInput, RfqService } from './rfq.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
 
+/**
+ * Who sees an MR line's earlier quotes: any of these, as the current app's GET /material-requisition/:id/shortfall-
+ * sourcing (vendorRFQ_read, vendorRFQ_create, purchaseOrder_create): the buyers, not every MR reader
+ */
+export const EARLIER_QUOTE_READERS = ['rfq_read', 'rfq_create', 'purchaseOrder_create'];
+
 /** RFQs: make from MR lines, send (a quote link per supplier), suppliers, quotes, the comparison, send for quotation review, cancel */
 @Controller('admin/rfqs')
 export class RfqController {
@@ -60,9 +66,12 @@ export class RfqController {
     await sendListExport(res, 'rfq', page.data);
   }
 
-  /** An MR line's earlier quotes that still hold, for buying it again (e.g. after its PO was cancelled) */
+  /**
+   * An MR line's earlier quotes that still hold, for buying it again without a new RFQ (after its PO was cancelled, a
+   * re-order after a debit note, an order increase): POST /admin/purchase-orders/from-earlier-quote makes the PO
+   */
   @Get('earlier-quotes/:mrLineId')
-  @RequirePermission('rfq_read')
+  @RequirePermission(EARLIER_QUOTE_READERS)
   async earlierQuotes(@Auth() who: Principal, @Param('mrLineId', ParseUUIDPipe) mrLineId: string) {
     return ok('Earlier quotes', await this.run(who, (ctx) => this.rfqs.earlierQuotes(ctx, mrLineId, who)));
   }

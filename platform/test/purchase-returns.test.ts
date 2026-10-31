@@ -11,12 +11,14 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { DocumentService } from '../src/core/documents/documents.service';
-import { DebitNoteService } from '../src/modules/inventory/debit-note.service';
+import { AuditService } from '../src/core/audit/audit.service';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { CHARGES_GST, CHARGES_LINE, DebitNoteService } from '../src/modules/inventory/debit-note.service';
 import { ReviewLineInput } from '../src/modules/inventory/domain/return-rules';
 import { GrnInput, GrnService, QcInput } from '../src/modules/inventory/grn.service';
 import { MrService } from '../src/modules/inventory/mr.service';
 import { PoService } from '../src/modules/inventory/po.service';
-import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
+import { DecisionInput, PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
@@ -58,7 +60,8 @@ const review = (id: string, input: { lines?: ReviewLineInput[]; note?: string },
 const retest = (id: string, input: { lines?: { lineId: string; passed?: number; failed?: number }[]; note?: string }, by = 'qadir') => s.inT(async (ctx) => returns().retestResult(ctx, await s.who(by), id, input), by);
 /** Recorded as sent by hand (the emails: mailer.test.ts) */
 const send = (id: string) => s.inT(async (ctx) => returns().send(ctx, await s.who('mohan'), id, { via: 'manual' }), 'mohan');
-const decide = (id: string, decision: string, extra: { promisedDate?: string; remarks?: string } = {}) => s.inT(async (ctx) => returns().decide(ctx, await s.who('mohan'), id, { decision, ...extra }), 'mohan');
+const decide = (id: string, decision: string, extra: Omit<DecisionInput, 'decision'> = {}) => s.inT(async (ctx) => returns().decide(ctx, await s.who('mohan'), id, { decision, ...extra }), 'mohan');
+const debitNote = (id: string) => s.inT((ctx) => app.get(DebitNoteService).get(ctx, id));
 const dispatch = (id: string, input = {}) => s.inT(async (ctx) => returns().dispatch(ctx, await s.who('mohan'), id, input), 'mohan');
 const poOf = (id: string) => s.inT((ctx) => app.get(PoService).get(ctx, id));
 const balances = (itemId: string) => s.inT(async (ctx) => (await ledger().balances(ctx, { itemId })).map((b) => [b.location, b.batch, b.stockType, b.quantity, b.value]));
@@ -134,9 +137,13 @@ describe('the supplier\'s decision', () => {
     const d = await decide(pr.id, 'debit_note', { remarks: 'agreed on the phone with Mr Shah' });
     expect(d.purchaseReturn).toMatchObject({ status: 'debit_note_raised', decision: 'debit_note', debitNoteNumber: expect.stringMatching(/^DN-\d{4}-0001$/), lines: [{ debited: 300, owed: 0 }] });
     const dn = await s.inT((ctx) => app.get(DebitNoteService).get(ctx, d.debitNote?.id as string));
-    // 300 sheets at 8.74 = 2622, CGST + SGST 6% each (same state, as the PO); the supplier as on the day
-    expect(dn).toMatchObject({ status: 'raised', taxableAmount: 2622, cgstAmount: 157.32, sgstAmount: 157.32, igstAmount: 0, totalAmount: 2936.64, supplierSnapshot: { name: 'Gujarat Board House' } });
-    expect(dn.lines.map((l) => [l.quantity, l.uom, l.unitValue, l.taxableAmount, l.amount])).toEqual([[300, 'Sheets', 8.74, 2622, 2936.64]]);
+    // 300 sheets at 8.74 = 2622, CGST + SGST 6% each (same state, as the PO); the supplier as on the day. With them
+    // the PO's freight that belongs to them, as its landed cost shares it: of the 500, the paper's 26,220 of the
+    // 30,020 taxable, for 300 of its 3000 sheets = 43.67, its own line at GST 0% (the setting's default)
+    expect(dn).toMatchObject({ status: 'raised', taxableAmount: 2665.67, goodsAmount: 2622, chargesAmount: 43.67, chargesLeftOut: null, cgstAmount: 157.32, sgstAmount: 157.32, igstAmount: 0, totalAmount: 2980.31, supplierSnapshot: { name: 'Gujarat Board House' } });
+    expect(dn.lines.map((l) => [l.kind, l.itemName, l.quantity, l.uom, l.unitValue, l.taxableAmount, l.gstPercent, l.amount])).toEqual([
+      ['goods', pr.lines[0].itemName, 300, 'Sheets', 8.74, 2622, 12, 2936.64], ['charges', CHARGES_LINE, 1, null, 43.67, 43.67, 0, 43.67],
+    ]);
     // The PO stops waiting for the 300: closed short (ordered quantity as it was); the PO has everything now
     const p = await poOf(po.id);
     expect([p.status, p.lines[0].quantityStock, p.lines[0].receivedStock, p.lines[0].closedShortStock, p.lines[0].status]).toEqual(['received', 3000, 2700, 300, 'closed_short']);
@@ -194,8 +201,8 @@ describe('the supplier\'s decision', () => {
     expect(await refusal(split([], 'debit_note'))).toBe('Give the decision for the whole return or per line, not both');
     const d = await split([{ lineId, replacement: 200, debitNote: 100 }]);
     expect(d.purchaseReturn).toMatchObject({ status: 'replacement_pending', decision: 'mixed', debitNoteStatus: 'raised', lines: [{ debited: 100, owed: 200 }] });
-    // 100 sheets at 8.74 = 874, CGST + SGST 6% each
-    expect(await s.inT((ctx) => app.get(DebitNoteService).get(ctx, d.debitNote?.id as string))).toMatchObject({ taxableAmount: 874, cgstAmount: 52.44, sgstAmount: 52.44, totalAmount: 978.88 });
+    // 100 sheets at 8.74 = 874, CGST + SGST 6% each; the freight on those 100 sheets (a third of the 43.67) on top
+    expect(await s.inT((ctx) => app.get(DebitNoteService).get(ctx, d.debitNote?.id as string))).toMatchObject({ taxableAmount: 888.56, goodsAmount: 874, chargesAmount: 14.56, cgstAmount: 52.44, sgstAmount: 52.44, totalAmount: 993.44 });
     // The PO: 100 closed short, 200 still open for the replacement; the re-order MR buys the 100
     expect((await poOf(po.id)).lines[0]).toMatchObject({ receivedStock: 2700, closedShortStock: 100, status: 'partially_received' });
     expect((await s.inT((ctx) => mrs().get(ctx, d.reorderMrs[0].id))).lines.map((l) => [l.quantity, l.parentLineId])).toEqual([[100, mr.lines[0].id]]);
@@ -308,7 +315,7 @@ describe('the supplier\'s decision', () => {
     expect((await http().get(`/admin/debit-notes/${dnId}`).set(as('sunil'))).body.message).toBe('You do not have the right to do this (debitNote_read)');
     expect((await http().post(`/admin/debit-notes/${dnId}/settle`).set(as('qadir')).send({})).body.message).toBe('You do not have the right to do this (debitNote_settle)');
     const seen = await http().get(`/admin/debit-notes/${dnId}`).set(as('mohan'));
-    expect([seen.status, seen.body.data.status, seen.body.data.totalAmount]).toEqual([200, 'raised', 2936.64]);
+    expect([seen.status, seen.body.data.status, seen.body.data.totalAmount, seen.body.data.chargesAmount]).toEqual([200, 'raised', 2980.31, 43.67]);
   });
 
   test('two managers record the decision at once: one wins, the other is told', async () => {
@@ -320,5 +327,74 @@ describe('the supplier\'s decision', () => {
     const lost = both.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     expect(lost.reason.message).toBe(`${pr.number} already has the supplier's decision (${after.decision?.replace('_', ' ')})`);
     expect((await owner.query(`select count(*)::int as n from debit_notes`)).rows[0].n).toBe(after.decision === 'debit_note' ? 1 : 0);
+  });
+});
+
+describe('the PO\'s freight and charges on rejected goods, in the debit note (owner decision 2026-10-31)', () => {
+  test('partial rejection: shown before the decision (the PO\'s charges on what is owed), then its own debit note line; the GST % from the setting', async () => {
+    const { pr } = await rejected();
+    // Before the decision the return page shows what the line would be: 43.67 of the PO's 500 (the setting's GST %)
+    const page = await http().get(`/admin/purchase-returns/${pr.id}`).set(as('mohan'));
+    expect(page.body.data.debitNoteCharges).toEqual({ amount: 43.67, gstPercent: 0, poCharges: 500 });
+    await send(pr.id);
+    // The setting gives the line its GST % (the current app's debit_note_recovered_charges_gst_percent)
+    await s.inT((ctx) => app.get(SettingsService).set(ctx, CHARGES_GST, 18, { companyId: s.t.companyId }));
+    const d = await decide(pr.id, 'debit_note');
+    const dn = await debitNote(d.debitNote?.id as string);
+    // CGST + SGST: 6% each of 2622 and 9% each of 43.67, summed and rounded once (157.32 + 3.9303 = 161.25)
+    expect(dn).toMatchObject({ taxableAmount: 2665.67, chargesAmount: 43.67, cgstAmount: 161.25, sgstAmount: 161.25, totalAmount: 2988.17 });
+    expect(dn.lines[1]).toMatchObject({ kind: 'charges', itemName: CHARGES_LINE, returnLineId: null, poLineId: null, itemId: null, gstPercent: 18, taxableAmount: 43.67, cgstAmount: 3.93, sgstAmount: 3.93, amount: 51.53 });
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
+  test('full rejection: every line of the PO rejected and debited carries all of its charges, to the paisa', async () => {
+    const { po } = await s.sentPo('local');
+    const done = await receive(po.id, { lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, ([paper, ink]) => [
+      { lineId: paper.id, rejected: 3000, reason: 'gsm_not_matching' }, { lineId: ink.id, rejected: 5, reason: 'wrong_shade' },
+    ]);
+    const pr = await get(done.purchaseReturnId as string);
+    expect((await http().get(`/admin/purchase-returns/${pr.id}`).set(as('mohan'))).body.data.debitNoteCharges.amount).toBe(500);
+    await send(pr.id);
+    const d = await decide(pr.id, 'debit_note');
+    const dn = await debitNote(d.debitNote?.id as string);
+    // 26,220 + 3,800 of goods, the whole 500 of freight; GST on the goods only (12% and 18%, halves each)
+    expect(dn).toMatchObject({ goodsAmount: 30020, chargesAmount: 500, taxableAmount: 30520, cgstAmount: 1915.2, sgstAmount: 1915.2, totalAmount: 34350.4 });
+    expect(dn.lines.map((l) => [l.kind, l.quantity, l.taxableAmount])).toEqual([['goods', 3000, 26220], ['goods', 5, 3800], ['charges', 1, 500]]);
+    expect(po.totalAmount).toBe(dn.totalAmount);
+  });
+
+  test('a PO without charges: no charges line, and nothing to leave out', async () => {
+    const { po } = await s.sentPo('mumbai');
+    const done = await receive(po.id, { lines: [{ poLineId: po.lines[0].id, quantity: 6 }] }, ([l]) => [{ lineId: l.id, accepted: 2500, rejected: 500, reason: 'wrong_shade' }]);
+    const pr = await get(done.purchaseReturnId as string);
+    expect((await http().get(`/admin/purchase-returns/${pr.id}`).set(as('mohan'))).body.data.debitNoteCharges).toEqual({ amount: 0, gstPercent: 0, poCharges: 0 });
+    await send(pr.id);
+    expect(await refusal(decide(pr.id, 'debit_note', { leaveOutCharges: true, leaveOutReason: 'nothing was charged' })))
+      .toBe(`${po.number} has no freight, packing or other charges on these goods: there is nothing to leave out`);
+    const d = await decide(pr.id, 'debit_note');
+    const dn = await debitNote(d.debitNote?.id as string);
+    // 500 sheets at 9 = 4500, IGST 12% (Maharashtra), goods only
+    expect(dn).toMatchObject({ taxableAmount: 4500, goodsAmount: 4500, chargesAmount: 0, chargesLeftOut: null, igstAmount: 540, totalAmount: 5040 });
+    expect(dn.lines.map((l) => l.kind)).toEqual(['goods']);
+  });
+
+  test('left out with a reason by whoever raises it: no charges line, the reason and the amount kept, in its change documents', async () => {
+    const { pr } = await rejected();
+    await send(pr.id);
+    expect(await refusal(decide(pr.id, 'debit_note', { leaveOutCharges: true }))).toBe('Give the reason to leave the freight and charges out of the debit note (at least 5 characters)');
+    expect(await refusal(decide(pr.id, 'debit_note', { leaveOutCharges: true, leaveOutReason: 'ok' }))).toBe('Give the reason to leave the freight and charges out of the debit note (at least 5 characters)');
+    expect(await refusal(decide(pr.id, 'debit_note', { leaveOutReason: 'freight was free' }))).toBe('A reason to leave the freight and charges out is given only with leaveOutCharges: true');
+    expect(await refusal(decide(pr.id, 'replacement', { promisedDate: inDays(5), leaveOutCharges: true, leaveOutReason: 'freight was free' })))
+      .toBe(`Only a debit note carries the freight and charges: ${pr.number} raises none, so there is nothing to leave out`);
+    // Over HTTP, by the manager who records the supplier's decision
+    const res = await http().post(`/admin/purchase-returns/${pr.id}/decision`).set(as('mohan')).send({ decision: 'debit_note', leaveOutCharges: true, leaveOutReason: 'the supplier paid the freight both ways' });
+    expect([res.status, res.body.data.purchaseReturn.status]).toEqual([201, 'debit_note_raised']);
+    const dn = await debitNote(res.body.data.debitNote.id);
+    expect(dn).toMatchObject({ taxableAmount: 2622, chargesAmount: 0, chargesLeftOut: { reason: 'the supplier paid the freight both ways', amount: 43.67 }, totalAmount: 2936.64 });
+    expect(dn.lines.map((l) => l.kind)).toEqual(['goods']);
+    const history = await s.inT((ctx) => app.get(AuditService).history(ctx, dn.id));
+    expect(history.filter((h) => h.action === 'update').map((h) => [h.changes, h.reason])).toEqual([
+      [[{ field: 'freight and charges on rejected goods', from: 43.67, to: 'left out' }], 'the supplier paid the freight both ways'],
+    ]);
   });
 });

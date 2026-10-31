@@ -166,11 +166,9 @@ export class QuotationReviewService {
     const doc = await this.docs.get(ctx, reviewId);
     const [h] = await ctx.tx.select().from(quotationReviews).where(eq(quotationReviews.id, reviewId)).limit(1);
     if (!h) throw new DomainError('Quotation review not found', 404);
-    // In the RFQ's line order (then supplier): the POs made from the review take their lines in this order
-    const awards = (await ctx.tx.select({ award: reviewAwards }).from(reviewAwards)
-      .innerJoin(rfqLines, eq(rfqLines.id, reviewAwards.rfqLineId))
-      .where(eq(reviewAwards.reviewId, reviewId))
-      .orderBy(asc(rfqLines.lineNo), asc(reviewAwards.supplierId))).map((r) => r.award);
+    // In the RFQ's line order (the rows themselves come in no fixed order): a PO made from them numbers its lines so
+    const awards = (await ctx.tx.select({ a: reviewAwards }).from(reviewAwards).innerJoin(rfqLines, eq(rfqLines.id, reviewAwards.rfqLineId))
+      .where(eq(reviewAwards.reviewId, reviewId)).orderBy(asc(rfqLines.lineNo), asc(reviewAwards.awardedAt), asc(reviewAwards.id))).map((r) => r.a);
     const earlier = await ctx.tx.select().from(quotationReviewVersions).where(eq(quotationReviewVersions.reviewId, reviewId)).orderBy(asc(quotationReviewVersions.version));
     return {
       id: h.id, number: doc.label, status: doc.status, version: h.version, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentAt: h.createdAt, sentForPoAt: h.sentForPoAt,

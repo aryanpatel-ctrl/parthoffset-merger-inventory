@@ -8,6 +8,7 @@ import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashb
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
 import { MR_READERS } from '../../src/modules/inventory/mr.controller';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
+import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from '../../src/modules/masters/domain/production-masters';
 import { OPTION_READ_RIGHTS, PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
 import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
@@ -65,6 +66,8 @@ const DERIVED: Record<string, string[]> = {
   'modules/inventory/reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   // The MR and quotation review lists (and their exports): any one of their document type's read rights
   'modules/inventory/mr.controller.ts: MR_READERS': MR_READERS,
+  // An MR line's earlier quotes: any one of the buyers' rights, as the current app
+  'modules/inventory/rfq.controller.ts: EARLIER_QUOTE_READERS': EARLIER_QUOTE_READERS,
   // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the
   // rights a report passes for its plant scope (the ones its route names), and comparing two people's grants
   'modules/auth/auth.guard.ts: p': [],

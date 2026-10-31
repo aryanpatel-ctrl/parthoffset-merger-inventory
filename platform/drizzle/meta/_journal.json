@@ -372,6 +372,13 @@
       "when": 1793423157874,
       "tag": "0052_whatsapp_delivery_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1793434245357,
+      "tag": "0053_procure_earlier_quote_debit_charges",
+      "breakpoints": true
     }
   ]
 }

@@ -10,9 +10,9 @@ import { Auth, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../reports/report-scope';
 import { DebitNoteListQuery, GrnListQuery, InventoryListsService, ReturnListQuery } from './inventory-lists.service';
 import { DebitNoteService } from './debit-note.service';
-import { ReviewLineInput, SettlementLineInput } from './domain/return-rules';
+import { ReviewLineInput } from './domain/return-rules';
 import { GrnInput, GrnService, QcInput } from './grn.service';
-import { PurchaseReturnService } from './purchase-return.service';
+import { DecisionInput, PurchaseReturnService } from './purchase-return.service';
 
 const run = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
 
@@ -122,7 +122,8 @@ export class PurchaseReturnController {
     return ok('Purchase return', await run(this.db, who, async (ctx) => {
       const pr = await this.returns.get(ctx, id);
       assertCan(who, 'purchaseReturn_read', { companyId: pr.companyId, plantId: pr.plantId }, 'see this purchase return');
-      return pr;
+      // What a debit note raised now would carry for the PO's freight and charges (the decision may leave it out)
+      return { ...pr, debitNoteCharges: await this.returns.debitNoteCharges(ctx, id) };
     }));
   }
 
@@ -168,7 +169,7 @@ export class PurchaseReturnController {
 
   @Post(':id/decision')
   @RequirePermission('purchaseReturn_resolve')
-  async decide(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { decision?: string; lines?: SettlementLineInput[]; promisedDate?: string; remarks?: string }) {
+  async decide(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: DecisionInput) {
     return ok('Decision recorded', await run(this.db, who, (ctx) => this.returns.decide(ctx, who, id, body || {})));
   }
 

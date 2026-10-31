@@ -155,7 +155,9 @@ export const debitNoteFacts = async (t, pr) => {
   if (!p.debitNoteId) return null;
   const dn = await t.api.ok.get(`/debit-notes/${p.debitNoteId}`);
   return {
-    status: dn.status === 'raised' ? 'accepted' : dn.status, lines: dn.lines.map((l) => ({ qty: reams(l.quantity), unit: 'Ream', rate: r2(l.unitValue * SHEETS_PER_REAM) })),
+    // The goods lines (the platform's "Freight and charges on rejected goods" line, owner decision 2026-10-31, is in
+    // the totals only)
+    status: dn.status === 'raised' ? 'accepted' : dn.status, lines: dn.lines.filter((l) => l.kind !== 'charges').map((l) => ({ qty: reams(l.quantity), unit: 'Ream', rate: r2(l.unitValue * SHEETS_PER_REAM) })),
     taxable: dn.taxableAmount, gst: r2(dn.cgstAmount + dn.sgstAmount + dn.igstAmount), total: dn.totalAmount,
   };
 };

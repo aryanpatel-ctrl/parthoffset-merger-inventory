@@ -115,7 +115,10 @@ export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
 export interface DebitNotePdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string; date: Date; supplier: Party; poNumber: string | null; returnNumber: string | null; settled: boolean; settlementReference: string | null;
-  lines: { itemName: string; quantity: number; uom: string; reason: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
+  /** A charges line (the PO's freight and other charges on the rejected goods) has no quantity */
+  lines: { itemName: string; quantity: number | null; uom: string | null; reason: string; unitValue: number; taxableAmount: number; gstPercent: number; amount: number }[];
+  /** Of the taxable amount, the charges line's */
+  chargesAmount: number;
   taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
 }
 
@@ -131,8 +134,12 @@ export const debitNotePdf = async (d: DebitNotePdfData): Promise<Buffer> => {
   w.table([
     { key: '#', w: 20 }, { key: 'Item', w: 180 }, { key: 'Rejected', w: 70, align: 'right' }, { key: 'Reason', w: 110 }, { key: 'Rate', w: 50, align: 'right' },
     { key: 'GST %', w: 34, align: 'right' }, { key: 'Value', w: w.width - 464, align: 'right' },
-  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, `${qty(l.quantity)} ${l.uom}`, l.reason, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
-  w.totals([['Value of goods', d.taxableAmount], ...gstRows(d)], ['Total', d.totalAmount]);
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.quantity === null ? '-' : `${qty(l.quantity)} ${l.uom ?? ''}`.trim(), l.reason, plain(l.unitValue), String(l.gstPercent), plain(l.taxableAmount)] })));
+  w.totals([
+    ['Value of goods', Math.round((d.taxableAmount - d.chargesAmount) * 100) / 100],
+    ...(d.chargesAmount > 0 ? [['Freight and charges', d.chargesAmount] as [string, number]] : []),
+    ...gstRows(d),
+  ], ['Total', d.totalAmount]);
   w.paragraph(`Amount in words: ${inWords(d.totalAmount)}`);
   w.y -= 8;
   w.notes([['Please note', `As agreed for return ${d.returnNumber ?? '-'}, we have raised this debit note. Please issue a matching credit note; we will adjust it against your next invoice or payment.`]]);

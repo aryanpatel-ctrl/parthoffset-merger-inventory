@@ -10,6 +10,7 @@ import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../reports/report-scope';
 import { InventoryListsService, PoListQuery, ReviewListQuery } from './inventory-lists.service';
+import { EarlierQuotePoInput, EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoService, PoUpdate } from './po.service';
 import { QR, QR_READERS, QuotationReviewService } from './quotation-review.service';
 
@@ -87,13 +88,14 @@ export class QuotationReviewController {
   }
 }
 
-/** Purchase orders: complete a draft, send, hold / resume, cancel, remind the supplier of an overdue delivery */
+/** Purchase orders: a draft from an earlier quote, complete a draft, send, hold / resume, cancel, remind the supplier of an overdue delivery */
 @Controller('admin/purchase-orders')
 export class PoController {
   constructor(
     private readonly db: DbService,
     private readonly pos: PoService,
     private readonly lists: InventoryListsService,
+    private readonly earlier: EarlierQuotePoService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -123,6 +125,16 @@ export class PoController {
   async export(@Auth() who: Principal, @Query() query: PoListQuery, @Res() res: Response) {
     const page = await readFor(this.db, who, (ctx) => this.lists.pos(ctx, query, scopeOfAny(who, ['purchaseOrder_read']), EXPORT_PAGING));
     await sendListExport(res, 'purchaseOrder', page.data);
+  }
+
+  /**
+   * A draft PO for what an MR line still needs, straight from one of its earlier quotes (GET /admin/rfqs/earlier-quotes/
+   * :mrLineId), without a new RFQ: { mrLineId, quoteId, quantity? (in the quote's unit; default all the line needs) }
+   */
+  @Post('from-earlier-quote')
+  @RequirePermission('purchaseOrder_create')
+  async fromEarlierQuote(@Auth() who: Principal, @Body() body: EarlierQuotePoInput) {
+    return ok('Draft PO created from the earlier quote. It gets its PO number when it is sent.', await this.run(who, (ctx) => this.earlier.create(ctx, who, body || {})));
   }
 
   @Get(':id')

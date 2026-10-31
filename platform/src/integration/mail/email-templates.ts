@@ -638,11 +638,15 @@ export const processStepDesignerAction = (x: Ctx, { step, vendorName, decision, 
 
 // ------------------------------------------------------------------ purchase returns (the current app's returnEmail.templates.js)
 
-export interface ReturnLine { itemName: string; quantity: number; uom: string; reason: string; rate: number; gstPercent: number; taxableAmount: number }
+/** A return or debit note line; a debit note's charges line (the PO's freight and charges on the goods) has no quantity */
+export interface ReturnLine { itemName: string; quantity: number | null; uom: string | null; reason: string; rate: number; gstPercent: number; taxableAmount: number }
 export interface DebitNoteFacts {
   number: string; date: Date | string; returnNumber: string; poNumber: string | null; supplier: SupplierParty; lines: ReturnLine[];
+  /** Of the taxable amount, the charges line's */
+  chargesAmount?: number;
   taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean; totalAmount: number;
 }
+const qtyOf = (l: ReturnLine) => (l.quantity === null ? '-' : `${qty(l.quantity)} ${l.uom ?? ''}`.trim());
 
 /** SUPPLIER (as the debit note has it) / RETURN FROM (us) */
 const returnParties = (c: L.Letterhead, supplier: SupplierParty) => L.parties(
@@ -655,14 +659,17 @@ const returnItems = (lines: ReturnLine[]) => L.table(
   lines.map((l, i) => [
     String(i + 1),
     `<span style="font-weight:500;">${esc(l.itemName)}</span><br><span style="font-size:12px;color:${L.COLORS.soft};">@ ${esc(inr(l.rate))} · GST ${esc(l.gstPercent)}%</span>`,
-    `<span style="font-weight:500;">${esc(`${qty(l.quantity)} ${l.uom}`)}</span>`,
+    `<span style="font-weight:500;">${esc(qtyOf(l))}</span>`,
     `<span style="color:${L.COLORS.red};">${esc(l.reason)}</span>`,
     `<span style="font-weight:600;">${esc(num(l.taxableAmount))}</span>`,
   ]),
 );
-const returnText = (lines: ReturnLine[]) => lines.map((l, n) => `${n + 1}. ${l.itemName}: ${qty(l.quantity)} ${l.uom} rejected (${l.reason}), value ${inr(l.taxableAmount)}`).join('\n');
-const returnTotals = (r: Pick<DebitNoteFacts, 'taxableAmount' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'isInterState' | 'totalAmount'>) => L.totals([
-  ['Value of goods', inr(r.taxableAmount)],
+const returnText = (lines: ReturnLine[]) => lines.map((l, n) => (l.quantity === null
+  ? `${n + 1}. ${l.itemName}: value ${inr(l.taxableAmount)}`
+  : `${n + 1}. ${l.itemName}: ${qtyOf(l)} rejected (${l.reason}), value ${inr(l.taxableAmount)}`)).join('\n');
+const returnTotals = (r: Pick<DebitNoteFacts, 'taxableAmount' | 'chargesAmount' | 'cgstAmount' | 'sgstAmount' | 'igstAmount' | 'isInterState' | 'totalAmount'>) => L.totals([
+  ['Value of goods', inr(Math.round((r.taxableAmount - (r.chargesAmount ?? 0)) * 100) / 100)],
+  ...((r.chargesAmount ?? 0) > 0 ? [['Freight and charges', inr(r.chargesAmount as number)] as [string, string]] : []),
   ...gstRows(r).map(([label, v]) => [label, inr(v)] as [string, string]),
 ], ['Total', inr(r.totalAmount)]);
 

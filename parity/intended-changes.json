@@ -299,9 +299,23 @@
   "expected": "replacement_pending"
  },
  {
+  "scenario": "inventory/08-purchase-return",
+  "fact": "debitNote",
+  "path": "debitNote.taxable",
+  "note": "the debit note carries the PO's freight and other charges on the rejected goods as its own line, \"Freight and charges on rejected goods\", shared by taxable value as the landed cost (owner decision 2026-10-31): 0.4 of the 4 Ream's 400 freight = 40 at GST 0%; the current app adds only the charges staff type in (its screen proposes the freight by quantity)",
+  "expected": 840
+ },
+ {
+  "scenario": "inventory/08-purchase-return",
+  "fact": "debitNote",
+  "path": "debitNote.total",
+  "note": "the debit note carries the PO's freight and other charges on the rejected goods as its own line, \"Freight and charges on rejected goods\", shared by taxable value as the landed cost (owner decision 2026-10-31): 0.4 of the 4 Ream's 400 freight = 40 at GST 0%; the current app adds only the charges staff type in (its screen proposes the freight by quantity)",
+  "expected": 936
+ },
+ {
   "scenario": "inventory/09-return-split-decision",
   "fact": "split",
-  "note": "the supplier's decision may be split per line, by quantity (owner decision): 0.6 Ream replaced, 0.4 Ream debited (the current app takes one decision for the whole return and refuses the split)",
+  "note": "the supplier's decision may be split per line, by quantity (owner decision): 0.6 Ream replaced, 0.4 Ream debited (the current app takes one decision for the whole return and refuses the split); its debit note with the PO's freight on the 0.4 Ream debited, its own line (owner decision 2026-10-31: 40 of the 400)",
   "expected": {
    "answer": {
     "refused": false
@@ -333,9 +347,9 @@
       "rate": 2000
      }
     ],
-    "taxable": 800,
+    "taxable": 840,
     "gst": 96,
-    "total": 896
+    "total": 936
    },
    "reorder": {
     "status": "pending_approval",

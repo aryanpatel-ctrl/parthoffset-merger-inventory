@@ -16,6 +16,7 @@ import { QT, RFQ, RfqService } from './rfq.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
+import { EarlierQuotePoService } from './earlier-quote-po.service';
 import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
 import { QR, QuotationReviewService } from './quotation-review.service';
@@ -29,7 +30,7 @@ import { StockAdjustmentController } from './stock-adjustment.controller';
 import { StockCountController } from './stock-count.controller';
 import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
 import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
-import { DebitNoteService, DN } from './debit-note.service';
+import { CHARGES_GST, DebitNoteService, DN } from './debit-note.service';
 import { GRN, GrnService } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 import { InventoryListsService } from './inventory-lists.service';
@@ -44,7 +45,7 @@ import { InventoryListsService } from './inventory-lists.service';
   controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService,
   ],
   exports: [StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, RfqService, PoService, QuotationReviewService, GrnService, PurchaseReturnService, DebitNoteService],
 })
@@ -59,6 +60,11 @@ export class InventoryModule implements OnModuleInit {
     this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({
       key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    // The current app's debit_note_recovered_charges_gst_percent (category general, default 0)
+    this.settings.define({
+      key: CHARGES_GST, label: 'GST % on the freight and charges of rejected goods recovered from the supplier on a debit note (0 = not creditable, the usual case)',
+      schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company'],
     });
     this.settings.define({
       key: QUOTE_LINK_GRACE_DAYS, label: 'A supplier\'s quote link works this many days after the RFQ\'s quote deadline (read-only after the deadline)', schema: z.number().int().min(0).max(365), default: 30, scopes: ['tenant', 'company'],

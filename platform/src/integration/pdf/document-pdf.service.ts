@@ -76,7 +76,8 @@ export class DocumentPdfService {
       number: po.number, draft, date: po.sentAt ?? doc.createdAt, supplier,
       deliveryDate: po.deliveryDate, paymentTermsLabel: termsLabel(po.paymentTerms), modeOfTransport: po.modeOfTransport,
       requisitions: [...new Set(mrRows.map((m) => numbers.get(m.mrId)).filter(Boolean) as string[])], rfqNumber: po.rfqId ? numbers.get(po.rfqId) ?? null : null,
-      quoteNumbers: quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
+      // Awarded on a review, or bought from an earlier quote (its number as the PO keeps it)
+      quoteNumbers: po.sourceRef && po.source === 'old_quote' ? [po.sourceRef] : quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
       lines: live.map((l) => ({
         itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
         quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount,
@@ -116,16 +117,18 @@ export class DocumentPdfService {
     const profile = await this.profiles.of(ctx, dn.companyId, po.companySnapshot);
     const numbers = await this.numbersOf(ctx, [dn.poId, dn.returnId]);
     const pr = await this.returns.get(ctx, dn.returnId);
-    const reasonOf = (returnLineId: string) => {
-      const code = pr.lines.find((l) => l.id === returnLineId)?.rejectionReason ?? null;
+    const reasonOf = (returnLineId: string | null) => {
+      const code = returnLineId ? pr.lines.find((l) => l.id === returnLineId)?.rejectionReason ?? null : null;
       return (code && REJECTION_REASONS[code]) || code || '-';
     };
     const content = await debitNotePdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: dn.number, date: doc.createdAt, supplier: partyOf(dn.supplierSnapshot), poNumber: numbers.get(dn.poId) ?? null, returnNumber: numbers.get(dn.returnId) ?? null,
       settled: dn.status === 'settled', settlementReference: dn.settlementReference,
-      lines: dn.lines.map((l) => ({ itemName: l.itemName, quantity: l.quantity, uom: l.uom, reason: reasonOf(l.returnLineId), unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount })),
-      taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
+      lines: dn.lines.map((l) => ({
+        itemName: l.itemName, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: reasonOf(l.returnLineId), unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount,
+      })),
+      chargesAmount: dn.chargesAmount, taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
     });
     return { fileName: fileNameOf(dn.number), content };
   }

@@ -350,7 +350,13 @@ export const purchaseOrders = pgTable('purchase_orders', {
   // rfq / old_quote / rate_contract / last_purchase / supplier_master / manual
   source: text('source').notNull(),
   reviewId: uuid('review_id'),
+  // rfq: the RFQ reviewed; old_quote: the earlier RFQ whose quote was used again
   rfqId: uuid('rfq_id'),
+  // old_quote: the quote (that revision) it was made from, its number as it was then, and why it was bought again
+  // (debit_note: a re-order after a debit note; order_increase; null: the MR line's own earlier quote)
+  sourceQuoteId: uuid('source_quote_id'),
+  sourceRef: text('source_ref'),
+  sourceReason: text('source_reason'),
   paymentTerms: text('payment_terms').notNull(),
   // Terms (and line rates) come from the quote: they can't be edited on the PO
   termsLocked: boolean('terms_locked').notNull().default(false),
@@ -391,6 +397,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   foreignKey({ name: 'purchase_orders_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'purchase_orders_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'purchase_orders_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'purchase_orders_source_quote_fk', columns: [t.tenantId, t.sourceQuoteId], foreignColumns: [quotes.tenantId, quotes.id] }),
+  check('purchase_orders_source_reason', sql`${t.sourceReason} is null or ${t.sourceReason} in ('debit_note', 'order_increase')`),
+  check('purchase_orders_old_quote', sql`${t.source} <> 'old_quote' or (${t.sourceQuoteId} is not null and ${t.sourceRef} is not null)`),
 ]);
 
 export const poLines = pgTable('po_lines', {

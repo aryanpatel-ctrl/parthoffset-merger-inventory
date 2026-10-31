@@ -23,6 +23,14 @@ move, and the list is shown to the owner before it is applied.
   receipt), stored as the line's age (`stock_movements.aged_from`). Otherwise every lot would age from go-live
   (2026-10-31, round 2 question 17).
 
+## Clients
+
+- A client without a GSTIN (unregistered) takes its GST state code from the state of its billing address: the office
+  address, else its first address, matched to the GST state list (`src/core/tax/indian-states.ts`, old names such as
+  Orissa or Daman and Diu included). A client whose address state is not on the list, or whose billing address is
+  abroad while the client is not overseas, stops the script and is named; overseas clients keep no state (export)
+  (2026-10-31).
+
 ## Settings at go-live
 
 - `WHATSAPP_ENABLED=true` is set on purpose on the factory's server: WhatsApp is off unless it is set

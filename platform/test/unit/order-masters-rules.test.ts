@@ -7,7 +7,9 @@ import { abbreviation, categoryCode, categoryCodeFromName, defaultSizeDimensions
 import { checkCodePattern, renderCode, sameNumberRegex } from '../../src/modules/masters/domain/code-patterns';
 import { idOf, masterName } from '../../src/modules/masters/domain/fields';
 import { STANDARD_ORDER_MODES } from '../../src/modules/masters/domain/order-modes';
-import { checkAddress, checkAddresses, checkPincode, gstDetails } from '../../src/modules/masters/domain/parties';
+import { INDIAN_STATES, sameState, stateCodeOfName, stateNameOfCode } from '../../src/core/tax/indian-states';
+import { placeOfSupply } from '../../src/core/tax/place-of-supply';
+import { checkAddress, checkAddresses, checkPincode, clientStateCode, gstDetails } from '../../src/modules/masters/domain/parties';
 import { checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from '../../src/modules/masters/domain/products';
 
 describe('code patterns with parts', () => {
@@ -95,6 +97,51 @@ describe('clients: GST details and addresses', () => {
     expect(checkAddresses([f, f, f])).toHaveLength(3);
     expect(() => checkAddresses([f, f, f, f])).toThrow('A client has at most 3 factory addresses');
     expect(() => checkAddresses([{ ...f, kind: 'office' }, { ...f, kind: 'office' }])).toThrow('A client has one office address');
+  });
+});
+
+describe('clients: the GST state and the place of supply (owner decision 2026-10-31)', () => {
+  const office = { kind: 'office', address: '12 MIDC', state: 'Maharashtra', city: 'Pune', district: 'Pune', pincode: '411019' };
+  const factory = { kind: 'factory', address: 'Plot 25, GIDC', state: 'Gujarat', city: 'Halol', district: 'Panchmahal', pincode: '389350' };
+  const unregistered = gstDetails({});
+
+  test('the GST state list: every code once, the names as the current app\'s; names as people type them', () => {
+    expect(INDIAN_STATES).toHaveLength(37);
+    expect(new Set(INDIAN_STATES.map((s) => s.code)).size).toBe(37);
+    expect(INDIAN_STATES.find((s) => s.code === '24')?.name).toBe('Gujarat');
+    expect(['gujarat', '  GUJARAT ', 'Jammu & Kashmir', 'Daman and Diu', 'Orissa', 'Pondicherry', 'Andaman & Nicobar Islands', 'Telangana', 'Andhra Pradesh'].map(stateCodeOfName))
+      .toEqual(['24', '24', '01', '26', '21', '34', '35', '36', '37']);
+    expect([stateCodeOfName('Gujrat'), stateCodeOfName(''), stateCodeOfName(null)]).toEqual([null, null, null]);
+    // A GSTIN still on an old code is the state it is part of now
+    expect([stateNameOfCode('25'), stateNameOfCode('28'), stateNameOfCode('99')]).toEqual(['Dadra and Nagar Haveli and Daman and Diu', 'Andhra Pradesh', null]);
+    expect([sameState('25', '26'), sameState('28', '37'), sameState('24', '27')]).toEqual([true, true, false]);
+  });
+
+  test('from the GSTIN; without one from the billing address (the office, else the first address); none overseas', () => {
+    const registered = gstDetails({ gstin: '27AAPFU0939F1ZV' });
+    // A GSTIN decides, whatever the addresses say
+    expect(clientStateCode(registered, checkAddresses([factory]))).toBe('27');
+    expect(clientStateCode(unregistered, checkAddresses([factory, office]))).toBe('27');
+    expect(clientStateCode(unregistered, checkAddresses([factory]))).toBe('24');
+    expect(clientStateCode(unregistered, checkAddresses([{ ...factory, state: 'dadra & nagar haveli' }]))).toBe('26');
+    expect(clientStateCode(gstDetails({ gstRegistrationType: 'overseas' }), checkAddresses([{ kind: 'office', address: 'Unter den Linden 1', country: 'Germany' }]))).toBeNull();
+    expect(() => clientStateCode(unregistered, [])).toThrow("Give the client's GSTIN or its address with the state: GST needs the place of supply");
+    expect(() => clientStateCode(unregistered, checkAddresses([{ ...office, state: 'Gujrat' }])))
+      .toThrow('Office address 1: "Gujrat" is not a state or union territory of India (GST state list): check its spelling');
+    expect(() => clientStateCode(unregistered, checkAddresses([factory, { kind: 'office', address: '1 High St', country: 'United Kingdom' }])))
+      .toThrow('Office address 2 is in United Kingdom: a client without a GSTIN takes its GST state from its address in India; make it overseas (export) or give its GSTIN');
+  });
+
+  test('the place of supply: CGST + SGST within the company\'s state, IGST for another state or an SEZ unit, export overseas', () => {
+    const gujarat = { stateCode: '24' };
+    expect(placeOfSupply(gujarat, { gstRegistrationType: 'unregistered', stateCode: '24' })).toEqual({ supplyType: 'intra_state', isInterState: false, stateCode: '24' });
+    expect(placeOfSupply(gujarat, { gstRegistrationType: 'unregistered', stateCode: '27' })).toEqual({ supplyType: 'inter_state', isInterState: true, stateCode: '27' });
+    expect(placeOfSupply(gujarat, { gstRegistrationType: 'registered', stateCode: '24' }).isInterState).toBe(false);
+    expect(placeOfSupply(gujarat, { gstRegistrationType: 'sez', stateCode: '24' })).toEqual({ supplyType: 'inter_state', isInterState: true, stateCode: '24' });
+    expect(placeOfSupply(gujarat, { gstRegistrationType: 'overseas', stateCode: null })).toEqual({ supplyType: 'export', isInterState: true, stateCode: null });
+    expect(placeOfSupply({ stateCode: '26' }, { gstRegistrationType: 'registered', stateCode: '25' }).supplyType).toBe('intra_state');
+    expect(() => placeOfSupply(gujarat, { gstRegistrationType: 'unregistered', stateCode: null })).toThrow('The client has no GST state: its place of supply is not known');
+    expect(() => placeOfSupply({ stateCode: null }, { gstRegistrationType: 'unregistered', stateCode: '24' })).toThrow(/The company has no GST state/);
   });
 });
 
