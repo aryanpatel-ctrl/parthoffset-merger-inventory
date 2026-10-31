@@ -159,7 +159,10 @@ describe('PO document', () => {
     await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
     const direct = await post(P, { supplier: legacyId(s.t.local), items: [] });
     expect([direct.status, direct.body.message]).toEqual([400, 'At least one item is required']);
-    for (const action of ['revise', 'discard-revision', 'reopen', 'short-close', 'submit', 'approve']) {
+    // Submit needs no approval on the platform: the draft answers as it stands
+    const submitted = await post(`${P}/${id}/submit`);
+    expect([submitted.status, submitted.body.data.poStatus]).toEqual([200, 'draft']);
+    for (const action of ['revise', 'discard-revision', 'reopen', 'short-close', 'approve']) {
       expect((await post(`${P}/${id}/${action}`, { reason: 'a reason long enough' })).status).toBe(400);
     }
     expect((await post(`${P}/${id}/amend`)).status).toBe(400);

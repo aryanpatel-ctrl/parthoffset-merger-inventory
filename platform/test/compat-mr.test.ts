@@ -102,6 +102,11 @@ describe('MR page (01-mr)', () => {
       expect(res.status).toBe(400);
       expect(res.body.message).toBe('Quantity must be a positive number');
     }
+    // A 25-digit quantity and 31 February: refused (400), never a server error nor stored changed
+    const huge = await as(ravi.token).post(MR, advance([other('Binding glue', 1e25)]));
+    expect([huge.status, huge.body.message]).toEqual([400, 'Line 1: Quantity cannot be more than 1,00,00,000']);
+    const feb = await as(ravi.token).post(MR, advance([other('Binding glue', 5)], { requiredDate: '2027-02-31' }));
+    expect([feb.status, feb.body.message]).toEqual([400, 'Required date must be a real date (YYYY-MM-DD)']);
     expect((await as(ravi.token).get(MR, { limit: 200 })).body.data.data).toHaveLength(0);
   });
 

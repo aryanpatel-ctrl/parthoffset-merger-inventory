@@ -26,6 +26,15 @@ import { ReservationService } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 
 export const MR = 'MR';
+/** The most one MR line asks for, in the unit typed (the current app's MAX_QTY) */
+export const MAX_LINE_QUANTITY = 10_000_000;
+/** 'YYYY-MM-DD' that is a day of the calendar */
+const isRealDay = (v: string): boolean => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+};
 /** An advance purchase must say why it is bought ahead (the current app's mr_advance_purchase_purpose_required) */
 export const PURPOSE_REQUIRED = 'mr.advance_purchase_purpose_required';
 const APPROVE = 'materialRequisition_approve';
@@ -124,6 +133,8 @@ export class MrService {
     for (const [i, line] of lines.entries()) {
       const at = `Line ${i + 1}`;
       if (!(typeof line.quantity === 'number' && Number.isFinite(line.quantity) && line.quantity > 0)) throw new DomainError(`${at}: the quantity must be more than 0`, 422);
+      // The current app's limit on a line (MAX_QTY): a 25-digit quantity is refused, never stored rounded
+      if (line.quantity > MAX_LINE_QUANTITY) throw new DomainError(`${at}: Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
       const item = await this.items.get(ctx, line.itemId);
       if (item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive`, 422);
       const specification = (line.specification || '').trim();
@@ -153,6 +164,8 @@ export class MrService {
     if ((type === 'job' || type === 'supplementary') && !input.jobDocId) throw new DomainError(`A ${type} MR is for a job: which one?`, 422);
     const required = type === 'advance' && (await this.settings.get<boolean>(ctx, PURPOSE_REQUIRED, { plantId })).value;
     const category = checkPurpose(type, input.purposeCategory, input.purpose, required);
+    // A real calendar day (31 Feb is refused, never turned into 3 Mar), as the current app's strictDate
+    if (input.requiredBy && !isRealDay(input.requiredBy)) throw new DomainError('Required date must be a real date (YYYY-MM-DD)', 422);
     if (input.requiredBy && input.requiredBy < today) throw new DomainError(`Required by can't be in the past (${input.requiredBy})`, 422);
     return category;
   }

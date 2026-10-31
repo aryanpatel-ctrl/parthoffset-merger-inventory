@@ -413,9 +413,22 @@ export class CompatPoController {
   @RequirePermission('purchaseOrder_update')
   supplierLink() { return notOnPlatform("Copying the supplier's PO link is not on the platform yet: the link goes to the supplier with the PO's email and WhatsApp message"); }
 
+  /**
+   * Submit: the current app's step before sending (approval, auto below its threshold). The platform has no PO approval:
+   * a complete draft goes to the supplier as it is (it gets its number then), so Submit changes nothing and answers the
+   * draft as it stands; a PO no longer a draft is refused as the current app refuses it
+   */
   @Post(':id/submit')
   @RequirePermission('purchaseOrder_update')
-  submit() { return notOnPlatform('Submitting a PO on its own is not on the platform: a draft PO gets its number when it is sent (Send to supplier)'); }
+  @HttpCode(200)
+  async submit(@Auth() who: Principal, @Param('id') id: string) {
+    const po = await read(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      if (current.status !== 'draft') throw new CompatError(400, `Only a draft PO is submitted; ${current.label} is ${String(current.status).replace(/_/g, ' ')}`);
+      return this.full(ctx, current);
+    });
+    return oldOk('No approval is needed: the PO is ready to send to the supplier (it gets its PO number when sent)', po);
+  }
 
   @Post(':id/approve')
   @RequirePermission('purchaseOrder_update')

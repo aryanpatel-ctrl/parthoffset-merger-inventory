@@ -16,8 +16,8 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | Status | Routes |
 |---|---|
 | mapped (S1) | 10 |
-| mapped (S2) | 163 |
-| not on platform (S2) | 89 (answered as true empties or a clear 400; see each row) |
+| mapped (S2) | 166 |
+| not on platform (S2) | 86 (answered as true empties or a clear 400; see each row) |
 | not yet (S3) | 147 |
 | not yet (S4) | 49 (with `POST /auth/check-password`, the Profile page) |
 | **called by the screens** | **458** |
@@ -601,7 +601,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
 | mapped (S2) | GET | `/inventory/purchase-order` | `modules/inventory/listConfigs.js:356` | PO list (PurchaseOrderPage.jsx:311); Overdue view adds ?overdue=true; others filter via ?filter=; CancelledRecords list; → InventoryListsService.pos (PO_VIEWS filter → status words / onHold, ?overdue, search → q); rows with their lines |
-| not on platform (S2) | POST | `/inventory/purchase-order` | `modules/inventory/pages/PurchaseOrderForm.jsx:863` | svc purchaseOrderService.create; 400: a direct PO is not on the platform (POs come from a quotation review or an earlier quote) |
+| mapped (S2) | POST | `/inventory/purchase-order` | `modules/inventory/pages/PurchaseOrderForm.jsx:863` | svc purchaseOrderService.create; 400: a direct PO is not on the platform (POs come from a quotation review or an earlier quote); S2: the platform's direct PO (POST /admin/purchase-orders, source direct, lead decision 2026-10-31) |
 | mapped (S2) | GET | `/inventory/purchase-order/:id` | `modules/inventory/pages/PurchaseOrderDoc.jsx:151`, `modules/inventory/pages/PurchaseOrderForm.jsx:321` | svc purchaseOrderService.getById; → PoService.get + supplier, MRs, RFQ, review, GRNs, users, outbound messages; revision 0, no approval / confirmation |
 | mapped (S2) | PUT | `/inventory/purchase-order/:id` | `modules/reports/pages/CancelledRecords.jsx:1444`, `modules/inventory/components/po/poForm.js:193` | CancelledRecords revoke; svc purchaseOrderService.update; → PoService.update (expectedDeliveryDate, modeOfTransport, remarks, charges, lowered lines by _id; locked terms / rates refused; lines not added / removed). CancelledRecords revoke: refused (only a draft is edited) |
 | not on platform (S2) | DELETE | `/inventory/purchase-order/:id` | `modules/inventory/pages/PurchaseOrderPage.jsx:314`, `modules/inventory/pages/PurchaseOrderDoc.jsx:280` | list Delete ?reason=; svc purchaseOrderService.delete; 400: cancel the draft instead (the platform deletes no document) |
@@ -626,7 +626,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | not on platform (S2) | POST | `/inventory/purchase-order/from-mr` | `modules/inventory/pages/PurchaseOrderDoc.jsx:297` | svc purchaseOrderService.createFromMr; 400: no PO without an RFQ / earlier quote |
 | not on platform (S2) | POST | `/inventory/purchase-order/from-mr/preview` | `modules/inventory/pages/PurchaseOrderDoc.jsx:160` | svc purchaseOrderService.previewFromMr; 400: no PO without an RFQ / earlier quote |
 | mapped (S2) | POST | `/inventory/purchase-order/from-old-quote` | `modules/inventory/components/OldQuotesPoDialog.jsx:38` | svc purchaseOrderService.fromOldQuote; → EarlierQuotePoService.create { mrId, quoteId } |
-| not on platform (S2) | GET | `/inventory/purchase-order/prefill/:mrId` | `modules/inventory/components/po/poForm.js:224`, `modules/inventory/components/po/usePoEditor.js:262` | svc purchaseOrderService.prefillFromMr; ?itemType= optional; 400: no direct PO |
+| mapped (S2) | GET | `/inventory/purchase-order/prefill/:mrId` | `modules/inventory/components/po/poForm.js:224`, `modules/inventory/components/po/usePoEditor.js:262` | svc purchaseOrderService.prefillFromMr; ?itemType= optional; 400: no direct PO; S2: the MR lines approved, sent for RFQ, with something to buy (toRfq) |
 | mapped (S2) | GET | `/inventory/purchase-order/stats` | `modules/inventory/listConfigs.js:360`, `modules/inventory/pages/PurchaseOrderPage.jsx:82` | svc purchaseOrderService.getStats; → InventoryListsService.poCounts (the current keys + views) |
 
 ### Gate entry
