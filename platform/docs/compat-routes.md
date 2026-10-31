@@ -18,8 +18,7 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | mapped (S1) | 10 |
 | mapped (S2) | 166 |
 | not on platform (S2) | 86 (answered as true empties or a clear 400; see each row) |
-| mapped (S3) | 131 (6 of them answer a refusal in words) |
-| not yet (S3) | 1 (`GET /art-work/batches-for-job-sheet`) |
+| mapped (S3) | 132 (6 of them answer a refusal in words) |
 | not needed (Job Work: the owner has not decided it) | 14 |
 | not yet (S4) | 49 (with `POST /auth/check-password`, the Profile page) |
 | **called by the screens** | **458** |
@@ -325,7 +324,8 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
   reserved, free, short) in the current answer's words; nothing is stored (the platform keeps no stock statuses).
 - **SOB create** (`POST /sales-order-booking`): an SOB is made when its order is completed, so the create names its
   order (`orderReceivedId`) and completes it, then saves the process sent.
-- **Not built**: `GET /art-work/batches-for-job-sheet` (the Job Sheet form's artwork picker).
+- **The Job Sheet form's artwork picker** (`GET /art-work/batches-for-job-sheet`): the ArtWorks not cancelled with something
+  still to plan, the Pending Qty report's figures per order or batch (PendingQtyService.stillToPlanByLine).
 
 # Routes the screens call
 
@@ -480,7 +480,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S3) | POST | `/art-work/:id/send-link` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1517`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:2502` | svc artWorkService.sendGoogleDriveLinks; body {googleDriveLinks,designerName,email,artWorkNumber,artworkPages,viewerEmails,isAttachmentRequired} |
 | mapped (S3) | POST | `/art-work/:id/send-reminder` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:525` | svc artWorkService.sendReminder |
 | mapped (S3) | POST | `/art-work/:id/sync-links` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:469` | svc artWorkService.syncGoogleDriveLinks; refused in words: reading a Google Drive folder needs Google's API, which the platform does not call |
-| not yet (S3) | GET | `/art-work/batches-for-job-sheet` | `Admin/components/ArtworkSelectionModal.jsx:354` | svc artWorkService.getBatchesForJobSheet; ?categoryIds&paperTypeIds&selectedArtworkIds&search&page&limit |
+| mapped (S3) | GET | `/art-work/batches-for-job-sheet` | `Admin/components/ArtworkSelectionModal.jsx:354` | svc artWorkService.getBatchesForJobSheet; ?categoryIds&paperTypeIds&selectedArtworkIds&search&page&limit |
 | mapped (S3) | GET | `/art-work/check-number-exists` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:387`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1503` | svc artWorkService.checkArtWorkNumberExists; ?artWorkNumber=&excludeId=&isRepeat= |
 | mapped (S3) | GET | `/coating-plate` | `modules/process_approval/pages/CoatingPlate.jsx:162` | list ?join=jobCardNo; Dashboard.jsx:316, PendingListing.jsx:356, CoatingPlatereport.jsx:436, CancelledRecords |
 | mapped (S3) | POST | `/coating-plate` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:422` | svc coatingPlateService.create |

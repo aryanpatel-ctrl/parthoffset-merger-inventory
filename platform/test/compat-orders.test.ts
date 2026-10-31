@@ -166,6 +166,17 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get('/order-received?status=deleted'))).data).toEqual([]);
   });
 
+  test('the Job Sheet form\'s artwork picker: what is still to plan of each ArtWork, by category and search, the chosen ones first', async () => {
+    // OR-1 grew to 16,000 after 10,000 were planned on its sheet: 6,000 still to plan
+    const page = await ok(api().get(`/art-work/batches-for-job-sheet?categoryIds=${ids.box}&page=1&limit=10`));
+    expect(page.data.map((a: { artWorkNo: string; calculatedPendingQty: number }) => [a.artWorkNo, a.calculatedPendingQty])).toEqual([['A-1', 6000]]);
+    expect(page.pagination).toMatchObject({ total: 1, page: 1, limit: 10 });
+    // Another category: none; a search that finds nothing: none
+    const other = await ok(api().post('/category', { name: 'Label', allowedPaperTypes: [ids.artCard] }), 201);
+    expect((await ok(api().get(`/art-work/batches-for-job-sheet?categoryIds=${other._id}`))).data).toEqual([]);
+    expect((await ok(api().get('/art-work/batches-for-job-sheet?search=NOTHING-LIKE-IT'))).data).toEqual([]);
+  });
+
   test('a process step from the sheet ("Send to process approval"), its list, its Pending tab cancel and the revoke', async () => {
     const made = await ok(api().post(`/job-sheet-preparation/send-to-process-approval/${ids.sheet}`, { processType: 'printing-plate' }));
     expect(made.steps).toHaveLength(1);
