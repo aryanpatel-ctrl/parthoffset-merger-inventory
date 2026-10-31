@@ -255,4 +255,25 @@ describe('rights: the platform route\'s (the current app let any signed-in user 
     expect((await as(buyer).post('/supplier', { supplierName: 'Not Allowed', gstRegistrationType: 'unregistered' })).status).toBe(403);
     expect((await as(buyer).get('/supplier/next-code')).status).toBe(403);
   });
+
+  test('the pickers with item_pick / supplier_pick (every role, lead decision 2026-10-31): names and codes only; the full rows with the read right', async () => {
+    await as(admin).post('/ink-and-chemical', { materialName: 'Pick Varnish', unitSymbol: 'Kg', materialQuality: 'Gloss' });
+    await as(admin).post('/supplier', { supplierName: 'Pick Traders', itemTypes: ['ink'], state: { name: 'Gujarat' }, gstRegistrationType: 'unregistered', status: 1 });
+    const picker = await userWith('Pia Picker', ['materialRequisition_create', 'item_pick', 'supplier_pick']);
+    const ink = (await as(picker).get('/ink-and-chemical/dropdown?search=pick')).body.data;
+    expect(ink.length).toBe(1);
+    expect(Object.keys(ink[0]).sort()).toEqual(expect.arrayContaining(['_id', 'materialName']));
+    expect(ink[0]).not.toHaveProperty('materialQuality');
+    const sup = (await as(picker).get('/supplier/dropdown?search=pick')).body.data;
+    expect(sup.map((r: { supplierName: string }) => r.supplierName)).toEqual(['Pick Traders']);
+    expect(sup[0]).not.toHaveProperty('email');
+    // The full records still need the read right
+    expect((await as(picker).get('/ink-and-chemical?status=1')).status).toBe(403);
+    // The platform's own pickers
+    const items = await http().get('/admin/items/pick?q=pick').set('Authorization', `Bearer ${picker}`);
+    expect(items.body.data).toEqual([expect.objectContaining({ name: 'Pick Varnish', itemType: 'ink' })]);
+    expect(Object.keys(items.body.data[0]).sort()).toEqual(['code', 'id', 'itemType', 'name', 'stockUom']);
+    const suppliers = await http().get('/admin/suppliers/pick?q=pick').set('Authorization', `Bearer ${picker}`);
+    expect(Object.keys(suppliers.body.data[0]).sort()).toEqual(['code', 'id', 'name']);
+  });
 });

@@ -355,6 +355,21 @@ export class MrService {
    * Cancelled with a reason: a draft or rejected MR, or an approved one while nothing is issued to it and no RFQ or
    * PO for it is open (its reservations go to the next job; stock issued: close it instead)
    */
+  /**
+   * A draft deleted (SAP deletion flag, lead decision 2026-10-31; the current app's Delete on its MR list): the MR is
+   * kept and cancelled with the reason "Deleted while a draft", and flagged deleted with its change document (the
+   * reason given, if any); the current screens no longer show it (compat). Only a draft
+   */
+  async deleteDraft(ctx: Ctx, mrId: string, reason?: string) {
+    const before = await this.get(ctx, mrId);
+    if (before.status !== 'draft') throw new DomainError(`${before.number} is ${before.status.replace(/_/g, ' ')}: only a draft is deleted (cancel it instead)`, 422);
+    await this.cancel(ctx, mrId, 'Deleted while a draft');
+    const at = new Date();
+    await ctx.tx.update(materialRequisitions).set({ deletedAt: at, deletedBy: ctx.userId, updatedAt: at }).where(eq(materialRequisitions.id, mrId));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'delete', changes: [{ field: 'deletedAt', from: null, to: at.toISOString() }], reason: reason?.trim() || 'Deleted while a draft' });
+    return this.get(ctx, mrId);
+  }
+
   async cancel(ctx: Ctx, mrId: string, reason: string) {
     const before = await this.get(ctx, mrId);
     if (before.status === 'approved' && before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: close it instead (what was issued stays issued)`, 409);
@@ -441,6 +456,8 @@ export class MrService {
       id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
       departmentId: head.departmentId, departmentName: row.departmentName ?? null, urgency: head.urgency,
+      // A draft deleted (its deletion flag): kept, cancelled
+      deletedAt: head.deletedAt,
       // Rejected lines waiting for the requester to accept them (the current app's "partly rejected")
       rejectedOpen: lines.filter((l) => open(l.line)).length,
       lines: lines.map(({ line: l, itemCode, itemName, uom }) => {

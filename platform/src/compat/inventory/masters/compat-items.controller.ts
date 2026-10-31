@@ -1,3 +1,4 @@
+import { ITEM_PICKERS, pickedItems } from './pick';
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
@@ -75,8 +76,8 @@ export class CompatPaperController {
   async list(@Auth() who: Principal, @Query() query: Body) { return oldOk('Papers fetched successfully', await this.routes.list(who, query)); }
 
   @Get('dropdown')
-  @RequirePermission('item_read')
-  async dropdown(@Auth() who: Principal, @Query() query: Body) { return oldOk('Papers fetched for dropdown', await this.routes.dropdown(who, query)); }
+  @RequirePermission(ITEM_PICKERS)
+  async dropdown(@Auth() who: Principal, @Query() query: Body) { return oldOk('Papers fetched for dropdown', pickedItems(who, await this.routes.dropdown(who, query))); }
 
   @Post()
   @RequirePermission('item_create')
@@ -107,8 +108,8 @@ export class CompatInkController {
   async list(@Auth() who: Principal, @Query() query: Body) { return oldOk('Ink and chemicals fetched successfully', await this.routes.list(who, query)); }
 
   @Get('dropdown')
-  @RequirePermission('item_read')
-  async dropdown(@Auth() who: Principal, @Query() query: Body) { return oldOk('Inks and chemicals fetched for dropdown', await this.routes.dropdown(who, query)); }
+  @RequirePermission(ITEM_PICKERS)
+  async dropdown(@Auth() who: Principal, @Query() query: Body) { return oldOk('Inks and chemicals fetched for dropdown', pickedItems(who, await this.routes.dropdown(who, query))); }
 
   @Post()
   @RequirePermission('item_create')

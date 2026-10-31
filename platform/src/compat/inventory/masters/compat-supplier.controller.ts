@@ -1,3 +1,4 @@
+import { PARTY_PICKERS, pickedParties } from './pick';
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
@@ -53,15 +54,15 @@ export class CompatSupplierController {
   }
 
   @Get('dropdown')
-  @RequirePermission('supplier_read')
+  @RequirePermission(PARTY_PICKERS)
   async dropdown(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Suppliers fetched for dropdown', await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, 'material', oldSupplier)));
+    return oldOk('Suppliers fetched for dropdown', pickedParties(who, await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, 'material', oldSupplier))));
   }
 
   @Get('by-item-types')
-  @RequirePermission('supplier_read')
+  @RequirePermission(PARTY_PICKERS)
   async byItemTypes(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Suppliers fetched by item types', await read(this.db, who, (ctx) => byItemTypes(ctx, this.suppliers, query, oldSupplier)));
+    return oldOk('Suppliers fetched by item types', pickedParties(who, await read(this.db, who, (ctx) => byItemTypes(ctx, this.suppliers, query, oldSupplier))));
   }
 
   @Get('next-code')

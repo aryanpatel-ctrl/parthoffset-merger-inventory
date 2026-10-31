@@ -160,15 +160,18 @@ const paperAttributes = (line: OldItemRef, name: string): Record<string, unknown
  */
 export const resolveItem = async (
   ctx: Ctx,
-  itemsService: { create(ctx: Ctx, input: { itemType?: string; name?: string; stockUom?: string; attributes?: Record<string, unknown> }): Promise<{ id: string }> },
+  itemsService: { create(ctx: Ctx, input: { itemType?: string; name?: string; stockUom?: string; attributes?: Record<string, unknown>; reason?: string | null }): Promise<{ id: string }> },
   line: OldItemRef,
-  options: { create?: boolean; at?: string } = {},
+  /** create: make it when no item of that type and name exists; madeFor: the line it was typed on ('an MR line' …) */
+  options: { create?: boolean; at?: string; madeFor?: string } = {},
 ): Promise<string> => {
   const at = options.at ? `${options.at}: ` : '';
   const given = refId(line.item) ?? refId(line.itemId);
   if (given) return platformId(ctx.tx, items, given, `${at}Item not found`);
   const itemType = typeof line.itemType === 'string' && line.itemType ? line.itemType : 'other';
-  const name = typeof line.itemName === 'string' ? line.itemName.trim() : '';
+  // Kept exactly as typed (only the spaces around it dropped): matched to a master spaces and case aside
+  const typed = typeof line.itemName === 'string' ? line.itemName.trim() : '';
+  const name = typed;
   if (!name) throw new CompatError(400, `${at}Item name is required`);
   const found = await itemByName(ctx, itemType, name);
   if (found) return found.id;
@@ -176,5 +179,7 @@ export const resolveItem = async (
   const unit = typeof line.unit === 'string' && line.unit ? line.unit : typeof line.uom === 'string' && line.uom ? line.uom : undefined;
   // A typed paper is made with the details its line gives (quality, GSM, size); without them the master refuses it
   const attributes = itemType === 'paper' ? paperAttributes(line, name) : undefined;
-  return (await itemsService.create(ctx, { itemType, name, stockUom: unit, ...(attributes ? { attributes } : {}) })).id;
+  // Marked as the data move marks the goods the current app keeps without a master (its first change document says so)
+  const reason = `Made for ${options.madeFor || 'a document line'}: a ${itemType} typed without a master (as the current app keeps it)`;
+  return (await itemsService.create(ctx, { itemType, name: typed, stockUom: unit, reason, ...(attributes ? { attributes } : {}) })).id;
 };

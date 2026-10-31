@@ -25,6 +25,18 @@ export class MastersController {
     return ok('Items', await this.run(who, (ctx) => this.items.list(ctx, query)));
   }
 
+  /**
+   * The item pickers on forms (item_pick, every role, lead decision 2026-10-31; the current app's /paper/dropdown and
+   * /ink-and-chemical/dropdown were open to anyone signed in): active items' code, name, type and stock unit only, by
+   * q (code or name) and type, at most 200 (limit). The full record still needs item_read
+   */
+  @Get('items/pick')
+  @RequirePermission('item_pick')
+  async pickItems(@Auth() who: Principal, @Query() query: { q?: string; type?: string; limit?: string }) {
+    const page = await this.run(who, (ctx) => this.items.list(ctx, { q: query?.q, type: query?.type, status: '1', page: '1', limit: query?.limit || '50' }));
+    return ok('Items', page.data.map((r) => ({ id: r.id, code: r.code, name: r.name, itemType: r.itemType, stockUom: r.stockUom })));
+  }
+
   @Get('items/:id')
   @RequirePermission('item_read')
   async getItem(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
@@ -53,6 +65,17 @@ export class MastersController {
   @RequirePermission('supplier_read')
   async listSuppliers(@Auth() who: Principal, @Query() query: { q?: string; itemType?: string; role?: string; status?: string; page?: string; limit?: string }) {
     return ok('Suppliers', await this.run(who, (ctx) => this.suppliers.list(ctx, query)));
+  }
+
+  /**
+   * The supplier pickers on forms (supplier_pick, every role, lead decision 2026-10-31): active suppliers' code and name
+   * only, by q and itemType, at most 200 (limit). The full record still needs supplier_read
+   */
+  @Get('suppliers/pick')
+  @RequirePermission('supplier_pick')
+  async pickSuppliers(@Auth() who: Principal, @Query() query: { q?: string; itemType?: string; role?: string; limit?: string }) {
+    const page = await this.run(who, (ctx) => this.suppliers.list(ctx, { q: query?.q, itemType: query?.itemType, role: query?.role, status: '1', page: '1', limit: query?.limit || '50' }));
+    return ok('Suppliers', page.data.map((r) => ({ id: r.id, code: r.code, name: r.name })));
   }
 
   @Get('suppliers/:id')

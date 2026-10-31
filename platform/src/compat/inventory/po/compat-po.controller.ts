@@ -250,7 +250,7 @@ export class CompatPoController {
           mrLineId = byIndex.id;
         }
         const mrLine = mrLineId && mr ? mr.lines.find((m) => m.id === mrLineId) : null;
-        const itemId = refId(l.item) || !mrLine ? await resolveItem(ctx, this.items, l, { create: !mr, at: `Line ${i + 1}` }) : mrLine.itemId;
+        const itemId = refId(l.item) || !mrLine ? await resolveItem(ctx, this.items, l, { create: !mr, at: `Line ${i + 1}`, madeFor: 'a PO line' }) : mrLine.itemId;
         out.push({ itemId, mrLineId, quantity: l.quantity as number, uom: (l.unit as string) || undefined, rate: l.rate as number, gstPercent: l.gstPercent as number, discountPercent: l.discountPercent as number });
       }
       const made = await inOldWords(undefined, async () => this.direct.create(ctx, who, {

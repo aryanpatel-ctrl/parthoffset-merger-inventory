@@ -407,6 +407,13 @@
       "when": 1793447483198,
       "tag": "0057_data_move_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1793458533957,
+      "tag": "0090_mr_deletion_flag",
+      "breakpoints": true
     }
   ]
 }

@@ -86,7 +86,7 @@ export class CompatAdjustmentsController {
           key = lot;
         } else {
           key = {
-            itemId: await resolveItem(ctx, this.items, l, { create: true, at }),
+            itemId: await resolveItem(ctx, this.items, l, { create: true, at, madeFor: 'a stock adjustment line' }),
             storageLocationId: await idIn(ctx.tx, storageLocations, l.location, `${at}: storage location not found`),
             batch: text(l.batchNumber).trim(),
             stockType: 'unrestricted',

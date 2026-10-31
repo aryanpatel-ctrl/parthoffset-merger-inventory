@@ -74,8 +74,11 @@ export class CompatMrController {
 
   // ------------------------------------------------------------------------------------------- reading an MR as of old
 
+  /** The MR the screens name; a draft deleted (its deletion flag) is not found, as in the current app */
   private async mrOf(ctx: Ctx, id: unknown) {
-    return this.mrs.get(ctx, await platformId(ctx.tx, materialRequisitions, refId(id) ?? '', NOT_FOUND));
+    const mr = await this.mrs.get(ctx, await platformId(ctx.tx, materialRequisitions, refId(id) ?? '', NOT_FOUND));
+    if (mr.deletedAt) throw new CompatError(404, NOT_FOUND);
+    return mr;
   }
 
   private async jobOf(ctx: Ctx, jobDocId: string | null): Promise<JobRef | null> {
@@ -146,7 +149,8 @@ export class CompatMrController {
   /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are) */
   private async page(ctx: Ctx, who: Principal, query: Record<string, unknown>, platformQuery: Record<string, string | undefined>) {
     const q = oldListQuery(query);
-    const listQuery = mrListQuery(q, platformQuery);
+    // Drafts deleted (their deletion flag) are not in the current app's lists
+    const listQuery = { ...mrListQuery(q, platformQuery), deleted: 'exclude' };
     const scope = scopeOfAny(who, MR_READERS);
     const got = await pageOf({ page: q.page, limit: q.limit }, (page, limit) => this.lists.mrs(ctx, listQuery, scope, parsePaging({ page, limit })));
     const rows = [];
@@ -213,7 +217,7 @@ export class CompatMrController {
       for (const [i, raw] of (body.items as Body[]).entries()) {
         const line = raw ?? {};
         const at = `Line ${i + 1}`;
-        const itemId = await resolveItem(ctx, this.items, line, { create: true, at });
+        const itemId = await resolveItem(ctx, this.items, line, { create: true, at, madeFor: 'an MR line' });
         const own = mr && line._id ? mr.lines.find((l) => legacyId(l.id) === String(line._id).toLowerCase() || l.id === line._id) : undefined;
         lines.push({
           ...(own ? { id: own.id } : {}), itemId, quantity: Number(line.quantity), uom: (text(line.unit) || undefined),
@@ -232,8 +236,8 @@ export class CompatMrController {
   async stats(@Auth() who: Principal) {
     return oldOk('MR statistics retrieved successfully', await read(this.db, who, async (ctx) => {
       const scope = scopeOfAny(who, MR_READERS);
-      const counts = await this.lists.mrCounts(ctx, {}, scope);
-      const pending = await this.lists.mrs(ctx, { status: 'pending_approval' }, scope, parsePaging({ limit: 1 }));
+      const counts = await this.lists.mrCounts(ctx, { deleted: 'exclude' }, scope);
+      const pending = await this.lists.mrs(ctx, { status: 'pending_approval', deleted: 'exclude' }, scope, parsePaging({ limit: 1 }));
       return oldMrStats(counts, pending.pagination.total);
     }));
   }
@@ -241,7 +245,7 @@ export class CompatMrController {
   @Get('review-stats')
   @RequirePermission(MR_READERS)
   async reviewStats(@Auth() who: Principal) {
-    return oldOk('Review statistics retrieved successfully', await read(this.db, who, async (ctx) => oldReviewStats((await this.lists.mrCounts(ctx, {}, scopeOfAny(who, MR_READERS))).reviewTabs)));
+    return oldOk('Review statistics retrieved successfully', await read(this.db, who, async (ctx) => oldReviewStats((await this.lists.mrCounts(ctx, { deleted: 'exclude' }, scopeOfAny(who, MR_READERS))).reviewTabs)));
   }
 
   /** Inventory › Review: ?reviewStatus=pending | in_process | approved | rejected | ended | all (an unknown tab: all) */
@@ -264,7 +268,7 @@ export class CompatMrController {
   @RequirePermission(MR_READERS)
   async dropdownForPo(@Auth() who: Principal) {
     return oldOk('MR dropdown retrieved successfully', await read(this.db, who, async (ctx) => {
-      const list = await this.lists.mrs(ctx, { status: 'approved' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
+      const list = await this.lists.mrs(ctx, { status: 'approved', deleted: 'exclude' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
       const out = [];
       for (const row of list.data) {
         const mr = await this.mrs.get(ctx, row.id);
@@ -302,7 +306,7 @@ export class CompatMrController {
   async byJobCard(@Auth() who: Principal, @Param('jobCardId') jobCardId: string) {
     return oldOk('MRs by job card retrieved successfully', await read(this.db, who, async (ctx) => {
       const jobDocId = await platformId(ctx.tx, documents, jobCardId, 'Job Card not found');
-      const list = await this.lists.mrs(ctx, { jobDocId }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
+      const list = await this.lists.mrs(ctx, { jobDocId, deleted: 'exclude' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
       const out = [];
       for (const row of list.data) out.push(await this.old(ctx, await this.mrs.get(ctx, row.id), { figures: false }));
       return out;
@@ -409,6 +413,8 @@ export class CompatMrController {
       const mr = await this.mrOf(ctx, id);
       assertCan(who, UPDATE, { companyId: mr.companyId, plantId: mr.plantId }, 'cancel this MR');
       const why = (reason || text(body?.reason) || 'No reason provided').trim();
+      // A draft is deleted (kept with its deletion flag, cancelled "Deleted while a draft"); a sent MR is cancelled
+      if (mr.status === 'draft') return this.old(ctx, await inOldWords('decide', () => this.mrs.deleteDraft(ctx, mr.id, why)), { figures: false });
       return this.old(ctx, await inOldWords('decide', () => this.mrs.cancel(ctx, mr.id, why)), { figures: false });
     }));
   }

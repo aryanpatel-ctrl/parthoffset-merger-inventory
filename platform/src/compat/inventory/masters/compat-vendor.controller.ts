@@ -1,3 +1,4 @@
+import { PARTY_PICKERS, pickedParties } from './pick';
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
@@ -32,9 +33,9 @@ export class CompatVendorController {
   }
 
   @Get('dropdown')
-  @RequirePermission('supplier_read')
+  @RequirePermission(PARTY_PICKERS)
   async dropdown(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Vendors fetched for dropdown', await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, 'tooling', oldVendor)));
+    return oldOk('Vendors fetched for dropdown', pickedParties(who, await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, 'tooling', oldVendor))));
   }
 
   @Get('next-code')

@@ -142,7 +142,7 @@ try {
   const { RolesService } = requirePlatform('./dist/modules/users/roles.service.js');
   const { PasswordsService } = requirePlatform('./dist/modules/auth/passwords.service.js');
   const { SuppliersService } = requirePlatform('./dist/modules/masters/suppliers.service.js');
-  const { toPlatformRights, toCurrentKeys } = requirePlatform('./dist/compat/rights-map.js');
+  const { toPlatformRights, toCurrentKeys, EVERY_ROLE_RIGHTS } = requirePlatform('./dist/compat/rights-map.js');
   // Ids as the screens and the tests keep them: 24-hex legacy ids (src/compat/compat-ids.ts)
   const { legacyId, platformId } = requirePlatform('./dist/compat/compat-ids.js');
   const schema = requirePlatform('./dist/db/schema/index.js');
@@ -202,7 +202,7 @@ try {
       const n = createdUsers;
       const slug = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') || 'user';
       const made = await asAdmin(async (ctx, who) => {
-        const role = await svc.roles.create(ctx, who, { name: `E2E role ${n} (${name})`, permissions: toPlatformRights(permissions) });
+        const role = await svc.roles.create(ctx, who, { name: `E2E role ${n} (${name})`, permissions: [...new Set([...toPlatformRights(permissions), ...EVERY_ROLE_RIGHTS])] });
         const tag = `e2e-${slug.replace(/\./g, '-')}-${n}`;
         const user = await svc.users.create(ctx, who, { name, userName: `${slug.replace(/\./g, '')}${n}`, email: `patelaryan2707+${tag}@gmail.com`, roles: [{ roleId: role.id }] });
         return user;

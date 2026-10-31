@@ -137,7 +137,7 @@ describe('MR page (01-mr)', () => {
     expect(late?.body.message).toMatch(/was submitted in the meantime\. Reload it\.|Cannot submit MR in 'pending_approval' status/);
   });
 
-  test('delete from the list (?reason): cancelled with the reason, off the Draft button', async () => {
+  test('delete a draft from the list (?reason): kept with its deletion flag, cancelled "Deleted while a draft"; the screens see it no more (404, off every list)', async () => {
     const id = (await as(ravi.token).post(MR, advance([other('Delete glue', 3)]))).body.data._id;
     const draftView = JSON.stringify({ $and: [{ mrStatus: { $in: ['draft'] } }] });
     expect((await as(ravi.token).get(MR, { filter: draftView })).body.data.data.map((m: { _id: string }) => m._id)).toEqual([id]);
@@ -145,7 +145,15 @@ describe('MR page (01-mr)', () => {
     expect(del.status).toBe(200);
     expect(del.body.message).toBe('Material requisition deleted successfully');
     expect((await as(ravi.token).get(MR, { filter: draftView })).body.data.data).toHaveLength(0);
-    expect((await as(ravi.token).get(`${MR}/${id}`)).body.data).toMatchObject({ mrStatus: 'cancelled', cancelReason: 'Duplicate entry' });
+    const gone = await as(ravi.token).get(`${MR}/${id}`);
+    expect([gone.status, gone.body.message]).toEqual([404, 'Material Requisition not found']);
+    expect((await as(ravi.token).get(MR, { status: 'all' })).body.data.data.map((m: { _id: string }) => m._id)).not.toContain(id);
+    // The record is kept: cancelled with the reason, flagged deleted, both in its change documents
+    const [row] = (await owner.query(`select d.status, m.deleted_at from material_requisitions m join documents d on d.id = m.id where m.id::text like $1`, [`${id.slice(0, 8)}%`])).rows;
+    expect(row.status).toBe('cancelled');
+    expect(row.deleted_at).not.toBeNull();
+    const changes = (await owner.query(`select action, reason from change_log where doc_id::text like $1 order by seq`, [`${id.slice(0, 8)}%`])).rows;
+    expect(changes.slice(-2).map((c: { action: string; reason: string }) => [c.action, c.reason])).toEqual([['cancel', 'Deleted while a draft'], ['delete', 'Duplicate entry']]);
   });
 
   test('the requester who may approve cannot decide his own MR: 403 in the current words; a requester without the right: 403', async () => {

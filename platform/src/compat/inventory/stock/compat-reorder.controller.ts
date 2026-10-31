@@ -70,7 +70,7 @@ export class CompatReorderController {
   async create(@Auth() who: Principal, @Body() body: Record<string, unknown>) {
     const rule = await run(this.db, who, async (ctx) => {
       const { companyId } = await defaultOrg(ctx);
-      const itemId = await resolveItem(ctx, this.items, { item: body?.item, itemType: body?.itemType, itemName: nameOf(body?.itemName), unit: body?.unit }, { create: true });
+      const itemId = await resolveItem(ctx, this.items, { item: body?.item, itemType: body?.itemType, itemName: nameOf(body?.itemName), unit: body?.unit }, { create: true, madeFor: 'a reorder level' });
       return this.reorder.createRule(ctx, who, { companyId, itemId, ...this.figures(body) }).catch(oldRefusal);
     });
     return oldOk(`Reorder level set for ${rule.itemName}`, oldReorderRule(rule as PlatformRule));
