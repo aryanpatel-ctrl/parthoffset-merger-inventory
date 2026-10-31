@@ -16,8 +16,10 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | Status | Routes |
 |---|---|
 | mapped (S1) | 10 |
+| mapped (S3) | 131 (6 of them answer a refusal in words) |
+| not yet (S3) | 1 (`GET /art-work/batches-for-job-sheet`) |
+| not needed (Job Work: the owner has not decided it) | 14 |
 | not yet (S2) | 252 |
-| not yet (S3) | 147 |
 | not yet (S4) | 49 (with `POST /auth/check-password`, the Profile page) |
 | **called by the screens** | **458** |
 | not needed (never called) | 202 |
@@ -187,8 +189,8 @@ Control server (E2E_PORT + 1), the current app's endpoints:
 | POST `/set-setting` | not yet (S2) | an inventory setting |
 | POST `/age-po` | not yet (S2) | a PO's delivery date moved into the past |
 | POST `/seed-list-docs` | not yet (S2) | documents in given statuses for the list buttons |
-| POST `/seed-job-card` | not yet (S3) | a Job Card (with its sheet, optionally its paper) |
-| POST `/seed-order-masters` | not yet (S3) | the masters a sales order needs |
+| POST `/seed-job-card` | built | a real Job Card through the order flow ({ sheets }: its paper sheets), JC-E2E-n (scripts/e2e-seed-orders.mjs) |
+| POST `/seed-order-masters` | built | the masters a sales order needs, its lamination and pesting, CMYK inks as production.process_inks (scripts/e2e-seed-orders.mjs) |
 
 The seed, as the current one: a Super Admin "E2E Admin" (`e2e`) and a second Super Admin "E2E Approver" (`approver`),
 the supplier "Shree Paper Mart", the store bin "Main Store", in the tenant `test` (company TEST, plant MAIN); only the
@@ -269,6 +271,39 @@ The browser tests (`frontend/e2e`) wait for document URLs and match API paths wi
 `low-stock-reorder.spec.js` 73, 74; `order-increase.spec.js` 87, 115, 140; `perf/perf.spec.js` 147;
 `procure-to-stock.spec.js` 51; `rfq-per-type.spec.js` 68, 72; `rfq.spec.js` 133, 150, 250; `supplier-links.spec.js` 97.
 
+## S3 notes: orders and production (src/compat/orders)
+
+One sub-module, `CompatOrdersModule`, one controller list per area (masters, sales, artwork, production, process steps,
+dispatch); shared access helpers in `orders-shared.ts` (a document id checked for its type, the platform controller's
+plant check, the plant of a new document, the screens' paging). Tests: `test/compat-orders.test.ts`; browser:
+`platform/e2e-compat/orders-screens.spec.mjs` (both targets).
+
+- **Extra routes the browser tests' API clients call** (not in the screens' list): `PATCH` on `/order-received/:id`,
+  `/sales-order-booking/:id`, `/art-work/:id`, `/job-sheet-preparation/:id` (the same edit as `PUT`),
+  `GET /sales-order-booking/by-order/:orderReceivedId`, `GET /art-work/by-sob/:sobId`.
+- **The plant of a new document**: the current app has none. The plant sent (`plantId`), else the first active plant
+  (company code, plant code) where the user holds the create right. A tenant with several plants takes the screens'
+  new orders and Job Sheets at that plant until the screens choose one.
+- **Status 3 / revoke**: a list's Cancel (`PUT {status:3, cancelReason}`) is the platform's cancel (the `_delete` right);
+  the Cancelled Records' revoke (`{status:1, isRevoked:true}`) is the platform's way back where one exists (a Job Card's
+  revoke, a process step's reinstate) and a refusal in words for orders, SOBs, ArtWorks and Job Sheets (SAP: a
+  cancelled document is not reopened; a new one is made). A master's Cancel deactivates it with the reason.
+- **ArtWork approved without the client** (`artWorkStatus: complete | approved` or `markAsFinalRevision`, no link to
+  send): the platform's approve-internal, which needs the NVZ and the final design (image, Drive links or pages); the
+  current app sets the status alone. `frontend/e2e/order-increase.spec.js` sends neither, so it stops there on the
+  platform (it also needs S2's MR / RFQ / PO routes after the Job Card).
+- **The client's approval link**: the platform sends `/public/art-work/approval/<the ArtWork's 24-hex id>?company=<code>&token=<secret>`,
+  the screens' own page (ArtWorkApprovalPage), which asks `/compat/api/public/art-work/approval/:id?company=&token=`;
+  the device cookie's path is `/compat/api/public/art-work`.
+- **Job Sheet body**: the paper by `paperItemId` or by its words (quality, GSM, mill, `jobPaperSize`); rows from
+  `artWorkDetails` (each row's ArtWork: `artWorkId`, else the `artWork` list's at its place); the paper cut 1 when not
+  sent; `jobCardNo` (the current form's typed number) is not kept: the platform numbers sheets and cards.
+- **Stock check on a Job Card** (`verify-stock`, `auto-verify-stock`): the card's live material (needed, issued,
+  reserved, free, short) in the current answer's words; nothing is stored (the platform keeps no stock statuses).
+- **SOB create** (`POST /sales-order-booking`): an SOB is made when its order is completed, so the create names its
+  order (`orderReceivedId`) and completes it, then saves the process sent.
+- **Not built**: `GET /art-work/batches-for-job-sheet` (the Job Sheet form's artwork picker).
+
 # Routes the screens call
 
 ## Auth & users / roles / permissions
@@ -319,23 +354,23 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S3) | GET | `/binding` | `Admin/context/MasterDataContext.jsx:49` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite) |
-| not yet (S3) | POST | `/binding` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2487` | svc bindingService.create |
-| not yet (S3) | GET | `/binding/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:180` | rewrite of /binding ?status=all |
-| not yet (S3) | GET | `/category` | `modules/master/pages/Category/Category.jsx:76`, `modules/master/pages/Product/ProductUpdateForm.jsx:79` | list; many direct fetches ?status=1&limit=500 (SalesOrderBooking.jsx:65, JobCardGenerate.jsx:132, JobSheetPreparation.jsx:453, PendingQtyreport.jsx:186, JobSheetPreparationUpdateForm.jsx:493, RepeatJobSetupModal.jsx:600, MasterDataContext.jsx:31); svc categoryService.getAll |
-| not yet (S3) | POST | `/category` | `shared/components/modals/CustomCategoryModel.jsx:90`, `modules/master/pages/Category/CategoryUpdateForm.jsx:140` | svc categoryService.create |
-| not yet (S3) | GET | `/category/:id` | `modules/master/pages/Category/CategoryUpdateForm.jsx:103` | svc categoryService.getById |
-| not yet (S3) | PUT | `/category/:id` | `modules/master/pages/Category/Category.jsx:79`, `modules/master/pages/Category/CategoryUpdateForm.jsx:141` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc categoryService.update |
-| not yet (S3) | GET | `/category/all` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:178`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:440` | useMultipleDropdowns endpoint `/category/all` (not in the /dropdown rewrite map) ?status=all&limit=500 / ?limit=500 |
-| not yet (S3) | GET | `/category/dropdown` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:156`, `modules/production/pages/ArtWork/ArtWork.jsx:127` | useDropdownData rewrites `/category` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); ArtWork.jsx via fetchCachedDropdown |
-| not yet (S3) | GET | `/client` | `modules/master/pages/Client/Client.jsx:57`, `shared/components/modals/CustomClientModel.jsx:836` | list `/client/` (trailing slash); RepeatJobSetupModal ?status=1&limit=10000&select=clientName,name; ShippingLabelForm.jsx:124 (axios ?limit=10000&select=clientName,officeAddress,factoryAddress,factoryUnits); MasterDataContext.jsx:37 ?status=all&limit=10000; svc clientService.getAll |
-| not yet (S3) | POST | `/client` | `shared/components/modals/CustomClientModel.jsx:910`, `modules/master/pages/Client/ClientUpdateForm.jsx:1142` | svc clientService.create |
-| not yet (S3) | GET | `/client/:id` | `modules/master/pages/Client/ClientUpdateForm.jsx:564` | svc clientService.getById |
-| not yet (S3) | PUT | `/client/:id` | `modules/master/pages/Client/Client.jsx:60`, `modules/master/pages/Client/ClientUpdateForm.jsx:1145` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc clientService.update |
-| not yet (S3) | GET | `/client/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:175`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:438` | useDropdownData rewrites `/client` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ArtWorkUpdateForm.jsx:153, OffsetDie/EmbossBlock/FoilsBlock UpdateForms (?status=all) |
-| not yet (S3) | GET | `/client/next-code` | `shared/components/modals/CustomClientModel.jsx:322`, `modules/master/pages/Client/ClientUpdateForm.jsx:755` | svc clientService.getNextCode |
-| not yet (S3) | GET | `/coating` | `Admin/context/MasterDataContext.jsx:46` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite); also JobCardGenerateForm.jsx:2561 / JobSheetPreparationUpdateForm.jsx:606 ?status=all&limit=1000 |
-| not yet (S3) | GET | `/coating/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:172` | rewrite of /coating ?status=all |
+| mapped (S3) | GET | `/binding` | `Admin/context/MasterDataContext.jsx:49` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite) |
+| mapped (S3) | POST | `/binding` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2487` | svc bindingService.create |
+| mapped (S3) | GET | `/binding/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:180` | rewrite of /binding ?status=all |
+| mapped (S3) | GET | `/category` | `modules/master/pages/Category/Category.jsx:76`, `modules/master/pages/Product/ProductUpdateForm.jsx:79` | list; many direct fetches ?status=1&limit=500 (SalesOrderBooking.jsx:65, JobCardGenerate.jsx:132, JobSheetPreparation.jsx:453, PendingQtyreport.jsx:186, JobSheetPreparationUpdateForm.jsx:493, RepeatJobSetupModal.jsx:600, MasterDataContext.jsx:31); svc categoryService.getAll |
+| mapped (S3) | POST | `/category` | `shared/components/modals/CustomCategoryModel.jsx:90`, `modules/master/pages/Category/CategoryUpdateForm.jsx:140` | svc categoryService.create |
+| mapped (S3) | GET | `/category/:id` | `modules/master/pages/Category/CategoryUpdateForm.jsx:103` | svc categoryService.getById |
+| mapped (S3) | PUT | `/category/:id` | `modules/master/pages/Category/Category.jsx:79`, `modules/master/pages/Category/CategoryUpdateForm.jsx:141` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc categoryService.update |
+| mapped (S3) | GET | `/category/all` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:178`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:440` | useMultipleDropdowns endpoint `/category/all` (not in the /dropdown rewrite map) ?status=all&limit=500 / ?limit=500 |
+| mapped (S3) | GET | `/category/dropdown` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:156`, `modules/production/pages/ArtWork/ArtWork.jsx:127` | useDropdownData rewrites `/category` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); ArtWork.jsx via fetchCachedDropdown |
+| mapped (S3) | GET | `/client` | `modules/master/pages/Client/Client.jsx:57`, `shared/components/modals/CustomClientModel.jsx:836` | list `/client/` (trailing slash); RepeatJobSetupModal ?status=1&limit=10000&select=clientName,name; ShippingLabelForm.jsx:124 (axios ?limit=10000&select=clientName,officeAddress,factoryAddress,factoryUnits); MasterDataContext.jsx:37 ?status=all&limit=10000; svc clientService.getAll |
+| mapped (S3) | POST | `/client` | `shared/components/modals/CustomClientModel.jsx:910`, `modules/master/pages/Client/ClientUpdateForm.jsx:1142` | svc clientService.create |
+| mapped (S3) | GET | `/client/:id` | `modules/master/pages/Client/ClientUpdateForm.jsx:564` | svc clientService.getById |
+| mapped (S3) | PUT | `/client/:id` | `modules/master/pages/Client/Client.jsx:60`, `modules/master/pages/Client/ClientUpdateForm.jsx:1145` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc clientService.update |
+| mapped (S3) | GET | `/client/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:175`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:438` | useDropdownData rewrites `/client` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ArtWorkUpdateForm.jsx:153, OffsetDie/EmbossBlock/FoilsBlock UpdateForms (?status=all) |
+| mapped (S3) | GET | `/client/next-code` | `shared/components/modals/CustomClientModel.jsx:322`, `modules/master/pages/Client/ClientUpdateForm.jsx:755` | svc clientService.getNextCode |
+| mapped (S3) | GET | `/coating` | `Admin/context/MasterDataContext.jsx:46` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite); also JobCardGenerateForm.jsx:2561 / JobSheetPreparationUpdateForm.jsx:606 ?status=all&limit=1000 |
+| mapped (S3) | GET | `/coating/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:172` | rewrite of /coating ?status=all |
 | not yet (S4) | GET | `/department` | `modules/master/pages/Department/Department.jsx:54`, `modules/master/pages/Machine/MachineUpdateForm.jsx:64` | list `/department/`; MasterDataContext.jsx:43; CancelledRecords list; svc departmentService.getAll |
 | not yet (S4) | POST | `/department` | `modules/auth/pages/User/UserUpdateForm.jsx:289`, `modules/master/pages/Department/DepartmentUpdateForm.jsx:59` | svc departmentService.create |
 | not yet (S4) | GET | `/department/:id` | `modules/master/pages/Department/DepartmentUpdateForm.jsx:35` | svc departmentService.getById |
@@ -346,55 +381,55 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | not yet (S4) | GET | `/designation/:id` | `modules/master/pages/Designation/DesignationUpdateForm.jsx:36` | svc designationService.getById |
 | not yet (S4) | PUT | `/designation/:id` | `modules/master/pages/Designation/Designation.jsx:57`, `modules/master/pages/Designation/DesignationUpdateForm.jsx:63` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc designationService.update |
 | not yet (S4) | GET | `/designation/dropdown` | `modules/auth/pages/User/UserUpdateForm.jsx:44` | useDropdownData rewrites `/designation` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept) |
-| not yet (S3) | GET | `/emboss-block` | `modules/master/pages/EmbossBlock/EmbossBlock.jsx:79` | list `/emboss-block/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
-| not yet (S3) | POST | `/emboss-block` | `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:135` | svc embossBlockService.create |
-| not yet (S3) | GET | `/emboss-block/:id` | `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:97` | svc embossBlockService.getById |
-| not yet (S3) | PUT | `/emboss-block/:id` | `modules/master/pages/EmbossBlock/EmbossBlock.jsx:82`, `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:138` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc embossBlockService.update |
-| not yet (S3) | GET | `/foils-block` | `modules/master/pages/FoilsBlock/FoilsBlock.jsx:79` | list `/foils-block/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
-| not yet (S3) | POST | `/foils-block` | `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:137` | svc foilsBlockService.create |
-| not yet (S3) | GET | `/foils-block/:id` | `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:99` | svc foilsBlockService.getById |
-| not yet (S3) | PUT | `/foils-block/:id` | `modules/master/pages/FoilsBlock/FoilsBlock.jsx:82`, `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:140` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc foilsBlockService.update |
-| not yet (S3) | GET | `/gst/getCaptcha` | `hooks/useGSTVerification.jsx:59`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:199` | svc gstService.getCaptcha |
-| not yet (S3) | POST | `/gst/getGSTDetails` | `hooks/useGSTVerification.jsx:225`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:233` | svc gstService.getGSTDetails |
+| mapped (S3) | GET | `/emboss-block` | `modules/master/pages/EmbossBlock/EmbossBlock.jsx:79` | list `/emboss-block/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
+| mapped (S3) | POST | `/emboss-block` | `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:135` | svc embossBlockService.create |
+| mapped (S3) | GET | `/emboss-block/:id` | `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:97` | svc embossBlockService.getById |
+| mapped (S3) | PUT | `/emboss-block/:id` | `modules/master/pages/EmbossBlock/EmbossBlock.jsx:82`, `modules/master/pages/EmbossBlock/EmbossBlockUpdateForm.jsx:138` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc embossBlockService.update |
+| mapped (S3) | GET | `/foils-block` | `modules/master/pages/FoilsBlock/FoilsBlock.jsx:79` | list `/foils-block/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
+| mapped (S3) | POST | `/foils-block` | `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:137` | svc foilsBlockService.create |
+| mapped (S3) | GET | `/foils-block/:id` | `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:99` | svc foilsBlockService.getById |
+| mapped (S3) | PUT | `/foils-block/:id` | `modules/master/pages/FoilsBlock/FoilsBlock.jsx:82`, `modules/master/pages/FoilsBlock/FoilsBlockUpdateForm.jsx:140` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc foilsBlockService.update |
+| mapped (S3) | GET | `/gst/getCaptcha` | `hooks/useGSTVerification.jsx:59`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:199` | svc gstService.getCaptcha; refused in words: no GST portal lookup on the platform (owner decision, see S3 notes) |
+| mapped (S3) | POST | `/gst/getGSTDetails` | `hooks/useGSTVerification.jsx:225`, `modules/master/pages/Supplier/SupplierUpdateForm.jsx:233` | svc gstService.getGSTDetails; refused in words: no GST portal lookup on the platform (owner decision, see S3 notes) |
 | not yet (S2) | GET | `/ink-and-chemical` | `modules/master/pages/InkAndChemical/InkAndChemical.jsx:55`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2507` | list `/ink-and-chemical/?join=supplierName`; JobCardGenerateForm ?filter={_id:{$in}}&status=all&populate=[]&select=…; :2563 ?status=all&limit=50000; JobSheetPreparationUpdateForm.jsx:603; MasterDataContext.jsx:41 ?status=1&limit=20000; svc inkAndChemicalService.getAll |
 | not yet (S2) | POST | `/ink-and-chemical` | `shared/components/modals/CustomInkAndChemical.jsx:456`, `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:125` | svc inkAndChemicalService.create |
 | not yet (S2) | GET | `/ink-and-chemical/:id` | `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:54` | svc inkAndChemicalService.getById |
 | not yet (S2) | PUT | `/ink-and-chemical/:id` | `modules/master/pages/InkAndChemical/InkAndChemical.jsx:58`, `modules/master/pages/InkAndChemical/InkAndChemicalUpdateForm.jsx:128` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc inkAndChemicalService.update |
 | not yet (S2) | GET | `/ink-and-chemical/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:179`, `modules/inventory/components/mr/MrItemsGrid.jsx:285` | useDropdownData rewrites `/ink-and-chemical` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ExtraPlateQtyCell.jsx:95, PrintingPlateUpdateForm.jsx:85, ReorderRuleDialog.jsx:58, usePoEditor.js:187, PurchaseOrderForm.jsx:418, MaterialRequisitionForm.jsx:216 (?limit=100); useRemoteSearch('/ink-and-chemical/dropdown') |
-| not yet (S3) | GET | `/lamination` | `Admin/context/MasterDataContext.jsx:47` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite); also JobCardGenerateForm.jsx:2562 / JobSheetPreparationUpdateForm.jsx:604 ?status=all&limit=1000 |
-| not yet (S3) | POST | `/lamination` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2449`, `modules/process_approval/pages/JobCardGenerateForm.jsx:4616` | svc laminationService.create |
-| not yet (S3) | GET | `/lamination/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:173` | rewrite of /lamination ?status=all |
-| not yet (S3) | GET | `/machine` | `modules/master/pages/Machine/Machine.jsx:80`, `shared/components/modals/CustomVendorModel.jsx:131` | list `/machine/`; MasterDataContext.jsx:44 ?status=1&limit=500; CancelledRecords list; svc machineService.getAll |
-| not yet (S3) | POST | `/machine` | `modules/master/pages/Machine/MachineUpdateForm.jsx:286` | svc machineService.create |
-| not yet (S3) | GET | `/machine/:id` | `modules/master/pages/Machine/MachineUpdateForm.jsx:96` | svc machineService.getById |
-| not yet (S3) | PUT | `/machine/:id` | `modules/master/pages/Machine/Machine.jsx:83`, `modules/master/pages/Machine/MachineUpdateForm.jsx:289` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc machineService.update |
-| not yet (S3) | GET | `/machine/dropdown` | `modules/process_approval/pages/PrintingPlate.jsx:43`, `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:78` | useDropdownData rewrites `/machine` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also CoatingPlate.jsx:44, PrintingPlateUpdateForm.jsx:87, CoatingPlatereport.jsx:78, PrintingPlatereport.jsx:192, CancelledRecords.jsx:1335 |
-| not yet (S3) | GET | `/offset-die` | `modules/master/pages/OffsetDie/OffsetDie.jsx:57` | list `/offset-die/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
-| not yet (S3) | POST | `/offset-die` | `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:121` | svc offsetDieService.create |
-| not yet (S3) | GET | `/offset-die/:id` | `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:83` | svc offsetDieService.getById |
-| not yet (S3) | PUT | `/offset-die/:id` | `modules/master/pages/OffsetDie/OffsetDie.jsx:60`, `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:124` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc offsetDieService.update |
-| not yet (S3) | GET | `/order-mode` | `Admin/context/MasterDataContext.jsx:45` | ?status=1&limit=500 (MasterDataContext does not rewrite to /dropdown) |
-| not yet (S3) | POST | `/order-mode` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:2800` | svc orderModeService.create |
-| not yet (S3) | GET | `/order-mode/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:174`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:439` | rewrite of /order-mode; also ArtWorkUpdateForm.jsx:152 |
+| mapped (S3) | GET | `/lamination` | `Admin/context/MasterDataContext.jsx:47` | ?status=1&limit=500 (MasterDataContext, no /dropdown rewrite); also JobCardGenerateForm.jsx:2562 / JobSheetPreparationUpdateForm.jsx:604 ?status=all&limit=1000 |
+| mapped (S3) | POST | `/lamination` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2449`, `modules/process_approval/pages/JobCardGenerateForm.jsx:4616` | svc laminationService.create |
+| mapped (S3) | GET | `/lamination/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:173` | rewrite of /lamination ?status=all |
+| mapped (S3) | GET | `/machine` | `modules/master/pages/Machine/Machine.jsx:80`, `shared/components/modals/CustomVendorModel.jsx:131` | list `/machine/`; MasterDataContext.jsx:44 ?status=1&limit=500; CancelledRecords list; svc machineService.getAll |
+| mapped (S3) | POST | `/machine` | `modules/master/pages/Machine/MachineUpdateForm.jsx:286` | svc machineService.create |
+| mapped (S3) | GET | `/machine/:id` | `modules/master/pages/Machine/MachineUpdateForm.jsx:96` | svc machineService.getById |
+| mapped (S3) | PUT | `/machine/:id` | `modules/master/pages/Machine/Machine.jsx:83`, `modules/master/pages/Machine/MachineUpdateForm.jsx:289` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc machineService.update |
+| mapped (S3) | GET | `/machine/dropdown` | `modules/process_approval/pages/PrintingPlate.jsx:43`, `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:78` | useDropdownData rewrites `/machine` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also CoatingPlate.jsx:44, PrintingPlateUpdateForm.jsx:87, CoatingPlatereport.jsx:78, PrintingPlatereport.jsx:192, CancelledRecords.jsx:1335 |
+| mapped (S3) | GET | `/offset-die` | `modules/master/pages/OffsetDie/OffsetDie.jsx:57` | list `/offset-die/?join=clientName,vendorName`; MasterDataContext ?status=1&limit=500; CancelledRecords list |
+| mapped (S3) | POST | `/offset-die` | `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:121` | svc offsetDieService.create |
+| mapped (S3) | GET | `/offset-die/:id` | `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:83` | svc offsetDieService.getById |
+| mapped (S3) | PUT | `/offset-die/:id` | `modules/master/pages/OffsetDie/OffsetDie.jsx:60`, `modules/master/pages/OffsetDie/OffsetDieUpdateForm.jsx:124` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc offsetDieService.update |
+| mapped (S3) | GET | `/order-mode` | `Admin/context/MasterDataContext.jsx:45` | ?status=1&limit=500 (MasterDataContext does not rewrite to /dropdown) |
+| mapped (S3) | POST | `/order-mode` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:2800` | svc orderModeService.create |
+| mapped (S3) | GET | `/order-mode/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:174`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:439` | rewrite of /order-mode; also ArtWorkUpdateForm.jsx:152 |
 | not yet (S2) | GET | `/paper` | `modules/master/pages/Paper/Paper.jsx:57`, `modules/process_approval/pages/JobCardGenerateForm.jsx:2564` | list `/paper/`; JobCardGenerateForm ?status=1&limit=500; MasterDataContext.jsx:40 ?status=1&limit=1000; CancelledRecords list |
 | not yet (S2) | POST | `/paper` | `modules/master/pages/Paper/PaperUpdateForm.jsx:125` | svc paperService.create |
-| not yet (S3) | GET | `/paper-type` | `modules/master/pages/PaperType/PaperType.jsx:51`, `shared/components/modals/CustomCategoryModel.jsx:39` | list; direct fetches ?status=1&limit=1000 (SalesOrderBooking.jsx:66, JobCardGenerate.jsx:133, JobSheetPreparation.jsx:454, PendingQtyreport.jsx:187, JobSheetPreparationUpdateForm.jsx:540, RepeatJobSetupModal.jsx:601, MasterDataContext.jsx:32); svc paperTypeService.getAll |
-| not yet (S3) | POST | `/paper-type` | `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:82` | svc paperTypeService.create |
-| not yet (S3) | GET | `/paper-type/:id` | `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:58` | svc paperTypeService.getById |
-| not yet (S3) | PUT | `/paper-type/:id` | `modules/master/pages/PaperType/PaperType.jsx:54`, `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:83` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc paperTypeService.update |
-| not yet (S3) | GET | `/paper-type/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:177`, `modules/production/pages/ArtWork/ArtWork.jsx:128` | useDropdownData rewrites `/paper-type` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also OrderReceivedForm.jsx:441, ArtWorkUpdateForm.jsx:155 |
+| mapped (S3) | GET | `/paper-type` | `modules/master/pages/PaperType/PaperType.jsx:51`, `shared/components/modals/CustomCategoryModel.jsx:39` | list; direct fetches ?status=1&limit=1000 (SalesOrderBooking.jsx:66, JobCardGenerate.jsx:133, JobSheetPreparation.jsx:454, PendingQtyreport.jsx:187, JobSheetPreparationUpdateForm.jsx:540, RepeatJobSetupModal.jsx:601, MasterDataContext.jsx:32); svc paperTypeService.getAll |
+| mapped (S3) | POST | `/paper-type` | `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:82` | svc paperTypeService.create |
+| mapped (S3) | GET | `/paper-type/:id` | `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:58` | svc paperTypeService.getById |
+| mapped (S3) | PUT | `/paper-type/:id` | `modules/master/pages/PaperType/PaperType.jsx:54`, `modules/master/pages/PaperType/PaperTypeUpdateForm.jsx:83` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc paperTypeService.update |
+| mapped (S3) | GET | `/paper-type/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:177`, `modules/production/pages/ArtWork/ArtWork.jsx:128` | useDropdownData rewrites `/paper-type` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also OrderReceivedForm.jsx:441, ArtWorkUpdateForm.jsx:155 |
 | not yet (S2) | GET | `/paper/:id` | `modules/master/pages/Paper/PaperUpdateForm.jsx:46` | svc paperService.getById |
 | not yet (S2) | PUT | `/paper/:id` | `modules/master/pages/Paper/Paper.jsx:60`, `modules/master/pages/Paper/PaperUpdateForm.jsx:128` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc paperService.update |
 | not yet (S2) | GET | `/paper/dropdown` | `modules/inventory/components/mr/MrItemsGrid.jsx:284`, `modules/inventory/pages/MaterialRequisitionForm.jsx:210` | useDropdownData rewrites `/paper` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ReorderRuleDialog.jsx:57, usePoEditor.js:183, PurchaseOrderForm.jsx:413; useRemoteSearch('/paper/dropdown') ?search=&limit=20 / ?ids= (MrItemsGrid.jsx:287, ReorderRuleDialog.jsx:60, usePoEditor.js:190, PurchaseOrderForm.jsx:125, MaterialRequisitionForm.jsx:248) |
-| not yet (S3) | GET | `/pesting` | `Admin/context/MasterDataContext.jsx:48`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:605` | ?status=1&limit=500 / ?status=all&limit=1000; no /pesting/dropdown caller |
-| not yet (S3) | POST | `/pesting` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2468` | svc pestingService.create |
-| not yet (S3) | GET | `/product` | `modules/master/pages/Product/Product.jsx:376`, `modules/master/pages/Product/ProductUpdateForm.jsx:111` | list `/product/?join=category,client`; RepeatJobSetupModal ?status=1&limit=10000&select=…; ShippingLabelForm.jsx:114 axios ?limit=10000&select=…&includeHistory=false; MasterDataContext.jsx:36 ?status=1&limit=15000; svc productService.getAll |
-| not yet (S3) | POST | `/product` | `shared/components/modals/CustomProductModel.jsx:192`, `modules/master/pages/Product/ProductUpdateForm.jsx:450` | svc productService.create |
-| not yet (S3) | GET | `/product/:id` | `modules/order/pages/OrderReceived/components/RepeatJobSetupModal.jsx:727`, `modules/master/pages/Product/ProductUpdateForm.jsx:152` | direct apiClient (besides productService.getById); svc productService.getById |
-| not yet (S3) | PUT | `/product/:id` | `modules/master/pages/Product/Product.jsx:379`, `modules/master/pages/Product/ProductUpdateForm.jsx:453` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc productService.update |
-| not yet (S3) | GET | `/product/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:176`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:437` | useDropdownData rewrites `/product` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ArtWorkUpdateForm.jsx:154 |
-| not yet (S3) | GET | `/product/next-code` | `modules/master/pages/Product/ProductUpdateForm.jsx:184` | svc productService.getNextCode; ?category=<id> optional |
-| not yet (S3) | GET | `/product/rate-gsm-history` | `modules/master/pages/Product/Product.jsx:38`, `modules/order/pages/OrderReceived/components/ProductRateGsmHistoryModal.jsx:56` | ?productId=&limit=all (&includeOrders=true in the modal); also ProductHistory.jsx:233 as a ListingLayout list (adds sort/status/page/limit/filter) |
+| mapped (S3) | GET | `/pesting` | `Admin/context/MasterDataContext.jsx:48`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:605` | ?status=1&limit=500 / ?status=all&limit=1000; no /pesting/dropdown caller |
+| mapped (S3) | POST | `/pesting` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:2468` | svc pestingService.create |
+| mapped (S3) | GET | `/product` | `modules/master/pages/Product/Product.jsx:376`, `modules/master/pages/Product/ProductUpdateForm.jsx:111` | list `/product/?join=category,client`; RepeatJobSetupModal ?status=1&limit=10000&select=…; ShippingLabelForm.jsx:114 axios ?limit=10000&select=…&includeHistory=false; MasterDataContext.jsx:36 ?status=1&limit=15000; svc productService.getAll |
+| mapped (S3) | POST | `/product` | `shared/components/modals/CustomProductModel.jsx:192`, `modules/master/pages/Product/ProductUpdateForm.jsx:450` | svc productService.create |
+| mapped (S3) | GET | `/product/:id` | `modules/order/pages/OrderReceived/components/RepeatJobSetupModal.jsx:727`, `modules/master/pages/Product/ProductUpdateForm.jsx:152` | direct apiClient (besides productService.getById); svc productService.getById |
+| mapped (S3) | PUT | `/product/:id` | `modules/master/pages/Product/Product.jsx:379`, `modules/master/pages/Product/ProductUpdateForm.jsx:453` | list Cancel PUT {status:3,editReasons,cancelReason} via TableComponent.jsx:1163; CancelledRecords.jsx:1444 revoke PUT {status:1,isRevoked:true}; svc productService.update |
+| mapped (S3) | GET | `/product/dropdown` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:176`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:437` | useDropdownData rewrites `/product` {status,limit} to /dropdown (status 1 -> none, missing/all -> ?status=all, limit<500 kept); also ArtWorkUpdateForm.jsx:154 |
+| mapped (S3) | GET | `/product/next-code` | `modules/master/pages/Product/ProductUpdateForm.jsx:184` | svc productService.getNextCode; ?category=<id> optional |
+| mapped (S3) | GET | `/product/rate-gsm-history` | `modules/master/pages/Product/Product.jsx:38`, `modules/order/pages/OrderReceived/components/ProductRateGsmHistoryModal.jsx:56` | ?productId=&limit=all (&includeOrders=true in the modal); also ProductHistory.jsx:233 as a ListingLayout list (adds sort/status/page/limit/filter) |
 | not yet (S2) | GET | `/supplier` | `modules/master/pages/Supplier/Supplier.jsx:71`, `shared/components/modals/CustomInkAndChemical.jsx:286` | list `/supplier/`; MasterDataContext.jsx:39 ?status=1&limit=1000; CancelledRecords list; svc supplierService.getAll |
 | not yet (S2) | POST | `/supplier` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:542` | svc supplierService.create |
 | not yet (S2) | GET | `/supplier/:id` | `modules/master/pages/Supplier/SupplierUpdateForm.jsx:368` | svc supplierService.getById |
@@ -414,70 +449,70 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S3) | GET | `/art-work` | `modules/production/pages/ArtWork/ArtWork.jsx:234`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:689` | list `/art-work/?join=client,product,category,salesOrderBookingId`; JobSheetPreparationUpdateForm ?limit=&status=all&populate=&filter={_id:{$in}}; also Dashboard.jsx:169, PendingListing.jsx:123, ArtWorkreport.jsx:491, RepeatJobSetupModal.jsx:728 (?filter={product}), CancelledRecords list |
-| not yet (S3) | POST | `/art-work` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1238` | svc artWorkService.create |
-| not yet (S3) | GET | `/art-work/:id` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:535`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1521` | direct ?populate=<long space-separated list>; svc artWorkService.getById |
-| not yet (S3) | PUT | `/art-work/:id` | `modules/production/pages/ArtWork/ArtWork.jsx:237`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1239` | list Cancel PUT {status:3,…}; CancelledRecords revoke (+artWorkStatus); svc artWorkService.update |
-| not yet (S3) | POST | `/art-work/:id/cancel-approval` | `modules/production/pages/ArtWork/CancelApprovalModal.jsx:113` | svc artWorkService.cancelApproval |
-| not yet (S3) | POST | `/art-work/:id/send-link` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1517`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:2502` | svc artWorkService.sendGoogleDriveLinks; body {googleDriveLinks,designerName,email,artWorkNumber,artworkPages,viewerEmails,isAttachmentRequired} |
-| not yet (S3) | POST | `/art-work/:id/send-reminder` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:525` | svc artWorkService.sendReminder |
-| not yet (S3) | POST | `/art-work/:id/sync-links` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:469` | svc artWorkService.syncGoogleDriveLinks |
+| mapped (S3) | GET | `/art-work` | `modules/production/pages/ArtWork/ArtWork.jsx:234`, `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:689` | list `/art-work/?join=client,product,category,salesOrderBookingId`; JobSheetPreparationUpdateForm ?limit=&status=all&populate=&filter={_id:{$in}}; also Dashboard.jsx:169, PendingListing.jsx:123, ArtWorkreport.jsx:491, RepeatJobSetupModal.jsx:728 (?filter={product}), CancelledRecords list |
+| mapped (S3) | POST | `/art-work` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1238` | svc artWorkService.create |
+| mapped (S3) | GET | `/art-work/:id` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:535`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1521` | direct ?populate=<long space-separated list>; svc artWorkService.getById |
+| mapped (S3) | PUT | `/art-work/:id` | `modules/production/pages/ArtWork/ArtWork.jsx:237`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1239` | list Cancel PUT {status:3,…}; CancelledRecords revoke (+artWorkStatus); svc artWorkService.update |
+| mapped (S3) | POST | `/art-work/:id/cancel-approval` | `modules/production/pages/ArtWork/CancelApprovalModal.jsx:113` | svc artWorkService.cancelApproval |
+| mapped (S3) | POST | `/art-work/:id/send-link` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1517`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:2502` | svc artWorkService.sendGoogleDriveLinks; body {googleDriveLinks,designerName,email,artWorkNumber,artworkPages,viewerEmails,isAttachmentRequired} |
+| mapped (S3) | POST | `/art-work/:id/send-reminder` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:525` | svc artWorkService.sendReminder |
+| mapped (S3) | POST | `/art-work/:id/sync-links` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:469` | svc artWorkService.syncGoogleDriveLinks; refused in words: reading a Google Drive folder needs Google's API, which the platform does not call |
 | not yet (S3) | GET | `/art-work/batches-for-job-sheet` | `Admin/components/ArtworkSelectionModal.jsx:354` | svc artWorkService.getBatchesForJobSheet; ?categoryIds&paperTypeIds&selectedArtworkIds&search&page&limit |
-| not yet (S3) | GET | `/art-work/check-number-exists` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:387`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1503` | svc artWorkService.checkArtWorkNumberExists; ?artWorkNumber=&excludeId=&isRepeat= |
-| not yet (S3) | GET | `/coating-plate` | `modules/process_approval/pages/CoatingPlate.jsx:162` | list ?join=jobCardNo; Dashboard.jsx:316, PendingListing.jsx:356, CoatingPlatereport.jsx:436, CancelledRecords |
-| not yet (S3) | POST | `/coating-plate` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:422` | svc coatingPlateService.create |
-| not yet (S3) | GET | `/coating-plate/:id` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:279` | svc coatingPlateService.getById |
-| not yet (S3) | PUT | `/coating-plate/:id` | `modules/process_approval/pages/CoatingPlate.jsx:165`, `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:423` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc coatingPlateService.update |
-| not yet (S3) | POST | `/coating-plate/:id/send-plate` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:567` | svc coatingPlateService.sendPlate |
-| not yet (S3) | PUT | `/coating-plate/cancel-pending/:id` | `modules/process_approval/pages/CoatingPlate.jsx:165`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/coating-plate/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
-| not yet (S3) | GET | `/die-drawing` | `modules/process_approval/pages/DieDrawing.jsx:165` | list ?join=jobCardNo; Dashboard.jsx:314, PendingListing.jsx:290, DieDrawingreport.jsx:393 (?join=jobCardNo&populate=<JSON>), CancelledRecords |
-| not yet (S3) | POST | `/die-drawing` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:672` | svc dieDrawingService.create |
-| not yet (S3) | GET | `/die-drawing/:id` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:406` | svc dieDrawingService.getById |
-| not yet (S3) | PUT | `/die-drawing/:id` | `modules/process_approval/pages/DieDrawing.jsx:168`, `modules/process_approval/pages/DieDrawingUpdateForm.jsx:673` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc dieDrawingService.update |
-| not yet (S3) | POST | `/die-drawing/:id/designer-action` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:930` | svc dieDrawingService.designerAction |
-| not yet (S3) | POST | `/die-drawing/:id/send-plate` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:865` | svc dieDrawingService.sendPlate |
-| not yet (S3) | PUT | `/die-drawing/cancel-pending/:id` | `modules/process_approval/pages/DieDrawing.jsx:168`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/die-drawing/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
-| not yet (S3) | GET | `/emboss` | `modules/process_approval/pages/Emboss.jsx:942` | list ?join=productId,artWorkId,jobCardNo,jobCardNos,vendorName,selectedEmbossIds; EmbossUpdateForm.jsx:280 ?filter=<pending>&join=…&limit=500; Dashboard.jsx:313, PendingListing.jsx:264, Embossreport.jsx:664, CancelledRecords |
-| not yet (S3) | POST | `/emboss` | `modules/process_approval/pages/EmbossUpdateForm.jsx:1742`, `modules/process_approval/pages/EmbossUpdateForm.jsx:1980` | svc embossService.create |
-| not yet (S3) | GET | `/emboss/:id` | `modules/process_approval/pages/EmbossUpdateForm.jsx:1537`, `modules/process_approval/pages/EmbossUpdateForm.jsx:2009` | svc embossService.getById |
-| not yet (S3) | PUT | `/emboss/:id` | `modules/process_approval/pages/Emboss.jsx:945`, `modules/process_approval/pages/EmbossUpdateForm.jsx:1743` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc embossService.update |
-| not yet (S3) | POST | `/emboss/:id/send-plate` | `modules/process_approval/pages/EmbossUpdateForm.jsx:2002`, `modules/process_approval/pages/EmbossUpdateForm.jsx:2160` | svc embossService.sendPlate |
-| not yet (S3) | PUT | `/emboss/cancel-pending/:id` | `modules/process_approval/pages/Emboss.jsx:945`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/emboss/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
-| not yet (S3) | GET | `/foils` | `modules/process_approval/pages/Foils.jsx:880` | list ?join=productId,artWorkId,jobCardNo,jobCardNos,vendorName,selectedFoilIds; FoilsUpdateForm.jsx:281 ?filter=<pending>&join=…&limit=500; Dashboard.jsx:312 ?status=1&limit=5000, PendingListing.jsx:238, Foilsreport.jsx:650 (?join=…&populate=<JSON>), CancelledRecords |
-| not yet (S3) | POST | `/foils` | `modules/process_approval/pages/FoilsUpdateForm.jsx:1604`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1742` | svc foilsService.create |
-| not yet (S3) | GET | `/foils/:id` | `modules/process_approval/pages/FoilsUpdateForm.jsx:1270`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1773` | svc foilsService.getById |
-| not yet (S3) | PUT | `/foils/:id` | `modules/process_approval/pages/Foils.jsx:883`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1605` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc foilsService.update |
-| not yet (S3) | POST | `/foils/:id/send-plate` | `modules/process_approval/pages/FoilsUpdateForm.jsx:1766`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1924` | svc foilsService.sendPlate |
-| not yet (S3) | PUT | `/foils/cancel-pending/:id` | `modules/process_approval/pages/Foils.jsx:883`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/foils/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
-| not yet (S3) | GET | `/job-card-generate` | `modules/process_approval/pages/JobCardGenerate.jsx:304`, `modules/dashboard/pages/Dashboard.jsx:171` | list `?join=jobCardNo,category,paperType`; also PendingListing.jsx:212, JobCardSchedullingreport.jsx:417, CancelledRecords list |
-| not yet (S3) | POST | `/job-card-generate` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2959`, `modules/process_approval/pages/JobCardGenerateForm.jsx:3277` | svc jobCardService.create |
-| not yet (S3) | GET | `/job-card-generate/:id` | `modules/process_approval/pages/JobCardGenerateForm.jsx:1789` | direct ?populate=<JSON>&status=all; jobCardService.getById unused |
-| not yet (S3) | PUT | `/job-card-generate/:id` | `modules/process_approval/pages/JobCardGenerate.jsx:307`, `modules/process_approval/pages/JobCardGenerateForm.jsx:2958` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc jobCardService.update |
-| not yet (S3) | PUT | `/job-card-generate/:id/auto-verify-stock` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2917` | svc jobCardService.autoVerifyStock |
-| not yet (S3) | PUT | `/job-card-generate/:id/complete` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2900` | svc jobCardService.complete; PUT with no body |
-| not yet (S3) | GET | `/job-card-generate/:id/full-details` | `modules/process_approval/components/JobCardDetailsPopup.jsx:240` | svc jobCardService.getFullDetails |
-| not yet (S3) | PUT | `/job-card-generate/:id/verify-stock` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2893` | svc jobCardService.verifyStock |
-| not yet (S3) | GET | `/job-sheet-preparation` | `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:799`, `modules/order/pages/OrderReceived/OrderReceived.jsx:149` | list `?join=artWork,category`; OrderReceived/OrderReceivedForm.jsx:752 ?status=1&limit=…&filter=…; also Dashboard.jsx:170, PendingListing.jsx:182, JobSheetPreparationreport.jsx:564, RepeatJobSetupModal.jsx:731 (?filter={productId}), CancelledRecords list |
-| not yet (S3) | POST | `/job-sheet-preparation` | `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:1829` | svc jobSheetService.create |
-| not yet (S3) | GET | `/job-sheet-preparation/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:838`, `modules/process_approval/pages/JobCardGenerateForm.jsx:1185` | ?join=category,paperType,paperTypes,artWork,createdBy&populate=…&status=all; JobCardGenerateForm raw fetch ?populate=paperType,category&status=all; jobSheetService.getById itself is unused |
-| not yet (S3) | PUT | `/job-sheet-preparation/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:802`, `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:917` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc jobSheetService.update; also the list's inline update (JobSheetPreparation.jsx:917) |
-| not yet (S3) | POST | `/job-sheet-preparation/create-job-card/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:479` | svc jobSheetService.createJobCardFromSheet |
-| not yet (S3) | POST | `/job-sheet-preparation/send-to-process-approval/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:1945` | direct apiClient; body {processType: foils\|emboss}; jobSheetService.sendToProcessApproval itself unused |
-| not yet (S3) | GET | `/order-received` | `modules/order/pages/OrderReceived/OrderReceived.jsx:268`, `modules/dispatch/pages/DispatchForm.jsx:163` | list `/order-received/?join=client,product,category,products`; Dashboard ?status=1&limit=1 and ?status=1&limit=100 (:219); also PendingListing.jsx:57, OrderReceivedreport.jsx:415 (?join=…,updatedBy), RepeatJobSetupModal.jsx:730 (?filter={$or:[{product},{products}]}&limit=10&sort=-createdAt), CancelledRecords list; svc orderReceivedService.getAll |
-| not yet (S3) | POST | `/order-received` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:1408` | svc orderReceivedService.create |
-| not yet (S3) | GET | `/order-received/:id` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:878` | svc orderReceivedService.getById |
-| not yet (S3) | PUT | `/order-received/:id` | `modules/order/pages/OrderReceived/OrderReceived.jsx:271`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:1409` | list Cancel PUT {status:3,…} (also OrderReceivedreport.jsx:418); CancelledRecords revoke; svc orderReceivedService.update |
-| not yet (S3) | GET | `/printing-plate` | `modules/process_approval/pages/PrintingPlate.jsx:162` | list ?join=jobCardNo; Dashboard.jsx:315, PendingListing.jsx:315 (?join=jobCardNo,salesOrderBookingId), PrintingPlatereport.jsx:576, CancelledRecords |
-| not yet (S3) | POST | `/printing-plate` | `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:891` | svc printingPlateService.create |
-| not yet (S3) | GET | `/printing-plate/:id` | `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:525` | direct ?populate=<fields>&status=all; printingPlateService.getById unused |
-| not yet (S3) | PUT | `/printing-plate/:id` | `modules/process_approval/pages/PrintingPlate.jsx:165`, `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:892` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc printingPlateService.update |
-| not yet (S3) | POST | `/printing-plate/:id/send-plate` | `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:1142` | svc printingPlateService.sendPlate |
-| not yet (S3) | PUT | `/printing-plate/cancel-pending/:id` | `modules/process_approval/pages/PrintingPlate.jsx:165`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/printing-plate/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
-| not yet (S3) | GET | `/sales-order-booking` | `modules/order/pages/SalesOrderBooking/SalesOrderBooking.jsx:162`, `modules/dispatch/pages/DispatchForm.jsx:161` | list `/sales-order-booking/?join=client,product,category`; OrderReceived/OrderReceivedForm.jsx:730 ?status=1&limit=…&filter=…; JobCardGenerateForm.jsx:1811 ?filter={sobNo}&populate=category&status=all; also Dashboard.jsx:168, PendingListing.jsx:94, SalesOrderBookingreport.jsx:399, RepeatJobSetupModal.jsx:729, CancelledRecords list; svc salesOrderBookingService.getAll |
-| not yet (S3) | POST | `/sales-order-booking` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:1020` | svc salesOrderBookingService.create |
-| not yet (S3) | GET | `/sales-order-booking/:id` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:872`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:151` | direct ?populate=orderReceivedId orderMode client product category paperType; svc salesOrderBookingService.getById |
-| not yet (S3) | PUT | `/sales-order-booking/:id` | `modules/order/pages/SalesOrderBooking/SalesOrderBooking.jsx:165`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:1021` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc salesOrderBookingService.update |
-| not yet (S3) | PUT | `/sales-order-booking/:id/update-quantity` | `modules/order/pages/SalesOrderBooking/components/UpdateQuantityModal.jsx:413` | callApi; body {newQuantity,batches,reason,remark} |
+| mapped (S3) | GET | `/art-work/check-number-exists` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:387`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:1503` | svc artWorkService.checkArtWorkNumberExists; ?artWorkNumber=&excludeId=&isRepeat= |
+| mapped (S3) | GET | `/coating-plate` | `modules/process_approval/pages/CoatingPlate.jsx:162` | list ?join=jobCardNo; Dashboard.jsx:316, PendingListing.jsx:356, CoatingPlatereport.jsx:436, CancelledRecords |
+| mapped (S3) | POST | `/coating-plate` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:422` | svc coatingPlateService.create |
+| mapped (S3) | GET | `/coating-plate/:id` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:279` | svc coatingPlateService.getById |
+| mapped (S3) | PUT | `/coating-plate/:id` | `modules/process_approval/pages/CoatingPlate.jsx:165`, `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:423` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc coatingPlateService.update |
+| mapped (S3) | POST | `/coating-plate/:id/send-plate` | `modules/process_approval/pages/CoatingPlateUpdateForm.jsx:567` | svc coatingPlateService.sendPlate |
+| mapped (S3) | PUT | `/coating-plate/cancel-pending/:id` | `modules/process_approval/pages/CoatingPlate.jsx:165`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/coating-plate/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
+| mapped (S3) | GET | `/die-drawing` | `modules/process_approval/pages/DieDrawing.jsx:165` | list ?join=jobCardNo; Dashboard.jsx:314, PendingListing.jsx:290, DieDrawingreport.jsx:393 (?join=jobCardNo&populate=<JSON>), CancelledRecords |
+| mapped (S3) | POST | `/die-drawing` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:672` | svc dieDrawingService.create |
+| mapped (S3) | GET | `/die-drawing/:id` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:406` | svc dieDrawingService.getById |
+| mapped (S3) | PUT | `/die-drawing/:id` | `modules/process_approval/pages/DieDrawing.jsx:168`, `modules/process_approval/pages/DieDrawingUpdateForm.jsx:673` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc dieDrawingService.update |
+| mapped (S3) | POST | `/die-drawing/:id/designer-action` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:930` | svc dieDrawingService.designerAction |
+| mapped (S3) | POST | `/die-drawing/:id/send-plate` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:865` | svc dieDrawingService.sendPlate |
+| mapped (S3) | PUT | `/die-drawing/cancel-pending/:id` | `modules/process_approval/pages/DieDrawing.jsx:168`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/die-drawing/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
+| mapped (S3) | GET | `/emboss` | `modules/process_approval/pages/Emboss.jsx:942` | list ?join=productId,artWorkId,jobCardNo,jobCardNos,vendorName,selectedEmbossIds; EmbossUpdateForm.jsx:280 ?filter=<pending>&join=…&limit=500; Dashboard.jsx:313, PendingListing.jsx:264, Embossreport.jsx:664, CancelledRecords |
+| mapped (S3) | POST | `/emboss` | `modules/process_approval/pages/EmbossUpdateForm.jsx:1742`, `modules/process_approval/pages/EmbossUpdateForm.jsx:1980` | svc embossService.create |
+| mapped (S3) | GET | `/emboss/:id` | `modules/process_approval/pages/EmbossUpdateForm.jsx:1537`, `modules/process_approval/pages/EmbossUpdateForm.jsx:2009` | svc embossService.getById |
+| mapped (S3) | PUT | `/emboss/:id` | `modules/process_approval/pages/Emboss.jsx:945`, `modules/process_approval/pages/EmbossUpdateForm.jsx:1743` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc embossService.update |
+| mapped (S3) | POST | `/emboss/:id/send-plate` | `modules/process_approval/pages/EmbossUpdateForm.jsx:2002`, `modules/process_approval/pages/EmbossUpdateForm.jsx:2160` | svc embossService.sendPlate |
+| mapped (S3) | PUT | `/emboss/cancel-pending/:id` | `modules/process_approval/pages/Emboss.jsx:945`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/emboss/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
+| mapped (S3) | GET | `/foils` | `modules/process_approval/pages/Foils.jsx:880` | list ?join=productId,artWorkId,jobCardNo,jobCardNos,vendorName,selectedFoilIds; FoilsUpdateForm.jsx:281 ?filter=<pending>&join=…&limit=500; Dashboard.jsx:312 ?status=1&limit=5000, PendingListing.jsx:238, Foilsreport.jsx:650 (?join=…&populate=<JSON>), CancelledRecords |
+| mapped (S3) | POST | `/foils` | `modules/process_approval/pages/FoilsUpdateForm.jsx:1604`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1742` | svc foilsService.create |
+| mapped (S3) | GET | `/foils/:id` | `modules/process_approval/pages/FoilsUpdateForm.jsx:1270`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1773` | svc foilsService.getById |
+| mapped (S3) | PUT | `/foils/:id` | `modules/process_approval/pages/Foils.jsx:883`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1605` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc foilsService.update |
+| mapped (S3) | POST | `/foils/:id/send-plate` | `modules/process_approval/pages/FoilsUpdateForm.jsx:1766`, `modules/process_approval/pages/FoilsUpdateForm.jsx:1924` | svc foilsService.sendPlate |
+| mapped (S3) | PUT | `/foils/cancel-pending/:id` | `modules/process_approval/pages/Foils.jsx:883`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/foils/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
+| mapped (S3) | GET | `/job-card-generate` | `modules/process_approval/pages/JobCardGenerate.jsx:304`, `modules/dashboard/pages/Dashboard.jsx:171` | list `?join=jobCardNo,category,paperType`; also PendingListing.jsx:212, JobCardSchedullingreport.jsx:417, CancelledRecords list |
+| mapped (S3) | POST | `/job-card-generate` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2959`, `modules/process_approval/pages/JobCardGenerateForm.jsx:3277` | svc jobCardService.create |
+| mapped (S3) | GET | `/job-card-generate/:id` | `modules/process_approval/pages/JobCardGenerateForm.jsx:1789` | direct ?populate=<JSON>&status=all; jobCardService.getById unused |
+| mapped (S3) | PUT | `/job-card-generate/:id` | `modules/process_approval/pages/JobCardGenerate.jsx:307`, `modules/process_approval/pages/JobCardGenerateForm.jsx:2958` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc jobCardService.update |
+| mapped (S3) | PUT | `/job-card-generate/:id/auto-verify-stock` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2917` | svc jobCardService.autoVerifyStock |
+| mapped (S3) | PUT | `/job-card-generate/:id/complete` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2900` | svc jobCardService.complete; PUT with no body |
+| mapped (S3) | GET | `/job-card-generate/:id/full-details` | `modules/process_approval/components/JobCardDetailsPopup.jsx:240` | svc jobCardService.getFullDetails |
+| mapped (S3) | PUT | `/job-card-generate/:id/verify-stock` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2893` | svc jobCardService.verifyStock |
+| mapped (S3) | GET | `/job-sheet-preparation` | `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:799`, `modules/order/pages/OrderReceived/OrderReceived.jsx:149` | list `?join=artWork,category`; OrderReceived/OrderReceivedForm.jsx:752 ?status=1&limit=…&filter=…; also Dashboard.jsx:170, PendingListing.jsx:182, JobSheetPreparationreport.jsx:564, RepeatJobSetupModal.jsx:731 (?filter={productId}), CancelledRecords list |
+| mapped (S3) | POST | `/job-sheet-preparation` | `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:1829` | svc jobSheetService.create |
+| mapped (S3) | GET | `/job-sheet-preparation/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:838`, `modules/process_approval/pages/JobCardGenerateForm.jsx:1185` | ?join=category,paperType,paperTypes,artWork,createdBy&populate=…&status=all; JobCardGenerateForm raw fetch ?populate=paperType,category&status=all; jobSheetService.getById itself is unused |
+| mapped (S3) | PUT | `/job-sheet-preparation/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:802`, `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:917` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc jobSheetService.update; also the list's inline update (JobSheetPreparation.jsx:917) |
+| mapped (S3) | POST | `/job-sheet-preparation/create-job-card/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparation.jsx:479` | svc jobSheetService.createJobCardFromSheet |
+| mapped (S3) | POST | `/job-sheet-preparation/send-to-process-approval/:id` | `modules/production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm.jsx:1945` | direct apiClient; body {processType: foils\|emboss}; jobSheetService.sendToProcessApproval itself unused |
+| mapped (S3) | GET | `/order-received` | `modules/order/pages/OrderReceived/OrderReceived.jsx:268`, `modules/dispatch/pages/DispatchForm.jsx:163` | list `/order-received/?join=client,product,category,products`; Dashboard ?status=1&limit=1 and ?status=1&limit=100 (:219); also PendingListing.jsx:57, OrderReceivedreport.jsx:415 (?join=…,updatedBy), RepeatJobSetupModal.jsx:730 (?filter={$or:[{product},{products}]}&limit=10&sort=-createdAt), CancelledRecords list; svc orderReceivedService.getAll |
+| mapped (S3) | POST | `/order-received` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:1408` | svc orderReceivedService.create |
+| mapped (S3) | GET | `/order-received/:id` | `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:878` | svc orderReceivedService.getById |
+| mapped (S3) | PUT | `/order-received/:id` | `modules/order/pages/OrderReceived/OrderReceived.jsx:271`, `modules/order/pages/OrderReceived/OrderReceivedForm.jsx:1409` | list Cancel PUT {status:3,…} (also OrderReceivedreport.jsx:418); CancelledRecords revoke; svc orderReceivedService.update |
+| mapped (S3) | GET | `/printing-plate` | `modules/process_approval/pages/PrintingPlate.jsx:162` | list ?join=jobCardNo; Dashboard.jsx:315, PendingListing.jsx:315 (?join=jobCardNo,salesOrderBookingId), PrintingPlatereport.jsx:576, CancelledRecords |
+| mapped (S3) | POST | `/printing-plate` | `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:891` | svc printingPlateService.create |
+| mapped (S3) | GET | `/printing-plate/:id` | `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:525` | direct ?populate=<fields>&status=all; printingPlateService.getById unused |
+| mapped (S3) | PUT | `/printing-plate/:id` | `modules/process_approval/pages/PrintingPlate.jsx:165`, `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:892` | list Cancel (non-pending tab) PUT {status:3,…}; ListingLayout edit-reason PUT {_editReasons} before editing a completed record; CancelledRecords revoke (+<proc>Status); svc printingPlateService.update |
+| mapped (S3) | POST | `/printing-plate/:id/send-plate` | `modules/process_approval/pages/PrintingPlateUpdateForm.jsx:1142` | svc printingPlateService.sendPlate |
+| mapped (S3) | PUT | `/printing-plate/cancel-pending/:id` | `modules/process_approval/pages/PrintingPlate.jsx:165`, `Admin/components/TableComponent.jsx:1163` | deleteurl on the Pending tab is `/printing-plate/cancel-pending`; TableComponent cancel mode = PUT `${deleteurl}/${row._id}` {status:3,editReasons,cancelReason}; built dynamically; verify the backend route shape (/cancel-pending/:id) |
+| mapped (S3) | GET | `/sales-order-booking` | `modules/order/pages/SalesOrderBooking/SalesOrderBooking.jsx:162`, `modules/dispatch/pages/DispatchForm.jsx:161` | list `/sales-order-booking/?join=client,product,category`; OrderReceived/OrderReceivedForm.jsx:730 ?status=1&limit=…&filter=…; JobCardGenerateForm.jsx:1811 ?filter={sobNo}&populate=category&status=all; also Dashboard.jsx:168, PendingListing.jsx:94, SalesOrderBookingreport.jsx:399, RepeatJobSetupModal.jsx:729, CancelledRecords list; svc salesOrderBookingService.getAll |
+| mapped (S3) | POST | `/sales-order-booking` | `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:1020` | svc salesOrderBookingService.create |
+| mapped (S3) | GET | `/sales-order-booking/:id` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:872`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:151` | direct ?populate=orderReceivedId orderMode client product category paperType; svc salesOrderBookingService.getById |
+| mapped (S3) | PUT | `/sales-order-booking/:id` | `modules/order/pages/SalesOrderBooking/SalesOrderBooking.jsx:165`, `modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm.jsx:1021` | list Cancel PUT {status:3,…}; CancelledRecords revoke; svc salesOrderBookingService.update |
+| mapped (S3) | PUT | `/sales-order-booking/:id/update-quantity` | `modules/order/pages/SalesOrderBooking/components/UpdateQuantityModal.jsx:413` | callApi; body {newQuantity,batches,reason,remark} |
 
 ## Inventory
 
@@ -803,32 +838,32 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S3) | GET | `/inventory/job-work-inward` | `modules/reports/pages/CancelledRecords.jsx:389` | CancelledRecords only `?join=updatedBy`; SUSPECT: job work lives at /manufacturing/job-work |
-| not yet (S3) | PUT | `/inventory/job-work-inward/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path |
-| not yet (S3) | GET | `/inventory/job-work-outward` | `modules/reports/pages/CancelledRecords.jsx:379` | CancelledRecords only `?join=updatedBy`; SUSPECT: job work lives at /manufacturing/job-work |
-| not yet (S3) | PUT | `/inventory/job-work-outward/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path |
-| not yet (S3) | GET | `/manufacturing/job-work` | `modules/manufacturing/pages/JobWorkOutward.jsx:108`, `modules/manufacturing/pages/JobWorkInward.jsx:122` | lists ?challanType=outward \| inward (+ list params); jobWorkChallanService.getAll unused |
-| not yet (S3) | GET | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:223`, `modules/manufacturing/pages/JobWorkChallanForm.jsx:266` | svc jobWorkChallanService.getById |
-| not yet (S3) | PUT | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:458`, `modules/manufacturing/pages/JobWorkChallanForm.jsx:494` | svc jobWorkChallanService.update |
-| not yet (S3) | DELETE | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkOutward.jsx:111`, `modules/manufacturing/pages/JobWorkInward.jsx:125` | list Delete ?reason= (TableComponent.jsx:1150); jobWorkChallanService.delete unused |
-| not yet (S3) | POST | `/manufacturing/job-work/:id/receive` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:504` | svc jobWorkChallanService.receive |
-| not yet (S3) | POST | `/manufacturing/job-work/:id/send` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:500` | svc jobWorkChallanService.send |
-| not yet (S3) | GET | `/manufacturing/job-work/available-items/:jobCardId` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:316` | svc jobWorkChallanService.getAvailableItems |
-| not yet (S3) | POST | `/manufacturing/job-work/inward` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:453` | svc jobWorkChallanService.createInward |
-| not yet (S3) | GET | `/manufacturing/job-work/job-cards-with-items` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:126` | svc jobWorkChallanService.getJobCardsWithItems |
-| not yet (S3) | POST | `/manufacturing/job-work/outward` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:452` | svc jobWorkChallanService.createOutward |
+| not needed (Job Work) | GET | `/inventory/job-work-inward` | `modules/reports/pages/CancelledRecords.jsx:389` | CancelledRecords only `?join=updatedBy`; SUSPECT: job work lives at /manufacturing/job-work |
+| not needed (Job Work) | PUT | `/inventory/job-work-inward/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path |
+| not needed (Job Work) | GET | `/inventory/job-work-outward` | `modules/reports/pages/CancelledRecords.jsx:379` | CancelledRecords only `?join=updatedBy`; SUSPECT: job work lives at /manufacturing/job-work |
+| not needed (Job Work) | PUT | `/inventory/job-work-outward/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path |
+| not needed (Job Work) | GET | `/manufacturing/job-work` | `modules/manufacturing/pages/JobWorkOutward.jsx:108`, `modules/manufacturing/pages/JobWorkInward.jsx:122` | lists ?challanType=outward \| inward (+ list params); jobWorkChallanService.getAll unused |
+| not needed (Job Work) | GET | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:223`, `modules/manufacturing/pages/JobWorkChallanForm.jsx:266` | svc jobWorkChallanService.getById |
+| not needed (Job Work) | PUT | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:458`, `modules/manufacturing/pages/JobWorkChallanForm.jsx:494` | svc jobWorkChallanService.update |
+| not needed (Job Work) | DELETE | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkOutward.jsx:111`, `modules/manufacturing/pages/JobWorkInward.jsx:125` | list Delete ?reason= (TableComponent.jsx:1150); jobWorkChallanService.delete unused |
+| not needed (Job Work) | POST | `/manufacturing/job-work/:id/receive` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:504` | svc jobWorkChallanService.receive |
+| not needed (Job Work) | POST | `/manufacturing/job-work/:id/send` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:500` | svc jobWorkChallanService.send |
+| not needed (Job Work) | GET | `/manufacturing/job-work/available-items/:jobCardId` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:316` | svc jobWorkChallanService.getAvailableItems |
+| not needed (Job Work) | POST | `/manufacturing/job-work/inward` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:453` | svc jobWorkChallanService.createInward |
+| not needed (Job Work) | GET | `/manufacturing/job-work/job-cards-with-items` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:126` | svc jobWorkChallanService.getJobCardsWithItems |
+| not needed (Job Work) | POST | `/manufacturing/job-work/outward` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:452` | svc jobWorkChallanService.createOutward |
 
 ## Dispatch / shipping label
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S3) | GET | `/dispatch` | `modules/dispatch/pages/DispatchListing.jsx:447`, `modules/dispatch/pages/DispatchForm.jsx:162` | svc dispatchService.getAll; ?sort=-createdAt&limit=1000, ?limit=1000, ?search=<challanNo>&limit=10 |
-| not yet (S3) | POST | `/dispatch` | `modules/dispatch/pages/DispatchForm.jsx:1523` | svc dispatchService.create |
-| not yet (S3) | GET | `/shipping-label` | `modules/shippingLabel/pages/ShippingLabelListing.jsx:149` | ListingLayout list (deleteurl set but deletePermission={false}) |
-| not yet (S3) | POST | `/shipping-label` | `modules/shippingLabel/pages/ShippingLabelForm.jsx:687` | axios |
-| not yet (S3) | GET | `/shipping-label/:id` | `modules/shippingLabel/pages/ShippingLabelForm.jsx:280` | axios |
-| not yet (S3) | PUT | `/shipping-label/:id` | `modules/shippingLabel/pages/ShippingLabelForm.jsx:684` | axios |
-| not yet (S3) | GET | `/shipping-label/:id/download` | `modules/shippingLabel/pages/ShippingLabelListing.jsx:26`, `modules/shippingLabel/pages/ShippingLabelForm.jsx:610` | axios responseType blob (PDF) |
+| mapped (S3) | GET | `/dispatch` | `modules/dispatch/pages/DispatchListing.jsx:447`, `modules/dispatch/pages/DispatchForm.jsx:162` | svc dispatchService.getAll; ?sort=-createdAt&limit=1000, ?limit=1000, ?search=<challanNo>&limit=10 |
+| mapped (S3) | POST | `/dispatch` | `modules/dispatch/pages/DispatchForm.jsx:1523` | svc dispatchService.create |
+| mapped (S3) | GET | `/shipping-label` | `modules/shippingLabel/pages/ShippingLabelListing.jsx:149` | ListingLayout list (deleteurl set but deletePermission={false}) |
+| mapped (S3) | POST | `/shipping-label` | `modules/shippingLabel/pages/ShippingLabelForm.jsx:687` | axios |
+| mapped (S3) | GET | `/shipping-label/:id` | `modules/shippingLabel/pages/ShippingLabelForm.jsx:280` | axios |
+| mapped (S3) | PUT | `/shipping-label/:id` | `modules/shippingLabel/pages/ShippingLabelForm.jsx:684` | axios |
+| mapped (S3) | GET | `/shipping-label/:id/download` | `modules/shippingLabel/pages/ShippingLabelListing.jsx:26`, `modules/shippingLabel/pages/ShippingLabelForm.jsx:610` | axios responseType blob (PDF) |
 
 ## Reports
 
@@ -864,12 +899,12 @@ No impersonation-log screen exists in `src/`; impersonation itself is `POST /aut
 
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
-| not yet (S3) | GET | PUBLIC `/api/public/art-work/approval/:id` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:1157` | client approval page (frontend route /public/art-work/approval/:id, App.jsx:43); passes the page query string through (?version=&token=); Bearer added only for the internal preview /admin/production/art-work/preview |
-| not yet (S3) | POST | PUBLIC `/api/public/art-work/approval/:id/submit` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:2670` | JSON body; page query string passed through |
-| not yet (S3) | GET | PUBLIC `/api/public/art-work/raw/:fileId` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:322`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:639` | PDF/file bytes fetched by the viewer (fetch, pdf.js); UpdateForm adds ?t=<timestamp> |
-| not yet (S3) | GET | PUBLIC `/api/public/download-vendor-attachment/:modelName/:docId/:responseIndex` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:84` | download link built from VITE_SERVER_URL with /admin stripped (modelName default DieDrawing) |
-| not yet (S3) | POST | PUBLIC `/api/public/upload-feedback` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:2625` | multipart FormData |
-| not yet (S3) | GET | PUBLIC `<server-supplied path>` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:75`, `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:1132` | annotation / feedback file paths returned by the server are prefixed with PUBLIC_API_BASE_URL (also ArtWorkUpdateForm.jsx:2925 window.open) |
+| mapped (S3) | GET | PUBLIC `/api/public/art-work/approval/:id` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:1157` | client approval page (frontend route /public/art-work/approval/:id, App.jsx:43); passes the page query string through (?version=&token=); Bearer added only for the internal preview /admin/production/art-work/preview |
+| mapped (S3) | POST | PUBLIC `/api/public/art-work/approval/:id/submit` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:2670` | JSON body; page query string passed through |
+| mapped (S3) | GET | PUBLIC `/api/public/art-work/raw/:fileId` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:322`, `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:639` | PDF/file bytes fetched by the viewer (fetch, pdf.js); UpdateForm adds ?t=<timestamp>; 404 in words: the platform does not fetch Google Drive file bytes |
+| mapped (S3) | GET | PUBLIC `/api/public/download-vendor-attachment/:modelName/:docId/:responseIndex` | `modules/process_approval/pages/DieDrawingUpdateForm.jsx:84` | download link built from VITE_SERVER_URL with /admin stripped (modelName default DieDrawing); 404 in words: the vendor's attachment is its response's own link |
+| mapped (S3) | POST | PUBLIC `/api/public/upload-feedback` | `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:2625` | multipart FormData; refused in words: the attachment is the decision's link (no public upload) |
+| not needed | GET | PUBLIC `<server-supplied path>` | `modules/production/pages/ArtWork/ArtWorkUpdateForm.jsx:75`, `modules/production/pages/ArtWork/ArtWorkApprovalPage.jsx:1132` | annotation / feedback file paths returned by the server are prefixed with PUBLIC_API_BASE_URL (also ArtWorkUpdateForm.jsx:2925 window.open) |
 
 ## Other
 
