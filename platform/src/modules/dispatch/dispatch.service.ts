@@ -18,7 +18,7 @@ import type { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import {
-  boxesOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
+  boxesOf, canGoOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
 } from './domain/dispatch-rules';
 
 /** The dispatch's document type (named with production, which finds an order's dispatches through the flow) */
@@ -56,9 +56,10 @@ const scopeSql = (scope: Scope) => (scope === 'all' ? sql`true`
  * Dispatches (doc type DSP, DSP-{YYYY}-{####}): the current app's delivery challans recorded against orders. A draft
  * is saved and edited; dispatched, its lines count against their orders (the figures it was checked on kept with each
  * line) and an order fully dispatched is closed by sales; cancelled with a reason (a dispatched one gives its pieces
- * back and opens its closed orders again). Only the transport details change once dispatched. Each order (batch):
- * nothing once fully dispatched, never beyond what its Job Cards produce. No finished goods stock is posted (the
- * current app keeps none).
+ * back and opens its closed orders again). Only the transport details change once dispatched. Each order (batch): up to
+ * what its Job Cards produce, beyond what was ordered too ("Completed (Extra)", the over-delivery limit; owner decision
+ * 2026-10-31); a closed order nothing until it is reopened for dispatch. No finished goods stock is posted (the current
+ * app keeps none).
  */
 @Injectable()
 export class DispatchService {
@@ -111,7 +112,8 @@ export class DispatchService {
 
   /**
    * The lines checked against their orders, as they stand now: each an order of this client and plant, complete (its
-   * SOB made), in batches per batch; nothing for an order (batch) fully dispatched, never more than produced
+   * SOB made; a closed one reopened for dispatch first), in batches per batch; up to what its Job Cards produced, beyond
+   * what was ordered too (Completed (Extra))
    */
   private async checkLines(ctx: Ctx, head: { plantId: string; clientId: string }, input: DispatchLineInput[] | undefined, dispatchId?: string) {
     if (!Array.isArray(input) || !input.length) throw new DomainError('Give at least one line: the order and how many pieces go', 422);
@@ -136,6 +138,8 @@ export class DispatchService {
       const o = orders.get(p.orderId) as Order;
       const at = `Line ${i + 1}`;
       if (o.status === 'cancelled' || o.status === 'pending') throw new DomainError(`${at}: ${o.number} is ${o.status}: an order is dispatched once it is complete (its SOB made)`, 409);
+      // Closed (fully dispatched): nothing more until it is reopened, as for a new Job Sheet
+      if (o.status === 'closed') throw new DomainError(`${at}: ${o.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`, 409);
       if (o.plantId !== head.plantId) throw new DomainError(`${at}: ${o.number} is made at another plant: it is dispatched from there`, 422);
       if (o.clientId !== head.clientId) throw new DomainError(`${at}: ${o.number} is ${o.clientName}'s, not this dispatch's client's`, 422);
       let batch: Order['batches'][number] | null = null;
@@ -408,8 +412,9 @@ export class DispatchService {
   }
 
   /**
-   * Orders that can be dispatched now (the form's order list): complete, of the caller's plants, with something still
-   * to go and produced for it; per order (and batch) what is ordered, produced, dispatched and still to go
+   * Orders that can be dispatched now (the form's order list): complete, of the caller's plants, with something produced
+   * for it that has not gone (beyond what was ordered too: a reopened order whose new Job Card made more); per order
+   * (and batch) what is ordered, produced, dispatched, still to go and what may go (canGo)
    */
   async openOrders(ctx: Ctx, query: { clientId?: string; plantId?: string; q?: string }, scope: Scope) {
     if (scope !== 'all' && !scope.companyIds.length && !scope.plantIds.length) return [];
@@ -426,7 +431,7 @@ export class DispatchService {
     const out = [];
     for (const { id } of rows) {
       const order = await this.orders.get(ctx, id);
-      const positions = this.positions(order, f).map((p) => ({ ...p, ...pendingOf(p), canGo: p.dispatched < p.ordered ? Math.max(0, p.produced - p.dispatched) : 0 }));
+      const positions = this.positions(order, f).map((p) => ({ ...p, ...pendingOf(p), canGo: canGoOf(p) }));
       if (!positions.some((p) => p.canGo > 0)) continue;
       out.push({
         orderId: order.id, orderNumber: order.number, orderDate: order.orderDate, poNo: order.poNo, clientId: order.clientId, clientName: order.clientName, productName: order.productName,

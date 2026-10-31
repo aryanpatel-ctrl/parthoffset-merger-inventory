@@ -104,6 +104,11 @@ save is reached and equal.
 3. **04 `foilsAfterSave.modeFront`, `embossAfterSave.mode`** — current app `repeat` (typed by the team), platform `new`:
    the platform has no typed new / repeat mode on a step; a repeat order's step finds and reuses its registered block
    itself (status reused). Rule difference for the owner (a new order's block can't be marked repeat by hand).
+   **2 and 3, owner decision 2026-10-31 (track production-decisions):** the platform now has the team's draft status
+   and new / repeat mode (foils front and back, emboss one), and `scenarios-platform/orderFlow/04` takes the current
+   app's steps (draft and front mode repeat on A, draft on B, emboss mode repeat). Run on the platform alone it records
+   `foilsAfterSave` draft / repeat, `foilsOtherArtwork` draft / new, `embossAfterSave` pending / repeat, the values the
+   current app's scenario sets; the comparison above is not re-run here (it needs the current app on its database).
 4. **04 `foilsRemovedArtwork.cancelReason`** — "Artwork removed from Job Sheet JC-PAR-5" → "A-3 is no longer on
    JS-2026-0002": wording and numbering only (the record is kept, cancelled, on both; check passes).
 5. **09 `orderIncreaseBeforeRevoke.reason`** — "JC-PAR-2 has no MR yet: raise its MR from the Job Card; it will ask for

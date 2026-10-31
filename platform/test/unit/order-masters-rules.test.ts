@@ -8,7 +8,7 @@ import { checkCodePattern, renderCode, sameNumberRegex } from '../../src/modules
 import { idOf, masterName } from '../../src/modules/masters/domain/fields';
 import { STANDARD_ORDER_MODES } from '../../src/modules/masters/domain/order-modes';
 import { INDIAN_STATES, sameState, stateCodeOfName, stateNameOfCode } from '../../src/core/tax/indian-states';
-import { placeOfSupply } from '../../src/core/tax/place-of-supply';
+import { placeOfSupply, placeOfSupplyView } from '../../src/core/tax/place-of-supply';
 import { checkAddress, checkAddresses, checkPincode, clientStateCode, gstDetails } from '../../src/modules/masters/domain/parties';
 import { checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from '../../src/modules/masters/domain/products';
 
@@ -142,6 +142,21 @@ describe('clients: the GST state and the place of supply (owner decision 2026-10
     expect(placeOfSupply({ stateCode: '26' }, { gstRegistrationType: 'registered', stateCode: '25' }).supplyType).toBe('intra_state');
     expect(() => placeOfSupply(gujarat, { gstRegistrationType: 'unregistered', stateCode: null })).toThrow('The client has no GST state: its place of supply is not known');
     expect(() => placeOfSupply({ stateCode: null }, { gstRegistrationType: 'unregistered', stateCode: '24' })).toThrow(/The company has no GST state/);
+  });
+
+  test('the place of supply as an order shows it (owner decision 2026-10-31): within the state, another state, export, in words and tax heads; not known: why', () => {
+    const gujarat = { stateCode: '24' };
+    expect(placeOfSupplyView(gujarat, { gstRegistrationType: 'registered', stateCode: '24' })).toEqual({
+      supplyType: 'intra_state', label: 'Within the state', taxes: 'CGST + SGST', sez: false, clientStateCode: '24', clientState: 'Gujarat', companyStateCode: '24', companyState: 'Gujarat', note: null,
+    });
+    expect(placeOfSupplyView(gujarat, { gstRegistrationType: 'unregistered', stateCode: '27' })).toMatchObject({ supplyType: 'inter_state', label: 'Another state', taxes: 'IGST', clientState: 'Maharashtra' });
+    expect(placeOfSupplyView(gujarat, { gstRegistrationType: 'sez', stateCode: '24' })).toMatchObject({ supplyType: 'inter_state', label: 'Another state (SEZ unit)', taxes: 'IGST', sez: true });
+    expect(placeOfSupplyView(gujarat, { gstRegistrationType: 'overseas', stateCode: null })).toMatchObject({ supplyType: 'export', label: 'Export', taxes: 'IGST', clientState: null });
+    // An old code is the state it is part of now
+    expect(placeOfSupplyView({ stateCode: '26' }, { gstRegistrationType: 'registered', stateCode: '25' })).toMatchObject({ supplyType: 'intra_state', clientState: 'Dadra and Nagar Haveli and Daman and Diu' });
+    expect(placeOfSupplyView(gujarat, { gstRegistrationType: 'unregistered', stateCode: null })).toEqual({
+      supplyType: null, label: null, taxes: null, sez: false, clientStateCode: null, clientState: null, companyStateCode: '24', companyState: 'Gujarat', note: 'The client has no GST state: its place of supply is not known',
+    });
   });
 });
 

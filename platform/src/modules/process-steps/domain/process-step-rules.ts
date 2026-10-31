@@ -1,6 +1,6 @@
 import { DomainError } from '../../../core/domain-error';
 import type { PrintSide } from '../../../db/schema/sales';
-import type { ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails } from '../../../db/schema/process-steps';
+import type { DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails, StepMode } from '../../../db/schema/process-steps';
 import { checkRevisions, emailOf, urlOf } from '../../artwork/domain/artwork-rules';
 import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
 
@@ -22,7 +22,14 @@ export type StepKind = keyof typeof STEP_KINDS;
 /** Statuses in which a step is finished (it no longer counts as the open step of its sheet, kind and ArtWork) */
 export const CLOSED_STATUSES = ['done', 'approved', 'reused', 'cancelled'] as const;
 /** Statuses a step may be cancelled from (every open one) */
-export const OPEN_STATUSES = ['pending', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'] as const;
+export const OPEN_STATUSES = ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'] as const;
+/** Statuses before a step is first sent: the team still sets it up (its mode) */
+export const NOT_SENT = ['pending', 'draft'] as const;
+/**
+ * The kinds the team saves as a draft without sending (the current app's Foils and Emboss "Draft" status; owner
+ * decision 2026-10-31): status draft until it is sent, reused or cancelled
+ */
+export const DRAFT_KINDS: readonly StepKind[] = ['foils', 'emboss'];
 
 /** A step kind, in our words or the current app's (printing-plate, dieDrawing …) */
 export const stepKindOf = (value: unknown): StepKind => {
@@ -39,7 +46,7 @@ export const STEP_READ_RIGHTS = (Object.keys(STEP_KINDS) as StepKind[]).map((k) 
 
 /** The current app's plate status words, from a step's status */
 const PLATE_STATUS: Record<string, string> = {
-  pending: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',
+  pending: 'Not Sent', draft: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',
   rejected: 'Rejected', approved: 'Approved', done: 'Done', reused: 'Reused', cancelled: 'Cancelled',
 };
 export const plateStatusOf = (status: string): string => PLATE_STATUS[status] ?? status;
@@ -93,8 +100,27 @@ export const sidesOf = (rows: Pick<RowProcess, 'front' | 'back'>[]) => ({ front:
 /** One plate per process colour printed and per Pantone ink */
 export const platesOf = (s: SideColours): number => [s.c, s.m, s.y, s.k].filter(Boolean).length + s.pantoneInkIds.length;
 
-/** A new step's own details: the plate counts from the sheet's colours, a coating plate per side that needs one, the foils of the SOB */
-export const defaultDetails = (kind: StepKind, rows: RowProcess[]): StepDetails => {
+export const MODES = ['new', 'repeat'] as const;
+/** A foils side's or an emboss step's mode: new (a block is made) or repeat (one made before is reused) */
+export const modeOf = (value: unknown, what: string): StepMode => {
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!(MODES as readonly string[]).includes(v)) throw new DomainError(`${what} is new or repeat`, 422);
+  return v as StepMode;
+};
+
+export const DRAWING_TYPES = ['auto', 'manual'] as const;
+/** A die drawing's type: auto or manual, as the current app's die drawing (auto when made from the Job Sheet) */
+export const drawingTypeOf = (value: unknown): DrawingType => {
+  const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!(DRAWING_TYPES as readonly string[]).includes(v)) throw new DomainError('The die drawing\'s type is auto or manual', 422);
+  return v as DrawingType;
+};
+
+/**
+ * A new step's own details: the plate counts from the sheet's colours, a coating plate per side that needs one, the foils
+ * of the SOB; a die drawing auto unless said; foils sides and emboss new (a reused tool makes them repeat)
+ */
+export const defaultDetails = (kind: StepKind, rows: RowProcess[], options: { drawingType?: DrawingType } = {}): StepDetails => {
   switch (kind) {
     case 'printing_plate': {
       const s = sidesOf(rows);
@@ -103,14 +129,46 @@ export const defaultDetails = (kind: StepKind, rows: RowProcess[]): StepDetails 
     case 'coating_plate':
       return { kind, plates: (rows.some((r) => r.plateCoating.front) ? 1 : 0) + (rows.some((r) => r.plateCoating.back) ? 1 : 0), colourCode: null, extras: [] };
     case 'die_drawing':
-      return { kind, reference: null, revisions: [] };
+      return { kind, reference: null, revisions: [], drawingType: options.drawingType ?? 'auto' };
     case 'foils': {
-      const side = (s: PrintSide): FoilSide => ({ on: s.foils, colours: [...s.foilsDetails], description: null });
+      const side = (s: PrintSide): FoilSide => ({ on: s.foils, colours: [...s.foilsDetails], description: null, mode: 'new' });
       return { kind, front: side(rows[0].front), back: side(rows[0].back) };
     }
     case 'emboss':
-      return { kind, description: null };
+      return { kind, description: null, mode: 'new' };
   }
+};
+
+/** A step's details with what a step saved before the modes and the die drawing's type existed lacks: new, auto */
+export const normalDetails = (d: StepDetails): StepDetails => {
+  switch (d.kind) {
+    case 'die_drawing': return { ...d, drawingType: d.drawingType ?? 'auto' };
+    case 'foils': return { ...d, front: { ...d.front, mode: d.front.mode ?? 'new' }, back: { ...d.back, mode: d.back.mode ?? 'new' } };
+    case 'emboss': return { ...d, mode: d.mode ?? 'new' };
+    default: return d;
+  }
+};
+
+/** The modes a step has (foils: each side's; emboss: its own; other kinds none), to compare an edit */
+export const modesOf = (d: StepDetails): string => (d.kind === 'foils' ? `${d.front.mode}/${d.back.mode}` : d.kind === 'emboss' ? d.mode : '');
+
+/**
+ * The step reuses a block made before: every foils side with foils is repeat (a side made new still needs its block
+ * made), an emboss step repeat
+ */
+export const isRepeat = (d: StepDetails): boolean => {
+  if (d.kind === 'foils') {
+    const on = [d.front, d.back].filter((s) => s.on);
+    return on.length > 0 && on.every((s) => s.mode === 'repeat');
+  }
+  return d.kind === 'emboss' && d.mode === 'repeat';
+};
+
+/** The details in a mode: a tool reused makes the step repeat (each foils side with foils), a new one after all new */
+export const withMode = (d: StepDetails, mode: StepMode): StepDetails => {
+  if (d.kind === 'foils') return { ...d, front: { ...d.front, mode: d.front.on ? mode : 'new' }, back: { ...d.back, mode: d.back.on ? mode : 'new' } };
+  if (d.kind === 'emboss') return { ...d, mode };
+  return d;
 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -175,7 +233,13 @@ const foilSideOf = (value: unknown, before: FoilSide, side: string): FoilSide =>
     return t;
   });
   if (on && !colours.length) throw new DomainError(`The ${side} side has foils: say which (its colours)`, 422);
-  return { on, colours: on ? [...new Set(colours)] : [], description: s.description === undefined ? before.description : text(s.description, `The ${side} foils description`, 500) };
+  // A side without foils has no block to make or reuse: its mode is new
+  const mode = s.mode === undefined ? before.mode : modeOf(s.mode, `The ${side} foils mode`);
+  if (!on && s.mode !== undefined && mode === 'repeat') throw new DomainError(`The ${side} side has no foils: only a side with foils is new or repeat`, 422);
+  return {
+    on, colours: on ? [...new Set(colours)] : [], description: s.description === undefined ? before.description : text(s.description, `The ${side} foils description`, 500),
+    mode: on ? mode : 'new',
+  };
 };
 
 /** A step's own details edited: only what its kind has, checked; what is not given stays */
@@ -201,6 +265,7 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
         kind: before.kind,
         reference: has('reference') ? text(input.reference, 'The reference', 100) : before.reference,
         revisions: has('revisions') ? checkRevisions(input.revisions) : before.revisions,
+        drawingType: has('drawingType') ? drawingTypeOf(input.drawingType) : before.drawingType,
       };
     case 'foils': {
       const d = { kind: before.kind, front: foilSideOf(input.front, before.front, 'front'), back: foilSideOf(input.back, before.back, 'back') };
@@ -208,7 +273,10 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
       return d;
     }
     case 'emboss':
-      return { kind: before.kind, description: has('description') ? text(input.description, 'The description', 500) : before.description };
+      return {
+        kind: before.kind, description: has('description') ? text(input.description, 'The description', 500) : before.description,
+        mode: has('mode') ? modeOf(input.mode, 'The emboss mode') : before.mode,
+      };
   }
 };
 
@@ -326,6 +394,9 @@ export const assertKindAllows = (kind: StepKind, action: 'review' | 'mark_done' 
 export interface ToolCandidate { id: string; code: string; productId: string | null; artworkNumber: string | null; ups: number | null }
 export interface ReuseRow { productId: string; productName: string; designNumber: string | null; repeat: boolean }
 
+/** A tool made for this row: its product, or its design number */
+const fits = (t: ToolCandidate, r: ReuseRow) => t.productId === r.productId || (!!t.artworkNumber && !!r.designNumber && t.artworkNumber.toLowerCase() === r.designNumber.toLowerCase());
+
 /**
  * The tool a repeat order's step reuses: when every order of it is a repeat, the newest active tool of the kind made
  * for every one of them (its product, or its design number), whose UPS (when known) is what the step prints at a time.
@@ -334,13 +405,31 @@ export interface ReuseRow { productId: string; productName: string; designNumber
 export const reusableTool = (kind: ToolKind, candidates: ToolCandidate[], rows: ReuseRow[], ups: number): { tool: ToolCandidate | null; why: string | null } => {
   if (!rows.length || rows.some((r) => !r.repeat)) return { tool: null, why: null };
   const label = TOOL_KINDS[kind].label.toLowerCase();
-  const fits = (t: ToolCandidate, r: ReuseRow) => t.productId === r.productId || (!!t.artworkNumber && !!r.designNumber && t.artworkNumber.toLowerCase() === r.designNumber.toLowerCase());
   const made = candidates.filter((t) => rows.every((r) => fits(t, r)));
   const products = [...new Set(rows.map((r) => r.productName))].join(', ');
   if (!made.length) return { tool: null, why: `Repeat order, but no active ${label} is made for ${products} yet: a new one is needed` };
   const tool = made.find((t) => t.ups === null || t.ups === ups);
   if (!tool) return { tool: null, why: `Repeat order, but ${made[0].code} has ${made[0].ups} UPS and this prints ${ups}: a new ${label} is needed` };
   return { tool, why: null };
+};
+
+/**
+ * The block a foils or emboss step the team set to repeat would reuse (owner decision 2026-10-31: repeat is the tool
+ * made before being reused, when one exists): the newest active one of its kind made for every one of its products (or
+ * design numbers) at its UPS, as a repeat order's; otherwise none, and why. A hint to choose it (reuse); nothing changes
+ */
+export const toolForRepeat = (kind: ToolKind, candidates: ToolCandidate[], rows: ReuseRow[], ups: number): { tool: ToolCandidate | null; why: string | null } => {
+  const { tool, why } = reusableTool(kind, candidates, rows.map((r) => ({ ...r, repeat: true })), ups);
+  if (tool || !why) return { tool, why };
+  const label = TOOL_KINDS[kind].label.toLowerCase();
+  const products = [...new Set(rows.map((r) => r.productName))].join(', ');
+  const made = candidates.find((t) => rows.every((r) => fits(t, r)));
+  return {
+    tool: null,
+    why: made
+      ? `${made.code} has ${made.ups} UPS and this prints ${ups}: register the ${label} at ${ups} UPS, or set the mode to new`
+      : `No active ${label} is registered for ${products}: register the one made before (tool master), or set the mode to new`,
+  };
 };
 
 /** A step's details as the vendor's page shows them: who of ours made each extra plate or revision stays ours */

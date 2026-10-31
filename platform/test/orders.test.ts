@@ -292,3 +292,56 @@ describe('sales order bookings', () => {
     expect((await http().post('/admin/process-options').set(as('admin')).send({ kind: 'lamination', name: 'Gloss', needsPlate: true })).body.message).toBe('Only a coating may need its own plate');
   });
 });
+
+describe('the place of supply (owner decision 2026-10-31: shown, nothing taxed yet)', () => {
+  test('on the order and its SOB: the client\'s GST state against the company\'s; another state (IGST), within the state (CGST + SGST), an SEZ unit, export; not known: said, never guessed', async () => {
+    const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
+    // Sun Pharma: its GSTIN is Maharashtra's (27); the company's Gujarat (24)
+    const o = await one();
+    expect(o.placeOfSupply).toEqual({
+      supplyType: 'inter_state', label: 'Another state', taxes: 'IGST', sez: false, clientStateCode: '27', clientState: 'Maharashtra', companyStateCode: '24', companyState: 'Gujarat', note: null,
+    });
+    // Zydus has no GSTIN: its billing address's state (its only address: Halol, Gujarat)
+    const z = await one({ clientId: t.otherClient, productId: t.otherProduct });
+    expect(z.placeOfSupply).toMatchObject({ supplyType: 'intra_state', label: 'Within the state', taxes: 'CGST + SGST', clientStateCode: '24', clientState: 'Gujarat', note: null });
+
+    // The order's answer and its SOB's
+    const res = await http().get(`/admin/orders-received/${o.id}`).set(as('sales'));
+    expect([res.status, res.body.data.placeOfSupply.label, res.body.data.placeOfSupply.taxes]).toEqual([200, 'Another state', 'IGST']);
+    const { sob } = await complete(z.id);
+    const sobRes = await http().get(`/admin/sales-order-bookings/${sob.id}`).set(as('sales'));
+    expect([sobRes.status, sobRes.body.data.placeOfSupply, sobRes.body.data.order.placeOfSupply]).toEqual([200, z.placeOfSupply, z.placeOfSupply]);
+
+    // An SEZ unit is another state even in Gujarat; an overseas client is an export
+    const made = await inT(async (ctx) => {
+      const clients = app.get(ClientsService);
+      const products = app.get(ProductsService);
+      const office = { kind: 'office', address: 'Plot 4, Dahej SEZ', state: 'Gujarat', city: 'Bharuch', district: 'Bharuch', pincode: '392130' };
+      const sez = await clients.create(ctx, { name: 'Dahej SEZ Pharma', gstRegistrationType: 'sez', gstin: gstin('24AAACD4321B1Z'), addresses: [office] });
+      const abroad = await clients.create(ctx, { name: 'Berlin Pharma GmbH', gstRegistrationType: 'overseas', taxId: 'DE811569869', addresses: [{ kind: 'office', address: 'Unter den Linden 1', country: 'Germany', pincode: '10117' }] });
+      const cat = (await products.get(ctx, t.product)).categoryId;
+      return {
+        sez: (await products.create(ctx, { name: 'SEZ carton', categoryId: cat, clientId: sez.id, gsm: 300 })).id, sezClient: sez.id,
+        abroad: (await products.create(ctx, { name: 'Export carton', categoryId: cat, clientId: abroad.id, gsm: 300 })).id, abroadClient: abroad.id,
+      };
+    }, 'admin');
+    expect((await one({ clientId: made.sezClient, productId: made.sez })).placeOfSupply)
+      .toMatchObject({ supplyType: 'inter_state', label: 'Another state (SEZ unit)', taxes: 'IGST', sez: true, clientStateCode: '24', companyStateCode: '24' });
+    expect((await one({ clientId: made.abroadClient, productId: made.abroad })).placeOfSupply)
+      .toEqual({ supplyType: 'export', label: 'Export', taxes: 'IGST', sez: false, clientStateCode: null, clientState: null, companyStateCode: '24', companyState: 'Gujarat', note: null });
+
+    // A company without a GSTIN has no GST state: not known, and why (the order is still shown)
+    const plain = await inT(async (ctx) => {
+      const c = await app.get(OrgService).createCompany(ctx, { code: 'TRADE', name: 'Parth Trading' });
+      return (await app.get(OrgService).createPlant(ctx, { companyId: c.id, code: 'SRT', name: 'Surat' })).id;
+    }, 'admin');
+    expect((await one({ plantId: plain })).placeOfSupply).toEqual({
+      supplyType: null, label: null, taxes: null, sez: false, clientStateCode: '27', clientState: 'Maharashtra', companyStateCode: null, companyState: null,
+      note: 'The company has no GST state (no GSTIN): the place of supply can\'t be compared',
+    });
+
+    // Shown as the client stands now (nothing is taxed from it): Zydus registered in Maharashtra makes its order another state's
+    await inT((ctx) => app.get(ClientsService).update(ctx, t.otherClient, { gstin: gstin('27AAACZ5678C1Z') }), 'admin');
+    expect((await inT((ctx) => orders().get(ctx, z.id))).placeOfSupply).toMatchObject({ supplyType: 'inter_state', clientStateCode: '27' });
+  });
+});

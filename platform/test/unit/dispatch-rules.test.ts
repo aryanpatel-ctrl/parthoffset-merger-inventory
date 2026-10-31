@@ -1,12 +1,12 @@
 /**
- * Dispatch rules (no database): the current app's line statuses and balance, a line refused once its order is fully
- * dispatched or beyond what was produced (more than ordered allowed within it), an order's dispatch status, and the
- * header's fields (challan, e-way bill, boxes, gross weight, the form's "-").
+ * Dispatch rules (no database): the current app's line statuses and balance, a line up to what was produced (more than
+ * ordered allowed within it, also once fully dispatched: the over-delivery limit, owner decision 2026-10-31), an
+ * order's dispatch status, and the header's fields (challan, e-way bill, boxes, gross weight, the form's "-").
  */
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
 import {
-  balanceOf, boxesOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, lineStatusOf, pendingOf, transportText,
+  balanceOf, boxesOf, canGoOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, lineStatusOf, pendingOf, transportText,
 } from '../../src/modules/dispatch/domain/dispatch-rules';
 
 const refused = (f: () => unknown) => {
@@ -35,8 +35,16 @@ describe('a line against its order', () => {
     expect(checkLine('OR-1', 700, { ordered: 1000, produced: 1100, dispatched: 400 })).toMatchObject({ balance: 100, lineStatus: 'Completed (Extra)' });
   });
 
-  test('refused once fully dispatched, with nothing produced, and beyond what was produced', () => {
-    expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 1100, dispatched: 1000 }))).toBe('OR-1 is fully dispatched (1000 of 1000)');
+  test('fully dispatched, more goes up to what was produced (Completed (Extra)): the over-delivery limit (owner decision 2026-10-31)', () => {
+    expect(checkLine('OR-1', 100, { ordered: 1000, produced: 1100, dispatched: 1000 })).toEqual({ ordered: 1000, produced: 1100, alreadyDispatched: 1000, balance: 100, lineStatus: 'Completed (Extra)' });
+    expect(checkLine('OR-1', 50, { ordered: 1000, produced: 1100, dispatched: 1050 })).toMatchObject({ balance: 100, lineStatus: 'Completed (Extra)' });
+    expect(refused(() => checkLine('OR-1', 101, { ordered: 1000, produced: 1100, dispatched: 1000 }))).toBe('OR-1: at most 100 more can go (1100 produced, 1000 dispatched)');
+    expect([canGoOf({ produced: 1100, dispatched: 1000 }), canGoOf({ produced: 1000, dispatched: 1000 }), canGoOf({ produced: 900, dispatched: 1000 })]).toEqual([100, 0, 0]);
+  });
+
+  test('refused once fully dispatched with nothing more produced, with nothing produced, and beyond what was produced', () => {
+    expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 1000, dispatched: 1000 }))).toBe('OR-1 is fully dispatched (1000 of 1000) and nothing more is produced for it (1000 produced): more goes once its Job Cards make more');
+    expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 1100, dispatched: 1100 }))).toBe('OR-1 is fully dispatched (1100 of 1000) and nothing more is produced for it (1100 produced): more goes once its Job Cards make more');
     expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 0, dispatched: 0 }))).toBe('OR-1: nothing is produced for it yet (no Job Card)');
     expect(refused(() => checkLine('OR-1', 701, { ordered: 1000, produced: 1100, dispatched: 400 }))).toBe('OR-1: at most 700 more can go (1100 produced, 400 dispatched)');
     // Produced less than ordered (the rest on another Job Card later): only what was produced goes

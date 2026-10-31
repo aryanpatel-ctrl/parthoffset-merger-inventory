@@ -56,9 +56,9 @@ export const EXPORT_SHEETS = {
   },
   dieDrawing: {
     list: 'GET /admin/process-steps?kind=die_drawing (sentFrom / sentTo: the sending date)', currentRoute: '/admin/report-die-drawing/die-drawing', fileName: 'DieDrawingReport.xlsx', sheetName: 'Die Drawing Report',
-    // Type: the current app's die drawing mode (auto / manual), which the platform does not keep
+    // Type: the die drawing's type, auto or manual (the current app's die drawing mode; owner decision 2026-10-31)
     columns: [c('Reference ID', 'referenceIds'), c('Job Card No', 'sheetNumber'), c('Paper Size', 'jobSize'), c('Sent Date', 'firstSentOn', 'date'), c('Approval Date', 'approvedOn', 'date'),
-      c('Type', null), c('Status', 'status', 'status')],
+      c('Type', 'drawingType', 'status'), c('Status', 'status', 'status')],
   },
   printingPlate: {
     list: 'GET /admin/process-steps?kind=printing_plate', currentRoute: '/admin/report-printing-plate/printing-plate', fileName: 'PrintingPlateReport.xlsx', sheetName: 'Printing Plate Report',

@@ -66,7 +66,8 @@ export const RIGHTS: RightDef[] = [
   ...Object.values(TOOL_KINDS).flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),
   ...rights('Sales', [
     ['orderreceivedreport_read', 'See orders received'], ['orderreceivedreport_create', 'Take orders'],
-    ['orderreceivedreport_update', 'Edit and complete orders'], ['orderreceivedreport_delete', 'Cancel orders'],
+    // Edit and complete orders, and reopen one fully dispatched ("Reopen for dispatch", owner decision 2026-10-31)
+    ['orderreceivedreport_update', 'Edit, complete and reopen orders'], ['orderreceivedreport_delete', 'Cancel orders'],
     ['salesOrderBooking_read', 'See SOBs'], ['salesOrderBooking_update', 'Edit and complete SOBs, update quantities'], ['salesOrderBooking_delete', 'Cancel SOBs'],
     ['artWork_read', 'See ArtWorks'], ['artWork_create', 'Make ArtWorks'], ['artWork_update', 'Send ArtWorks and record decisions'],
     ['artWork_delete', 'Cancel ArtWorks'], ['artWork_revert', 'Revert an ArtWork approval'],

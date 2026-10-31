@@ -7,9 +7,11 @@ import { optionalText } from '../../masters/domain/fields';
  *  - a line is an order (or one of its batches: an order in batches is dispatched per batch) of the dispatch's
  *    client and plant; its ordered quantity is the order's (the batch's), the produced quantity what its Job Cards
  *    (not cancelled) produce for it
- *  - an order (batch) already fully dispatched takes no more (the current form skips such a line as a duplicate:
- *    here it is refused, saying so); more than ordered may go, as the current app's "Completed (Extra)", but never
- *    more than was produced
+ *  - more than ordered may go, as the current app's "Completed (Extra)", up to what its Job Cards produced (the
+ *    over-delivery limit, as SAP's over-delivery tolerance; owner decision 2026-10-31): also once the order (batch) is
+ *    fully dispatched, when its Job Cards produce more (a reopened order on a new Job Sheet). Nothing produced beyond
+ *    what went: refused, saying so (the current form skips a fully dispatched line as a duplicate). A closed order
+ *    takes nothing until it is reopened for dispatch (the dispatch service)
  *  - the line keeps the figures it was checked on (ordered, produced, dispatched before, balance, status), as the
  *    current app saves them
  *  - the challan number is required and saved once per company (whatever its letter case) while not cancelled
@@ -43,12 +45,14 @@ export interface LineFigures {
 }
 
 /**
- * A line's quantity checked against its order (batch): refused once fully dispatched, and beyond what was produced.
- * Returns the figures the line keeps (point in time)
+ * A line's quantity checked against its order (batch): up to what was produced, beyond what was ordered too (Completed
+ * (Extra)). Returns the figures the line keeps (point in time)
  */
 export const checkLine = (label: string, quantity: number, f: LineFigures) => {
-  if (f.dispatched >= f.ordered) throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered})`, 409);
   if (f.produced <= 0) throw new DomainError(`${label}: nothing is produced for it yet (no Job Card)`, 409);
+  if (f.dispatched >= f.ordered && f.dispatched >= f.produced) {
+    throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered}) and nothing more is produced for it (${f.produced} produced): more goes once its Job Cards make more`, 409);
+  }
   if (f.dispatched + quantity > f.produced) {
     const left = Math.max(0, f.produced - f.dispatched);
     throw new DomainError(`${label}: at most ${left} more can go (${f.produced} produced, ${f.dispatched} dispatched)`, 422);
@@ -68,6 +72,9 @@ export const dispatchStatusOf = (positions: Position[]): 'not_dispatched' | 'par
 
 /** What is still to go and what went beyond the order, per position */
 export const pendingOf = (p: Position) => ({ pending: Math.max(0, p.ordered - p.dispatched), extra: Math.max(0, p.dispatched - p.ordered) });
+
+/** What may still go of a position: what its Job Cards produced and has not gone (beyond the order too: Completed (Extra)) */
+export const canGoOf = (p: { produced: number; dispatched: number }) => Math.max(0, p.produced - p.dispatched);
 
 /** The challan number: required, as typed (trimmed), up to 50 characters */
 export const challanNoOf = (value: unknown): string => {

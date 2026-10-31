@@ -136,6 +136,8 @@ describe('Product-Wise Progress', () => {
     expect(stepTrackOf('printing_plate', 'viewed')).toMatchObject({ step: 3, totalSteps: 4, label: 'Seen by Vendor', decision: null });
     expect(stepTrackOf('die_drawing', 'correction_required')).toMatchObject({ workflow: 'die', step: 5, totalSteps: 5, label: 'Need Corrections', decision: 'Need Corrections' });
     expect(stepTrackOf('foils', 'done')).toMatchObject({ workflow: 'block', step: 3, totalSteps: 3, label: 'Complete' });
+    // A foils or emboss step its team saved as a draft: still at its first step (not sent)
+    expect(stepTrackOf('emboss', 'draft')).toMatchObject({ workflow: 'block', step: 1, totalSteps: 3, label: 'Draft' });
     expect(stepTrackOf('emboss', 'cancelled')).toMatchObject({ step: 0, label: 'Cancelled' });
     expect([paperSpecOf('Art Card', 300), paperSpecOf(null, 300), paperSpecOf(' Art Card ', 0), paperSpecOf(null, null)]).toEqual(['300 GSM Art Card', '300 GSM', 'Art Card', null]);
   });
@@ -211,12 +213,13 @@ describe('the list buttons\' words and the exports', () => {
       expect(sheet.sheetName.length, key).toBeLessThanOrEqual(31);
       expect(new Set(sheet.columns.map((c) => c.header)).size, key).toBe(sheet.columns.length);
     }
-    // The current downloads' headings and file names, unchanged; only the die drawing's Type is not kept by the platform
+    // The current downloads' headings and file names, unchanged; every column filled (the die drawing's Type is kept
+    // since 2026-10-31: auto or manual)
     expect(EXPORT_SHEETS.orderReceived.columns.map((c) => c.header)).toEqual(['Order No', 'Date', 'Client', 'Product', 'PO', 'Category', 'Qty', 'Order Received Status']);
     expect(EXPORT_SHEETS.jobCard.columns.map((c) => c.header)).toEqual(['Job Card No', 'Created Date', 'Sob No', 'Reference ID', 'Category', 'Paper Type', 'GSM', 'Status']);
     expect(Object.values(EXPORT_SHEETS).filter((x) => x.currentRoute).map((x) => x.fileName).sort()).toEqual(['ArtWorkReport.xlsx', 'CoatingPlateReport.xlsx', 'DieDrawingReport.xlsx',
       'EmbossReport.xlsx', 'FoilsReport.xlsx', 'JobCardReport.xlsx', 'JobSheetReport.xlsx', 'OrderReceivedReport.xlsx', 'PrintingPlateReport.xlsx', 'SalesOrderBookingReport.xlsx']);
-    expect(Object.entries(EXPORT_SHEETS).flatMap(([k, x]) => x.columns.filter((c) => c.field === null).map((c) => `${k}: ${c.header}`))).toEqual(['dieDrawing: Type']);
+    expect(Object.entries(EXPORT_SHEETS).flatMap(([k, x]) => x.columns.filter((c) => c.field === null).map((c) => `${k}: ${c.header}`))).toEqual([]);
   });
 
   test('a status in the current downloads\' words; the columns read the row\'s fields', () => {
@@ -227,6 +230,8 @@ describe('the list buttons\' words and the exports', () => {
       ['Debit Note #', 'text', 'DN-2026-0001'], ['Purchase Return', 'text', 'PR-2026-0001'], ['Supplier', 'text', 'Shree Paper Mart'], ['Date', 'date', '2026-10-31'],
       ['Total Amount', 'money', 2860.8], ['Settled', 'money', 0], ['Status', 'text', 'Raised'],
     ]);
-    expect((exportColumnsOf(EXPORT_SHEETS.dieDrawing).find((c) => c.header === 'Type')?.value as (r: object) => unknown)({ type: 'auto' })).toBeNull();
+    // The die drawing's type, in the download's words
+    const type = exportColumnsOf(EXPORT_SHEETS.dieDrawing).find((c) => c.header === 'Type')?.value as (r: object) => unknown;
+    expect([type({ drawingType: 'auto' }), type({ drawingType: 'manual' })]).toEqual(['Auto', 'Manual']);
   });
 });

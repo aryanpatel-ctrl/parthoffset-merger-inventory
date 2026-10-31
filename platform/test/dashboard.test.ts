@@ -62,9 +62,9 @@ const po = async (status: string, deliveryDate: string, onHold = false) => {
   await owner.query(`insert into purchase_orders (id, tenant_id, company_id, plant_id, supplier_id, source, payment_terms, is_inter_state, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, delivery_date, on_hold)
     values ($1, $2, $3, $4, $5, 'manual', '30 days', false, 0, 0, 0, 0, 0, $6, $7)`, [id, t.tenantId, t.companyId, t.ahd, t.supplier, deliveryDate, onHold]);
 };
-const step = async (kind: string, status: string, sheetId: string) => {
+const step = async (kind: string, status: string, sheetId: string, artworkId: string | null = null) => {
   const id = await doc('PS', status, t.ahd);
-  await owner.query(`insert into process_steps (id, tenant_id, company_id, plant_id, kind, sheet_id, details) values ($1, $2, $3, $4, $5, $6, '{}'::jsonb)`, [id, t.tenantId, t.companyId, t.ahd, kind, sheetId]);
+  await owner.query(`insert into process_steps (id, tenant_id, company_id, plant_id, kind, sheet_id, artwork_id, details) values ($1, $2, $3, $4, $5, $6, $7, '{}'::jsonb)`, [id, t.tenantId, t.companyId, t.ahd, kind, sheetId, artworkId]);
 };
 const order = (input: Partial<OrderInput>) => inT(async (ctx) => (await app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.email, clientId: t.client, productId: t.product, quantity: 10000, ...input }))[0]);
 
@@ -121,7 +121,7 @@ beforeEach(async () => {
 
   // An order made all the way to a complete Job Card (ready to dispatch); one pending at Ahmedabad, one at Vapi
   const done = await order({ quantity: 10000 });
-  const sheetId = await inT(async (ctx) => {
+  const { sheetId, aw } = await inT(async (ctx) => {
     const { sob } = await app.get(OrderFlowService).completeOrder(ctx, done.id);
     await app.get(SobService).update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: false, y: false, k: true } } });
     await app.get(OrderFlowService).completeSob(ctx, sob.id);
@@ -131,7 +131,7 @@ beforeEach(async () => {
     await app.get(JobSheetService).complete(ctx, sheet.id);
     const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
     await app.get(JobCardService).complete(ctx, card.id);
-    return sheet.id;
+    return { sheetId: sheet.id, aw };
   });
   await order({ productId: t.product2, quantity: 500 });
   await order({ plantId: t.vapi, clientId: t.delta, productId: t.deltaProduct, orderModeId: t.courier, quantity: 700 });
@@ -153,6 +153,8 @@ beforeEach(async () => {
   await step('printing_plate', 'sent', sheetId);
   await step('die_drawing', 'done', sheetId);
   await step('coating_plate', 'cancelled', sheetId);
+  // A foils step its team saved as a draft (owner decision 2026-10-31): counted apart from pending
+  await step('foils', 'draft', sheetId, aw);
   // A reorder level above what is in stock (none): low
   await inT((ctx) => app.get(ReorderService).createRule(ctx, undefined, { companyId: t.companyId, itemId: t.paper, reorderLevel: 100, reorderQty: 500, leadTimeDays: 5 }));
 });
@@ -172,7 +174,7 @@ describe('the dashboard summary', () => {
       artworkStats: { labels: ['Pending', 'Sent for Approval', 'Complete'], data: [0, 0, 1] },
       processApproval: {
         labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'],
-        complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0],
+        complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
       },
       inventory: {
         mrWaitingForReview: 3, stockAdjustmentsPendingApproval: 1, rfqs: { open: 1, draft: 0, waitingForQuotes: 1, inQuotationReview: 0 }, quotationReviewsPending: 0,
@@ -188,7 +190,7 @@ describe('the dashboard summary', () => {
       { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Acme Pharma Ltd'],
     ]);
     // Only the printing plate's right: the other kinds left out
-    expect(m.processApproval).toEqual({ labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'], complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null] });
+    expect(m.processApproval).toEqual({ labels: ['Foils', 'Emboss', 'Die Drawing', 'Print Plate', 'Coating Plate'], complete: [null, null, null, 0, null], pending: [null, null, null, 0, null], withVendor: [null, null, null, 1, null], responded: [null, null, null, 0, null], draft: [null, null, null, 0, null] });
     expect(m.inventory).toEqual({
       mrWaitingForReview: 2, stockAdjustmentsPendingApproval: null, rfqs: null, quotationReviewsPending: null, purchaseOrders: { open: 2, overdue: 1, onHold: 1 }, grns: { inQc: 1, draft: 1 },
       purchaseReturnsOpen: null, lowStock: { total: 1, critical: 1, high: 0, medium: 0 },
@@ -239,7 +241,7 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
     }]);
     const steps = await get('admin', 'process-approval-stats');
     expect([steps.message, steps.data]).toEqual(['Process approval stats fetched successfully', {
-      labels: LABELS, complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [0, 0, 0, 0, 0],
+      labels: LABELS, complete: [0, 0, 1, 0, 0], pending: [0, 0, 0, 0, 0], withVendor: [0, 0, 0, 1, 0], responded: [0, 0, 0, 0, 0], draft: [1, 0, 0, 0, 0],
     }]);
   });
 

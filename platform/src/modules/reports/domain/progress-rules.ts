@@ -150,7 +150,7 @@ const TRACK = {
       correction_required: [5, 'Need Corrections'], rejected: [5, 'Rejected'], done: [5, 'Done'], reused: [5, 'Reused'],
     },
   },
-  block: { total: 3, steps: { pending: [1, 'Ready to Send'], sent: [2, 'Sent to Vendor'], viewed: [2, 'Viewed'], responded: [2, 'Vendor Response Received'], done: [3, 'Complete'], reused: [3, 'Reused'] } },
+  block: { total: 3, steps: { pending: [1, 'Ready to Send'], draft: [1, 'Draft'], sent: [2, 'Sent to Vendor'], viewed: [2, 'Viewed'], responded: [2, 'Vendor Response Received'], done: [3, 'Complete'], reused: [3, 'Reused'] } },
 } as const satisfies Record<string, { total: number; steps: Record<string, readonly [number, string]> }>;
 
 const workflowOf = (kind: string): keyof typeof TRACK => (kind === 'die_drawing' ? 'die' : kind === 'foils' || kind === 'emboss' ? 'block' : 'plate');

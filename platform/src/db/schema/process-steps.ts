@@ -14,15 +14,25 @@ export type PlateColour = 'c' | 'm' | 'y' | 'k' | 'pantone';
 export interface ExtraPlate { date: string; designerId: string | null; side: 'front' | 'back'; colour: PlateColour; detail: string | null; reason: string }
 /** Extra coating plates made on a day, and why */
 export interface ExtraCoatingPlates { date: string; designerId: string | null; count: number; reason: string }
-export interface FoilSide { on: boolean; colours: string[]; description: string | null }
+/**
+ * The team's mode of a foils side or an emboss step (the current app's New / Repeat; owner decision 2026-10-31): a new
+ * block is made, or one made before is reused (the step's tool, when one exists)
+ */
+export type StepMode = 'new' | 'repeat';
+/** A die drawing's type, as the current app's die drawing (its Type): auto or manual (owner decision 2026-10-31) */
+export type DrawingType = 'auto' | 'manual';
+export interface FoilSide { on: boolean; colours: string[]; description: string | null; mode: StepMode }
 
-/** What each kind of step keeps of its own (the rest is the Job Sheet's, read with it, and frozen in each round sent) */
+/**
+ * What each kind of step keeps of its own (the rest is the Job Sheet's, read with it, and frozen in each round sent).
+ * A step saved before the modes and the die drawing's type existed has none: read as new / auto (normalDetails)
+ */
 export type StepDetails =
   | { kind: 'printing_plate'; frontPlates: number; backPlates: number; extras: ExtraPlate[] }
   | { kind: 'coating_plate'; plates: number; colourCode: string | null; extras: ExtraCoatingPlates[] }
-  | { kind: 'die_drawing'; reference: string | null; revisions: CorrectionRevision[] }
+  | { kind: 'die_drawing'; reference: string | null; revisions: CorrectionRevision[]; drawingType: DrawingType }
   | { kind: 'foils'; front: FoilSide; back: FoilSide }
-  | { kind: 'emboss'; description: string | null };
+  | { kind: 'emboss'; description: string | null; mode: StepMode };
 
 /**
  * Process steps (doc type PS, PS-{YYYY}-{####}): the five preparations a Job Sheet may need before it is printed, in

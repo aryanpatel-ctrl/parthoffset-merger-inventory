@@ -172,7 +172,9 @@ export class SobService {
     const [h] = await ctx.tx.select().from(salesOrderBookings).where(eq(salesOrderBookings.id, id)).limit(1);
     if (!h) throw new DomainError('SOB not found', 404);
     const { tenantId: _t, ...rest } = h;
-    return { ...rest, number: doc.label, status: doc.status, order: await this.orders.get(ctx, h.orderId) };
+    const order = await this.orders.get(ctx, h.orderId);
+    // The order's place of supply, shown with the SOB too (display only)
+    return { ...rest, number: doc.label, status: doc.status, order, placeOfSupply: order.placeOfSupply };
   }
 
   /**
