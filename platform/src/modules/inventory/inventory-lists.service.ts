@@ -21,7 +21,7 @@ type Base = ListFilterQuery & { plantId?: string; companyId?: string };
 export type MrListQuery = Base & { deleted?: string; mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
 export type RfqListQuery = Base & { supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
 export type ReviewListQuery = Base & { rfqId?: string; supplierId?: string; mrId?: string };
-export type PoListQuery = Base & { supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
+export type PoListQuery = Base & { deleted?: string; supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
 export type GrnListQuery = Base & { supplierId?: string; poId?: string; itemId?: string; storageLocationId?: string; inQc?: string };
 export type ReturnListQuery = Base & { supplierId?: string; grnId?: string; poId?: string; itemId?: string; decision?: string };
 export type DebitNoteListQuery = Base & { supplierId?: string; returnId?: string; poId?: string };
@@ -356,6 +356,8 @@ export class InventoryListsService {
     };
     const common = and(
       inScope(scope, po.companyId, po.plantId),
+      // deleted=exclude: drafts deleted (their deletion flag) left out, as the current screens' lists (compat)
+      query.deleted === 'exclude' ? sql`${po.deletedAt} is null` : undefined,
       oneOf(po.supplierId, idsOf(query.supplierId, 'supplier')),
       oneOf(po.rfqId, idsOf(query.rfqId, 'RFQ')),
       oneOf(po.reviewId, idsOf(query.reviewId, 'quotation review')),

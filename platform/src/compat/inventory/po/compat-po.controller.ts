@@ -10,6 +10,7 @@ import {
 } from '../../../db/schema';
 import { PO_ORDER } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
+import { PoViewLinkService } from '../../../integration/po-view-links.service';
 import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DirectPoLineInput, DirectPoService } from '../../../modules/inventory/direct-po.service';
@@ -65,11 +66,14 @@ export class CompatPoController {
     private readonly mrs: MrService,
     private readonly items: ItemsService,
     private readonly resends: PoResendService,
+    private readonly links: PoViewLinkService,
     private readonly pdfs: DocumentPdfService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
     const po = await this.pos.get(ctx, await platformId(ctx.tx, purchaseOrders, id, NOT_FOUND));
+    // A draft deleted (its deletion flag) is not found, as in the current app
+    if (po.deletedAt) throw new CompatError(404, NOT_FOUND);
     assertCan(who, permission, { companyId: po.companyId, plantId: po.plantId }, `work on ${po.label}`);
     return po;
   }
@@ -125,6 +129,7 @@ export class CompatPoController {
       cancelled: cancel ? { by: person(users, cancel.userId), at: cancel.at, reason: cancel.reason } : null,
       overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),
       messages,
+      versions: await this.pos.versions(ctx, po.id),
     };
     return oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
   }
@@ -140,7 +145,8 @@ export class CompatPoController {
   @Get()
   @RequirePermission('purchaseOrder_read')
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    const q = poListQuery(oldListQuery(query), query);
+    // Drafts deleted (their deletion flag) are not in the current app's lists
+    const q = { ...poListQuery(oldListQuery(query), query), deleted: 'exclude' };
     const page = await read(this.db, who, async (ctx) => {
       const got = await pageOf<PlatformPoRow>(query, (p, limit) => this.lists.pos(ctx, { ...q, page: String(p), limit: String(limit) }, scopeOfAny(who, ['purchaseOrder_read']), pagingOf({ page: p, limit })) as never);
       const lines = await this.linesOf(ctx, got.data.map((r) => r.id));
@@ -153,7 +159,7 @@ export class CompatPoController {
   @Get('stats')
   @RequirePermission('purchaseOrder_read')
   async stats(@Auth() who: Principal) {
-    const counts = await read(this.db, who, (ctx) => this.lists.poCounts(ctx, {}, scopeOfAny(who, ['purchaseOrder_read'])));
+    const counts = await read(this.db, who, (ctx) => this.lists.poCounts(ctx, { deleted: 'exclude' }, scopeOfAny(who, ['purchaseOrder_read'])));
     return oldOk('PO statistics retrieved successfully', oldPoStats(counts));
   }
 
@@ -409,9 +415,18 @@ export class CompatPoController {
     res.send(file.content);
   }
 
+  /** Copy the supplier's link: { url, supplierName, phone } (a new link: only hashes are kept, the earlier ones keep working) */
   @Get(':id/supplier-link')
   @RequirePermission('purchaseOrder_update')
-  supplierLink() { return notOnPlatform("Copying the supplier's PO link is not on the platform yet: the link goes to the supplier with the PO's email and WhatsApp message"); }
+  async supplierLink(@Auth() who: Principal, @Param('id') id: string) {
+    const data = await run(this.db, who, async (ctx) => {
+      const po = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      const [s] = await ctx.tx.select({ phone: suppliers.phone, contactPhone: suppliers.contactPhone }).from(suppliers).where(eq(suppliers.id, po.supplierId));
+      const link = await inOldWords(po, () => this.links.copyLink(ctx, po.id));
+      return { url: link.url, supplierName: link.supplierName, phone: s?.contactPhone || s?.phone || '' };
+    });
+    return oldOk('Supplier link', data);
+  }
 
   /**
    * Submit: the current app's step before sending (approval, auto below its threshold). The platform has no PO approval:
@@ -438,28 +453,70 @@ export class CompatPoController {
   @RequirePermission('purchaseOrder_update')
   reject() { return notOnPlatform('PO approval is not on the platform: a PO is sent without an approval step'); }
 
+  /** Revise PO: { reason } → a revision prepared on the PO (the platform's revise; sent with Send to supplier) */
   @Post(':id/revise')
   @RequirePermission('purchaseOrder_send')
-  revise() { return notOnPlatform('Revising a sent PO is not on the platform yet: cancel it before goods are received and order again'); }
+  @HttpCode(200)
+  async revise(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_send');
+      return this.full(ctx, await inOldWords(current, () => this.pos.revise(ctx, current.id, typeof body?.reason === 'string' ? body.reason : '')));
+    });
+    return oldOk(`Revision ${po.revision} of ${po.poNumber} is a draft: change it, then send it to the supplier`, po);
+  }
 
+  /** Discard the revision being prepared: back to the version last sent */
   @Post(':id/discard-revision')
   @RequirePermission('purchaseOrder_update')
-  discardRevision() { return notOnPlatform('Revising a sent PO is not on the platform yet: there is no revision to discard'); }
+  @HttpCode(200)
+  async discardRevision(@Auth() who: Principal, @Param('id') id: string) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      return this.full(ctx, await inOldWords(current, () => this.pos.discardRevision(ctx, current.id)));
+    });
+    return oldOk(`Revision discarded: ${po.poNumber} is as last sent`, po);
+  }
 
   @Post(':id/reopen')
   @RequirePermission('purchaseOrder_send')
   reopen() { return notOnPlatform('Sending a PO again unchanged after the supplier declined is not on the platform: suppliers do not confirm or decline POs there'); }
 
+  /** Close short: { lines: [{ poItemId, qty }], reason } → the platform's short close (quantities in each line's unit) */
   @Post(':id/short-close')
   @RequirePermission('purchaseOrder_update')
-  shortClose() { return notOnPlatform('Closing a PO short by hand is not on the platform yet: a PO is closed short by its purchase return (debit note or scrap)'); }
+  @HttpCode(200)
+  async shortClose(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      const lines: { lineId: string; quantity: number }[] = [];
+      for (const l of Array.isArray(body?.lines) ? (body.lines as Body[]) : []) {
+        lines.push({ lineId: await platformId(ctx.tx, poLines, l.poItemId, `A chosen line is not on ${current.label}. Reload and try again.`), quantity: Number(l.qty) });
+      }
+      return this.full(ctx, await inOldWords(current, () => this.pos.shortClose(ctx, current.id, { lines, reason: typeof body?.reason === 'string' ? body.reason : '' })));
+    });
+    return oldOk(`${po.poNumber ?? 'The PO'} closed short`, po);
+  }
 
+  /** Amend a cancelled PO: a new draft copied from it (the platform's amend), answered as the new one */
   @Post(':id/amend')
   @RequirePermission('purchaseOrder_create')
-  amend() { return notOnPlatform('Amending a cancelled PO is not on the platform yet: order again from the MR (RFQ or an earlier quote)'); }
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    const po = await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_create');
+      return this.full(ctx, await inOldWords(current, () => this.direct.amend(ctx, who, current.id)));
+    });
+    return oldOk('Amended: the new draft PO is linked to the cancelled one', po);
+  }
 
+  /** Delete a draft (?reason): kept with its deletion flag, cancelled "Deleted while a draft"; gone from the screens */
   @Delete(':id')
   @RequirePermission('purchaseOrder_update')
-  remove() { return notOnPlatform('Deleting a draft PO is not on the platform: cancel it instead (its quantities can be ordered again)'); }
+  async remove(@Auth() who: Principal, @Param('id') id: string, @Query('reason') reason?: string, @Body() body?: Body) {
+    await run(this.db, who, async (ctx) => {
+      const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      await inOldWords(current, () => this.pos.deleteDraft(ctx, current.id, reason || (typeof body?.reason === 'string' ? body.reason : undefined)));
+    });
+    return oldOk('Purchase order deleted successfully');
+  }
 }
 

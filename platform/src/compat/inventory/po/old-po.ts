@@ -65,6 +65,8 @@ export interface PoExtras {
   heldBy: unknown;
   cancelled: { by: unknown; at: unknown; reason: string | null } | null;
   overdue: { dueDate: string; daysLate: number } | null;
+  /** The versions sent (po_versions), oldest first: the earlier ones are the current app's revisions[] */
+  versions?: { revision: number; reason: string | null; head: unknown; lines: unknown; sentVia: string | null; sentAt: unknown }[];
   messages: { channel: string; status: string; recipient: string | null; cc: unknown; sentAt: unknown; lastError: string | null; deliveredAt: unknown; readAt: unknown }[];
 }
 
@@ -104,7 +106,8 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
   const via = po.sentVia as string | null;
   const [mr] = x.mrs;
   return mongoIds({
-    _id: po.id, id: po.id, poNumber: po.number ?? null, label: poLabelOf(po.number as string | null), poStatus: oldPoStatus(String(po.status)), docstatus: po.status === 'draft' ? 0 : po.status === 'cancelled' ? 2 : 1,
+    // A revision being prepared is the current app's draft of a numbered PO (docstatus 1, revision n)
+    _id: po.id, id: po.id, poNumber: po.number ?? null, label: poLabelOf(po.number as string | null), poStatus: po.revisionOpen ? 'draft' : oldPoStatus(String(po.status)), docstatus: po.status === 'draft' ? 0 : po.status === 'cancelled' ? 2 : 1,
     companyId: po.companyId, plantId: po.plantId,
     supplier: live ? {
       _id: live.id, supplierName: live.name, supplierCode: live.code ?? null, email: live.email ?? null, concernPersonEmail: live.contactEmail ?? null, phoneNo: live.phone ?? null,
@@ -128,7 +131,16 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, chargesAmount: charges, totalAmount: po.totalAmount, itcEligible: null,
     expectedDeliveryDate: po.deliveryDate ?? null, modeOfTransport: po.modeOfTransport ?? null, paymentTerms: po.paymentTerms, termsLocked: !!po.termsLocked,
     deliveryAddress: null, termsAndConditions: null, specialInstructions: null, authorizedSignatory: null, poValidity: null, remarks: po.remarks ?? null,
-    requiresApproval: false, revision: 0, revisions: [], holdHistory: [], communicationLog: [],
+    requiresApproval: false, revision: Number(po.revision ?? 0), revisionReason: po.revisionReason ?? null,
+    // The versions sent before the current one, as they were (point in time)
+    revisions: (x.versions ?? []).filter((v) => v.revision < Number(po.revision ?? 0)).map((v) => {
+      const head = v.head as Record<string, unknown>;
+      return {
+        revision: v.revision, reason: v.reason, sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
+        subtotal: head.taxableAmount ?? null, items: (v.lines as Row[]).map((l) => ({ itemName: l.itemName, quantity: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, totalAmount: l.amount })),
+      };
+    }),
+    holdHistory: [], communicationLog: [],
     hold: { active: held, reason: held ? po.holdReason ?? null : null, by: held ? x.heldBy : null, at: held ? po.heldAt ?? null : null, reminders: 0, remindedAt: null },
     supplierResponse: { status: 'pending' }, confirmedDeliveryDate: null, vendorAcknowledgedAt: null, vendorReferenceNo: null,
     sentToVendorAt: po.sentAt ?? null, sentVia: via,

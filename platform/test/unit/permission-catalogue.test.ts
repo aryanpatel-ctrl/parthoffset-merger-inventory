@@ -7,7 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
 import { ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
-import { MR_READERS } from '../../src/modules/inventory/mr.controller';
+import { BUYERS, MR_READERS } from '../../src/modules/inventory/mr.controller';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
 import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from '../../src/modules/masters/domain/production-masters';
@@ -60,6 +60,8 @@ const DERIVED: Record<string, string[]> = {
   'modules/inventory/purchasing.controller.ts: QR_READERS': QR_READERS,
   // Phase S2 (src/compat/inventory): the same rights as the platform routes they answer through
   'compat/inventory/mr/compat-mr.controller.ts: MR_READERS': MR_READERS,
+  'compat/inventory/mr/compat-mr.controller.ts: BUYERS': BUYERS,
+  'modules/inventory/mr.controller.ts: BUYERS': BUYERS,
   'compat/inventory/rfq/compat-quotation-review.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,

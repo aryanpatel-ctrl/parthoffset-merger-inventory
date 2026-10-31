@@ -158,3 +158,27 @@ export class PublicPoController {
     sendPdf(res, await this.links.pdf(company, token));
   }
 }
+
+/**
+ * The supplier's PO link for the buyer to pass on by hand (purchaseOrder_update, as the current app's supplier-link):
+ * a new link for a PO sent and not finished, its full address
+ */
+@Controller('admin/purchase-orders')
+export class PoSupplierLinkController {
+  constructor(
+    private readonly db: DbService,
+    private readonly pos: PoService,
+    private readonly links: PoViewLinkService,
+  ) {}
+
+  @Post(':id/supplier-link')
+  @RequirePermission('purchaseOrder_update')
+  @HttpCode(200)
+  async copy(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Supplier link', await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
+      const po = await this.pos.get(ctx, id);
+      assertCan(who, 'purchaseOrder_update', { companyId: po.companyId, plantId: po.plantId }, `work on ${po.label}`);
+      return this.links.copyLink(ctx, id);
+    }));
+  }
+}

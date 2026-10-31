@@ -603,8 +603,9 @@ export class CompatRfqController {
       const rfq = await this.owned(ctx, who, id, 'rfq_quote');
       const q = await this.quoteOf(ctx, who, quoteId, 'rfq_quote');
       const [open] = (await ctx.tx.execute<{ id: string }>(sql`select id from quote_extension_requests where quote_doc_id = ${q.docId} and status = 'pending' limit 1`)).rows;
-      if (!open) notOnPlatform('Recording a validity extension without the supplier\'s request', 'the supplier asks for it on its quotation link, then the buyer accepts it');
-      await this.extensions.accept(ctx, who, rfq.id, open.id, { validUntil: dayOf(body?.validUntil) ?? undefined, note: body?.note ?? undefined });
+      // A request waiting: accepted; none: the buyer records the extension the supplier gave (with what he noted)
+      if (open) await this.extensions.accept(ctx, who, rfq.id, open.id, { validUntil: dayOf(body?.validUntil) ?? undefined, note: body?.note ?? undefined });
+      else await this.extensions.extendByBuyer(ctx, who, rfq.id, q.docId, { validUntil: dayOf(body?.validUntil) ?? undefined, note: body?.note ?? body?.reason ?? undefined });
       return this.reader.rfqDoc(ctx, rfq.id);
     });
     return oldOk('Quotation validity extended', out);

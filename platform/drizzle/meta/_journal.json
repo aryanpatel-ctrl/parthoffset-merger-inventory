@@ -414,6 +414,27 @@
       "when": 1793458533957,
       "tag": "0058_mr_deletion_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1793464722438,
+      "tag": "0059_s5a_po_deletion_flag",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1793465501924,
+      "tag": "0060_s5a_po_revisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1793465502544,
+      "tag": "0061_s5a_po_revisions_tenant_isolation",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { ENV, Env } from '../config/env';
+import { AuditService } from '../core/audit/audit.service';
 import { and, eq, isNull } from 'drizzle-orm';
 import { DomainError } from '../core/domain-error';
 import { hashOf, isSecret, newSecret } from '../core/links/secrets';
@@ -25,6 +27,8 @@ export class PoViewLinkService {
     private readonly db: DbService,
     private readonly pos: PoService,
     private readonly pdfs: DocumentPdfService,
+    private readonly audit: AuditService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   async issue(ctx: Ctx, poId: string, supplierId: string): Promise<string> {
@@ -32,6 +36,21 @@ export class PoViewLinkService {
     const secret = newSecret();
     await ctx.tx.insert(sharedDocumentLinks).values({ tenantId: ctx.tenantId, docType: PO, docId: poId, partyId: supplierId, tokenHash: secret.hash, createdBy: ctx.userId });
     return poViewPathOf(t.code, secret.raw);
+  }
+
+  /**
+   * The supplier's link for the buyer to pass on by hand (the current app's Copy link / WhatsApp from the PO page): a new
+   * link (only hashes are kept, so an earlier one can't be shown again; the earlier ones keep working), for a PO sent
+   * and not finished; recorded in the PO's change documents. Answers the link's full address (PUBLIC_APP_URL)
+   */
+  async copyLink(ctx: Ctx, poId: string): Promise<{ url: string; supplierName: string }> {
+    const po = await this.pos.get(ctx, poId);
+    if (FINISHED.includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: the order is finished; the supplier link is closed.`, 422);
+    if (!['sent', 'partially_received'].includes(po.status)) throw new DomainError('Send the PO to the supplier first', 422);
+    if (!this.env.PUBLIC_APP_URL) throw new DomainError('The public address for links (PUBLIC_APP_URL) is not set, so a supplier link can\'t be made', 422);
+    const path = await this.issue(ctx, po.id, po.supplierId);
+    await this.audit.record(ctx, { docType: PO, docId: po.id, action: 'update', changes: [{ field: 'supplier link', from: null, to: 'copied for the supplier' }] });
+    return { url: `${this.env.PUBLIC_APP_URL.replace(/\/+$/, '')}${path}`, supplierName: po.supplierName };
   }
 
   private async forLink<T>(company: string, rawToken: string, work: (ctx: Ctx, poId: string, linkId: string) => Promise<T>): Promise<T> {

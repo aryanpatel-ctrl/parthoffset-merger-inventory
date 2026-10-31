@@ -9,7 +9,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, items, outboxEvents, poLines, purchaseOrders, rfqs, suppliers } from '../../db/schema';
+import { companies, items, outboxEvents, poLines, poVersions, purchaseOrders, rfqs, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
@@ -187,6 +187,32 @@ export class PoService {
     return id;
   }
 
+  /**
+   * A cancelled PO's copy as a new draft (its amendment; DirectPoService.amend checks it first): the same supplier,
+   * source, quote, terms (locked as they were), charges, lines and rates; made from the cancelled one in the document
+   * flow. Its delivery date when still ahead, else none (the buyer sets one)
+   */
+  async createCopy(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>, deliveryDate: string | null) {
+    const money = calculateDocument({
+      items: po.lines.map((l) => ({ itemId: l.itemId, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: l.quantity, uom: l.uom, quantityStock: l.quantityStock, rate: l.rate, discountPercent: l.discountPercent, gstPercent: l.gstPercent, rateLocked: l.rateLocked })),
+      discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, isInterState: po.isInterState,
+    });
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: PO, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'amended_as' } });
+    await ctx.tx.insert(purchaseOrders).values({
+      id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, supplierId: po.supplierId, source: po.source, reviewId: po.reviewId, rfqId: po.rfqId,
+      sourceQuoteId: po.sourceQuoteId, sourceRef: po.sourceRef, sourceReason: po.sourceReason, paymentTerms: po.paymentTerms, termsLocked: po.termsLocked, isInterState: po.isInterState,
+      deliveryDate, modeOfTransport: po.modeOfTransport, remarks: po.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
+    });
+    await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
+      tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId ?? null, rfqLineId: m.rfqLineId ?? null, quantity: String(m.quantity), uom: m.uom,
+      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: !!(m as { rateLocked?: boolean }).rateLocked, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+    })));
+    await this.audit.record(ctx, { docType: PO, docId: id, action: 'update', changes: [{ field: 'amended from', from: null, to: po.number ?? po.label }], reason: `Amended from ${po.number ?? po.label}` });
+    return id;
+  }
+
   private moneyColumns(m: ReturnType<typeof calculateDocument>) {
     return {
       discountPercent: String(m.discountPercent), freightCharges: String(m.freightCharges), packingCharges: String(m.packingCharges), otherCharges: String(m.otherCharges),
@@ -196,7 +222,9 @@ export class PoService {
 
   async update(ctx: Ctx, poId: string, input: PoUpdate) {
     const po = await this.get(ctx, poId);
-    if (po.status !== 'draft') throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a draft PO is edited`, 409);
+    // A draft is edited; a sent PO only as a revision being prepared (Revise PO), never below what it received
+    const inRevision = po.revisionOpen && ['sent', 'partially_received'].includes(po.status);
+    if (po.status !== 'draft' && !inRevision) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a draft PO is edited`, 409);
     // What the quote fixed is refused, not ignored (the current app): its payment terms and its rates
     const asked = input as PoUpdate & { paymentTerms?: unknown; discountPercent?: unknown };
     if (asked.paymentTerms !== undefined && po.termsLocked && asked.paymentTerms !== po.paymentTerms) throw new DomainError(`The payment terms of ${po.label} come from its RFQ (locked): they can't be changed on the PO`, 422);
@@ -215,11 +243,22 @@ export class PoService {
       if (!line) throw new DomainError('That line is not on this PO', 422);
       if (!(typeof change.quantity === 'number' && change.quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0 (cancel the PO to buy none)`, 422);
       const original = po.lines.find((l) => l.id === line.id) as (typeof po.lines)[number];
-      if (roundTo(change.quantity - original.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: can't order more than ${original.quantity} ${line.uom} (what it was made with)`, 422);
+      // A line from a quote never orders more than it was made with; a direct line may (the buyer's own)
+      if (po.source !== 'direct' && roundTo(change.quantity - original.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: can't order more than ${original.quantity} ${line.uom} (what it was made with)`, 422);
       const perUnit = await this.items.toStockUnits(ctx, line.itemId, 1, line.uom);
+      const quantityStock = roundTo(change.quantity * perUnit, UNITS[line.stockUom].decimals);
+      const floor = roundTo(original.receivedStock + original.closedShortStock, 3);
+      if (quantityStock < floor - 1e-9) throw new DomainError(`Line ${line.lineNo}: ${roundTo(floor / perUnit, 3)} ${line.uom} are received or closed short: the quantity can't go below that`, 422);
+      if (quantityStock !== original.quantityStock) changes.push({ field: `line ${line.lineNo} quantity`, from: original.quantity, to: change.quantity });
       line.quantity = change.quantity;
-      line.quantityStock = roundTo(change.quantity * perUnit, UNITS[line.stockUom].decimals);
-      changes.push({ field: `line ${line.lineNo} quantity`, from: original.quantity, to: change.quantity });
+      line.quantityStock = quantityStock;
+      // An unlocked rate (a direct PO's) is the buyer's
+      const rate = (change as { rate?: unknown }).rate;
+      if (rate !== undefined && !original.rateLocked && rate !== original.rate) {
+        if (!(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0)) throw new DomainError(`Line ${line.lineNo}: the rate is a number of 0 or more`, 422);
+        line.rate = rate;
+        changes.push({ field: `line ${line.lineNo} rate`, from: original.rate, to: rate });
+      }
     }
     const charges = {
       freightCharges: input.freightCharges ?? po.freightCharges, packingCharges: input.packingCharges ?? po.packingCharges, otherCharges: input.otherCharges ?? po.otherCharges,
@@ -239,7 +278,7 @@ export class PoService {
     }).where(eq(purchaseOrders.id, poId));
     for (const m of money.items) {
       await ctx.tx.update(poLines).set({
-        quantity: String(m.quantity), quantityStock: String(m.quantityStock), taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+        quantity: String(m.quantity), quantityStock: String(m.quantityStock), rate: String(m.rate), taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
       }).where(eq(poLines.id, m.id));
     }
     if (changes.length) await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes });
@@ -263,12 +302,81 @@ export class PoService {
     const [c] = await ctx.tx.select().from(companies).where(eq(companies.id, po.companyId));
     const cc = ccOf(options.cc, [s.email, s.contactEmail]);
     if (cc.length && via !== 'email') throw new DomainError('Copies (CC) go only with a PO sent by email', 422);
+    if (po.revisionOpen) {
+      // A revision sent: the order the supplier has is replaced (it keeps its number and receipts); the version is kept
+      await this.outbox.publish(ctx, { type: 'PO.send', docType: PO, docId: poId, payload: { number: po.number, via, cc, note: `Revision ${po.revision}${po.revisionReason ? `: ${po.revisionReason}` : ''}`, revision: po.revision } });
+      await ctx.tx.update(purchaseOrders).set({ revisionOpen: false, sentAt: new Date(), sentVia: via, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
+      await this.keepVersion(ctx, await this.get(ctx, poId), via);
+      await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'revision sent', from: po.revision - 1, to: po.revision }], reason: po.revisionReason });
+      return this.get(ctx, poId);
+    }
     await this.docs.transition(ctx, { id: poId, action: 'send', payload: { via, cc } });
     await ctx.tx.update(purchaseOrders).set({
       supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, gstRegistrationType: s.gstRegistrationType, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
       companySnapshot: { name: c.name, legalName: c.legalName, gstin: c.gstin, stateCode: c.stateCode },
       sentAt: new Date(), sentVia: via, updatedAt: new Date(),
     }).where(eq(purchaseOrders.id, poId));
+    await this.keepVersion(ctx, await this.get(ctx, poId), via);
+    return this.get(ctx, poId);
+  }
+
+  /** The PO as it is sent now, kept as its version (point in time: revision 0 the first send) */
+  private async keepVersion(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>, via: string) {
+    const head = {
+      number: po.number, supplierId: po.supplierId, supplierSnapshot: po.supplierSnapshot, paymentTerms: po.paymentTerms, deliveryDate: po.deliveryDate, modeOfTransport: po.modeOfTransport,
+      remarks: po.remarks, discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges,
+      taxableAmount: po.taxableAmount, cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount, totalAmount: po.totalAmount,
+    };
+    const lines = po.lines.map((l) => ({
+      lineId: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName: l.itemName, quantity: l.quantity, uom: l.uom, quantityStock: l.quantityStock, rate: l.rate,
+      discountPercent: l.discountPercent, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount, gstAmount: l.gstAmount, amount: l.amount,
+    }));
+    await ctx.tx.insert(poVersions).values({ tenantId: ctx.tenantId, poId: po.id, revision: po.revision, reason: po.revision ? po.revisionReason : null, head, lines, sentVia: via, sentBy: ctx.userId });
+  }
+
+  /** The versions sent of a PO, oldest first (revision 0 the first send) */
+  async versions(ctx: Ctx, poId: string) {
+    return ctx.tx.select().from(poVersions).where(eq(poVersions.poId, poId)).orderBy(asc(poVersions.revision));
+  }
+
+  /**
+   * Revise a PO the supplier has (SAP: the PO changed and output again; the current app's Revise PO): a revision is
+   * prepared on the PO (its lines, rates, dates and charges edited as a draft's, never below what was received or
+   * closed short; receiving goes on meanwhile), then sent: the supplier gets it and the version sent before stays as
+   * it was. A reason of 5 characters at least; not while on hold, nor twice at once
+   */
+  async revise(ctx: Ctx, poId: string, reason: string) {
+    const po = await this.lock(ctx, poId);
+    const why = String(reason ?? '').trim();
+    if (!['sent', 'partially_received'].includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a PO sent to the supplier is revised${po.status === 'draft' ? ' (edit the draft instead)' : ''}`, 422);
+    if (po.onHold) throw new DomainError(`${po.label} is on hold: resume it first`, 409);
+    if (po.revisionOpen) throw new DomainError(`${po.label} has revision ${po.revision} being prepared: send it or discard it first`, 409);
+    if (why.length < 5) throw new DomainError('Give the reason for the revision (at least 5 characters)', 422);
+    await ctx.tx.update(purchaseOrders).set({ revisionOpen: true, revision: po.revision + 1, revisionReason: why, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'revision', from: po.revision, to: po.revision + 1 }], reason: why });
+    return this.get(ctx, poId);
+  }
+
+  /** A revision being prepared discarded: the PO goes back to the version last sent, as it was */
+  async discardRevision(ctx: Ctx, poId: string) {
+    const po = await this.lock(ctx, poId);
+    if (!po.revisionOpen) throw new DomainError(`${po.label} has no revision being prepared`, 409);
+    const [last] = await ctx.tx.select().from(poVersions).where(eq(poVersions.poId, poId)).orderBy(desc(poVersions.revision)).limit(1);
+    if (!last) throw new DomainError(`${po.label} has no version sent to go back to`, 409);
+    const head = last.head as Record<string, unknown>;
+    for (const l of last.lines as { lineId: string; quantity: number; quantityStock: number; rate: number; taxableAmount: number; gstAmount: number; amount: number }[]) {
+      const now = po.lines.find((x) => x.id === l.lineId);
+      // Never below what was received or closed short since that version
+      if (now && now.receivedStock + now.closedShortStock > l.quantityStock + 1e-9) throw new DomainError(`Line ${now.lineNo}: more was received since the last version: change the revision instead of discarding it`, 409);
+      await ctx.tx.update(poLines).set({ quantity: String(l.quantity), quantityStock: String(l.quantityStock), rate: String(l.rate), taxableAmount: String(l.taxableAmount), gstAmount: String(l.gstAmount), amount: String(l.amount) }).where(eq(poLines.id, l.lineId));
+    }
+    const n = (k: string) => String(head[k] ?? 0);
+    await ctx.tx.update(purchaseOrders).set({
+      revisionOpen: false, revision: last.revision, revisionReason: last.reason, deliveryDate: (head.deliveryDate as string) ?? null, modeOfTransport: (head.modeOfTransport as string) ?? null,
+      remarks: (head.remarks as string) ?? null, freightCharges: n('freightCharges'), packingCharges: n('packingCharges'), otherCharges: n('otherCharges'), taxableAmount: n('taxableAmount'),
+      cgstAmount: n('cgstAmount'), sgstAmount: n('sgstAmount'), igstAmount: n('igstAmount'), totalAmount: n('totalAmount'), updatedAt: new Date(),
+    }).where(eq(purchaseOrders.id, poId));
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: [{ field: 'revision discarded', from: po.revision, to: last.revision }] });
     return this.get(ctx, poId);
   }
 
@@ -346,6 +454,62 @@ export class PoService {
   }
 
   /**
+   * Closed short by hand (SAP "delivery completed", the current app's Close short): a partly received PO's open
+   * quantity of the lines chosen stops being expected, with the reason (5 characters at least); quantities in each
+   * line's own unit, never more than is still due less what open GRNs are receiving. What is closed is no longer on
+   * order: the MR may buy it again
+   */
+  async shortClose(ctx: Ctx, poId: string, input: { lines?: { lineId: string; quantity: number }[]; reason?: string }) {
+    const reason = String(input.reason ?? '').trim();
+    if (reason.length < 5) throw new DomainError('Give the reason for closing short (at least 5 characters)', 422);
+    const lines = Array.isArray(input.lines) ? input.lines : [];
+    if (!lines.length) throw new DomainError('Choose at least one line to close short', 422);
+    const po = await this.lock(ctx, poId);
+    if (po.status !== 'partially_received') {
+      throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}; only a partially received PO can be closed short${po.status === 'sent' ? ' (a PO that received nothing is cancelled instead)' : ''}.`, 422);
+    }
+    // What open GRNs (a draft or at QC) of this PO are receiving, per line, in stock units
+    const inGrns = await ctx.tx.execute<{ po_line_id: string; qty: string }>(sql`
+      select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
+      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc') group by gl.po_line_id`);
+    const open = new Map(inGrns.rows.map((r) => [r.po_line_id, Number(r.qty)]));
+    const seen = new Set<string>();
+    const stock = [];
+    for (const c of lines) {
+      const line = po.lines.find((l) => l.id === c.lineId);
+      if (!line) throw new DomainError(`A chosen line is not on ${po.label}. Reload and try again.`, 422);
+      if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is chosen twice`, 422);
+      seen.add(line.id);
+      if (!(typeof c.quantity === 'number' && Number.isFinite(c.quantity) && c.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to close must be more than 0`, 422);
+      const perUnit = line.quantity > 0 ? line.quantityStock / line.quantity : 1;
+      const dueStock = Math.max(0, line.quantityStock - line.receivedStock - line.closedShortStock);
+      const closableStock = Math.max(0, dueStock - (open.get(line.id) ?? 0));
+      const asked = roundTo(c.quantity * perUnit, 3);
+      if (asked > closableStock + 1e-6) {
+        const parts = [`${roundTo(dueStock / perUnit, 3)} ${line.uom} open`];
+        if (open.get(line.id)) parts.push(`${roundTo((open.get(line.id) as number) / perUnit, 3)} ${line.uom} in GRNs not done`);
+        throw new DomainError(`"${line.itemName}": only ${roundTo(closableStock / perUnit, 3)} ${line.uom} can be closed short (${parts.join(', ')}).`, 422);
+      }
+      stock.push({ lineId: line.id, quantity: asked });
+    }
+    return this.closeShort(ctx, poId, stock, `Closed short: ${reason}`);
+  }
+
+  /**
+   * A draft deleted (SAP deletion flag, the current app's Delete on a draft PO): kept, cancelled "Deleted while a
+   * draft", flagged deleted with its change document (the reason given, if any); its quantities may be ordered again
+   */
+  async deleteDraft(ctx: Ctx, poId: string, reason?: string) {
+    const po = await this.lock(ctx, poId);
+    if (po.status !== 'draft') throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a draft PO is deleted (cancel it instead)`, 422);
+    await this.cancel(ctx, poId, 'Deleted while a draft');
+    const at = new Date();
+    await ctx.tx.update(purchaseOrders).set({ deletedAt: at, deletedBy: ctx.userId, updatedAt: at }).where(eq(purchaseOrders.id, poId));
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'delete', changes: [{ field: 'deletedAt', from: null, to: at.toISOString() }], reason: reason?.trim() || 'Deleted while a draft' });
+    return this.get(ctx, poId);
+  }
+
+  /**
    * The PO locked for receiving (GRNs, QC, returns of one PO are checked and saved one at a time: a second request
    * waits for the first to commit, then sees its quantities)
    */
@@ -405,7 +569,7 @@ export class PoService {
     const lines = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom }).from(poLines)
       .innerJoin(items, eq(items.id, poLines.itemId)).where(eq(poLines.poId, poId)).orderBy(asc(poLines.lineNo));
     return {
-      id: h.id, number: doc.number, label: doc.label, status: doc.status, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
+      id: h.id, number: doc.number, label: doc.label, status: doc.status, deletedAt: h.deletedAt, revision: h.revision, revisionOpen: h.revisionOpen, revisionReason: h.revisionReason, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
       source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, sourceQuoteId: h.sourceQuoteId, sourceRef: h.sourceRef, sourceReason: h.sourceReason,
       paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
       modeOfTransport: h.modeOfTransport, remarks: h.remarks, isInterState: h.isInterState, discountPercent: Number(h.discountPercent),

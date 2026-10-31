@@ -394,7 +394,9 @@ export class RfqService {
     if (actor) assertCan(actor, 'rfq_quote', { companyId: rfq.companyId, plantId: rfq.plantId }, `record quotes on ${rfq.number}`);
     const invited = rfq.suppliers.find((s) => s.supplierId === input.supplierId);
     if (!invited || invited.status !== 'invited') throw new DomainError('That supplier is not asked on this RFQ', 422);
-    if (!input.validUntil || input.validUntil < (await this.today(ctx, rfq.companyId))) throw new DomainError('The quote must be valid until today or later', 422);
+    // A quote already past its validity is kept for the record (the current app: recorded with a warning); it is never
+    // awarded until the supplier extends it (QuotationReviewService.award, sendForPo)
+    if (!input.validUntil || !/^\d{4}-\d{2}-\d{2}$/.test(input.validUntil)) throw new DomainError('The quote needs the date it is valid until (YYYY-MM-DD)', 422);
     if (!Array.isArray(input.lines) || input.lines.length === 0) throw new DomainError('A quote needs at least one line', 422);
     const seen = new Set<string>();
     const priced = [];

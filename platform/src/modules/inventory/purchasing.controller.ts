@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { EXPORT_PAGING, pagingOf } from '../../common/paging';
@@ -235,5 +235,47 @@ export class PoController {
   @RequirePermission('purchaseOrder_update')
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('PO cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.cancel(ctx, id, body?.reason || ''); }));
+  }
+
+  /** A cancelled PO amended: its copy as a new draft (within the RFQ plan of its MR lines) */
+  @Post(':id/amend')
+  @RequirePermission('purchaseOrder_create')
+  async amend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Amended: a new draft PO', await this.run(who, (ctx) => this.direct.amend(ctx, who, id)));
+  }
+
+  /** Revise a PO the supplier has: { reason } → a revision prepared on it (sent with send) */
+  @Post(':id/revise')
+  @RequirePermission('purchaseOrder_send')
+  async revise(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Revision prepared', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_send'); return this.pos.revise(ctx, id, body?.reason || ''); }));
+  }
+
+  /** The revision being prepared discarded: back to the version last sent */
+  @Post(':id/discard-revision')
+  @RequirePermission('purchaseOrder_update')
+  async discardRevision(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Revision discarded', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.discardRevision(ctx, id); }));
+  }
+
+  /** The versions sent to the supplier, oldest first (point in time) */
+  @Get(':id/versions')
+  @RequirePermission('purchaseOrder_read')
+  async versions(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('PO versions', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_read'); return this.pos.versions(ctx, id); }));
+  }
+
+  /** Close short by hand (SAP delivery completed): { lines: [{ lineId, quantity (the line's unit) }], reason } */
+  @Post(':id/short-close')
+  @RequirePermission('purchaseOrder_update')
+  async shortClose(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lines?: { lineId: string; quantity: number }[]; reason?: string }) {
+    return ok('PO closed short', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.shortClose(ctx, id, body || {}); }));
+  }
+
+  /** A draft deleted: kept with its deletion flag, cancelled "Deleted while a draft" */
+  @Delete(':id')
+  @RequirePermission('purchaseOrder_update')
+  async remove(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Draft PO deleted', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'purchaseOrder_update'); return this.pos.deleteDraft(ctx, id, body?.reason); }));
   }
 }
