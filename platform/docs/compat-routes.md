@@ -323,7 +323,9 @@ plant check, the plant of a new document, the screens' paging). Tests: `test/com
   for the client comes back pending), only while its parent is not cancelled and it has no open twin (an order's
   other SOB, an SOB's other ArtWork; a sheet's production still pending), its change document saying "Restored from
   Cancelled Records"; what was made after the cancel stays as it is. A master's Cancel deactivates it, with its reason
-  or "Deactivated on the screens" (the screens send none).
+  or "Deactivated on the screens" (the screens send none); a master list's Active tab (no status, all, 1) shows its
+  active rows only, its Deleted tab (deleted, 0, 3) the inactive ones, as the current app and S4's lists
+  (platformListStatus); the dropdowns keep the current getDropdown's (active; status=all both).
 - **Job Card stock check**: verify-stock (the user's status) and auto-verify-stock (worked out) are kept with the
   material figures of that moment, who and when (job_card_stock_checks, migrations 0059/0060); the card answers the
   latest status as jobCardStatus; the full details show `stock.atCheck` ("At the stock check (date)") and `stock.now`.

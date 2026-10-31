@@ -113,6 +113,11 @@ describe('masters, as the current screens keep them', () => {
     expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 1 }))).toMatchObject({ status: 1 });
     expect(await ok(api().put(`/order-mode/${mode._id}`, { status: 3, cancelReason: 'not used' }))).toMatchObject({ status: 0 });
     expect((await ok(api().get('/order-mode/dropdown'))).some((m: { _id: string }) => m._id === mode._id)).toBe(false);
+    // The list's Active tab (no status, or all) shows active rows only: a Cancel takes the row off it; its Deleted tab shows it
+    const has = async (q: string) => (await ok(api().get(`/order-mode${q}`))).data.some((m: { _id: string }) => m._id === mode._id);
+    expect([await has(''), await has('?status=all'), await has('?status=1'), await has('?status=deleted'), await has('?status=3')]).toEqual([false, false, false, true, true]);
+    expect((await ok(api().get('/order-mode?status=2'))).data).toEqual([]);
+    expect((await ok(api().get('/category/all'))).every((c: { status: number }) => c.status === 1)).toBe(true);
     const gst = await api().get('/gst/getCaptcha');
     expect([gst.status, gst.body.message]).toEqual([400, 'GST verification through the GST portal is not available: type the GST details']);
   });
