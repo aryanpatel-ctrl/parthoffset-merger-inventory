@@ -106,6 +106,11 @@ export class QuotationReviewService {
     return { ...review, ...this.actionsFor(review, actor) };
   }
 
+  private async todayOf(ctx: Ctx, companyId: string) {
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
+    return localToday(company.timeZone);
+  }
+
   /**
    * Choose the supplier(s) of one RFQ line: each from its offer in the comparison, never more than it quoted, and
    * together never more than the line asks. Replaces the line's earlier choice. The reviewer's remark (the current
@@ -123,6 +128,9 @@ export class QuotationReviewService {
       const offer = line.offers.find((o) => o.supplierId === choice.supplierId);
       if (!offer) throw new DomainError(`Line ${line.lineNo}: that supplier has no quote for it`, 422);
       if (rows.some((r) => r.supplierId === offer.supplierId)) throw new DomainError(`Line ${line.lineNo}: ${offer.supplierName} is chosen twice`, 422);
+      // An expired quote is never chosen until the supplier extends it (the current app: Expired, no Select)
+      const until = (offer as { validUntil?: string | null }).validUntil;
+      if (until && until < (await this.todayOf(ctx, review.companyId))) throw new DomainError(`The quote of ${offer.supplierName} expired on ${until}: ask the supplier to extend it first`, 422);
       const quoted = await this.items.toStockUnits(ctx, rfqLine.itemId, offer.quantity, offer.uom);
       const quantity = choice.quantity ?? quoted;
       if (!(quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0`, 422);
