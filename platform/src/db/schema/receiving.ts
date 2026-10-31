@@ -253,6 +253,10 @@ export const debitNotes = pgTable('debit_notes', {
   // The PO's freight and other charges on the debited goods, left out by whoever raised it: why, and how much it was
   chargesLeftOutReason: text('charges_left_out_reason'),
   chargesLeftOutAmount: numeric('charges_left_out_amount', { precision: 18, scale: 2 }),
+  // The automatic "Freight and charges on rejected goods" share (the proposal) when it was raised, and why whoever
+  // raised it charged another amount (owner decision 2026-10-31: editable, with the reason when it differs)
+  chargesProposed: numeric('charges_proposed', { precision: 18, scale: 2 }),
+  chargesReason: text('charges_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
