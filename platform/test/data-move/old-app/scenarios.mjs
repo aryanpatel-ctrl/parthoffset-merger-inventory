@@ -60,6 +60,8 @@ export const runScenarios = async (target, { only = null } = {}) => {
   const { client } = await import(pathToFileURL(path.join(parityDir, 'lib/client.js')).href);
   const runs = [];
   let n = 0;
+  // A scenario that calls the current app outside its API client (a public page) finds it here
+  process.env.DATA_MOVE_OLD_APP_URL = target.baseUrl;
   for (const { file, id } of scenarioFiles()) {
     if (only && !only.some((o) => id.includes(o))) continue;
     n += 1;

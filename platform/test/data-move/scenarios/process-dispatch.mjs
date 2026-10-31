@@ -24,7 +24,8 @@ const FILE = (name) => `https://files.parthoffset.example/plates/${name}.pdf`;
 const day = (offset = 0) => new Date(Date.now() + offset * 864e5).toISOString();
 
 // The current app's public tracking link is on its root (not /admin): the port it was started on (scenarios.mjs --port)
-const portOf = () => { const i = process.argv.indexOf('--port'); return i > 0 ? Number(process.argv[i + 1]) : 4710; };
+// The current app's port: the runner's (old-app/scenarios.mjs sets DATA_MOVE_OLD_APP_URL), else --port, else 4710
+const portOf = () => { if (process.env.DATA_MOVE_OLD_APP_URL) return Number(new URL(process.env.DATA_MOVE_OLD_APP_URL).port); const i = process.argv.indexOf('--port'); return i > 0 ? Number(process.argv[i + 1]) : 4710; };
 
 const recordsOf = async (t, kind, sheet) => {
   const filter = encodeURIComponent(JSON.stringify({ jobCardNo: idOf(sheet) }));
