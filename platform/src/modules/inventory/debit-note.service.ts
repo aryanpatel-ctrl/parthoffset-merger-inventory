@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
+import { AuditService } from '../../core/audit/audit.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { priceTaxableLines, round2 } from '../../core/money/gst-engine';
@@ -8,22 +9,37 @@ import { Ctx } from '../../db/db.service';
 import { debitNoteLines, debitNotes, items, suppliers } from '../../db/schema';
 
 export const DN = 'DN';
+/** The words of a debit note's charges line (owner decision 2026-10-31) */
+export const CHARGES_LINE = 'Freight and charges on rejected goods';
+/** Setting: the GST % of that line (the current app's debit_note_recovered_charges_gst_percent; 0 = not creditable) */
+export const CHARGES_GST = 'debit_note.charges_gst_percent';
 
 export interface DebitLine { returnLineId: string; poLineId: string; itemId: string; quantity: number; uom: string; unitValue: number; gstPercent: number }
+/** The PO's freight and other charges on the debited goods: on the debit note as its own line, or left out with why */
+export interface DebitCharges { amount: number; gstPercent: number; leftOutReason?: string | null }
 
 /**
  * Debit notes: raised only by a purchase return's debit-note decision (no manual debit notes), for the quantity the
- * PO line stopped waiting for, at the return lines' receipt values (GST engine: IGST for another state, CGST + SGST
- * for ours). Amounts and the supplier's details are frozen when it is raised; it is recorded settled once.
+ * PO line stopped waiting for, at the return lines' receipt values, and the PO's freight and other charges that belong
+ * to those goods as their own line, "Freight and charges on rejected goods" (owner decision 2026-10-31; whoever raises
+ * it may leave that line out, with the reason, kept with the amount it would have been). GST engine: IGST for another
+ * state, CGST + SGST for ours. Amounts and the supplier's details are frozen when it is raised; it is recorded settled
+ * once.
  */
 @Injectable()
 export class DebitNoteService {
-  constructor(private readonly docs: DocumentService) {}
+  constructor(private readonly docs: DocumentService, private readonly audit: AuditService) {}
 
   /** Called by the purchase return (its decision), in its transaction */
-  async raise(ctx: Ctx, input: { returnId: string; companyId: string; plantId: string; poId: string; supplierId: string; isInterState: boolean; lines: DebitLine[] }) {
+  async raise(ctx: Ctx, input: { returnId: string; companyId: string; plantId: string; poId: string; supplierId: string; isInterState: boolean; lines: DebitLine[]; charges?: DebitCharges | null }) {
     if (!input.lines.length) throw new DomainError('A debit note needs at least one line', 422);
-    const money = priceTaxableLines(input.lines.map((l) => ({ amount: round2(l.quantity * l.unitValue), gstPercent: l.gstPercent })), { isInterState: input.isInterState });
+    const due = input.charges && input.charges.amount > 0 ? input.charges : null;
+    const charged = due && !due.leftOutReason ? due : null;
+    const leftOut = due?.leftOutReason ? due : null;
+    const money = priceTaxableLines([
+      ...input.lines.map((l) => ({ amount: round2(l.quantity * l.unitValue), gstPercent: l.gstPercent })),
+      ...(charged ? [{ amount: charged.amount, gstPercent: charged.gstPercent }] : []),
+    ], { isInterState: input.isInterState });
     const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId));
     const id = randomUUID();
     const registered = await this.docs.register(ctx, { id, docType: DN, companyId: input.companyId, plantId: input.plantId, from: { id: input.returnId, relation: 'debited_as' } });
@@ -32,13 +48,27 @@ export class DebitNoteService {
       isInterState: input.isInterState, taxableAmount: String(money.subtotal), cgstAmount: String(money.cgstAmount), sgstAmount: String(money.sgstAmount),
       igstAmount: String(money.igstAmount), totalAmount: String(money.totalAmount),
       supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
+      chargesLeftOutReason: leftOut?.leftOutReason ?? null, chargesLeftOutAmount: leftOut ? String(leftOut.amount) : null,
       createdBy: ctx.userId,
     });
-    await ctx.tx.insert(debitNoteLines).values(input.lines.map((l, i) => ({
-      tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, quantity: String(l.quantity), uom: l.uom,
-      unitValue: String(l.unitValue), taxableAmount: String(money.lines[i].amount), gstPercent: String(money.lines[i].gstPercent), cgstAmount: String(money.lines[i].cgstAmount),
+    const priced = (i: number) => ({
+      taxableAmount: String(money.lines[i].amount), gstPercent: String(money.lines[i].gstPercent), cgstAmount: String(money.lines[i].cgstAmount),
       sgstAmount: String(money.lines[i].sgstAmount), igstAmount: String(money.lines[i].igstAmount), amount: String(round2(money.lines[i].amount + money.lines[i].gstAmount)),
-    })));
+    });
+    await ctx.tx.insert(debitNoteLines).values([
+      ...input.lines.map((l, i) => ({
+        tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, kind: 'goods', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId,
+        quantity: String(l.quantity), uom: l.uom, unitValue: String(l.unitValue), ...priced(i),
+      })),
+      ...(charged ? [{
+        tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + 1, kind: 'charges', description: CHARGES_LINE, quantity: '1', uom: null,
+        unitValue: String(charged.amount), ...priced(input.lines.length),
+      }] : []),
+    ]);
+    // Left out by whoever raised it: the reason and the amount, in the debit note's change documents too
+    if (leftOut) {
+      await this.audit.record(ctx, { docType: DN, docId: id, action: 'update', changes: [{ field: 'freight and charges on rejected goods', from: leftOut.amount, to: 'left out' }], reason: leftOut.leftOutReason ?? null });
+    }
     return { id, number: registered.label };
   }
 
@@ -56,18 +86,25 @@ export class DebitNoteService {
     const doc = await this.docs.get(ctx, dnId);
     const [h] = await ctx.tx.select().from(debitNotes).where(eq(debitNotes.id, dnId)).limit(1);
     if (!h) throw new DomainError('Debit note not found', 404);
-    const lines = await ctx.tx.select({ l: debitNoteLines, itemName: items.name }).from(debitNoteLines).innerJoin(items, eq(items.id, debitNoteLines.itemId))
+    // A charges line has no item: its own words instead
+    const rows = await ctx.tx.select({ l: debitNoteLines, itemName: items.name }).from(debitNoteLines).leftJoin(items, eq(items.id, debitNoteLines.itemId))
       .where(eq(debitNoteLines.debitNoteId, dnId)).orderBy(asc(debitNoteLines.lineNo));
+    const lines = rows.map(({ l, itemName }) => ({
+      id: l.id, lineNo: l.lineNo, kind: l.kind as 'goods' | 'charges', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName: l.description ?? itemName ?? '',
+      quantity: Number(l.quantity), uom: l.uom, unitValue: Number(l.unitValue), taxableAmount: Number(l.taxableAmount), gstPercent: Number(l.gstPercent), cgstAmount: Number(l.cgstAmount),
+      sgstAmount: Number(l.sgstAmount), igstAmount: Number(l.igstAmount), amount: Number(l.amount),
+    }));
     return {
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, returnId: h.returnId, poId: h.poId, supplierId: h.supplierId,
       isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount), sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount),
-      totalAmount: Number(h.totalAmount), supplierSnapshot: h.supplierSnapshot as Record<string, unknown>, settledAt: h.settledAt, settledBy: h.settledBy,
+      totalAmount: Number(h.totalAmount),
+      // The taxable amount's two parts: the goods, and the PO's freight and other charges on them (their own line)
+      goodsAmount: round2(lines.filter((l) => l.kind === 'goods').reduce((t, l) => t + l.taxableAmount, 0)),
+      chargesAmount: round2(lines.filter((l) => l.kind === 'charges').reduce((t, l) => t + l.taxableAmount, 0)),
+      chargesLeftOut: h.chargesLeftOutReason ? { reason: h.chargesLeftOutReason, amount: Number(h.chargesLeftOutAmount) } : null,
+      supplierSnapshot: h.supplierSnapshot as Record<string, unknown>, settledAt: h.settledAt, settledBy: h.settledBy,
       settlementReference: h.settlementReference, settlementRemarks: h.settlementRemarks, createdBy: h.createdBy,
-      lines: lines.map(({ l, itemName }) => ({
-        id: l.id, lineNo: l.lineNo, returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName, quantity: Number(l.quantity), uom: l.uom,
-        unitValue: Number(l.unitValue), taxableAmount: Number(l.taxableAmount), gstPercent: Number(l.gstPercent), cgstAmount: Number(l.cgstAmount), sgstAmount: Number(l.sgstAmount),
-        igstAmount: Number(l.igstAmount), amount: Number(l.amount),
-      })),
+      lines,
     };
   }
 }

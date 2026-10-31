@@ -443,10 +443,10 @@ export class NotificationPlanner {
       number: dn.number, date: doc.createdAt, returnNumber: pr.number, poNumber: pr.poNumber,
       supplier: { name: str(copy.name) || s.name, address: str(copy.address), city: str(copy.city), state: str(copy.state), pincode: str(copy.pincode), gstin: str(copy.gstin) },
       lines: dn.lines.map((l) => {
-        const code = pr.lines.find((x) => x.id === l.returnLineId)?.rejectionReason ?? null;
-        return { itemName: l.itemName, quantity: l.quantity, uom: l.uom, reason: (code && REJECTION_REASONS[code]) || code || '-', rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount };
+        const code = l.returnLineId ? pr.lines.find((x) => x.id === l.returnLineId)?.rejectionReason ?? null : null;
+        return { itemName: l.itemName, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: (code && REJECTION_REASONS[code]) || code || '-', rate: l.unitValue, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount };
       }),
-      taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
+      chargesAmount: dn.chargesAmount, taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
     };
     await this.outbound.queue(ctx, e, dn.companyId, [{
       channel: 'email', to: s.email || s.contactEmail, recipientKind: 'supplier', partyId: s.id, purpose: 'debit_note',

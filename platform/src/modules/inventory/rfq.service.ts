@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
-import { assertCan, Principal } from '../../core/authz/authz';
+import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
@@ -10,7 +10,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
+import { companies, documentLinks, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { chargesGst, itcEligible } from './domain/landed-cost';
@@ -50,6 +50,20 @@ export interface QuoteInput {
   freightCharges?: number;
   packingCharges?: number;
   otherCharges?: number;
+}
+
+/**
+ * Why an earlier quote is offered for an MR line: it was quoted for the line itself, for the line a re-order line
+ * re-orders (after a debit note), or for the main MR's line an order increase adds to
+ */
+export type EarlierBasis = 'this_line' | 'reorder' | 'order_increase';
+
+/** An earlier quote for an MR line's need (quantities in the quote's unit; needStock / freeStock in the stock unit) */
+export interface EarlierQuote {
+  cancelledPo: string | null; rfqId: string; rfqNumber: string; rfqLineId: string; basis: EarlierBasis; quoteId: string; quoteDocId: string; quoteNumber: string;
+  supplierId: string; supplierName: string; quantity: number; uom: string; rate: number; discountPercent: number; gstPercent: number; deliveryDays: number | null;
+  validUntil: string; paymentTerms: string; taxablePerStockUnit: number; landedPerStockUnit: number; stockUom: string; itemId: string; perUnit: number;
+  needStock: number; need: number; freeStock: number; free: number; enough: boolean; expired: boolean; debited: boolean; supplierActive: boolean;
 }
 
 /** A quote that came through the supplier's own link (else the buyer recorded it) */
@@ -433,40 +447,108 @@ export class RfqService {
   }
 
   /**
+   * Where an MR line's earlier quotes come from, as the current app's old quotes (vendorRFQ.carryOverOptions): the RFQs
+   * that asked for the line itself (e.g. after its PO was cancelled); for a re-order line also those that asked for the
+   * line it re-orders (and that one's own, after a second debit note), never from a supplier whose goods for that need
+   * were settled by a debit note; for an order increase (a supplementary MR made from a main MR, supplemented_by) those
+   * that asked for the main MR's line of the same item and specification: every supplier, at its quoted rate (the
+   * quantity it quoted is no limit). Only RFQs sent and not cancelled
+   */
+  private async earlierSources(ctx: Ctx, mrLineId: string) {
+    const [row] = await ctx.tx.select({ line: mrLines, mr: materialRequisitions }).from(mrLines)
+      .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).where(eq(mrLines.id, mrLineId)).limit(1);
+    if (!row) throw new DomainError('MR line not found', 404);
+    // The line, then the lines it re-orders, up the chain
+    const chain = [row.line.id];
+    for (let parent = row.line.parentLineId; parent && chain.length < 10 && !chain.includes(parent);) {
+      chain.push(parent);
+      const [p] = await ctx.tx.select({ parentLineId: mrLines.parentLineId }).from(mrLines).where(eq(mrLines.id, parent)).limit(1);
+      parent = p?.parentLineId ?? null;
+    }
+    const basisOf = new Map<string, EarlierBasis>(chain.map((id, i) => [id, i === 0 ? 'this_line' : 'reorder']));
+    if (row.mr.mrType === 'supplementary') {
+      const main = await ctx.tx.select({ id: mrLines.id }).from(documentLinks).innerJoin(mrLines, eq(mrLines.mrId, documentLinks.fromId))
+        .where(and(eq(documentLinks.toId, row.mr.id), eq(documentLinks.relation, 'supplemented_by'), eq(mrLines.itemId, row.line.itemId), eq(mrLines.specification, row.line.specification)));
+      for (const m of main) if (!basisOf.has(m.id)) basisOf.set(m.id, 'order_increase');
+    }
+    const asked = await ctx.tx.select({ rfqId: rfqLines.rfqId, rfqLineId: rfqLines.id, mrLineId: rfqLines.mrLineId }).from(rfqLines)
+      .innerJoin(documents, eq(documents.id, rfqLines.rfqId)).where(and(inArray(rfqLines.mrLineId, [...basisOf.keys()]), notInArray(documents.status, ['draft', 'cancelled'])));
+    // A supplier whose goods for this need went back on a debit note is never offered it again (the current app)
+    const debited = await ctx.tx.execute<{ supplier_id: string }>(sql`
+      select distinct dn.supplier_id from debit_note_lines dl join debit_notes dn on dn.id = dl.debit_note_id join po_lines pl on pl.id = dl.po_line_id
+      where pl.mr_line_id in ${chain}`);
+    return {
+      line: row.line, mr: row.mr, debited: new Set(debited.rows.map((r) => r.supplier_id)),
+      sources: asked.map((a) => ({ ...a, basis: basisOf.get(a.mrLineId) as EarlierBasis })),
+    };
+  }
+
+  /**
+   * Every earlier quote for an MR line's need (see earlierSources), with what the line still needs (to RFQ) and what
+   * each quote still offers for it (what it quoted, less what that supplier was already ordered on that RFQ line; an
+   * order increase: its rate for all of it), in the quote's unit; also those no longer offered, marked: expired, from a
+   * supplier settled by debit note, or one now inactive
+   */
+  async earlierQuoteOptions(ctx: Ctx, mrLineId: string) {
+    const src = await this.earlierSources(ctx, mrLineId);
+    const today = await this.today(ctx, src.mr.companyId);
+    const needStock = (await this.mrs.figures(ctx, src.mr.id)).find((f) => f.lineId === src.line.id)?.figures.toRfq ?? 0;
+    const rfqsById = new Map<string, Awaited<ReturnType<RfqService['get']>>>();
+    const out: EarlierQuote[] = [];
+    for (const a of src.sources) {
+      if (!rfqsById.has(a.rfqId)) rfqsById.set(a.rfqId, await this.get(ctx, a.rfqId));
+      const rfq = rfqsById.get(a.rfqId) as Awaited<ReturnType<RfqService['get']>>;
+      const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
+      const invited = new Set(rfq.suppliers.filter((x) => x.status === 'invited').map((x) => x.supplierId));
+      for (const q of rfq.quotes.filter((x) => x.status === 'current' && invited.has(x.supplierId))) {
+        const ql = q.lines.find((x) => x.rfqLineId === a.rfqLineId);
+        if (!ql) continue;
+        const stock = await this.items.toStockUnits(ctx, rl.itemId, ql.quantity, ql.uom);
+        const perUnit = await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom);
+        const cancelled = await ctx.tx.execute<{ number: string | null }>(sql`
+          select d.number from po_lines pl join purchase_orders po on po.id = pl.po_id join documents d on d.id = po.id
+          where pl.rfq_line_id = ${a.rfqLineId} and po.supplier_id = ${q.supplierId} and d.status = 'cancelled' order by d.created_at desc limit 1`);
+        // What this supplier was already ordered on the RFQ line (any PO not cancelled) is not offered again
+        const [{ held }] = (await ctx.tx.execute<{ held: string }>(sql`
+          select coalesce(sum(pl.quantity_stock), 0) as held from po_lines pl join purchase_orders po on po.id = pl.po_id join documents d on d.id = po.id
+          where pl.rfq_line_id = ${a.rfqLineId} and po.supplier_id = ${q.supplierId} and d.status <> 'cancelled' and pl.status <> 'cancelled'`)).rows;
+        const freeStock = a.basis === 'order_increase' ? needStock : Math.max(0, roundTo(stock - Number(held), 3));
+        out.push({
+          cancelledPo: cancelled.rows.length ? (cancelled.rows[0].number ?? 'Draft PO') : null,
+          rfqId: rfq.id, rfqNumber: rfq.number, rfqLineId: a.rfqLineId, basis: a.basis, quoteId: q.id, quoteDocId: q.docId, quoteNumber: q.number as string, supplierId: q.supplierId,
+          supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent, deliveryDays: ql.deliveryDays,
+          validUntil: q.validUntil as string, paymentTerms: q.paymentTerms, taxablePerStockUnit: roundTo(ql.taxableAmount / stock, 6), landedPerStockUnit: roundTo(ql.landedAmount / stock, 6),
+          stockUom: rl.uom, itemId: rl.itemId, perUnit, needStock, need: roundTo(needStock / perUnit, 3), freeStock, free: roundTo(freeStock / perUnit, 3),
+          enough: freeStock + 1e-9 >= needStock, expired: (q.validUntil as string) < today, debited: src.debited.has(q.supplierId), supplierActive: true,
+        });
+      }
+    }
+    const ids = [...new Set(out.map((o) => o.supplierId))];
+    const active = ids.length ? new Set((await ctx.tx.select({ id: suppliers.id }).from(suppliers).where(and(inArray(suppliers.id, ids), eq(suppliers.status, 1)))).map((x) => x.id)) : new Set<string>();
+    for (const o of out) o.supplierActive = active.has(o.supplierId);
+    const sorted = out.sort((x, y) => x.landedPerStockUnit - y.landedPerStockUnit || x.taxablePerStockUnit - y.taxablePerStockUnit || x.supplierName.localeCompare(y.supplierName));
+    return { line: src.line, mr: src.mr, needStock, options: sorted };
+  }
+
+  /**
    * An MR line's earlier quotes that still hold (current, valid today, from a supplier still invited, on an RFQ not
-   * cancelled), cheapest landed per stock unit first (as the comparison): what the buyer sees when buying the line again, e.g. after its PO was
-   * cancelled (SAP keeps the earlier source on the requisition as a suggestion). A supplier whose PO for the line was
-   * cancelled is still offered, marked with that PO (owner decision 2026-10-30)
+   * cancelled), cheapest landed per stock unit first (as the comparison): what the buyer sees when buying the line again
+   * without a new RFQ (SAP keeps the earlier source on the requisition as a suggestion), e.g. after its PO was
+   * cancelled, a re-order after a debit note (the line it re-orders: not the debit-noted supplier's) or an order
+   * increase (the main MR's line), as the current app's old quotes. A supplier whose PO for the line was cancelled is
+   * still offered, marked with that PO (owner decision 2026-10-30). Each says what the line still needs and what the quote
+   * still offers for it (need, free, enough, in its unit); one from an inactive supplier is marked (no PO for it). The
+   * rights: any of the current app's (rfq_read, rfq_create, purchaseOrder_create)
    */
   async earlierQuotes(ctx: Ctx, mrLineId: string, actor?: Principal) {
     const [line] = await ctx.tx.select({ plantId: materialRequisitions.plantId, companyId: materialRequisitions.companyId }).from(mrLines)
       .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).where(eq(mrLines.id, mrLineId)).limit(1);
     if (!line) throw new DomainError('MR line not found', 404);
-    if (actor) assertCan(actor, 'rfq_read', line, 'see the earlier quotes');
-    const today = await this.today(ctx, line.companyId);
-    const asked = await ctx.tx.select({ rfqId: rfqLines.rfqId, rfqLineId: rfqLines.id }).from(rfqLines)
-      .innerJoin(documents, eq(documents.id, rfqLines.rfqId)).where(and(eq(rfqLines.mrLineId, mrLineId), notInArray(documents.status, ['draft', 'cancelled'])));
-    const out = [];
-    for (const a of asked) {
-      const rfq = await this.get(ctx, a.rfqId);
-      const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
-      const invited = new Set(rfq.suppliers.filter((s) => s.status === 'invited').map((s) => s.supplierId));
-      for (const q of rfq.quotes.filter((x) => x.status === 'current' && invited.has(x.supplierId) && (x.validUntil as string) >= today)) {
-        const ql = q.lines.find((x) => x.rfqLineId === a.rfqLineId);
-        if (!ql) continue;
-        const stock = await this.items.toStockUnits(ctx, rl.itemId, ql.quantity, ql.uom);
-        const cancelled = await ctx.tx.execute<{ number: string | null }>(sql`
-          select d.number from po_lines pl join purchase_orders po on po.id = pl.po_id join documents d on d.id = po.id
-          where pl.rfq_line_id = ${a.rfqLineId} and po.supplier_id = ${q.supplierId} and d.status = 'cancelled' order by d.created_at desc limit 1`);
-        out.push({
-          cancelledPo: cancelled.rows.length ? (cancelled.rows[0].number ?? 'Draft PO') : null,
-          rfqId: rfq.id, rfqNumber: rfq.number, quoteId: q.id, quoteNumber: q.number, supplierId: q.supplierId, supplierName: q.supplierName, quantity: ql.quantity, uom: ql.uom, rate: ql.rate,
-          discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent, deliveryDays: ql.deliveryDays, validUntil: q.validUntil, paymentTerms: q.paymentTerms,
-          taxablePerStockUnit: roundTo(ql.taxableAmount / stock, 6), landedPerStockUnit: roundTo(ql.landedAmount / stock, 6), stockUom: rl.uom,
-        });
-      }
+    if (actor && !(can(actor, 'rfq_read', line) || can(actor, 'rfq_create', line) || can(actor, 'purchaseOrder_create', line))) {
+      throw new DomainError('You do not have the right to see the earlier quotes for this company / plant (rfq_read, rfq_create or purchaseOrder_create)', 403);
     }
-    return out.sort((x, y) => x.landedPerStockUnit - y.landedPerStockUnit || x.taxablePerStockUnit - y.taxablePerStockUnit || x.supplierName.localeCompare(y.supplierName));
+    const { options } = await this.earlierQuoteOptions(ctx, mrLineId);
+    return options.filter((o) => !o.expired && !o.debited).map(({ quoteDocId: _d, itemId: _i, perUnit: _p, needStock: _n, freeStock: _f, expired: _e, debited: _b, ...o }) => o);
   }
 
   /** The buyer's last step: the quotes go to the reviewer, who chooses the supplier. The RFQ takes no more quotes */

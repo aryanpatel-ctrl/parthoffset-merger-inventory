@@ -4,13 +4,16 @@ import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
+import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { priceTaxableLines, round2 } from '../../core/money/gst-engine';
+import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, grns, items, mrLines, outboxEvents, plants, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
-import { DebitNoteService } from './debit-note.service';
+import { CHARGES_GST, DebitNoteService } from './debit-note.service';
+import { chargesOn } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
 import { openOnLine } from './domain/receiving-rules';
@@ -42,13 +45,39 @@ const q3 = (v: number) => roundTo(v, 3);
 export interface RejectedLine { grnLineId: string; poLineId: string; itemId: string; rejected: number; reason: string; keepBatch: string }
 
 /**
+ * The supplier's decision as staff record it. leaveOutCharges (with leaveOutReason): the debit note is raised without
+ * its "Freight and charges on rejected goods" line
+ */
+export interface DecisionInput {
+  decision?: string;
+  lines?: SettlementLineInput[] | null;
+  promisedDate?: string | null;
+  remarks?: string | null;
+  leaveOutCharges?: boolean | null;
+  leaveOutReason?: string | null;
+}
+
+/** Leaving the charges out, checked: true with a reason of at least MIN_REASON characters; a reason alone leaves nothing out */
+const leaveOutOf = (input: DecisionInput): { reason: string } | null => {
+  const reason = typeof input.leaveOutReason === 'string' ? input.leaveOutReason.trim() : '';
+  if (input.leaveOutCharges !== undefined && input.leaveOutCharges !== null && typeof input.leaveOutCharges !== 'boolean') throw new DomainError('leaveOutCharges is true or false', 422);
+  if (!input.leaveOutCharges) {
+    if (reason) throw new DomainError('A reason to leave the freight and charges out is given only with leaveOutCharges: true', 422);
+    return null;
+  }
+  if (reason.length < MIN_REASON) throw new DomainError(`Give the reason to leave the freight and charges out of the debit note (at least ${MIN_REASON} characters)`, 422);
+  return { reason };
+};
+
+/**
  * Purchase returns: the goods a QC rejected (SAP: blocked stock + return delivery; Dynamics 365: return order), as
  * agreed for the current app. Made by the QC (draft); a manager reviews each line first (keep: blocked → usable at
  * the value it entered, counts as received; retest: QC checks again, only before sending; scrap: written off, the PO
  * line closed short for it; the rest is returned); sent to the supplier (recorded as sent by hand); the supplier's
  * decision, for the whole return or split per line (replacement: stays open on the PO, the next deliveries replace
- * it, counting last; debit note: the PO line closed short, a debit note and a NEW re-order MR for the job, the
- * original MR untouched); the goods go back out of blocked stock once. It closes when it is finished: the goods back
+ * it, counting last; debit note: the PO line closed short, a debit note with the PO's freight and charges on those
+ * goods, unless left out with the reason, and a NEW re-order MR for the job, the original MR untouched); the goods go
+ * back out of blocked stock once. It closes when it is finished: the goods back
  * with the supplier, the debit note settled and the replacements in; or when nothing is left to return. The supplier
  * is emailed the return (sent by email; again by hand), what a review changed after that, and replacement reminders.
  */
@@ -62,7 +91,37 @@ export class PurchaseReturnService {
     private readonly mrs: MrService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /**
+   * The PO's freight, packing and other charges that belong to these goods (stock units of its lines), shared as the
+   * PO's landed cost shares them (by taxable value), for the debit note (owner decision 2026-10-31)
+   */
+  private chargesOf(po: Awaited<ReturnType<PoService['get']>>, taken: { poLineId: string; quantity: number }[]): number {
+    const live = po.lines.filter((l) => l.status !== 'cancelled');
+    return chargesOn(
+      live.map((l) => ({ quantity: l.quantityStock, taxable: l.taxableAmount })),
+      roundTo(po.freightCharges + po.packingCharges + po.otherCharges, 2),
+      live.map((l) => taken.filter((x) => x.poLineId === l.id).reduce((t, x) => t + x.quantity, 0)),
+    );
+  }
+
+  /**
+   * What a debit note raised now would carry as its "Freight and charges on rejected goods" line (for the decision
+   * screen, which may leave it out): the PO's charges on what is still owed and the PO still waits for, at the
+   * setting's GST %
+   */
+  async debitNoteCharges(ctx: Ctx, prId: string) {
+    const pr = await this.get(ctx, prId);
+    const po = await this.pos.get(ctx, pr.poId);
+    const taken = pr.lines.filter((l) => l.owed > 0).map((l) => {
+      const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+      return { poLineId: pl.id, quantity: Math.min(l.owed, openOnLine(pl, 0)) };
+    });
+    const gstPercent = (await this.settings.get<number>(ctx, CHARGES_GST, { companyId: pr.companyId, plantId: pr.plantId })).value;
+    return { amount: this.chargesOf(po, taken), gstPercent, poCharges: roundTo(po.freightCharges + po.packingCharges + po.otherCharges, 2) };
+  }
 
   /** Where a return's emails go: the supplier master's email, else its contact's (the current app's) */
   private async supplierEmail(ctx: Ctx, pr: { supplierId: string; supplierName: string }): Promise<string> {
@@ -377,13 +436,17 @@ export class PurchaseReturnService {
    * already re-delivered is neither replaced again nor debited. The return closes once the goods are back with the
    * supplier, the debit note is settled and the replacements are in.
    */
-  async decide(ctx: Ctx, actor: Principal, prId: string, input: { decision?: string; lines?: SettlementLineInput[] | null; promisedDate?: string | null; remarks?: string | null }) {
+  async decide(ctx: Ctx, actor: Principal, prId: string, input: DecisionInput) {
     const { po, pr } = await this.locked(ctx, prId);
     assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `record the supplier's decision on ${pr.number}`);
     const { kind, parts } = checkSettlement(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, owed: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input);
     if (pr.status === 'draft') throw new DomainError(`Send ${pr.number} to the supplier first`, 409);
     if (pr.status !== 'sent') throw new DomainError(pr.decision ? `${pr.number} already has the supplier's decision (${label(pr.decision)})` : `${pr.number} is ${label(pr.status)}`, 409);
     if (pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Part of ${pr.number} is being retested: record the retest result first`, 409);
+    // The PO's freight and charges on the debited goods go on the debit note, unless whoever raises it leaves them
+    // out with the reason (owner decision 2026-10-31)
+    const leaveOut = leaveOutOf(input);
+    if (leaveOut && !pr.lines.some((l) => (parts.get(l.id)?.debit ?? 0) > 0)) throw new DomainError(`Only a debit note carries the freight and charges: ${pr.number} raises none, so there is nothing to leave out`, 422);
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, pr.companyId));
     const today = localToday(company.timeZone);
     let promisedDate: string | null = null;
@@ -417,9 +480,13 @@ export class PurchaseReturnService {
         return { line: l, pl, quantity: Math.min((parts.get(l.id) as SettlementPart).debit, openOnLine(pl, 0)) };
       }).filter((d) => d.quantity > 0);
       if (!debit.length) throw new DomainError(`${po.number} has nothing open for these goods any more: nothing to debit`, 409);
+      const charges = this.chargesOf(po, debit.map((d) => ({ poLineId: d.pl.id, quantity: d.quantity })));
+      if (leaveOut && !(charges > 0)) throw new DomainError(`${po.number} has no freight, packing or other charges on these goods: there is nothing to leave out`, 422);
+      const gstPercent = (await this.settings.get<number>(ctx, CHARGES_GST, { companyId: pr.companyId, plantId: pr.plantId })).value;
       dn = await this.debitNotes.raise(ctx, {
         returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState,
         lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.quantity, uom: d.line.uom, unitValue: d.line.unitValue, gstPercent: d.line.gstPercent })),
+        charges: charges > 0 ? { amount: charges, gstPercent, leftOutReason: leaveOut?.reason ?? null } : null,
       });
       for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
       await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity })), `${pr.number}: settled by debit note ${dn.number}`);

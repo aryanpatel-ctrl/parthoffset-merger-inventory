@@ -55,10 +55,11 @@ export interface PoUpdate {
 }
 
 /**
- * Purchase orders: made as drafts with no number yet (from a quotation review: the quoted rates, units and the RFQ's
- * terms are locked), completed by the buyer (delivery date, mode of transport, charges; a line lowered, never raised
- * above its award), numbered and sent with the supplier's and our company's details frozen in it, held and resumed at
- * any open step, cancelled before anything is received. No approval and no supplier confirmation (user decisions).
+ * Purchase orders: made as drafts with no number yet (from a quotation review, or for an MR line from an earlier
+ * quote: the quoted rates, units and the RFQ's terms are locked), completed by the buyer (delivery date, mode of
+ * transport, charges; a line lowered, never raised above its award), numbered and sent with the supplier's and our
+ * company's details frozen in it, held and resumed at any open step, cancelled before anything is received. No
+ * approval and no supplier confirmation (user decisions).
  */
 @Injectable()
 export class PoService {
@@ -110,6 +111,34 @@ export class PoService {
       quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
+    return id;
+  }
+
+  /**
+   * A draft PO for one MR line from an earlier quote (the current app's "Create PO from the earlier quotes"; called by
+   * EarlierQuotePoService): the quote's unit, rate, discount and GST (locked) and its RFQ's payment terms (locked), its
+   * charges for the part ordered; made from the quote in the document flow (quote → PO), its source old_quote with the
+   * quote and its number
+   */
+  async createFromEarlierQuote(ctx: Ctx, input: {
+    companyId: string; plantId: string; supplierId: string; rfqId: string; quoteId: string; quoteDocId: string; quoteNumber: string; reason: 'debit_note' | 'order_increase' | null;
+    paymentTerms: string; isInterState: boolean; discountPercent: number; freightCharges: number; packingCharges: number; otherCharges: number; deliveryDate: string; remarks: string;
+    line: { itemId: string; mrLineId: string; rfqLineId: string; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number };
+  }) {
+    const money = calculateDocument({ items: [input.line], discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, from: { id: input.quoteDocId, relation: 'ordered_as' } });
+    await ctx.tx.insert(purchaseOrders).values({
+      id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: 'old_quote', rfqId: input.rfqId,
+      sourceQuoteId: input.quoteId, sourceRef: input.quoteNumber, sourceReason: input.reason, paymentTerms: input.paymentTerms, termsLocked: true, isInterState: input.isInterState,
+      deliveryDate: input.deliveryDate, remarks: input.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
+    });
+    const [m] = money.items;
+    await ctx.tx.insert(poLines).values({
+      tenantId: ctx.tenantId, poId: id, lineNo: 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
+      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
+    });
     return id;
   }
 
@@ -299,7 +328,8 @@ export class PoService {
       .innerJoin(items, eq(items.id, poLines.itemId)).where(eq(poLines.poId, poId)).orderBy(asc(poLines.lineNo));
     return {
       id: h.id, number: doc.number, label: doc.label, status: doc.status, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
-      source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
+      source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, sourceQuoteId: h.sourceQuoteId, sourceRef: h.sourceRef, sourceReason: h.sourceReason,
+      paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
       modeOfTransport: h.modeOfTransport, remarks: h.remarks, isInterState: h.isInterState, discountPercent: Number(h.discountPercent),
       freightCharges: Number(h.freightCharges), packingCharges: Number(h.packingCharges), otherCharges: Number(h.otherCharges), taxableAmount: Number(h.taxableAmount),
       cgstAmount: Number(h.cgstAmount), sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount), totalAmount: Number(h.totalAmount),

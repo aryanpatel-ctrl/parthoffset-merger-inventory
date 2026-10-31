@@ -1,4 +1,5 @@
-import { bigint, boolean, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
@@ -245,6 +246,9 @@ export const debitNotes = pgTable('debit_notes', {
   settledBy: uuid('settled_by'),
   settlementReference: text('settlement_reference'),
   settlementRemarks: text('settlement_remarks'),
+  // The PO's freight and other charges on the debited goods, left out by whoever raised it: why, and how much it was
+  chargesLeftOutReason: text('charges_left_out_reason'),
+  chargesLeftOutAmount: numeric('charges_left_out_amount', { precision: 18, scale: 2 }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -256,18 +260,26 @@ export const debitNotes = pgTable('debit_notes', {
   foreignKey({ name: 'debit_notes_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
 ]);
 
-/** What a debit note debits, frozen (append-only) */
+/**
+ * What a debit note debits, frozen (append-only): the rejected goods (kind goods: a return line, its PO line and item)
+ * and the PO's freight and other charges that belong to them (kind charges: one line, "Freight and charges on rejected
+ * goods", no item)
+ */
 export const debitNoteLines = pgTable('debit_note_lines', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   debitNoteId: uuid('debit_note_id').notNull(),
   lineNo: integer('line_no').notNull(),
-  returnLineId: uuid('return_line_id').notNull(),
-  poLineId: uuid('po_line_id').notNull(),
-  itemId: uuid('item_id').notNull(),
-  // Stock units
+  // goods / charges
+  kind: text('kind').notNull().default('goods'),
+  // A charges line's words
+  description: text('description'),
+  returnLineId: uuid('return_line_id'),
+  poLineId: uuid('po_line_id'),
+  itemId: uuid('item_id'),
+  // Stock units (a charges line: 1)
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
-  uom: text('uom').notNull(),
+  uom: text('uom'),
   unitValue: numeric('unit_value', { precision: 18, scale: 6 }).notNull(),
   taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
   gstPercent: numeric('gst_percent', { precision: 5, scale: 2 }).notNull(),
@@ -277,6 +289,8 @@ export const debitNoteLines = pgTable('debit_note_lines', {
   amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
 }, (t) => [
   uniqueIndex('debit_note_lines_no').on(t.debitNoteId, t.lineNo),
+  check('debit_note_lines_kind', sql`(${t.kind} = 'goods' and ${t.returnLineId} is not null and ${t.poLineId} is not null and ${t.itemId} is not null and ${t.uom} is not null)
+    or (${t.kind} = 'charges' and ${t.returnLineId} is null and ${t.poLineId} is null and ${t.itemId} is null and ${t.description} is not null)`),
   foreignKey({ name: 'debit_note_lines_note_fk', columns: [t.tenantId, t.debitNoteId], foreignColumns: [debitNotes.tenantId, debitNotes.id] }),
   foreignKey({ name: 'debit_note_lines_return_line_fk', columns: [t.tenantId, t.returnLineId], foreignColumns: [purchaseReturnLines.tenantId, purchaseReturnLines.id] }),
   foreignKey({ name: 'debit_note_lines_po_line_fk', columns: [t.tenantId, t.poLineId], foreignColumns: [poLines.tenantId, poLines.id] }),

@@ -3,6 +3,7 @@ import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { EarlierQuotePoInput, EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoService, PoUpdate } from './po.service';
 import { QuotationReviewService } from './quotation-review.service';
 
@@ -53,12 +54,13 @@ export class QuotationReviewController {
   }
 }
 
-/** Purchase orders: complete a draft, send, hold / resume, cancel */
+/** Purchase orders: a draft from an earlier quote, complete a draft, send, hold / resume, cancel */
 @Controller('admin/purchase-orders')
 export class PoController {
   constructor(
     private readonly db: DbService,
     private readonly pos: PoService,
+    private readonly earlier: EarlierQuotePoService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -69,6 +71,16 @@ export class PoController {
     const po = await this.pos.get(ctx, id);
     assertCan(who, permission, { companyId: po.companyId, plantId: po.plantId }, `work on ${po.number}`);
     return po;
+  }
+
+  /**
+   * A draft PO for what an MR line still needs, straight from one of its earlier quotes (GET /admin/rfqs/earlier-quotes/
+   * :mrLineId), without a new RFQ: { mrLineId, quoteId, quantity? (in the quote's unit; default all the line needs) }
+   */
+  @Post('from-earlier-quote')
+  @RequirePermission('purchaseOrder_create')
+  async fromEarlierQuote(@Auth() who: Principal, @Body() body: EarlierQuotePoInput) {
+    return ok('Draft PO created from the earlier quote. It gets its PO number when it is sent.', await this.run(who, (ctx) => this.earlier.create(ctx, who, body || {})));
   }
 
   @Get(':id')

@@ -415,12 +415,15 @@ describe('debit notes', () => {
     expect(m.subject).toBe(`Debit Note ${dn.number} for ₹${dn.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (return ${d.purchaseReturn.number}) from Acme Cartons`);
     for (const piece of ['Debit Note', d.purchaseReturn.number, po.number as string, 'GSM not matching', '300 Sheets', 'CGST', 'SGST', 'Gujarat Board House']) expect(m.html).toContain(piece);
     expect(m.text).toContain('Please issue a matching credit note.');
+    // The PO's freight on the rejected sheets, its own line (owner decision 2026-10-31), and in the totals apart from the goods
+    for (const piece of ['Freight and charges on rejected goods', 'Value of goods', '₹2,622.00', 'Freight and charges', '₹43.67']) expect(m.html).toContain(piece);
+    expect(m.text).toContain('2. Freight and charges on rejected goods: value ₹43.67');
     expect((await log()).filter((r) => r.purpose === 'debit_note').map((r) => [r.recipient, r.status])).toEqual([[GBH, 'sent']]);
 
     const pdf = await http().get(`/admin/debit-notes/${dn.id}/pdf`).set('Authorization', `Bearer ${s.t.users.mohan.token}`).buffer(true).parse(binary);
     expect([pdf.status, pdf.headers['content-type']]).toEqual([200, 'application/pdf']);
     const text = pdfText(pdf.body as Buffer);
-    for (const piece of [dn.number, d.purchaseReturn.number, po.number as string, 'Gujarat Board House', 'CGST', 'GSM not matching', '300 Sheets', 'Please issue a matching credit note']) expect(text).toContain(piece);
+    for (const piece of [dn.number, d.purchaseReturn.number, po.number as string, 'Gujarat Board House', 'CGST', 'GSM not matching', '300 Sheets', 'Please issue a matching credit note', 'Freight and charges on rejected goods', '43.67']) expect(text).toContain(piece);
   });
 });
 

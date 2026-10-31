@@ -230,6 +230,16 @@ units, rates and the RFQ's terms (locked); send back reopens the RFQ for revised
 (never raised above the award; the rest goes back to the MR), charges edited, sent only with a delivery date and mode
 of transport, the supplier's and our details frozen at send, hold / resume with a reason, cancelled before receipt
 (the need goes back). The MR's "on order" counts open PO lines less what was received and what was closed short.
+A PO straight from an earlier quote (owner decision 2026-10-31; the current app's "Create PO from the earlier
+quotes"): GET /admin/rfqs/earlier-quotes/:mrLineId (rfq_read, rfq_create or purchaseOrder_create, as the current app)
+offers the quotes for the line itself, for a re-order line the line it re-orders (never the debit-noted supplier's),
+for an order increase the main MR's line (every supplier, at its rate), with what the line needs and each quote still
+offers; POST /admin/purchase-orders/from-earlier-quote { mrLineId, quoteId, quantity? } (purchaseOrder_create) makes
+the draft PO for an approved line sent for RFQ: the quote's unit, rate, discount and GST and the RFQ's terms, locked,
+its charges by the value ordered, delivery in the quote's days (7); the line's need at most, and the quote's still
+offered quantity except for an order increase; refused for an expired quote or an inactive supplier. Its source
+old_quote with the quote (sourceQuoteId, its number sourceRef, why: debit_note / order_increase), quote → PO and MR →
+PO in the flow, then numbered when sent, held and received as any PO.
 
 GRNs, QC and purchase returns built: GRNs against a sent PO only (not a draft, cancelled or held one), their lines PO
 lines, never more than a line still has open (GRNs not yet checked count; no tolerance yet), a counted quantity that
@@ -248,8 +258,11 @@ hand; emailed again (POST /admin/purchase-returns/:id/resend); a review after se
 (no longer) asked to take back, where the notice reached it; the supplier's decision, for the whole return or split
 per line: replacement (stays open on the PO,
 later deliveries replace it counting last) and / or debit note (the PO line closed short, a debit note at the receipt
-values, a new re-order MR for the job pointing at the original MR line, which is never edited: what a re-order covers
-is derived); the goods back out of blocked stock once; finished (closed) when the goods are back with the supplier,
+values with the PO's freight and other charges on those goods as its own line, "Freight and charges on rejected
+goods", shared by taxable value as the landed cost, at setting debit_note.charges_gst_percent (0); left out by whoever
+records it only with a reason, kept with the amount; owner decision 2026-10-31; the return page shows it first,
+debitNoteCharges), a new re-order MR for the job pointing at the original MR line, which is never edited: what a
+re-order covers is derived); the goods back out of blocked stock once; finished (closed) when the goods are back with the supplier,
 the debit note is settled and the replacements are in, or when nothing is left to return. The supplier is reminded of
 a replacement by hand (POST /admin/purchase-returns/:id/remind: only while it is awaited, not while the PO is on hold,
 not again within 10 minutes; "Overdue" after the promised date). A PO hold stops only sending and new receipts. No
