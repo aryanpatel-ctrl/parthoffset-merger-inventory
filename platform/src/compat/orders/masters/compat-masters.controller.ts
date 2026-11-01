@@ -18,6 +18,7 @@ import { platformId, platformIds } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { collectPages, mongoIds, oldListQuery, OldPage } from '../../compat-shapes';
 import { platformListStatus } from '../../admin/admin-shapes';
+import { pickerList } from '../../inventory/masters/pick';
 import { readAs, runAs } from '../orders-shared';
 import {
   addressesIn, dropdownStatus, idsIn, linkedId, machineInput, oldCategory, oldClient, oldClientRow, oldHistoryRow, oldMachine, oldOption, oldOrderMode,
@@ -53,7 +54,15 @@ interface MasterSpec {
   update: (svc: any, ctx: Ctx, id: string, body: Row, reason: string | undefined) => Promise<unknown>; // eslint-disable-line @typescript-eslint/no-explicit-any
   setStatus: (svc: any, ctx: Ctx, id: string, status: number, reason: string | undefined) => Promise<unknown>; // eslint-disable-line @typescript-eslint/no-explicit-any
   shape: (row: Row, dropdown: boolean) => Row;
+  /**
+   * The fields a holder of the pick right only gets on the list (the app shell's preload, lead decision 2026-11-01):
+   * what its consumers read (MasterDataContext keeps _id, name / productName / clientName, the codes, client,
+   * category, paperType and status of each row; the Order Received list reads a category's allowedPaperTypes)
+   */
+  pick: string[];
 }
+
+const keep = (fields: string[]) => (row: Row): Row => Object.fromEntries(['_id', 'id', ...fields, 'status'].filter((f) => f in row).map((f) => [f, row[f]]));
 
 /** Whether a body changes more than its status (an edit that only deactivates changes nothing else) */
 const fieldsOf = (body: Row) => Object.keys(body).filter((k) => !['status', 'isRevoked', 'cancelReason', 'editReasons', '_editReasons', 'reasonForEdit', 'editReason', 'reason', '_id', 'id', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'].includes(k));
@@ -76,15 +85,19 @@ const masterController = (spec: MasterSpec): Type => {
       return { ...got, data: rows.map((r) => spec.shape(r, dropdown)) };
     }
 
+    /**
+     * The list. The current app's Active tab shows active rows only (a Cancel takes a row off it), its Deleted tab the
+     * others (S4's rule). The app shell's preload with the pick right only: the active rows, their pick fields
+     */
     @Get()
-    @RequirePermission(`${spec.right}_read`)
+    @RequirePermission([`${spec.right}_read`, `${spec.right}_pick`])
     async list(@Auth() who: Principal, @Query() query: Row) {
-      // The current app's Active tab shows active rows only (a Cancel takes a row off it), its Deleted tab the others (S4's rule)
-      const status = platformListStatus(query.status);
+      const ask = pickerList(who, `${spec.right}_read`, query);
+      const status = platformListStatus(ask.query.status);
       const page = status === null
         ? { data: [], pagination: { total: 0, page: 1, limit: Number(query.limit) || 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } }
-        : await readAs(this.db, who, (ctx) => this.page(ctx, query, status, false));
-      return oldOk(`${spec.many} fetched successfully`, mongoIds(page));
+        : await readAs(this.db, who, (ctx) => this.page(ctx, ask.query, status, !ask.full));
+      return oldOk(`${spec.many} fetched successfully`, mongoIds(ask.full ? page : { ...page, data: page.data.map(keep(spec.pick)) }));
     }
 
     @Get('dropdown')
@@ -139,6 +152,7 @@ const idsFor = async (ctx: Ctx, table: WithId, values: unknown[], notFound: stri
 
 const PAPER_TYPE: MasterSpec = {
   path: 'paper-type', right: 'paperType', one: 'Paper type', many: 'Paper types', table: paperTypes, service: PaperTypesService,
+  pick: ['name', 'code'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   create: (s, ctx, b) => s.create(ctx, paperTypeInput(b)),
   update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...paperTypeInput(b), reason }),
@@ -154,6 +168,7 @@ const categoryInput = async (ctx: Ctx, b: Row) => ({
 });
 const CATEGORY: MasterSpec = {
   path: 'category', right: 'category', one: 'Category', many: 'Categories', table: categories, service: CategoriesService,
+  pick: ['name', 'code', 'allowedPaperTypes'],
   list: (s, ctx, q) => s.list(ctx, q),
   // The list rows name their paper types by id: each category read for its paper types (the screens' pages are small)
   rows: async (ctx, rows) => rows,
@@ -166,6 +181,7 @@ const CATEGORY: MasterSpec = {
 
 const ORDER_MODE: MasterSpec = {
   path: 'order-mode', right: 'orderMode', one: 'Order mode', many: 'Order modes', table: orderModes, service: OrderModesService,
+  pick: ['name'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   create: (s, ctx, b) => s.create(ctx, { name: b.name }),
   update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...(b.name !== undefined ? { name: b.name } : {}), reason }),
@@ -175,6 +191,7 @@ const ORDER_MODE: MasterSpec = {
 
 const option = (kind: 'binding' | 'coating' | 'lamination' | 'pesting', one: string, many: string): MasterSpec => ({
   path: kind, right: kind, one, many, table: processOptions, service: ProcessOptionsService,
+  pick: ['name'],
   list: (s, ctx, q) => s.list(ctx, { ...q, kind }),
   get: async (s, ctx, id) => {
     const o = await s.get(ctx, id);
@@ -211,6 +228,7 @@ const clientBody = async (ctx: Ctx, s: ClientsService, b: Row, beforeId?: string
 };
 const CLIENT: MasterSpec = {
   path: 'client', right: 'client', one: 'Client', many: 'Clients', table: clients, service: ClientsService,
+  pick: ['clientName', 'clientCode'],
   list: (s, ctx, q) => s.list(ctx, q),
   rows: (ctx, rows) => clientRows(ctx, rows),
   get: (s, ctx, id) => s.get(ctx, id),
@@ -239,6 +257,7 @@ const productFilters = async (ctx: Ctx, query: Row) => {
 };
 const PRODUCT: MasterSpec = {
   path: 'product', right: 'product', one: 'Product', many: 'Products', table: products, service: ProductsService,
+  pick: ['productName', 'productCode', 'client', 'category'],
   extra: productFilters,
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   create: async (s, ctx, b) => s.create(ctx, await productBody(ctx, b, true)),
@@ -249,6 +268,7 @@ const PRODUCT: MasterSpec = {
 
 const MACHINE: MasterSpec = {
   path: 'machine', right: 'machine', one: 'Machine', many: 'Machines', table: machines, service: MachinesService,
+  pick: ['machineName', 'machineIdentifier'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
   create: (s, ctx, b) => s.create(ctx, machineInput(b)),
   update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), reason }),
@@ -276,6 +296,7 @@ const tool = (path: ToolPath, right: string, one: string, many: string): MasterS
   const kind = TOOL_OF_PATH[path];
   return {
     path, right, one, many, table: tools, service: ToolsService,
+    pick: ['toolName', 'toolCode'],
     list: (s, ctx, q) => s.list(ctx, { ...q, kind }),
     rows: (ctx, rows) => toolRows(ctx, rows),
     get: async (s, ctx, id) => {

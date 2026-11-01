@@ -1,4 +1,4 @@
-import { ITEM_PICKERS, pickedItems } from './pick';
+import { ITEM_PICKERS, pickedItems, pickerList } from './pick';
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
@@ -71,9 +71,14 @@ export class CompatPaperController {
   private readonly routes: ItemRoutes;
   constructor(db: DbService, itemsService: ItemsService) { this.routes = new ItemRoutes(db, itemsService, PAPER); }
 
+  /** The list; the app shell's preload with item_pick only: the active papers' names and codes (pickerList) */
   @Get()
-  @RequirePermission('item_read')
-  async list(@Auth() who: Principal, @Query() query: Body) { return oldOk('Papers fetched successfully', await this.routes.list(who, query)); }
+  @RequirePermission(ITEM_PICKERS)
+  async list(@Auth() who: Principal, @Query() query: Body) {
+    const ask = pickerList(who, 'item_read', query);
+    const page = await this.routes.list(who, ask.query);
+    return oldOk('Papers fetched successfully', ask.full ? page : { ...page, data: pickedItems(who, page.data) });
+  }
 
   @Get('dropdown')
   @RequirePermission(ITEM_PICKERS)
@@ -103,9 +108,14 @@ export class CompatInkController {
   private readonly routes: ItemRoutes;
   constructor(db: DbService, itemsService: ItemsService) { this.routes = new ItemRoutes(db, itemsService, INK); }
 
+  /** The list; the app shell's preload with item_pick only: the active inks' and chemicals' names and codes (pickerList) */
   @Get()
-  @RequirePermission('item_read')
-  async list(@Auth() who: Principal, @Query() query: Body) { return oldOk('Ink and chemicals fetched successfully', await this.routes.list(who, query)); }
+  @RequirePermission(ITEM_PICKERS)
+  async list(@Auth() who: Principal, @Query() query: Body) {
+    const ask = pickerList(who, 'item_read', query);
+    const page = await this.routes.list(who, ask.query);
+    return oldOk('Ink and chemicals fetched successfully', ask.full ? page : { ...page, data: pickedItems(who, page.data) });
+  }
 
   @Get('dropdown')
   @RequirePermission(ITEM_PICKERS)

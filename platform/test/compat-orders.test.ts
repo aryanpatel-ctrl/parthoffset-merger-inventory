@@ -9,6 +9,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
 import { NO_PERMISSION } from '../src/compat/compat-http';
 import { legacyId } from '../src/compat/compat-ids';
+import { EVERY_ROLE_RIGHTS } from '../src/compat/rights-map';
 import { DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { ItemsService } from '../src/modules/masters/items.service';
@@ -289,6 +290,32 @@ describe('dispatch and shipping labels', () => {
   test('the lists answer in the current shape (empty before anything is dispatched)', async () => {
     expect(await ok(api().get('/dispatch?sort=-createdAt&limit=1000'))).toMatchObject({ data: [], pagination: { total: 0 } });
     expect(await ok(api().get('/shipping-label?limit=10'))).toMatchObject({ data: [], pagination: { total: 0 } });
+  });
+});
+
+describe('the app shell\'s master preload (lead decision 2026-11-01: <master>_pick, every role)', () => {
+  test('with the pick rights only: the preload lists answer active rows, names and codes only; records and the Deleted tab need _read', async () => {
+    const [role] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Pickers only', $2) returning id`, [tenantId, EVERY_ROLE_RIGHTS])).rows;
+    const [user] = (await owner.query(`insert into users (tenant_id, user_name, name, email, password_hash) values ($1, 'picker', 'Picker', 'patelaryan2707+picker@gmail.com', 'x') returning id, token_version`, [tenantId])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, user.id, role.id]);
+    const picker = as((await app.get(DbService).forTenant(tenantId, (tx) => app.get(AuthService).openSession(tx, tenantId, { id: user.id, tokenVersion: user.token_version }))).accessToken);
+    // The preload's own requests (MasterDataContext)
+    const clients = await ok(picker.get('/client?status=all&limit=10000'));
+    expect(clients.data).toEqual([{ _id: ids.client, id: ids.client, clientName: 'Mehta Pharma Pvt Ltd', clientCode: expect.any(String), status: 1 }]);
+    expect((await ok(picker.get('/product?status=1&limit=15000'))).data[0]).toEqual({ _id: ids.product, id: ids.product, productName: 'Paracetamol 500 mg Carton', productCode: expect.any(String), client: ids.client, category: ids.box, status: 1 });
+    expect((await ok(picker.get('/category?status=1&limit=500'))).data.find((c: { _id: string }) => c._id === ids.box)).toEqual({ _id: ids.box, id: ids.box, name: 'Box', code: 'PARC-BO', allowedPaperTypes: [ids.artCard], status: 1 });
+    for (const path of ['/paper-type', '/order-mode', '/machine', '/coating', '/lamination', '/pesting', '/binding', '/offset-die', '/emboss-block', '/foils-block', '/paper', '/ink-and-chemical', '/supplier', '/vendor']) {
+      const res = await picker.get(`${path}?status=1&limit=500`);
+      expect([path, res.status]).toEqual([path, 200]);
+      for (const row of res.body.data.data) expect(Object.keys(row).every((k) => !['email', 'gstNo', 'officeAddress', 'rate', 'createdAt'].includes(k))).toBe(true);
+    }
+    // The paper the test made: its name and code only
+    expect(Object.keys((await ok(picker.get('/paper?status=1&limit=1000'))).data[0]).sort()).toEqual(expect.arrayContaining(['_id', 'status']));
+    // A record, the Deleted tab, a dropdown: still the read right
+    for (const path of [`/client/${ids.client}`, '/client?status=deleted', '/client/dropdown', `/product/${ids.product}`]) {
+      const res = await picker.get(path);
+      expect([path, res.status, res.body.message]).toEqual([path, 403, NO_PERMISSION]);
+    }
   });
 });
 
