@@ -13,7 +13,7 @@ import { localToday } from '../../modules/inventory/domain/posting-date';
 import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
 import { PO_DELIVERY_REMINDER, poBuyerOf, PoService } from '../../modules/inventory/po.service';
 import { PR_REPLACEMENT_REMINDER, PR_RESEND, PR_REVIEWED, PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
-import { RFQ_EXTENSION_REQUESTED } from '../../modules/inventory/quote-extension.service';
+import { ExtensionAskedPayload, RFQ_EXTENSION_ASKED, RFQ_EXTENSION_REQUESTED } from '../../modules/inventory/quote-extension.service';
 import { RFQ_DEADLINE_CHANGED, RFQ_REOPENED, RfqService } from '../../modules/inventory/rfq.service';
 import { STEP_KINDS, StepKind } from '../../modules/process-steps/domain/process-step-rules';
 import { CompanyProfile, CompanyProfileService } from '../company-profile.service';
@@ -93,6 +93,7 @@ export class NotificationPlanner {
     'RFQ.supplier_quoted': (ctx, e) => this.rfqResponse(ctx, e, 'quoted'),
     'RFQ.supplier_declined': (ctx, e) => this.rfqResponse(ctx, e, 'declined'),
     [RFQ_EXTENSION_REQUESTED]: (ctx, e) => this.rfqResponse(ctx, e, 'extension'),
+    [RFQ_EXTENSION_ASKED]: (ctx, e) => this.extensionAsked(ctx, e),
     'PO.send': (ctx, e) => this.poOrder(ctx, e, false),
     [PO_RESEND]: (ctx, e) => this.poOrder(ctx, e, true),
     'PO.hold': (ctx, e) => this.poNotice(ctx, e, 'held'),
@@ -331,6 +332,25 @@ export class NotificationPlanner {
         content: T.rfqReopened(this.x(profile), { rfq: facts, supplier: this.party(s), url: url ?? '', buyer, quoted: quoted(s.id) }) });
     }
     await this.outbound.queue(ctx, e, rfq.companyId, planned);
+  }
+
+  /**
+   * The buyer asked a supplier to extend its quotation (S5c): one email with its quote link (the new link the ask
+   * issued), to where the RFQ reached it by email, else the supplier's own address
+   */
+  private async extensionAsked(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as unknown as ExtensionAskedPayload;
+    const rfq = await this.rfqHead(ctx, e.docId as string);
+    const profile = await this.profiles.of(ctx, rfq.companyId);
+    const buyer = (await this.user(ctx, p.byUserId ?? undefined)) ?? (await this.user(ctx, rfq.sentBy));
+    const s = await this.supplier(ctx, p.supplierId);
+    const url = this.url(p.linkPath);
+    const [byEmail] = (await this.outbound.reachedChannels(ctx, e.docId as string, s.id, RFQ_INVITATION)).filter((x) => x.channel === 'email');
+    await this.outbound.queue(ctx, e, rfq.companyId, [{
+      channel: 'email', to: byEmail?.recipient ?? (s.email || s.contactEmail), recipientKind: 'supplier', partyId: s.id, purpose: 'quote_extension_ask',
+      link: { kind: 'rfq' as const, linkPath: p.linkPath }, skip: url ? null : NO_URL, replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile),
+      content: T.quoteExtensionAsk(this.x(profile), { number: p.number, quoteNumber: p.quoteNumber, validUntil: p.validUntil, supplier: this.party(s), url: url ?? '', buyer, note: p.reason }),
+    }]);
   }
 
   private async rfqWithdrawn(ctx: Ctx, e: StoredEvent) {

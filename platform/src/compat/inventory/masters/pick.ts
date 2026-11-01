@@ -8,7 +8,10 @@ import { CompatError, NO_PERMISSION } from '../../compat-http';
  * answer each row's names and codes only (with its type and unit, which a form line needs); the full rows still need
  * item_read / supplier_read (held anywhere: the masters are the tenant's)
  */
-const ITEM_FIELDS = ['_id', 'id', 'name', 'paperName', 'materialName', 'itemName', 'code', 'itemCode', 'paperCode', 'itemType', 'unit', 'unitSymbol', 'stockUom', 'status'];
+// A paper's quality, GSM, size and mill are its name on the screens (the MR form's "Art Card - 300 GSM - 23×36 - ITC",
+// S5c: without them a picker showed the paper's id)
+const ITEM_FIELDS = ['_id', 'id', 'name', 'paperName', 'materialName', 'itemName', 'code', 'itemCode', 'paperCode', 'itemType', 'unit', 'unitSymbol', 'stockUom', 'status',
+  'quality', 'gsm', 'sizeWidth', 'sizeLength', 'mill'];
 const PARTY_FIELDS = ['_id', 'id', 'name', 'supplierName', 'vendorName', 'code', 'supplierCode', 'vendorCode', 'status'];
 
 const only = (fields: string[]) => <T>(row: T): T => {

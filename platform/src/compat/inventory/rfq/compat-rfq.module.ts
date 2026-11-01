@@ -3,6 +3,7 @@ import { IntegrationModule } from '../../../integration/integration.module';
 import { RfqReminderService } from '../../../integration/messaging/rfq-reminders.service';
 import { InventoryModule } from '../../../modules/inventory/inventory.module';
 import { MastersModule } from '../../../modules/masters/masters.module';
+import { CompatEarlierRfqController } from './compat-earlier-rfq.controller';
 import { CompatQuotationReviewController } from './compat-quotation-review.controller';
 import { CompatRfqActivityController, CompatWhatsAppSwitchController } from './compat-rfq-activity.controller';
 import { CompatRfqController } from './compat-rfq.controller';
@@ -17,7 +18,7 @@ import { CompatRfqReader } from './rfq-reader';
  */
 @Module({
   imports: [InventoryModule, MastersModule, IntegrationModule],
-  controllers: [CompatRfqController, CompatQuotationReviewController, CompatRfqActivityController, CompatWhatsAppSwitchController],
+  controllers: [CompatRfqController, CompatQuotationReviewController, CompatEarlierRfqController, CompatRfqActivityController, CompatWhatsAppSwitchController],
   providers: [CompatRfqReader, RfqReminderService],
 })
 export class CompatRfqModule {}

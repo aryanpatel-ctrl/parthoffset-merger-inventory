@@ -14,6 +14,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { DbService } from '../src/db/db.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, gstin, inDays, registerTestJob } from './fixtures/purchasing';
+import { MrService } from '../src/modules/inventory/mr.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -123,6 +124,35 @@ describe('the RFQ list and making an RFQ', () => {
   });
 });
 
+describe('S5c: one RFQ line for several MRs (the form\'s Combine with…)', () => {
+  test('asked as one RFQ line per MR line, each with its own quantity; each MR counts its own in RFQ', async () => {
+    const a = await s.approvedMr();
+    const b = await s.approvedMr();
+    const paper = a.lines[0].itemName;
+    const made = await as('nita').post('/inventory/rfq', {
+      materialRequisition: L(a.id), validUntil: inDays(5), suppliers: [{ supplier: L(s.t.local) }],
+      items: [{ itemType: 'paper', itemName: paper, quantity: 5000, unit: 'Sheets', sources: [
+        { materialRequisition: L(a.id), mrItemIndex: 0, quantity: 3000 }, { materialRequisition: L(b.id), mrItemIndex: 0, quantity: 2000 },
+      ] }],
+    });
+    expect(made.status).toBe(201);
+    expect(made.body.data.items.map((l: { quantity: number; mrItemId: string }) => [l.quantity, l.mrItemId])).toEqual([[3000, L(a.lines[0].id)], [2000, L(b.lines[0].id)]]);
+    expect(made.body.data.materialRequisitions.map((m: { requisitionNo: string }) => m.requisitionNo).sort()).toEqual([a.number, b.number].sort());
+    const inRfq = async (mrId: string) => (await s.inT((ctx) => app.get(MrService).figures(ctx, mrId)))[0].figures.inRfq;
+    expect([await inRfq(a.id), await inRfq(b.id)]).toEqual([3000, 2000]);
+    // S5c: a draft deleted is kept with its deletion flag (cancelled "Deleted while a draft"); the screens find it no more
+    const rfqId = made.body.data._id;
+    const del = await http().delete(`/compat/admin/inventory/rfq/${rfqId}`).set({ Authorization: `Bearer ${s.t.users.nita.token}` });
+    expect(del.status).toBe(200);
+    expect((await as('nita').get(`/inventory/rfq/${rfqId}`)).status).toBe(404);
+    expect((await as('nita').get('/inventory/rfq', { view: 'all' })).body.data.data.some((r: { _id: string }) => r._id === rfqId)).toBe(false);
+    const [row] = (await owner.query(`select d.status, r.deleted_at from rfqs r join documents d on d.id = r.id`)).rows;
+    expect(row.status).toBe('cancelled');
+    expect(row.deleted_at).not.toBeNull();
+    expect([await inRfq(a.id), await inRfq(b.id)]).toEqual([0, 0]);
+  });
+});
+
 describe('sending, suppliers and quotes', () => {
   test('sent, a supplier added later and one withdrawn; quotes recorded (over the asked quantity refused); the statuses follow the answers', async () => {
     const { rfqId, paperName, rfqNumber } = await sentRfq({ quote: false });
@@ -151,6 +181,9 @@ describe('sending, suppliers and quotes', () => {
     const fixed = await as('nita').put(`/inventory/rfq/quote/${q.body.data.quote._id}`, { items: [{ rfqItemIndex: 0, quotedQty: 3000, unit: 'Sheets', rate: 9, gstPercent: 18 }] });
     expect(fixed.body.data).toMatchObject({ _id: q.body.data.quote._id, quoteNumber: q.body.data.quote.quoteNumber, revision: 1, subtotal: 27000 });
     expect((await as('nita').get(`/inventory/rfq/quote/${q.body.data.quote._id}`)).body.data.grandTotal).toBe(31860);
+    // S5c: asking the supplier to extend it emails its quote link; email is off on this server: the current app's refusal
+    const ask = await as('nita').post(`/inventory/rfq/${rfqId}/quotes/${q.body.data.quote._id}/request-extension`, { reason: 'we order next week' });
+    expect([ask.status, ask.body.message]).toEqual([400, 'Could not email Gujarat Board House: Email is turned off on this server (MAIL_TRANSPORT=disabled). Confirm with the supplier another way and record the extension here.']);
 
     const activity = (await as('nita').get(`/inventory/activity/rfq/${rfqId}`)).body.data.entries.map((e: any) => `${e.actor?.name}: ${e.text}`);
     expect(activity).toEqual(expect.arrayContaining([
@@ -176,7 +209,8 @@ describe('sending, suppliers and quotes', () => {
     expect(wa.status).toBe(400);
     const ownSelect = await as('nita').post(`/inventory/rfq/${rfqId}/select-quote`, { quoteId: L(s.t.local) });
     expect([ownSelect.status, ownSelect.body.message]).toEqual([400, expect.stringMatching(/^On RFQ-\S+ the supplier is selected in Quotation Review: send it for review\.$/)]);
-    for (const path of ['drop-award', 'reaward']) expect((await as('nita').post(`/inventory/rfq/${rfqId}/${path}`, { reason: 'try it' })).body.message).toMatch(/is not on the platform yet/);
+    // S5c: the review decides on open awards (the current app with Quotation Review on)
+    for (const path of ['drop-award', 'reaward']) expect((await as('nita').post(`/inventory/rfq/${rfqId}/${path}`, { reason: 'try it' })).body.message).toMatch(/^On RFQ-\S+ the supplier is selected in Quotation Review: send it for review/);
     // Reminders: email and WhatsApp are off on the test server (the platform's refusal, as the current app's 400)
     const remind = await as('nita').post(`/inventory/rfq/${rfqId}/remind`, {});
     expect([remind.status, remind.body.message]).toEqual([400, 'Email is turned off on this server (MAIL_TRANSPORT=disabled)']);

@@ -5,9 +5,11 @@
  * (the MR may buy it again). A deleted draft is kept, cancelled "Deleted while a draft", flagged with its change document.
  * The supplier's link copied by the buyer: a new link for a PO sent and not finished.
  */
+import { inflateSync } from 'node:zlib';
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { legacyId } from '../src/compat/compat-ids';
 import { GrnService } from '../src/modules/inventory/grn.service';
 import { MrService } from '../src/modules/inventory/mr.service';
 import { PoService } from '../src/modules/inventory/po.service';
@@ -27,6 +29,20 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await owner.end(); });
 beforeEach(async () => { s = await buyingSetup(app, owner, http); });
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); };
+/** The text drawn on a PDF's pages (pdf-lib: hex strings in deflated content streams), as mailer.test.ts reads it */
+const pdfText = (pdf: Buffer): string => {
+  const out: string[] = [];
+  const raw = pdf.toString('latin1');
+  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  for (let m = re.exec(raw); m; m = re.exec(raw)) {
+    let body: string;
+    try { body = inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'); } catch { body = m[1]; }
+    for (const t of body.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) out.push(Buffer.from(t[1], 'hex').toString('latin1'));
+  }
+  return out.join('\n');
+};
 const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
 const grns = () => app.get(GrnService);
 
@@ -98,6 +114,22 @@ describe('PO revisions (point in time)', () => {
     expect(after).toMatchObject({ status: 'sent', revision: 1, revisionOpen: false, number: po.number ?? after.number });
     const versions = (await http().get(`/admin/purchase-orders/${po.id}/versions`).set(as('nita'))).body.data;
     expect(versions.map((v: { revision: number; lines: { quantity: number }[] }) => [v.revision, v.lines[0].quantity])).toEqual([[0, 3000], [1, 2500]]);
+    // S5c: the PDF of the version first sent, as it was (3,000 Sheets), and of the current one (2,500); a version never sent 404
+    const pdf = (q: string) => http().get(`/admin/purchase-orders/${po.id}/pdf${q}`).set(as('nita')).buffer(true).parse(binary);
+    const v0 = await pdf('?revision=0');
+    const v1 = await pdf('');
+    expect([v0.status, v1.status]).toEqual([200, 200]);
+    expect(v0.headers['content-disposition']).toContain(`${po.number}.pdf`);
+    expect(v1.headers['content-disposition']).toContain(`${po.number}-R1.pdf`);
+    const [t0, t1] = [pdfText(v0.body as Buffer), pdfText(v1.body as Buffer)];
+    expect(t0).toMatch(/3,000/);
+    expect(t0).not.toMatch(/2,500/);
+    expect(t1).toMatch(/2,500/);
+    expect((await http().get(`/admin/purchase-orders/${po.id}/pdf?revision=4`).set(as('nita'))).body.message).toBe(`${po.number} has no version 4`);
+    // The current screens' download (compat ?version=)
+    const old0 = await http().get(`/compat/admin/inventory/purchase-order/${legacyId(po.id)}/pdf?version=0`).set(as('nita')).buffer(true).parse(binary);
+    expect(pdfText(old0.body as Buffer)).toMatch(/3,000/);
+    expect(old0.headers['content-disposition']).toContain(`${po.number}.pdf`);
     // Another revision, discarded: back to revision 1 as sent
     await call('revise', { reason: 'rate check again' });
     await s.inT((ctx) => pos.update(ctx, po.id, { lines: [{ lineId: paper.id, quantity: 2000 }] }), 'nita');
@@ -120,11 +152,12 @@ describe('PO amend', () => {
     await s.inT((ctx) => pos.cancel(ctx, po.id, 'supplier asked to re-issue'), 'nita');
     const made = await amend(po.id);
     expect(made.status).toBe(201);
-    expect(made.body.data).toMatchObject({ status: 'draft', source: 'rfq', supplierId: po.supplierId, termsLocked: true });
+    // S5c: numbered at once <number>-1, as the current app's amendment
+    expect(made.body.data).toMatchObject({ status: 'draft', number: `${po.number}-1`, source: 'rfq', supplierId: po.supplierId, termsLocked: true });
     expect(made.body.data.lines.map((l: { quantity: number; rate: number }) => [l.quantity, l.rate])).toEqual(po.lines.map((l) => [l.quantity, l.rate]));
     const links = (await owner.query('select relation from document_links where from_id = $1 and to_id = $2', [po.id, made.body.data.id])).rows;
     expect(links).toEqual([{ relation: 'amended_as' }]);
-    // Ordered again: a second amendment would order beyond the RFQ plan
-    expect((await amend(po.id)).body.message).toMatch(new RegExp(`${mr.number} still needs only 0`));
+    // Amended once only (the current app's assertAmendable)
+    expect((await amend(po.id)).body.message).toBe(`${po.number} was already amended as ${po.number}-1.`);
   });
 });

@@ -37,8 +37,11 @@
  */
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { orderSeeds } from './e2e-seed-orders.mjs';
 
@@ -97,6 +100,8 @@ await admin(async (c) => {
   else if (role.rows[0].rolsuper || role.rows[0].rolbypassrls) throw new Error(`${APP_ROLE} must not bypass row-level security`);
   await c.query(`create database ${dbName}`);
 });
+// Attachments (S5c: the PO / MR / RFQ Attachments panels) on a throwaway folder of the OS temp dir, removed on stop
+const FILES_DIR = mkdtempSync(path.join(tmpdir(), 'e2e-platform-files-'));
 let dropped = false;
 const drop = async () => { if (dropped) return; dropped = true; await admin((c) => c.query(`drop database if exists ${dbName} with (force)`)); };
 
@@ -109,6 +114,7 @@ const stop = (code = 0) => (stopping ??= (async () => {
   // Nest's shutdown hook may be closing the app at the same time: a second close only finds the pool ended
   try { if (app) await app.close(); } catch (e) { if (!/end on pool more than once/.test(String(e?.message))) console.error(e); }
   try { await drop(); log(`dropped ${dbName}`); } catch (e) { console.error(e); }
+  try { rmSync(FILES_DIR, { recursive: true, force: true }); } catch (e) { console.error(e); }
   process.exit(code);
 })());
 process.on('SIGTERM', () => stop(0));
@@ -126,6 +132,7 @@ try {
     JWT_SECRET: randomBytes(32).toString('hex'), DEFAULT_TENANT_CODE: 'test',
     MAIL_TRANSPORT: 'disabled', MAIL_ALLOWED_RECIPIENTS: OWNER_EMAILS, WHATSAPP_ENABLED: 'false', WHATSAPP_TRANSPORT: 'disabled',
     PUBLIC_APP_URL: WEB_ORIGIN, CORS_ORIGINS: WEB_ORIGIN,
+    FILE_STORAGE: 'disk', FILE_STORAGE_DIR: FILES_DIR,
   });
   app = await createApp(env);
   // The tests' own API clients ask the current app's /admin/… paths: answered by the compat layer here

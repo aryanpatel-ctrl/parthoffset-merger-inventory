@@ -158,6 +158,18 @@ const paperAttributes = (line: OldItemRef, name: string): Record<string, unknown
  * a paper needs its quality and GSM, so a typed paper is refused there). Owner question (docs/compat-routes.md): items
  * typed on an MR / PO line become masters; the current app kept them on the line only.
  */
+/**
+ * A unit as the current app keeps it (uom.js: Nos = Pcs, "nos", "unit", "each" are pieces): the current screens send
+ * "Nos" for pieces, the current app stores Pcs (S5c); every other unit as it is
+ */
+export const oldUnitOf = (unit: string | undefined): string | undefined => (unit && /^(nos|no|unit|units|each|piece|pieces|pc)$/i.test(unit.trim()) ? 'Pcs' : unit);
+
+/** A unit the screens send, as the unit it means here: "Nos" for an item kept in Pcs is Pcs (Nos = Pcs, the current app) */
+export const sameCountUnit = (given: string | undefined | null, kept: string | undefined | null): string | undefined => {
+  if (!given) return undefined;
+  return kept && oldUnitOf(given) === oldUnitOf(kept) ? kept : given;
+};
+
 export const resolveItem = async (
   ctx: Ctx,
   itemsService: { create(ctx: Ctx, input: { itemType?: string; name?: string; stockUom?: string; attributes?: Record<string, unknown>; reason?: string | null }): Promise<{ id: string }> },
@@ -176,7 +188,7 @@ export const resolveItem = async (
   const found = await itemByName(ctx, itemType, name);
   if (found) return found.id;
   if (!options.create) throw new CompatError(404, `${at}${name} is not in the item master`);
-  const unit = typeof line.unit === 'string' && line.unit ? line.unit : typeof line.uom === 'string' && line.uom ? line.uom : undefined;
+  const unit = oldUnitOf(typeof line.unit === 'string' && line.unit ? line.unit : typeof line.uom === 'string' && line.uom ? line.uom : undefined);
   // A typed paper is made with the details its line gives (quality, GSM, size); without them the master refuses it
   const attributes = itemType === 'paper' ? paperAttributes(line, name) : undefined;
   // Marked as the data move marks the goods the current app keeps without a master (its first change document says so)

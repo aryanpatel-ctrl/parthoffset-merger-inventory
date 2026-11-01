@@ -9,7 +9,7 @@ import { Auth, RequirePermission } from '../../modules/auth/auth.guard';
 import { RolesService } from '../../modules/users/roles.service';
 import { UserInput, UsersService } from '../../modules/users/users.service';
 import { OldUserService } from '../auth/old-user.service';
-import { CompatController, oldOk } from '../compat-http';
+import { CompatController, CompatError, NO_PERMISSION, oldOk } from '../compat-http';
 import { platformId, platformIds } from '../compat-ids';
 import { collectPages, mongoIds, oldListQuery, OldPage } from '../compat-shapes';
 import { toCurrentKeys, toPlatformRights } from '../rights-map';
@@ -52,6 +52,9 @@ export const rolesById = async (ctx: Ctx, rolesService: RolesService): Promise<M
  *                         platform's own screen's) and the user's own rights; a new password as a temporary one
  * Never deleted: deactivated (the current app's status 2 / 3 are inactive here). Sorted by name (the platform's order).
  */
+/** Who may use the user pickers (S5c): the pick right every role holds, or the read right */
+const USER_PICKERS = ['user_pick', 'user_read'];
+
 @CompatController('user')
 export class CompatUsersController {
   constructor(
@@ -66,11 +69,31 @@ export class CompatUsersController {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => work(read ? await readOnly(ctx) : ctx));
   }
 
+  /** The pickers' rows (user_pick): active users' names, the designers marked with the role name the screens look for */
+  private async picked(ctx: Ctx, query: { search?: string; limit?: string | number }) {
+    const picked = await this.users.pick(ctx, { q: query.search, limit: query.limit === undefined ? undefined : String(query.limit) });
+    const designers = new Set((await this.users.pick(ctx, { right: 'artWork_update' })).map((u) => u.id));
+    return picked.map((u) => ({ id: u.id, name: u.name, userName: u.userName, status: 1, roles: designers.has(u.id) ? [{ roleName: 'Designer' }] : [] }));
+  }
+
+  /**
+   * The Users list; the app shell's preload (MasterDataContext /user?status=1&limit=500) and the Job Card form's
+   * users with user_pick only (S5c, as the masters' pick lists): the active users' names (the pickers' rows), paged;
+   * the inactive ones (status all / deleted / 0) still need user_read
+   */
   @Get()
-  @RequirePermission('user_read')
+  @RequirePermission(USER_PICKERS)
   async list(@Auth() who: Principal, @Query() query: Query) {
     const q = oldListQuery(query);
     const status = platformListStatus(q.status);
+    if (!can(who, 'user_read')) {
+      if (status !== '1') throw new CompatError(403, NO_PERMISSION, { detail: 'You do not have the right to do this (user_read)' });
+      const rows = await this.run(who, (ctx) => this.picked(ctx, { search: q.search }), { read: true });
+      const start = (q.page - 1) * q.limit;
+      const data = rows.slice(start, start + q.limit);
+      const totalPages = Math.ceil(rows.length / q.limit);
+      return oldOk('Users fetched successfully', mongoIds({ data, pagination: { total: rows.length, page: q.page, limit: q.limit, totalPages, hasNextPage: q.page < totalPages, hasPrevPage: q.page > 1 } }));
+    }
     const page = await this.run(who, async (ctx) => {
       if (status === null) return emptyPage(q.page, q.limit);
       const byId = await rolesById(ctx, this.roles);
@@ -80,14 +103,11 @@ export class CompatUsersController {
     return oldOk('Users fetched successfully', mongoIds(page));
   }
 
+  /** The pickers: user_pick (every role), or the read right as the current app */
   @Get('dropdown')
-  @RequirePermission('user_pick')
+  @RequirePermission(USER_PICKERS)
   async dropdown(@Auth() who: Principal, @Query() query: { search?: string; limit?: string }) {
-    const rows = await this.run(who, async (ctx) => {
-      const picked = await this.users.pick(ctx, { q: query?.search, limit: query?.limit });
-      const designers = new Set((await this.users.pick(ctx, { right: 'artWork_update' })).map((u) => u.id));
-      return picked.map((u) => ({ id: u.id, name: u.name, userName: u.userName, status: 1, roles: designers.has(u.id) ? [{ roleName: 'Designer' }] : [] }));
-    }, { read: true });
+    const rows = await this.run(who, (ctx) => this.picked(ctx, { search: query?.search, limit: query?.limit }), { read: true });
     return oldOk('Users fetched for dropdown', mongoIds(rows));
   }
 

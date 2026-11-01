@@ -122,6 +122,9 @@ export const rfqs = pgTable('rfqs', {
   remarks: text('remarks'),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   sentBy: uuid('sent_by'),
+  // A draft deleted (SAP deletion flag, S5c as the MR's and the PO's): kept, cancelled "Deleted while a draft"
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -415,6 +418,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   deliveryDate: date('delivery_date'),
   modeOfTransport: text('mode_of_transport'),
   remarks: text('remarks'),
+  // The supplier's contact for this order (S5c, the current app's PO contact person and phone); null: the master's
+  contactPerson: text('contact_person'),
+  contactPhone: text('contact_phone'),
   isInterState: boolean('is_inter_state').notNull(),
   discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
   freightCharges: numeric('freight_charges', { precision: 18, scale: 2 }).notNull().default('0'),

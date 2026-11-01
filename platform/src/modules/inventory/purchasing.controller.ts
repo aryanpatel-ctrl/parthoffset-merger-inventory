@@ -11,6 +11,7 @@ import { Auth, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../reports/report-scope';
 import { InventoryListsService, PoListQuery, ReviewListQuery } from './inventory-lists.service';
 import { DirectPoInput, DirectPoService } from './direct-po.service';
+import { PoProposalInput, PoProposalService } from './po-proposal.service';
 import { EarlierQuotePoInput, EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoService, PoUpdate } from './po.service';
 import { QR, QR_READERS, QuotationReviewService } from './quotation-review.service';
@@ -110,6 +111,30 @@ export class QuotationReviewController {
   }
 
   /** Cancelled with a reason while pending: the RFQ is the buyer's again (the current app's cancel of a review) */
+  /**
+   * S5c, after a PO from the review was cancelled: the quotes its open quantity can go to (?purchaseOrderId, or
+   * ?fromQuoteId: a quote document's awards still open), cheapest first
+   */
+  @Get(':id/fallback-options')
+  @RequirePermission(QR_READERS)
+  async fallbackOptions(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: { purchaseOrderId?: string; fromQuoteId?: string }) {
+    return ok('Fallback options', await readFor(this.db, who, (ctx) => this.reviews.fallbackOptions(ctx, who, id, { purchaseOrderId: query?.purchaseOrderId ?? null, fromQuoteId: query?.fromQuoteId ?? null })));
+  }
+
+  /** That open quantity to another supplier's quote: { purchaseOrderId | fromQuoteId, quoteId, reason } */
+  @Post(':id/reaward')
+  @RequirePermission('quotationReview_approve')
+  async reaward(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { purchaseOrderId?: string; fromQuoteId?: string; quoteId?: string; reason?: string }) {
+    return ok('Re-awarded: Send for PO makes its draft PO', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.reaward(ctx, who, id, body || {}), who)));
+  }
+
+  /** That open quantity released back to its MR (to buy again on a new RFQ): { purchaseOrderId | fromQuoteId, reason } */
+  @Post(':id/drop-award')
+  @RequirePermission('quotationReview_approve')
+  async dropAward(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { purchaseOrderId?: string; fromQuoteId?: string; reason?: string }) {
+    return ok('Released to a new RFQ', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.dropAward(ctx, who, id, body || {}), who)));
+  }
+
   @Post(':id/cancel')
   @RequirePermission('quotationReview_approve')
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
@@ -126,6 +151,7 @@ export class PoController {
     private readonly lists: InventoryListsService,
     private readonly earlier: EarlierQuotePoService,
     private readonly direct: DirectPoService,
+    private readonly proposals: PoProposalService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -179,6 +205,25 @@ export class PoController {
   @RequirePermission('purchaseOrder_create')
   async create(@Auth() who: Principal, @Body() body: DirectPoInput) {
     return ok('Draft PO created. It gets its PO number when it is sent.', await this.run(who, (ctx) => this.direct.create(ctx, who, body || {})));
+  }
+
+  /**
+   * Create PO from the RFQ list, its preview (owner decision 2026-10-25): { mrId, itemType? } → the draft PO as it
+   * would be made now (the supplier proposed and why, its lines and rates) and its fingerprint; nothing is saved
+   */
+  @Post('from-mr/preview')
+  @RequirePermission('purchaseOrder_create')
+  async previewFromMr(@Auth() who: Principal, @Body() body: PoProposalInput) {
+    const got = await this.run(who, (ctx) => this.proposals.preview(ctx, who, body || {}, async (_c, po) => po));
+    return ok(`Draft PO for ${got.supplierName} (${got.supplierReason}), not saved yet`, got);
+  }
+
+  /** Confirm: { mrId, itemType?, expected: the preview's fingerprint } → the draft PO; 409 when it would now be different */
+  @Post('from-mr')
+  @RequirePermission('purchaseOrder_create')
+  async createFromMr(@Auth() who: Principal, @Body() body: PoProposalInput) {
+    const got = await this.run(who, (ctx) => this.proposals.create(ctx, who, body || {}));
+    return ok(`Draft PO created for ${got.supplierName} (${got.supplierReason}). It gets its PO number when it is sent.`, got);
   }
 
   @Post('from-earlier-quote')

@@ -276,10 +276,10 @@ export class JobCardService {
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: an MR is raised only on an open Job Card`, 409);
     if (e.plantId !== card.plantId) throw new DomainError(`${card.number} is made at another plant: its MR is for that plant`, 422);
     const others = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.id !== e.mrId && m.status !== 'cancelled');
-    if (e.mrType === 'job') {
-      const main = others.find((m) => m.mrType === 'job');
-      if (main) throw new DomainError(`${card.number} already has ${main.number}. For extra material, raise a supplementary MR (with the reason) instead of a second MR.`, 409);
-    }
+    // A second main MR: refused, after the paper limit (the current app names the sheet figures first when it asks
+    // the paper again, S5c: 01-mr Job Card paper limit)
+    const main = e.mrType === 'job' ? others.find((m) => m.mrType === 'job') : undefined;
+    const second = main ? `${card.number} already has ${main.number}. For extra material, raise a supplementary MR (with the reason) instead of a second MR.` : null;
     const increases = await this.increaseMrs(ctx, card.id);
     if (!(e.mrType === 'job' || (e.mrId && increases.has(e.mrId)))) return;
     const counted = [];
@@ -288,6 +288,7 @@ export class JobCardService {
     }
     const mine = await this.paperSheetsAsked(ctx, e.lines.map((l) => ({ itemId: l.itemId, sheets: l.quantity })));
     checkPaperLimit({ card: card.number, paperSheets: card.paperSheets, others: counted, mine });
+    if (second) throw new DomainError(second, 409);
   }
 
   /** The ink lines an MR from the card asks (paper aside), and the colours skipped because no ink is set for them */

@@ -8,11 +8,13 @@ import { idOf, optionalText } from '../masters/domain/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { directLineValues, mrLineBlock, mrOrderableRefusal, overPlanRefusal } from './domain/direct-po-rules';
+import { chargesGst } from './domain/landed-cost';
 import { reservesStock } from './domain/mr-rules';
 import { roundTo } from './domain/movement-types';
 import { paymentTermsOf } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
 import { MrService } from './mr.service';
+import { awardOrderedSql } from './procurement-quantities.service';
 import { PoService, TRANSPORT_MODES } from './po.service';
 
 export interface DirectPoLineInput { itemId?: string; mrLineId?: string | null; quantity?: number; uom?: string; rate?: number; gstPercent?: number; discountPercent?: number }
@@ -53,9 +55,13 @@ export class DirectPoService {
     private readonly items: ItemsService,
   ) {}
 
-  async create(ctx: Ctx, actor: Principal | undefined, input: DirectPoInput) {
+  /**
+   * options.source: how the supplier was found when the server proposed the draft (PoProposalService: the last
+   * purchase / the supplier master), else the buyer's own (direct)
+   */
+  async create(ctx: Ctx, actor: Principal | undefined, input: DirectPoInput, options: { source?: { kind: 'last_purchase' | 'supplier_master'; ref: string | null } | null } = {}) {
     const supplierId = idOf(input.supplierId, 'supplier');
-    const [supplier] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, country: suppliers.country, stateCode: suppliers.stateCode }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+    const [supplier] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, country: suppliers.country, stateCode: suppliers.stateCode, gstRegistrationType: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
     if (!supplier) throw new DomainError('Supplier not found', 404);
     if (supplier.status !== 1) throw new DomainError(`${supplier.name} is inactive: a PO can't be made for them`, 422);
     const lines = Array.isArray(input.lines) ? input.lines : [];
@@ -116,7 +122,9 @@ export class DirectPoService {
         mrLineId = mrLine.id;
         ordered.set(mrLine.id, (ordered.get(mrLine.id) ?? 0) + quantityStock);
       }
-      out.push({ itemId: item.id, mrLineId, quantity: roundTo(v.quantity, 3), uom, quantityStock, rate: v.rate, discountPercent: v.discountPercent, gstPercent: v.gstPercent });
+      // A supplier that charges no GST (composition, unregistered, overseas) bills 0% on every line (the current app's
+      // applyTaxProfile): never the 18% default
+      out.push({ itemId: item.id, mrLineId, quantity: roundTo(v.quantity, 3), uom, quantityStock, rate: v.rate, discountPercent: v.discountPercent, gstPercent: chargesGst(supplier.gstRegistrationType) ? v.gstPercent : 0 });
     }
     // No more than the RFQ plan leaves to buy, per MR line (several PO lines for one MR line add up)
     if (mr) {
@@ -134,7 +142,7 @@ export class DirectPoService {
     const id = await this.pos.createDirect(ctx, {
       ...org, supplierId, mrId: mr?.id ?? null, paymentTerms, isInterState, discountPercent,
       freightCharges: charge(input.freightCharges, 'Freight charges'), packingCharges: charge(input.packingCharges, 'Packing charges'), otherCharges: charge(input.otherCharges, 'Other charges'),
-      deliveryDate, modeOfTransport, remarks: optionalText(input.remarks, 'remarks', 2000), lines: out,
+      deliveryDate, modeOfTransport, remarks: optionalText(input.remarks, 'remarks', 2000), lines: out, source: options.source ?? null,
     });
     return this.pos.get(ctx, id);
   }
@@ -148,8 +156,28 @@ export class DirectPoService {
     const po = await this.pos.get(ctx, poId);
     if (actor) assertCan(actor, 'purchaseOrder_create', { companyId: po.companyId, plantId: po.plantId }, 'make a PO');
     if (po.status !== 'cancelled' || po.deletedAt) throw new DomainError(`${po.label} is ${po.deletedAt ? 'deleted' : po.status.replace(/_/g, ' ')}: only a cancelled PO is amended`, 422);
+    // Amended once (the current app's assertAmendable): an amendment not itself deleted
+    const [earlier] = (await ctx.tx.execute<{ number: string | null }>(sql`
+      select d.number from document_links k join documents d on d.id = k.to_id join purchase_orders p on p.id = d.id
+      where k.from_id = ${poId} and k.relation = 'amended_as' and p.deleted_at is null limit 1`)).rows;
+    if (earlier) throw new DomainError(`${po.label} was already amended as ${earlier.number ?? 'a draft PO'}.`, 409);
     const byMr = new Map<string, Map<string, number>>();
+    // A PO from a review (S5c): its quantity stayed with the review when it was cancelled (released); the amendment
+    // takes back exactly that (the current app's releasedAwardsFor), so it needs no room in the MR's plan for it
+    const released = new Map<string, number>();
+    if (po.reviewId) {
+      const rows = (await ctx.tx.execute<{ rfq_line_id: string; q: string }>(sql`
+        select a.rfq_line_id, greatest(0, a.quantity - ${awardOrderedSql('a')}) as q from review_awards a
+        where a.review_id = ${po.reviewId} and a.supplier_id = ${po.supplierId}`)).rows;
+      for (const r of rows) released.set(r.rfq_line_id, Number(r.q));
+    }
     for (const l of po.lines.filter((x) => x.mrLineId)) {
+      if (l.rfqLineId && released.has(l.rfqLineId)) {
+        const left = released.get(l.rfqLineId) as number;
+        if (l.quantityStock > left + 1e-6) throw new DomainError(`"${l.itemName}" of ${po.label} is no longer open on its quotation review: since the cancel it was given to another quotation, or released to a new RFQ. ${po.label} cannot be amended; order it through the review or a new RFQ.`, 422);
+        released.set(l.rfqLineId, left - l.quantityStock);
+        continue;
+      }
       const [row] = await ctx.tx.execute<{ mr_id: string }>(sql`select mr_id from mr_lines where id = ${l.mrLineId}`).then((r) => r.rows);
       if (!row) continue;
       const per = byMr.get(row.mr_id) ?? new Map<string, number>();

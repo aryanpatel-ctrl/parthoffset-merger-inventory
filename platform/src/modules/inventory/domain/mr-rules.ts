@@ -195,8 +195,15 @@ export const urgencyOf = (value: unknown): Urgency => {
  * An MR's purpose category, checked: only an advance purchase has one; it needs one when the company's setting says
  * so (mr.advance_purchase_purpose_required, on by default, as the current app); "other" needs its text
  */
+/** Why a supplementary MR asks more for its job (S5c, the current app's supplementaryReason.category) */
+export const SUPPLEMENTARY_REASONS = ['wastage', 'other', 'order_increase'] as const;
+
 export const checkPurpose = (type: MrType, category: string | null | undefined, text: string | null | undefined, required: boolean): PurposeCategory | null => {
   const c = typeof category === 'string' ? category.trim() : category ?? null;
+  if (type === 'supplementary' && c) {
+    if (!(SUPPLEMENTARY_REASONS as readonly string[]).includes(c)) throw new DomainError(`A supplementary MR's reason is one of: ${SUPPLEMENTARY_REASONS.join(', ')}`, 422);
+    return c as unknown as PurposeCategory;
+  }
   if (type !== 'advance') {
     if (c) throw new DomainError('Only an advance purchase has a purpose category', 422);
     return null;

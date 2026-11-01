@@ -46,7 +46,9 @@ describe('PO document', () => {
     const res = await get(`${P}/${id}`);
     expect(res.status).toBe(200);
     const d = res.body.data;
-    expect(d).toMatchObject({ _id: id, poNumber: null, poStatus: 'draft', revision: 0, revisions: [], hold: { active: false }, modeOfTransport: 'road', expectedDeliveryDate: inDays(7), sentToVendorAt: null });
+    // A draft has no number: left out, as the current app (undefined, not null)
+    expect(d.poNumber).toBeUndefined();
+    expect(d).toMatchObject({ _id: id, poStatus: 'draft', revision: 0, revisions: [], hold: { active: false }, modeOfTransport: 'road', expectedDeliveryDate: inDays(7), sentToVendorAt: null });
     expect(d.supplier).toMatchObject({ _id: legacyId(s.t.local), supplierName: 'Gujarat Board House' });
     expect(d.supplierSnapshot).toMatchObject({ name: 'Gujarat Board House', state: 'Gujarat' });
     expect(d.linkedRfq.rfqNumber).toMatch(/^RFQ-/);
@@ -103,7 +105,9 @@ describe('PO document', () => {
     const dearer = await put(`${P}/${id}`, { items: lowered.body.data.items.map((l: { rate: number }, i: number) => ({ ...l, rate: i === 0 ? 1 : l.rate })) });
     expect(dearer.status).toBe(400);
     expect(dearer.body.message).toMatch(/the rate comes from the quote \(locked\)/);
-    expect((await put(`${P}/${id}`, { items: [lowered.body.data.items[0]] })).body.message).toMatch(/can't be removed from Draft PO/);
+    // S5c: a line taken off the draft (Delete row), as the current app; its award is open on the review again
+    const cut = await put(`${P}/${id}`, { items: [lowered.body.data.items[0]] });
+    expect([cut.status, cut.body.data.items.length]).toEqual([200, 1]);
     expect((await put(`${P}/${id}`, { modeOfTransport: 'rail' }, 'kavya')).body).toMatchObject({ status: false, message: 'You do not have permission for this action' });
   });
 
@@ -208,12 +212,14 @@ describe('PO document', () => {
     await s.inT(async (ctx) => reviews.award(ctx, await s.who('kavya'), review.id, paper.id, [{ supplierId: s.t.mumbai }]), 'kavya');
     const { poIds } = await s.inT(async (ctx) => reviews.sendForPo(ctx, await s.who('kavya'), review.id), 'kavya');
     await s.inT((ctx) => app.get(PoService).cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    // S5c: the review holds what the cancelled PO left until the reviewer releases it back to the MR
+    await s.inT(async (ctx) => reviews.dropAward(ctx, await s.who('kavya'), review.id, { purchaseOrderId: poIds[0], reason: 'buy it again' }), 'kavya');
     const local = (await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).quotes.find((q) => q.supplierId === s.t.local && q.status === 'current') as { id: string };
     await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
     const made = await post(`${P}/from-old-quote`, { materialRequisition: legacyId(mr.id), quoteId: legacyId(local.id) });
     expect(made.status).toBe(201);
     expect(made.body.message).toBe('Draft PO created from the earlier quotation. It gets its PO number when submitted.');
-    expect(made.body.data).toMatchObject({ poStatus: 'draft', poNumber: null, linkedRfq: null, supplier: { supplierName: 'Gujarat Board House' }, source: { kind: 'old_quote' } });
+    expect(made.body.data).toMatchObject({ poStatus: 'draft', linkedRfq: null, supplier: { supplierName: 'Gujarat Board House' }, source: { kind: 'old_quote' } });
     expect(made.body.data.items.map((l: { itemType: string; rate: number }) => [l.itemType, l.rate])).toEqual([['paper', 9.2], ['ink', 800]]);
     expect(made.body.data.sourceQuote.vendorRFQ.rfqNumber).toMatch(/^RFQ-/);
   });

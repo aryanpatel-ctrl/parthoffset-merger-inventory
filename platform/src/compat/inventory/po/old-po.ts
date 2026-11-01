@@ -68,6 +68,12 @@ export interface PoExtras {
   /** The versions sent (po_versions), oldest first: the earlier ones are the current app's revisions[] */
   versions?: { revision: number; reason: string | null; head: unknown; lines: unknown; sentVia: string | null; sentAt: unknown }[];
   messages: { channel: string; status: string; recipient: string | null; cc: unknown; sentAt: unknown; lastError: string | null; deliveredAt: unknown; readAt: unknown }[];
+  /** Its files (S5c, the current app's attachments[]) */
+  attachments?: Row[];
+  /** The cancelled PO this one amends (S5c, the current app's amendedFrom) */
+  amendedFrom?: { id: string; number: string | null } | null;
+  /** Delivery reminders sent or noted (S5c, the current app's communicationLog delivery_reminder*, lastReminderAt) */
+  reminders?: { type: string; at: unknown; detail: string | null; by: unknown }[];
 }
 
 /** The supplier's copy on the PO in the current app's words (gstNo, state …): the frozen copy once sent, the master's while a draft */
@@ -107,7 +113,8 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
   const [mr] = x.mrs;
   return mongoIds({
     // A revision being prepared is the current app's draft of a numbered PO (docstatus 1, revision n)
-    _id: po.id, id: po.id, poNumber: po.number ?? null, label: poLabelOf(po.number as string | null), poStatus: po.revisionOpen ? 'draft' : oldPoStatus(String(po.status)), docstatus: po.status === 'draft' ? 0 : po.status === 'cancelled' ? 2 : 1,
+    // A draft has no number: the current app leaves poNumber out (undefined), not null
+    _id: po.id, id: po.id, poNumber: po.number ?? undefined, label: poLabelOf(po.number as string | null), poStatus: po.revisionOpen ? 'draft' : oldPoStatus(String(po.status)), docstatus: po.status === 'draft' ? 0 : po.status === 'cancelled' ? 2 : 1,
     companyId: po.companyId, plantId: po.plantId,
     supplier: live ? {
       _id: live.id, supplierName: live.name, supplierCode: live.code ?? null, email: live.email ?? null, concernPersonEmail: live.contactEmail ?? null, phoneNo: live.phone ?? null,
@@ -116,12 +123,14 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     } : po.supplierId,
     supplierName: snapshot.name ?? po.supplierName, supplierSnapshot: snapshot,
     companySnapshot: po.companySnapshot ? { ...(po.companySnapshot as Row), gstNo: (po.companySnapshot as Row).gstin ?? null } : null,
-    supplierGstNo: snapshot.gstNo, supplierAddress: snapshot.address, contactPerson: live?.contactName ?? null, contactPhone: live?.contactPhone ?? live?.phone ?? null,
+    supplierGstNo: snapshot.gstNo, supplierAddress: snapshot.address, contactPerson: po.contactPerson ?? live?.contactName ?? null, contactPhone: po.contactPhone ?? live?.contactPhone ?? live?.phone ?? null,
     gstRegistrationType: snapshot.gstRegistrationType, placeOfSupply: snapshot.state,
     materialRequisition: mr ? { _id: mr.id, requisitionNo: mr.number, requiredDate: mr.requiredBy } : null,
     materialRequisitions: x.mrs.map((m) => ({ _id: m.id, requisitionNo: m.number, requiredDate: m.requiredBy })),
     // linkedRfq: only a PO of the RFQ's own award (the current app); an earlier RFQ's quote reused is source.rfq
     linkedRfq: po.source === 'rfq' ? rfq : null,
+    amendedFrom: x.amendedFrom ? { _id: x.amendedFrom.id, poNumber: x.amendedFrom.number } : null,
+    attachments: x.attachments ?? [],
     quotationReview: x.review ? { _id: x.review.id, csNumber: x.review.number, status: oldCode('quotationReview', x.review.status) } : null,
     sourceQuote: po.sourceQuoteId ? { _id: po.sourceQuoteId, quoteNumber: po.sourceRef ?? null, vendorRFQ: rfq } : null,
     source: { kind: oldSourceKind(po.source), rfq: po.source === 'old_quote' ? rfq : null, reason: po.sourceReason ?? null, ref: po.source === 'old_quote' ? null : po.sourceRef ?? null },
@@ -136,11 +145,14 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     revisions: (x.versions ?? []).filter((v) => v.revision < Number(po.revision ?? 0)).map((v) => {
       const head = v.head as Record<string, unknown>;
       return {
-        revision: v.revision, reason: v.reason, sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
+        // Why and when it was replaced: the revision that followed it (the current app's revisions[].replacedReason / replacedAt)
+        revision: v.revision, reason: v.reason,
+        replacedReason: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.reason ?? (v.revision + 1 === Number(po.revision ?? 0) ? po.revisionReason ?? null : null),
+        replacedAt: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.sentAt ?? null, sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
         subtotal: head.taxableAmount ?? null, items: (v.lines as Row[]).map((l) => ({ itemName: l.itemName, quantity: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, totalAmount: l.amount })),
       };
     }),
-    holdHistory: [], communicationLog: [],
+    holdHistory: [], communicationLog: (x.reminders ?? []).map((r) => ({ type: r.type, at: r.at, createdAt: r.at, detail: r.detail, by: r.by })),
     hold: { active: held, reason: held ? po.holdReason ?? null : null, by: held ? x.heldBy : null, at: held ? po.heldAt ?? null : null, reminders: 0, remindedAt: null },
     supplierResponse: { status: 'pending' }, confirmedDeliveryDate: null, vendorAcknowledgedAt: null, vendorReferenceNo: null,
     sentToVendorAt: po.sentAt ?? null, sentVia: via,
@@ -157,7 +169,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
 
 export interface PlatformPoRow {
   id: string; number: string | null; status: string; onHold: boolean; stage: string; supplierId: string; supplierName: string; supplierGstin: string | null; mrNumbers: string[];
-  rfqId: string | null; rfqNumber: string | null; source: string; items: number; totalAmount: number; deliveryDate: string | null; overdue: boolean; modeOfTransport: string | null;
+  rfqId: string | null; rfqNumber: string | null; mrIds?: string[]; source: string; items: number; totalAmount: number; deliveryDate: string | null; overdue: boolean; modeOfTransport: string | null;
   sentAt: Date | string | null; createdAt: Date | string; companyId: string; plantId: string;
 }
 
@@ -165,7 +177,7 @@ export interface PlatformPoRow {
 export const oldPoRow = (r: PlatformPoRow, lines: ReturnType<typeof oldPoLine>[]) => mongoIds({
   _id: r.id, id: r.id, poNumber: r.number, revision: 0, poStatus: oldPoStatus(r.status), docstatus: r.status === 'draft' ? 0 : r.status === 'cancelled' ? 2 : 1,
   supplier: { _id: r.supplierId, supplierName: r.supplierName }, supplierName: r.supplierName, supplierSnapshot: { name: r.supplierName, gstNo: r.supplierGstin }, supplierGstNo: r.supplierGstin,
-  materialRequisition: r.mrNumbers[0] ? { requisitionNo: r.mrNumbers[0] } : null, materialRequisitions: r.mrNumbers.map((n) => ({ requisitionNo: n })),
+  materialRequisition: r.mrNumbers[0] ? { _id: r.mrIds?.[0] ?? null, requisitionNo: r.mrNumbers[0] } : null, materialRequisitions: r.mrNumbers.map((n, i) => ({ _id: r.mrIds?.[i] ?? null, requisitionNo: n })),
   linkedRfq: r.source === 'rfq' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null,
   source: { kind: oldSourceKind(r.source), rfq: r.source === 'old_quote' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null },
   items: lines, totalAmount: r.totalAmount, hold: { active: r.stage === 'on_hold' }, supplierResponse: { status: 'pending' },
@@ -232,6 +244,9 @@ export const oldPoMessage = (text: string, po?: { label: string; holdReason?: st
   if (po && /is already on hold$/.test(text)) return `${po.label} is already on hold.`;
   if (po && /is not on hold$/.test(text)) return `${po.label} is not on hold.`;
   if (po && /has goods received: it can't be cancelled/.test(text)) return `Goods were already received against ${po.label}, so it cannot be cancelled.`;
+  // A GRN still open on it (the current app's assertNoOpenGrn): "Cancel GRN-… first: it is a goods receipt for this PO."
+  const grn = /^Can't cancel \S+: (GRN-\S+) \([^)]*\) is still open\. Deal with it first\.$/.exec(text);
+  if (grn) return `Cancel ${grn[1]} first: it is a goods receipt for this PO.`;
   return text;
 };
 

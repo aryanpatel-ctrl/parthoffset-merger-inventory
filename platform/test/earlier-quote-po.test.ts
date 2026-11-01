@@ -22,6 +22,7 @@ import { QuotationReviewService } from '../src/modules/inventory/quotation-revie
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
+import { legacyId } from '../src/compat/compat-ids';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -87,12 +88,20 @@ const reviewed = async ({ paperIn = 'Sheets', paperTo = 'mumbai', ink = false, l
   await s.inT(async (ctx) => reviews().award(ctx, await by(), review.id, paper.id, [{ supplierId: paperTo === 'mumbai' ? s.t.mumbai : s.t.local }]), 'kavya');
   if (ink) await s.inT(async (ctx) => reviews().award(ctx, await by(), review.id, inkLine.id, [{ supplierId: s.t.local }]), 'kavya');
   const { poIds } = await s.inT(async (ctx) => reviews().sendForPo(ctx, await by(), review.id), 'kavya');
-  return { mr, rfq, poIds };
+  return { mr, rfq, poIds, reviewId: review.id };
+};
+/**
+ * A PO from the review cancelled, its quantity released on the review (S5c, the current app's Release to new RFQ:
+ * until then the review holds it): the MR needs it again
+ */
+const cancelReleased = async (reviewId: string, poId: string, reason: string) => {
+  await s.inT((ctx) => pos().cancel(ctx, poId, reason));
+  await s.inT(async (ctx) => reviews().dropAward(ctx, await s.who('kavya'), reviewId, { purchaseOrderId: poId, reason: 'buy it again' }), 'kavya');
 };
 /** The paper's PO (Shree Paper Mart) cancelled: MR line 1 needs its 3000 sheets again */
 const cancelledPaperPo = async (paperIn: 'Sheets' | 'Ream' = 'Sheets', localQty?: number) => {
   const made = await reviewed({ paperIn, localQty });
-  await s.inT((ctx) => pos().cancel(ctx, made.poIds[0], 'supplier cannot deliver in time'));
+  await cancelReleased(made.reviewId, made.poIds[0], 'supplier cannot deliver in time');
   return made;
 };
 
@@ -263,13 +272,39 @@ describe('a re-order after a debit note and an order increase (the current app\'
     });
     expect(await mrFigures(extra.id)).toEqual([[0, 500, 0]]);
   });
+
+  test('S5c, the current screens: shortfall-sourcing and the earlier RFQ panel of an order increase (the main MR\'s RFQ, every supplier at its rate); a job MR has none', async () => {
+    const { mr, po } = await s.sentPo('local');
+    const extra = await s.inT((ctx) => mrs().create(ctx, { mrType: 'supplementary', plantId: s.t.ahd, jobDocId: mr.jobDocId, purpose: 'Order increase: 10000 → 11000', lines: [{ itemId: s.t.paper, quantity: 500 }] }), 'ravi');
+    await s.inT((ctx) => mrs().submit(ctx, extra.id), 'ravi');
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), extra.id, [{ lineId: extra.lines[0].id, decision: 'approve' }]), 'meena');
+    await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), extra.id), 'meena');
+    await s.inT((ctx) => app.get(DocumentService).link(ctx, { fromId: mr.id, toId: extra.id, relation: 'supplemented_by' }));
+    const C = '/compat/admin/inventory/material-requisition';
+    const get = (url: string) => http().get(`${C}${url}`).set(bearer(s.t.users.nita.token));
+    expect((await get(`/${legacyId(mr.id)}/shortfall-sourcing`)).body.data).toEqual({ applies: false });
+    expect((await get(`/${legacyId(mr.id)}/earlier-rfq`)).body.data).toBeNull();
+    const sourcing = (await get(`/${legacyId(extra.id)}/shortfall-sourcing`)).body.data;
+    expect(sourcing).toMatchObject({ applies: true, kind: 'order_increase', parentMr: { _id: legacyId(mr.id), requisitionNo: mr.number }, rfq: { _id: legacyId(po.rfqId as string) } });
+    expect(sourcing.options.map((o: { supplier: { supplierName: string }; complete: boolean; enough: boolean; total: number }) => [o.supplier.supplierName, o.complete, o.enough, o.total])).toEqual([['Gujarat Board House', true, true, 4600]]);
+    const context = (await get(`/${legacyId(extra.id)}/earlier-rfq`)).body.data;
+    expect(context).toMatchObject({ applies: true, kind: 'order_increase', rfq: { rfqNumber: expect.stringMatching(/^RFQ-/), paymentTermsLabel: 'Net 30 days' } });
+    expect(context.quotes.map((q: { _id: string; supplierName: string }) => [q._id, q.supplierName])).toEqual([[sourcing.options[0].quoteId, 'Gujarat Board House']]);
+    expect(context.after.map((p: { poNumber: string; supplierName: string; lines: unknown[] }) => [p.poNumber, p.supplierName, p.lines.length])).toEqual([[po.number, 'Gujarat Board House', 2]]);
+    expect(context.review).toMatchObject({ csNumber: expect.stringMatching(/^CS-/), selectedSuppliers: ['Gujarat Board House'] });
+    // The dialog's PO from the earlier quote takes the option's quote id
+    await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
+    const relog = (await http().post('/admin/auth/login').send({ userName: 'nita', password: 'pw' })).body.accessToken;
+    const made = await http().post('/compat/admin/inventory/purchase-order/from-old-quote').set(bearer(relog)).send({ materialRequisition: legacyId(extra.id), quoteId: sourcing.options[0].quoteId });
+    expect(made.status).toBe(201);
+  });
 });
 
 describe('one PO for several MR lines from the same supplier\'s quote (owner decision 2026-10-31, as the current app\'s re-order PO)', () => {
   test('{ mrId, quoteId }: the MR\'s lines that still need buying, ONE draft PO with a line each, the quote\'s charges for all ordered; refused when the quote does not cover a line', async () => {
     // Both lines bought from Gujarat Board House on one PO, which is cancelled: the MR needs both again
-    const { mr, rfq, poIds } = await reviewed({ paperTo: 'local', ink: true });
-    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    const { mr, rfq, poIds, reviewId } = await reviewed({ paperTo: 'local', ink: true });
+    await cancelReleased(reviewId, poIds[0], 'supplier cannot deliver in time');
     expect(await mrFigures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
     const local = await quoteOf(rfq.id, s.t.local);
     const shree = await quoteOf(rfq.id, s.t.mumbai);
@@ -298,8 +333,8 @@ describe('one PO for several MR lines from the same supplier\'s quote (owner dec
   });
 
   test('{ mrLineIds, quoteId }: the lines given, of one MR or several (one plant), each for all it needs; the quote\'s free quantity shared by the lines on one quoted line; the single-line call unchanged', async () => {
-    const { mr, rfq, poIds } = await reviewed({ paperTo: 'local', ink: true });
-    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    const { mr, rfq, poIds, reviewId } = await reviewed({ paperTo: 'local', ink: true });
+    await cancelReleased(reviewId, poIds[0], 'supplier cannot deliver in time');
     const shree = await quoteOf(rfq.id, s.t.mumbai);
     const refused = async (body: object) => { const r = await fromQuote(body); return [r.status, r.body.message]; };
     expect(await refused({ mrLineId: mr.lines[0].id, mrId: mr.id, quoteId: shree.id })).toEqual([422, 'Give one MR line (mrLineId), the MR lines (mrLineIds) or the MR (mrId): only one of them']);
@@ -328,7 +363,7 @@ describe('one PO for several MR lines from the same supplier\'s quote (owner dec
     const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     for (const l of rfq.lines) await s.inT(async (ctx) => reviews().award(ctx, await s.who('kavya'), review.id, l.id, [{ supplierId: s.t.local }]), 'kavya');
     const { poIds } = await s.inT(async (ctx) => reviews().sendForPo(ctx, await s.who('kavya'), review.id), 'kavya');
-    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'price dispute'));
+    await cancelReleased(review.id, poIds[0], 'price dispute');
     const local = await quoteOf(rfq.id, s.t.local);
 
     const po = (await fromQuote({ mrLineIds: [b.lines[0].id, a.lines[0].id], quoteId: local.id })).body.data;
