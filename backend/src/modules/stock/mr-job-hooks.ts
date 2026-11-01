@@ -20,17 +20,23 @@ export interface MrJobCheck {
 /** An MR for a job was cancelled: the job's module may follow (an order increase's MR cancelled shrinks its Job Card back) */
 export interface MrJobCancelled { mrId: string; mrNumber: string; mrType: MrType; jobDocId: string; reason: string }
 
+/** What an MR list shows of its job: the job's SOBs and customers, as its module keeps them */
+export interface MrJobSummary { sobNumbers: string[]; customers: string[] }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
+type Describer = (ctx: Ctx, jobDocIds: string[]) => Promise<Map<string, MrJobSummary>>;
 
 /**
  * Where the module that owns an MR's job document takes part in the MR's steps, in the same transaction, without
  * inventory knowing that module (SAP: enhancement points). Production registers its Job Card: MRs only on an open
- * card, one main MR per card, the card's paper limit. A job document of a type nobody registered is not checked.
+ * card, one main MR per card, the card's paper limit, and what an MR list shows of the card (its SOBs and customers).
+ * A job document of a type nobody registered is not checked.
  */
 @Injectable()
 export class MrJobHooks {
   private readonly checks = new Map<string, Handler<MrJobCheck>>();
   private readonly cancels = new Map<string, Handler<MrJobCancelled>>();
+  private readonly describers = new Map<string, Describer>();
 
   /** The check for MRs whose job is a document of this type (one per type) */
   onCheck(docType: string, handler: Handler<MrJobCheck>): void {
@@ -41,6 +47,21 @@ export class MrJobHooks {
   onCancelled(docType: string, handler: Handler<MrJobCancelled>): void {
     if (this.cancels.has(docType)) throw new Error(`MR job cancel hook for ${docType} is registered twice`);
     this.cancels.set(docType, handler);
+  }
+
+  /** What MR lists show of jobs of this type (one per type): their SOBs and customers, for many jobs at once */
+  onDescribe(docType: string, describer: Describer): void {
+    if (this.describers.has(docType)) throw new Error(`MR job description for ${docType} is registered twice`);
+    this.describers.set(docType, describer);
+  }
+
+  /** The SOBs and customers of these jobs (each with its document type), by job document id; a type nobody describes: none */
+  async describe(ctx: Ctx, jobs: { id: string; docType: string }[]): Promise<Map<string, MrJobSummary>> {
+    const out = new Map<string, MrJobSummary>();
+    const byType = new Map<string, string[]>();
+    for (const j of jobs) byType.set(j.docType, [...new Set([...(byType.get(j.docType) ?? []), j.id])]);
+    for (const [type, ids] of byType) for (const [id, s] of (await this.describers.get(type)?.(ctx, ids)) ?? new Map<string, MrJobSummary>()) out.set(id, s);
+    return out;
   }
 
   async check(ctx: Ctx, docType: string, event: MrJobCheck): Promise<void> {

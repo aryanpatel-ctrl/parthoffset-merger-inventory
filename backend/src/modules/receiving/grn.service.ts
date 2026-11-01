@@ -528,4 +528,12 @@ export class GrnService {
       })),
     };
   }
+
+  /** PO line → what the PO's GRNs not yet posted (a draft or at QC) are receiving, in stock units (purchasing asks: ReceiptHooks) */
+  async openGrnQuantities(ctx: Ctx, poId: string): Promise<Map<string, number>> {
+    const res = await ctx.tx.execute<{ po_line_id: string; qty: string }>(sql`
+      select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
+      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc', 'qc_passed', 'qc_failed') group by gl.po_line_id`);
+    return new Map(res.rows.map((r) => [r.po_line_id, Number(r.qty)]));
+  }
 }

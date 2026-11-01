@@ -10,6 +10,7 @@ import { Ctx } from '../../db/db.service';
 import { documents, materialRequisitions, plants, stockAdjustments, stockCounts } from '../../db/schema';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
 import { MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
+import { MrJobHooks } from './mr-job-hooks';
 
 /** What every list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
@@ -57,6 +58,8 @@ export type MrCounts = TabCounts & { reviewTabs: { total: number; byTab: Record<
  */
 @Injectable()
 export class StockListsService {
+  constructor(private readonly jobs: MrJobHooks) {}
+
   /**
    * Material requisitions: made on (fromDate / toDate), status (the MR list's buttons), reviewStatus (the Review
    * queue's tabs), type, item, job, the requesting department, the urgency (one or several: normal, high, critical),
@@ -66,19 +69,22 @@ export class StockListsService {
     const mr = materialRequisitions;
     const { common, statusOf, tabOf, jobNo, rejectedOpen, status } = this.mrConditions(query, scope);
     const where = and(common, tabOf(query.reviewStatus), statusOf(query.status));
-    // The Job Card's SOBs and clients (its rows, as it was made)
-    const ofCard = (field: string) => sql<string[]>`array(select distinct x->>${field} from job_cards jc, jsonb_array_elements(jc.rows) x where jc.id = ${mr.jobDocId} order by 1)`;
     const rows = await ctx.tx.select({
       id: mr.id, number: documents.number, status, stage: sql<string>`case when ${status} not in ('rejected', 'closed', 'cancelled') and ${rejectedOpen} then 'partly_rejected' else ${status} end`,
       mrType: mr.mrType, companyId: mr.companyId, plantId: mr.plantId, plantName: plants.name, jobDocId: mr.jobDocId, jobNumber: jobNo,
-      sobNumbers: ofCard('sobNumber'), customers: ofCard('clientName'), items: sql<number>`(select count(*)::int from mr_lines l where l.mr_id = ${mr.id})`,
+      jobDocType: sql<string | null>`(select jd.doc_type from documents jd where jd.id = ${mr.jobDocId})`, items: sql<number>`(select count(*)::int from mr_lines l where l.mr_id = ${mr.id})`,
       purposeCategory: mr.purposeCategory, requiredBy: mr.requiredBy, remarks: mr.remarks, requestedByName: sql<string | null>`(select u.name from users u where u.id = ${mr.requestedBy})`,
       departmentId: mr.departmentId, departmentName: sql<string | null>`(select dp.name from departments dp where dp.id = ${mr.departmentId})`, urgency: mr.urgency,
       submittedAt: mr.submittedAt, createdAt: mr.createdAt, createdOn: localDayOf(mr.createdAt, mr.companyId),
     }).from(mr).innerJoin(documents, eq(documents.id, mr.id)).innerJoin(plants, eq(plants.id, mr.plantId)).where(where)
       .orderBy(desc(mr.createdAt), desc(documents.number)).limit(paging.limit).offset(paging.offset);
     const [{ n }] = await ctx.tx.select({ n: total }).from(mr).innerJoin(documents, eq(documents.id, mr.id)).where(where);
-    return paged(rows.map((x) => ({ ...x, urgencyLabel: URGENCY_LABELS[x.urgency as keyof typeof URGENCY_LABELS] ?? x.urgency })), n, paging);
+    // The job's SOBs and customers, from the job's own module (MrJobHooks: a Job Card's rows as it was made)
+    const jobs = await this.jobs.describe(ctx, rows.flatMap((x) => (x.jobDocId && x.jobDocType ? [{ id: x.jobDocId, docType: x.jobDocType }] : [])));
+    return paged(rows.map(({ jobDocType: _type, ...x }) => {
+      const job = x.jobDocId ? jobs.get(x.jobDocId) : undefined;
+      return { ...x, sobNumbers: job?.sobNumbers ?? [], customers: job?.customers ?? [], urgencyLabel: URGENCY_LABELS[x.urgency as keyof typeof URGENCY_LABELS] ?? x.urgency };
+    }), n, paging);
   }
 
   /**

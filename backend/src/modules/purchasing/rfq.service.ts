@@ -23,6 +23,7 @@ import { MrService } from '../stock/mr.service';
 import { GST_INPUT_CREDIT } from './po.service';
 import { awardOrderedSql } from './procurement-quantities.service';
 import { QuoteLinkService, SentQuoteLink } from './quote-link.service';
+import { ReceiptHooks } from './receipt-hooks';
 
 export const RFQ = 'RFQ';
 /** A supplier's quote on an RFQ (QT-{YYYY}-{####}): one document, its revisions keeping its number */
@@ -115,6 +116,7 @@ export class RfqService {
     private readonly settings: SettingsService,
     private readonly outbox: OutboxService,
     private readonly links: QuoteLinkService,
+    private readonly receipts: ReceiptHooks,
   ) {}
 
   private async today(ctx: Ctx, companyId: string) {
@@ -555,11 +557,9 @@ export class RfqService {
     const asked = await ctx.tx.select({ rfqId: rfqLines.rfqId, rfqLineId: rfqLines.id, mrLineId: rfqLines.mrLineId }).from(rfqLines)
       .innerJoin(documents, eq(documents.id, rfqLines.rfqId)).where(and(inArray(rfqLines.mrLineId, [...basisOf.keys()]), notInArray(documents.status, ['draft', 'cancelled'])));
     // A supplier whose goods for this need went back on a debit note is never offered it again (the current app)
-    const debited = await ctx.tx.execute<{ supplier_id: string }>(sql`
-      select distinct dn.supplier_id from debit_note_lines dl join debit_notes dn on dn.id = dl.debit_note_id join po_lines pl on pl.id = dl.po_line_id
-      where pl.mr_line_id in ${chain}`);
+    const debited = await this.receipts.debitedSuppliers(ctx, chain);
     return {
-      line: row.line, mr: row.mr, debited: new Set(debited.rows.map((r) => r.supplier_id)),
+      line: row.line, mr: row.mr, debited,
       sources: asked.map((a) => ({ ...a, basis: basisOf.get(a.mrLineId) as EarlierBasis })),
     };
   }

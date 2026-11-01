@@ -17,18 +17,20 @@ import { QR, QuotationReviewService } from './quotation-review.service';
 import { QuoteExtensionService } from './quote-extension.service';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
+import { ReceiptHooks } from './receipt-hooks';
 import { QT, RFQ, RfqService } from './rfq.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
 
 const SERVICES = [
   ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, QuoteExtensionService, QuotationReviewService, PoService, DirectPoService, PoProposalService,
-  EarlierQuotePoService, PurchasingListsService,
+  EarlierQuotePoService, PurchasingListsService, ReceiptHooks,
 ];
 
 /**
  * Purchasing (SAP: Purchasing; ERPNext: Buying): RFQs and the suppliers' quotes (their quote page and links), quotation
  * reviews (comparative statements), POs (from a review, direct, from an earlier quote), on stock's MRs. It tells stock
- * what is being bought for an MR (ProcurementHooks)
+ * what is being bought for an MR (ProcurementHooks); it asks receiving through its own hook (ReceiptHooks: open GRNs,
+ * debited suppliers)
  */
 @Module({
   imports: [MastersModule, StockModule],

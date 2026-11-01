@@ -32,6 +32,7 @@ import {
   NOT_SENT, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
 } from './domain/process-step-rules';
 import { linkPathOf, newSecret } from './domain/tokens';
+import { sobPrintSql } from '../sales/sob-views';
 
 export const PS = 'PS';
 export const PS_LINK_DAYS = 'process_steps.link_valid_days';
@@ -86,9 +87,9 @@ export const STEP_TABS = ['pending', 'sent', 'viewed', 'responded', 'correction_
  * foils: a side with foils; emboss: embossed, with die cut too). test/process-steps.test.ts holds the two together
  */
 const needsSql = () => {
-  const colour = (side: 'front' | 'back') => sql.raw(`exists (select 1 from jsonb_each(coalesce(b.${side}->'colors', '{}'::jsonb)) e where e.value = 'true'::jsonb)`);
-  const coatings = (side: 'front' | 'back') => sql.raw(`select jsonb_array_elements_text(coalesce(b.${side}->'coatingIds', '[]'::jsonb))`);
-  const foils = (side: 'front' | 'back') => sql.raw(`coalesce((b.${side}->>'foils')::boolean, false)`);
+  const colour = (side: 'front' | 'back') => sobPrintSql.anyColour('b', side);
+  const coatings = (side: 'front' | 'back') => sobPrintSql.coatingIds('b', side);
+  const foils = (side: 'front' | 'back') => sobPrintSql.foils('b', side);
   return sql`(case ${processSteps.kind}
     when 'printing_plate' then ${colour('front')} or ${colour('back')}
     when 'coating_plate' then exists (select 1 from process_options po where po.kind = 'coating' and po.needs_plate and po.id::text in (${coatings('front')} union all ${coatings('back')}))
@@ -123,12 +124,11 @@ const reportFields = () => {
   const extras = sql`(${ps.details}->'extras')`;
   const extraCount = sql`(case ${ps.kind} when 'printing_plate' then coalesce(jsonb_array_length(${extras}), 0) when 'coating_plate' then (select coalesce(sum((e->>'count')::int), 0) from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e) end)`;
   const colours = (side: 'front' | 'back') => {
-    const printed = sql.raw(`b.${side}`);
     return sql<string[]>`(case when ${ps.kind} = 'printing_plate' then array(select q.x from (
         select v.x, v.o from (values ('C', 1, 'c'), ('M', 2, 'm'), ('Y', 3, 'y'), ('K', 4, 'k')) v(x, o, key)
-          where exists (select 1 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${ps.sheetId} and coalesce((${printed}->'colors'->>v.key)::boolean, false))
+          where exists (select 1 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id where r.sheet_id = ${ps.sheetId} and ${sobPrintSql.colour('b', side, sql.raw('v.key'))})
         union
-        select i.name, 5 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id cross join jsonb_array_elements_text(coalesce(${printed}->'pantoneInkIds', '[]'::jsonb)) pid
+        select i.name, 5 from job_sheet_rows r join sales_order_bookings b on b.id = r.sob_id cross join ${sobPrintSql.pantoneInkIds('b', side)} pid
           join items i on i.id = pid::uuid where r.sheet_id = ${ps.sheetId}
       ) q order by q.o, q.x) else '{}'::text[] end)`;
   };

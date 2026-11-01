@@ -4,7 +4,7 @@ import { departments, tenants } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { plants, storageLocations } from './org';
-import { mrLines } from './purchasing';
+import { mrLines } from './stock-requisitions';
 
 /**
  * Stock transfers (SAP: transfer posting 311 / 343 / 551 as a document; Dynamics 365: transfer journal): goods move

@@ -16,6 +16,7 @@ import { itcEligible, landedLines } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { overdueOf, poLineStatus, poReceiptAction, stillDue, WITH_SUPPLIER } from './domain/po-receipt-rules';
+import { ReceiptHooks } from './receipt-hooks';
 
 export const PO = 'PO';
 /**
@@ -103,6 +104,7 @@ export class PoService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly settings: SettingsService,
+    private readonly receipts: ReceiptHooks,
   ) {}
 
   /**
@@ -513,10 +515,7 @@ export class PoService {
       throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}; only a partially received PO can be closed short${po.status === 'sent' ? ' (a PO that received nothing is cancelled instead)' : ''}.`, 422);
     }
     // What open GRNs (a draft or at QC) of this PO are receiving, per line, in stock units
-    const inGrns = await ctx.tx.execute<{ po_line_id: string; qty: string }>(sql`
-      select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc', 'qc_passed', 'qc_failed') group by gl.po_line_id`);
-    const open = new Map(inGrns.rows.map((r) => [r.po_line_id, Number(r.qty)]));
+    const open = await this.receipts.inOpenGrns(ctx, poId);
     const seen = new Set<string>();
     const stock = [];
     for (const c of lines) {

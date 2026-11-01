@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
@@ -176,5 +176,14 @@ export class DebitNoteService {
       remarks: h.remarks, disputeReason: h.disputeReason, disputedAt: h.disputedAt, disputedBy: h.disputedBy, cancelledAt: h.cancelledAt,
       lines,
     };
+  }
+
+  /** The suppliers whose goods for these MR lines went back on a debit note (purchasing asks: ReceiptHooks) */
+  async debitedSuppliers(ctx: Ctx, mrLineIds: string[]): Promise<Set<string>> {
+    if (!mrLineIds.length) return new Set();
+    const res = await ctx.tx.execute<{ supplier_id: string }>(sql`
+      select distinct dn.supplier_id from debit_note_lines dl join debit_notes dn on dn.id = dl.debit_note_id join po_lines pl on pl.id = dl.po_line_id
+      where pl.mr_line_id in ${mrLineIds}`);
+    return new Set(res.rows.map((r) => r.supplier_id));
   }
 }

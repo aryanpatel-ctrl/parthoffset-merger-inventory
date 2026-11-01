@@ -27,6 +27,13 @@ on a new one across that line.
 (its service) or reacts to its event. This is the rule the current app breaks most often: the SOB writes into Job
 Sheets and Job Cards directly, which caused order-flow problems 1 and 2.
 
+**Reading another module's records.** A list or a check may join the tables of the modules below it, read only (SAP:
+CDS views over other components' tables); each `db/schema` file holds one owner module's tables. A module never reads
+the tables of a module above it: it asks through a hook that module provides (`ProcurementHooks`, `ReturnHoldHooks`,
+`ReceiptHooks`, `MrJobHooks.describe`). Inside another module's JSON (a Job Card's rows, an SOB's print sides) only
+through what the owner offers, never by its keys: `sales/sob-views.ts` gives the SOB's printing as SQL for other
+modules' queries. Reports, the dashboard and notifications are read models on top and may read every module's tables.
+
 ## Orchestration between modules
 
 - **Business events through the outbox.** A document that changes state saves an event in the same transaction:

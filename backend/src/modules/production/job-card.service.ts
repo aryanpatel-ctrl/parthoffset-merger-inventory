@@ -14,7 +14,7 @@ import { Ctx } from '../../db/db.service';
 import { documents, items, jobCardIncreases, jobCards, jobCardStockChecks, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../../common/numbers';
-import { MrJobCancelled, MrJobCheck } from '../stock/mr-job-hooks';
+import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks';
 import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { idOf, optionalText } from '../../common/fields';
@@ -444,6 +444,17 @@ export class JobCardService {
           : !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
             : `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)`,
     };
+  }
+
+  /** What MR lists show of these cards (stock's MrJobHooks): their SOBs and customers, from their rows as made */
+  async describeForMrs(ctx: Ctx, ids: string[]): Promise<Map<string, MrJobSummary>> {
+    if (!ids.length) return new Map();
+    const res = await ctx.tx.execute<{ id: string; sob_numbers: string[]; customers: string[] }>(sql`
+      select jc.id,
+        array(select distinct x->>'sobNumber' from jsonb_array_elements(jc.rows) x order by 1) as sob_numbers,
+        array(select distinct x->>'clientName' from jsonb_array_elements(jc.rows) x order by 1) as customers
+      from job_cards jc where jc.id in ${ids}`);
+    return new Map(res.rows.map((r) => [r.id, { sobNumbers: r.sob_numbers, customers: r.customers }]));
   }
 
   /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */

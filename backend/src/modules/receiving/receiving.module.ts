@@ -5,6 +5,7 @@ import { defineLifecycle } from '../../core/documents/lifecycle';
 import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
 import { PurchasingModule } from '../purchasing/purchasing.module';
+import { ReceiptHooks } from '../purchasing/receipt-hooks';
 import { ReturnHoldHooks } from '../stock/return-hold-hooks';
 import { StockModule } from '../stock/stock.module';
 import { CHARGES_GST, DebitNoteService, DN } from './debit-note.service';
@@ -19,7 +20,8 @@ const SERVICES = [GateEntryService, GrnService, PurchaseReturnService, DebitNote
 /**
  * Receiving and quality (SAP: goods receipt and QM's inspection lot 01; ERPNext: Purchase Receipt and Quality
  * Inspection): gate entries, GRNs and their QC, purchase returns of what QC rejected, debit notes, on purchasing's POs.
- * It tells stock what of a blocked lot its returns hold (ReturnHoldHooks)
+ * It tells stock what of a blocked lot its returns hold (ReturnHoldHooks), and purchasing what its open GRNs receive and
+ * whose goods went back on a debit note (ReceiptHooks)
  */
 @Module({
   imports: [MastersModule, StockModule, PurchasingModule],
@@ -33,10 +35,14 @@ export class ReceivingModule implements OnModuleInit {
     private readonly settings: SettingsService,
     private readonly holds: ReturnHoldHooks,
     private readonly returns: PurchaseReturnService,
+    private readonly receipts: ReceiptHooks,
+    private readonly grns: GrnService,
+    private readonly debitNotes: DebitNoteService,
   ) {}
 
   onModuleInit(): void {
     this.holds.provide((ctx, lot) => this.returns.heldIn(ctx, lot));
+    this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids) });
     // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
     this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: BATCH_REQUIRED, label: "Every receipt names the supplier's batch / lot number", schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });

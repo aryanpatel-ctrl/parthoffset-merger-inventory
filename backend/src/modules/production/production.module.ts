@@ -84,5 +84,6 @@ export class ProductionModule implements OnModuleInit {
     this.orderFlow.onSobChanged((ctx, e) => this.cards.followSob(ctx, e));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
+    this.mrHooks.onDescribe(JC, (ctx, ids) => this.cards.describeForMrs(ctx, ids));
   }
 }

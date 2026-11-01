@@ -6,6 +6,7 @@ export * from './documents';
 export * from './integration';
 export * from './masters';
 export * from './stock';
+export * from './stock-requisitions';
 export * from './purchasing';
 export * from './receiving';
 export * from './order-masters';
