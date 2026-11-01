@@ -136,9 +136,9 @@ move, and the list is shown to the owner before it is applied.
 - Products keep their code (P#####<CAT>, the counter after the highest P / PO number); category and client required,
   GSM 1–999, rate ≥ 0 with 2 decimals, size L x B (x H) respelled "125 x 60 x 70"; two active products of one name,
   category and client stop (products.unique).
-- Machines: code = the machine identifier; plate size and gripper in mm. Fields the platform has no column for (speed,
-  operators, make-ready, change-over, cost per hour, sheet sizes) are kept on the machine's first change document and
-  listed.
+- Machines: code = the machine identifier; plate size and gripper in mm. The fields the platform's machine master has
+  no column for (speed, operators, make-ready, change-over, cost per hour, sheet sizes) are kept as they were in the
+  machine's extra details (`machines.extra_details`, shown read-only; lead decision 2026-11-01: nothing is lost).
 - Tools (offset dies, emboss and foils blocks) are for the product and design number of the orders on the Job Sheet of
   their Job Card No, when there is one; otherwise the move stops (tools.for), the owner says what it is for.
 
@@ -158,9 +158,13 @@ move, and the list is shown to the owner before it is applied.
   way round, the mill to break a tie, exactly one Paper master, else a stop); an empty paper cut is 1, an empty wastage
   0; sheet quantities and paper sheets are kept as they were (where the platform's formula differs, listed).
 - An SOB's binding and pesting (text) and laminations are found by name among the moved masters (none or several:
-  stop). ArtWork versions and decisions are not moved as versions (a decision belongs to a link the current app does
-  not keep); each ArtWork keeps its status and current version (listed). A pending quantity "Set to 0" on a Job Sheet
-  stops the move until it is carried (orderflow.pending_closures).
+  stop). ArtWork and quotation review versions: only the current version moves (lead decision 2026-11-01); the
+  current app's database stays read-only for the earlier ones' history. A pending quantity "Set to 0" on the Pending
+  Qty report is carried as the platform's pending closure (the figures it was closed on: the order's or batch's
+  quantity, the pending it closed, the reason, who and when), so those orders don't show up as open again
+  (orderflow.pending_closures, lead decision 2026-11-01).
+- Job Sheets keep the Job Card No the factory knows as their number (lead decision 2026-11-01); the number range
+  continues after the highest number in the platform's own pattern.
 
 ### Process steps (process_steps.*)
 
@@ -170,8 +174,9 @@ move, and the list is shown to the owner before it is applied.
 - Status from the kind's own status and the plate status (complete / done → done, a die drawing approved → approved;
   sent / viewed / vendor response → sent / viewed / responded; the designer's Need Corrections / Rejected on a die
   drawing → correction_required / rejected; foils / emboss drafts → draft); deleted or cancelled → cancelled with its
-  reason; any other value, two open steps of one kind for one sheet (and ArtWork), a repeat die drawing (its die is not
-  named) or an extra plate without a reason stops.
+  reason; any other value, two open steps of one kind for one sheet (and ArtWork) or an extra plate without a reason
+  stops. A repeat die drawing (the die it reuses is not named) moves as auto and is listed under "Review after the
+  move" (lead decision 2026-11-01).
 - The vendor is its Vendor's supplier (suppliers.vendors); a designer named by id must be a moved user, by name the one
   user of that name (else none, listed); the machine by name or identifier (none: listed). Each send in the log is a
   round (with its file); every log line and emailed answer is in the step's change log. The current app's tracking links
@@ -202,9 +207,12 @@ PO → GRN, GRN → purchase return, return → debit note and its re-order MR, 
 | Quote | received, selected, rejected, expired, pending → current; deleted → removed |
 | Quotation review | pending_review, selected → pending (sent_for_po when it had been sent for PO and was reopened after its PO was cancelled: the platform gives the need back to the MR); sent_for_po; returned → sent_back; cancelled |
 | PO | draft, pending_approval, approved → draft (no PO approval on the platform); sent_to_vendor, acknowledged → sent; partially_received, received, closed, cancelled: the same; supplier_rejected stops |
-| GRN | draft; pending_qc → sent_to_qc; posted → qc_done; cancelled; qc_passed / qc_failed (QC done, not posted) stop: post or cancel it in the current app first |
+| GRN | draft; pending_qc → sent_to_qc; qc_passed, qc_failed (QC recorded, not posted yet) → the same, their goods in quality stock at the move; posted → qc_done; cancelled |
 | Purchase return | draft, submitted → draft; sent_to_vendor, acknowledged → sent; replacement_pending, replacement_received → replacement_pending; debit_note_raised, credit_received → debit_note_raised; closed, cancelled → closed; finished (closedAt) → closed |
-| Debit note | draft, sent, accepted, partially_settled, disputed → raised (listed); settled |
+| Debit note | draft, sent, accepted, partially_settled → raised (a partial settlement listed); disputed → disputed (its reason, who, when); settled; cancelled |
+| Gate entry | open, received, returned (sent back at the gate, with its reason), cancelled: the same |
+| Stock transfer | draft, submitted, cancelled: the same; purpose putaway / transfer / release from quarantine / scrap |
+| Material issue slip | draft, issued, partially_returned, returned, cancelled: the same |
 | Stock adjustment | draft, pending_approval, approved, rejected, posted, cancelled: the same |
 | Stock count | draft, in_progress, pending_review, completed, cancelled: the same |
 
@@ -239,6 +247,43 @@ PO → GRN, GRN → purchase return, return → debit note and its re-order MR, 
 - **Postings already made (stock.history).** The stock movements the current app posted are in the opening stock; a
   moved document that posted keeps a material document of that posting without lines (its transaction ids), and a
   posted adjustment names no posting, so the platform never reverses what it did not post (cancel: adjust again).
+
+### Round 2 (lead decisions 2026-11-01: the platform's S3, S5a, S5b)
+
+- **Deleted drafts (mr.deleted, po.deleted).** An MR or PO the current app deleted while a draft stays a draft on the
+  platform with its deletion flag (who and when); any other deleted document is cancelled as before. A stock transfer or
+  issue slip deleted as a draft likewise.
+- **Amendments (move.amended).** A document the current app made with Amend (its `amendedFrom`: MR, PO, GRN, issue slip)
+  is linked from the one it amends in the flow (amended_as).
+- **MR lines one stage back (mr.lines).** A line sent back to Review (decision pending again) or whose Send for RFQ was
+  taken back (approved, not sent) moves as it stands now.
+- **PO versions (po.versions).** Each earlier revision the current app kept (its snapshot when it was replaced) is a
+  version sent, then the PO as it stands is its current version (revision n); the revision's reason kept. Short closes
+  are the lines' closed short quantities (as before).
+- **GRNs (grn.qc_recorded, grn.gate).** A GRN whose QC is recorded but not posted (the current app's QC passed / failed)
+  keeps that status: its goods are posted into quality stock at the move, as for a GRN waiting for QC, so the platform's
+  Post to stock moves them on; its QC is the inspection, not yet posted. A GRN names its gate entry.
+- **Gate entries (gate_entry.*).** Each one with its PO and supplier (the name kept when it has none), the lorry and
+  challan details, its lines (PO lines or typed items) at their challan quantities, the GRN that took it; sent back with
+  its reason.
+- **Stock transfers and issue slips (transfer.*, issue.*).** Kept with their lines in stock units (the stock row each
+  moved from: its location and batch; quarantine stock blocked). A submitted transfer, an issued slip and each return
+  keep a material document without lines (their stock is in the opening stock); an issue slip names its MR line (a slip
+  without one stops), the lots it was issued from (the current app's allocations) and its returns (to stock or to
+  quarantine, with the reason). Cancelling one of them on the platform is refused (nothing to reverse): post the
+  correction instead.
+- **Debit note disputes (debit_note.dispute).** A disputed debit note is disputed on the platform, with its reason.
+- **Settings (settings.receiving, settings.adjustment_threshold).** The current app's over_receipt_tolerance_percent and
+  require_batch_number become receiving.over_receipt_percent and receiving.batch_required; its stock adjustment
+  approval threshold (adjustment_approval_threshold, 10,000 when not set) becomes the approval rules of stock
+  adjustments: up to the threshold approved on submit, above it one approval (stockAdjustment_approve).
+- **Job Card stock checks (jobcards.stock_check).** A Job Card the current app checked (stock_available / stock_shortfall)
+  keeps that check, recorded by hand (who, when, the remark, the short items it named), the platform's figures being
+  live.
+- **Not moved:** files staged for a record not yet saved (the platform's staged uploads); quote and process-step links.
+- **The ledger (stock.history).** The platform refuses to reverse the opening stock (correct a lot with a stock
+  adjustment) or any posting moved without lines (post the correction), so a moved document is never "reversed" into
+  wrong stock.
 
 ### Stock and numbers
 

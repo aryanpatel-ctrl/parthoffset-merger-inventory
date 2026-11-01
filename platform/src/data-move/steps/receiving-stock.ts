@@ -216,4 +216,32 @@ const stockChecksStep: Step = {
   },
 };
 
-export { settingsStep, gateStep, stockDocumentsStep, stockChecksStep };
+/** Orders the moved dispatches deliver in full (every batch, for an order in batches): what the platform closes */
+export const FULLY_DISPATCHED = `
+  with sent as (select l.order_id, l.batch_id, sum(l.quantity) as qty from dispatch_lines l join documents dd on dd.id = l.dispatch_id where dd.status <> 'cancelled' group by 1, 2)
+  select o.id from orders_received o join documents d on d.id = o.id
+  where d.status in ('complete', 'closed') and (
+    (not exists (select 1 from order_batches b where b.order_id = o.id) and coalesce((select sum(qty) from sent where sent.order_id = o.id), 0) >= o.quantity)
+    or (exists (select 1 from order_batches b where b.order_id = o.id) and not exists (select 1 from order_batches b where b.order_id = o.id
+      and coalesce((select sum(qty) from sent where sent.order_id = o.id and sent.batch_id = b.id), 0) < b.quantity)))`;
+
+/** C (lead, 2026-11-01): an order the current app dispatched in full is closed, as the platform's dispatch closes it */
+const ordersClosedStep: Step = {
+  type: 'orders-closed',
+  label: 'Orders dispatched in full: closed',
+  plan: (m) => {
+    const b = m.builder('orders-closed', 'Orders dispatched in full: closed');
+    b.run('orders dispatched in full: closed, with their change document', async (tx, tenantId) => {
+      const res = await tx.execute(sql.raw(`select id from (${FULLY_DISPATCHED}) x where id in (select id from documents where status = 'complete')`));
+      for (const r of res.rows as { id: string }[]) {
+        await tx.execute(sql`update documents set status = 'closed', updated_at = now() where id = ${r.id} and status = 'complete'`);
+        await tx.execute(sql`insert into change_log (id, tenant_id, doc_type, doc_id, action, changes, reason, user_id, at)
+          values (${m.id('orders.closed', r.id)}, ${tenantId}, 'OR', ${r.id}, 'transition', ${JSON.stringify([{ field: 'status', from: 'complete', to: 'closed' }])}::jsonb,
+            'Dispatched in full in the current app: closed at the move', null, ${m.cfg.goLive}) on conflict (id) do nothing`);
+      }
+    });
+    return b.build();
+  },
+};
+
+export { settingsStep, gateStep, stockDocumentsStep, stockChecksStep, ordersClosedStep };

@@ -7,7 +7,7 @@ import { processStepsSteps } from './process-steps';
 import { inventorySteps } from './inventory';
 import { stockSteps, numberingSteps } from './stock';
 import { dispatchSteps } from './dispatch';
-import { gateStep, settingsStep, stockChecksStep, stockDocumentsStep } from './receiving-stock';
+import { gateStep, ordersClosedStep, settingsStep, stockChecksStep, stockDocumentsStep } from './receiving-stock';
 
 // Gate entries before the GRNs that name them; transfers and issue slips after the documents they come from
 const inventory = inventorySteps.flatMap((s) => (s.type === 'receiving' ? [gateStep, s] : s.type === 'adjustments' ? [s, stockDocumentsStep] : [s]));
@@ -19,7 +19,7 @@ const inventory = inventorySteps.flatMap((s) => (s.type === 'receiving' ? [gateS
 export const STEPS: Step[] = [
   orgStep, peopleStep, settingsStep, itemsStep, suppliersStep,
   ...orderMastersSteps, ...orderFlowSteps, stockChecksStep, ...processStepsSteps,
-  ...inventory, ...stockSteps, ...dispatchSteps,
+  ...inventory, ...stockSteps, ...dispatchSteps, ordersClosedStep,
   ...numberingSteps,
 ];
 
