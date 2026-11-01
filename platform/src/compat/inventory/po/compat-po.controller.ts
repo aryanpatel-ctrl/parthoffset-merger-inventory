@@ -441,20 +441,26 @@ export class CompatPoController {
     });
   }
 
-  /** The PO's PDF; ?version: the platform keeps no revisions, so only the current version (0) */
+  /** The PO's PDF; ?version=<revision>: an earlier version as it was sent (po_versions, S5c), the current one as it is now */
   @Get(':id/pdf')
   @RequirePermission('purchaseOrder_read')
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Query('version') version: string | undefined, @Res() res: Response) {
     const file = await read(this.db, who, async (ctx) => {
       const po = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      let revision: number | null = null;
       if (version !== undefined && version !== '') {
         if (!Number.isInteger(Number(version))) throw new CompatError(400, 'version must be a revision number');
-        if (Number(version) !== 0) throw new CompatError(404, `${po.number || 'This PO'} has no version ${Number(version)}`);
+        revision = Number(version);
       }
-      return { ...(await this.pdfs.po(ctx, po.id)), number: po.number };
+      try {
+        return await this.pdfs.po(ctx, po.id, revision);
+      } catch (e) {
+        if (e instanceof DomainError) throw new CompatError(e.httpStatus, e.message);
+        throw e;
+      }
     });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${file.number ? `${file.number}.pdf` : file.fileName}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
     res.send(file.content);
   }
 

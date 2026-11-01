@@ -5,6 +5,7 @@ import { ok } from '../../common/http';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
+import { DomainError } from '../../core/domain-error';
 import { Auth, Public, RequirePermission, RightInService } from '../../modules/auth/auth.guard';
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PoService } from '../../modules/inventory/po.service';
@@ -110,13 +111,15 @@ export class MessagesController {
     return ok(out.queued ? `Reminder queued for ${out.queued} supplier${out.queued === 1 ? '' : 's'}` : 'No reminder sent', out);
   }
 
+  /** The PO's PDF; ?revision: an earlier version exactly as it was sent (its po_versions copy) */
   @Get('purchase-orders/:id/pdf')
   @RequirePermission('purchaseOrder_read')
-  async poPdf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+  async poPdf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query('revision') revision: string | undefined, @Res() res: Response) {
+    if (revision !== undefined && revision !== '' && !/^\d{1,4}$/.test(revision)) throw new DomainError('revision is a revision number (0 the PO as first sent)', 422);
     sendPdf(res, await this.run(who, async (ctx) => {
       const po = await this.pos.get(ctx, id);
       assertCan(who, 'purchaseOrder_read', { companyId: po.companyId, plantId: po.plantId }, `see ${po.label}`);
-      return this.pdfs.po(ctx, id);
+      return this.pdfs.po(ctx, id, revision === undefined || revision === '' ? null : Number(revision));
     }));
   }
 

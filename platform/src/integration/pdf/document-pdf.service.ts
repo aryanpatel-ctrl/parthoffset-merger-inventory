@@ -47,18 +47,43 @@ export class DocumentPdfService {
     return new Map((await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, list))).map((d) => [d.id, d.number]));
   }
 
-  async po(ctx: Ctx, poId: string): Promise<PdfFile> {
+  /**
+   * The PO's PDF; `revision` (S5c, the current app's ?version=): an earlier version exactly as it was sent, from its
+   * po_versions copy (lines, rates, terms, charges, amounts and the supplier as sent); the current revision, or none,
+   * is the PO as it is now. A revision never sent: 404
+   */
+  async po(ctx: Ctx, poId: string, revision?: number | null): Promise<PdfFile> {
     const po = await this.pos.get(ctx, poId);
     const doc = await this.docs.get(ctx, poId);
+    let version: { revision: number; sentAt: Date; head: Record<string, unknown>; lines: Record<string, unknown>[] } | null = null;
+    if (revision !== undefined && revision !== null && revision !== po.revision) {
+      const kept = (await this.pos.versions(ctx, poId)).find((v) => v.revision === revision);
+      if (!kept) throw new DomainError(`${po.number || 'This PO'} has no version ${revision}`, 404);
+      version = { revision: kept.revision, sentAt: kept.sentAt, head: kept.head as Record<string, unknown>, lines: kept.lines as Record<string, unknown>[] };
+    }
     const draft = po.status === 'draft';
     const profile = await this.profiles.of(ctx, po.companyId, draft ? null : po.companySnapshot);
+    const head = version?.head;
     let supplier: Party;
-    if (po.supplierSnapshot) supplier = partyOf(po.supplierSnapshot);
+    const snapshot = (head?.supplierSnapshot as Record<string, unknown> | null | undefined) ?? po.supplierSnapshot;
+    if (snapshot) supplier = partyOf(snapshot as Record<string, unknown>);
     else {
       const [m] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, po.supplierId));
       supplier = partyOf(m as unknown as Record<string, unknown>);
     }
-    const live = po.lines.filter((l) => l.status !== 'cancelled' || po.status === 'cancelled');
+    const n = (v: unknown, fallback: number) => (v === undefined || v === null ? fallback : Number(v));
+    // The lines as sent then (each keeps its line id), else the PO's own (a cancelled line only on a cancelled PO)
+    const live = version
+      ? version.lines.map((l) => {
+        const now = po.lines.find((x) => x.id === l.lineId);
+        return { itemId: String(l.itemId), mrLineId: now?.mrLineId ?? null, itemName: String(l.itemName ?? now?.itemName ?? ''), quantity: Number(l.quantity), uom: String(l.uom),
+          rate: Number(l.rate), discountPercent: Number(l.discountPercent ?? 0), gstPercent: Number(l.gstPercent), taxableAmount: Number(l.taxableAmount) };
+      })
+      : po.lines.filter((l) => l.status !== 'cancelled' || po.status === 'cancelled');
+    const charges = {
+      discountPercent: n(head?.discountPercent, po.discountPercent), freightCharges: n(head?.freightCharges, po.freightCharges),
+      packingCharges: n(head?.packingCharges, po.packingCharges), otherCharges: n(head?.otherCharges, po.otherCharges),
+    };
     // The HSN each line's MR line kept when it was made (else the item's)
     const mrLineIds = live.map((l) => l.mrLineId).filter(Boolean) as string[];
     const mrRows = mrLineIds.length ? await ctx.tx.select({ id: mrLines.id, mrId: mrLines.mrId, hsn: mrLines.hsnCode }).from(mrLines).where(inArray(mrLines.id, mrLineIds)) : [];
@@ -69,12 +94,15 @@ export class DocumentPdfService {
     const numbers = await this.numbersOf(ctx, [...mrRows.map((m) => m.mrId), po.rfqId, ...quoteDocs.map((q) => q.docId)]);
     const money = calculateDocument({
       items: live.map((l) => ({ quantity: l.quantity, rate: l.rate, discountPercent: l.discountPercent, gstPercent: l.gstPercent })),
-      discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, isInterState: po.isInterState,
+      ...charges, isInterState: po.isInterState,
     });
+    const number = (head?.number as string | null | undefined) ?? po.number;
     const content = await poPdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
-      number: po.number, draft, date: po.sentAt ?? doc.createdAt, supplier,
-      deliveryDate: po.deliveryDate, paymentTermsLabel: termsLabel(po.paymentTerms), modeOfTransport: po.modeOfTransport,
+      number, draft, date: version?.sentAt ?? po.sentAt ?? doc.createdAt, supplier,
+      deliveryDate: version ? (head?.deliveryDate as string | null) ?? null : po.deliveryDate,
+      paymentTermsLabel: termsLabel(version ? (head?.paymentTerms as string | null) ?? po.paymentTerms : po.paymentTerms),
+      modeOfTransport: version ? (head?.modeOfTransport as string | null) ?? null : po.modeOfTransport,
       requisitions: [...new Set(mrRows.map((m) => numbers.get(m.mrId)).filter(Boolean) as string[])], rfqNumber: po.rfqId ? numbers.get(po.rfqId) ?? null : null,
       // Awarded on a review, or bought from an earlier quote (its number as the PO keeps it)
       quoteNumbers: po.sourceRef && po.source === 'old_quote' ? [po.sourceRef] : quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
@@ -82,12 +110,14 @@ export class DocumentPdfService {
         itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
         quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount,
       })),
-      // What it was ordered at (the PO's own amounts); subtotal and discount follow from its lines
-      subtotal: money.subtotal, discountAmount: money.discountAmount, taxableAmount: po.taxableAmount, cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount,
-      isInterState: po.isInterState, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, totalAmount: po.totalAmount,
-      remarks: po.remarks, onHold: po.onHold, cancelled: po.status === 'cancelled',
+      // What it was ordered at (the PO's own amounts, or the version's as sent); subtotal and discount follow from its lines
+      subtotal: money.subtotal, discountAmount: money.discountAmount,
+      taxableAmount: n(head?.taxableAmount, po.taxableAmount), cgstAmount: n(head?.cgstAmount, po.cgstAmount), sgstAmount: n(head?.sgstAmount, po.sgstAmount), igstAmount: n(head?.igstAmount, po.igstAmount),
+      isInterState: po.isInterState, ...charges, totalAmount: n(head?.totalAmount, po.totalAmount),
+      remarks: version ? (head?.remarks as string | null) ?? null : po.remarks, onHold: version ? false : po.onHold, cancelled: !version && po.status === 'cancelled',
     });
-    return { fileName: fileNameOf(po.number ?? 'Draft-PO'), content };
+    const shown = version?.revision ?? po.revision;
+    return { fileName: fileNameOf(`${number ?? 'Draft-PO'}${number && shown ? `-R${shown}` : ''}`), content };
   }
 
   /** The RFQ as asked (for one invited supplier when given: its VENDOR box) */
