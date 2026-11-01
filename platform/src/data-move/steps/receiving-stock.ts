@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { approvalRules, gateEntries, gateEntryLines, jobCardStockChecks, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
+import { approvalRules, changeLog, gateEntries, gateEntryLines, jobCardStockChecks, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
 import { BATCH_REQUIRED, OVER_RECEIPT_PERCENT } from '../../modules/inventory/grn.service';
 import { Doc, dateOf, dec, localDay, num, optNum, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
@@ -245,3 +245,51 @@ const ordersClosedStep: Step = {
 };
 
 export { settingsStep, gateStep, stockDocumentsStep, stockChecksStep, ordersClosedStep };
+
+/** The current app's audit log models → the moved record's collection and the platform's change-document type */
+export const AUDIT_MODELS: Record<string, [string, string]> = {
+  MaterialRequisition: ['materialrequisitions', 'MR'], VendorRFQ: ['vendorrfqs', 'RFQ'], VendorQuote: ['vendorquotes', 'QT'], QuotationReview: ['quotationreviews', 'QR'],
+  PurchaseOrder: ['purchaseorders', 'PO'], GRN: ['grns', 'GRN'], PurchaseReturn: ['purchasereturns', 'PRET'], DebitNote: ['debitnotes', 'DN'], StockAdjustment: ['stockadjustments', 'ADJ'],
+  InventoryAudit: ['inventoryaudits', 'AUD'], GateEntry: ['gateentries', 'GATE'], StockTransfer: ['stocktransfers', 'TRF'], MaterialIssue: ['materialissues', 'MI'],
+  OrderReceived: ['orderreceiveds', 'OR'], SalesOrderBooking: ['salesorderbookings', 'SOB'], ArtWork: ['artworks', 'AW'], JobSheetPreparation: ['jobsheetpreparations', 'JS'],
+  JobCardGenerate: ['jobcardgenerates', 'JC'], Dispatch: ['dispatches', 'DSP'], PrintingPlate: ['printingplates', 'PS'], CoatingPlate: ['coatingplates', 'PS'], DieDrawing: ['diedrawings', 'PS'],
+  Foils: ['foils', 'PS'], Emboss: ['embosses', 'PS'], Supplier: ['suppliers', 'SUPPLIER'], Paper: ['paper', 'ITEM'], InkAndChemical: ['inkandchemicals', 'ITEM'], Client: ['clients', 'CLIENT'],
+  Product: ['products', 'PRODUCT'], Category: ['categories', 'CATEGORY'], PaperType: ['papertypes', 'PAPER_TYPE'], OrderMode: ['ordermodes', 'ORDER_MODE'], Machine: ['machines', 'MACHINE'],
+  User: ['users', 'USER'], Role: ['roles', 'ROLE'], Department: ['departments', 'DEPARTMENT'], Designation: ['designations', 'DESIGNATION'],
+  Coating: ['coatings', 'PROCESS_OPTION'], Lamination: ['laminations', 'PROCESS_OPTION'], Binding: ['bindings', 'PROCESS_OPTION'], Pesting: ['pestings', 'PROCESS_OPTION'],
+  OffsetDie: ['offsetdies', 'TOOL'], EmbossBlock: ['embossblocks', 'TOOL'], FoilsBlock: ['foilsblocks', 'TOOL'],
+};
+const AUDIT_ACTIONS: Record<string, string> = { CREATE: 'create', UPDATE: 'update', DELETE: 'delete', CANCEL: 'cancel' };
+const shown = (v: unknown) => { if (v === undefined || v === null) return null; const s = typeof v === 'object' ? JSON.stringify(v) : v; return typeof s === 'string' && s.length > 500 ? `${s.slice(0, 500)}…` : s; };
+
+/** C (lead, 2026-11-01): the current app's audit log as change documents of the moved records, with their old values */
+const auditHistoryStep: Step = {
+  type: 'history',
+  label: 'The current app\'s audit log, as change documents with their old values',
+  plan: (m) => {
+    const b = m.builder('history', 'The current app\'s audit log, as change documents with their old values');
+    const rows: Record<string, unknown>[] = [];
+    const skipped = new Map<string, number>();
+    for (const log of m.src.all('auditlogs')) {
+      b.read += 1;
+      const model = AUDIT_MODELS[String(log.moduleName)];
+      const action = AUDIT_ACTIONS[String(log.action)];
+      const src = model && log.documentId ? m.src.byId(model[0], log.documentId) : undefined;
+      if (!model || !action || !src) { skipped.set(String(log.moduleName), (skipped.get(String(log.moduleName)) ?? 0) + 1); continue; }
+      const prev = (log.previousData ?? {}) as Doc; const next = (log.newData ?? {}) as Doc;
+      const fields: string[] = (log.changedFields ?? []).length ? log.changedFields : action === 'update' ? [...new Set([...Object.keys(prev), ...Object.keys(next)])].filter((k) => JSON.stringify(prev[k]) !== JSON.stringify(next[k])) : [];
+      const user = log.userId && m.src.byId('users', log.userId) ? m.id('users', log.userId) : null;
+      rows.push({
+        id: m.id('auditlogs', log._id), tenantId: m.tenantId, docType: model[1], docId: m.id(model[0], src._id), action,
+        changes: fields.slice(0, 60).map((field) => ({ field, from: shown(prev[field]), to: shown(next[field]) })),
+        reason: `The current app's audit log (${log.action} ${log.moduleName}${log.userName ? ` by ${log.userName}` : ''})${text(log.reason) ? `: ${text(log.reason)}` : ''}`,
+        userId: user, at: dateOf(log.createdAt) ?? m.cfg.goLive,
+      });
+    }
+    b.rows(changeLog, rows);
+    if (skipped.size) b.note(`Audit log entries of records not moved (or of models the move does not carry), kept in the current app's read-only database: ${[...skipped].map(([k, n]) => `${k} ${n}`).join(', ')}`);
+    return b.build();
+  },
+};
+
+export { auditHistoryStep };

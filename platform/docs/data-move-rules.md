@@ -280,6 +280,13 @@ PO → GRN, GRN → purchase return, return → debit note and its re-order MR, 
 - **Job Card stock checks (jobcards.stock_check).** A Job Card the current app checked (stock_available / stock_shortfall)
   keeps that check, recorded by hand (who, when, the remark, the short items it named), the platform's figures being
   live.
+- **Orders dispatched in full (orderflow.closed).** An order the moved dispatches (not cancelled) deliver in full (each
+  batch in full, for an order in batches) is closed at the move, as the platform's dispatch closes it, with its change
+  document ("Dispatched in full in the current app"); it opens again by the platform's Reopen for dispatch.
+- **History (move.history).** The current app's audit log entries of every moved record become that record's change
+  documents (when, who, the action, each changed field with its old and new value, the reason), after its move's own
+  first change document; entries of records or models the move does not carry stay in the current app's read-only
+  database (listed with their counts).
 - **Not moved:** files staged for a record not yet saved (the platform's staged uploads); quote and process-step links.
 - **The ledger (stock.history).** The platform refuses to reverse the opening stock (correct a lot with a stock
   adjustment) or any posting moved without lines (post the correction), so a moved document is never "reversed" into

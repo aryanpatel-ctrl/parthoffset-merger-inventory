@@ -2,7 +2,7 @@ import { Doc, num, round, text } from './core';
 import { isDeleted } from './context';
 import type { Check, CheckCtx } from './reconcile';
 import { deletedDraft } from './steps/inventory';
-import { adjustmentThreshold, GATE_STATUS, ISSUE_STATUS, TRANSFER_STATUS } from './steps/receiving-stock';
+import { adjustmentThreshold, AUDIT_MODELS, GATE_STATUS, ISSUE_STATUS, TRANSFER_STATUS } from './steps/receiving-stock';
 
 /**
  * Round 2's checks (the platform's S3 / S5a / S5b documents): gate entries, stock transfers, material issue slips
@@ -29,6 +29,18 @@ const documentsOf = async (c: CheckCtx, docType: string, coll: string, numberFie
 const status = (map: Record<string, string>, field: string) => (d: Doc) => (deletedDraft(d, field) ? 'draft' : isDeleted(d) ? 'cancelled' : map[d[field]]);
 
 export const round2Checks: Check[] = [
+  {
+    name: "history: the current app's audit log of every moved record, with its old values",
+    run: async (c) => {
+      const got = new Set((await c.q(`select id from change_log where reason like 'The current app''s audit log%'`)).map((r) => r.id));
+      const want = c.src.all('auditlogs').filter((log) => {
+        const model = AUDIT_MODELS[String(log.moduleName)];
+        return model && log.documentId && c.src.byId(model[0], log.documentId) && ['CREATE', 'UPDATE', 'DELETE', 'CANCEL'].includes(String(log.action));
+      });
+      for (const log of want) { c.compared(); if (!got.has(c.id('auditlogs', log._id))) c.diff(`Audit log ${log._id} (${log.action} ${log.moduleName})`, 'carried', 'missing'); }
+      if (got.size !== want.length) c.diff('audit log entries carried', want.length, got.size);
+    },
+  },
   {
     name: 'process steps: repeat die drawings to review',
     run: async (c) => {
