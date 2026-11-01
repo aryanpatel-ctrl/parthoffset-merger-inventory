@@ -1,0 +1,203 @@
+import { Module, OnModuleInit } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { ALL, can } from '../../core/authz/authz';
+import { DocumentTypeRegistry } from '../../core/documents/document-types';
+import { defineLifecycle } from '../../core/documents/lifecycle';
+import { SettingsService } from '../../core/settings/settings.service';
+import { MastersModule } from '../masters/masters.module';
+import { StockBatchController } from './batch.controller';
+import { BatchQualityService } from './batch-quality.service';
+import { BATCH, BatchService } from './batch.service';
+import { MaterialIssueService, MI } from './material-issue.service';
+import { MrJobHooks } from './mr-job-hooks';
+import { MrController } from './mr.controller';
+import { MR, MrService, PURPOSE_REQUIRED } from './mr.service';
+import { ProcurementHooks } from './procurement-hooks';
+import { ProjectedStockService } from './projected-stock.service';
+import { ReorderController } from './reorder.controller';
+import { REORDER_RULE, ReorderService, STOCK_READ } from './reorder.service';
+import { ReservationService } from './reservation.service';
+import { ReturnHoldHooks } from './return-hold-hooks';
+import { StockAdjustmentController } from './stock-adjustment.controller';
+import { ADJ, STOCK_ADJUSTMENT_APPROVE, StockAdjustmentService } from './stock-adjustment.service';
+import { StockCountController } from './stock-count.controller';
+import { AUD, StockCountService } from './stock-count.service';
+import { MaterialIssueController, StockTransferController } from './stock-documents.controller';
+import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
+import { StockListsService } from './stock-lists.service';
+import { StockTransferService, TRF } from './stock-transfer.service';
+import { StockController } from './stock.controller';
+
+const SERVICES = [
+  StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
+  MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks,
+];
+
+/**
+ * Stock (SAP: Inventory Management; ERPNext: Stock): the stock ledger (material documents, balances, valuation),
+ * reservations, batches (expiry, retests), transfers, adjustments and counts, the material requisitions and their issue
+ * slips, projected stock and reorder levels (the low-stock list). The lowest of the three inventory modules: purchasing
+ * and receiving use it; it asks them only through its hooks (ProcurementHooks: what is being bought for an MR;
+ * ReturnHoldHooks: what a purchase return holds), which they provide
+ */
+@Module({
+  imports: [MastersModule],
+  controllers: [StockController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, StockTransferController, MaterialIssueController],
+  providers: SERVICES,
+  // Every service: purchasing, receiving, production and the compatibility layer (src/compat/inventory) use them
+  exports: SERVICES,
+})
+export class StockModule implements OnModuleInit {
+  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
+
+  onModuleInit(): void {
+    this.settings.define({
+      key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
+    });
+    this.settings.define({
+      key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    // Material documents never block the documents they came from: their stock is handled by those documents
+    // (cancelling a GRN reverses its posting)
+    this.types.register({
+      type: MATDOC,
+      label: 'Material document',
+      readRights: ['stock_read'],
+      numberPattern: 'MD-{YYYY}-{######}',
+      lifecycle: defineLifecycle({ initial: 'posted', closed: ['posted', 'reversed'], actions: { reverse: { from: ['posted'], to: 'reversed', requiresReason: true } } }),
+    });
+    // Stock adjustments, as the current app: draft (edited, also after a rejection) → submitted for approval at its
+    // value → approved / rejected → posted to the ledger (separate step and right: stockAdjustment_post) → cancelled,
+    // a posted one by reversing its posting; one waiting for approval is not cancelled (the approver rejects it)
+    this.types.register({
+      type: ADJ,
+      label: 'Stock adjustment',
+      readRights: ['stockAdjustment_read'],
+      numberPattern: 'ADJ-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['posted', 'cancelled'],
+        actions: {
+          submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
+          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
+          reject: { from: ['pending_approval'], to: 'rejected', label: 'reject', requiresReason: true },
+          post: { from: ['approved'], to: 'posted', label: 'post' },
+          cancel: { from: ['draft', 'rejected', 'approved', 'posted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Approve', permission: STOCK_ADJUSTMENT_APPROVE }] },
+    });
+    // Stock counts (the current app's inventory audits, AUD-…): draft → counting → for review → completed (its
+    // adjustment made from it once); cancelled while a draft or counting
+    this.types.register({
+      type: AUD,
+      label: 'Stock count',
+      readRights: ['inventoryAudit_read'],
+      numberPattern: 'AUD-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['completed', 'cancelled'],
+        actions: {
+          start: { from: ['draft'], to: 'in_progress', label: 'start' },
+          submit: { from: ['in_progress'], to: 'pending_review', label: 'submit for review' },
+          complete: { from: ['pending_review'], to: 'completed', label: 'complete' },
+          cancel: { from: ['draft', 'in_progress'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // MRs: draft → submitted for approval → (some lines held: under review) → approved / rejected (editable and
+    // submitted again) → fulfilled by itself once every approved line is issued (SAP: final issue), or closed by hand
+    // with a reason while no RFQ / PO for it is open; a draft or rejected MR may be cancelled, an approved one too
+    // while nothing is issued to it and no RFQ / PO for it is open (the current app; SAP: a requisition deleted
+    // before it is ordered)
+    this.types.register({
+      type: MR,
+      label: 'MR',
+      // As the current app's MR page and activity: its readers, its approvers and the buyers
+      readRights: ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'],
+      numberPattern: 'MR-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['rejected', 'cancelled', 'closed', 'fulfilled'],
+        actions: {
+          submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
+          hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
+          approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
+          reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
+          // Every item rejected after the approval, nothing bought or issued (S5c, the current app's rule): back to the requester
+          withdraw_approval: { from: ['approved'], to: 'rejected', label: 'withdraw the approval', requiresReason: true },
+          // As the current app: a draft, an MR waiting for (or held in) its review, an approved one; never a rejected one
+          cancel: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
+          // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again
+          reopen: { from: ['closed'], to: 'approved', label: 'reopen' },
+          fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
+          // Stock back from the floor on a fulfilled MR (an issue slip's return, S5b): it waits for that stock again
+          unfulfil: { from: ['fulfilled'], to: 'approved', label: 'take a return on' },
+          // A re-order MR withdrawn with its debit note (S5b; the debit note cancelled after a dispute)
+          withdraw: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'withdraw', requiresReason: true, requiresNoOpenSuccessors: true },
+        },
+      }),
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] },
+    });
+    // Stock transfers: draft → submitted (posted) → cancelled (reversed); a draft cancelled as it is
+    this.types.register({
+      type: TRF,
+      label: 'Stock transfer',
+      readRights: ['stock_read'],
+      numberPattern: 'TRF-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['submitted', 'cancelled'],
+        actions: {
+          submit: { from: ['draft'], to: 'submitted', label: 'submit' },
+          cancel: { from: ['draft', 'submitted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Material issue slips: draft → issued → partly returned → returned (stock back from the floor; a return cancelled
+    // goes back a step); cancelled while a draft, or issued with nothing back (its postings reversed)
+    this.types.register({
+      type: MI,
+      label: 'Material issue',
+      readRights: ['stock_read'],
+      numberPattern: 'MI-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['issued', 'partially_returned', 'returned', 'cancelled'],
+        actions: {
+          issue: { from: ['draft'], to: 'issued', label: 'issue' },
+          return_part: { from: ['issued'], to: 'partially_returned', label: 'record a return on' },
+          return_all: { from: ['issued', 'partially_returned'], to: 'returned', label: 'record a return on' },
+          unreturn_part: { from: ['returned'], to: 'partially_returned', label: 'cancel a return on' },
+          unreturn_all: { from: ['partially_returned', 'returned'], to: 'issued', label: 'cancel a return on' },
+          cancel: { from: ['draft', 'issued'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Records of a company with readers of their own (owner decision 2026-10-31): their history (GET
+    // /admin/documents/:id/changes, the Audit Logs' GET /admin/audit/documents/:id) for whoever reads them on their own
+    // screens. A batch: stock_read for its company, or at a plant where it has a lot (stock there now or before, as
+    // GET /admin/stock/batches/:id finds it); a reorder level, for the whole company: stock_read anywhere in it
+    this.types.registerRecord({
+      type: BATCH, label: 'Batch', readRights: [STOCK_READ],
+      canRead: async (ctx, who, id) => {
+        const res = await ctx.tx.execute<{ company_id: string; plant_ids: string[] }>(sql`
+          select b.company_id, array(select distinct sb.plant_id from stock_balances sb where sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch) as plant_ids
+          from stock_batches b where b.id = ${id}`);
+        const batch = res.rows[0];
+        return !!batch && (can(who, STOCK_READ, { companyId: batch.company_id })
+          || batch.plant_ids.some((plantId) => can(who, STOCK_READ, { companyId: batch.company_id, plantId })));
+      },
+    });
+    this.types.registerRecord({
+      type: REORDER_RULE, label: 'Reorder level', readRights: [STOCK_READ],
+      canRead: async (ctx, who, id) => {
+        const res = await ctx.tx.execute<{ company_id: string }>(sql`select company_id from item_reorder_rules where id = ${id}`);
+        const companyId = res.rows[0]?.company_id;
+        return !!companyId && who.grants.some((g) => (g.permission === STOCK_READ || g.permission === ALL) && (!g.companyId || g.companyId === companyId));
+      },
+    });
+  }
+}

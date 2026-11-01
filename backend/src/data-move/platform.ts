@@ -4,7 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module';
 import { loadEnv } from '../config/env';
 import { DocumentTypeRegistry } from '../core/documents/document-types';
-import { RfqService } from '../modules/inventory/rfq.service';
+import { RfqService } from '../modules/purchasing/rfq.service';
 
 /**
  * The platform's own code, for what the move must not work out itself (one owner per record): a quotation review's

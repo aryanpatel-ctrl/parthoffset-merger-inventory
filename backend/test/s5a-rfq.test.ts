@@ -5,8 +5,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
-import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
-import { QuoteExtensionService } from '../src/modules/inventory/quote-extension.service';
+import { QuotationReviewService } from '../src/modules/purchasing/quotation-review.service';
+import { QuoteExtensionService } from '../src/modules/purchasing/quote-extension.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

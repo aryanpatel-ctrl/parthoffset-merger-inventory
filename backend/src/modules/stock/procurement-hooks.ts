@@ -1,0 +1,45 @@
+import { Injectable } from '@nestjs/common';
+import { Ctx } from '../../db/db.service';
+
+/** One open purchasing document's quantity of an item */
+export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number }
+
+/**
+ * What purchasing has for MR lines and items (SAP: a requisition's follow-on documents), as the MR and the projected
+ * stock show it: in open RFQs and reviews, on POs, received, ordered (stock units), the buying documents, a re-order
+ * MR's cover; per item, the open POs and RFQs of a company
+ */
+export interface ProcurementFigures {
+  inRfq(ctx: Ctx, mrLineIds: string[], exceptRfqId?: string): Promise<Map<string, number>>;
+  onOrder(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
+  received(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
+  ordered(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
+  buyingDocs(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, string[]>>;
+  reorderCover(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
+  onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
+  inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
+}
+
+/**
+ * Where stock reads purchasing's figures without knowing purchasing (ARCHITECTURE.md: a lower module asks through a
+ * hook; SAP: the requisition reads its follow-on documents through the document flow). Purchasing provides them
+ * (PurchasingModule); none provided: nothing is being bought.
+ */
+@Injectable()
+export class ProcurementHooks implements ProcurementFigures {
+  private source: ProcurementFigures | null = null;
+
+  provide(source: ProcurementFigures): void {
+    if (this.source) throw new Error('Procurement figures are provided twice');
+    this.source = source;
+  }
+
+  inRfq(ctx: Ctx, mrLineIds: string[], exceptRfqId?: string) { return this.source ? this.source.inRfq(ctx, mrLineIds, exceptRfqId) : Promise.resolve(new Map<string, number>()); }
+  onOrder(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.onOrder(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
+  received(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.received(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
+  ordered(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.ordered(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
+  buyingDocs(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.buyingDocs(ctx, mrLineIds) : Promise.resolve(new Map<string, string[]>()); }
+  reorderCover(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.reorderCover(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
+  onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) { return this.source ? this.source.onOrderOfItems(ctx, companyId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }
+  inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]) { return this.source ? this.source.inRfqOfItems(ctx, companyId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }
+}

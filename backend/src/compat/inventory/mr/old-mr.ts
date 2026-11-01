@@ -1,7 +1,7 @@
-import type { LineFigures } from '../../../modules/inventory/domain/mr-rules';
-import type { StockProjection } from '../../../modules/inventory/domain/reorder-rules';
-import type { MrService } from '../../../modules/inventory/mr.service';
-import type { ItemProjection } from '../../../modules/inventory/projected-stock.service';
+import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
+import type { StockProjection } from '../../../modules/stock/domain/reorder-rules';
+import type { MrService } from '../../../modules/stock/mr.service';
+import type { ItemProjection } from '../../../modules/stock/projected-stock.service';
 import { displayWord } from '../../../common/display-words';
 import { legacyId } from '../../compat-ids';
 import { conditionsOn, OldListQuery } from '../../compat-shapes';

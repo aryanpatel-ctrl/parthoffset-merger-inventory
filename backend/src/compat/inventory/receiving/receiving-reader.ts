@@ -5,12 +5,12 @@ import { AuditService } from '../../../core/audit/audit.service';
 import { DocumentService } from '../../../core/documents/documents.service';
 import type { Ctx } from '../../../db/db.service';
 import { documents, grnInspectionLines, grnInspections, grnLines, grns, items, purchaseReturnLines, storageLocations } from '../../../db/schema';
-import { DebitNoteService } from '../../../modules/inventory/debit-note.service';
-import { toReturn } from '../../../modules/inventory/domain/return-rules';
-import { GrnService } from '../../../modules/inventory/grn.service';
-import { GateEntryService } from '../../../modules/inventory/gate-entry.service';
-import { PoService } from '../../../modules/inventory/po.service';
-import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
+import { DebitNoteService } from '../../../modules/receiving/debit-note.service';
+import { toReturn } from '../../../modules/receiving/domain/return-rules';
+import { GrnService } from '../../../modules/receiving/grn.service';
+import { GateEntryService } from '../../../modules/receiving/gate-entry.service';
+import { PoService } from '../../../modules/purchasing/po.service';
+import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { itemRows, L, people, supplierRefs } from '../shared';
 import { factorOf, Grn, HistoryRow, oldDebitNote, oldGrn, oldReturn, Pr, round6 } from './old-receiving';
 

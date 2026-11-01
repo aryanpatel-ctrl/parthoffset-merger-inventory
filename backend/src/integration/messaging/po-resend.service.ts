@@ -5,7 +5,7 @@ import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { Ctx } from '../../db/db.service';
 import { suppliers } from '../../db/schema';
-import { PO, PoService } from '../../modules/inventory/po.service';
+import { PO, PoService } from '../../modules/purchasing/po.service';
 import { PO_RESEND } from './notification-planner';
 import { OutboundService, PO_ORDER } from './outbound.service';
 

@@ -9,11 +9,11 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { SettingsService } from '../src/core/settings/settings.service';
-import { GateEntryService } from '../src/modules/inventory/gate-entry.service';
-import { BATCH_REQUIRED, GrnInput, GrnService, OVER_RECEIPT_PERCENT, QcInput } from '../src/modules/inventory/grn.service';
-import { PoService } from '../src/modules/inventory/po.service';
-import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
-import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { GateEntryService } from '../src/modules/receiving/gate-entry.service';
+import { BATCH_REQUIRED, GrnInput, GrnService, OVER_RECEIPT_PERCENT, QcInput } from '../src/modules/receiving/grn.service';
+import { PoService } from '../src/modules/purchasing/po.service';
+import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { buyingSetup, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

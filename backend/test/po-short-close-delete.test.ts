@@ -10,9 +10,9 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
-import { GrnService } from '../src/modules/inventory/grn.service';
-import { MrService } from '../src/modules/inventory/mr.service';
-import { PoService } from '../src/modules/inventory/po.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
+import { MrService } from '../src/modules/stock/mr.service';
+import { PoService } from '../src/modules/purchasing/po.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

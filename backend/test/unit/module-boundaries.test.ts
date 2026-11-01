@@ -5,6 +5,8 @@
  *  - a module is reached from outside only through what it offers: its services, its Nest module, its guard, its hooks,
  *    its types file and its domain/ rules; never its controllers or other inner files. A helper every module needs
  *    (field checks, local dates, rounding, the data scope) lives in common/ or core/, not inside one business module
+ *  - stock, purchasing and receiving (the inventory of the current app, split as SAP's IM / Purchasing / goods receipt)
+ *    depend one way; stock asks the others through its hooks (ProcurementHooks, ReturnHoldHooks)
  * A new import across that line fails here, so moving a helper is a decision, not an accident.
  */
 import fs from 'node:fs';
@@ -43,10 +45,16 @@ describe('module boundaries', () => {
     expect(reached.map((i) => `${i.file} → ${i.inner}`)).toEqual([]);
   });
 
+  test('the inventory modules depend one way: stock ← purchasing ← receiving (stock asks the others only through its hooks)', () => {
+    const rank: Record<string, number> = { 'modules/stock': 0, 'modules/purchasing': 1, 'modules/receiving': 2 };
+    const upward = imports.filter((i) => i.from in rank && i.to in rank && rank[i.to] > rank[i.from]);
+    expect(upward.map((i) => `${i.file} → ${i.inner}`)).toEqual([]);
+  });
+
   test('the shared helpers are in common and core: no business module offers them any more', () => {
-    const gone = ['modules/reports/report-scope.ts'];
+    const gone = ['modules/reports/report-scope.ts', 'modules/inventory'];
     expect(gone.filter((f) => fs.existsSync(path.join(SRC, f)))).toEqual([]);
-    const moved = { 'modules/masters/domain/fields.ts': /export const (textOf|masterName|optionalText|idOf|statusOf)\b/, 'modules/inventory/domain/posting-date.ts': /export const (localToday|endOfLocalDay)\b/, 'modules/inventory/domain/movement-types.ts': /export const roundTo\b/ };
+    const moved = { 'modules/masters/domain/fields.ts': /export const (textOf|masterName|optionalText|idOf|statusOf)\b/, 'modules/stock/domain/posting-date.ts': /export const (localToday|endOfLocalDay)\b/, 'modules/stock/domain/movement-types.ts': /export const roundTo\b/ };
     expect(Object.entries(moved).filter(([f, re]) => re.test(fs.readFileSync(path.join(SRC, f), 'utf8'))).map(([f]) => f)).toEqual([]);
   });
 });

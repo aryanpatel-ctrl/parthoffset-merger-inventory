@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../../src/app.module';
 import { loadEnv } from '../../src/config/env';
 import { DbService } from '../../src/db/db.service';
-import { StockLedgerService } from '../../src/modules/inventory/stock-ledger.service';
+import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
 import { compatId, MoveStopped } from '../../src/data-move/core';
 import { reconcile } from '../../src/data-move/reconcile';
 import { runMove } from '../../src/data-move/run';

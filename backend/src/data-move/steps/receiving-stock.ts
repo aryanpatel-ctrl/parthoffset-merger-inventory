@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { approvalRules, changeLog, gateEntries, gateEntryLines, jobCardStockChecks, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
-import { BATCH_REQUIRED, OVER_RECEIPT_PERCENT } from '../../modules/inventory/grn.service';
+import { BATCH_REQUIRED, OVER_RECEIPT_PERCENT } from '../../modules/receiving/grn.service';
 import { Doc, dateOf, dec, localDay, num, optNum, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
 import { itemOf, stockQty, unitName } from './items-suppliers';

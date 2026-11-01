@@ -5,7 +5,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { scheduledReminders, tenants } from '../../db/schema';
-import { PO } from '../../modules/inventory/po.service';
+import { PO } from '../../modules/purchasing/po.service';
 import { PO_HOLD_REMINDER_DAYS } from '../integration-settings';
 import { PO_HOLD_REMINDER } from '../messaging/notification-planner';
 import { RfqReminderService } from '../messaging/rfq-reminders.service';

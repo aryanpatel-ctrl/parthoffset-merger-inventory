@@ -17,10 +17,10 @@ import { OrgService } from '../../src/core/org/org.service';
 import { gstinCheckChar } from '../../src/core/tax/gstin';
 import { Ctx, DbService } from '../../src/db/db.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
-import { MrService } from '../../src/modules/inventory/mr.service';
-import { PoService } from '../../src/modules/inventory/po.service';
-import { QuotationReviewService } from '../../src/modules/inventory/quotation-review.service';
-import { QuoteInput, RfqService } from '../../src/modules/inventory/rfq.service';
+import { MrService } from '../../src/modules/stock/mr.service';
+import { PoService } from '../../src/modules/purchasing/po.service';
+import { QuotationReviewService } from '../../src/modules/purchasing/quotation-review.service';
+import { QuoteInput, RfqService } from '../../src/modules/purchasing/rfq.service';
 import { ItemsService } from '../../src/modules/masters/items.service';
 import { SuppliersService } from '../../src/modules/masters/suppliers.service';
 

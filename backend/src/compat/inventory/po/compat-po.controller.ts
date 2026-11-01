@@ -14,15 +14,15 @@ import { PoResendService } from '../../../integration/messaging/po-resend.servic
 import { PoViewLinkService } from '../../../integration/po-view-links.service';
 import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { DirectPoLineInput, DirectPoService } from '../../../modules/inventory/direct-po.service';
-import { EarlierQuotePoService } from '../../../modules/inventory/earlier-quote-po.service';
-import { PoProposalService } from '../../../modules/inventory/po-proposal.service';
-import { MrService } from '../../../modules/inventory/mr.service';
+import { DirectPoLineInput, DirectPoService } from '../../../modules/purchasing/direct-po.service';
+import { EarlierQuotePoService } from '../../../modules/purchasing/earlier-quote-po.service';
+import { PoProposalService } from '../../../modules/purchasing/po-proposal.service';
+import { MrService } from '../../../modules/stock/mr.service';
 import { ItemsService } from '../../../modules/masters/items.service';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
+import { PurchasingListsService } from '../../../modules/purchasing/purchasing-lists.service';
 import { localToday } from '../../../common/local-dates';
-import { overdueOf, stillDue } from '../../../modules/inventory/domain/receiving-rules';
-import { PoService } from '../../../modules/inventory/po.service';
+import { overdueOf, stillDue } from '../../../modules/purchasing/domain/po-receipt-rules';
+import { PoService } from '../../../modules/purchasing/po.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
@@ -63,7 +63,7 @@ const draftInOldWords = async <T>(work: () => Promise<T>): Promise<T> => {
  * The current PO screens (PurchaseOrderPage, PurchaseOrderDoc, PoSupplierPanel, OldQuotesPoDialog, the GRN form's
  * PO list) on the platform's purchase orders: PoService (draft edits, send, hold / resume, cancel, delivery reminder),
  * PoResendService (email / WhatsApp again), DocumentPdfService (the PDF), EarlierQuotePoService (a PO from an earlier
- * quote) and InventoryListsService (the list, its counts, the POs open for receipt). The platform makes POs only from a
+ * quote) and PurchasingListsService (the list, its counts, the POs open for receipt). The platform makes POs only from a
  * quotation review or an earlier quote and has no PO approval, revision, amendment, short close by the buyer or
  * delete: those routes answer 400 with what to do instead.
  */
@@ -72,7 +72,7 @@ export class CompatPoController {
   constructor(
     private readonly db: DbService,
     private readonly pos: PoService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: PurchasingListsService,
     private readonly earlier: EarlierQuotePoService,
     private readonly direct: DirectPoService,
     private readonly proposals: PoProposalService,

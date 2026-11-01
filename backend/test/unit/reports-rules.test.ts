@@ -12,7 +12,9 @@ import { codesOf, dateRangeOf, filterDateOf, flagOf, idsOf, searchOf, statusesOf
 import { EXPORT_PAGING, pagingOf } from '../../src/common/paging';
 import { exportColumnsOf } from '../../src/integration/excel/list-export';
 import { XLSX_MAX_ROWS } from '../../src/integration/excel/xlsx';
-import { COUNT_STATUS_WORDS, MR_STATUS_WORDS, PO_STATUS_WORDS, RETURN_STATUS_WORDS } from '../../src/modules/inventory/inventory-lists.service';
+import { COUNT_STATUS_WORDS, MR_STATUS_WORDS } from '../../src/modules/stock/stock-lists.service';
+import { PO_STATUS_WORDS } from '../../src/modules/purchasing/purchasing-lists.service';
+import { RETURN_STATUS_WORDS } from '../../src/modules/receiving/receiving-lists.service';
 import { EXPORT_SHEETS } from '../../src/modules/reports/domain/export-columns';
 import { activeGroupsOf, matchesSearch, orderPendingOf, pendingDisplayOf, pendingGroupsOf, stillToPlanOf } from '../../src/modules/reports/domain/pending-rules';
 import { daysCounted, paperSpecOf, stageOf, stageOfInput, stagesOf, stepTrackOf, timingOf, Trail } from '../../src/modules/reports/domain/progress-rules';

@@ -13,7 +13,7 @@ import { users } from '../src/db/schema';
 import { legacyId } from '../src/compat/compat-ids';
 import { lotIdOf } from '../src/compat/inventory/stock/lot-id';
 import { AuthService } from '../src/modules/auth/auth.service';
-import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { RolesService } from '../src/modules/users/roles.service';
 import { UsersService } from '../src/modules/users/users.service';
@@ -270,7 +270,7 @@ describe('the browser tests\' control endpoints (scripts/e2e-s2/stock.mjs)', () 
   test('seed-stock / seed-item-stock post opening stock through the ledger, seed-bin makes a bin, set-setting maps or ignores', async () => {
     // The kit of scripts/e2e-s2-control.mjs, its dist modules read from src
     const dist: Record<string, unknown> = {
-      './dist/modules/inventory/stock-ledger.service.js': { StockLedgerService }, './dist/modules/masters/items.service.js': { ItemsService },
+      './dist/modules/stock/stock-ledger.service.js': { StockLedgerService }, './dist/modules/masters/items.service.js': { ItemsService },
       './dist/core/org/org.service.js': { OrgService }, './dist/core/settings/settings.service.js': { SettingsService }, './dist/core/workflow/workflow.service.js': { WorkflowService },
       './dist/compat/inventory/shared.js': shared, './dist/compat/inventory/stock/lot-id.js': lotId, './dist/compat/inventory/stock/old-stock.js': oldStock,
     };

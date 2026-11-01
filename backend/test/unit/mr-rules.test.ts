@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   allocate, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, lineFigures, mrOutcome, rejectionOpen, repeatedLine, specificationKey, stillToIssue, URGENCY_RANK, urgencyOf,
-} from '../../src/modules/inventory/domain/mr-rules';
+} from '../../src/modules/stock/domain/mr-rules';
 
 describe('urgency (the current app\'s urgencyLevel, owner decision 2026-10-31)', () => {
   test('normal, high or critical (any case); none given: normal; critical first in the buying queue', () => {

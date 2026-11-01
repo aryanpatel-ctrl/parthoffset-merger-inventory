@@ -5,7 +5,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, inject, test } from 'vitest';
 import { ItemsService } from '../../src/modules/masters/items.service';
-import { StockLedgerService } from '../../src/modules/inventory/stock-ledger.service';
+import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
 import { StockReportsService } from '../../src/modules/reports/stock-reports.service';
 import { buyingSetup, registerTestJob } from '../fixtures/purchasing';
 import { startApp } from '../helpers';

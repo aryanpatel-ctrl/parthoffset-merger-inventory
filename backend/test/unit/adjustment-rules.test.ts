@@ -3,7 +3,7 @@
  * difference at count time, and no double correction.
  */
 import { describe, expect, test } from 'vitest';
-import { adjustmentReasonOf, adjustmentTypeOf, bookAtCount, checkSigns, countDifference, CountedLine, countTypeOf, finalCount, lineValue, otherCorrections } from '../../src/modules/inventory/domain/adjustment-rules';
+import { adjustmentReasonOf, adjustmentTypeOf, bookAtCount, checkSigns, countDifference, CountedLine, countTypeOf, finalCount, lineValue, otherCorrections } from '../../src/modules/stock/domain/adjustment-rules';
 
 describe('adjustments', () => {
   test('types and reasons as the current app; a stock count adjustment only from its count', () => {

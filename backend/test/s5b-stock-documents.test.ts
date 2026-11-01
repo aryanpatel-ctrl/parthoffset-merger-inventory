@@ -8,9 +8,9 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { OrgService } from '../src/core/org/org.service';
-import { GrnService } from '../src/modules/inventory/grn.service';
-import { MrService } from '../src/modules/inventory/mr.service';
-import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
+import { MrService } from '../src/modules/stock/mr.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

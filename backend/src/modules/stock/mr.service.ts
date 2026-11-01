@@ -1,0 +1,754 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { AuditService } from '../../core/audit/audit.service';
+import { assertCan, can, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { SettingsService } from '../../core/settings/settings.service';
+import { WorkflowService } from '../../core/workflow/workflow.service';
+import { Ctx } from '../../db/db.service';
+import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
+import { idOf, optionalText } from '../../common/fields';
+import { UNITS, unitOf } from '../masters/domain/units';
+import { ItemsService } from '../masters/items.service';
+import { roundTo } from '../../common/numbers';
+import {
+  assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
+  ReviewDecision, reviewNote, stillToIssue, urgencyOf,
+} from './domain/mr-rules';
+import { StockProjection } from './domain/reorder-rules';
+import { localToday } from '../../common/local-dates';
+import { MrJobHooks } from './mr-job-hooks';
+import { figuresOf, ProjectedStockService } from './projected-stock.service';
+import { ReservationService } from './reservation.service';
+import { StockLedgerService } from './stock-ledger.service';
+import { ProcurementHooks } from './procurement-hooks';
+
+export const MR = 'MR';
+/** The most one MR line asks for, in the unit typed (the current app's MAX_QTY) */
+export const MAX_LINE_QUANTITY = 10_000_000;
+/** 'YYYY-MM-DD' that is a day of the calendar */
+const isRealDay = (v: string): boolean => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+};
+/** An advance purchase must say why it is bought ahead (the current app's mr_advance_purchase_purpose_required) */
+export const PURPOSE_REQUIRED = 'mr.advance_purchase_purpose_required';
+const APPROVE = 'materialRequisition_approve';
+const n = (v: string | null) => (v === null ? null : Number(v));
+
+/**
+ * A line; `id` when editing a line the MR already has (it keeps its identity), none for a new line. `parentLineId`:
+ * on a re-order MR, the original MR line it replaces goods for
+ */
+export interface MrLineInput { id?: string; itemId: string; quantity: number; uom?: string; specification?: string; parentLineId?: string | null }
+export interface MrInput {
+  mrType?: string;
+  plantId?: string;
+  jobDocId?: string | null;
+  /** An advance purchase's reason: price_increase / bulk_discount / safety_stock / long_lead_time / reorder_level / other */
+  purposeCategory?: string | null;
+  purpose?: string | null;
+  requiredBy?: string | null;
+  remarks?: string | null;
+  /** The requesting department (a department of the users module), or none; the current screens' `department` too */
+  departmentId?: string | null;
+  department?: string | null;
+  /** normal (default) / high / critical; the current screens' `urgencyLevel` too */
+  urgency?: string | null;
+  urgencyLevel?: string | null;
+  lines?: MrLineInput[];
+}
+
+/**
+ * Material requisitions, as agreed for the current app: made and edited as a draft (or after a rejection), sent for
+ * review, decided line by line at the last approval step, then sent to buying line by line; figures derived per
+ * line; the figures a decision was made on frozen with it; stock issued to its lines against their reservations.
+ */
+@Injectable()
+export class MrService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly workflow: WorkflowService,
+    private readonly items: ItemsService,
+    private readonly reservations: ReservationService,
+    private readonly ledger: StockLedgerService,
+    private readonly audit: AuditService,
+    private readonly procurement: ProcurementHooks,
+    private readonly jobHooks: MrJobHooks,
+    private readonly settings: SettingsService,
+    private readonly projected: ProjectedStockService,
+  ) {}
+
+  /** The module owning the MR's job document checks the MR (an open Job Card, its paper limit …) */
+  private async checkJob(ctx: Ctx, e: { stage: 'create' | 'update' | 'submit'; mrId: string | null; mrType: MrType; plantId: string; jobDocId: string | null; lines: { itemId: string; quantity: number }[]; purposeCategory?: string | null }) {
+    if (!e.jobDocId) return;
+    const job = await this.docs.get(ctx, e.jobDocId);
+    await this.jobHooks.check(ctx, job.docType, { ...e, jobDocId: e.jobDocId });
+  }
+
+  private async plant(ctx: Ctx, plantId: string | undefined) {
+    if (!plantId) throw new DomainError('Which plant is the MR for?', 422);
+    const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, status: plants.status, timeZone: companies.timeZone })
+      .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
+    if (!p || p.status !== 1) throw new DomainError('Plant not found', 404);
+    return p;
+  }
+
+  /**
+   * The requesting department given (`departmentId`, or the current screens' `department`): undefined when neither is
+   * given, null to have none; a new one must be an active department of the tenant (one the MR already has is kept as
+   * it is, even if made inactive since)
+   */
+  private async departmentOf(ctx: Ctx, input: MrInput, kept: string | null = null): Promise<string | null | undefined> {
+    const given = input.departmentId !== undefined ? input.departmentId : input.department;
+    if (given === undefined) return undefined;
+    if (given === null || given === '') return null;
+    const id = idOf(given, 'department');
+    if (id === kept) return id;
+    const [d] = await ctx.tx.select({ name: departments.name, status: departments.status }).from(departments).where(eq(departments.id, id)).limit(1);
+    if (!d) throw new DomainError('Department not found', 404);
+    if (d.status !== 1) throw new DomainError(`${d.name} is an inactive department`, 422);
+    return id;
+  }
+
+  /** The urgency given (`urgency`, or the current screens' `urgencyLevel`): undefined when neither is given */
+  private urgencyGiven(input: MrInput) {
+    const given = input.urgency !== undefined ? input.urgency : input.urgencyLevel;
+    return given === undefined ? undefined : urgencyOf(given);
+  }
+
+  /**
+   * The lines as stored: checked items, stock units rounded to the unit, no item + specification twice (spaces and
+   * case aside), the item's HSN code as it is when the line is made (a line kept by its id, of the same item, keeps
+   * the one it has: `kept`)
+   */
+  private async lineValues(ctx: Ctx, lines: MrLineInput[] | undefined, kept: Map<string, { itemId: string; hsnCode: string | null }> = new Map()) {
+    if (!Array.isArray(lines) || lines.length === 0) throw new DomainError('An MR needs at least one item', 422);
+    if (lines.length > 500) throw new DomainError('An MR has at most 500 items', 422);
+    const out = [];
+    for (const [i, line] of lines.entries()) {
+      const at = `Line ${i + 1}`;
+      if (!(typeof line.quantity === 'number' && Number.isFinite(line.quantity) && line.quantity > 0)) throw new DomainError(`${at}: the quantity must be more than 0`, 422);
+      // The current app's limit on a line (MAX_QTY): a 25-digit quantity is refused, never stored rounded
+      if (line.quantity > MAX_LINE_QUANTITY) throw new DomainError(`${at}: Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
+      const item = await this.items.get(ctx, line.itemId);
+      if (item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive`, 422);
+      const specification = (line.specification || '').trim();
+      assertNoRepeatedLine([...out, { lineNo: i + 1, itemId: item.id, specification }]);
+      const uom = unitOf(line.uom || item.stockUom);
+      const quantity = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), UNITS[item.stockUom].decimals);
+      if (quantity <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
+      const before = line.id ? kept.get(line.id) : undefined;
+      const hsnCode = before && before.itemId === item.id ? before.hsnCode : item.hsnCode;
+      out.push({ id: line.id, lineNo: i + 1, itemId: item.id, specification, quantity, entryQuantity: line.quantity, entryUom: uom, hsnCode, parentLineId: line.parentLineId ?? null });
+    }
+    return out;
+  }
+
+  /** Only a re-order MR's lines point at an original MR line, of the same item */
+  private async checkParents(ctx: Ctx, type: MrType, lines: { lineNo: number; itemId: string; parentLineId: string | null }[]) {
+    for (const l of lines.filter((x) => x.parentLineId)) {
+      if (type !== 'reorder') throw new DomainError(`Line ${l.lineNo}: only a re-order MR replaces another MR's line`, 422);
+      const [parent] = await ctx.tx.select({ itemId: mrLines.itemId }).from(mrLines).where(eq(mrLines.id, l.parentLineId as string)).limit(1);
+      if (!parent) throw new DomainError(`Line ${l.lineNo}: the MR line it replaces goods for was not found`, 404);
+      if (parent.itemId !== l.itemId) throw new DomainError(`Line ${l.lineNo}: a re-order is for the same item as the line it replaces goods for`, 422);
+    }
+  }
+
+  /** The header checked; the advance purchase's purpose category (null for the other types) */
+  private async checkHeader(ctx: Ctx, type: MrType, input: MrInput, plantId: string, today: string) {
+    if ((type === 'job' || type === 'supplementary') && !input.jobDocId) throw new DomainError(`A ${type} MR is for a job: which one?`, 422);
+    const required = type === 'advance' && (await this.settings.get<boolean>(ctx, PURPOSE_REQUIRED, { plantId })).value;
+    const category = checkPurpose(type, input.purposeCategory, input.purpose, required);
+    // A real calendar day (31 Feb is refused, never turned into 3 Mar), as the current app's strictDate
+    if (input.requiredBy && !isRealDay(input.requiredBy)) throw new DomainError('Required date must be a real date (YYYY-MM-DD)', 422);
+    if (input.requiredBy && input.requiredBy < today) throw new DomainError(`Required by can't be in the past (${input.requiredBy})`, 422);
+    return category;
+  }
+
+  /**
+   * A new MR (a draft). `inherited`: the department of the MR it is made from (a re-order, an order increase), kept
+   * even when that department was made inactive since
+   */
+  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null; number?: string | null } = {}) {
+    const type = mrTypeOf(String(input.mrType || ''));
+    const plant = await this.plant(ctx, input.plantId);
+    if (actor) assertCan(actor, 'materialRequisition_create', { companyId: plant.companyId, plantId: plant.id }, 'raise an MR');
+    const purposeCategory = await this.checkHeader(ctx, type, input, plant.id, localToday(plant.timeZone));
+    if (input.jobDocId) await this.docs.get(ctx, input.jobDocId);
+    const lines = await this.lineValues(ctx, input.lines);
+    await this.checkParents(ctx, type, lines);
+    await this.checkJob(ctx, { stage: 'create', mrId: null, mrType: type, plantId: plant.id, jobDocId: input.jobDocId ?? null, lines, purposeCategory });
+    const departmentId = (await this.departmentOf(ctx, input, inherited.departmentId ?? null)) ?? null;
+    const urgency = this.urgencyGiven(input) ?? 'normal';
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined, number: inherited.number ?? null });
+    await ctx.tx.insert(materialRequisitions).values({
+      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeCategory,
+      purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId, departmentId, urgency,
+    });
+    await ctx.tx.insert(mrLines).values(lines.map(({ id: _given, ...l }) => ({ tenantId: ctx.tenantId, mrId: id, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
+    return this.get(ctx, id);
+  }
+
+  /** A draft or rejected MR only: one waiting for review is the approver's to send back (by rejecting it) */
+  async update(ctx: Ctx, mrId: string, input: MrInput) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.status === 'pending_approval' || mr.status === 'under_review') throw new DomainError(`${mr.number} is waiting for review: to change it, the approver rejects it`, 409);
+    if (mr.status !== 'draft' && mr.status !== 'rejected') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: it can't be edited`, 409);
+    if (input.mrType && input.mrType !== mr.mrType) throw new DomainError('An MR\'s type can\'t change', 422);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, mr.companyId));
+    const next = { ...mr, ...input, mrType: mr.mrType };
+    const purposeCategory = await this.checkHeader(ctx, mr.mrType as MrType, next, mr.plantId, localToday(company.timeZone));
+    const changes = [];
+    for (const field of ['purposeCategory', 'purpose', 'requiredBy', 'remarks'] as const) {
+      const to = typeof next[field] === 'string' ? (next[field] as string).trim() || null : null;
+      if (to !== mr[field]) changes.push({ field, from: mr[field], to });
+    }
+    // The department and urgency: changed only when given (the department by its name in the change history)
+    const departmentId = await this.departmentOf(ctx, input, mr.departmentId);
+    const urgency = this.urgencyGiven(input);
+    if (departmentId !== undefined && departmentId !== mr.departmentId) {
+      const [to] = departmentId ? await ctx.tx.select({ name: departments.name }).from(departments).where(eq(departments.id, departmentId)) : [];
+      changes.push({ field: 'department', from: mr.departmentName, to: to?.name ?? null });
+    }
+    if (urgency !== undefined && urgency !== mr.urgency) changes.push({ field: 'urgency', from: mr.urgency, to: urgency });
+    await ctx.tx.update(materialRequisitions).set({
+      purposeCategory, purpose: next.purpose?.trim() || null, requiredBy: next.requiredBy || null, remarks: next.remarks?.trim() || null,
+      ...(departmentId !== undefined ? { departmentId } : {}), ...(urgency !== undefined ? { urgency } : {}), updatedAt: new Date(),
+    }).where(eq(materialRequisitions.id, mrId));
+    if (input.lines) {
+      const lines = await this.lineValues(ctx, input.lines, new Map(mr.lines.map((l) => [l.id, { itemId: l.itemId, hsnCode: l.hsnCode }])));
+      const before = mr.lines.map((l) => ({ itemId: l.itemId, specification: l.specification, quantity: l.quantity }));
+      const after = lines.map((l) => ({ itemId: l.itemId, specification: l.specification, quantity: l.quantity }));
+      if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field: 'lines', from: before, to: after });
+      // A line sent with its id keeps it (its history and the screen's reference stay); lines left out are removed
+      const own = new Set(mr.lines.map((l) => l.id));
+      if (lines.some((l) => l.id && !own.has(l.id))) throw new DomainError('A line is not on this MR', 422);
+      // A line kept by its id keeps the original line it replaces goods for (a re-order MR edited after a rejection)
+      const parents = new Map(mr.lines.map((l) => [l.id, l.parentLineId]));
+      for (const l of lines) if (l.id && !l.parentLineId) l.parentLineId = parents.get(l.id) ?? null;
+      await this.checkParents(ctx, mr.mrType as MrType, lines);
+      await this.checkJob(ctx, { stage: 'update', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines, purposeCategory });
+      await ctx.tx.delete(mrLines).where(eq(mrLines.mrId, mrId));
+      await ctx.tx.insert(mrLines).values(lines.map(({ id: given, ...l }) => ({ ...(given ? { id: given } : {}), tenantId: ctx.tenantId, mrId, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
+    }
+    if (changes.length) await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * Send for review: its lines start undecided again, and it takes its place in the reservation queue now. The same
+   * item + specification twice is refused here too (lines saved before the rule)
+   */
+  async submit(ctx: Ctx, mrId: string) {
+    const mr = await this.get(ctx, mrId);
+    assertNoRepeatedLine(mr.lines);
+    await ctx.tx.update(mrLines).set({
+      decision: 'pending', approvedQty: null, decisionReason: null, decidedBy: null, decidedAt: null, atReview: null, sentForRfqAt: null, rejectionAcceptedBy: null, rejectionAcceptedAt: null,
+    }).where(eq(mrLines.mrId, mrId));
+    await ctx.tx.update(materialRequisitions).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(materialRequisitions.id, mrId));
+    await this.workflow.submit(ctx, { docId: mrId, amount: null });
+    // After the lifecycle's own refusal (it may not be submitted now), in the same transaction
+    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })), purposeCategory: mr.purposeCategory });
+    return this.get(ctx, mr.id);
+  }
+
+  /**
+   * The reviewer's decisions, line by line (at the last approval step; an MR with held lines afterwards). The MR
+   * follows: a line approved → approved; only holds → under review; all rejected → rejected. Each decided line keeps
+   * the figures it was decided on: an approved or rejected line its figures with the decision made (approved less: to
+   * buy only for that), a held line the need it was held on (the current app). The review's note, kept as its change
+   * document's reason, is the current app's: the reviewer's own comment, then what was approved for less, held and
+   * rejected (reviewNote)
+   */
+  async review(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[], comment?: unknown) {
+    const text = optionalText(comment, 'The comment', 2000);
+    const mr = await this.get(ctx, mrId);
+    let requestId: string | null = null;
+    if (mr.status === 'pending_approval' || mr.status === 'under_review') {
+      const [request] = await ctx.tx.select({ id: approvalRequests.id, steps: approvalRequests.steps, currentStep: approvalRequests.currentStep })
+        .from(approvalRequests).where(and(eq(approvalRequests.docId, mrId), eq(approvalRequests.status, 'pending'))).limit(1);
+      if (!request) throw new DomainError(`${mr.number} has no approval waiting`, 409);
+      const steps = request.steps as { label: string }[];
+      if (request.currentStep < steps.length - 1) {
+        throw new DomainError(`${mr.number} is at approval step ${request.currentStep + 1} of ${steps.length} (${steps[request.currentStep].label}): that step approves or rejects the whole MR`, 409);
+      }
+      await this.workflow.assertMayDecide(ctx, actor, request.id);
+      requestId = request.id;
+    } else if (mr.status === 'approved') {
+      const org = { companyId: mr.companyId, plantId: mr.plantId };
+      assertCan(actor, APPROVE, org, `decide held lines of ${mr.number}`);
+      if (mr.requestedBy === actor.userId && !can(actor, `${APPROVE}_own`, org)) throw new DomainError(`${mr.number} is your own: deciding it needs the right ${APPROVE}_own`, 403);
+    } else {
+      throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: nothing to review`, 409);
+    }
+
+    const chosen = checkReview(mr.lines, decisions || []);
+    if (chosen.size === 0) throw new DomainError('Nothing to decide', 422);
+    const figures = await this.figures(ctx, mrId);
+    // The item's projected stock without this MR, frozen with every decision (point in time, owner decision 2026-10-26)
+    const projections = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mrId });
+    const projection = (itemId: string) => {
+      const p = projections.get(itemId);
+      return p ? { projected: p.projected, projection: figuresOf(p) } : {};
+    };
+    const at = new Date();
+    const changes = [];
+    const after = new Map(mr.lines.map((l) => [l.id, l.decision as LineDecision]));
+    for (const [lineId, d] of chosen) {
+      const line = mr.lines.find((l) => l.id === lineId) as (typeof mr.lines)[number];
+      const f = figures.find((x) => x.lineId === lineId)?.figures;
+      const decision: LineDecision = d.decision === 'approve' ? 'approved' : d.decision === 'hold' ? 'held' : 'rejected';
+      const approvedQty = decision === 'approved' ? (d.quantity ?? line.quantity) : null;
+      await ctx.tx.update(mrLines).set({
+        decision, approvedQty: approvedQty === null ? null : String(approvedQty), decisionReason: d.reason?.trim() || null, decidedBy: actor.userId,
+        decidedAt: at, atReview: decision === 'held' ? { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString(), ...projection(line.itemId) } : null,
+      }).where(eq(mrLines.id, lineId));
+      after.set(lineId, decision);
+      changes.push({ field: `line ${line.lineNo}`, from: line.decision, to: approvedQty !== null && approvedQty !== line.quantity ? `approved ${approvedQty} of ${line.quantity}` : decision });
+    }
+    // The figures with the decisions made, for the approved and rejected lines
+    const decided = [...chosen].filter(([, d]) => d.decision !== 'hold').map(([lineId]) => lineId);
+    if (decided.length) {
+      const now = await this.figures(ctx, mrId);
+      for (const lineId of decided) {
+        const f = now.find((x) => x.lineId === lineId)?.figures;
+        const itemId = (mr.lines.find((l) => l.id === lineId) as (typeof mr.lines)[number]).itemId;
+        await ctx.tx.update(mrLines).set({ atReview: { available: f?.available ?? 0, toRfq: f?.toRfq ?? 0, at: at.toISOString(), ...projection(itemId) } }).where(eq(mrLines.id, lineId));
+      }
+    }
+    const note = reviewNote(mr.lines, chosen, text);
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: note });
+
+    const outcome = mrOutcome([...after.values()]);
+    // As the current app: the approval keeps the reviewer's own comment, a rejection the whole note
+    if (requestId && outcome === 'approved') await this.workflow.decide(ctx, actor, { requestId, decision: 'approve', comment: text ?? undefined });
+    else if (requestId && outcome === 'rejected') await this.workflow.decide(ctx, actor, { requestId, decision: 'reject', comment: note || 'All lines rejected' });
+    else if (requestId && outcome === 'under_review' && mr.status === 'pending_approval') await this.docs.transition(ctx, { id: mrId, action: 'hold' });
+    else if (!requestId && mr.status === 'approved' && outcome === 'rejected') {
+      // An approved MR whose every item is now rejected (the only item sent back by the buyer, then rejected) while
+      // nothing was bought or issued for it: the approval is withdrawn and it goes back to the requester as a first
+      // review's rejection does (Rejected; edited and submitted again), the current app's rule (forward-back ladder)
+      const now = await this.figures(ctx, mrId);
+      const bought = mr.lines.some((l) => l.issuedQty > 0) || now.some((x) => x.figures.inRfq + x.figures.onOrder + x.figures.received > 0);
+      if (!bought) await this.docs.transition(ctx, { id: mrId, action: 'withdraw_approval', reason: note || 'Every item rejected' });
+    }
+    return this.get(ctx, mrId);
+  }
+
+  /** The approver sends approved lines to buying; lines that stock already covers are not sent */
+  async sendForRfq(ctx: Ctx, actor: Principal, mrId: string, lineIds?: string[]) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: only an approved MR goes to buying`, 409);
+    assertCan(actor, APPROVE, { companyId: mr.companyId, plantId: mr.plantId }, `send ${mr.number} for RFQ`);
+    const figures = await this.figures(ctx, mrId);
+    const candidates = mr.lines.filter((l) => l.decision === 'approved' && !l.sentForRfqAt && (!lineIds || lineIds.includes(l.id)));
+    const toSend = candidates.filter((l) => (figures.find((f) => f.lineId === l.id)?.figures.toRfq ?? 0) > 0);
+    if (!toSend.length) throw new DomainError(`Nothing to buy on ${mr.number}: ${candidates.length ? 'stock covers the approved lines' : 'no approved line is waiting to be sent'}`, 409);
+    await ctx.tx.update(mrLines).set({ sentForRfqAt: new Date() }).where(inArray(mrLines.id, toSend.map((l) => l.id)));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes: toSend.map((l) => ({ field: `line ${l.lineNo}`, from: 'approved', to: 'sent for RFQ' })) });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * The requester accepts rejected lines (the current app's "Accept rejection", 2026-10-23): on an approved, open MR,
+   * a rejected line not accepted yet stops waiting for them. It needs nothing either way and is never decided or
+   * bought again on this MR; what is still needed is raised on a new MR. Its change history says who and when
+   */
+  async acceptRejection(ctx: Ctx, mrId: string, lineIds: unknown) {
+    const mr = await this.get(ctx, mrId);
+    const lines = checkAcceptRejection(mr, lineIds);
+    const at = new Date();
+    await ctx.tx.update(mrLines).set({ rejectionAcceptedBy: ctx.userId, rejectionAcceptedAt: at }).where(inArray(mrLines.id, lines.map((l) => l.id)));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', changes: lines.map((l) => ({ field: `line ${l.lineNo}`, from: 'rejected', to: 'rejection accepted' })),
+      reason: `Rejection accepted: ${lines.map((l) => l.itemName).join(', ')}`,
+    });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * Cancelled with a reason: a draft or rejected MR, or an approved one while nothing is issued to it and no RFQ or
+   * PO for it is open (its reservations go to the next job; stock issued: close it instead)
+   */
+  /**
+   * The approved lines of an MR chosen for a step back (undo send, send back): every one of them in no open RFQ or PO
+   * (the refusal names the document to cancel first, the current app's assertNotBeingBought)
+   */
+  private async backStep(ctx: Ctx, mrId: string, lineIds: string[] | undefined, hint: string) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is not approved and open.`, 422);
+    const ids = Array.isArray(lineIds) ? lineIds : [];
+    const lines = mr.lines.filter((l) => ids.includes(l.id));
+    if (!lines.length) throw new DomainError('Choose the item to take back.', 422);
+    const busy = await this.procurement.buyingDocs(ctx, lines.map((l) => l.id));
+    for (const l of lines) {
+      const docs = busy.get(l.id);
+      if (docs?.length) throw new DomainError(`"${l.itemName}" is in ${docs.join(', ')}. ${hint}`, 422);
+    }
+    return { mr, lines };
+  }
+
+  /**
+   * The approver takes back Send for RFQ (the current app's Undo send) while no RFQ or PO buys the line: it waits on
+   * Review again (approved, not sent); materialRequisition_approve
+   */
+  async undoSend(ctx: Ctx, actor: Principal, mrId: string, lineIds?: string[]) {
+    const { mr, lines } = await this.backStep(ctx, mrId, lineIds, 'Cancel that first.');
+    assertCan(actor, APPROVE, { companyId: mr.companyId, plantId: mr.plantId }, `take back a send of ${mr.number}`);
+    for (const l of lines) {
+      if (l.decision !== 'approved' || !l.sentForRfqAt) throw new DomainError(`"${l.itemName}" is not sent for RFQ, so there is nothing to take back.`, 422);
+    }
+    await ctx.tx.update(mrLines).set({ sentForRfqAt: null }).where(inArray(mrLines.id, lines.map((l) => l.id)));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', reason: `Taken back from the RFQ list: ${lines.map((l) => l.itemName).join(', ')}`,
+      changes: lines.map((l) => ({ field: `line ${l.lineNo} sent for RFQ`, from: l.sentForRfqAt, to: null })),
+    });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * The buyer sends approved lines back to Review (the current app's Send back, with a reason of 5 characters at
+   * least) while no RFQ or PO buys them: each line waits for the approver's decision again (pending, its earlier
+   * approval and its reason in the change documents), not sent for RFQ; rfq_create or rfq_send (the buyer's)
+   */
+  async sendBack(ctx: Ctx, actor: Principal, mrId: string, input: { lineIds?: string[]; reason?: string }) {
+    const why = String(input.reason ?? '').trim();
+    if (why.length < 5) throw new DomainError('Give the reason for sending it back (at least 5 characters).', 422);
+    const { mr, lines } = await this.backStep(ctx, mrId, input.lineIds, 'Cancel that first, then send it back.');
+    const org = { companyId: mr.companyId, plantId: mr.plantId };
+    if (!can(actor, 'rfq_create', org) && !can(actor, 'rfq_send', org)) assertCan(actor, 'rfq_create', org, `send ${mr.number} back to Review`);
+    for (const l of lines) {
+      if (l.decision !== 'approved' || !l.sentForRfqAt) throw new DomainError(`Nothing of ${mr.number} is waiting to buy: it may be in Review already.`, 422);
+    }
+    await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null, decisionReason: `Sent back by the buyer: ${why}`, sentForRfqAt: null, atReview: null })
+      .where(inArray(mrLines.id, lines.map((l) => l.id)));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', reason: `Sent back to Review: ${lines.map((l) => l.itemName).join(', ')} (${why})`,
+      changes: lines.flatMap((l) => [{ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' }, { field: `line ${l.lineNo} sent for RFQ`, from: l.sentForRfqAt, to: null }]),
+    });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * The requester resubmits rejected lines of an approved MR (the current app's Resubmit on "Rejected items"), each
+   * with a new quantity in its own unit (or as it was): the line waits for the approver's decision again (pending; the
+   * rejection's reason kept in its change documents and the line's reason), its frozen review figures cleared. Only
+   * a rejection not accepted yet; materialRequisition_update at the MR's plant
+   */
+  async resubmitRejected(ctx: Ctx, actor: Principal, mrId: string, lines: { lineId: string; quantity?: number | null }[]) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+    const mr = await this.get(ctx, mrId);
+    assertCan(actor, 'materialRequisition_update', { companyId: mr.companyId, plantId: mr.plantId }, `resubmit lines of ${mr.number}`);
+    if (mr.status !== 'approved') {
+      throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: rejected items are resubmitted on an approved, open MR (a fully rejected MR is edited and submitted again).`, 422);
+    }
+    if (!lines.length) throw new DomainError('Choose Resubmit or Accept rejection for at least one rejected item.', 422);
+    const seen = new Set<string>();
+    const changes = [];
+    for (const r of lines) {
+      const line = mr.lines.find((l) => l.id === r.lineId);
+      if (!line) throw new DomainError(`An item is no longer on ${mr.number}. Reload the MR.`, 422);
+      if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" was given twice.`, 422);
+      seen.add(line.id);
+      if (!line.rejectionOpen) throw new DomainError(`"${line.itemName}" is not a rejected item waiting for you.`, 422);
+      const entry = r.quantity === undefined || r.quantity === null ? line.entryQuantity : r.quantity;
+      if (!(typeof entry === 'number' && Number.isFinite(entry) && entry > 0)) throw new DomainError(`"${line.itemName}": enter a quantity above 0 to resubmit it, or accept the rejection.`, 422);
+      if (entry > MAX_LINE_QUANTITY) throw new DomainError(`"${line.itemName}": Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
+      const quantity = roundTo(await this.items.toStockUnits(ctx, line.itemId, entry, line.entryUom), UNITS[line.uom as keyof typeof UNITS]?.decimals ?? 3);
+      await ctx.tx.update(mrLines).set({
+        decision: 'pending', quantity: String(quantity), entryQuantity: String(entry), approvedQty: null, atReview: null,
+        decisionReason: `Resubmitted (rejected: ${line.decisionReason ?? 'no reason'})`,
+      }).where(eq(mrLines.id, line.id));
+      changes.push({ field: `line ${line.lineNo} decision`, from: 'rejected', to: 'pending' });
+      // The rejection's reason, kept with the resubmit (the current app's rejectionLog: rejected (why) → resubmitted)
+      changes.push({ field: `line ${line.lineNo} rejection reason`, from: line.decisionReason ?? null, to: null });
+      if (quantity !== line.quantity) changes.push({ field: `line ${line.lineNo} quantity`, from: line.quantity, to: quantity });
+    }
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: 'Rejected items resubmitted for review' });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * Why each decided line of an approved MR keeps its decision (the current app's decision locks), or none: in an open
+   * RFQ or PO, sent for RFQ, stock issued to it, a rejection the requester accepted
+   */
+  async decisionLocks(ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (mr.status !== 'approved') return out;
+    const decided = mr.lines.filter((l) => l.decision === 'approved' || l.decision === 'rejected');
+    const busy = await this.procurement.buyingDocs(ctx, decided.map((l) => l.id));
+    for (const l of decided) {
+      const docs = busy.get(l.id);
+      if (docs?.length) out.set(l.id, `In ${docs.join(', ')}: cancel ${docs.length > 1 ? 'them' : 'it'} first`);
+      else if (l.sentForRfqAt) out.set(l.id, 'Sent for RFQ: Undo send first, or the buyer sends it back');
+      else if (l.issuedQty > 0) out.set(l.id, 'Stock is issued to it');
+      else if (l.decision === 'rejected' && !l.rejectionOpen) out.set(l.id, 'Its rejection was accepted by the requester');
+    }
+    return out;
+  }
+
+  /**
+   * Decisions changed on an approved MR (the current app's Edit decisions): an approved or rejected line decided again
+   * (approve / approve less / hold / reject) while nothing holds it: not sent for RFQ, in no open RFQ or PO, nothing
+   * issued, a rejection not accepted by the requester yet; held and pending lines as a review decides them. Each
+   * through the review (its rights, own-work right, reasons, the figures frozen anew), the earlier decision in the
+   * change documents
+   */
+  async changeDecisions(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[]) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: decisions are changed on an approved, open MR.`, 422);
+    const ids = (decisions || []).map((d) => d.lineId);
+    const locks = await this.decisionLocks(ctx, mr);
+    const locked = mr.lines.filter((l) => ids.includes(l.id) && locks.get(l.id)).map((l) => `"${l.itemName}": ${locks.get(l.id)}`);
+    if (locked.length) throw new DomainError(`${locked.join('; ')}, then change its decision.`, 422);
+    const reopened = mr.lines.filter((l) => ids.includes(l.id) && (l.decision === 'approved' || l.decision === 'rejected'));
+    if (reopened.length) {
+      // Open again for the review below, which decides them with its own checks (the earlier decision stays in the
+      // change documents)
+      await ctx.tx.update(mrLines).set({ decision: 'pending', approvedQty: null }).where(inArray(mrLines.id, reopened.map((l) => l.id)));
+      await this.audit.record(ctx, {
+        docType: MR, docId: mrId, action: 'update', reason: 'Decisions changed', changes: reopened.map((l) => ({ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' })),
+      });
+    }
+    const after = await this.review(ctx, actor, mrId, decisions);
+    // One change document per line changed, with its own reason (the current app's "changed <item> from Approved to
+    // On hold: <reason>"): what it was before this edit and what it is now
+    const code = (l: { decision: string; approvedQty: number | null; quantity: number }) => (l.decision === 'approved' && l.approvedQty !== null && l.approvedQty !== l.quantity ? `approved ${l.approvedQty} of ${l.quantity}` : l.decision);
+    for (const d of decisions || []) {
+      const was = mr.lines.find((l) => l.id === d.lineId);
+      const now = after.lines.find((l) => l.id === d.lineId);
+      if (!was || !now || code(was) === code(now)) continue;
+      await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', reason: d.reason?.trim() || null, changes: [{ field: `line ${was.lineNo} decision changed`, from: code(was), to: code(now) }] });
+    }
+    return after;
+  }
+
+  /**
+   * A draft deleted (SAP deletion flag, lead decision 2026-10-31; the current app's Delete on its MR list): the MR is
+   * kept and cancelled with the reason "Deleted while a draft", and flagged deleted with its change document (the
+   * reason given, if any); the current screens no longer show it (compat). Only a draft
+   */
+  async deleteDraft(ctx: Ctx, mrId: string, reason?: string) {
+    const before = await this.get(ctx, mrId);
+    if (before.status !== 'draft') throw new DomainError(`${before.number} is ${before.status.replace(/_/g, ' ')}: only a draft is deleted (cancel it instead)`, 422);
+    await this.cancel(ctx, mrId, 'Deleted while a draft');
+    const at = new Date();
+    await ctx.tx.update(materialRequisitions).set({ deletedAt: at, deletedBy: ctx.userId, updatedAt: at }).where(eq(materialRequisitions.id, mrId));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'delete', changes: [{ field: 'deletedAt', from: null, to: at.toISOString() }], reason: reason?.trim() || 'Deleted while a draft' });
+    return this.get(ctx, mrId);
+  }
+
+  async cancel(ctx: Ctx, mrId: string, given: string) {
+    const before = await this.get(ctx, mrId);
+    // A draft is cancelled without a reason, as in the current app (only a submitted MR needs one)
+    const reason = before.status === 'draft' && !given?.trim() ? 'Cancelled while a draft' : given;
+    if (before.status === 'rejected') throw new DomainError(`${before.number} is rejected, so there is nothing to cancel: edit it and submit it again, or leave it rejected.`, 409);
+    if (before.status === 'approved' && before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: close it instead (what was issued stays issued)`, 409);
+    await this.docs.transition(ctx, { id: mrId, action: 'cancel', reason });
+    // Cancelled while it waited for its review: the approval request ends with it (no approver keeps it in the inbox)
+    if (before.status === 'pending_approval' || before.status === 'under_review') await this.workflow.withdraw(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    if (mr.jobDocId) {
+      const job = await this.docs.get(ctx, mr.jobDocId);
+      await this.jobHooks.cancelled(ctx, job.docType, { mrId, mrNumber: mr.number, mrType: mr.mrType as MrType, jobDocId: mr.jobDocId, reason });
+    }
+    return mr;
+  }
+
+  /**
+   * A re-order MR withdrawn with its debit note (the debit note cancelled after a dispute: the old supplier owes the
+   * goods again, so the re-order would buy them twice): while nothing was issued to it and no RFQ / PO buys it
+   */
+  async withdraw(ctx: Ctx, mrId: string, reason: string) {
+    const before = await this.get(ctx, mrId);
+    if (before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: it can't be withdrawn`, 409);
+    await this.docs.transition(ctx, { id: mrId, action: 'withdraw', reason });
+    if (before.status === 'pending_approval' || before.status === 'under_review') await this.workflow.withdraw(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    if (mr.jobDocId) {
+      const job = await this.docs.get(ctx, mr.jobDocId);
+      await this.jobHooks.cancelled(ctx, job.docType, { mrId, mrNumber: mr.number, mrType: mr.mrType as MrType, jobDocId: mr.jobDocId, reason });
+    }
+    return mr;
+  }
+
+  /**
+   * The MRs raised for a job document, with their lines (for the job's own module: its limits and its material
+   * figures), oldest first
+   */
+  async ofJob(ctx: Ctx, jobDocId: string) {
+    const heads = await ctx.tx.select({ id: materialRequisitions.id }).from(materialRequisitions)
+      .where(eq(materialRequisitions.jobDocId, jobDocId)).orderBy(asc(materialRequisitions.createdAt), asc(materialRequisitions.id));
+    const out = [];
+    for (const h of heads) {
+      const mr = await this.get(ctx, h.id);
+      const types = await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))]));
+      out.push({
+        id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType, purposeCategory: mr.purposeCategory ?? null,
+        lines: mr.lines.map((l) => ({
+          id: l.id, itemId: l.itemId, itemType: types.find((x) => x.id === l.itemId)?.itemType ?? null, uom: l.uom, quantity: l.quantity,
+          decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty,
+        })),
+      });
+    }
+    return out;
+  }
+
+  /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */
+  async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string; referenceDocId?: string; idempotencyKey?: string; reason?: string }, actor?: Principal) {
+    const mr = await this.get(ctx, input.mrId);
+    if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
+    const line = mr.lines.find((l) => l.id === input.lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (line.decision !== 'approved') throw new DomainError(`Line ${line.lineNo} is ${line.decision}: only approved lines are issued`, 409);
+    const [location] = await ctx.tx.select({ plantId: storageLocations.plantId }).from(storageLocations).where(eq(storageLocations.id, input.storageLocationId)).limit(1);
+    if (!location) throw new DomainError('Storage location not found', 404);
+    if (location.plantId !== mr.plantId) throw new DomainError(`${mr.number} is for another plant: issue from its own plant's store`, 422);
+    if (!(typeof input.quantity === 'number' && input.quantity > 0)) throw new DomainError('The quantity must be more than 0', 422);
+    const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
+    if (roundTo(asked - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more (${asked} asked)`, 422);
+    // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)
+    const posted = await this.ledger.post(ctx, {
+      postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,
+      lines: [{ movementType: 'issue', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom }],
+    }, { actor, forMrLineId: line.id });
+    const issued = -posted.movements.reduce((t, m) => t + m.quantity, 0);
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${issued}` }).where(eq(mrLines.id, line.id));
+    // Every line decided and every approved one issued in full: the MR is fulfilled (SAP: final issue)
+    const after = await this.get(ctx, mr.id);
+    if (after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
+      await this.docs.transition(ctx, { id: mr.id, action: 'fulfil' });
+    }
+    return { materialDocument: posted, mr: await this.get(ctx, mr.id) };
+  }
+
+  /**
+   * Stock back from the floor on a line (SAP 262: the reservation's withdrawn quantity goes down): what it still needs
+   * grows again, its reservation with it; a fulfilled MR is approved again (it waits for that stock again). The
+   * posting is the caller's (the issue slip's return)
+   */
+  async takeReturn(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
+    const mr = await this.get(ctx, mrId);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (roundTo(stockQty - line.issuedQty, 3) > 0) throw new DomainError(`Line ${line.lineNo} of ${mr.number} has only ${line.issuedQty} ${line.uom} issued (${stockQty} back)`, 409);
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} - ${stockQty}` }).where(eq(mrLines.id, line.id));
+    if (mr.status === 'fulfilled') await this.docs.transition(ctx, { id: mr.id, action: 'unfulfil', reason: 'stock came back from the floor' });
+    return this.get(ctx, mr.id);
+  }
+
+  /** An issue reversed (its slip cancelled, a return cancelled): issued again on the line, fulfilled when complete */
+  async takeIssueAgain(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}` }).where(eq(mrLines.id, lineId));
+    const after = await this.get(ctx, mrId);
+    if (after.status === 'approved' && after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
+      await this.docs.transition(ctx, { id: mrId, action: 'fulfil' });
+    }
+    return after;
+  }
+
+  /**
+   * Closed by hand with a reason (an approved MR that will not be issued in full: the job needed less); refused while
+   * an RFQ or PO for it is open. What was issued stays issued; its reservations go to the next job
+   */
+  /**
+   * A closed MR opened again (the current app's Re-open): approved, what its lines still need waits to be bought again;
+   * a job MR's job checks it again (its limits). Only a closed one
+   */
+  async reopen(ctx: Ctx, mrId: string, reason?: string) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'closed') throw new DomainError(`${mr.number} is not closed.`, 422);
+    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })), purposeCategory: mr.purposeCategory });
+    await this.docs.transition(ctx, { id: mrId, action: 'reopen', reason: reason?.trim() || undefined });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * A cancelled MR amended (the current app's Amend): a new draft MR with its lines, type, job, purpose, department and
+   * urgency (its required-by date when still ahead), made from the cancelled one in the document flow; the original
+   * stays cancelled (a cancelled MR never changes status again, owner rule 2026-10-15)
+   */
+  async amend(ctx: Ctx, actor: Principal, mrId: string) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'cancelled') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: only a cancelled MR is amended (edit it instead)`, 422);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, mr.companyId));
+    const ahead = mr.requiredBy && mr.requiredBy >= localToday(company.timeZone) ? mr.requiredBy : null;
+    const made = await this.create(ctx, {
+      mrType: mr.mrType, plantId: mr.plantId, jobDocId: mr.jobDocId, purposeCategory: mr.purposeCategory, purpose: mr.purpose, requiredBy: ahead,
+      remarks: mr.remarks && !/^Cancelled:/.test(mr.remarks) ? mr.remarks : null, departmentId: mr.departmentId, urgency: mr.urgency,
+      lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined, parentLineId: l.parentLineId })),
+      // Numbered <number>-1 (the next free), as the current app's amendment
+    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, MR, mr.number as string) : null });
+    await this.docs.link(ctx, { fromId: mrId, toId: made.id, relation: 'amended_as' });
+    await this.audit.record(ctx, { docType: MR, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
+    return this.get(ctx, made.id);
+  }
+
+  async close(ctx: Ctx, mrId: string, reason: string) {
+    await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
+    return this.get(ctx, mrId);
+  }
+
+  async get(ctx: Ctx, mrId: string) {
+    const doc = await this.docs.get(ctx, mrId);
+    const [row] = await ctx.tx.select({ head: materialRequisitions, departmentName: departments.name }).from(materialRequisitions)
+      .leftJoin(departments, eq(departments.id, materialRequisitions.departmentId)).where(eq(materialRequisitions.id, mrId)).limit(1);
+    if (!row) throw new DomainError('MR not found', 404);
+    const { head } = row;
+    const lines = await ctx.tx.select({ line: mrLines, itemCode: items.code, itemName: items.name, uom: items.stockUom })
+      .from(mrLines).innerJoin(items, eq(items.id, mrLines.itemId)).where(eq(mrLines.mrId, mrId)).orderBy(asc(mrLines.lineNo));
+    // Covered by re-order MRs: derived from their lines, never stored on this one
+    const cover = await this.procurement.reorderCover(ctx, lines.map((l) => l.line.id));
+    const open = (l: (typeof lines)[number]['line']) => rejectionOpen({ decision: l.decision as LineDecision, rejectionAcceptedAt: l.rejectionAcceptedAt }, doc.status);
+    return {
+      id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
+      purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
+      departmentId: head.departmentId, departmentName: row.departmentName ?? null, urgency: head.urgency,
+      // A draft deleted (its deletion flag): kept, cancelled
+      deletedAt: head.deletedAt,
+      // Rejected lines waiting for the requester to accept them (the current app's "partly rejected")
+      rejectedOpen: lines.filter((l) => open(l.line)).length,
+      lines: lines.map(({ line: l, itemCode, itemName, uom }) => {
+        const state: LineState = { quantity: Number(l.quantity), decision: l.decision as LineDecision, approvedQty: n(l.approvedQty), issuedQty: Number(l.issuedQty), reorderedQty: cover.get(l.id) ?? 0 };
+        return {
+          id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemCode, itemName, uom, hsnCode: l.hsnCode, specification: l.specification, quantity: state.quantity,
+          entryQuantity: Number(l.entryQuantity), entryUom: l.entryUom, decision: state.decision, approvedQty: state.approvedQty, decisionReason: l.decisionReason,
+          decidedBy: l.decidedBy, decidedAt: l.decidedAt, rejectionOpen: open(l), rejectionAcceptedBy: l.rejectionAcceptedBy, rejectionAcceptedAt: l.rejectionAcceptedAt,
+          // Rejected → accepted, from the line (the current app's rejectionLog)
+          rejectionLog: rejectionLogOf({ ...l, decision: state.decision }),
+          atReview: l.atReview as { available: number; toRfq: number; at: string; projected?: number; projection?: StockProjection } | null,
+          issuedQty: state.issuedQty, reorderedQty: state.reorderedQty, parentLineId: l.parentLineId, sentForRfqAt: l.sentForRfqAt,
+          stillToIssue: stillToIssue(state),
+        };
+      }),
+    };
+  }
+
+  /** Each line's figures now (live; the ones a decision was made on are in atReview) */
+  async figures(ctx: Ctx, mrId: string, options: { exceptRfqId?: string } = {}) {
+    const mr = await this.get(ctx, mrId);
+    const inRfq = await this.procurement.inRfq(ctx, mr.lines.map((l) => l.id), options.exceptRfqId);
+    const onOrder = await this.procurement.onOrder(ctx, mr.lines.map((l) => l.id));
+    const received = await this.procurement.received(ctx, mr.lines.map((l) => l.id));
+    const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
+    const out = [];
+    for (const l of mr.lines) {
+      if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
+      const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
+      // A cancelled, closed, fulfilled or rejected MR needs nothing more
+      const decision = (['cancelled', 'closed', 'fulfilled', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
+      const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
+      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
+    }
+    return out;
+  }
+}

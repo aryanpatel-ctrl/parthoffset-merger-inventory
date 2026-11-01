@@ -13,7 +13,7 @@ import { DocumentService } from '../src/core/documents/documents.service';
 import { EventDispatcher } from '../src/core/events/event-dispatcher';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { InMemoryWhatsApp, WHATSAPP_OFF, WHATSAPP_TRANSPORT } from '../src/integration/whatsapp/whatsapp-transport';
-import { PoService } from '../src/modules/inventory/po.service';
+import { PoService } from '../src/modules/purchasing/po.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';

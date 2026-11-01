@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { InventoryModule } from '../../../modules/inventory/inventory.module';
+import { PurchasingModule } from '../../../modules/purchasing/purchasing.module';
+import { ReceivingModule } from '../../../modules/receiving/receiving.module';
 import { IntegrationModule } from '../../../integration/integration.module';
 import { CompatDebitNoteController } from './compat-debit-note.controller';
 import { CompatGateEntryController } from './compat-gate-entry.controller';
@@ -14,7 +15,7 @@ import { ReceivingReader } from './receiving-reader';
  * ../compat-inventory.module.ts); mappings in old-receiving.ts
  */
 @Module({
-  imports: [InventoryModule, IntegrationModule],
+  imports: [PurchasingModule, ReceivingModule, IntegrationModule],
   controllers: [CompatGateEntryController, CompatGrnController, CompatPurchaseReturnController, CompatDebitNoteController, CompatReceivingActivityController],
   providers: [ReceivingReader],
 })

@@ -9,10 +9,10 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { OrgService } from '../../src/core/org/org.service';
-import { MaterialIssueService } from '../../src/modules/inventory/material-issue.service';
-import { MrService } from '../../src/modules/inventory/mr.service';
-import { StockLedgerService } from '../../src/modules/inventory/stock-ledger.service';
-import { StockTransferService } from '../../src/modules/inventory/stock-transfer.service';
+import { MaterialIssueService } from '../../src/modules/stock/material-issue.service';
+import { MrService } from '../../src/modules/stock/mr.service';
+import { StockLedgerService } from '../../src/modules/stock/stock-ledger.service';
+import { StockTransferService } from '../../src/modules/stock/stock-transfer.service';
 import { buyingSetup, inDays, registerTestJob } from '../fixtures/purchasing';
 import { startApp } from '../helpers';
 

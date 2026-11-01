@@ -65,7 +65,15 @@ Sheets and Job Cards directly, which caused order-flow problems 1 and 2.
    Order masters (clients, products, categories, paper types, order modes): **done**, for the order flow (step 5).
 4. **Inventory:** stock ledger with movement types, reservations, MR, RFQ and quotes, quotation review, PO, GRN → QC →
    purchase returns and debit notes (**done**).
-   The current app's 133 inventory test files and the parity scenarios are the specification.
+   The current app's 133 inventory test files and the parity scenarios are the specification. Three modules (SAP:
+   Inventory Management, Purchasing, goods receipt with QM), depending one way:
+   - `modules/stock`: the ledger, reservations, batches, transfers, adjustments, counts, MRs and their issue slips,
+     projected stock and reorder levels (the MR is a stock document, as ERPNext's Material Request: its approved lines
+     reserve stock and are issued from it)
+   - `modules/purchasing`: RFQs, quotes, quotation reviews, POs, on stock's MRs
+   - `modules/receiving`: gate entries, GRNs and QC, purchase returns, debit notes, on purchasing's POs
+   Stock asks the two above it only through its hooks: `ProcurementHooks` (what is being bought for an MR, provided by
+   purchasing) and `ReturnHoldHooks` (what a purchase return holds of a blocked lot, provided by receiving).
 5. **Order flow and production,** fixing order-flow problems 5–8 on the way, each listed in
    `test/parity/intended-changes.json`.
 

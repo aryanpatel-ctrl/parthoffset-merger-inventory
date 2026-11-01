@@ -8,7 +8,7 @@ import { describe, expect, inject, test } from 'vitest';
 import { loadEnv } from '../../src/config/env';
 import * as T from '../../src/integration/mail/email-templates';
 import { deliveryPatch, describeFailure, incomingText, isValidSignature, signatureOf, verifyChallenge, webhookItems } from '../../src/integration/whatsapp/whatsapp-webhook';
-import { overdueOf, stillDue } from '../../src/modules/inventory/domain/receiving-rules';
+import { overdueOf, stillDue } from '../../src/modules/purchasing/domain/po-receipt-rules';
 
 const x: T.Ctx = { company: { name: 'Acme Cartons', address: '5 Ring Road, Ahmedabad 380015' }, timeZone: 'Asia/Kolkata' };
 const nita = { name: 'Nita Shah', email: 'patelaryan2707+nita@gmail.com' };

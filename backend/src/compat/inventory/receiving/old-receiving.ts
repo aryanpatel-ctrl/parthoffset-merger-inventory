@@ -1,8 +1,8 @@
 import type { TabCounts } from '../../../common/list-counts';
-import type { DebitNoteService } from '../../../modules/inventory/debit-note.service';
-import type { GrnService } from '../../../modules/inventory/grn.service';
-import type { PoService } from '../../../modules/inventory/po.service';
-import type { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
+import type { DebitNoteService } from '../../../modules/receiving/debit-note.service';
+import type { GrnService } from '../../../modules/receiving/grn.service';
+import type { PoService } from '../../../modules/purchasing/po.service';
+import type { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { L, type PersonRef, type SupplierRef } from '../shared';
 
 /**

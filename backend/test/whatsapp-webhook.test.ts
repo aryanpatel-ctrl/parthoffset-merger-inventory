@@ -17,7 +17,7 @@ import { DbService } from '../src/db/db.service';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { InMemoryWhatsApp, WHATSAPP_TRANSPORT } from '../src/integration/whatsapp/whatsapp-transport';
 import { signatureOf } from '../src/integration/whatsapp/whatsapp-webhook';
-import { PoService } from '../src/modules/inventory/po.service';
+import { PoService } from '../src/modules/purchasing/po.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, gstin, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';

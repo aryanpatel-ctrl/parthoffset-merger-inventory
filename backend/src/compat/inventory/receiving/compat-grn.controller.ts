@@ -6,9 +6,9 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { gateEntries, grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { roundTo } from '../../../common/numbers';
-import { GrnInput, GrnService } from '../../../modules/inventory/grn.service';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { PoService } from '../../../modules/inventory/po.service';
+import { GrnInput, GrnService } from '../../../modules/receiving/grn.service';
+import { ReceivingListsService } from '../../../modules/receiving/receiving-lists.service';
+import { PoService } from '../../../modules/purchasing/po.service';
 import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, NO_PERMISSION, oldOk, OldStatus } from '../../compat-http';
@@ -64,7 +64,7 @@ export class CompatGrnController {
     private readonly db: DbService,
     private readonly grns: GrnService,
     private readonly pos: PoService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: ReceivingListsService,
     private readonly reader: ReceivingReader,
     private readonly files: FilesService,
   ) {}

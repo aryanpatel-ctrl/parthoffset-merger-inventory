@@ -12,7 +12,7 @@ import { NO_PERMISSION } from '../src/compat/compat-http';
 import { DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { ItemsService } from '../src/modules/masters/items.service';
-import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;

@@ -9,8 +9,8 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { changeLog, documents, materialIssues, stockAdjustments, storageLocations } from '../../../db/schema';
 import { DomainError } from '../../../core/domain-error';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../../../modules/inventory/stock-adjustment.service';
+import { StockListsService } from '../../../modules/stock/stock-lists.service';
+import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../../../modules/stock/stock-adjustment.service';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
@@ -43,7 +43,7 @@ export class CompatAdjustmentsController {
   constructor(
     private readonly db: DbService,
     private readonly adjustments: StockAdjustmentService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: StockListsService,
     private readonly workflow: WorkflowService,
     private readonly audit: AuditService,
     private readonly items: ItemsService,

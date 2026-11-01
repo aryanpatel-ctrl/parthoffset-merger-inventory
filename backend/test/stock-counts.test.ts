@@ -12,9 +12,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { OrgService } from '../src/core/org/org.service';
-import { StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';
-import { CountEntry, CountInput, StockCountService } from '../src/modules/inventory/stock-count.service';
-import { PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { StockAdjustmentService } from '../src/modules/stock/stock-adjustment.service';
+import { CountEntry, CountInput, StockCountService } from '../src/modules/stock/stock-count.service';
+import { PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { buyingSetup, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

@@ -15,7 +15,7 @@ import { AccessService } from '../../src/core/authz/access.service';
 import { DocumentService } from '../../src/core/documents/documents.service';
 import { OrgService } from '../../src/core/org/org.service';
 import { DbService } from '../../src/db/db.service';
-import { MrService } from '../../src/modules/inventory/mr.service';
+import { MrService } from '../../src/modules/stock/mr.service';
 import { ItemsService } from '../../src/modules/masters/items.service';
 import { SuppliersService } from '../../src/modules/masters/suppliers.service';
 import { RIGHTS } from '../../src/modules/users/domain/permission-catalogue';

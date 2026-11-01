@@ -5,12 +5,12 @@ import { DomainError } from '../../core/domain-error';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { Ctx } from '../../db/db.service';
 import { documents, items, mrLines, quotes, reviewAwards, suppliers } from '../../db/schema';
-import { DebitNoteService } from '../../modules/inventory/debit-note.service';
-import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
-import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
-import { PoService } from '../../modules/inventory/po.service';
-import { PurchaseReturnService } from '../../modules/inventory/purchase-return.service';
-import { RfqService } from '../../modules/inventory/rfq.service';
+import { DebitNoteService } from '../../modules/receiving/debit-note.service';
+import { PAYMENT_TERMS } from '../../modules/purchasing/domain/payment-terms';
+import { REJECTION_REASONS } from '../../modules/receiving/domain/receiving-rules';
+import { PoService } from '../../modules/purchasing/po.service';
+import { PurchaseReturnService } from '../../modules/receiving/purchase-return.service';
+import { RfqService } from '../../modules/purchasing/rfq.service';
 import { CompanyProfileService } from '../company-profile.service';
 import { debitNotePdf, Party, poPdf, rfqPdf } from './document-pdfs';
 

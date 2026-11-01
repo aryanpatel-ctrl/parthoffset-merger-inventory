@@ -4,8 +4,8 @@ import { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
 import { documents, grns, items, stockMovements } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { companiesWith, ReorderService } from '../../../modules/inventory/reorder.service';
+import { StockListsService } from '../../../modules/stock/stock-lists.service';
+import { companiesWith, ReorderService } from '../../../modules/stock/reorder.service';
 import { inScope, scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
@@ -30,7 +30,7 @@ export class CompatInventoryDashboardController {
   constructor(
     private readonly db: DbService,
     private readonly view: StockViewService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: StockListsService,
     private readonly reorder: ReorderService,
   ) {}
 

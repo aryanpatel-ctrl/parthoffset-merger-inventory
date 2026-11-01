@@ -6,7 +6,7 @@ import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { jobCardIncreases, salesOrderBookings } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { MrService } from '../../../modules/inventory/mr.service';
+import { MrService } from '../../../modules/stock/mr.service';
 import { JobCardService } from '../../../modules/production/job-card.service';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';

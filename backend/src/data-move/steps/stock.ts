@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { materialDocuments, stockBalances, stockBatches, stockMovements } from '../../db/schema';
-import { landedLines } from '../../modules/inventory/domain/landed-cost';
-import { OPENING_REASON } from '../../modules/inventory/stock-ledger.service';
+import { landedLines } from '../../modules/purchasing/domain/landed-cost';
+import { OPENING_REASON } from '../../modules/stock/stock-ledger.service';
 import { Doc, dateOf, dec, localDay, num, round, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
 import { itemOf, stockQty } from './items-suppliers';

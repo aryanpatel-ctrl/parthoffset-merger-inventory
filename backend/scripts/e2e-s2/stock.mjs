@@ -15,7 +15,7 @@
  */
 export const handlers = (kit) => {
   const { requirePlatform, schema } = kit;
-  const { StockLedgerService } = requirePlatform('./dist/modules/inventory/stock-ledger.service.js');
+  const { StockLedgerService } = requirePlatform('./dist/modules/stock/stock-ledger.service.js');
   const { ItemsService } = requirePlatform('./dist/modules/masters/items.service.js');
   const { OrgService } = requirePlatform('./dist/core/org/org.service.js');
   const { SettingsService } = requirePlatform('./dist/core/settings/settings.service.js');

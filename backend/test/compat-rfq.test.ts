@@ -14,7 +14,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { DbService } from '../src/db/db.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, gstin, inDays, registerTestJob } from './fixtures/purchasing';
-import { MrService } from '../src/modules/inventory/mr.service';
+import { MrService } from '../src/modules/stock/mr.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;

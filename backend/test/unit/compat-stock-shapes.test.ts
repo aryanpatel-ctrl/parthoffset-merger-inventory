@@ -10,7 +10,7 @@ import { inventoryEnums } from '../../src/compat/inventory/stock/old-enums';
 import {
   adjustmentActivity, itemStatusOf, lotStateOf, oldItemRow, oldMovementType, oldProjection, oldReorderRule, PlatformAdjustment, PlatformRule, shareReservations, ViewLot,
 } from '../../src/compat/inventory/stock/old-stock';
-import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../src/modules/inventory/domain/adjustment-rules';
+import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../src/modules/stock/domain/adjustment-rules';
 import { ITEM_TYPES } from '../../src/modules/masters/domain/item-types';
 import { UNITS } from '../../src/modules/masters/domain/units';
 

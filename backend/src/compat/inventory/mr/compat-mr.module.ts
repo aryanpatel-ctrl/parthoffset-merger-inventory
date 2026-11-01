@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MastersModule } from '../../../modules/masters/masters.module';
-import { InventoryModule } from '../../../modules/inventory/inventory.module';
+import { StockModule } from '../../../modules/stock/stock.module';
 import { ProductionModule } from '../../../modules/production/production.module';
 import { CompatMrActivityController, CompatMrController } from './compat-mr.controller';
 import { CompatOrderIncreaseController } from './compat-order-increase.controller';
@@ -11,7 +11,7 @@ import { CompatOrderIncreaseController } from './compat-order-increase.controlle
  * ../compat-inventory.module.ts)
  */
 @Module({
-  imports: [InventoryModule, MastersModule, ProductionModule],
+  imports: [StockModule, MastersModule, ProductionModule],
   controllers: [CompatMrController, CompatMrActivityController, CompatOrderIncreaseController],
   providers: [],
 })

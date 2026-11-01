@@ -19,8 +19,8 @@ import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
-import { MrInput, MrService, PURPOSE_REQUIRED } from '../src/modules/inventory/mr.service';
-import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { MrInput, MrService, PURPOSE_REQUIRED } from '../src/modules/stock/mr.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { startApp } from './helpers';
 

@@ -11,9 +11,9 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
-import { PoService } from '../src/modules/inventory/po.service';
-import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
-import { RfqService } from '../src/modules/inventory/rfq.service';
+import { PoService } from '../src/modules/purchasing/po.service';
+import { QuotationReviewService } from '../src/modules/purchasing/quotation-review.service';
+import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

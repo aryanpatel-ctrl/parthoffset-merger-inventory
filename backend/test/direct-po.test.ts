@@ -11,8 +11,8 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { AccessService } from '../src/core/authz/access.service';
 import { DbService } from '../src/db/db.service';
-import { MrService } from '../src/modules/inventory/mr.service';
-import { PoService } from '../src/modules/inventory/po.service';
+import { MrService } from '../src/modules/stock/mr.service';
+import { PoService } from '../src/modules/purchasing/po.service';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

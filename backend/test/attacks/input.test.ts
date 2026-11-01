@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { DocumentService } from '../../src/core/documents/documents.service';
-import { MrService } from '../../src/modules/inventory/mr.service';
+import { MrService } from '../../src/modules/stock/mr.service';
 import { buyingSetup, inDays, registerTestJob } from '../fixtures/purchasing';
 import { startApp } from '../helpers';
 

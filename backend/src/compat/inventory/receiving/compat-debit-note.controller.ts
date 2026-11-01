@@ -5,9 +5,9 @@ import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { debitNotes, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { DebitNoteService } from '../../../modules/inventory/debit-note.service';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
+import { DebitNoteService } from '../../../modules/receiving/debit-note.service';
+import { ReceivingListsService } from '../../../modules/receiving/receiving-lists.service';
+import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
@@ -32,7 +32,7 @@ export class CompatDebitNoteController {
     private readonly db: DbService,
     private readonly debitNotes: DebitNoteService,
     private readonly returns: PurchaseReturnService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: ReceivingListsService,
     private readonly reader: ReceivingReader,
   ) {}
 

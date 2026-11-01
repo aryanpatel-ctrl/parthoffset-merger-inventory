@@ -16,8 +16,8 @@ import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/m
 import { RfqReminderService } from '../src/integration/messaging/rfq-reminders.service';
 import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
 import { endOfLocalDay } from '../src/common/local-dates';
-import { PoService } from '../src/modules/inventory/po.service';
-import { RfqService } from '../src/modules/inventory/rfq.service';
+import { PoService } from '../src/modules/purchasing/po.service';
+import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

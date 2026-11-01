@@ -16,7 +16,7 @@ import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { Ctx, DbService } from '../src/db/db.service';
 import { endOfLocalDay, localToday } from '../src/common/local-dates';
-import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { XLSX_MIME } from '../src/integration/excel/xlsx';
 import { download, readSheet } from './fixtures/list-export';

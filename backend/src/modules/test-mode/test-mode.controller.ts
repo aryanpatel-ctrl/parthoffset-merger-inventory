@@ -10,7 +10,7 @@ import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { Public } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
-import { ReservationService } from '../inventory/reservation.service';
+import { ReservationService } from '../stock/reservation.service';
 import { OrderModesService } from '../masters/order-modes.service';
 
 /**

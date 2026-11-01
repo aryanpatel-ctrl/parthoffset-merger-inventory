@@ -14,25 +14,31 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { OrgService } from '../src/core/org/org.service';
-import { GrnService } from '../src/modules/inventory/grn.service';
-import { MR_READERS } from '../src/modules/inventory/domain/mr-rules';
-import { MrInput, MrService } from '../src/modules/inventory/mr.service';
-import { PoService } from '../src/modules/inventory/po.service';
-import { QR_READERS } from '../src/modules/inventory/quotation-review.service';
-import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
-import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
-import { RfqService } from '../src/modules/inventory/rfq.service';
-import { AdjustmentInput, StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';
-import { CountInput, StockCountService } from '../src/modules/inventory/stock-count.service';
-import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
+import { MR_READERS } from '../src/modules/stock/domain/mr-rules';
+import { MrInput, MrService } from '../src/modules/stock/mr.service';
+import { PoService } from '../src/modules/purchasing/po.service';
+import { QR_READERS } from '../src/modules/purchasing/quotation-review.service';
+import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.service';
+import { QuotationReviewService } from '../src/modules/purchasing/quotation-review.service';
+import { RfqService } from '../src/modules/purchasing/rfq.service';
+import { AdjustmentInput, StockAdjustmentService } from '../src/modules/stock/stock-adjustment.service';
+import { CountInput, StockCountService } from '../src/modules/stock/stock-count.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { DISPLAY_WORDS, processStepReportWord, WordSet } from '../src/common/display-words';
 import { statusesOf } from '../src/core/documents/lifecycle';
-import { LIST_TABS } from '../src/modules/inventory/inventory-lists.service';
+import { PURCHASING_LIST_TABS } from '../src/modules/purchasing/purchasing-lists.service';
+import { RECEIVING_LIST_TABS } from '../src/modules/receiving/receiving-lists.service';
+import { STOCK_LIST_TABS } from '../src/modules/stock/stock-lists.service';
+
 import { STEP_KINDS } from '../src/modules/process-steps/domain/process-step-rules';
 import { expectCountsMatchList } from './fixtures/list-counts';
 import { expectExportMatchesList } from './fixtures/list-export';
 import { startApp } from './helpers';
+
+/** Each list's tabs, from the module that owns the list */
+const LIST_TABS = { ...STOCK_LIST_TABS, ...PURCHASING_LIST_TABS, ...RECEIVING_LIST_TABS };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];

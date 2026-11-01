@@ -5,12 +5,12 @@
  */
 import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
-import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
+import { QR_READERS } from '../../src/modules/purchasing/quotation-review.service';
 import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS, ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
 import { QC_OR_RECEIVER } from '../../src/compat/inventory/receiving/compat-grn.controller';
-import { BUYERS, MR_READERS } from '../../src/modules/inventory/domain/mr-rules';
-import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.service';
-import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
+import { BUYERS, MR_READERS } from '../../src/modules/stock/domain/mr-rules';
+import { PROJECTED_READERS } from '../../src/modules/stock/reorder.service';
+import { EARLIER_QUOTE_READERS } from '../../src/modules/purchasing/rfq.controller';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from '../../src/modules/masters/domain/production-masters';
 import { OPTION_READ_RIGHTS, PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
 import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
@@ -59,21 +59,21 @@ const DERIVED: Record<string, string[]> = {
   'modules/masters/masters.module.ts: TOOL_READ_RIGHTS': TOOL_READ_RIGHTS,
   'modules/masters/masters.module.ts: OPTION_READ_RIGHTS': OPTION_READ_RIGHTS,
   // A quotation review's page: its readers and its reviewers (its type's read rights)
-  'modules/inventory/purchasing.controller.ts: QR_READERS': QR_READERS,
+  'modules/purchasing/purchasing.controller.ts: QR_READERS': QR_READERS,
   // Phase S2 (src/compat/inventory): the same rights as the platform routes they answer through
   'compat/inventory/mr/compat-mr.controller.ts: MR_READERS': MR_READERS,
   // S5c: the earlier-RFQ panel of a re-order / order-increase MR: the MR's readers
   'compat/inventory/rfq/compat-earlier-rfq.controller.ts: MR_READERS': MR_READERS,
   'compat/inventory/rfq/compat-earlier-rfq.controller.ts: r': MR_READERS,
   'compat/inventory/mr/compat-mr.controller.ts: BUYERS': BUYERS,
-  'modules/inventory/mr.controller.ts: BUYERS': BUYERS,
+  'modules/stock/mr.controller.ts: BUYERS': BUYERS,
   'compat/inventory/rfq/compat-quotation-review.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   // S5c: the user pickers take the pick right or the read right; a review's fallback options its readers
   'compat/admin/compat-users.controller.ts: USER_PICKERS': ['user_pick', 'user_read'],
-  'modules/inventory/quotation-review.service.ts: r': QR_READERS,
-  'modules/inventory/quotation-review.service.ts: QR_READERS[0]': [QR_READERS[0]],
+  'modules/purchasing/quotation-review.service.ts: r': QR_READERS,
+  'modules/purchasing/quotation-review.service.ts: QR_READERS[0]': [QR_READERS[0]],
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
   // S5b: the QC route reached by the inspector or the receiver (told why his own receipt is refused)
   'compat/inventory/receiving/compat-grn.controller.ts: QC_OR_RECEIVER': QC_OR_RECEIVER,
@@ -93,11 +93,11 @@ const DERIVED: Record<string, string[]> = {
   // The forms' duplicate check: the users admin's collection's own read right
   'compat/admin/compat-other.controller.ts: check.right': ['user_read', 'role_read', 'department_read', 'designation_read'],
   // One item's projected stock: any one of its readers' rights, as the current app
-  'modules/inventory/reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
+  'modules/stock/reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   // The MR and quotation review lists (and their exports): any one of their document type's read rights
-  'modules/inventory/mr.controller.ts: MR_READERS': MR_READERS,
+  'modules/stock/mr.controller.ts: MR_READERS': MR_READERS,
   // An MR line's earlier quotes: any one of the buyers' rights, as the current app
-  'modules/inventory/rfq.controller.ts: EARLIER_QUOTE_READERS': EARLIER_QUOTE_READERS,
+  'modules/purchasing/rfq.controller.ts: EARLIER_QUOTE_READERS': EARLIER_QUOTE_READERS,
   // The app shell's master preload (lead decision 2026-11-01): each master's read right, or its pick right (every role)
   'compat/orders/masters/compat-masters.controller.ts: [`${spec.right}_read`, `${spec.right}_pick`]': MASTER_PICK_RIGHTS.flatMap(([r]) => [`${r}_read`, `${r}_pick`]),
   // A preload list with only the pick right: the master's read right decides whether the whole list is answered

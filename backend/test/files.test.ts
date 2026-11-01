@@ -18,8 +18,8 @@ import { SettingsService } from '../src/core/settings/settings.service';
 import { DbService } from '../src/db/db.service';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
-import { PoService } from '../src/modules/inventory/po.service';
-import { RfqService } from '../src/modules/inventory/rfq.service';
+import { PoService } from '../src/modules/purchasing/po.service';
+import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

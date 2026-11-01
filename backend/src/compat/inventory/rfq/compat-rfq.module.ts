@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { IntegrationModule } from '../../../integration/integration.module';
 import { RfqReminderService } from '../../../integration/messaging/rfq-reminders.service';
-import { InventoryModule } from '../../../modules/inventory/inventory.module';
+import { StockModule } from '../../../modules/stock/stock.module';
+import { PurchasingModule } from '../../../modules/purchasing/purchasing.module';
 import { MastersModule } from '../../../modules/masters/masters.module';
 import { CompatEarlierRfqController } from './compat-earlier-rfq.controller';
 import { CompatQuotationReviewController } from './compat-quotation-review.controller';
@@ -17,7 +18,7 @@ import { CompatRfqReader } from './rfq-reader';
  * stateless: provided here too, as IntegrationModule does not export it.
  */
 @Module({
-  imports: [InventoryModule, MastersModule, IntegrationModule],
+  imports: [StockModule, PurchasingModule, MastersModule, IntegrationModule],
   controllers: [CompatRfqController, CompatQuotationReviewController, CompatEarlierRfqController, CompatRfqActivityController, CompatWhatsAppSwitchController],
   providers: [CompatRfqReader, RfqReminderService],
 })

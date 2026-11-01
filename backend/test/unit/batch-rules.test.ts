@@ -3,7 +3,7 @@
  * such a batch may do, retests and extensions.
  */
 import { describe, expect, test } from 'vitest';
-import { addDays, BatchState, checkBatchMove, checkDate, checkExtension, checkRetest, isDate, isExpired, isUsableBatch, receivedExpiry, unusableWhy } from '../../src/modules/inventory/domain/batch-rules';
+import { addDays, BatchState, checkBatchMove, checkDate, checkExtension, checkRetest, isDate, isExpired, isUsableBatch, receivedExpiry, unusableWhy } from '../../src/modules/stock/domain/batch-rules';
 
 const batch = (expiryDate: string | null, status: 'usable' | 'blocked' = 'usable', name = 'B1'): BatchState => ({ batch: name, expiryDate, status });
 

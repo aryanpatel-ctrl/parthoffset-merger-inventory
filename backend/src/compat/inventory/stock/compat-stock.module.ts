@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { CompatInventoryDashboardController } from './compat-dashboard.controller';
-import { InventoryModule } from '../../../modules/inventory/inventory.module';
+import { StockModule } from '../../../modules/stock/stock.module';
+import { PurchasingModule } from '../../../modules/purchasing/purchasing.module';
+import { ReceivingModule } from '../../../modules/receiving/receiving.module';
 import { MastersModule } from '../../../modules/masters/masters.module';
 import { StockReportsService } from '../../../modules/reports/stock-reports.service';
 import { CompatAdjustmentsController, CompatCancelledAdjustmentsController, CompatStockActivityController } from './compat-adjustments.controller';
@@ -16,7 +18,7 @@ import { StockViewService } from './stock-view.service';
  * forms read and the stock reports; stock transfers and material issue slips (S5b) on the platform's own documents. StockReportsService (the reports module's, stateless, not exported there) is provided here too.
  */
 @Module({
-  imports: [InventoryModule, MastersModule],
+  imports: [StockModule, PurchasingModule, ReceivingModule, MastersModule],
   controllers: [
     CompatStockController, CompatLocationsController, CompatReorderController, CompatAdjustmentsController, CompatCancelledAdjustmentsController,
     CompatStockActivityController, CompatStockTransfersController, CompatMaterialIssueController, CompatInventorySettingsController, CompatInventoryReportsController,

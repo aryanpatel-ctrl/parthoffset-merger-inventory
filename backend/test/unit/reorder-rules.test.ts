@@ -3,7 +3,7 @@
  * MR lines still buy, low or not and how badly, the suggestion, the low-stock list's order.
  */
 import { describe, expect, test } from 'vitest';
-import { checkRuleValues, isLow, lowStockOrder, projectedOf, severityOf, stillToBuy, suggestedQty } from '../../src/modules/inventory/domain/reorder-rules';
+import { checkRuleValues, isLow, lowStockOrder, projectedOf, severityOf, stillToBuy, suggestedQty } from '../../src/modules/stock/domain/reorder-rules';
 
 describe('a reorder rule', () => {
   test('level and quantity above 0 in the unit\'s decimals, at most ten million; lead time 0 to 365 whole days, 7 when not given', () => {

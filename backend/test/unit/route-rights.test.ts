@@ -176,8 +176,8 @@ describe('who may call each route', () => {
       'RightInService("the document type\'s read right for its company and plant (DocumentType.readRights), audit_read for the whole tenant, the right to decide an approval of it waiting for you (its current step\'s right there, its _own on your own document), or a step of it you decided (that approval only)")',
     ]);
     expect(core.find((r) => r.route === "Get('settings/:key')")?.access).toEqual(["RequirePermission('settings_read')"]);
-    expect(routesOf('modules/inventory/purchasing.controller.ts').find((r) => r.route === "Get(':id')")?.access).toEqual(['RequirePermission(QR_READERS)']);
-    expect(routesOf('modules/inventory/reorder.controller.ts').find((r) => r.route === "Get('projected')")?.access).toEqual(['RequirePermission(PROJECTED_READERS)']);
+    expect(routesOf('modules/purchasing/purchasing.controller.ts').find((r) => r.route === "Get(':id')")?.access).toEqual(['RequirePermission(QR_READERS)']);
+    expect(routesOf('modules/stock/reorder.controller.ts').find((r) => r.route === "Get('projected')")?.access).toEqual(['RequirePermission(PROJECTED_READERS)']);
     expect(routesOf('modules/users/users.controller.ts').find((r) => r.route === "Get('pick')")?.access).toEqual(["RequirePermission('user_pick')"]);
     // A process step's own flow route: its kind's right, or audit_read for the whole tenant (owner decision 2026-10-31)
     expect(routesOf('modules/process-steps/process-steps.controller.ts').find((r) => r.route === "Get(':id/flow')")?.access).toEqual(['RightInService(`${KIND_RIGHT}, or audit_read for the whole tenant`)']);

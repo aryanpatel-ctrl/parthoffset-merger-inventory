@@ -5,7 +5,7 @@ import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { artworks, categories, items, orderBatches, paperTypes } from '../../../db/schema';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
-import { MrService } from '../../../modules/inventory/mr.service';
+import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { JobCardService } from '../../../modules/production/job-card.service';

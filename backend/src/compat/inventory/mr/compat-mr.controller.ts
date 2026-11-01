@@ -10,12 +10,12 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { departments, documents, grns, items, jobCards, materialRequisitions, mrLines, poLines, rfqLines } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { ItemsService } from '../../../modules/masters/items.service';
-import type { LineFigures } from '../../../modules/inventory/domain/mr-rules';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { BUYERS, MR_READERS } from '../../../modules/inventory/domain/mr-rules';
-import { MrInput, MrLineInput, MrService } from '../../../modules/inventory/mr.service';
-import { ProjectedStockService } from '../../../modules/inventory/projected-stock.service';
-import { ReservationService } from '../../../modules/inventory/reservation.service';
+import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
+import { StockListsService } from '../../../modules/stock/stock-lists.service';
+import { BUYERS, MR_READERS } from '../../../modules/stock/domain/mr-rules';
+import { MrInput, MrLineInput, MrService } from '../../../modules/stock/mr.service';
+import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
+import { ReservationService } from '../../../modules/stock/reservation.service';
 import { JobCardService } from '../../../modules/production/job-card.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
@@ -54,7 +54,7 @@ const lineIdsOf = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefi
 /**
  * The current MR screens (MaterialRequisition list, MaterialRequisitionForm, MaterialRequisitionDoc on the MR page and
  * Inventory › Review, MaterialReview, the RFQ form's MR plan) on the platform's MRs: MrService (raise, edit, submit,
- * review line by line, send for RFQ, accept a rejection, cancel, close), InventoryListsService (the list, its counts,
+ * review line by line, send for RFQ, accept a rejection, cancel, close), StockListsService (the list, its counts,
  * the Review queue), ProjectedStockService and ReservationService (the figures), JobCardService (a Job Card's material
  * and its MR). The current app's whole-MR approve / reject are the review with every open line approved / rejected.
  * What the platform does not have (amend, re-open, undo send, send back, editing a decision taken, resubmitting a
@@ -65,7 +65,7 @@ export class CompatMrController {
   constructor(
     private readonly db: DbService,
     private readonly mrs: MrService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: StockListsService,
     private readonly projected: ProjectedStockService,
     private readonly reservations: ReservationService,
     private readonly audit: AuditService,

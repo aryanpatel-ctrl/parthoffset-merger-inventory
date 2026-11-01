@@ -3,8 +3,8 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { OutboxService } from '../../core/events/outbox.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { outboundMessages, outboxEvents, tenants } from '../../db/schema';
-import { PO, PoService } from '../../modules/inventory/po.service';
-import { RFQ, RfqService } from '../../modules/inventory/rfq.service';
+import { PO, PoService } from '../../modules/purchasing/po.service';
+import { RFQ, RfqService } from '../../modules/purchasing/rfq.service';
 import { PO_ORDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION } from '../messaging/outbound.service';
 import { RFQ_REMINDER_PURPOSE, RfqReminderService } from '../messaging/rfq-reminders.service';
 import {

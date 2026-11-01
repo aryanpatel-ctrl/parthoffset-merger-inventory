@@ -14,12 +14,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { DbService } from '../src/db/db.service';
-import { GrnService } from '../src/modules/inventory/grn.service';
-import { MrService } from '../src/modules/inventory/mr.service';
-import { PoService } from '../src/modules/inventory/po.service';
-import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
-import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
-import { RfqService } from '../src/modules/inventory/rfq.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
+import { MrService } from '../src/modules/stock/mr.service';
+import { PoService } from '../src/modules/purchasing/po.service';
+import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.service';
+import { QuotationReviewService } from '../src/modules/purchasing/quotation-review.service';
+import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { legacyId } from '../src/compat/compat-ids';

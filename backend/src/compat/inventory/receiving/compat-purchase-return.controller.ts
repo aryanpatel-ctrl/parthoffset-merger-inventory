@@ -6,8 +6,8 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { grns, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { roundTo } from '../../../common/numbers';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
+import { ReceivingListsService } from '../../../modules/receiving/receiving-lists.service';
+import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
@@ -37,7 +37,7 @@ export class CompatPurchaseReturnController {
   constructor(
     private readonly db: DbService,
     private readonly returns: PurchaseReturnService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: ReceivingListsService,
     private readonly reader: ReceivingReader,
   ) {}
 

@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { SettingsService } from '../../core/settings/settings.service';
-import { InventoryModule } from '../inventory/inventory.module';
-import { MrJobHooks } from '../inventory/mr-job-hooks';
+import { StockModule } from '../stock/stock.module';
+import { MrJobHooks } from '../stock/mr-job-hooks';
 import { MastersModule } from '../masters/masters.module';
 import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
@@ -21,7 +21,7 @@ import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
  * steps through inventory's hooks (an MR only on an open card, within its paper)
  */
 @Module({
-  imports: [MastersModule, SalesModule, InventoryModule],
+  imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
   providers: [JobSheetService, JobCardService, JobSheetHooks],
   exports: [JobSheetService, JobCardService, JobSheetHooks],

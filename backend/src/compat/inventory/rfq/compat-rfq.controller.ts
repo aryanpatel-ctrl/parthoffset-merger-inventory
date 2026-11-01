@@ -10,10 +10,10 @@ import { MAIL_TRANSPORT, MailTransport } from '../../../integration/mail/mail-tr
 import { OutboundService } from '../../../integration/messaging/outbound.service';
 import { RfqReminderService } from '../../../integration/messaging/rfq-reminders.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
-import { QuoteExtensionService } from '../../../modules/inventory/quote-extension.service';
-import { QuoteInput, RfqInput, RfqService } from '../../../modules/inventory/rfq.service';
+import { PurchasingListsService } from '../../../modules/purchasing/purchasing-lists.service';
+import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
+import { QuoteExtensionService } from '../../../modules/purchasing/quote-extension.service';
+import { QuoteInput, RfqInput, RfqService } from '../../../modules/purchasing/rfq.service';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
@@ -44,7 +44,7 @@ export class CompatRfqController {
     private readonly db: DbService,
     private readonly rfqs: RfqService,
     private readonly reviews: QuotationReviewService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: PurchasingListsService,
     private readonly items: ItemsService,
     private readonly reader: CompatRfqReader,
     private readonly reminders: RfqReminderService,

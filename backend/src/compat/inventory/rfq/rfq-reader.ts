@@ -8,10 +8,10 @@ import {
   companies, documents, items, materialRequisitions, mrLines, outboundMessages, outboxEvents, purchaseOrders, quotationReviews, reviewAwards, rfqLines, rfqSuppliers, suppliers,
 } from '../../../db/schema';
 import { localToday } from '../../../common/local-dates';
-import { QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
-import { RfqService } from '../../../modules/inventory/rfq.service';
+import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
+import { RfqService } from '../../../modules/purchasing/rfq.service';
 import { ItemsService } from '../../../modules/masters/items.service';
-import { awardOrderedSql } from '../../../modules/inventory/procurement-quantities.service';
+import { awardOrderedSql } from '../../../modules/purchasing/procurement-quantities.service';
 import { L, people, person, supplierRefs } from '../shared';
 import {
   ChangeRow, Comparison, CS_LABELS, csStatusOf, endOfDay, HistoryEntry, itemModelOf, lastSelection, oldPoRef, oldQuote, oldSnapshot, PlatformQuote, reviewHistory, rfqListStatusOf, rfqStatusOf,

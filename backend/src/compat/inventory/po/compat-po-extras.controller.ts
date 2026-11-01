@@ -8,7 +8,7 @@ import { DbService, Tx } from '../../../db/db.service';
 import { documents, materialRequisitions, purchaseOrders, rfqs, storedFiles } from '../../../db/schema';
 import { FilesService, Upload } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
-import { PoService } from '../../../modules/inventory/po.service';
+import { PoService } from '../../../modules/purchasing/po.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';

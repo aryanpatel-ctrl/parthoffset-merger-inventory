@@ -15,12 +15,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { WorkflowService } from '../src/core/workflow/workflow.service';
-import { openPeriodFrom } from '../src/modules/inventory/domain/posting-date';
+import { openPeriodFrom } from '../src/modules/stock/domain/posting-date';
 import { localToday } from '../src/common/local-dates';
-import { GrnService } from '../src/modules/inventory/grn.service';
-import { MrService } from '../src/modules/inventory/mr.service';
-import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';
-import { PostingInput, StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
+import { GrnService } from '../src/modules/receiving/grn.service';
+import { MrService } from '../src/modules/stock/mr.service';
+import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../src/modules/stock/stock-adjustment.service';
+import { PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 

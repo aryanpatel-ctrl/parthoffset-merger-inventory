@@ -13,11 +13,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { DocumentService } from '../src/core/documents/documents.service';
 import { hashOf, newSecret } from '../src/core/links/secrets';
 import { SettingsService } from '../src/core/settings/settings.service';
-import { linkExpiry } from '../src/modules/inventory/domain/quote-rules';
-import { GST_INPUT_CREDIT } from '../src/modules/inventory/po.service';
-import { QuotationReviewService } from '../src/modules/inventory/quotation-review.service';
-import { SentQuoteLink } from '../src/modules/inventory/quote-link.service';
-import { RfqService } from '../src/modules/inventory/rfq.service';
+import { linkExpiry } from '../src/modules/purchasing/domain/quote-rules';
+import { GST_INPUT_CREDIT } from '../src/modules/purchasing/po.service';
+import { QuotationReviewService } from '../src/modules/purchasing/quotation-review.service';
+import { SentQuoteLink } from '../src/modules/purchasing/quote-link.service';
+import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, gstin, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';

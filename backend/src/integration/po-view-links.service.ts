@@ -6,8 +6,8 @@ import { DomainError } from '../core/domain-error';
 import { hashOf, isSecret, newSecret } from '../core/links/secrets';
 import { Ctx, DbService } from '../db/db.service';
 import { sharedDocumentLinks, tenants } from '../db/schema';
-import { PAYMENT_TERMS } from '../modules/inventory/domain/payment-terms';
-import { PO, PoService } from '../modules/inventory/po.service';
+import { PAYMENT_TERMS } from '../modules/purchasing/domain/payment-terms';
+import { PO, PoService } from '../modules/purchasing/po.service';
 import { DocumentPdfService, PdfFile } from './pdf/document-pdf.service';
 
 const NOT_VALID = 'This order link is not valid any more. Please contact the buyer.';

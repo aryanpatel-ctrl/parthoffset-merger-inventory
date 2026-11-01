@@ -7,10 +7,10 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { ITEM_TYPES } from '../masters/domain/item-types';
-import { STOCK_TYPES, stockTypeOf } from '../inventory/domain/movement-types';
+import { STOCK_TYPES, stockTypeOf } from '../stock/domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
-import { USABLE_KINDS } from '../inventory/reservation.service';
+import { USABLE_KINDS } from '../stock/reservation.service';
 import { AGING_BUCKETS, AgingBucket, isBucket, ledgerDifferenceOf } from './domain/stock-report-rules';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 

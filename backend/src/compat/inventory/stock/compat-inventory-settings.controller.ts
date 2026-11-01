@@ -9,7 +9,7 @@ import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { defaultOrg, optionalIdIn, read } from '../shared';
 import { SettingsService } from '../../../core/settings/settings.service';
-import { OVER_RECEIPT_PERCENT } from '../../../modules/inventory/grn.service';
+import { OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
 import { lotIdOf } from './lot-id';
 import { inventoryEnums } from './old-enums';
 

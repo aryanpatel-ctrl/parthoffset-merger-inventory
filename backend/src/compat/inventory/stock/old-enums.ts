@@ -1,10 +1,10 @@
 import { ITEM_TYPES } from '../../../modules/masters/domain/item-types';
 import { UNITS } from '../../../modules/masters/domain/units';
-import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../../modules/inventory/domain/adjustment-rules';
-import { URGENCIES, URGENCY_LABELS } from '../../../modules/inventory/domain/mr-rules';
-import { PAYMENT_TERMS } from '../../../modules/inventory/domain/payment-terms';
-import { REJECTION_REASONS, VARIANCE_REASONS } from '../../../modules/inventory/domain/receiving-rules';
-import { TRANSPORT_MODES } from '../../../modules/inventory/po.service';
+import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../../modules/stock/domain/adjustment-rules';
+import { URGENCIES, URGENCY_LABELS } from '../../../modules/stock/domain/mr-rules';
+import { PAYMENT_TERMS } from '../../../modules/purchasing/domain/payment-terms';
+import { REJECTION_REASONS, VARIANCE_REASONS } from '../../../modules/receiving/domain/receiving-rules';
+import { TRANSPORT_MODES } from '../../../modules/purchasing/po.service';
 import { AGING_BUCKETS } from '../../../modules/reports/domain/stock-report-rules';
 
 /**

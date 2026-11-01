@@ -6,9 +6,9 @@ import { eq } from 'drizzle-orm';
 import { companies, documents, purchaseOrders, quotationReviews, quotes } from '../../../db/schema';
 import { localToday } from '../../../common/local-dates';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { QR, QR_READERS, QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
-import { RfqService } from '../../../modules/inventory/rfq.service';
+import { PurchasingListsService } from '../../../modules/purchasing/purchasing-lists.service';
+import { QR, QR_READERS, QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
+import { RfqService } from '../../../modules/purchasing/rfq.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
@@ -34,7 +34,7 @@ export class CompatQuotationReviewController {
     private readonly db: DbService,
     private readonly reviews: QuotationReviewService,
     private readonly rfqs: RfqService,
-    private readonly lists: InventoryListsService,
+    private readonly lists: PurchasingListsService,
     private readonly docs: DocumentService,
     private readonly reader: CompatRfqReader,
   ) {}

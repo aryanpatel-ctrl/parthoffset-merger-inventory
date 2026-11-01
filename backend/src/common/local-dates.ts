@@ -16,3 +16,9 @@ export const endOfLocalDay = (localDate: string, timeZone: string): Date => {
   const naive = Date.UTC(y, mo - 1, d, 23, 59, 59, 999);
   return new Date(naive - offsetMinutes(timeZone, new Date(naive)) * 60000);
 };
+
+/** 'YYYY-MM-DD' plus `days` */
+export const addDays = (date: string, days: number): string => {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};

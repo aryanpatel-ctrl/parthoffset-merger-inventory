@@ -3,9 +3,10 @@
  * return line buckets, review and retest checks, and "replacement counts last".
  */
 import { describe, expect, test } from 'vitest';
-import { itcEligible, landedLines } from '../../src/modules/inventory/domain/landed-cost';
-import { checkQc, checkVariance, openOnLine, poLineStatus, poReceiptAction } from '../../src/modules/inventory/domain/receiving-rules';
-import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, toReturn } from '../../src/modules/inventory/domain/return-rules';
+import { itcEligible, landedLines } from '../../src/modules/purchasing/domain/landed-cost';
+import { checkQc, checkVariance } from '../../src/modules/receiving/domain/receiving-rules';
+import { openOnLine, poLineStatus, poReceiptAction } from '../../src/modules/purchasing/domain/po-receipt-rules';
+import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, toReturn } from '../../src/modules/receiving/domain/return-rules';
 
 describe('GRN lines', () => {
   test('counted ≠ challan needs one of the variance reasons; equal or no challan needs none', () => {

@@ -4,9 +4,8 @@
  * and the complete / lowest flags.
  */
 import { describe, expect, test } from 'vitest';
-import {
-  addDays, checkExtensionAsk, checkLinkDecline, checkLinkQuote, checkNewValidity, isComplete, linkExpiry, linkOpensClosed, linkUsable, lowestQuotes, pageState, quoteLanded, quoteLinkPathOf, rankOffers,
-} from '../../src/modules/inventory/domain/quote-rules';
+import { checkExtensionAsk, checkLinkDecline, checkLinkQuote, checkNewValidity, isComplete, linkExpiry, linkOpensClosed, linkUsable, lowestQuotes, pageState, quoteLanded, quoteLinkPathOf, rankOffers } from '../../src/modules/purchasing/domain/quote-rules';
+import { addDays } from '../../src/common/local-dates';
 
 describe('a quote\'s validity extension (owner decision 2026-10-31)', () => {
   test('asked with a real date, today or later, after the validity, a year at most, and why; the name is optional', () => {

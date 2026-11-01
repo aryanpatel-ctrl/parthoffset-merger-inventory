@@ -7,7 +7,7 @@ import { hashOf } from '../../core/links/secrets';
 import { Ctx } from '../../db/db.service';
 import { companies, outboundMessages, outboxEvents, rfqSupplierLinks, scheduledReminders } from '../../db/schema';
 import { endOfLocalDay } from '../../common/local-dates';
-import { RFQ, RFQ_QUOTE_LINK, RfqService } from '../../modules/inventory/rfq.service';
+import { RFQ, RFQ_QUOTE_LINK, RfqService } from '../../modules/purchasing/rfq.service';
 import { OutboundService, RFQ_INVITATION } from './outbound.service';
 
 /** The integration module's own event: remind these suppliers of an RFQ (by hand, or the automatic round) */
