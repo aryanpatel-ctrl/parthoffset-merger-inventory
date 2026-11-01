@@ -22,6 +22,7 @@ import { QuotationReviewService } from '../src/modules/inventory/quotation-revie
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
+import { legacyId } from '../src/compat/compat-ids';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -270,6 +271,32 @@ describe('a re-order after a debit note and an order increase (the current app\'
       remarks: `Order increase (${extra.number}): rates from ${offered[0].quoteNumber} on ${offered[0].rfqNumber}, without a new RFQ`,
     });
     expect(await mrFigures(extra.id)).toEqual([[0, 500, 0]]);
+  });
+
+  test('S5c, the current screens: shortfall-sourcing and the earlier RFQ panel of an order increase (the main MR\'s RFQ, every supplier at its rate); a job MR has none', async () => {
+    const { mr, po } = await s.sentPo('local');
+    const extra = await s.inT((ctx) => mrs().create(ctx, { mrType: 'supplementary', plantId: s.t.ahd, jobDocId: mr.jobDocId, purpose: 'Order increase: 10000 → 11000', lines: [{ itemId: s.t.paper, quantity: 500 }] }), 'ravi');
+    await s.inT((ctx) => mrs().submit(ctx, extra.id), 'ravi');
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), extra.id, [{ lineId: extra.lines[0].id, decision: 'approve' }]), 'meena');
+    await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), extra.id), 'meena');
+    await s.inT((ctx) => app.get(DocumentService).link(ctx, { fromId: mr.id, toId: extra.id, relation: 'supplemented_by' }));
+    const C = '/compat/admin/inventory/material-requisition';
+    const get = (url: string) => http().get(`${C}${url}`).set(bearer(s.t.users.nita.token));
+    expect((await get(`/${legacyId(mr.id)}/shortfall-sourcing`)).body.data).toEqual({ applies: false });
+    expect((await get(`/${legacyId(mr.id)}/earlier-rfq`)).body.data).toBeNull();
+    const sourcing = (await get(`/${legacyId(extra.id)}/shortfall-sourcing`)).body.data;
+    expect(sourcing).toMatchObject({ applies: true, kind: 'order_increase', parentMr: { _id: legacyId(mr.id), requisitionNo: mr.number }, rfq: { _id: legacyId(po.rfqId as string) } });
+    expect(sourcing.options.map((o: { supplier: { supplierName: string }; complete: boolean; enough: boolean; total: number }) => [o.supplier.supplierName, o.complete, o.enough, o.total])).toEqual([['Gujarat Board House', true, true, 4600]]);
+    const context = (await get(`/${legacyId(extra.id)}/earlier-rfq`)).body.data;
+    expect(context).toMatchObject({ applies: true, kind: 'order_increase', rfq: { rfqNumber: expect.stringMatching(/^RFQ-/), paymentTermsLabel: 'Net 30 days' } });
+    expect(context.quotes.map((q: { _id: string; supplierName: string }) => [q._id, q.supplierName])).toEqual([[sourcing.options[0].quoteId, 'Gujarat Board House']]);
+    expect(context.after.map((p: { poNumber: string; supplierName: string; lines: unknown[] }) => [p.poNumber, p.supplierName, p.lines.length])).toEqual([[po.number, 'Gujarat Board House', 2]]);
+    expect(context.review).toMatchObject({ csNumber: expect.stringMatching(/^CS-/), selectedSuppliers: ['Gujarat Board House'] });
+    // The dialog's PO from the earlier quote takes the option's quote id
+    await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
+    const relog = (await http().post('/admin/auth/login').send({ userName: 'nita', password: 'pw' })).body.accessToken;
+    const made = await http().post('/compat/admin/inventory/purchase-order/from-old-quote').set(bearer(relog)).send({ materialRequisition: legacyId(extra.id), quoteId: sourcing.options[0].quoteId });
+    expect(made.status).toBe(201);
   });
 });
 

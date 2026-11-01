@@ -737,25 +737,6 @@ export class CompatMrController {
   }
 
   /** Re-order / order-increase MRs' earlier quotes: not on this panel yet; any other MR has none ({ applies: false }) */
-  @Get(':id/shortfall-sourcing')
-  @RequirePermission(MR_READERS)
-  async shortfallSourcing(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Shortfall sourcing', await read(this.db, who, async (ctx) => {
-      const mr = await this.mrOf(ctx, id);
-      if (mr.mrType === 'job' || mr.mrType === 'advance') return { applies: false };
-      return notOnPlatform('The earlier quotes of a re-order or order-increase MR are not on this panel yet: use Create PO from the earlier quotes');
-    }));
-  }
-
-  @Get(':id/earlier-rfq')
-  @RequirePermission(MR_READERS)
-  async earlierRfq(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Earlier RFQ', await read(this.db, who, async (ctx) => {
-      const mr = await this.mrOf(ctx, id);
-      if (mr.mrType === 'job' || mr.mrType === 'advance') return null;
-      return notOnPlatform('The earlier RFQ panel of a re-order or order-increase MR is not on the platform yet');
-    }));
-  }
 }
 
 /**
