@@ -9,12 +9,13 @@ import { PO } from '../../modules/inventory/po.service';
 import { PO_HOLD_REMINDER_DAYS } from '../integration-settings';
 import { PO_HOLD_REMINDER } from '../messaging/notification-planner';
 import { RfqReminderService } from '../messaging/rfq-reminders.service';
+import { FilesService } from '../files/files.service';
 
 const DAY_MS = 864e5;
 /** A PO the supplier no longer needs to hear about */
 const FINISHED = ['cancelled', 'received', 'closed'];
 
-export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number }
+export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number }
 
 /**
  * The scheduled reminders (the current app's runAutoReminders and poHoldReminders.js), off unless SCHEDULER=true:
@@ -37,6 +38,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
     private readonly outbox: OutboxService,
     private readonly settings: SettingsService,
     private readonly rfqReminders: RfqReminderService,
+    private readonly files: FilesService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -63,7 +65,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
 
   /** Everything due now, for every active tenant (the timer calls it; tests call it with their own clock) */
   async runDue(now = new Date()): Promise<SchedulerRun> {
-    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0 };
+    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0 };
     if (this.busy) return totals;
     this.busy = true;
     try {
@@ -73,6 +75,8 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
         for (const id of rfqIds) {
           await this.each(totals, 'rfqReminders', `RFQ ${id}`, () => this.db.inContext({ tenantId }, (ctx) => this.rfqReminders.autoRemind(ctx, id, now)));
         }
+        // Files uploaded before their record and never attached: removed after their time (S5b)
+        totals.stagedFilesRemoved += await this.db.inContext({ tenantId }, (ctx) => this.files.removeExpiredStaged(ctx, now)).catch((e) => { this.logger.error(e); totals.failed += 1; return 0; });
         const held = await this.db.inContext({ tenantId }, (ctx) => this.heldPos(ctx));
         for (const id of held) {
           await this.each(totals, 'poHoldReminders', `PO ${id}`, () => this.db.inContext({ tenantId }, (ctx) => this.holdReminder(ctx, id, now)));

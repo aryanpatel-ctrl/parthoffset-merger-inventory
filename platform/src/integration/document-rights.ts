@@ -13,19 +13,23 @@ import { documents } from '../db/schema';
  * FILE_DOC_TYPES. `write`: the right to add and remove files; `own`: a right that is enough on a document one made
  * oneself (an MR's requester with materialRequisition_create)
  */
-export const DOC_RIGHTS: Record<string, { write: string; own?: string }> = {
+export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: string }> = {
   MR: { write: 'materialRequisition_update', own: 'materialRequisition_create' },
   RFQ: { write: 'rfq_create' },
   QR: { write: 'quotationReview_approve' },
   PO: { write: 'purchaseOrder_update' },
-  GRN: { write: 'grn_create' },
+  // A GRN's files: the receiver's (its challan), and the inspector's (the QC's photos and reports, S5b)
+  GRN: { write: 'grn_create', also: 'grn_qc' },
   PRET: { write: 'purchaseReturn_update' },
   DN: { write: 'debitNote_settle' },
   AW: { write: 'artWork_update' },
 };
 
-/** The documents files are kept for: the current app's attachments (MR, RFQ and PO, owner decision 2026-10-24) */
-export const FILE_DOC_TYPES = ['MR', 'RFQ', 'PO'];
+/**
+ * The documents files are kept for: the current app's attachments (MR, RFQ and PO, owner decision 2026-10-24) and a
+ * GRN's (its challan, the QC's photos and reports: the current GRN and QC pages upload them, S5b)
+ */
+export const FILE_DOC_TYPES = ['MR', 'RFQ', 'PO', 'GRN'];
 
 export type DocRow = typeof documents.$inferSelect;
 
@@ -52,7 +56,7 @@ export const assertRead = async (docs: DocumentService, ctx: Ctx, who: Principal
 export const canWrite = (who: Principal, doc: DocRow): boolean => {
   const r = rightsOf(doc);
   const org = { companyId: doc.companyId, plantId: doc.plantId };
-  return can(who, r.write, org) || (!!r.own && doc.createdBy === who.userId && can(who, r.own, org));
+  return can(who, r.write, org) || (!!r.also && can(who, r.also, org)) || (!!r.own && doc.createdBy === who.userId && can(who, r.own, org));
 };
 
 export const assertWrite = (who: Principal, doc: DocRow) => {

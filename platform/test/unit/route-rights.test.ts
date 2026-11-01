@@ -140,6 +140,8 @@ describe('who may call each route', () => {
       "SignedIn() /compat/admin/inventory/settings Get('gst')", "SignedIn() /compat/admin/inventory/whatsapp Get('enabled')",
       // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
       "SignedIn() /compat/admin Get('location/pincode/:pincode')",
+      // S5b: a file uploaded before its record is saved (kept for its uploader for 24 hours; lead decision 2026-10-31)
+      "SignedIn() /admin Post('files/staged')", "SignedIn() /compat/admin Post('upload')",
     ].sort());
   });
 
@@ -150,7 +152,9 @@ describe('who may call each route', () => {
     const options = ['Get()', "Get(':id')", "Patch(':id')", 'Post()', "Post(':id/status')"].map((r) => `RightInService() /admin/process-options ${r}`);
     const tools = ["Get('tools')", "Get('tools/:id')", "Patch('tools/:id')", "Post('tools')", "Post('tools/:id/status')"].map((r) => `RightInService() /admin ${r}`);
     const documents = ["Get('documents/:id/changes')", "Get('documents/:id/flow')", "Get('documents/:id/messages')", "Get('documents/:id/files')", "Post('documents/:id/files')",
-      "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')"].map((r) => `RightInService() /admin ${r}`);
+      "Get('files/:fileId')", "Delete('files/:fileId')", "Get('approvals/document/:docId')", "Post('approvals/:requestId/decide')",
+      // S5b: a staged upload attached when its document is saved
+      "Post('documents/:id/files/staged/:fileId')"].map((r) => `RightInService() /admin ${r}`);
     // The Job Sheet's "Send to process approval" of the current screens: the step kind's create right, as POST /admin/process-steps
     const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')"];
     // Phase S2: an MR's, RFQ's or PO's files through the current screens' paths: the document's own rights (FilesService)

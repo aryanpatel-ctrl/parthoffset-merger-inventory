@@ -16,6 +16,8 @@ import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shap
 import { dayOf, idIn, pageOf, read, refId, run } from '../shared';
 import { emptyPage, Grn, GRN_STATUS_IN, GRN_STATUS_OLD, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
 import { ReceivingReader } from './receiving-reader';
+import { FilesService } from '../../../integration/files/files.service';
+import { attachUploads } from '../../admin/compat-upload.controller';
 
 const READ = 'grn_read';
 const CREATE = 'grn_create';
@@ -59,6 +61,7 @@ export class CompatGrnController {
     private readonly pos: PoService,
     private readonly lists: InventoryListsService,
     private readonly reader: ReceivingReader,
+    private readonly files: FilesService,
   ) {}
 
   /** The GRN and Quality Check lists' button counts: { total, byStatus, retestPending, sentToQc } */
@@ -148,6 +151,8 @@ export class CompatGrnController {
       const po = await this.pos.get(ctx, await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase Order not found'));
       const input = await this.input(ctx, body || {}, po);
       const made = await this.grns.create(ctx, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? []).map((l) => l.poLineId))); });
+      // The challan and papers uploaded before the GRN was saved (POST /upload)
+      await attachUploads(this.files, ctx, who, made.id, body?.attachments, body?.dcChallan);
       return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
     }));
   }
@@ -164,6 +169,7 @@ export class CompatGrnController {
       const po = await this.pos.get(ctx, current.poId);
       const input = await this.input(ctx, body || {}, po);
       const done = await this.grns.update(ctx, grnId, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? current.lines).map((l) => l.poLineId))); });
+      await attachUploads(this.files, ctx, who, grnId, body?.attachments, body?.dcChallan);
       return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
     }));
   }
@@ -226,6 +232,8 @@ export class CompatGrnController {
       };
       const done = await this.grns.recordQc(ctx, who, grnId, { inspectedOn: dayOf(body?.qualityCheckDate), notes: text(body?.qualityCheckNotes) ?? null, lines })
         .catch((e) => { throw reworded(e, context); });
+      // The inspection photos and reports uploaded with the result (the inspector's grn_qc may add a GRN's files)
+      await attachUploads(this.files, ctx, who, grnId, body?.attachments);
       const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
       if (!done.posted) return oldOk(`Quality check completed. Not posted to stock yet: ${done.postError}`, mongoIds({ ...old, posted: false, postError: done.postError }));
       return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [], posted: true }));

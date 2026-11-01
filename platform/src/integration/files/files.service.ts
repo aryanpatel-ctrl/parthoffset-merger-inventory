@@ -24,6 +24,10 @@ export const FILE_TYPES: Record<string, string> = {
 export const LOGO_TYPES = ['.png', '.jpg', '.jpeg'];
 /** The company settings right that manages its logo */
 export const COMPANY_FILES_RIGHT = 'settings_manage';
+/** How long a file uploaded before its record is saved waits to be attached (lead decision 2026-10-31: 24 hours) */
+export const STAGED_HOURS = 24;
+/** The most files one person keeps staged at a time */
+export const MAX_STAGED = 50;
 
 export interface Upload { originalname?: string; size?: number; buffer?: Buffer }
 type FileRow = typeof storedFiles.$inferSelect;
@@ -67,7 +71,7 @@ export class FilesService {
   }
 
   /** Keeps the bytes, then the record in the caller's transaction (the bytes are removed again when the record fails) */
-  private async keep(ctx: Ctx, owner: { ownerType: 'document' | 'company'; ownerId: string; companyId: string }, f: { fileName: string; ext: string; content: Buffer }) {
+  private async keep(ctx: Ctx, owner: { ownerType: 'document' | 'company' | 'staged'; ownerId: string; companyId: string; stagedUntil?: Date }, f: { fileName: string; ext: string; content: Buffer }) {
     const key = `${ctx.tenantId}/${owner.ownerType}/${owner.ownerId}/${randomUUID()}${f.ext}`;
     const mimeType = FILE_TYPES[f.ext];
     const storageKey = await this.store.put(key, f.content, mimeType);
@@ -75,6 +79,7 @@ export class FilesService {
       const [row] = await ctx.tx.insert(storedFiles).values({
         tenantId: ctx.tenantId, companyId: owner.companyId, ownerType: owner.ownerType, ownerId: owner.ownerId, fileName: f.fileName, mimeType,
         sizeBytes: f.content.length, sha256: createHash('sha256').update(f.content).digest('hex'), storage: this.store.kind, storageKey, uploadedBy: ctx.userId,
+        stagedUntil: owner.stagedUntil ?? null,
       }).returning();
       return view(row);
     } catch (error) {
@@ -112,6 +117,48 @@ export class FilesService {
     return this.keep(ctx, { ownerType: 'document', ownerId: doc.id, companyId: doc.companyId }, f);
   }
 
+  /**
+   * A file uploaded before its record exists (the current screens' POST /upload: a GRN's challan, a QC's photos): kept
+   * for its uploader for STAGED_HOURS, attached when the record is saved with the file's id (attachStaged), removed
+   * after that time if no record took it (removeExpiredStaged). SAP: a GOS attachment made with its object
+   */
+  async stage(ctx: Ctx, file: Upload | undefined, now = new Date()) {
+    const f = this.checkUpload(file, Object.keys(FILE_TYPES));
+    if (!ctx.userId) throw new DomainError('Sign in to upload a file', 403);
+    const [{ n }] = await ctx.tx.select({ n: count() }).from(storedFiles)
+      .where(and(eq(storedFiles.ownerType, 'staged'), eq(storedFiles.ownerId, ctx.userId), isNull(storedFiles.deletedAt), sql`${storedFiles.stagedUntil} > ${now}`));
+    if (n >= MAX_STAGED) throw new DomainError(`At most ${MAX_STAGED} files wait to be attached: save the records they are for first`, 409);
+    // Kept under the tenant's first company until a record takes it (its company then)
+    const [c] = await ctx.tx.select({ id: companies.id }).from(companies).orderBy(companies.code).limit(1);
+    if (!c) throw new DomainError('No company is set up yet', 409);
+    return this.keep(ctx, { ownerType: 'staged', ownerId: ctx.userId, companyId: c.id, stagedUntil: new Date(now.getTime() + STAGED_HOURS * 3600e3) }, f);
+  }
+
+  /** A staged file of this user's, attached to the document now saved (its write right, as any attachment) */
+  async attachStaged(ctx: Ctx, who: Principal, docId: string, fileId: string, now = new Date()) {
+    await ctx.tx.execute(sql`select id from documents where id = ${docId} for update`);
+    const doc = await this.documentFor(ctx, docId);
+    assertWrite(who, doc);
+    if (doc.status === 'cancelled') throw new DomainError(`${doc.number ?? 'This document'} is cancelled: files cannot be attached any more`, 409);
+    const [f] = await ctx.tx.select().from(storedFiles).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).limit(1);
+    if (f && f.ownerType === 'document' && f.ownerId === docId) return view(f);
+    if (!f || f.ownerType !== 'staged' || f.ownerId !== who.userId) throw new DomainError('That uploaded file was not found: upload it again', 404);
+    if (f.stagedUntil && f.stagedUntil <= now) throw new DomainError(`"${f.fileName}" was uploaded more than ${STAGED_HOURS} hours ago and is gone: upload it again`, 409);
+    const [{ n }] = await ctx.tx.select({ n: count() }).from(storedFiles).where(and(eq(storedFiles.ownerId, docId), isNull(storedFiles.deletedAt)));
+    if (n >= MAX_FILES) throw new DomainError(`At most ${MAX_FILES} files per document. Remove one first.`, 409);
+    const [row] = await ctx.tx.update(storedFiles).set({ ownerType: 'document', ownerId: docId, companyId: doc.companyId, stagedUntil: null })
+      .where(and(eq(storedFiles.id, fileId), eq(storedFiles.ownerType, 'staged'))).returning();
+    return view(row);
+  }
+
+  /** Staged files no record took within their time: removed (recorded), their bytes out of the store */
+  async removeExpiredStaged(ctx: Ctx, now = new Date()): Promise<number> {
+    const rows = await ctx.tx.update(storedFiles).set({ deletedAt: now })
+      .where(and(eq(storedFiles.ownerType, 'staged'), isNull(storedFiles.deletedAt), sql`${storedFiles.stagedUntil} <= ${now}`)).returning({ storageKey: storedFiles.storageKey });
+    for (const r of rows) await this.purge(r.storageKey);
+    return rows.length;
+  }
+
   /** The company's logo file (PNG / JPEG), for its letterhead setting (logoFileId) */
   async attachCompanyFile(ctx: Ctx, who: Principal, companyId: string, file: Upload | undefined) {
     const f = this.checkUpload(file, LOGO_TYPES);
@@ -126,6 +173,8 @@ export class FilesService {
     const [f] = await ctx.tx.select().from(storedFiles).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).limit(1);
     if (!f) throw new DomainError('File not found', 404);
     if (f.ownerType === 'document') await assertRead(this.docs, ctx, who, await documentOf(ctx, f.ownerId));
+    // A staged file is its uploader's only until a record takes it
+    if (f.ownerType === 'staged' && f.ownerId !== who.userId) throw new DomainError('File not found', 404);
     return f;
   }
 
@@ -143,6 +192,8 @@ export class FilesService {
       const doc = await documentOf(ctx, f.ownerId);
       assertWrite(who, doc);
       if (doc.status === 'cancelled') throw new DomainError(`${doc.number ?? 'This document'} is cancelled: its files stay as they are`, 409);
+    } else if (f.ownerType === 'staged') {
+      if (f.ownerId !== who.userId) throw new DomainError('File not found', 404);
     } else {
       assertCan(who, COMPANY_FILES_RIGHT, { companyId: f.companyId }, 'change the company\'s files');
     }

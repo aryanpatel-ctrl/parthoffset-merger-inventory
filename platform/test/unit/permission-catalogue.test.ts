@@ -74,6 +74,7 @@ const DERIVED: Record<string, string[]> = {
   // A document's files: the rights of its own type (write; own: on one's own)
   'integration/document-rights.ts: r.write': Object.values(DOC_RIGHTS).map((d) => d.write),
   'integration/document-rights.ts: r.own': Object.values(DOC_RIGHTS).flatMap((d) => (d.own ? [d.own] : [])),
+  'integration/document-rights.ts: r.also': Object.values(DOC_RIGHTS).flatMap((d) => (d.also ? [d.also] : [])),
   // The Pending Qty report: any one of its rights, as the current app
   'modules/reports/reports.controller.ts: PENDING_READ': PENDING_READ,
   // The same through the current screens' paths (src/compat/admin)
