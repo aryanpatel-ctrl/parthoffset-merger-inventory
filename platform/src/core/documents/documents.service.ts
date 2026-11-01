@@ -78,6 +78,17 @@ export class DocumentService {
    * module allows it; refused when a document of the type already has it. `reason`: why it is made (kept on its
    * create change document, as a transition's reason)
    */
+  /**
+   * The number of an amendment of a cancelled document (the current app's amendName, ERPNext's amended name): its
+   * number with -1, or the next free -2, -3 … of that type
+   */
+  async amendmentNumber(ctx: Ctx, docType: string, number: string): Promise<string> {
+    const next = (n: string) => { const m = /^(.+-\d{4}-\d+)-(\d+)$/.exec(n); return m ? `${m[1]}-${Number(m[2]) + 1}` : `${n}-1`; };
+    let candidate = next(number);
+    for (let i = 0; i < 50 && (await this.numberTaken(ctx, docType, candidate)); i += 1) candidate = next(candidate);
+    return candidate;
+  }
+
   async register(ctx: Ctx, doc: { id: string; docType: string; companyId: string; plantId?: string | null; at?: Date; from?: { id: string; relation?: string }; number?: string | null; reason?: string | null }) {
     const def = this.types.get(doc.docType);
     let number: string | null;

@@ -174,7 +174,7 @@ export class MrService {
    * A new MR (a draft). `inherited`: the department of the MR it is made from (a re-order, an order increase), kept
    * even when that department was made inactive since
    */
-  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null } = {}) {
+  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null; number?: string | null } = {}) {
     const type = mrTypeOf(String(input.mrType || ''));
     const plant = await this.plant(ctx, input.plantId);
     if (actor) assertCan(actor, 'materialRequisition_create', { companyId: plant.companyId, plantId: plant.id }, 'raise an MR');
@@ -186,7 +186,7 @@ export class MrService {
     const departmentId = (await this.departmentOf(ctx, input, inherited.departmentId ?? null)) ?? null;
     const urgency = this.urgencyGiven(input) ?? 'normal';
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined });
+    await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined, number: inherited.number ?? null });
     await ctx.tx.insert(materialRequisitions).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeCategory,
       purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId, departmentId, urgency,
@@ -636,7 +636,8 @@ export class MrService {
       mrType: mr.mrType, plantId: mr.plantId, jobDocId: mr.jobDocId, purposeCategory: mr.purposeCategory, purpose: mr.purpose, requiredBy: ahead,
       remarks: mr.remarks && !/^Cancelled:/.test(mr.remarks) ? mr.remarks : null, departmentId: mr.departmentId, urgency: mr.urgency,
       lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined, parentLineId: l.parentLineId })),
-    }, actor);
+      // Numbered <number>-1 (the next free), as the current app's amendment
+    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, MR, mr.number as string) : null });
     await this.docs.link(ctx, { fromId: mrId, toId: made.id, relation: 'amended_as' });
     await this.audit.record(ctx, { docType: MR, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
     return this.get(ctx, made.id);

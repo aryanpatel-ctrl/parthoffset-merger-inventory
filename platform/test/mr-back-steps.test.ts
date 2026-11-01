@@ -130,6 +130,8 @@ describe('MR one stage back', () => {
     const amended = await http().post(`/admin/material-requisitions/${adv.id}/amend`).set(as('ravi')).send({});
     expect(amended.status).toBe(201);
     expect(amended.body.data).toMatchObject({ status: 'draft', mrType: 'advance', purpose: 'buffer' });
+    // S5c: numbered <number>-1, as the current app's amendment
+    expect(amended.body.data.number).toBe(`${adv.number}-1`);
     expect(amended.body.data.lines.map((l: { quantity: number }) => l.quantity)).toEqual([7]);
     expect((await s.inT((ctx) => mrs().get(ctx, adv.id))).status).toBe('cancelled');
     const links = (await owner.query(`select relation from document_links where from_id = $1 and to_id = $2`, [adv.id, amended.body.data.id])).rows;

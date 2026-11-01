@@ -9,7 +9,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, items, outboxEvents, poLines, poVersions, purchaseOrders, rfqs, suppliers } from '../../db/schema';
+import { companies, items, outboxEvents, poLines, poVersions, purchaseOrders, rfqs, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
@@ -214,18 +214,9 @@ export class PoService {
       discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, isInterState: po.isInterState,
     });
     const id = randomUUID();
-    // Numbered at once <number>-1 (then -2 …: the next free), as the current app's amendment (ERPNext's amended name);
-    // a draft cancelled before it had a number is amended into an unnumbered draft, numbered when sent
-    let number: string | null = null;
-    if (po.number) {
-      const next = (n: string) => { const m = /^(.+-\d{4}-\d+)-(\d+)$/.exec(n); return m ? `${m[1]}-${Number(m[2]) + 1}` : `${n}-1`; };
-      number = next(po.number);
-      for (let i = 0; i < 50; i += 1) {
-        const [taken] = await ctx.tx.select({ id: documents.id }).from(documents).where(and(eq(documents.docType, PO), eq(documents.number, number))).limit(1);
-        if (!taken) break;
-        number = next(number);
-      }
-    }
+    // Numbered at once <number>-1 (then -2 …: the next free), as the current app's amendment; a draft cancelled
+    // before it had a number is amended into an unnumbered draft, numbered when sent
+    const number = po.number ? await this.docs.amendmentNumber(ctx, PO, po.number) : null;
     await this.docs.register(ctx, { id, docType: PO, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'amended_as' }, number });
     await ctx.tx.insert(purchaseOrders).values({
       id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, supplierId: po.supplierId, source: po.source, reviewId: po.reviewId, rfqId: po.rfqId,
