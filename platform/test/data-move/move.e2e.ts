@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { MongoClient } from 'mongodb';
 import { Client } from 'pg';
+import { NestFactory } from '@nestjs/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AppModule } from '../../src/app.module';
+import { loadEnv } from '../../src/config/env';
+import { DbService } from '../../src/db/db.service';
+import { StockLedgerService } from '../../src/modules/inventory/stock-ledger.service';
 import { compatId, MoveStopped } from '../../src/data-move/core';
 import { reconcile } from '../../src/data-move/reconcile';
 import { runMove } from '../../src/data-move/run';
@@ -108,6 +113,49 @@ describe('data move: every scenario of the current app, moved and reconciled', (
         expect(compatId(line.id)).toBe(String(mr!.items[0]._id));
       } finally { await c.end(); }
     } finally { await client.close(); }
+  });
+});
+
+describe('data move round 2: the platform\'s newer documents, carried', () => {
+  it('the receiving-stock scenario made each of them in the current app, and each moved', async () => {
+    const run = runs.find((r) => r.id === 'dataMove/receiving-stock')!;
+    expect(run, 'the scenario ran').toBeTruthy();
+    await pg.truncate();
+    await runMove(opts(run.snapshot, true));
+    const n = async (sql: string) => count(`select count(*) as n from (${sql}) x`);
+    expect(await n(`select 1 from documents where doc_type = 'GATE'`)).toBe(2);
+    expect(await n(`select 1 from gate_entries where grn_id is not null`)).toBe(1);
+    expect(await n(`select 1 from documents where doc_type = 'GATE' and status = 'returned'`)).toBe(1);
+    expect(await n(`select 1 from documents where doc_type = 'GRN' and status = 'qc_passed'`)).toBe(1);
+    expect(await n(`select 1 from grns g join documents d on d.id = g.receipt_doc_id where g.gate_entry_id is not null`)).toBe(1);
+    expect(await n(`select 1 from stock_balances where stock_type = 'quality' and quantity > 0`)).toBe(1);
+    expect(await n(`select 1 from po_versions`)).toBe(2);
+    expect(await n(`select 1 from documents where doc_type = 'DN' and status = 'disputed'`)).toBe(1);
+    expect(await n(`select 1 from documents where doc_type = 'TRF'`)).toBe(2);
+    expect(await n(`select 1 from material_issue_returns`)).toBe(1);
+    expect(await n(`select 1 from material_requisitions where deleted_at is not null`)).toBe(1);
+    expect(await n(`select 1 from document_links where relation = 'amended_as'`)).toBe(1);
+    expect(await n(`select 1 from mr_lines where decision = 'pending' and sent_for_rfq_at is null and mr_id in (select mr_id from mr_lines group by mr_id having count(*) = 5)`)).toBeGreaterThanOrEqual(1);
+    expect(await n(`select 1 from job_card_stock_checks where result = 'stock_shortfall'`)).toBe(1);
+    expect(await n(`select 1 from job_sheet_pending_closures where pending_qty = 2000`)).toBe(1);
+    expect(await n(`select 1 from approval_rules where doc_type = 'ADJ'`)).toBe(2);
+    expect(await n(`select 1 from settings where key in ('receiving.over_receipt_percent', 'receiving.batch_required')`)).toBe(2);
+  });
+
+  it("the platform never reverses the opening stock or a posting moved without lines", async () => {
+    const app = await NestFactory.createApplicationContext(AppModule.forRoot(loadEnv({ NODE_ENV: 'test', DATABASE_URL: pg.databaseUrl, JWT_SECRET: 'x'.repeat(40), OUTBOX_POLL: 'false' })), { logger: false });
+    try {
+      const db = app.get(DbService); const ledger = app.get(StockLedgerService);
+      const c = new Client({ connectionString: pg.ownerUrl });
+      await c.connect();
+      const [t] = (await c.query(`select id from tenants where code = 'parth'`)).rows;
+      const opening = (await c.query(`select id from material_documents where idempotency_key = 'data-move:opening'`)).rows[0];
+      const history = (await c.query(`select m.id from material_documents m where not exists (select 1 from stock_movements s where s.material_doc_id = m.id) limit 1`)).rows[0];
+      await c.end();
+      for (const [id, words] of [[opening.id, /opening stock of the move/], [history.id, /no stock lines to reverse/]] as const) {
+        await expect(db.inContext({ tenantId: t.id }, (ctx) => ledger.reverse(ctx, id, 'a test reversal'))).rejects.toThrow(words);
+      }
+    } finally { await app.close(); }
   });
 });
 

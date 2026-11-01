@@ -1,4 +1,4 @@
-import { artworks, jobCards, jobSheetBatches, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
+import { artworks, jobCards, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import type { PrintSide } from '../../db/schema/sales';
 import { normaliseGstin } from '../../core/tax/gstin';
@@ -7,7 +7,7 @@ import { optionalText } from '../../modules/masters/domain/fields';
 import { checkRate } from '../../modules/masters/domain/products';
 import { coloursOf, paperSheetsOf, positionsOf, sheetQuantityOf } from '../../modules/production/domain/production-rules';
 import { BOX_STYLES, checkBatches, PROCESS_SIDES, printSideOf } from '../../modules/sales/domain/order-rules';
-import { Doc, localDay, refId, text } from '../core';
+import { Doc, dateOf, localDay, refId, text } from '../core';
 import { Move, Step } from '../context';
 import { itemIndex, itemOf } from './items-suppliers';
 import { checked, clientAddressInputs, nameKey, placeName, processOptionByName } from './order-masters';
@@ -492,6 +492,7 @@ export const sheetRows = (m: Move, sheet: Doc) => cached(m, `rows:${sheet._id}`,
   const rows: { id: string; sourceId: string; artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number; completedQty: number; aw: Doc; sob: Doc; order: Doc; sobNo: string; artWorkNo: string;
     batches: { id: string; batchId: string | null; batchName: string; ups: number; productionQty: number; completedQty: number }[] }[] = [];
   const seen = new Set<string>();
+  const closures: Record<string, unknown>[] = [];
   for (const [i, r] of ((sheet.artWorkDetails ?? []) as Doc[]).entries()) {
     const at = `row ${i + 1}`;
     const aw = m.src.byId('artworks', r.artWorkId);
@@ -500,9 +501,24 @@ export const sheetRows = (m: Move, sheet: Doc) => cached(m, `rows:${sheet._id}`,
     if (!aw || !sob || !order) { problems.push(`${at}: its ArtWork ${refId(r.artWorkId) ?? '(none)'}${aw ? `, SOB ${refId(aw.salesOrderBookingId)}` : ''}${sob ? `, order ${refId(sob.orderReceivedId)}` : ''} is not in the current app`); continue; }
     if (seen.has(String(aw._id))) { problems.push(`${at}: ArtWork ${aw.artWorkNo} is on the sheet twice`); continue; }
     seen.add(String(aw._id));
-    // "Set to 0" on the Pending Qty report (rule orderflow.pending_closures): not moved yet, so never dropped unseen
+    // "Set to 0" on the Pending Qty report (rule orderflow.pending_closures, lead decision 2026-11-01): carried as the
+    // platform's pending closures, so those orders do not come back as open
     const closed = [r, ...((r.artWorkBatches ?? []) as Doc[])].filter((x) => x.pendingQtyManuallyClosed === true || x.setToZeroAt);
-    if (closed.length) { problems.push(`${at} (${sob.sobNo}): its pending quantity was closed by hand ("Set to 0"${closed[0].setToZeroAt ? ` on ${localDay(closed[0].setToZeroAt, m.cfg.timeZone)}` : ''}), which the move does not carry yet (job_sheet_pending_closures)`); continue; }
+    for (const [k, x] of closed.entries()) {
+      const ofBatch = x !== r;
+      const ob = ofBatch ? ((order.batches ?? []) as Doc[]).find((y) => String(y._id) === String(x.batchId ?? '')) ?? ((order.batches ?? []) as Doc[]).find((y) => nameKey(y.batchName) === nameKey(x.batchName)) : undefined;
+      const orderQty = Number(ofBatch ? (ob?.qty ?? x.orderQty) : order.quantity) || 0;
+      const pending = Number(x.setToZeroPreviousPendingQty);
+      if (!Number.isFinite(pending) || pending === 0) { problems.push(`${at} (${sob.sobNo}): its "Set to 0" does not keep the pending quantity it closed`); continue; }
+      const said = text(x.setToZeroDisplayReason) ?? ([text(x.setToZeroReason), text(x.setToZeroReasonText)].filter(Boolean).join(': ') || text(x.pendingQtyManuallyClosedReason));
+      closures.push({
+        id: m.id('jobsheetpreparations.closures', `${sheet._id}:${i}:${k}`), tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, sheetId: m.id('jobsheetpreparations', sheet._id),
+        orderId: m.id('orderreceiveds', order._id), batchId: ob ? m.id('orderreceiveds.batches', ob._id) : null, batchName: ofBatch ? String(text(x.batchName) ?? ob?.batchName ?? '') : null,
+        orderQty, producedQty: orderQty - pending, pendingQty: pending,
+        reason: said && said.length >= 5 ? said : `Set to 0 in the current app${said ? ` (${said})` : ''}`,
+        closedBy: m.user(x.setToZeroBy, `${at} (set to 0 by)`), closedAt: dateOf(x.setToZeroAt) ?? dateOf(sheet.updatedAt) ?? m.cfg.goLive,
+      });
+    }
     try {
       const rowKey = r._id ? String(r._id) : `${sheet._id}:${i}`;
       const rowId = m.id('jobsheetpreparations.rows', rowKey);
@@ -531,7 +547,7 @@ export const sheetRows = (m: Move, sheet: Doc) => cached(m, `rows:${sheet._id}`,
     } catch (e) { problems.push((e as Error).message); }
   }
   if (!rows.length && !problems.length) problems.push('no rows (a Job Sheet has at least one artwork)');
-  return { rows, problems, notes };
+  return { rows, problems, notes, closures };
 });
 
 /** A whole-number figure as the current app computes it: an empty paper cut is 1, an empty wastage 0 */
@@ -544,6 +560,7 @@ export const jobSheetsStep: Step = {
     const b = m.builder('job-sheets', 'Job Sheets, their rows and batches');
     const rowRows: Record<string, unknown>[] = [];
     const batchRows: Record<string, unknown>[] = [];
+    const closureRows: Record<string, unknown>[] = [];
     const formula: string[] = []; const batchNotes: string[] = [];
     for (const sheet of m.src.all('jobsheetpreparations')) {
       b.read += 1;
@@ -551,7 +568,8 @@ export const jobSheetsStep: Step = {
       const s = docOf(m, 'jobsheetpreparations', sheet, at);
       const paper = sheetPaper(m, sheet);
       if (typeof paper === 'string') m.problems.stop('orderflow.paper', `${at}: ${paper}`);
-      const { rows, problems, notes } = sheetRows(m, sheet);
+      const { rows, problems, notes, closures } = sheetRows(m, sheet);
+      closureRows.push(...closures);
       problems.forEach((p) => m.problems.stop('orderflow.sheet_rows', `${at}: ${p}`));
       notes.forEach((n) => batchNotes.push(`${at}: ${n}`));
       const head = checked(m, 'orderflow.sheet_figures', at, () => {
@@ -587,6 +605,7 @@ export const jobSheetsStep: Step = {
     }
     b.rows(jobSheetRows, rowRows);
     b.rows(jobSheetBatches, batchRows);
+    b.rows(jobSheetPendingClosures, closureRows);
     listed(b, 'Job Sheets whose quantity the platform\'s formula (the most any position needs) would give otherwise (the current app\'s figure kept)', formula);
     listed(b, 'Job Sheet row batches', batchNotes);
     b.note(`${m.src.count('jobsheetpreparations')} Job Sheets (numbered by their Job Card No, the number the current app knows them by), ${rowRows.length} rows, ${batchRows.length} row batches`);

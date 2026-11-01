@@ -198,7 +198,9 @@ const drawingTypeOf = (m: Move, v: unknown, what: string): DrawingType | null =>
   const s = low(v);
   if (s === '' || s === 'auto') return 'auto';
   if (s === 'manual' || s === 'new') return 'manual';
-  m.problems.stop('process_steps.die_type', `${what}: mode "${v}": a repeat die drawing reuses a die the current app does not name (the platform reuses a registered offset die: register it, or say it moves as new)`);
+  // A repeat reuses a die the current app does not name: moved as auto and listed for review (lead decision 2026-11-01)
+  if (s === 'repeat') { m.problems.note(`${what}: a repeat die drawing (the die it reuses is not named in the current app): moved as auto; register its offset die on the platform`); return 'auto'; }
+  m.problems.stop('process_steps.die_type', `${what}: mode "${v}" (auto, new / manual or repeat)`);
   return null;
 };
 

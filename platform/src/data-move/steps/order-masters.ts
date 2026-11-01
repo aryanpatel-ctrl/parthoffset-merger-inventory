@@ -407,7 +407,7 @@ export const toolTarget = (m: Move, t: Doc): { productId: string | null; artwork
   return { productId: productId ? m.id('products', productId) : null, artworkNumber: designs.length === 1 ? designs[0] : null, clientOf: product ? refId(product.client) : null };
 };
 
-/** The machine fields the platform's machine master has no column for (kept on the machine's first change document) */
+/** The machine fields the platform's machine master has no column for (kept in its extra details, read-only) */
 const MACHINE_NOT_KEPT: [string, string][] = [['machineSpeed', 'speed'], ['machineOperator', 'operator'], ['assistantOperator', 'assistant operator'], ['userList', 'user'],
   ['makeReadyTime', 'make-ready time'], ['jobChangeOverTime', 'job change-over time'], ['costPerHour', 'cost per hour'], ['maximumSheetSizeLength', 'maximum sheet length'],
   ['maximumSheetSizeWidth', 'maximum sheet width'], ['minimumSheetSizeLength', 'minimum sheet length'], ['minimumSheetSizeWidth', 'minimum sheet width']];
@@ -436,12 +436,13 @@ export const productionMastersStep: Step = {
         id, tenantId: m.tenantId, code, name, machineType: text(x.machineType), plateType: text(x.plateType),
         plateLengthMm: plate.plateLengthMm === null ? null : String(plate.plateLengthMm), plateWidthMm: plate.plateWidthMm === null ? null : String(plate.plateWidthMm),
         gripperMm: gripper === null ? null : String(gripper), department: text(x.underDepartment), status, ...st,
+        // The fields the platform's master has no column for, as they were (lead decision 2026-11-01: nothing is lost)
+        extraDetails: Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])),
       });
-      const dropped = MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => `${label} ${String(refId(x[f]))}`);
+      const kept = MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => `${label} ${String(refId(x[f]))}`);
       b.map('machines', x._id, 'machines', id);
       b.movedRecord('MACHINE', id, { collection: 'machines', id: String(x._id) }, st.createdBy, x.createdAt ?? null,
-        [deletedNote(x), dropped.length ? `not on the platform's machine master: ${dropped.join(', ')}` : undefined].filter(Boolean).join('; ') || undefined);
-      if (dropped.length) b.note(`${at}: not carried (no field on the platform; kept on its change document): ${dropped.join(', ')}`);
+        [deletedNote(x), kept.length ? `kept in its extra details: ${kept.join(', ')}` : undefined].filter(Boolean).join('; ') || undefined);
       machineCount += 1;
     }
     let toolCount = 0;

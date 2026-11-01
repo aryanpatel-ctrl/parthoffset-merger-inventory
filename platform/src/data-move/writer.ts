@@ -13,6 +13,13 @@ export interface Written { type: string; tables: Record<string, { rows: number; 
 
 const CHUNK_PARAMS = 30000;
 
+/** The database's own words for a refused write (drizzle wraps the driver's error: its cause), without the parameters */
+const why = (e: unknown): string => {
+  const err = e as { message?: string; detail?: string; cause?: { message?: string; detail?: string; constraint?: string } };
+  const cause = err.cause?.message ? `${err.cause.message}${err.cause.detail ? ` (${err.cause.detail})` : ''}` : null;
+  return cause ?? `${String(err.message ?? e).split('\nparams:')[0].slice(0, 300)}${err.detail ? ` (${err.detail})` : ''}`;
+};
+
 const tableName = (t: PgTable) => getTableConfig(t).name;
 
 /** Insert rows in chunks; a row already there (its key) is skipped. Answers how many were new */
@@ -80,7 +87,7 @@ export const writePlans = async (pool: Pool, plans: Plan[], o: { tenantId: strin
           try {
             written.push(await writePlan(tx, plan, o.tenantId, o.runId));
           } catch (e) {
-            throw new Error(`${plan.label}: ${(e as Error).message}${(e as { detail?: string }).detail ? ` (${(e as { detail?: string }).detail})` : ''}`);
+            throw new Error(`${plan.label}: ${why(e)}`);
           }
         }
         throw ROLLBACK;
@@ -98,7 +105,7 @@ export const writePlans = async (pool: Pool, plans: Plan[], o: { tenantId: strin
         return writePlan(tx, plan, o.tenantId, o.runId);
       }));
     } catch (e) {
-      throw new Error(`${plan.label}: ${(e as Error).message}${(e as { detail?: string }).detail ? ` (${(e as { detail?: string }).detail})` : ''}`);
+      throw new Error(`${plan.label}: ${why(e)}`);
     }
   }
   await db.transaction(async (tx) => {

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   approvalDecisions, approvalRequests, debitNoteLines, debitNotes, grnInspectionLines, grnInspections, grnLines, grns, materialDocuments, materialRequisitions,
-  mrLines, poLines, purchaseOrders, purchaseReturnLines, purchaseReturns, quoteLines, quotes, quotationReviews, reviewAwards, rfqLines, rfqs, rfqSuppliers,
+  mrLines, poLines, poVersions, purchaseOrders, purchaseReturnLines, purchaseReturns, quoteLines, quotes, quotationReviews, reviewAwards, rfqLines, rfqs, rfqSuppliers,
   stockAdjustmentLines, stockAdjustments, stockCountLines, stockCounts,
 } from '../../db/schema';
 import { stateCodeOf } from '../../core/tax/gstin';
@@ -33,18 +33,24 @@ export const PO_STATUS: Record<string, string> = {
   draft: 'draft', pending_approval: 'draft', approved: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent',
   partially_received: 'partially_received', received: 'received', closed: 'closed', cancelled: 'cancelled',
 };
-export const GRN_STATUS: Record<string, string> = { draft: 'draft', pending_qc: 'sent_to_qc', posted: 'qc_done', cancelled: 'cancelled' };
+export const GRN_STATUS: Record<string, string> = { draft: 'draft', pending_qc: 'sent_to_qc', qc_passed: 'qc_passed', qc_failed: 'qc_failed', posted: 'qc_done', cancelled: 'cancelled' };
 export const RETURN_STATUS: Record<string, string> = {
   draft: 'draft', submitted: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', replacement_pending: 'replacement_pending', replacement_received: 'replacement_pending',
   debit_note_raised: 'debit_note_raised', credit_received: 'debit_note_raised', closed: 'closed', cancelled: 'closed',
 };
-export const DEBIT_NOTE_STATUS: Record<string, string> = { draft: 'raised', sent: 'raised', accepted: 'raised', partially_settled: 'raised', disputed: 'raised', settled: 'settled' };
+export const DEBIT_NOTE_STATUS: Record<string, string> = { draft: 'raised', sent: 'raised', accepted: 'raised', partially_settled: 'raised', disputed: 'disputed', settled: 'settled', cancelled: 'cancelled' };
 export const ADJUSTMENT_STATUS: Record<string, string> = { draft: 'draft', pending_approval: 'pending_approval', approved: 'approved', rejected: 'rejected', posted: 'posted', cancelled: 'cancelled' };
 export const COUNT_STATUS: Record<string, string> = { draft: 'draft', in_progress: 'in_progress', pending_review: 'pending_review', completed: 'completed', cancelled: 'cancelled' };
 const LINE_DECISION: Record<string, string> = { approved: 'approved', rejected: 'rejected', hold: 'held', pending: 'pending' };
 
 const MR_STEPS = [{ label: 'Review', permission: 'materialRequisition_approve' }];
 const ADJ_STEPS = [{ label: 'Approve', permission: 'stockAdjustment_approve' }];
+
+/** A draft the current app deleted: the platform keeps it as a draft with its deletion flag (S5a: MR and PO) */
+export const deletedDraft = (d: Doc, statusField: string): boolean => isDeleted(d) && String(d[statusField] ?? 'draft') === 'draft';
+
+/** The amendment a document is (the current app's Amend: amendedFrom), as the platform's flow: the old one → amended_as → it */
+const amendedFrom = (m: Move, coll: string, d: Doc, what: string) => (d.amendedFrom ? [{ id: m.ref(coll, d.amendedFrom, `${what}: the document it amends`), relation: 'amended_as' }] : []);
 
 /** The status a document moves with; a deleted one (status 2) is cancelled (or closed, where the platform has no cancel) */
 export const mapStatus = (m: Move, rule: string, map: Record<string, string>, value: unknown, d: Doc, what: string, deleted?: string): string | null => {
@@ -99,7 +105,8 @@ const mrStep: Step = {
     for (const mr of m.src.all('materialrequisitions')) {
       b.read += 1;
       const at = `MR ${mr.requisitionNo} (${mr._id})`;
-      const status = mapStatus(m, 'mr.status', MR_STATUS, mr.mrStatus, mr, at, 'cancelled');
+      const deletedMr = deletedDraft(mr, 'mrStatus');
+      const status = deletedMr ? 'draft' : mapStatus(m, 'mr.status', MR_STATUS, mr.mrStatus, mr, at, 'cancelled');
       if (!status) continue;
       const id = m.id('materialrequisitions', mr._id);
       const jobDocId = mr.jobCard ? m.ref('jobcardgenerates', mr.jobCard, `${at}'s Job Card`) : null;
@@ -114,12 +121,14 @@ const mrStep: Step = {
         from: [
           ...(jobDocId ? [{ id: jobDocId, relation: mrType === 'supplementary' ? 'supplemented_by' : 'material_for' }] : []),
           ...(mr.isReorder && mr.parentRequisition ? [{ id: m.ref('materialrequisitions', mr.parentRequisition, `${at}'s original MR`), relation: 'reordered_as' }] : []),
+          ...amendedFrom(m, 'materialrequisitions', mr, at),
         ],
       });
       b.row(materialRequisitions, {
         id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, mrType, jobDocId, purposeCategory: text(mr.purpose?.category), purpose: text(mr.purpose?.text) ?? text(mr.supplementaryReason?.text),
         requiredBy: day(mr.requiredDate), remarks: text(mr.remarks), requestedBy, departmentId: departmentOf(m, mr, at), urgency: urgency ?? 'normal',
         submittedAt: dateOf(mr.submittedAt), createdAt: mr.createdAt ?? m.cfg.goLive, updatedAt: mr.updatedAt ?? mr.createdAt ?? m.cfg.goLive,
+        deletedAt: deletedMr ? (dateOf(mr.deletedAt) ?? dateOf(mr.updatedAt) ?? m.cfg.goLive) : null, deletedBy: deletedMr ? m.user(mr.deletedBy ?? mr.updatedBy, `${at} (deleted by)`) : null,
       });
       const seen = new Set<string>();
       const decided = ['approved', 'rejected', 'partially_fulfilled', 'fulfilled', 'closed'].includes(String(mr.mrStatus)) || (status === 'cancelled' && !!mr.approvedAt);
@@ -355,12 +364,13 @@ const poStep: Step = {
   label: 'Purchase orders (PO) and their lines',
   plan: (m) => {
     const b = m.builder('po', 'Purchase orders (PO) and their lines');
-    const poRows: Record<string, unknown>[] = []; const lineRows: Record<string, unknown>[] = [];
+    const poRows: Record<string, unknown>[] = []; const lineRows: Record<string, unknown>[] = []; const versions: Record<string, unknown>[] = [];
     for (const po of m.src.all('purchaseorders')) {
       b.read += 1;
       const at = `PO ${po.poNumber ?? '(draft)'} (${po._id})`;
       if (po.poStatus === 'supplier_rejected' && !isDeleted(po)) { m.problems.stop('po.status', `${at}: refused by its supplier in the current app (the platform has no such status): cancel it there, or send it again, before the move`); continue; }
-      const status = mapStatus(m, 'po.status', PO_STATUS, po.poStatus, po, at, 'cancelled');
+      const deletedPo = deletedDraft(po, 'poStatus');
+      const status = deletedPo ? 'draft' : mapStatus(m, 'po.status', PO_STATUS, po.poStatus, po, at, 'cancelled');
       if (!status) continue;
       const id = m.id('purchaseorders', po._id);
       const supplierId = m.ref('suppliers', po.supplier, `${at}'s supplier`);
@@ -373,7 +383,7 @@ const poStep: Step = {
       const number = text(po.poNumber);
       if (status !== 'draft' && !number) { m.problems.stop('po.number', `${at}: a ${po.poStatus} PO without its number`); continue; }
       const mrFrom = (po.materialRequisitions ?? []).map((x: string) => ({ id: m.ref('materialrequisitions', x, `${at}'s MR`), relation: 'ordered_as' }));
-      const from = kind === 'old_quote' && sourceQuote ? [{ id: m.id('vendorquotes', sourceQuote._id), relation: 'ordered_as' }, ...mrFrom] : reviewId ? [{ id: reviewId, relation: 'ordered_as' }] : mrFrom;
+      const from = [...(kind === 'old_quote' && sourceQuote ? [{ id: m.id('vendorquotes', sourceQuote._id), relation: 'ordered_as' }, ...mrFrom] : reviewId ? [{ id: reviewId, relation: 'ordered_as' }] : mrFrom), ...amendedFrom(m, 'purchaseorders', po, at)];
       b.doc({ id, docType: 'PO', number, status, createdBy: m.user(po.createdBy, `${at} (created by)`), createdAt: po.createdAt, updatedAt: po.updatedAt, source: { collection: 'purchaseorders', id: String(po._id), status: isDeleted(po) ? 'deleted' : String(po.poStatus) }, from });
       const sup = m.src.byId('suppliers', po.supplier) ?? {};
       const snap = po.supplierSnapshot;
@@ -395,7 +405,27 @@ const poStep: Step = {
         supplierSnapshot, companySnapshot, sentAt: status === 'draft' ? null : dateOf(po.sentToVendorAt ?? po.submittedAt), sentVia: status === 'draft' ? null : text(po.sentVia),
         onHold: held, holdReason: held ? text(hold.reason) : null, heldAt: held ? dateOf(hold.at) : null, heldBy: held ? m.user(hold.by, `${at} (held by)`) : null,
         createdBy: m.user(po.createdBy, `${at} (created by)`), createdAt: po.createdAt ?? m.cfg.goLive, updatedAt: po.updatedAt ?? po.createdAt ?? m.cfg.goLive,
+        deletedAt: deletedPo ? (dateOf(po.deletedAt) ?? dateOf(po.updatedAt) ?? m.cfg.goLive) : null, deletedBy: deletedPo ? m.user(po.deletedBy ?? po.updatedBy, `${at} (deleted by)`) : null,
+        revision: Math.max(0, num(po.revision)), revisionOpen: false, revisionReason: num(po.revision) > 0 ? text(po.revisionReason) : null,
       });
+      // The versions sent (rule po.versions): each earlier revision as the current app froze it, then the current one
+      if (status !== 'draft') {
+        const versionRows = (po.revisions ?? []).map((v: Doc) => ({
+          id: m.id('purchaseorders.revisions', `${po._id}:${v.revision}`), tenantId: m.tenantId, poId: id, revision: num(v.revision), reason: text(v.replacedReason),
+          head: { movedFrom: 'the current app (its snapshot of that version)', number: v.snapshot?.poNumber ?? po.poNumber, paymentTerms: v.snapshot?.paymentTerms ?? null, deliveryDate: day(v.snapshot?.expectedDeliveryDate),
+            taxableAmount: optNum(v.snapshot?.taxableAmount), cgstAmount: optNum(v.snapshot?.cgstAmount), sgstAmount: optNum(v.snapshot?.sgstAmount), igstAmount: optNum(v.snapshot?.igstAmount), totalAmount: optNum(v.totalAmount ?? v.snapshot?.totalAmount) },
+          lines: ((v.snapshot?.items ?? []) as Doc[]).map((l, i) => ({ lineNo: i + 1, itemName: l.itemName, quantity: optNum(l.quantity), uom: unitName(l.unit), rate: optNum(l.rate), gstPercent: optNum(l.gstPercent), taxableAmount: optNum(l.taxableAmount), amount: optNum(l.amount) })),
+          sentVia: text(v.snapshot?.sentVia), sentBy: m.user(v.snapshot?.updatedBy ?? po.createdBy, `${at} revision ${v.revision} (sent by)`), sentAt: dateOf(v.sentToVendorAt) ?? dateOf(v.replacedAt) ?? po.createdAt ?? m.cfg.goLive,
+        }));
+        versionRows.push({
+          id: m.id('purchaseorders.revisions', `${po._id}:${num(po.revision)}`), tenantId: m.tenantId, poId: id, revision: num(po.revision), reason: num(po.revision) > 0 ? text(po.revisionReason) : null,
+          head: { movedFrom: 'the current app (the PO as it stands)', number: po.poNumber, paymentTerms: text(po.paymentTerms), deliveryDate: day(po.expectedDeliveryDate), taxableAmount: num(po.taxableAmount ?? po.subtotal), cgstAmount: num(po.cgstAmount), sgstAmount: num(po.sgstAmount), igstAmount: num(po.igstAmount), totalAmount: num(po.totalAmount) },
+          lines: ((po.items ?? []) as Doc[]).map((l, i) => ({ lineNo: i + 1, itemName: l.itemName, quantity: num(l.quantity), uom: unitName(l.unit), rate: num(l.rate), gstPercent: num(l.gstPercent), taxableAmount: num(l.taxableAmount), amount: num(l.amount) })),
+          sentVia: text(po.sentVia), sentBy: m.user(po.updatedBy ?? po.createdBy, `${at} (sent by)`), sentAt: dateOf(po.sentToVendorAt ?? po.submittedAt) ?? po.createdAt ?? m.cfg.goLive,
+        });
+        const seenRev = new Set<number>();
+        versions.push(...versionRows.filter((v: { revision: number }) => (seenRev.has(v.revision) ? false : (seenRev.add(v.revision), true))));
+      }
       (po.items ?? []).forEach((line: Doc, i: number) => {
         const lat = `${at} line ${i + 1} (${line.itemName})`;
         const item = itemOf(m, line, lat);
@@ -416,14 +446,14 @@ const poStep: Step = {
         b.map('purchaseorders.items', key, 'po_lines', lineId);
       });
     }
-    b.rows(purchaseOrders, poRows); b.rows(poLines, lineRows);
+    b.rows(purchaseOrders, poRows); b.rows(poLines, lineRows); b.rows(poVersions, versions);
     return b.build();
   },
 };
 
 // ---- GRNs, QC, purchase returns, debit notes
 /** A material document for a posting the current app made: no lines (its stock is in the opening stock) */
-const historicalPosting = (b: Builder, m: Move, key: string, number: string, referenceDocId: string, at: Date | null, userId: string | null, reason: string): string => {
+export const historicalPosting = (b: Builder, m: Move, key: string, number: string, referenceDocId: string, at: Date | null, userId: string | null, reason: string): string => {
   const id = m.id('historical_posting', key);
   b.doc({ id, docType: 'MATDOC', number, status: 'posted', createdBy: userId, createdAt: at, updatedAt: at, source: { collection: 'inventorytransactions', id: key, status: 'posted' }, from: [{ id: referenceDocId, relation: 'posted_as' }] });
   b.row(materialDocuments, { id, tenantId: m.tenantId, companyId: m.companyId, postingDate: localDay(at ?? m.cfg.goLive), moment: at ?? m.cfg.goLive, referenceDocId, idempotencyKey: `data-move:${key}`, reason, userId, createdAt: at ?? m.cfg.goLive });
@@ -467,7 +497,6 @@ const receivingStep: Step = {
     for (const grn of grnList) {
       b.read += 1;
       const at = `GRN ${grn.grnNumber} (${grn._id})`;
-      if (['qc_passed', 'qc_failed'].includes(String(grn.grnStatus)) && !isDeleted(grn)) { m.problems.stop('grn.half_done', `${at}: its QC is recorded but not posted to stock in the current app: post it (or cancel it) there before the move`); continue; }
       const status = mapStatus(m, 'grn.status', GRN_STATUS, grn.grnStatus, grn, at, 'cancelled');
       if (!status) continue;
       const id = m.id('grns', grn._id);
@@ -479,13 +508,19 @@ const receivingStep: Step = {
       const storageLocationId = m.ref('inventorylocations', locations[0], `${at}'s storage location`);
       if (!storageLocationId) continue;
       const qcDone = status === 'qc_done';
-      b.doc({ id, docType: 'GRN', number: grn.grnNumber, status, createdBy: m.user(grn.createdBy, `${at} (created by)`), createdAt: grn.createdAt, updatedAt: grn.updatedAt, source: { collection: 'grns', id: String(grn._id), status: isDeleted(grn) ? 'deleted' : String(grn.grnStatus) }, from: [{ id: poId, relation: 'received_as' }] });
+      // QC recorded, not posted yet (qc_passed / qc_failed): its goods wait in quality stock as on the platform (rule grn.qc_recorded)
+      const qcRecorded = status === 'qc_passed' || status === 'qc_failed';
+      const waiting = status === 'sent_to_qc' || qcRecorded;
+      const postingId = qcDone ? m.id('historical_posting', `${grn._id}:qc`) : null;
+      const gateEntryId = grn.gateEntry ? m.ref('gateentries', grn.gateEntry, `${at}'s gate entry`) : null;
+      b.doc({ id, docType: 'GRN', number: grn.grnNumber, status, createdBy: m.user(grn.createdBy, `${at} (created by)`), createdAt: grn.createdAt, updatedAt: grn.updatedAt, source: { collection: 'grns', id: String(grn._id), status: isDeleted(grn) ? 'deleted' : String(grn.grnStatus) }, from: [{ id: poId, relation: 'received_as' }, ...(gateEntryId ? [{ id: gateEntryId, relation: 'received_as' }] : []), ...amendedFrom(m, 'grns', grn, at)] });
       grnRows.push({
         id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, poId, supplierId, storageLocationId, receiptDate: day(grn.receiptDate) ?? day(grn.createdAt), challanNo: text(grn.challanNumber), challanDate: day(grn.challanDate),
         vehicleNo: text(grn.vehicleNumber), lrNo: text(grn.lrNumber), remarks: text(grn.remarks), createdBy: m.user(grn.createdBy, `${at} (created by)`),
-        sentToQcAt: ['sent_to_qc', 'qc_done'].includes(status) ? dateOf(grn.qcSubmittedAt ?? grn.createdAt) : null, sentToQcBy: ['sent_to_qc', 'qc_done'].includes(status) ? m.user(grn.qcSubmittedBy ?? grn.createdBy, `${at} (sent to QC by)`) : null,
-        // A GRN waiting for QC: its receipt into quality stock is posted at the move (steps/stock.ts), so a cancel reverses it
-        receiptDocId: status === 'sent_to_qc' ? m.id('grn_receipt', String(grn._id)) : null, reversalDocId: null,
+        sentToQcAt: waiting || qcDone ? dateOf(grn.qcSubmittedAt ?? grn.createdAt) : null, sentToQcBy: waiting || qcDone ? m.user(grn.qcSubmittedBy ?? grn.createdBy, `${at} (sent to QC by)`) : null,
+        // A GRN waiting for QC or its posting: its receipt into quality stock is posted at the move (steps/stock.ts), so its QC, post or cancel works
+        receiptDocId: waiting ? m.id('grn_receipt', String(grn._id)) : null, reversalDocId: null, gateEntryId,
+        postedDocId: postingId, postedAt: qcDone ? dateOf(grn.postedAt ?? grn.qualityCheckDate) : null, postedBy: qcDone ? m.user(grn.postedBy ?? grn.qualityCheckedBy, `${at} (posted by)`) : null, qcRound: 1,
         createdAt: grn.createdAt ?? m.cfg.goLive, updatedAt: grn.updatedAt ?? grn.createdAt ?? m.cfg.goLive,
       });
       const lines: { line: Doc; i: number; g: GrnLineInfo }[] = [];
@@ -505,12 +540,12 @@ const receivingStep: Step = {
         b.map('grns.items', key, 'grn_lines', g.id);
         lines.push({ line, i, g });
       });
-      if (qcDone) {
+      if (qcDone || qcRecorded) {
         // The QC as the current app recorded it (accepted + rejected = received, rule grn.qc)
         const txns = m.src.all('inventorytransactions').filter((t) => String(t.referenceId) === String(grn._id) && t.referenceType === 'GRN' && !String(t.referenceNumber ?? '').startsWith('PR-'));
         const ids = txns.map((t) => String(t.transactionId)).sort();
-        const docId = historicalPosting(b, m, `${grn._id}:qc`, ids[0] ?? `${grn.grnNumber}-QC`, id, dateOf(grn.postedAt ?? grn.qualityCheckDate), m.user(grn.postedBy ?? grn.qualityCheckedBy, `${at} (posted by)`),
-          `Posted in the current app (${ids.join(', ') || 'no transaction id'}): its stock is in the opening stock of the move`);
+        const docId = qcDone ? historicalPosting(b, m, `${grn._id}:qc`, ids[0] ?? `${grn.grnNumber}-QC`, id, dateOf(grn.postedAt ?? grn.qualityCheckDate), m.user(grn.postedBy ?? grn.qualityCheckedBy, `${at} (posted by)`),
+          `Posted in the current app (${ids.join(', ') || 'no transaction id'}): its stock is in the opening stock of the move`) : null;
         const inspId = m.id('grn_inspection', String(grn._id));
         const rejectLoc = lines.find(({ line }) => num(line.rejectedQty) > 0)?.g.quarantineLoc ?? null;
         inspRows.push({ id: inspId, tenantId: m.tenantId, grnId: id, inspectedBy: m.user(grn.qualityCheckedBy, `${at} (inspected by)`), inspectedOn: day(grn.qualityCheckDate) ?? day(grn.postedAt) ?? day(grn.createdAt), notes: text(grn.qualityCheckNotes), rejectLocationId: rejectLoc ? m.id('inventorylocations', rejectLoc) : null, materialDocId: docId, createdAt: dateOf(grn.qualityCheckDate) ?? grn.createdAt ?? m.cfg.goLive });
@@ -601,9 +636,12 @@ const receivingStep: Step = {
         supplierSnapshot: { name: text(snap.name), gstin: text(snap.gstNo), address: text(snap.address), email: text(snap.email), movedFrom: 'the current app (as on the day it was raised)' },
         settledAt: status === 'settled' ? dateOf(dn.settledDate ?? dn.updatedAt) : null, settledBy: status === 'settled' ? m.user(dn.settledBy, `${at} (settled by)`) : null,
         settlementReference: status === 'settled' ? text(dn.settledAgainst) : null, settlementRemarks: status === 'settled' ? text(dn.settlementRemarks) : null,
+        // A dispute the supplier raised (rule debit_note.dispute): its reason as the current app noted it
+        disputeReason: status === 'disputed' ? (text(dn.disputeReason) ?? text(dn.remarks) ?? 'Disputed by the supplier in the current app') : null, disputedAt: status === 'disputed' ? dateOf(dn.disputedAt ?? dn.updatedAt) : null,
+        disputedBy: status === 'disputed' ? m.user(dn.disputedBy ?? dn.updatedBy, `${at} (dispute recorded by)`) : null, cancelledAt: status === 'cancelled' ? dateOf(dn.cancelledAt ?? dn.updatedAt) : null,
         createdBy: m.user(dn.createdBy, `${at} (created by)`), createdAt: dn.createdAt ?? m.cfg.goLive,
       });
-      if (['partially_settled', 'disputed'].includes(String(dn.debitNoteStatus))) b.note(`${at}: ${dn.debitNoteStatus} in the current app: moved as raised (the platform settles a debit note once)`);
+      if (dn.debitNoteStatus === 'partially_settled') b.note(`${at}: partly settled in the current app: moved as raised (the platform settles a debit note once)`);
       // Its lines: the return's debited lines in order, then the rest as charges (rule debit_note.lines)
       const items: Doc[] = dn.items ?? [];
       if (items.length < pr.lines.length) m.problems.stop('debit_note.lines', `${at}: ${pr.lines.length} return lines were debited, it has ${items.length} lines`);

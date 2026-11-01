@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, index, integer, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
 import { suppliers } from './masters';
@@ -25,6 +25,9 @@ export const machines = pgTable('machines', {
   plateWidthMm: numeric('plate_width_mm', { precision: 10, scale: 2 }),
   gripperMm: numeric('gripper_mm', { precision: 10, scale: 2 }),
   department: text('department'),
+  // The current app's machine fields the platform's master has no column for (speed, operators, make-ready and
+  // change-over times, cost per hour, sheet sizes), kept as they were and shown read-only (lead decision 2026-11-01)
+  extraDetails: jsonb('extra_details'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

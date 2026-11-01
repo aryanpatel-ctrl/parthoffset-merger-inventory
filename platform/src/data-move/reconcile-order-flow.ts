@@ -1,5 +1,6 @@
 import { Doc, refId, text } from './core';
 import type { Check, CheckCtx } from './reconcile';
+import { FULLY_DISPATCHED } from './steps/receiving-stock';
 import { presence } from './reconcile-checks';
 import { FLOW, flowNumber, flowStatus, inconsistentChains } from './steps/order-flow';
 
@@ -23,13 +24,16 @@ const documentsOf = async (c: CheckCtx, coll: string, table: string) => {
   const docs = c.src.all(coll);
   const reg = await presence(c, `${t.label} (registry)`, docs, 'documents', (d) => c.id(coll, d._id), `doc_type = '${t.docType}'`);
   const rows = await presence(c, t.label, docs, table, (d) => c.id(coll, d._id));
+  const closed = new Set(coll === 'orderreceiveds' ? (await c.q<{ id: string }>(FULLY_DISPATCHED)).map((x) => x.id) : []);
   for (const d of docs) {
     const r = reg.get(c.id(coll, d._id));
     if (!r) continue;
     const at = `${t.label} ${flowNumber(c.move, coll, d) ?? d._id}`;
     same(c, `${at}: number`, flowNumber(c.move, coll, d), r.number);
     const s = flowStatus(coll, d);
-    same(c, `${at}: status`, s.status ?? s.problem, r.status);
+    // An order dispatched in full is closed at the move (lead, 2026-11-01), as the platform's dispatch closes it
+    const want = coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) ? 'closed' : s.status ?? s.problem;
+    same(c, `${at}: status`, want, r.status);
     const own = rows.get(c.id(coll, d._id));
     if (own && s.status === 'cancelled' && !text(own.cancel_reason)) c.diff(`${at}: cancel reason`, s.cancelReason, own.cancel_reason);
   }

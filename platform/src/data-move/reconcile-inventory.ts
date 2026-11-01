@@ -2,7 +2,7 @@ import { Doc, num, round } from './core';
 import { isDeleted } from './context';
 import type { Check, CheckCtx } from './reconcile';
 import {
-  ADJUSTMENT_STATUS, COUNT_STATUS, DEBIT_NOTE_STATUS, GRN_STATUS, MR_STATUS, PO_STATUS, RETURN_STATUS, REVIEW_STATUS, RFQ_STATUS,
+  ADJUSTMENT_STATUS, COUNT_STATUS, DEBIT_NOTE_STATUS, deletedDraft, GRN_STATUS, MR_STATUS, PO_STATUS, RETURN_STATUS, REVIEW_STATUS, RFQ_STATUS,
 } from './steps/inventory';
 
 /**
@@ -15,7 +15,7 @@ const close = (a: number, b: number, d = 3) => Math.abs(round(a, d) - round(b, d
 
 /** The status each document should have on the platform (the move's rules, from the current app's fields) */
 const expected: Record<string, { coll: string; number: string; status: (d: Doc, c: CheckCtx) => string }> = {
-  MR: { coll: 'materialrequisitions', number: 'requisitionNo', status: (d) => (isDeleted(d) ? 'cancelled' : MR_STATUS[d.mrStatus]) },
+  MR: { coll: 'materialrequisitions', number: 'requisitionNo', status: (d) => (deletedDraft(d, 'mrStatus') ? 'draft' : isDeleted(d) ? 'cancelled' : MR_STATUS[d.mrStatus]) },
   RFQ: {
     coll: 'vendorrfqs', number: 'rfqNumber', status: (d, c) => {
       if (isDeleted(d)) return 'cancelled';
@@ -26,7 +26,7 @@ const expected: Record<string, { coll: string; number: string; status: (d: Doc, 
   },
   QT: { coll: 'vendorquotes', number: 'quoteNumber', status: (d) => (isDeleted(d) ? 'removed' : 'current') },
   QR: { coll: 'quotationreviews', number: 'csNumber', status: (d) => (isDeleted(d) ? 'cancelled' : REVIEW_STATUS[d.status] === 'pending' && d.sentForPoAt ? 'sent_for_po' : REVIEW_STATUS[d.status]) },
-  PO: { coll: 'purchaseorders', number: 'poNumber', status: (d) => (isDeleted(d) ? 'cancelled' : PO_STATUS[d.poStatus]) },
+  PO: { coll: 'purchaseorders', number: 'poNumber', status: (d) => (deletedDraft(d, 'poStatus') ? 'draft' : isDeleted(d) ? 'cancelled' : PO_STATUS[d.poStatus]) },
   GRN: { coll: 'grns', number: 'grnNumber', status: (d) => (isDeleted(d) ? 'cancelled' : GRN_STATUS[d.grnStatus]) },
   PRET: { coll: 'purchasereturns', number: 'returnNumber', status: (d) => (isDeleted(d) ? 'closed' : d.closedAt && RETURN_STATUS[d.returnStatus] !== 'draft' ? 'closed' : RETURN_STATUS[d.returnStatus]) },
   DN: { coll: 'debitnotes', number: 'debitNoteNumber', status: (d) => DEBIT_NOTE_STATUS[d.debitNoteStatus] },
