@@ -747,6 +747,8 @@ export default function MaterialRequisitionForm() {
 
   // useFormSubmit hook for standardized form submission
   const { submitDraft } = useFormSubmit({
+    // Its alert above the lines shows the items' message (no toast as well)
+    inline: ["items"],
     createFn: (data) => save(materialRequisitionService.create, data),
     updateFn: (docId, data) => save(materialRequisitionService.update, docId, data),
     submitFn: (docId) => save(materialRequisitionService.submit, docId),

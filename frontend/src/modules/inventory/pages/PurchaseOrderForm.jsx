@@ -860,6 +860,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
 
   // useFormSubmit hook for standardized form submission
   const { submitDraft, submitForApproval } = useFormSubmit({
+    // Its alert above the lines shows the items' message (no toast as well)
+    inline: ["items"],
     createFn: (data) => save(purchaseOrderService.create, data),
     updateFn: (docId, data) => save(purchaseOrderService.update, docId, data),
     submitFn: (docId) => save(purchaseOrderService.submit, docId),

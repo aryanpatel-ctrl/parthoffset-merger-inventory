@@ -13,12 +13,14 @@ import { localToday } from '../../common/local-dates';
 import { MrService } from '../stock/mr.service';
 import { PoService } from './po.service';
 import { EarlierQuote, RfqService } from './rfq.service';
+import { optionalText } from '../../common/fields';
 
 /**
  * One MR line ({ mrLineId, quoteId, quantity? }), or several in one PO: an MR's lines that still need buying ({ mrId,
  * quoteId }) or the lines given ({ mrLineIds, quoteId }), when the same supplier's quote covers them
  */
-export interface EarlierQuotePoInput { mrLineId?: unknown; quoteId?: unknown; quantity?: unknown; mrId?: unknown; mrLineIds?: unknown }
+/** `why`: why it is bought again, in the caller's words (the start of the PO's remarks); none: the platform's */
+export interface EarlierQuotePoInput { mrLineId?: unknown; quoteId?: unknown; quantity?: unknown; mrId?: unknown; mrLineIds?: unknown; why?: unknown }
 
 /** Why it is bought again, kept as the PO's source reason (the current app's source.reason) */
 const REASONS = { this_line: null, reorder: 'debit_note', order_increase: 'order_increase' } as const;
@@ -162,7 +164,8 @@ export class EarlierQuotePoService {
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, org.companyId));
     const basis = bases[0];
     const numbers = [...new Set(picked.map((p) => p.mr.number))].join(', ');
-    const why = basis === 'reorder' ? `Re-order after a debit note (${numbers})` : basis === 'order_increase' ? `Order increase (${numbers})` : `Bought again for ${numbers}`;
+    const why = optionalText(input.why, 'Why it is bought again', 300)
+      ?? (basis === 'reorder' ? `Re-order after a debit note (${numbers})` : basis === 'order_increase' ? `Order increase (${numbers})` : `Bought again for ${numbers}`);
     const days = Math.max(0, ...picked.map((p) => p.q.deliveryDays ?? 0));
     const id = await this.pos.createFromEarlierQuote(ctx, {
       companyId: org.companyId, plantId: org.plantId, supplierId: first.supplierId, rfqId: first.rfqId, quoteId: first.quoteId, quoteDocId: first.quoteDocId, quoteNumber: first.quoteNumber,

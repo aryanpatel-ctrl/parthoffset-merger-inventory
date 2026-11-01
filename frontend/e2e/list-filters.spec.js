@@ -8,6 +8,9 @@
 import { test, expect, API } from "./fixtures";
 
 const CONTROL = API.replace(/:(\d+)$/, (_, p) => `:${Number(p) + 1}`);
+// The platform (playwright.config.js PW_TARGET): a debit note is raised, disputed, settled or cancelled; it has no
+// partly settled step (the current app's partially_settled)
+const PLATFORM = process.env.PW_TARGET === "platform";
 
 // path: list route; api: list endpoint; group: the buttons' aria-label; docs: stored per status ({ status, n, extra });
 // views: the buttons in order, { key, label, statuses, count? (a per-status extra of the counts answer), rows? (when
@@ -67,7 +70,9 @@ const LISTS = [
   },
   {
     name: "debit note", path: "/admin/inventory/debit-note", api: "/inventory/debit-note", group: "Debit note status", model: "DebitNote", field: "debitNoteStatus", number: "debitNoteNumber", prefix: "LFDN",
-    docs: [{ status: "draft", n: 1 }, { status: "accepted", n: 2 }, { status: "partially_settled", n: 1 }, { status: "settled", n: 3 }, { status: "cancelled", n: 1 }],
+    docs: PLATFORM
+      ? [{ status: "draft", n: 1 }, { status: "accepted", n: 2 }, { status: "settled", n: 3 }, { status: "cancelled", n: 1 }]
+      : [{ status: "draft", n: 1 }, { status: "accepted", n: 2 }, { status: "partially_settled", n: 1 }, { status: "settled", n: 3 }, { status: "cancelled", n: 1 }],
     views: [
       { key: "unsettled", label: "Unsettled", statuses: ["draft", "sent", "accepted", "disputed"] },
       { key: "partly_settled", label: "Partly settled", statuses: ["partially_settled"] },

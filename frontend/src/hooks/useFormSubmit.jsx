@@ -4,10 +4,10 @@ import { clearDropdownCache, invalidateDropdown } from "./useDropdownData";
 // Error keys that are not a form field: list-level / form-level problems no field shows inline
 const NON_FIELD_ERROR_KEYS = ["_form", "_toast", "_error", "nonFieldError", "general", "items"];
 
-/** The first form-level (non-field) message of an errors object, or "" */
-const nonFieldErrorMessage = (errorsObj) => {
+/** The first form-level (non-field) message of an errors object, or ""; `shown`: keys the form shows itself */
+const nonFieldErrorMessage = (errorsObj, shown = []) => {
   if (!errorsObj || typeof errorsObj !== "object") return "";
-  const key = NON_FIELD_ERROR_KEYS.find((k) => typeof errorsObj[k] === "string" && errorsObj[k]);
+  const key = NON_FIELD_ERROR_KEYS.find((k) => !shown.includes(k) && typeof errorsObj[k] === "string" && errorsObj[k]);
   return key ? errorsObj[key] : "";
 };
 
@@ -199,10 +199,14 @@ export const useFormSubmit = (options) => {
     errorMessage = "Failed to save",
     onCreated,
     invalidates,
+    // Form-level keys the form shows on the page itself (an "items" alert above its lines): no toast for them as well
+    inline = [],
   } = options;
 
   // Saved: cached dropdown lists of this master are out of date
   const invalidatesKey = [].concat(invalidates || []).join("|");
+  // The form-level keys the form shows itself, as one value (a new array each render keeps the same key)
+  const inlineKey = [].concat(inline || []).join("|");
   const invalidateSaved = useCallback(() => {
     invalidatesKey.split("|").filter(Boolean).forEach((endpoint) => invalidateDropdown(endpoint));
   }, [invalidatesKey]);
@@ -252,7 +256,7 @@ export const useFormSubmit = (options) => {
         // Always keep inline field errors; field-level validation gets no toast (TEAM, user request).
         // A form-level problem (items / general ...) that no field shows still gets one.
         setErrors?.(validationErrors);
-        const formLevel = nonFieldErrorMessage(validationErrors);
+        const formLevel = nonFieldErrorMessage(validationErrors, inlineKey.split("|"));
         if (formLevel) onError?.(formLevel);
         return { success: false, errors: validationErrors };
       }
@@ -351,7 +355,7 @@ export const useFormSubmit = (options) => {
       inFlightRef.current = false;
       setSubmitting?.(false);
     }
-  }, [id, createFn, updateFn, submitFn, validate, transformData, setSubmitting, setErrors, onSuccess, onError, onCreated, successMessage, errorMessage, invalidateSaved, invalidatesKey, shownInline]);
+  }, [id, createFn, updateFn, submitFn, validate, transformData, setSubmitting, setErrors, onSuccess, onError, onCreated, successMessage, errorMessage, invalidateSaved, invalidatesKey, shownInline, inlineKey]);
 
   /**
    * Submit as draft

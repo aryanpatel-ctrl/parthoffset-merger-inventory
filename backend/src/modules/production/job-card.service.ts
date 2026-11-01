@@ -425,7 +425,7 @@ export class JobCardService {
       // For the main MR's department, at normal urgency (the current app's order increase MR)
       const { departmentId } = await this.mrs.get(ctx, main.id);
       mr = await this.mrs.create(ctx, {
-        mrType: 'supplementary', plantId: card.plantId, jobDocId: id, purpose: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity} (${card.number}, main MR ${main.number})`,
+        mrType: 'supplementary', purposeCategory: 'order_increase', plantId: card.plantId, jobDocId: id, purpose: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity} (${card.number}, main MR ${main.number})`,
         departmentId, urgency: 'normal', lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }],
       }, actor, { departmentId });
       await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
@@ -567,6 +567,18 @@ export class JobCardService {
           .where(and(eq(jobCardRowBatches.rowId, row.id), eq(jobCardRowBatches.lineNo, j + 1)));
       }
     }
+  }
+
+  /**
+   * The order increase an MR was made for (its supplementary MR), or null: the order's quantity before and after, the
+   * card's extra printing sheets and its SOB (as on the card's row)
+   */
+  async increaseOfMr(ctx: Ctx, mrId: string) {
+    const [inc] = await ctx.tx.select().from(jobCardIncreases).where(eq(jobCardIncreases.mrId, mrId)).limit(1);
+    if (!inc) return null;
+    const [row] = await ctx.tx.select({ sobNumber: jobCardRows.sobNumber }).from(jobCardRows)
+      .where(and(eq(jobCardRows.cardId, inc.cardId), eq(jobCardRows.orderId, inc.orderId))).orderBy(jobCardRows.lineNo).limit(1);
+    return { cardId: inc.cardId, orderId: inc.orderId, from: inc.fromQty, to: inc.toQty, extraSheets: inc.extraSheets, sobNumber: row?.sobNumber ?? null, undone: inc.undoneAt !== null };
   }
 
   /** A card's rows, in line order (none: not a Job Card) */

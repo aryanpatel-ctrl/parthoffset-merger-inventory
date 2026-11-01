@@ -132,6 +132,7 @@ export class CompatMrController {
       // A paper's details (S5c: the MR page's "300 GSM · 36×23 in (91.44×58.42 cm)")
       attributes: new Map((mr.lines.length ? await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))])) : [])
         .map((r) => [r.id, r.attributes as Record<string, unknown>])),
+      increase: mr.mrType === 'supplementary' ? await this.cards.increaseOfMr(ctx, mr.id) : null,
     }), __v: versionOf(row?.updatedAt) };
   }
 

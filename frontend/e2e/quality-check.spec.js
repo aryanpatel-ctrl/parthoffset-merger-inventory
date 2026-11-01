@@ -1,7 +1,7 @@
 /**
  * Quality Check is its own sidebar entry: the GRN page records the receipt and sends it there; Quality Check lists
- * every GRN waiting for inspection, takes accepted / rejected per line, resets a wrong result, skips QC for a
- * receipt that needs none, and posts to stock. The same GRN actions as before, now in one place.
+ * every GRN waiting for inspection, takes accepted / rejected per line, resets a wrong result and posts to stock. Every
+ * receipt is inspected (the platform's owner rule): no Skip QC. The same GRN actions as before, now in one place.
  */
 import { test, expect, pillOf, noticeOf } from "./fixtures";
 
@@ -70,7 +70,7 @@ test("Quality Check: listed when sent; a reason is needed for rejects; Complete 
   await expect(page).toHaveURL(new RegExp(`/inventory/grn/${grnId}$`));
 });
 
-test("Quality Check: a receipt that needs no inspection is skipped there, which posts everything to stock", async ({ page, api, seed }) => {
+test("Quality Check: every receipt is inspected (owner rule on the platform): a receipt marked as needing none waits for its QC, no Skip QC", async ({ page, api, seed }) => {
   const poId = await sentPo(api, seed, "QC tape");
   const grn = await api.post("/inventory/grn", { purchaseOrder: poId, receiptDate: day(0), qualityCheckRequired: false, items: [{ poItemIndex: 0, receivedQty: 25, storageLocation: seed.bin.id, batchNumber: "T1" }] });
   const grnId = idOf(grn);
@@ -79,9 +79,12 @@ test("Quality Check: a receipt that needs no inspection is skipped there, which 
 
   await page.goto(`/admin/inventory/quality-check/${grnId}`);
   await expect(pill).toHaveText("Pending QC");
-  await page.getByRole("button", { name: "Actions" }).click();
-  await page.getByRole("menuitem", { name: "Skip QC" }).click();
-  // Skipping QC posts it too: everything received is in stock
+  await expect(page.getByRole("button", { name: "Complete QC" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Skip QC" })).toHaveCount(0);
+  // The current app's skip, asked directly, is refused in its words (docs/compat-routes.md: skip QC not needed)
+  await expect(api.post(`/inventory/grn/${grnId}/skip-qc`)).rejects.toThrow(/needs a quality check; it cannot be skipped\. Complete the quality check instead\./);
+  // Its QC as any receipt's: everything accepted, posted to stock
+  await page.getByRole("button", { name: "Complete QC" }).click();
   await expect(pill).toHaveText("Posted");
   expect((await api.get(`/inventory/grn/${grnId}`)).items[0]).toMatchObject({ acceptedQty: 25, rejectedQty: 0 });
 });

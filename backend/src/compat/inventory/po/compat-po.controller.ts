@@ -31,6 +31,8 @@ import { dayOf, defaultOrg, idIn, optionalIdIn, pageOf, people, person, read, re
 import {
   changedLines, LineItem, oldPo, oldPoLine, oldPoMessage, oldPoRow, oldPoStats, PlatformPoLine, PlatformPoRow, poLabelOf, poListQuery, PoExtras,
 } from './old-po';
+import { JobCardService } from '../../../modules/production/job-card.service';
+import { isOrderIncrease } from '../mr/old-mr';
 
 type Po = Awaited<ReturnType<PoService['get']>>;
 type Body = Record<string, unknown>;
@@ -81,6 +83,7 @@ export class CompatPoController {
     private readonly resends: PoResendService,
     private readonly links: PoViewLinkService,
     private readonly pdfs: DocumentPdfService,
+    private readonly cards: JobCardService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
@@ -279,7 +282,10 @@ export class CompatPoController {
     const po = await run(this.db, who, async (ctx) => {
       const mrId = await platformId(ctx.tx, materialRequisitions, body.materialRequisition, 'Material Requisition not found');
       const quoteId = await platformId(ctx.tx, quotes, body.quoteId, 'Quotation not found');
-      return this.full(ctx, await inOldWords(undefined, () => this.earlier.create(ctx, who, { mrId, quoteId })));
+      // An order increase in the current app's words: "Order increase 10,000 → 16,000 (SOB-…)"
+      const inc = isOrderIncrease(await this.mrs.get(ctx, mrId)) ? await this.cards.increaseOfMr(ctx, mrId) : null;
+      const why = inc ? `Order increase ${inc.from.toLocaleString('en-IN')} → ${inc.to.toLocaleString('en-IN')}${inc.sobNumber ? ` (${inc.sobNumber})` : ''}` : undefined;
+      return this.full(ctx, await inOldWords(undefined, () => this.earlier.create(ctx, who, { mrId, quoteId, why })));
     });
     return oldOk('Draft PO created from the earlier quotation. It gets its PO number when submitted.', po);
   }

@@ -328,7 +328,13 @@ export interface MrExtras {
   figures?: Map<string, LineFigures>;
   /** Each item's attributes (a paper's quality, GSM, size in inches) */
   attributes?: Map<string, Record<string, unknown>>;
+  /** The order increase a supplementary MR was made for (JobCardService.increaseOfMr) */
+  increase?: { from: number; to: number; extraSheets: number; sobNumber: string | null } | null;
 }
+
+/** An MR made for an order increase: marked so when made (purposeCategory), or worded so (MRs made before the mark) */
+export const isOrderIncrease = (mr: { mrType: string; purposeCategory?: string | null; purpose?: string | null }) =>
+  mr.mrType === 'supplementary' && (mr.purposeCategory === 'order_increase' || /^Order increase:/.test(mr.purpose ?? ''));
 
 /** The current app's mrStatus: an approved MR with stock issued to it is partially_fulfilled */
 export const oldMrStatus = (mr: PlatformMr) => (mr.status === 'approved' && mr.lines.some((l) => l.issuedQty > 0) ? 'partially_fulfilled' : mr.status);
@@ -373,7 +379,15 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
     sobNo: null,
     customerName: x.job?.rows.map((r) => r.clientName).filter(Boolean)[0] ?? null,
     parentRequisition: x.parent ? { _id: L(x.parent.id), id: L(x.parent.id), requisitionNo: x.parent.number, mrStatus: x.parent.status } : null,
-    supplementaryReason: supplementary ? { category: type.isReorder ? 'reorder' : /^Order increase:/.test(mr.purpose ?? '') ? 'order_increase' : mr.purposeCategory ?? null, text: mr.purpose } : null,
+    supplementaryReason: supplementary ? {
+      category: type.isReorder ? 'reorder' : isOrderIncrease(mr) ? 'order_increase' : mr.purposeCategory ?? null,
+      // The current app's words for an increase: "Order increased 10,000 → 16,000 (SOB-…)"
+      text: x.increase ? `Order increased ${indian(x.increase.from)} → ${indian(x.increase.to)}${x.increase.sobNumber ? ` (${x.increase.sobNumber})` : ''}` : mr.purpose,
+    } : null,
+    // The current app's orderIncrease on its increase MR: the order before and after, the paper sheets asked, the job sheets added
+    orderIncrease: x.increase ? {
+      sobNo: x.increase.sobNumber, from: x.increase.from, to: x.increase.to, sheets: mr.lines.reduce((t, l) => t + l.quantity, 0), jobSheets: x.increase.extraSheets, grewJobCard: true,
+    } : null,
     purpose: { category: supplementary ? null : mr.purposeCategory, text: supplementary ? null : mr.purpose },
     requestedBy: x.personOf(mr.requestedBy), createdBy: x.personOf(x.createdBy ?? mr.requestedBy),
     department: mr.departmentId ? { _id: L(mr.departmentId), id: L(mr.departmentId), name: mr.departmentName } : null,

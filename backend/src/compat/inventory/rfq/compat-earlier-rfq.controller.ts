@@ -8,11 +8,12 @@ import { PAYMENT_TERMS } from '../../../modules/purchasing/domain/payment-terms'
 import { MR_READERS } from '../../../modules/stock/domain/mr-rules';
 import { MrService } from '../../../modules/stock/mr.service';
 import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
-import { RfqService } from '../../../modules/purchasing/rfq.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { idIn, L, people, person, read } from '../shared';
 import { oldCode } from '../../compat-shapes';
+import { EarlierQuotesView } from './earlier-quotes-view';
 import { CompatRfqReader } from './rfq-reader';
+import { isOrderIncrease } from '../mr/old-mr';
 
 type Row = Record<string, unknown>;
 type Mr = Awaited<ReturnType<MrService['get']>>;
@@ -35,9 +36,9 @@ export class CompatEarlierRfqController {
   constructor(
     private readonly db: DbService,
     private readonly mrs: MrService,
-    private readonly rfqs: RfqService,
     private readonly reviews: QuotationReviewService,
     private readonly reader: CompatRfqReader,
+    private readonly earlier: EarlierQuotesView,
   ) {}
 
   private async mrOf(ctx: Ctx, who: Principal, id: unknown) {
@@ -51,7 +52,7 @@ export class CompatEarlierRfqController {
   /** What kind of earlier RFQ applies: a re-order after a debit note, an order increase, else none */
   private kindOf(mr: Mr): 'debit_note' | 'order_increase' | null {
     if (mr.mrType === 'reorder') return 'debit_note';
-    if (mr.mrType === 'supplementary' && /^Order increase:/.test(mr.purpose ?? '')) return 'order_increase';
+    if (isOrderIncrease(mr)) return 'order_increase';
     return null;
   }
 
@@ -60,7 +61,7 @@ export class CompatEarlierRfqController {
     if (kind === 'order_increase') {
       const [main] = (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
         select d.id, d.number from document_links k join documents d on d.id = k.from_id where k.to_id = ${mr.id} and k.relation = 'supplemented_by' limit 1`)).rows;
-      return { kind, parentMr: main ? { _id: L(main.id), requisitionNo: main.number } : null, orderIncrease: null, text: mr.purpose ?? null, failedPo: null };
+      return { kind, parentMr: main ? { _id: L(main.id), requisitionNo: main.number } : null, orderIncrease: await this.earlier.increaseOf(ctx, mr.id), text: mr.purpose ?? null, failedPo: null };
     }
     const [link] = (await ctx.tx.execute<{ id: string }>(sql`
       select k.from_id as id from document_links k join documents d on d.id = k.from_id where k.to_id = ${mr.id} and k.relation = 'reordered_as' and d.doc_type = 'PRET' limit 1`)).rows;
@@ -81,36 +82,6 @@ export class CompatEarlierRfqController {
     };
   }
 
-  /** The earlier RFQ and the quotes on it for what the MR's lines still need (the current app's carryOverOptions) */
-  private async sourcing(ctx: Ctx, mr: Mr, kind: 'debit_note' | 'order_increase') {
-    const figures = await this.mrs.figures(ctx, mr.id);
-    const needy = mr.lines.filter((l) => (figures.find((f) => f.lineId === l.id)?.figures.toRfq ?? 0) > 0);
-    const per = new Map<string, Awaited<ReturnType<RfqService['earlierQuoteOptions']>>['options']>();
-    for (const l of needy) per.set(l.id, (await this.rfqs.earlierQuoteOptions(ctx, l.id)).options.filter((o) => !o.debited));
-    // The earlier RFQ: the one asking the most of these lines (the newest of those)
-    const covering = new Map<string, Set<string>>();
-    for (const [lineId, list] of per) for (const o of list) covering.set(o.rfqId, (covering.get(o.rfqId) ?? new Set()).add(lineId));
-    const rfqId = [...covering.entries()].sort((a, b) => b[1].size - a[1].size || (b[0] > a[0] ? 1 : -1))[0]?.[0] ?? null;
-    if (!rfqId) return { rfqId: null, rfq: null, options: [] as Row[] };
-    const rfq = await this.rfqs.get(ctx, rfqId);
-    const lines = await this.reader.lines(ctx, rfq);
-    const quoteIds = [...new Set([...per.values()].flat().filter((o) => o.rfqId === rfqId).map((o) => o.quoteId))];
-    const options = quoteIds.map((quoteId) => {
-      const any = [...per.values()].flat().find((o) => o.quoteId === quoteId) as NonNullable<ReturnType<typeof per.get>>[number];
-      const ls = needy.map((l) => {
-        const o = (per.get(l.id) ?? []).find((x) => x.quoteId === quoteId);
-        const rl = o ? lines.find((x) => x.id === o.rfqLineId) : undefined;
-        return o ? { rfqItemIndex: rl?.index ?? 0, itemName: l.itemName, unit: o.uom, need: o.need, rate: o.rate, gstPercent: o.gstPercent, deliveryDays: o.deliveryDays ?? null, free: o.free, enough: o.enough } : null;
-      });
-      const complete = ls.every(Boolean);
-      const total = complete ? Math.round(ls.reduce((t, l) => t + (l as { rate: number; need: number }).rate * (l as { need: number }).need, 0) * 100) / 100 : null;
-      return {
-        quoteId: L(quoteId), quoteNumber: any.quoteNumber, supplier: { _id: L(any.supplierId), supplierName: any.supplierName }, validUntil: any.validUntil, expired: any.expired,
-        complete, enough: complete && ls.every((l) => (l as { enough: boolean }).enough), lines: ls, total,
-      };
-    }).sort((a, b) => (a.total ?? Infinity) - (b.total ?? Infinity));
-    return { rfqId, rfq: { _id: L(rfq.id), rfqNumber: rfq.number, paymentTerms: rfq.paymentTerms }, options };
-  }
 
   @Get(':id/shortfall-sourcing')
   @RequirePermission(MR_READERS)
@@ -120,11 +91,11 @@ export class CompatEarlierRfqController {
       const kind = this.kindOf(mr);
       if (!kind) return { applies: false };
       const why = await this.whyOf(ctx, mr, kind, who);
-      const { rfq, options } = await this.sourcing(ctx, mr, kind);
+      const { rfq, options } = await this.earlier.sourcing(ctx, mr);
       const dn = (why as { debitNote?: { debitNoteNumber: string | null } | null }).debitNote;
       const pr = (why as { purchaseReturn?: { returnNumber: string | null } | null }).purchaseReturn;
       return {
-        applies: true, ...(kind === 'order_increase' ? { kind } : {}), parentMr: (why as { parentMr?: unknown }).parentMr ?? undefined, orderIncrease: null,
+        applies: true, ...(kind === 'order_increase' ? { kind } : {}), parentMr: (why as { parentMr?: unknown }).parentMr ?? undefined, orderIncrease: (why as { orderIncrease?: unknown }).orderIncrease ?? null,
         returnNumber: pr?.returnNumber ?? undefined, debitNoteNumber: dn?.debitNoteNumber ?? undefined, failedPo: why.failedPo ?? null,
         excludedSuppliers: why.failedPo ? [why.failedPo.supplier] : [], rfq, options,
       };
@@ -139,7 +110,7 @@ export class CompatEarlierRfqController {
       const kind = this.kindOf(mr);
       if (!kind) return null;
       const why = await this.whyOf(ctx, mr, kind, who);
-      const { rfqId } = await this.sourcing(ctx, mr, kind);
+      const { rfqId } = await this.earlier.sourcing(ctx, mr);
       if (!rfqId) return { applies: true, kind, why, rfq: null, suppliers: [], quotes: [], review: null, after: [] };
       const rates = can(who, 'rfq_read', { companyId: mr.companyId, plantId: mr.plantId });
       const doc = await this.reader.rfqDoc(ctx, rfqId);

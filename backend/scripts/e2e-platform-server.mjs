@@ -30,8 +30,8 @@
  *   POST /grant          { userId, permissions, remove? } → { permissions } (the user's roles' rights, current keys)
  *   POST /set-password   { userId, password, temporary? } → { ok } (platform only: a known password for the sign-in tests)
  *   POST /seed-order-masters, POST /seed-job-card { sheets? }: the order flow's masters and a real Job Card (scripts/e2e-seed-orders.mjs)
- *   the others (/seed-stock, /seed-bin, /age-po, /seed-item-stock, /set-setting,
- *   /seed-list-docs) answer 501 "not built on the platform yet" until their phase builds them (docs/compat-routes.md)
+ *   the inventory ones (/seed-stock, /seed-bin, /age-po, /seed-item-stock, /set-setting, /seed-list-docs: the list
+ *   buttons' documents in given statuses): scripts/e2e-s2-control.mjs; one not built answers 501 (docs/compat-routes.md)
  *
  * Never a remote database: TEST_ADMIN_DATABASE_URL (default postgres://localhost:5432/postgres) must be localhost.
  */

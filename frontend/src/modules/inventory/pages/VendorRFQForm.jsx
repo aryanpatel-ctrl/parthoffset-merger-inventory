@@ -610,6 +610,8 @@ export default function VendorRFQForm() {
 
   // useFormSubmit hook for standardized form submission
   const { submitDraft } = useFormSubmit({
+    // Its alert above the lines shows the items' message (no toast as well)
+    inline: ["items"],
     createFn: (data) => save(vendorRFQService.create, data),
     updateFn: (docId, data) => save(vendorRFQService.update, docId, data),
     id,

@@ -20,6 +20,7 @@ import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-ht
 import { platformId, platformIds } from '../../compat-ids';
 import { dayOf, idIn, L, read, refId, run, sameCountUnit } from '../shared';
 import { inr, quoteLineMessage, readyMrs, rfqLineMessage, rfqStatusQuery, WaitingLine, waitingRows } from './old-rfq';
+import { EarlierQuotesView } from './earlier-quotes-view';
 import { CompatRfqReader } from './rfq-reader';
 import { inOldWords, notOnPlatform, num, text } from './util';
 
@@ -47,6 +48,7 @@ export class CompatRfqController {
     private readonly lists: PurchasingListsService,
     private readonly items: ItemsService,
     private readonly reader: CompatRfqReader,
+    private readonly earlier: EarlierQuotesView,
     private readonly reminders: RfqReminderService,
     private readonly extensions: QuoteExtensionService,
     private readonly outbound: OutboundService,
@@ -309,6 +311,8 @@ export class CompatRfqController {
       const filtered = !!(query.supplierId || query.fromDate || query.toDate);
       const lines = waiting && !filtered ? await this.waitingLines(ctx, who, query) : [];
       const wRows = waitingRows(lines, await this.lineTotals(ctx, [...new Set(lines.map((l) => l.mrId))]));
+      // An order-increase MR's row: "Order increase · from <the main MR's RFQ>", as the current app
+      await this.earlier.waitingRows(ctx, wRows, new Map(lines.filter((l) => l.mrType === 'supplementary').map((l) => [`${L(l.mrId)}:${l.itemType}`, l.mrId])));
       const rfqQuery = {
         // Drafts deleted (their deletion flag) are not in the current app's lists
         deleted: 'exclude',

@@ -4,10 +4,12 @@ import { RfqReminderService } from '../../../integration/messaging/rfq-reminders
 import { StockModule } from '../../../modules/stock/stock.module';
 import { PurchasingModule } from '../../../modules/purchasing/purchasing.module';
 import { MastersModule } from '../../../modules/masters/masters.module';
+import { ProductionModule } from '../../../modules/production/production.module';
 import { CompatEarlierRfqController } from './compat-earlier-rfq.controller';
 import { CompatQuotationReviewController } from './compat-quotation-review.controller';
 import { CompatRfqActivityController, CompatWhatsAppSwitchController } from './compat-rfq-activity.controller';
 import { CompatRfqController } from './compat-rfq.controller';
+import { EarlierQuotesView } from './earlier-quotes-view';
 import { CompatRfqReader } from './rfq-reader';
 
 /**
@@ -18,8 +20,8 @@ import { CompatRfqReader } from './rfq-reader';
  * stateless: provided here too, as IntegrationModule does not export it.
  */
 @Module({
-  imports: [StockModule, PurchasingModule, MastersModule, IntegrationModule],
+  imports: [StockModule, PurchasingModule, MastersModule, IntegrationModule, ProductionModule],
   controllers: [CompatRfqController, CompatQuotationReviewController, CompatEarlierRfqController, CompatRfqActivityController, CompatWhatsAppSwitchController],
-  providers: [CompatRfqReader, RfqReminderService],
+  providers: [CompatRfqReader, RfqReminderService, EarlierQuotesView],
 })
 export class CompatRfqModule {}

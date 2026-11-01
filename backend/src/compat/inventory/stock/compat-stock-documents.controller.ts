@@ -13,7 +13,7 @@ import { MrService } from '../../../modules/stock/mr.service';
 import { StockTransferService, TransferLineInput } from '../../../modules/stock/stock-transfer.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
-import { mongoIds } from '../../compat-shapes';
+import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { dayOf, idIn, L, optionalIdIn, pageOf, people, person, read, refId, run } from '../shared';
 import { lotIdOf } from './lot-id';
 import { itemModelOf, LOCATION_TYPE_OF_KIND } from './old-stock';
@@ -256,13 +256,19 @@ export class CompatMaterialIssueController {
     return oldOk('Material issue counts', await read(this.db, who, (ctx) => this.issues.counts(ctx, scopeOfAny(who, [READ]))));
   }
 
-  /** ?issueStatus=<one or a list>, ?search (number, item, MR), ?materialRequisition, page, limit; the newest first */
+  /**
+   * ?issueStatus=<one or a list> or the list buttons' filter ({"issueStatus":{"$in":[…]}}, as the other lists), ?search
+   * (number, item, MR), ?materialRequisition, page, limit; the newest first
+   */
   @Get()
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() q: Record<string, string>) {
     return oldOk('Material issues fetched successfully', await read(this.db, who, async (ctx) => {
       const mrId = q.materialRequisition ? await idIn(ctx.tx, materialRequisitions, q.materialRequisition, 'Material requisition not found') : undefined;
-      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.issues.list(ctx, { q: q.search || undefined, status: q.issueStatus || undefined, mrId }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const st = conditionsOn(oldListQuery(q).filter, 'issueStatus');
+      const filtered = st.in ?? (st.eq !== undefined ? [st.eq] : undefined);
+      const status = q.issueStatus || (filtered ? filtered.map(String).join(',') : undefined);
+      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.issues.list(ctx, { q: q.search || undefined, status, mrId }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
       const data = [];
       for (const mi of page.data) data.push(await this.old(ctx, mi));
       return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
