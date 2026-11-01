@@ -11,6 +11,7 @@ import { Auth, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../reports/report-scope';
 import { InventoryListsService, PoListQuery, ReviewListQuery } from './inventory-lists.service';
 import { DirectPoInput, DirectPoService } from './direct-po.service';
+import { PoProposalInput, PoProposalService } from './po-proposal.service';
 import { EarlierQuotePoInput, EarlierQuotePoService } from './earlier-quote-po.service';
 import { PoService, PoUpdate } from './po.service';
 import { QR, QR_READERS, QuotationReviewService } from './quotation-review.service';
@@ -126,6 +127,7 @@ export class PoController {
     private readonly lists: InventoryListsService,
     private readonly earlier: EarlierQuotePoService,
     private readonly direct: DirectPoService,
+    private readonly proposals: PoProposalService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -179,6 +181,25 @@ export class PoController {
   @RequirePermission('purchaseOrder_create')
   async create(@Auth() who: Principal, @Body() body: DirectPoInput) {
     return ok('Draft PO created. It gets its PO number when it is sent.', await this.run(who, (ctx) => this.direct.create(ctx, who, body || {})));
+  }
+
+  /**
+   * Create PO from the RFQ list, its preview (owner decision 2026-10-25): { mrId, itemType? } → the draft PO as it
+   * would be made now (the supplier proposed and why, its lines and rates) and its fingerprint; nothing is saved
+   */
+  @Post('from-mr/preview')
+  @RequirePermission('purchaseOrder_create')
+  async previewFromMr(@Auth() who: Principal, @Body() body: PoProposalInput) {
+    const got = await this.run(who, (ctx) => this.proposals.preview(ctx, who, body || {}, async (_c, po) => po));
+    return ok(`Draft PO for ${got.supplierName} (${got.supplierReason}), not saved yet`, got);
+  }
+
+  /** Confirm: { mrId, itemType?, expected: the preview's fingerprint } → the draft PO; 409 when it would now be different */
+  @Post('from-mr')
+  @RequirePermission('purchaseOrder_create')
+  async createFromMr(@Auth() who: Principal, @Body() body: PoProposalInput) {
+    const got = await this.run(who, (ctx) => this.proposals.create(ctx, who, body || {}));
+    return ok(`Draft PO created for ${got.supplierName} (${got.supplierReason}). It gets its PO number when it is sent.`, got);
   }
 
   @Post('from-earlier-quote')

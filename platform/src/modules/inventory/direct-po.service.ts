@@ -53,7 +53,11 @@ export class DirectPoService {
     private readonly items: ItemsService,
   ) {}
 
-  async create(ctx: Ctx, actor: Principal | undefined, input: DirectPoInput) {
+  /**
+   * options.source: how the supplier was found when the server proposed the draft (PoProposalService: the last
+   * purchase / the supplier master), else the buyer's own (direct)
+   */
+  async create(ctx: Ctx, actor: Principal | undefined, input: DirectPoInput, options: { source?: { kind: 'last_purchase' | 'supplier_master'; ref: string | null } | null } = {}) {
     const supplierId = idOf(input.supplierId, 'supplier');
     const [supplier] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, country: suppliers.country, stateCode: suppliers.stateCode }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
     if (!supplier) throw new DomainError('Supplier not found', 404);
@@ -134,7 +138,7 @@ export class DirectPoService {
     const id = await this.pos.createDirect(ctx, {
       ...org, supplierId, mrId: mr?.id ?? null, paymentTerms, isInterState, discountPercent,
       freightCharges: charge(input.freightCharges, 'Freight charges'), packingCharges: charge(input.packingCharges, 'Packing charges'), otherCharges: charge(input.otherCharges, 'Other charges'),
-      deliveryDate, modeOfTransport, remarks: optionalText(input.remarks, 'remarks', 2000), lines: out,
+      deliveryDate, modeOfTransport, remarks: optionalText(input.remarks, 'remarks', 2000), lines: out, source: options.source ?? null,
     });
     return this.pos.get(ctx, id);
   }

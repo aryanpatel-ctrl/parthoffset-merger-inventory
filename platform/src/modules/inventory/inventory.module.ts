@@ -20,6 +20,7 @@ import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
 import { QuoteExtensionService } from './quote-extension.service';
 import { DirectPoService } from './direct-po.service';
+import { PoProposalService } from './po-proposal.service';
 import { EarlierQuotePoService } from './earlier-quote-po.service';
 import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
@@ -49,12 +50,12 @@ import { InventoryListsService } from './inventory-lists.service';
   controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, PoProposalService,
   ],
   // Every service: the compatibility layer (src/compat/inventory) answers the current screens with them
   exports: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, PoProposalService,
   ],
 })
 export class InventoryModule implements OnModuleInit {

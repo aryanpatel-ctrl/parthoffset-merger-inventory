@@ -28,6 +28,12 @@ export const PO_DELIVERY_REMINDER = 'PO.delivery_reminder';
 export const DELIVERY_REMINDER_GAP_MS = 10 * 60 * 1000;
 /** Modes of transport, as the current app's PO */
 export const TRANSPORT_MODES = ['road', 'rail', 'air', 'sea', 'courier', 'other'];
+/**
+ * The sources whose lines the buyer prices and sizes (no quote behind them): a direct PO, a draft the server
+ * proposed (Create PO on the RFQ list: last purchase / supplier master) and the current app's own (manual, rate
+ * contract) moved over
+ */
+export const BUYER_PRICED_SOURCES = ['direct', 'manual', 'rate_contract', 'last_purchase', 'supplier_master'];
 /** Settings: stock valued with the PO's charges (freight, packing, other); GST on purchases claimed back (input tax credit) */
 export const VALUE_INCLUDES_CHARGES = 'stock.value_includes_po_charges';
 export const GST_INPUT_CREDIT = 'stock.gst_input_credit';
@@ -171,12 +177,14 @@ export class PoService {
     companyId: string; plantId: string; supplierId: string; mrId: string | null; paymentTerms: string; isInterState: boolean; discountPercent: number;
     freightCharges: number; packingCharges: number; otherCharges: number; deliveryDate: string; modeOfTransport: string | null; remarks: string | null;
     lines: { itemId: string; mrLineId: string | null; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number }[];
+    /** Proposed by the server (Create PO on the RFQ list): how its supplier was found; else the buyer's own (direct) */
+    source?: { kind: 'last_purchase' | 'supplier_master'; ref: string | null } | null;
   }) {
     const money = calculateDocument({ items: input.lines.map((l) => ({ ...l, rfqLineId: null })), discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, ...(input.mrId ? { from: { id: input.mrId, relation: 'ordered_as' } } : {}) });
     await ctx.tx.insert(purchaseOrders).values({
-      id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: 'direct', paymentTerms: input.paymentTerms, termsLocked: false,
+      id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: input.source?.kind ?? 'direct', sourceRef: input.source?.ref ?? null, paymentTerms: input.paymentTerms, termsLocked: false,
       isInterState: input.isInterState, deliveryDate: input.deliveryDate, modeOfTransport: input.modeOfTransport, remarks: input.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
@@ -244,7 +252,7 @@ export class PoService {
       if (!(typeof change.quantity === 'number' && change.quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0 (cancel the PO to buy none)`, 422);
       const original = po.lines.find((l) => l.id === line.id) as (typeof po.lines)[number];
       // A line from a quote never orders more than it was made with; a direct line may (the buyer's own)
-      if (po.source !== 'direct' && roundTo(change.quantity - original.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: can't order more than ${original.quantity} ${line.uom} (what it was made with)`, 422);
+      if (!BUYER_PRICED_SOURCES.includes(po.source) && roundTo(change.quantity - original.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: can't order more than ${original.quantity} ${line.uom} (what it was made with)`, 422);
       const perUnit = await this.items.toStockUnits(ctx, line.itemId, 1, line.uom);
       const quantityStock = roundTo(change.quantity * perUnit, UNITS[line.stockUom].decimals);
       const floor = roundTo(original.receivedStock + original.closedShortStock, 3);

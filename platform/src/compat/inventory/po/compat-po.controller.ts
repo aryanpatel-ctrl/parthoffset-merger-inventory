@@ -15,6 +15,7 @@ import { DocumentPdfService } from '../../../integration/pdf/document-pdf.servic
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DirectPoLineInput, DirectPoService } from '../../../modules/inventory/direct-po.service';
 import { EarlierQuotePoService } from '../../../modules/inventory/earlier-quote-po.service';
+import { PoProposalService } from '../../../modules/inventory/po-proposal.service';
 import { MrService } from '../../../modules/inventory/mr.service';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
@@ -47,6 +48,16 @@ const inOldWords = async <T>(po: { label: string; holdReason?: string | null } |
   }
 };
 
+/** Create PO's refusals in the current app's codes: a changed draft stays 409 (the screen reloads the preview), the rest 400 */
+const draftInOldWords = async <T>(work: () => Promise<T>): Promise<T> => {
+  try {
+    return await work();
+  } catch (e) {
+    if (!(e instanceof DomainError)) throw e;
+    throw new CompatError(e.httpStatus === 422 ? 400 : e.httpStatus, oldPoMessage(e.message, undefined));
+  }
+};
+
 /**
  * The current PO screens (PurchaseOrderPage, PurchaseOrderDoc, PoSupplierPanel, OldQuotesPoDialog, the GRN form's
  * PO list) on the platform's purchase orders: PoService (draft edits, send, hold / resume, cancel, delivery reminder),
@@ -63,6 +74,7 @@ export class CompatPoController {
     private readonly lists: InventoryListsService,
     private readonly earlier: EarlierQuotePoService,
     private readonly direct: DirectPoService,
+    private readonly proposals: PoProposalService,
     private readonly mrs: MrService,
     private readonly items: ItemsService,
     private readonly resends: PoResendService,
@@ -206,13 +218,44 @@ export class CompatPoController {
     }));
   }
 
+  /**
+   * Create PO on a waiting row of the RFQ list (owner decision 2026-10-25): { materialRequisition, itemType } → the
+   * draft PO unsaved, in the current shape (PoProposalService: made in a savepoint and rolled back), with the supplier
+   * proposed, why, and the fingerprint Confirm sends back
+   */
   @Post('from-mr/preview')
+  @HttpCode(200)
   @RequirePermission('purchaseOrder_create')
-  previewFromMr() { return notOnPlatform('Create PO from the RFQ list (a draft PO without an RFQ) is not on the platform yet: send the MR lines for RFQ, or make the PO from an earlier quote'); }
+  async previewFromMr(@Auth() who: Principal, @Body() body: Body) {
+    const got = await run(this.db, who, async (ctx) => {
+      const input = await this.proposalInput(ctx, body);
+      return draftInOldWords(() => this.proposals.preview(ctx, who, input, (inner, po) => this.full(inner, po)));
+    });
+    return oldOk(`Draft PO for ${got.supplierName} (${got.supplierReason}), not saved yet`, got);
+  }
 
+  /** Confirm: { materialRequisition, itemType, expected } → the draft PO; 409 when it changed since the preview (the screen shows it again) */
   @Post('from-mr')
   @RequirePermission('purchaseOrder_create')
-  createFromMr() { return notOnPlatform('Create PO from the RFQ list (a draft PO without an RFQ) is not on the platform yet: send the MR lines for RFQ, or make the PO from an earlier quote'); }
+  async createFromMr(@Auth() who: Principal, @Body() body: Body) {
+    const got = await run(this.db, who, async (ctx) => {
+      const input = await this.proposalInput(ctx, body);
+      const made = await draftInOldWords(() => this.proposals.create(ctx, who, input));
+      return { ...made, po: await this.full(ctx, made.po) };
+    });
+    return oldOk(`Draft PO created for ${got.supplierName} (${got.supplierReason}). It gets its PO number when submitted.`, got.po);
+  }
+
+  private async proposalInput(ctx: Ctx, body: Body) {
+    const b = body || {};
+    const isId = (v: unknown) => typeof v === 'string' && /^[0-9a-fA-F]{24}$|^[0-9a-f-]{36}$/i.test(v);
+    if (!isId(b.materialRequisition)) throw new CompatError(400, 'Choose the material requisition');
+    return {
+      mrId: await platformId(ctx.tx, materialRequisitions, b.materialRequisition, 'Material Requisition not found'),
+      itemType: typeof b.itemType === 'string' ? b.itemType : null,
+      expected: typeof b.expected === 'string' ? b.expected : null,
+    };
+  }
 
   /** Re-order from an earlier RFQ's quote: { materialRequisition, quoteId } → the platform's PO from an earlier quote ({ mrId, quoteId }) */
   @Post('from-old-quote')
