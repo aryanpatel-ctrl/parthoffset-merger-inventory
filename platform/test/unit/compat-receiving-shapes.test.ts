@@ -20,9 +20,10 @@ describe('statuses', () => {
   test('current codes asked by a list → the platform\'s; only codes the platform never has → an empty list ([])', () => {
     expect(platformStatuses(undefined, GRN_STATUS_IN)).toBeUndefined();
     expect(platformStatuses(['pending_qc', 'posted'], GRN_STATUS_IN)).toEqual(['sent_to_qc', 'qc_done']);
-    expect(platformStatuses(['qc_passed', 'qc_failed'], GRN_STATUS_IN)).toEqual([]);
+    // S5b: a QC recorded and not posted (the current app's Post to stock)
+    expect(platformStatuses(['qc_passed', 'qc_failed'], GRN_STATUS_IN)).toEqual(['qc_passed', 'qc_failed']);
     expect(platformStatuses(['draft', 'submitted', 'cancelled'], PR_STATUS_IN)).toEqual(['draft']);
-    expect(platformStatuses(['draft', 'sent', 'accepted', 'disputed'], DN_STATUS_IN)).toEqual(['raised']);
+    expect(platformStatuses(['draft', 'sent', 'accepted', 'disputed'], DN_STATUS_IN)).toEqual(['raised', 'disputed']);
   });
 });
 

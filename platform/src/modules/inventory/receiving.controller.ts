@@ -4,6 +4,7 @@ import { ok } from '../../common/http';
 import { EXPORT_PAGING, pagingOf } from '../../common/paging';
 import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
+import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
@@ -268,6 +269,13 @@ export class PurchaseReturnController {
     return ok('Decision recorded', await run(this.db, who, (ctx) => this.returns.decide(ctx, who, id, body || {})));
   }
 
+  /** A late replacement switched to a debit note for what is still owed (with the reason; the debit note's charges as a decision's) */
+  @Post(':id/switch-to-debit-note')
+  @RequirePermission('purchaseReturn_resolve')
+  async switchToDebitNote(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: DecisionInput & { reason?: string }) {
+    return ok('Switched to a debit note', await run(this.db, who, (ctx) => this.returns.switchToDebitNote(ctx, who, id, body || {})));
+  }
+
   @Post(':id/dispatch')
   @RequirePermission('purchaseReturn_update')
   async dispatch(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { dispatchDate?: string; challanNo?: string; vehicleNo?: string; lrNo?: string }) {
@@ -317,6 +325,48 @@ export class DebitNoteController {
       const dn = await this.debitNotes.get(ctx, id);
       assertCan(who, 'debitNote_read', { companyId: dn.companyId, plantId: dn.plantId }, 'see this debit note');
       return dn;
+    }));
+  }
+
+  /** The supplier disputes it (recorded with its reason) */
+  @Post(':id/dispute')
+  @RequirePermission('debitNote_update')
+  async dispute(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Debit note disputed', await run(this.db, who, async (ctx) => {
+      const dn = await this.debitNotes.get(ctx, id);
+      assertCan(who, 'debitNote_update', { companyId: dn.companyId, plantId: dn.plantId }, `record a dispute on ${dn.number}`);
+      return this.debitNotes.dispute(ctx, id, body?.reason || '');
+    }));
+  }
+
+  /** The dispute settled: the supplier agreed (agree), or the debit note withdrawn (cancel: its return waits for the supplier's decision again) */
+  @Post(':id/resolve-dispute')
+  @RequirePermission('debitNote_update')
+  async resolveDispute(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { action?: string; reason?: string }) {
+    return ok('Dispute resolved', await run(this.db, who, async (ctx) => {
+      const dn = await this.debitNotes.get(ctx, id);
+      assertCan(who, 'debitNote_update', { companyId: dn.companyId, plantId: dn.plantId }, `resolve the dispute on ${dn.number}`);
+      if (body?.action === 'agree' || body?.action === 'accept') return this.debitNotes.agree(ctx, id, body?.reason);
+      if (body?.action === 'cancel') return (await this.returns.cancelDebitNote(ctx, who, id, body?.reason || '')).debitNote;
+      throw new DomainError('Choose "agree" (the supplier agreed) or "cancel" (withdraw the debit note)', 422);
+    }));
+  }
+
+  /** A disputed debit note cancelled (its return waits for the supplier's decision again) */
+  @Post(':id/cancel')
+  @RequirePermission('debitNote_update')
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Debit note cancelled', await run(this.db, who, (ctx) => this.returns.cancelDebitNote(ctx, who, id, body?.reason || '')));
+  }
+
+  /** Its remarks (kept after it is raised) */
+  @Patch(':id')
+  @RequirePermission('debitNote_update')
+  async remarks(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { remarks?: string }) {
+    return ok('Debit note updated', await run(this.db, who, async (ctx) => {
+      const dn = await this.debitNotes.get(ctx, id);
+      assertCan(who, 'debitNote_update', { companyId: dn.companyId, plantId: dn.plantId }, `edit ${dn.number}`);
+      return this.debitNotes.setRemarks(ctx, id, body?.remarks);
     }));
   }
 

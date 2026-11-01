@@ -235,18 +235,57 @@ export class CompatPurchaseReturnController {
     throw NOT_ON_PLATFORM("A supplier's dispute of a return");
   }
 
+  /** { reason, recoveredCharges }: a late replacement switched to a debit note for what is still owed */
   @Post(':id/switch-to-debit-note')
   @HttpCode(200)
   @RequirePermission(RESOLVE)
-  switchToDebitNote() {
-    throw NOT_ON_PLATFORM('Switching a decided return to a debit note');
+  @OldStatus({ 409: 400, 422: 400 })
+  async switchToDebitNote(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return run(this.db, who, async (ctx) => {
+      const { prId } = await this.target(ctx, id);
+      const rc = body?.recoveredCharges as { freight?: unknown; unloading?: unknown } | undefined;
+      const out = await this.returns.switchToDebitNote(ctx, who, prId, {
+        reason: text(body?.reason) ?? '', recoveredCharges: rc && typeof rc === 'object' ? { freight: num(rc.freight), unloading: num(rc.unloading) } : undefined,
+      });
+      return oldOk(`Switched to debit note ${out.debitNote?.number ?? ''}`.trim(), mongoIds((await this.reader.pr(ctx, prId, out.purchaseReturn)).old));
+    });
   }
 
+  /**
+   * { reason, disposition: kept | scrapped }: a return not sent yet cancelled, as the current app (its goods taken
+   * into stock after all, or thrown away): on the platform the review of every line (keep all / scrap all), after which
+   * the return closes (nothing is left to return)
+   */
   @Post(':id/cancel')
   @HttpCode(200)
   @RequirePermission(UPDATE)
-  cancel() {
-    throw new CompatError(400, 'Cancelling a purchase return is not on the platform yet: review the rejected goods instead (keep or scrap them); the return closes when nothing is left to return');
+  @OldStatus({ 409: 400, 422: 400 })
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return run(this.db, who, async (ctx) => {
+      const reason = String(body?.reason ?? '').trim();
+      if (reason.length < 5) throw new CompatError(400, 'Give the reason for cancelling (at least 5 characters)');
+      const { prId } = await this.target(ctx, id);
+      const pr = await this.returns.get(ctx, prId);
+      if (pr.status !== 'draft') throw new CompatError(400, `${pr.number} was already sent to the supplier; it cannot be cancelled. Settle it by replacement or debit note.`);
+      const disposition = body?.disposition;
+      if (disposition !== 'kept' && disposition !== 'scrapped') throw new CompatError(400, 'Say what happens to the rejected goods: "kept" (taken into stock after all) or "scrapped" (thrown away).');
+      if (pr.lines.some((l) => l.retestOpen > 0)) throw new CompatError(400, `Part of ${pr.number} is being re-tested in Quality Check. Record the retest result first.`);
+      const lines = pr.lines.filter((l) => l.inBlocked > 0).map((l) => (disposition === 'kept' ? { lineId: l.id, keep: l.inBlocked } : { lineId: l.id, scrap: l.inBlocked }));
+      const out = await this.returns.review(ctx, who, prId, { lines, note: `Cancelled (${disposition}): ${reason}` });
+      return oldOk('Purchase return cancelled', mongoIds((await this.reader.pr(ctx, prId, out.purchaseReturn)).old));
+    });
+  }
+
+  /** The return a GRN's QC made, as a list (the current app's by-grn; no screen calls it) */
+  @Get('by-grn/:grnId')
+  @RequirePermission(READ)
+  async byGrn(@Auth() who: Principal, @Param('grnId') grnId: string) {
+    return oldOk('Purchase returns', await run(this.db, who, async (ctx) => {
+      const pr = await this.returns.ofGrn(ctx, await idIn(ctx.tx, grns, grnId, 'GRN not found'));
+      if (!pr) return [];
+      assertCan(who, READ, { companyId: pr.companyId, plantId: pr.plantId }, 'see this purchase return');
+      return mongoIds([(await this.reader.pr(ctx, pr.id, pr)).old]);
+    }));
   }
 
   @Put(':id')

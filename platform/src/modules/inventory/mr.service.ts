@@ -539,6 +539,22 @@ export class MrService {
   }
 
   /**
+   * A re-order MR withdrawn with its debit note (the debit note cancelled after a dispute: the old supplier owes the
+   * goods again, so the re-order would buy them twice): while nothing was issued to it and no RFQ / PO buys it
+   */
+  async withdraw(ctx: Ctx, mrId: string, reason: string) {
+    const before = await this.get(ctx, mrId);
+    if (before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: it can't be withdrawn`, 409);
+    await this.docs.transition(ctx, { id: mrId, action: 'withdraw', reason });
+    const mr = await this.get(ctx, mrId);
+    if (mr.jobDocId) {
+      const job = await this.docs.get(ctx, mr.jobDocId);
+      await this.jobHooks.cancelled(ctx, job.docType, { mrId, mrNumber: mr.number, mrType: mr.mrType as MrType, jobDocId: mr.jobDocId, reason });
+    }
+    return mr;
+  }
+
+  /**
    * The MRs raised for a job document, with their lines (for the job's own module: its limits and its material
    * figures), oldest first
    */
@@ -561,7 +577,7 @@ export class MrService {
   }
 
   /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */
-  async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string }, actor?: Principal) {
+  async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string; referenceDocId?: string; idempotencyKey?: string; reason?: string }, actor?: Principal) {
     const mr = await this.get(ctx, input.mrId);
     if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
@@ -574,8 +590,9 @@ export class MrService {
     if (!(typeof input.quantity === 'number' && input.quantity > 0)) throw new DomainError('The quantity must be more than 0', 422);
     const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
     if (roundTo(asked - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more (${asked} asked)`, 422);
+    // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)
     const posted = await this.ledger.post(ctx, {
-      postingDate: input.postingDate, reference: { docId: mr.id },
+      postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,
       lines: [{ movementType: 'issue', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom }],
     }, { actor, forMrLineId: line.id });
     const issued = -posted.movements.reduce((t, m) => t + m.quantity, 0);
@@ -586,6 +603,31 @@ export class MrService {
       await this.docs.transition(ctx, { id: mr.id, action: 'fulfil' });
     }
     return { materialDocument: posted, mr: await this.get(ctx, mr.id) };
+  }
+
+  /**
+   * Stock back from the floor on a line (SAP 262: the reservation's withdrawn quantity goes down): what it still needs
+   * grows again, its reservation with it; a fulfilled MR is approved again (it waits for that stock again). The
+   * posting is the caller's (the issue slip's return)
+   */
+  async takeReturn(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
+    const mr = await this.get(ctx, mrId);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (roundTo(stockQty - line.issuedQty, 3) > 0) throw new DomainError(`Line ${line.lineNo} of ${mr.number} has only ${line.issuedQty} ${line.uom} issued (${stockQty} back)`, 409);
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} - ${stockQty}` }).where(eq(mrLines.id, line.id));
+    if (mr.status === 'fulfilled') await this.docs.transition(ctx, { id: mr.id, action: 'unfulfil', reason: 'stock came back from the floor' });
+    return this.get(ctx, mr.id);
+  }
+
+  /** An issue reversed (its slip cancelled, a return cancelled): issued again on the line, fulfilled when complete */
+  async takeIssueAgain(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}` }).where(eq(mrLines.id, lineId));
+    const after = await this.get(ctx, mrId);
+    if (after.status === 'approved' && after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
+      await this.docs.transition(ctx, { id: mrId, action: 'fulfil' });
+    }
+    return after;
   }
 
   /**

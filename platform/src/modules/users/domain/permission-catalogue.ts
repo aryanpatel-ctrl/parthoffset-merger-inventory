@@ -93,6 +93,7 @@ export const RIGHTS: RightDef[] = [
     ['grn_post', 'Post GRNs to stock after their QC'],
     ['purchaseReturn_read', 'See purchase returns'], ['purchaseReturn_update', 'Send purchase returns'], ['purchaseReturn_resolve', "Review rejected goods, record the supplier's decision"],
     ['debitNote_read', 'See debit notes'], ['debitNote_settle', 'Settle debit notes'],
+    ['debitNote_update', "Record a supplier's dispute of a debit note and its outcome (cancel a disputed one), edit its remarks"],
     ['stockAdjustment_read', 'See stock adjustments'], ['stockAdjustment_create', 'Make stock adjustments'], ['stockAdjustment_update', 'Edit, submit and cancel stock adjustments'],
     ['stockAdjustment_approve', 'Approve stock adjustments'], ['stockAdjustment_post', 'Post approved stock adjustments'],
     ['inventoryAudit_read', 'See stock counts'], ['inventoryAudit_create', 'Start stock counts'], ['inventoryAudit_update', 'Count and submit stock counts'],

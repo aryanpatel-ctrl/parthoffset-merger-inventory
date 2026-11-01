@@ -83,7 +83,7 @@ export const DISPLAY_WORDS = {
   // The supplier's decision on a return (decision.type); mixed: some lines each way (the platform's)
   returnDecision: { replacement: 'Replacement', debit_note: 'Debit Note', mixed: 'Mixed' },
   // Debit notes: raised and not settled is the list's "Unsettled" (the current app's draft / sent / accepted / disputed)
-  debitNote: { raised: 'Unsettled', settled: 'Settled' },
+  debitNote: { raised: 'Unsettled', disputed: 'Disputed', settled: 'Settled', cancelled: 'Cancelled' },
   // Stock adjustments (adjustmentStatus)
   stockAdjustment: { draft: 'Draft', pending_approval: 'Pending Approval', approved: 'Approved', rejected: 'Rejected', posted: 'Posted', cancelled: 'Cancelled' },
   // Stock counts, the current app's inventory audits (auditStatus)

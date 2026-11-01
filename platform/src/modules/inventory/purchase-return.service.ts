@@ -617,6 +617,60 @@ export class PurchaseReturnService {
     return { purchaseReturn: await this.get(ctx, prId), materialDocument: doc };
   }
 
+  /**
+   * The supplier's late replacement switched to a debit note (the current app's switch-to-debit-note): what is still
+   * owed (deliveries since replaced the rest) is debited and re-ordered like any debit-note decision; the decision
+   * taken back is kept in the return's history with the reason
+   */
+  async switchToDebitNote(ctx: Ctx, actor: Principal, prId: string, input: DecisionInput & { reason?: string }) {
+    const { pr } = await this.locked(ctx, prId);
+    assertCan(actor, RESOLVE, { companyId: pr.companyId, plantId: pr.plantId }, `switch ${pr.number} to a debit note`);
+    const why = String(input.reason ?? '').trim();
+    if (why.length < MIN_REASON) throw new DomainError(`Give the reason (at least ${MIN_REASON} characters)`, 422);
+    if (pr.status === 'closed' && pr.decision === 'replacement') throw new DomainError(`${pr.number}: everything was already replaced (nothing is owed on it).`, 409);
+    if (pr.status !== 'replacement_pending') throw new DomainError(`${pr.number} is not waiting for a replacement.`, 409);
+    if (!pr.lines.some((l) => l.owed > 0)) throw new DomainError('Everything was already replaced.', 409);
+    await this.docs.transition(ctx, { id: prId, action: 'reopen_decision', reason: `Replacement switched to debit note: ${why}` });
+    await ctx.tx.update(purchaseReturns).set({ decision: null, decisionAt: null, decisionBy: null, promisedDate: null, updatedAt: new Date() }).where(eq(purchaseReturns.id, prId));
+    const { reason: _r, ...decision } = input;
+    return this.decide(ctx, actor, prId, { ...decision, decision: 'debit_note', lines: undefined, promisedDate: null, remarks: `Replacement switched to debit note: ${why}` });
+  }
+
+  /**
+   * A disputed debit note cancelled (the current app's resolve-dispute cancel; SAP: a credit memo request withdrawn):
+   * its re-order MRs are withdrawn (refused while one issued material or an RFQ / PO buys it: the goods would be owed
+   * twice); what it closed short on the PO is due again; the return waits for the supplier's decision again (the next
+   * debit note is a new one). The original MR and RFQ were never edited, so nothing else goes back
+   */
+  async cancelDebitNote(ctx: Ctx, actor: Principal, dnId: string, reason: string) {
+    const dn0 = await this.debitNotes.get(ctx, dnId);
+    assertCan(actor, 'debitNote_update', { companyId: dn0.companyId, plantId: dn0.plantId }, `cancel ${dn0.number}`);
+    const why = String(reason ?? '').trim();
+    if (why.length < MIN_REASON) throw new DomainError(`Give the reason for cancelling the debit note (at least ${MIN_REASON} characters)`, 422);
+    const { po, pr } = await this.locked(ctx, dn0.returnId);
+    if (pr.debitNoteId !== dnId || pr.status !== 'debit_note_raised') throw new DomainError(`${dn0.number} is not the open debit note of its purchase return, so the return cannot be reopened.`, 409);
+    if (dn0.status !== 'disputed') throw new DomainError(`Cannot cancel debit note in '${dn0.status}' status. Only a disputed debit note can be cancelled (its return then waits for the supplier's decision again).`, 409);
+    const reorders = (await this.docs.successorsOf(ctx, [pr.id], 'reordered_as')).filter((d) => d.docType === 'MR' && d.status !== 'cancelled');
+    for (const r of reorders) {
+      const mr = await this.mrs.get(ctx, r.id);
+      if (mr.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`The re-order MR ${mr.number} already issued material for the job: cancelling the debit note would owe the quantity twice. Settle the debit note instead.`, 409);
+      const buying = (await this.docs.openSuccessors(ctx, mr.id)).find((d) => d.docType === 'PO' || d.docType === 'RFQ');
+      if (buying) throw new DomainError(`The re-order MR ${mr.number} is already on ${buying.label}: cancelling the debit note would owe the quantity twice (from ${dn0.number}'s supplier again and from the re-order). Cancel ${buying.label} first, then cancel the debit note.`, 409);
+    }
+    const dn = await this.debitNotes.cancel(ctx, dnId, why);
+    for (const r of reorders) {
+      if (r.status === 'rejected' || r.status === 'closed' || r.status === 'fulfilled') continue;
+      await this.mrs.withdraw(ctx, r.id, `Cancelled: debit note ${dn.number} cancelled (${why})`);
+    }
+    // Exactly what this debit note closed short on each PO line is due again
+    const goods = dn.lines.filter((l) => l.kind === 'goods');
+    await this.pos.reopenShort(ctx, po.id, goods.map((l) => ({ lineId: l.poLineId as string, quantity: l.quantity })), `debit note ${dn.number} of ${pr.number} cancelled: ${why}`);
+    for (const l of goods) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`greatest(0, ${purchaseReturnLines.debitedStock} - ${l.quantity})` }).where(eq(purchaseReturnLines.id, l.returnLineId as string));
+    await this.docs.transition(ctx, { id: pr.id, action: 'reopen_decision', reason: `Debit note ${dn.number} cancelled after a dispute: ${why}` });
+    await ctx.tx.update(purchaseReturns).set({ decision: null, decisionAt: null, decisionBy: null, decisionRemarks: null, debitNoteId: null, updatedAt: new Date() }).where(eq(purchaseReturns.id, pr.id));
+    return { debitNote: dn, purchaseReturn: await this.get(ctx, pr.id), withdrawn: reorders.map((r) => r.label) };
+  }
+
   /** The debit note recorded settled; its return closes when it is finished (its goods back with the supplier too) */
   async settleDebitNote(ctx: Ctx, actor: Principal | undefined, dnId: string, input: { reference?: string | null; remarks?: string | null } = {}) {
     const dn0 = await this.debitNotes.get(ctx, dnId);

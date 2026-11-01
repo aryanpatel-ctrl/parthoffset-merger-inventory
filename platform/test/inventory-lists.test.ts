@@ -462,7 +462,7 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(D, 'vapiAll')).toEqual([]);
     await expectExportMatchesList(http, D, as('mohan'), 'debitNote');
     await expectExportMatchesList(http, `${D}?status=unsettled`, as('boss'), 'debitNote');
-    expect(await expectCountsMatchList(http, D, as('mohan'), LIST_TABS.debitNote)).toEqual({ total: 1, byStatus: { unsettled: 0, settled: 1 }, views: {} });
+    expect(await expectCountsMatchList(http, D, as('mohan'), LIST_TABS.debitNote)).toEqual({ total: 1, byStatus: { unsettled: 0, disputed: 0, settled: 1, cancelled: 0 }, views: {} });
     expect((await expectExportMatchesList(http, D, as('mohan'), 'debitNote')).cells[0][6]).toBe('Settled');
   });
 });

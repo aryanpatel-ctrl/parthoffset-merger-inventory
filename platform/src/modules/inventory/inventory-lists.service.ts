@@ -46,7 +46,7 @@ export const RETURN_STATUS_WORDS: StatusAliases = {
   ...STATUS_ALIASES, not_sent: 'draft', submitted: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', disputed: 'sent', replacement: 'replacement_pending',
   debit_note: 'debit_note_raised', replacement_received: 'closed', credit_received: 'closed',
 };
-export const DEBIT_NOTE_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, unsettled: 'raised', draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'raised' };
+export const DEBIT_NOTE_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, unsettled: 'raised', draft: 'raised', sent: 'raised', accepted: 'raised' };
 /** A stock count is completed (not the report tabs' complete) */
 export const COUNT_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, complete: 'completed', completed: 'completed', done: 'completed' };
 /** The current app's Review queue tabs (Inventory › Review, ?reviewStatus=), each MR in one of them; drafts never in it */
@@ -64,7 +64,7 @@ export const LIST_TABS = {
   po: { tabs: ['draft', 'sent', 'partly_received', 'on_hold', 'received', 'cancelled'], views: ['overdue'] },
   grn: { tabs: ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed', 'qc_done', 'cancelled'], views: ['retest', 'ready'] },
   purchaseReturn: { tabs: ['not_sent', 'sent', 'replacement', 'debit_note', 'closed'], views: [] },
-  debitNote: { tabs: ['unsettled', 'settled'], views: [] },
+  debitNote: { tabs: ['unsettled', 'disputed', 'settled', 'cancelled'], views: [] },
   stockAdjustment: { tabs: ['draft', 'pending_approval', 'approved', 'rejected', 'posted', 'cancelled'], views: [] },
   stockCount: { tabs: ['draft', 'in_progress', 'pending_review', 'completed', 'cancelled'], views: [] },
 } as const satisfies Record<string, { tabs: readonly string[]; views: readonly string[] }>;

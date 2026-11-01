@@ -533,6 +533,34 @@ export class PoService {
     return this.changeLines(ctx, poId, lines, 'closedShortStock', why);
   }
 
+  /**
+   * What a debit note closed short is due again (its debit note cancelled after a dispute), in stock units: exactly
+   * that, never a buyer's own short close; the PO opens again when it was received or closed
+   */
+  async reopenShort(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], why: string) {
+    const po = await this.get(ctx, poId);
+    const audit = [];
+    for (const change of changes.filter((c) => c.quantity > 0)) {
+      const line = po.lines.find((l) => l.id === change.lineId);
+      if (!line) throw new DomainError(`That line is not on ${po.number}`, 422);
+      const before = line.closedShortStock;
+      line.closedShortStock = roundTo(Math.max(0, before - change.quantity), 3);
+      const status = poLineStatus(line);
+      await ctx.tx.update(poLines).set({ closedShortStock: String(line.closedShortStock), status }).where(eq(poLines.id, line.id));
+      audit.push({ field: `line ${line.lineNo} closed short`, from: before, to: line.closedShortStock });
+      if (status !== line.status) audit.push({ field: `line ${line.lineNo} status`, from: line.status, to: status });
+      line.status = status;
+    }
+    if (!audit.length) return po;
+    await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: audit, reason: why });
+    const live = po.lines.filter((l) => l.status !== 'cancelled').map((l) => l.status);
+    const want = live.every((s) => s === 'received' || s === 'closed_short') ? po.status : live.some((s) => s !== 'open') ? 'partially_received' : 'sent';
+    if (want !== po.status && ['received', 'closed', 'partially_received'].includes(po.status)) {
+      await this.docs.transition(ctx, { id: poId, action: want === 'sent' ? 'reopen_sent' : 'reopen_receipt', reason: why });
+    }
+    return this.get(ctx, poId);
+  }
+
   private async changeLines(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], field: 'receivedStock' | 'closedShortStock', why: string, overPercent = 0) {
     const po = await this.get(ctx, poId);
     const audit = [];

@@ -96,7 +96,6 @@ export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
   vendorRFQ_approve: "the RFQ's own select / generate PO: the quotation review chooses (quotationReview_approve)",
   purchaseOrder_approve: 'no PO approval step on the platform',
   debitNote_create: 'no manual debit notes (owner rule)',
-  debitNote_update: 'a debit note is settled (debitNote_settle); no send / accept / dispute',
   salesOrderBooking_create: 'an SOB is made when its order is completed',
   materialRequisition_substitute_signoff: 'no substitutes on the platform yet',
   notification_read: 'anyone signed in reads their notifications (SIGNED_IN_KEYS: every user holds it on the screens)',

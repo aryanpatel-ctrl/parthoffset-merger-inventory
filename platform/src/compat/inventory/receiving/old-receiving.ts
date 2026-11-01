@@ -40,7 +40,7 @@ export const PR_STATUS_IN: Record<string, string | null> = {
   replacement_pending: 'replacement_pending', debit_note_raised: 'debit_note_raised', closed: 'closed', replacement_received: 'closed', credit_received: 'closed', cancelled: null,
 };
 export const DN_STATUS_IN: Record<string, string | null> = {
-  draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'raised', unsettled: 'raised', raised: 'raised', settled: 'settled', partially_settled: null, cancelled: null,
+  draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'disputed', unsettled: 'raised', raised: 'raised', settled: 'settled', partially_settled: null, cancelled: 'cancelled',
 };
 export const oldGrnStatus = (s: string) => GRN_STATUS_OLD[s] ?? s;
 export const oldPrStatus = (s: string, decision: string | null) => (s === 'sent' ? 'sent_to_vendor' : s === 'closed' && decision === 'replacement' ? 'replacement_received' : s);
@@ -80,7 +80,7 @@ export const oldReturnCounts = (c: TabCounts) => ({
   total: c.total,
   byStatus: { ...zeros(PR_CODES), draft: c.byStatus.not_sent ?? 0, sent_to_vendor: c.byStatus.sent ?? 0, replacement_pending: c.byStatus.replacement ?? 0, debit_note_raised: c.byStatus.debit_note ?? 0, closed: c.byStatus.closed ?? 0 },
 });
-export const oldDebitNoteCounts = (c: TabCounts) => ({ total: c.total, byStatus: { ...zeros(DN_CODES), accepted: c.byStatus.unsettled ?? 0, settled: c.byStatus.settled ?? 0 } });
+export const oldDebitNoteCounts = (c: TabCounts) => ({ total: c.total, byStatus: { ...zeros(DN_CODES), accepted: c.byStatus.unsettled ?? 0, disputed: c.byStatus.disputed ?? 0, settled: c.byStatus.settled ?? 0, cancelled: c.byStatus.cancelled ?? 0 } });
 export const emptyPage = (page: number, limit: number) => ({ data: [], pagination: { total: 0, page, limit, totalPages: 0, hasNextPage: false, hasPrevPage: page > 1 } });
 
 // ------------------------------------------------------------------------------------------------ GRN
