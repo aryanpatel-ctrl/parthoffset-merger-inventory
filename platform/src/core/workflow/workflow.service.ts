@@ -93,6 +93,14 @@ export class WorkflowService {
     return { request, doc, step, approval };
   }
 
+  /**
+   * A document withdrawn while it waited for approval (an MR cancelled before its review): its pending requests end
+   * as withdrawn, so no approver's inbox keeps them and no decision can be made on them any more
+   */
+  async withdraw(ctx: Ctx, docId: string) {
+    await ctx.tx.update(approvalRequests).set({ status: 'withdrawn', decidedAt: new Date() }).where(and(eq(approvalRequests.docId, docId), eq(approvalRequests.status, 'pending')));
+  }
+
   async decide(ctx: Ctx, actor: Principal, { requestId, decision, comment }: { requestId: string; decision: 'approve' | 'reject'; comment?: string }) {
     if (decision !== 'approve' && decision !== 'reject') throw new DomainError('The decision is approve or reject', 422);
     const { request, doc, step, approval } = await this.assertMayDecide(ctx, actor, requestId);

@@ -548,8 +548,11 @@ export class MrService {
 
   async cancel(ctx: Ctx, mrId: string, reason: string) {
     const before = await this.get(ctx, mrId);
+    if (before.status === 'rejected') throw new DomainError(`${before.number} is rejected, so there is nothing to cancel: edit it and submit it again, or leave it rejected.`, 409);
     if (before.status === 'approved' && before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: close it instead (what was issued stays issued)`, 409);
     await this.docs.transition(ctx, { id: mrId, action: 'cancel', reason });
+    // Cancelled while it waited for its review: the approval request ends with it (no approver keeps it in the inbox)
+    if (before.status === 'pending_approval' || before.status === 'under_review') await this.workflow.withdraw(ctx, mrId);
     const mr = await this.get(ctx, mrId);
     if (mr.jobDocId) {
       const job = await this.docs.get(ctx, mr.jobDocId);
@@ -566,6 +569,7 @@ export class MrService {
     const before = await this.get(ctx, mrId);
     if (before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: it can't be withdrawn`, 409);
     await this.docs.transition(ctx, { id: mrId, action: 'withdraw', reason });
+    if (before.status === 'pending_approval' || before.status === 'under_review') await this.workflow.withdraw(ctx, mrId);
     const mr = await this.get(ctx, mrId);
     if (mr.jobDocId) {
       const job = await this.docs.get(ctx, mr.jobDocId);
