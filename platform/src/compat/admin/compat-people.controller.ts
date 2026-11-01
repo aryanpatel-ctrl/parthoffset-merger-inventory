@@ -1,5 +1,5 @@
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
-import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS } from '../inventory/masters/pick';
+import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS, pickerList } from '../inventory/masters/pick';
 import { readOnly } from '../../common/read-only';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
@@ -102,13 +102,18 @@ class NamedMasterRoutes {
     return platformId(ctx.tx, this.table as typeof departments, id, `${this.words.one} not found`);
   }
 
-  async list(who: Principal, query: Query) {
-    const q = oldListQuery(query);
+  /**
+   * The list; the app shell's preload (?status=1&limit=…) with the pick right only (every role, lead decisions
+   * 2026-10-31 / 2026-11-01): the active rows' id, name and status (pickerList), as the master lists do
+   */
+  async list(who: Principal, query: Query, readRight: string) {
+    const ask = pickerList(who, readRight, query as Record<string, unknown>);
+    const q = oldListQuery(ask.query as Query);
     const status = platformListStatus(q.status);
     const page = await this.run(who, async (ctx) => {
       if (status === null) return emptyPage(q.page, q.limit);
       const got = await collectPages(q, (p, l) => this.service.list(ctx, { q: q.search, status, page: String(p), limit: String(l) }));
-      return { data: got.data.map(oldNamed), pagination: got.pagination };
+      return { data: got.data.map((r) => (ask.full ? oldNamed(r) : { id: r.id, name: r.name, status: r.status })), pagination: got.pagination };
     }, { read: true });
     return oldOk(`${this.words.many} fetched successfully`, mongoIds(page));
   }
@@ -166,8 +171,8 @@ export class CompatDepartmentsController {
   dropdown(@Auth() who: Principal, @Query() query: { status?: string; limit?: string }) { return this.routes.dropdown(who, query); }
 
   @Get()
-  @RequirePermission('department_read')
-  list(@Auth() who: Principal, @Query() query: Query) { return this.routes.list(who, query); }
+  @RequirePermission(DEPARTMENT_PICKERS)
+  list(@Auth() who: Principal, @Query() query: Query) { return this.routes.list(who, query, 'department_read'); }
 
   @Get(':id')
   @RequirePermission('department_read')
@@ -197,8 +202,8 @@ export class CompatDesignationsController {
   dropdown(@Auth() who: Principal, @Query() query: { status?: string; limit?: string }) { return this.routes.dropdown(who, query); }
 
   @Get()
-  @RequirePermission('designation_read')
-  list(@Auth() who: Principal, @Query() query: Query) { return this.routes.list(who, query); }
+  @RequirePermission(DESIGNATION_PICKERS)
+  list(@Auth() who: Principal, @Query() query: Query) { return this.routes.list(who, query, 'designation_read'); }
 
   @Get(':id')
   @RequirePermission('designation_read')

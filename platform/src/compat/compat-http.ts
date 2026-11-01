@@ -80,7 +80,8 @@ export class CompatStatusInterceptor implements NestInterceptor {
     if (!map) return next.handle();
     return next.handle().pipe(catchError((error: unknown) => {
       const status = statusOf(error);
-      if (status !== null && map[status] !== undefined) {
+      // A version conflict keeps its 409 and code whatever the route maps: the screens open their Reload dialog on it
+      if (status !== null && map[status] !== undefined && !(error instanceof CompatError && error.extra?.errorCode === 'ERR_3004')) {
         return throwError(() => new CompatError(map[status], messageOf(error), error instanceof CompatError ? error.extra : {}));
       }
       return throwError(() => error);

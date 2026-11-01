@@ -1,3 +1,4 @@
+import { versionOf } from '../../compat-version';
 import { stateNameOfCode } from '../../../core/tax/indian-states';
 import { conditionsOn, mongoIds, oldCode, OldListQuery } from '../../compat-shapes';
 
@@ -164,6 +165,8 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     grns: x.grns.map((g) => ({ _id: g.id, grnNumber: g.number, grnStatus: oldCode('grn', g.status) })),
     cancelledBy: x.cancelled?.by ?? null, cancelledAt: x.cancelled?.at ?? null, cancellationReason: x.cancelled?.reason ?? null,
     createdBy: x.createdBy, createdAt: x.createdAt, updatedAt: x.updatedAt, status: 1,
+    // Its version (the current app's __v): when its row was last written, sent back by the form on save
+    __v: versionOf(x.updatedAt as Date | string | null),
   });
 };
 

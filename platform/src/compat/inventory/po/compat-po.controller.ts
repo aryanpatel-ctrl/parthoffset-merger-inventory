@@ -1,3 +1,4 @@
+import { assertFresh } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Response } from 'express';
@@ -342,6 +343,8 @@ export class CompatPoController {
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const po = await run(this.db, who, async (ctx) => {
       const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
+      // Saved on an older copy than someone else's save: refused, never overwritten (the current app's #63)
+      await assertFresh(ctx, 'purchase_orders', current.id, body, current.label);
       const { lines, added, removed } = changedLines(body?.items, current.lines, (raw) => current.lines.find((l) => l.id === raw.toLowerCase() || legacyId(l.id) === raw.toLowerCase())?.id);
       if (added) throw new CompatError(400, `Lines can't be added to ${current.label}: it orders what was chosen on the quotation`);
       // A line taken off a draft (Delete row): from a review, its award is open again there (Send for PO again)

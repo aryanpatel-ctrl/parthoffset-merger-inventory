@@ -1,10 +1,12 @@
+import { mongoIds } from '../../compat-shapes';
+import { HistoryRow, oldActivity } from '../receiving/old-receiving';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { and, eq, inArray } from 'drizzle-orm';
 import { AuditService } from '../../../core/audit/audit.service';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { WorkflowService } from '../../../core/workflow/workflow.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { changeLog, documents, stockAdjustments, storageLocations } from '../../../db/schema';
+import { changeLog, documents, materialIssues, stockAdjustments, storageLocations } from '../../../db/schema';
 import { DomainError } from '../../../core/domain-error';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
@@ -308,10 +310,15 @@ export class CompatStockActivityController {
     }));
   }
 
+  /** A material issue slip's: its change log, in the current app's words (issued, part returned, all returned, cancelled) */
   @Get('issue/:docId')
   @RequirePermission('stock_read')
-  async issue(@Param('docId') docId: string) {
-    if (!LEGACY_ID.test(String(docId))) throw new CompatError(400, 'Invalid document id');
-    throw new CompatError(404, 'Material Issue not found');
+  async issue(@Auth() who: Principal, @Param('docId') docId: string) {
+    if (!LEGACY_ID.test(String(docId)) && !/^[0-9a-f-]{36}$/i.test(String(docId))) throw new CompatError(400, 'Invalid document id');
+    return oldOk('Activity retrieved successfully', await read(this.db, who, async (ctx) => {
+      const id = await platformId(ctx.tx, materialIssues, docId, 'Material Issue not found');
+      const history = (await this.audit.history(ctx, id)) as HistoryRow[];
+      return mongoIds(oldActivity('issue', id, history, await people(ctx, history.map((h) => h.userId))));
+    }));
   }
 }

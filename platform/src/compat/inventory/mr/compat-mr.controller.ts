@@ -1,3 +1,4 @@
+import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { parsePaging } from '../../../common/paging';
@@ -121,16 +122,18 @@ export class CompatMrController {
   /** The MR in the current app's shape (with its live figures unless `figures: false`) */
   private async old(ctx: Ctx, mr: PlatformMr, { figures = true } = {}) {
     const [doc] = await ctx.tx.select({ createdAt: documents.createdAt, updatedAt: documents.updatedAt, createdBy: documents.createdBy }).from(documents).where(eq(documents.id, mr.id)).limit(1);
+    // Its version (the current app's __v): when its own row was last written, sent back by the form on save
+    const [row] = await ctx.tx.select({ updatedAt: materialRequisitions.updatedAt }).from(materialRequisitions).where(eq(materialRequisitions.id, mr.id)).limit(1);
     const history = await this.audit.history(ctx, mr.id);
     const personOf = await this.personsOf(ctx, mr, [doc?.createdBy ?? null, ...history.map((h) => h.userId)]);
-    return oldMr(mr, {
+    return { ...oldMr(mr, {
       personOf, history, createdAt: doc?.createdAt ?? null, updatedAt: doc?.updatedAt ?? null, createdBy: doc?.createdBy ?? null,
       job: await this.jobOf(ctx, mr.jobDocId), parent: await this.parentOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr),
       figures: figures ? await this.figuresOf(ctx, mr.id) : undefined,
       // A paper's details (S5c: the MR page's "300 GSM · 36×23 in (91.44×58.42 cm)")
       attributes: new Map((mr.lines.length ? await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))])) : [])
         .map((r) => [r.id, r.attributes as Record<string, unknown>])),
-    });
+    }), __v: versionOf(row?.updatedAt) };
   }
 
   /** RFQs (or POs) with lines for this MR's lines: number, status, made by and when */
@@ -407,6 +410,8 @@ export class CompatMrController {
     return oldOk('Material requisition updated successfully', await run(this.db, who, async (ctx) => {
       const mr = await this.mrOf(ctx, id);
       assertCan(who, UPDATE, { companyId: mr.companyId, plantId: mr.plantId }, 'edit this MR');
+      // Saved on an older copy than someone else's save: refused, never overwritten (the current app's #63)
+      await assertFresh(ctx, 'material_requisitions', mr.id, body, mr.number ?? 'This MR');
       const input = await this.inputOf(ctx, body ?? {}, mr);
       await inOldWords('decide', () => this.mrs.update(ctx, mr.id, input));
       return this.old(ctx, await this.mrs.get(ctx, mr.id));

@@ -458,7 +458,7 @@ export interface HistoryRow { action: string; changes: unknown; reason: string |
 type Change = { field?: string; from?: unknown; to?: unknown };
 
 /** The words of one change-history row of a receiving document, as the current app's activity timeline says it */
-const sayRow = (docType: 'grn' | 'pr' | 'debitNote' | 'gateEntry', h: HistoryRow, doc: { grn?: Row | null; pr?: Pr | null }): { type: string; text: string; comment?: string } | null => {
+const sayRow = (docType: 'grn' | 'pr' | 'debitNote' | 'gateEntry' | 'issue', h: HistoryRow, doc: { grn?: Row | null; pr?: Pr | null }): { type: string; text: string; comment?: string } | null => {
   const changes = (Array.isArray(h.changes) ? h.changes : []) as Change[];
   const status = changes.find((c) => c.field === 'status');
   if (h.action === 'create') {
@@ -468,14 +468,23 @@ const sayRow = (docType: 'grn' | 'pr' | 'debitNote' | 'gateEntry', h: HistoryRow
   if (status && (h.action === 'transition' || h.action === 'cancel')) {
     const to = String(status.to);
     if (to === 'cancelled') return { type: 'cancelled', text: 'Cancelled', comment };
+    // A material issue slip, in the current app's words (activity.service MaterialIssue)
+    if (docType === 'issue') {
+      if (to === 'issued') return { type: 'approved', text: 'issued the material', comment };
+      if (to === 'partially_returned') return { type: 'received', text: 'recorded a return of part of the material', comment };
+      if (to === 'returned') return { type: 'received', text: 'recorded the return of all the material', comment };
+    }
     if (docType === 'grn') {
       if (to === 'sent_to_qc' && !String(status.from ?? '').startsWith('qc_')) return { type: 'submitted', text: 'submitted this for quality check' };
       const items = ((doc.grn?.items as { acceptedQty: number; rejectedQty: number }[]) || []);
       const accepted = items.reduce((t, l) => t + l.acceptedQty, 0);
       const rejected = items.reduce((t, l) => t + l.rejectedQty, 0);
-      if (to === 'qc_passed' || to === 'qc_failed') {
-        return { type: to === 'qc_passed' ? 'approved' : 'rejected', text: `completed the quality check: ${accepted} accepted, ${rejected} rejected`, comment: (doc.grn?.qualityCheckNotes as string) || undefined };
+      // The current app's words (activity.service grn): passed when nothing was rejected, completed with both counts
+      // when part was, failed when it all was
+      if (to === 'qc_passed') {
+        return { type: 'approved', text: rejected > 0 ? `completed the quality check: ${accepted} accepted, ${rejected} rejected` : 'passed the quality check', comment: (doc.grn?.qualityCheckNotes as string) || undefined };
       }
+      if (to === 'qc_failed') return { type: 'rejected', text: `failed the quality check: ${rejected} rejected`, comment: (doc.grn?.qualityCheckNotes as string) || undefined };
       if (to === 'sent_to_qc' && status.from && String(status.from).startsWith('qc_')) return { type: 'updated', text: 'reset the quality check', comment };
       if (to === 'qc_done' && String(status.from) !== 'sent_to_qc') {
         return { type: 'approved', text: rejected > 0 ? 'posted this: accepted goods to stock, rejected goods to quarantine' : 'posted this to stock' };
@@ -517,7 +526,7 @@ const sayRow = (docType: 'grn' | 'pr' | 'debitNote' | 'gateEntry', h: HistoryRow
 };
 
 /** The activity timeline (newest first) in the current app's shape: { docType, docId, entries: [{ id, type, text, at, actor, comment }] } */
-export const oldActivity = (docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNote' | 'gateEntry', docId: string, history: HistoryRow[], people: Map<string, PersonRef>, doc: { grn?: Row | null; pr?: Pr | null } = {}) => {
+export const oldActivity = (docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNote' | 'gateEntry' | 'issue', docId: string, history: HistoryRow[], people: Map<string, PersonRef>, doc: { grn?: Row | null; pr?: Pr | null } = {}) => {
   const kind = docType === 'purchaseReturn' ? 'pr' : docType;
   const entries = history.map((h) => {
     const said = sayRow(kind, h, doc);

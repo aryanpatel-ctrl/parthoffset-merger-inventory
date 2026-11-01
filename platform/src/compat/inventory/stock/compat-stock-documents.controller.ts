@@ -1,3 +1,4 @@
+import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { eq as idEq } from 'drizzle-orm';
 import { parsePaging } from '../../../common/paging';
@@ -56,7 +57,7 @@ export class CompatStockTransfersController {
         itemModel: itemModelOf(l.itemType), itemCode: l.itemCode, itemName: l.itemName, batchNumber: l.batch || null, unit: l.stockUom, quantity: l.quantity, locationName: l.locationName, remarks: l.remarks,
       })),
       postedAt: t.postedAt, postedBy: person(who, t.postedBy), cancelledAt: cancelled ? t.updatedAt : null, createdBy: person(who, t.createdBy),
-      status: t.deletedAt ? 2 : 1, createdAt: t.createdAt, updatedAt: t.updatedAt,
+      status: t.deletedAt ? 2 : 1, createdAt: t.createdAt, updatedAt: t.updatedAt, __v: versionOf(t.updatedAt),
     };
   }
 
@@ -123,6 +124,8 @@ export class CompatStockTransfersController {
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return oldOk('Stock transfer updated', await run(this.db, who, async (ctx) => {
       const tid = await this.transferId(ctx, id);
+      // Saved on an older copy than someone else's save: refused (the form sends the __v it loaded, the current app's #63)
+      await assertFresh(ctx, 'stock_transfers', tid, body, 'This stock transfer');
       return mongoIds(await this.old(ctx, await wrap(this.transfers.update(ctx, tid, await this.input(ctx, body || {}), who))));
     }));
   }
@@ -318,7 +321,9 @@ export class CompatMaterialIssueController {
       const mi = await this.issues.get(ctx, iid);
       const reason = String(body?.returnReason ?? body?.reason ?? '');
       const returnTo = body?.returnTo === 'quarantine' ? 'quarantine' as const : 'stock' as const;
-      const lines = (Array.isArray(body?.items) ? body.items as { itemIndex?: unknown; returnQuantity?: unknown; returnedQty?: unknown }[] : []).map((r) => {
+      // Several lines ({ items: [...] }) or one ({ itemIndex, returnedQty | returnQuantity, reason }), as the current app's validator
+      const asked = Array.isArray(body?.items) ? body.items : body?.itemIndex !== undefined ? [body] : [];
+      const lines = (asked as { itemIndex?: unknown; returnQuantity?: unknown; returnedQty?: unknown }[]).map((r) => {
         const line = mi.lines[Number(r?.itemIndex)];
         if (!line) throw new CompatError(400, `Line ${Number(r?.itemIndex) + 1} is not a line of ${mi.number}`);
         return { lineId: line.id, quantity: Number(r?.returnQuantity ?? r?.returnedQty), returnTo, reason };

@@ -1,3 +1,4 @@
+import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -56,7 +57,7 @@ export class CompatGateEntryController {
       items: e.lines.map((l) => ({ _id: L(l.id), poItemId: l.poLineId ? L(l.poLineId) : null, itemName: l.itemName, unit: l.uom, challanQty: l.challanQuantity })),
       grn: e.grnId ? { _id: L(e.grnId), grnNumber: e.grnNumber, grnStatus: e.grnStatus } : null,
       returnReason: e.returnReason, returnedAt: e.returnedAt, returnedBy: person(who, e.returnedBy), remarks: e.remarks, status: 1,
-      createdBy: person(who, e.createdBy), createdAt: e.createdAt, updatedAt: e.updatedAt,
+      createdBy: person(who, e.createdBy), createdAt: e.createdAt, updatedAt: e.updatedAt, __v: versionOf(e.updatedAt),
     };
   }
 
@@ -141,7 +142,10 @@ export class CompatGateEntryController {
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return oldOk('Gate entry updated', await run(this.db, who, async (ctx) => {
       const gateId = await idIn(ctx.tx, gateEntries, id, 'Gate entry not found');
-      const input = await this.input(ctx, body || {}, await this.gates.get(ctx, gateId));
+      // Saved on an older copy than someone else's save: refused (the form sends the __v it loaded, the current app's #63)
+      const current = await this.gates.get(ctx, gateId);
+      await assertFresh(ctx, 'gate_entries', gateId, body, current.number ?? 'This gate entry');
+      const input = await this.input(ctx, body || {}, current);
       return mongoIds(await this.old(ctx, await this.wrap(this.gates.update(ctx, gateId, input, who))));
     }));
   }
