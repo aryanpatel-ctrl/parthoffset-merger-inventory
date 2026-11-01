@@ -152,12 +152,12 @@ describe('PO amend', () => {
     await s.inT((ctx) => pos.cancel(ctx, po.id, 'supplier asked to re-issue'), 'nita');
     const made = await amend(po.id);
     expect(made.status).toBe(201);
-    // S5c: numbered at once <number>-1, as the current app's amendment
-    expect(made.body.data).toMatchObject({ status: 'draft', number: `${po.number}-1`, source: 'rfq', supplierId: po.supplierId, termsLocked: true });
+    expect(made.body.data).toMatchObject({ status: 'draft', source: 'rfq', supplierId: po.supplierId, termsLocked: true });
     expect(made.body.data.lines.map((l: { quantity: number; rate: number }) => [l.quantity, l.rate])).toEqual(po.lines.map((l) => [l.quantity, l.rate]));
     const links = (await owner.query('select relation from document_links where from_id = $1 and to_id = $2', [po.id, made.body.data.id])).rows;
     expect(links).toEqual([{ relation: 'amended_as' }]);
-    // Amended once only (the current app's assertAmendable)
-    expect((await amend(po.id)).body.message).toBe(`${po.number} was already amended as ${po.number}-1.`);
+    // Amended once (the current app's assertAmendable); and its quantity is on order again on the MR
+    expect((await amend(po.id)).body.message).toMatch(/was already amended as/);
+    expect((await s.inT((ctx) => app.get(MrService).figures(ctx, mr.id))).find((f) => f.figures.onOrder > 0)?.figures.toRfq).toBe(0);
   });
 });

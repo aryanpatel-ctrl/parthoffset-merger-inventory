@@ -14,7 +14,6 @@ import { roundTo } from './domain/movement-types';
 import { paymentTermsOf } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
 import { MrService } from './mr.service';
-import { awardOrderedSql } from './procurement-quantities.service';
 import { PoService, TRANSPORT_MODES } from './po.service';
 
 export interface DirectPoLineInput { itemId?: string; mrLineId?: string | null; quantity?: number; uom?: string; rate?: number; gstPercent?: number; discountPercent?: number }
@@ -162,22 +161,9 @@ export class DirectPoService {
       where k.from_id = ${poId} and k.relation = 'amended_as' and p.deleted_at is null limit 1`)).rows;
     if (earlier) throw new DomainError(`${po.label} was already amended as ${earlier.number ?? 'a draft PO'}.`, 409);
     const byMr = new Map<string, Map<string, number>>();
-    // A PO from a review (S5c): its quantity stayed with the review when it was cancelled (released); the amendment
-    // takes back exactly that (the current app's releasedAwardsFor), so it needs no room in the MR's plan for it
-    const released = new Map<string, number>();
-    if (po.reviewId) {
-      const rows = (await ctx.tx.execute<{ rfq_line_id: string; q: string }>(sql`
-        select a.rfq_line_id, greatest(0, a.quantity - ${awardOrderedSql('a')}) as q from review_awards a
-        where a.review_id = ${po.reviewId} and a.supplier_id = ${po.supplierId}`)).rows;
-      for (const r of rows) released.set(r.rfq_line_id, Number(r.q));
-    }
+    // A PO from a review too: its cancelled quantity went back to the MR (owner decision 2026-10-30, kept: "cancelled
+    // PO need back to MR"), so the amendment needs room in the MR's plan like any other
     for (const l of po.lines.filter((x) => x.mrLineId)) {
-      if (l.rfqLineId && released.has(l.rfqLineId)) {
-        const left = released.get(l.rfqLineId) as number;
-        if (l.quantityStock > left + 1e-6) throw new DomainError(`"${l.itemName}" of ${po.label} is no longer open on its quotation review: since the cancel it was given to another quotation, or released to a new RFQ. ${po.label} cannot be amended; order it through the review or a new RFQ.`, 422);
-        released.set(l.rfqLineId, left - l.quantityStock);
-        continue;
-      }
       const [row] = await ctx.tx.execute<{ mr_id: string }>(sql`select mr_id from mr_lines where id = ${l.mrLineId}`).then((r) => r.rows);
       if (!row) continue;
       const per = byMr.get(row.mr_id) ?? new Map<string, number>();

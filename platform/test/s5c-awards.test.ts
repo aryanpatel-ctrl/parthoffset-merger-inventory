@@ -90,120 +90,65 @@ describe('a draft PO deleted, or a line taken off it', () => {
   });
 });
 
-describe('a PO from the review cancelled', () => {
-  test('released: held for the MR; the fallback options; re-awarded to another supplier, sent for PO', async () => {
-    const { mr, reviewId, poId, rfq } = await reviewedToPo('local', { mumbaiInk: true });
+describe('a PO from the review cancelled (owner decision 2026-10-30, kept: "cancelled PO need back to MR")', () => {
+  test('its need is back on the MR at once: nothing held by the review, nothing to re-award or release; the supplier is marked failed', async () => {
+    const { mr, reviewId, poId } = await reviewedToPo('local', { mumbaiInk: true });
     await s.inT((ctx) => pos().update(ctx, poId, { modeOfTransport: 'road' }), 'nita');
     await s.inT(async (ctx) => pos().send(ctx, poId, 'manual', await s.who('nita')), 'nita');
     await s.inT((ctx) => pos().cancel(ctx, poId, 'supplier could not deliver'), 'nita');
-    // Nothing on order, still held by the review (as when it was selected)
-    expect(await figures(mr.id)).toEqual([[3000, 0, 0], [5, 0, 0]]);
-    const held = await review(reviewId);
-    expect(held.awards.map((a) => [a.released, a.releasedFromPoId === poId])).toEqual([[true, true], [true, true]]);
-    expect(reviews().actionsFor(held, await kavya()).actions).toMatchObject({ sendForPo: false, undoSelection: false, dropAward: true, reaward: true });
-    expect(await refusal(s.inT(async (ctx) => reviews().sendForPo(ctx, await kavya(), reviewId), 'kavya'))).toMatch(/came from a cancelled purchase order/);
-    expect(await refusal(s.inT(async (ctx) => reviews().undo(ctx, await kavya(), reviewId, rfq.lines[0].id), 'kavya'))).toMatch(/is sent for PO and a purchase order from it was cancelled: re-award its quantity to another supplier or release it/);
-    // The closed RFQ can't be cancelled while its review holds it
-    expect(await refusal(s.inT((ctx) => app.get(RfqService).cancel(ctx, rfq.id, 'not needed now'), 'nita'))).toMatch(/still has an open award on Quotation Review CS-/);
+    // Back with the MR: nothing in RFQ, nothing on order, all to buy again
+    expect(await figures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
+    const after = await review(reviewId);
+    expect(after.status).toBe('sent_for_po');
+    expect(after.awards.map((a) => [a.open, a.released])).toEqual([[0, false], [0, false]]);
+    expect(after.failedSuppliers.map((f) => f.supplierId)).toEqual([s.t.local]);
+    expect(reviews().actionsFor(after, await kavya()).actions).toMatchObject({ dropAward: false, reaward: false });
     const options = await s.inT(async (ctx) => reviews().fallbackOptions(ctx, await kavya(), reviewId, { purchaseOrderId: poId }), 'kavya');
-    expect(options.open.map((o) => o.quantity)).toEqual([3000, 5]);
-    expect(options.options.map((o) => [o.supplierName, o.complete, o.enough])).toEqual([['Shree Paper Mart', true, true]]);
-    expect(options.options[0].total).toBe(Math.round((3000 * 9.5 + 5 * 820) * 100) / 100);
-    // The failed supplier can't take it back; another can
-    const localQuote = held.awards[0].quoteId;
-    expect(await refusal(s.inT(async (ctx) => reviews().reaward(ctx, await kavya(), reviewId, { purchaseOrderId: poId, quoteId: localQuote, reason: 'try them again' }), 'kavya'))).toMatch(/Choose a different supplier/);
-    const mumbaiQuote = options.options[0].quoteId;
-    await s.inT(async (ctx) => reviews().reaward(ctx, await kavya(), reviewId, { purchaseOrderId: poId, quoteId: mumbaiQuote, reason: 'Mumbai can deliver' }), 'kavya');
-    const moved = await review(reviewId);
-    expect(moved.awards.map((a) => [a.supplierId === s.t.mumbai, a.open, a.released])).toEqual([[true, 3000, false], [true, 5, false]]);
-    expect(await figures(mr.id)).toEqual([[3000, 0, 0], [5, 0, 0]]);
-    const { poIds } = await s.inT(async (ctx) => reviews().sendForPo(ctx, await kavya(), reviewId), 'kavya');
-    expect((await s.inT((ctx) => pos().get(ctx, poIds[0]))).supplierId).toBe(s.t.mumbai);
-    expect(await figures(mr.id)).toEqual([[0, 3000, 0], [0, 5, 0]]);
+    expect(options).toEqual({ open: [], options: [] });
+    const back = /A cancelled purchase order leaves nothing on the review: its quantity is back on its MR/;
+    expect(await refusal(s.inT(async (ctx) => reviews().reaward(ctx, await kavya(), reviewId, { purchaseOrderId: poId, quoteId: after.awards[0].quoteId, reason: 'Mumbai can deliver' }), 'kavya'))).toMatch(back);
+    expect(await refusal(s.inT(async (ctx) => reviews().dropAward(ctx, await kavya(), reviewId, { purchaseOrderId: poId, reason: 'buy it from someone else' }), 'kavya'))).toMatch(back);
   });
 
-  test('released back to the MR (Release to new RFQ): the review is pending again, the failed supplier is never chosen again; the review cancelled, the closed RFQ is cancelled', async () => {
-    const { mr, reviewId, poId, rfq, paper } = await reviewedToPo();
-    await s.inT((ctx) => pos().update(ctx, poId, { modeOfTransport: 'road' }), 'nita');
-    await s.inT(async (ctx) => pos().send(ctx, poId, 'manual', await s.who('nita')), 'nita');
-    await s.inT((ctx) => pos().cancel(ctx, poId, 'supplier could not deliver'), 'nita');
-    expect(await refusal(s.inT(async (ctx) => reviews().dropAward(ctx, await kavya(), reviewId, { purchaseOrderId: poId, reason: 'x' }), 'kavya'))).toMatch(/at least 5 characters/);
-    const released = await s.inT(async (ctx) => reviews().dropAward(ctx, await kavya(), reviewId, { purchaseOrderId: poId, reason: 'buy it from someone else' }), 'kavya');
-    expect(released.status).toBe('pending');
-    expect(released.awards).toEqual([]);
-    expect(released.failedSuppliers.map((f) => f.supplierId)).toEqual([s.t.local]);
-    // Back with the MR: to buy again
-    expect(await figures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
-    expect(await refusal(s.inT(async (ctx) => reviews().award(ctx, await kavya(), reviewId, paper.id, [{ supplierId: s.t.local }]), 'kavya'))).toMatch(/lost its award on RFQ-.+ when its purchase order PO-.+ was cancelled; it cannot be selected again/);
-    // Another supplier chosen on the review: in RFQ again; or the review cancelled and the RFQ with it
-    await s.inT(async (ctx) => reviews().award(ctx, await kavya(), reviewId, paper.id, [{ supplierId: s.t.mumbai }]), 'kavya');
-    expect(await figures(mr.id)).toEqual([[3000, 0, 0], [0, 0, 5]]);
-    await s.inT(async (ctx) => reviews().cancel(ctx, await kavya(), reviewId, 'job on hold, no review needed'), 'kavya');
-    expect((await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).status).toBe('closed');
-    expect(await figures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
-    await s.inT((ctx) => app.get(RfqService).cancel(ctx, rfq.id, 'job on hold, no quotes needed'), 'nita');
-    expect((await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).status).toBe('cancelled');
-  });
-
-  test('amended: the amendment takes the released quantity back (no room needed in the MR plan); once released, it is within the plan again', async () => {
+  test('amended: the amendment orders from the MR\'s plan again (its need went back there), numbered <number>-1', async () => {
     await owner.query(`update roles set permissions = permissions || '{purchaseOrder_create}' where name = 'nita role'`);
-    const { mr, reviewId, poId } = await reviewedToPo();
+    const { mr, poId } = await reviewedToPo();
     await s.inT((ctx) => pos().update(ctx, poId, { modeOfTransport: 'road' }), 'nita');
     await s.inT(async (ctx) => pos().send(ctx, poId, 'manual', await s.who('nita')), 'nita');
     await s.inT((ctx) => pos().cancel(ctx, poId, 'supplier asked to re-issue'), 'nita');
+    expect(await figures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
     const amended = await s.inT(async (ctx) => app.get(DirectPoService).amend(ctx, await s.who('nita'), poId), 'nita');
     expect(amended.number).toMatch(/^PO-\d{4}-\d{4}-1$/);
     expect(await figures(mr.id)).toEqual([[0, 3000, 0], [0, 5, 0]]);
-    expect((await review(reviewId)).awards.every((a) => a.open === 0 && a.poId === amended.id)).toBe(true);
   });
 
-  test('over HTTP: fallback options, re-award and release take quotationReview_approve', async () => {
+  test('over HTTP: release and re-award of a cancelled PO answer why (409); they take quotationReview_approve', async () => {
     const { reviewId, poId } = await reviewedToPo();
     await s.inT((ctx) => pos().cancel(ctx, poId, 'supplier backed out'), 'nita');
-    expect((await http().get(`/admin/quotation-reviews/${reviewId}/fallback-options?purchaseOrderId=${poId}`).set(as('kavya'))).body.data.open).toHaveLength(2);
+    expect((await http().get(`/admin/quotation-reviews/${reviewId}/fallback-options?purchaseOrderId=${poId}`).set(as('kavya'))).body.data.open).toEqual([]);
     expect((await http().post(`/admin/quotation-reviews/${reviewId}/drop-award`).set(as('nita')).send({ purchaseOrderId: poId, reason: 'buy elsewhere' })).status).toBe(403);
     const res = await http().post(`/admin/quotation-reviews/${reviewId}/drop-award`).set(as('kavya')).send({ purchaseOrderId: poId, reason: 'buy elsewhere' });
-    expect([res.status, res.body.data.status]).toEqual([201, 'pending']);
+    expect([res.status, res.body.message]).toEqual([409, expect.stringMatching(/its quantity is back on its MR/)]);
   });
 });
 
-describe('the current screens (compat): Quotation Review fallback, release and re-award; the RFQ Released', () => {
+describe('the current screens (compat): Quotation Review after a cancelled PO', () => {
   const C = '/compat/admin/inventory';
   const get = (url: string, who = 'kavya') => http().get(`${C}${url}`).set(as(who));
   const post = (url: string, body: object, who = 'kavya') => http().post(`${C}${url}`).set(as(who)).send(body);
 
-  test('a PO cancelled: the review offers the fallback; released, the review is pending again, the RFQ Released, the failed supplier withdrawn and refused', async () => {
-    const { reviewId, poId, rfq } = await reviewedToPo('local', { mumbaiInk: true });
+  test('a PO cancelled: the review offers no fallback, release or re-award (its need is back on the MR), and says so when asked', async () => {
+    const { reviewId, poId } = await reviewedToPo('local', { mumbaiInk: true });
     await s.inT((ctx) => pos().cancel(ctx, poId, 'supplier could not deliver'), 'nita');
     const cs = (await get(`/quotation-review/${L(reviewId)}`)).body.data;
     expect(cs.cs.status).toBe('sent_for_po');
-    expect(cs.actions).toMatchObject({ dropAward: true, reaward: true, sendForPo: false });
-    expect(cs.rfq.awards.map((a: { releasedFrom?: { poNumber: string }; purchaseOrder?: unknown }) => [!!a.releasedFrom, !!a.purchaseOrder])).toEqual([[true, false], [true, false]]);
+    expect(cs.actions).toMatchObject({ dropAward: false, reaward: false });
     const options = (await get(`/quotation-review/${L(reviewId)}/fallback-options?purchaseOrderId=${L(poId)}`)).body.data;
-    expect(options.open.map((o: { rfqItemIndex: number; quantity: number; unit: string }) => [o.rfqItemIndex, o.quantity, o.unit])).toEqual([[0, 3000, 'Sheets'], [1, 5, 'Kg']]);
-    expect(options.options.map((o: { supplier: { supplierName: string }; complete: boolean }) => [o.supplier.supplierName, o.complete])).toEqual([['Shree Paper Mart', true]]);
-    const dropped = await post(`/quotation-review/${L(reviewId)}/drop-award`, { purchaseOrderId: L(poId), reason: 'buy it from someone else' });
-    expect([dropped.status, dropped.body.data.cs.status]).toEqual([200, 'pending_review']);
-    const doc = (await get(`/rfq/${L(rfq.id)}`, 'nita')).body.data;
-    expect(doc).toMatchObject({ rfqStatus: 'closed', awards: [], purchaseOrderGenerated: false });
-    const failed = doc.suppliers.find((e: { supplierName: string }) => e.supplierName === 'Gujarat Board House');
-    expect(failed.quoteId.awardWithdrawn).toMatchObject({ reason: expect.stringMatching(/^its purchase order (PO-|Draft PO).* was cancelled/) });
-    const again = await post(`/quotation-review/${L(reviewId)}/select`, { quoteId: failed.quoteId._id, selectionReason: 'try again' });
-    expect(again.status).toBe(400);
-    expect(again.body.message).toMatch(/lost its award on RFQ-.+ when its purchase order .+ was cancelled; it cannot be selected again/);
-    const activity = JSON.stringify((await get(`/activity/rfq/${L(rfq.id)}`, 'nita')).body.data);
-    expect(activity).toContain('released an open award');
-  });
-
-  test('re-awarded on the review: selected again (Send for PO), the RFQ not Released', async () => {
-    const { reviewId, poId, rfq } = await reviewedToPo('local', { mumbaiInk: true });
-    await s.inT((ctx) => pos().cancel(ctx, poId, 'supplier could not deliver'), 'nita');
-    const options = (await get(`/quotation-review/${L(reviewId)}/fallback-options?purchaseOrderId=${L(poId)}`)).body.data;
-    const moved = await post(`/quotation-review/${L(reviewId)}/reaward`, { purchaseOrderId: L(poId), quoteId: options.options[0].quoteId, reason: 'Mumbai can deliver' });
-    expect([moved.status, moved.body.data.cs.status, moved.body.data.actions.sendForPo]).toEqual([200, 'selected', true]);
-    expect((await get(`/rfq/${L(rfq.id)}`, 'nita')).body.data.rfqStatus).toBe('closed');
-    const sent = await post(`/quotation-review/${L(reviewId)}/send-for-po`, {});
-    expect(sent.status).toBe(200);
-    expect((await get(`/rfq/${L(rfq.id)}`, 'nita')).body.data).toMatchObject({ rfqStatus: 'po_generated', purchaseOrderGenerated: true });
+    expect(options.open).toEqual([]);
+    for (const path of ['drop-award', 'reaward']) {
+      const res = await post(`/quotation-review/${L(reviewId)}/${path}`, { purchaseOrderId: L(poId), quoteId: 'x', reason: 'buy it from someone else' });
+      expect(res.status, path).toBeGreaterThanOrEqual(400);
+      expect(res.status, path).toBeLessThan(500);
+    }
   });
 });

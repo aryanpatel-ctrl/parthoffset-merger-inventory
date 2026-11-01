@@ -12,12 +12,13 @@ export const CLOSED_REORDER = ['cancelled', 'rejected'];
 /**
  * What a quotation review still holds of its awards once its RFQ is closed (S5c, the current app's open awards): the
  * part of each award no live PO of the review orders, because its draft PO was deleted, a line was removed from it, or
- * its PO was cancelled (released: re-awarded to another quote, or released back to the MR, on the review). It stays
- * "in RFQ" for its MR line until then (the forward-back ladder: a cancelled PO's award is open on the RFQ again). `a`:
- * the review_awards row; a live PO is one not cancelled (a deleted draft is cancelled), its line not cancelled
+ * … but never what a PO really cancelled ordered: that need goes back to its MR (owner decision 2026-10-30, kept:
+ * "cancelled PO need back to MR"). It stays "in RFQ" for its MR line until ordered again. `a`: the review_awards row;
+ * an award is used by a live PO's live lines and by every line of a PO cancelled for good (not a draft deleted)
  */
 export const awardOrderedSql = (a: string) => sql.raw(`coalesce((select sum(pl.quantity_stock) from po_lines pl join purchase_orders p on p.id = pl.po_id join documents pd on pd.id = p.id
-  where p.review_id = ${a}.review_id and p.supplier_id = ${a}.supplier_id and pl.rfq_line_id = ${a}.rfq_line_id and pd.status <> 'cancelled' and pl.status <> 'cancelled'), 0)`);
+  where p.review_id = ${a}.review_id and p.supplier_id = ${a}.supplier_id and pl.rfq_line_id = ${a}.rfq_line_id
+    and ((pd.status <> 'cancelled' and pl.status <> 'cancelled') or (pd.status = 'cancelled' and p.deleted_at is null))), 0)`);
 /** The awards held that way, per the MR line expression given (summed): reviews pending or sent for PO of a closed RFQ */
 export const heldByReviewsSql = (mrLine: SQL) => sql`coalesce((select sum(greatest(0, a.quantity - ${awardOrderedSql('a')}))
   from review_awards a join rfq_lines hrl on hrl.id = a.rfq_line_id join documents hrd on hrd.id = a.review_id join documents hfd on hfd.id = hrl.rfq_id

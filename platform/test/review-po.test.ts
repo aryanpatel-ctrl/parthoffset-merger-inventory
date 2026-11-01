@@ -45,8 +45,6 @@ const toReview = async (paperIn: 'Sheets' | 'Ream' = 'Sheets', remark?: string) 
 };
 const award = (reviewId: string, lineId: string, choices: { supplierId: string; quantity?: number }[], by = 'kavya') => s.inT(async (ctx) => reviews().award(ctx, await s.who(by), reviewId, lineId, choices), by);
 const sendForPo = (reviewId: string, by = 'kavya') => s.inT(async (ctx) => reviews().sendForPo(ctx, await s.who(by), reviewId), by);
-/** S5c: a cancelled PO's quantity released on its review (Release to new RFQ): back with the MR */
-const release = (reviewId: string, purchaseOrderId: string) => s.inT(async (ctx) => reviews().dropAward(ctx, await s.who('kavya'), reviewId, { purchaseOrderId, reason: 'buy it again later' }), 'kavya');
 const mrFigures = async (mrId: string) => (await s.inT((ctx) => app.get(MrService).figures(ctx, mrId))).map((f) => [f.figures.inRfq, f.figures.onOrder, f.figures.toRfq]);
 
 describe('quotation review', () => {
@@ -205,7 +203,7 @@ describe('purchase orders', () => {
     const { mr, review, paper } = await toReview('Ream');
     await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
     const { poIds } = await sendForPo(review.id);
-    return { mr, poId: poIds[0], reviewId: review.id };
+    return { mr, poId: poIds[0] };
   };
   const update = (poId: string, input: Parameters<PoService['update']>[2]) => s.inT((ctx) => pos().update(ctx, poId, input), 'nita');
   const send = (poId: string) => s.inT(async (ctx) => pos().send(ctx, poId, 'manual', await s.who('nita')), 'nita');
@@ -269,13 +267,11 @@ describe('purchase orders', () => {
     expect(history.map((h) => [changes(h)[0].to, h.reason])).toEqual([[true, 'client payment pending'], [false, 'payment received'], [true, 'client payment pending'], [false, null]]);
   });
 
-  test('a PO cancelled: held by its review (S5c, released) until the reviewer releases it; then the need is back with the MR, and the line\'s earlier quotes that still hold are offered for buying again', async () => {
+  test('a PO cancelled: the need goes back to the MR, and the line\'s earlier quotes that still hold are offered for buying again', async () => {
     const { mr, review, paper } = await toReview();
     await award(review.id, paper.id, [{ supplierId: s.t.mumbai }]);
     const { poIds } = await sendForPo(review.id);
     await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
-    expect((await mrFigures(mr.id))[0]).toEqual([3000, 0, 0]);
-    await release(review.id, poIds[0]);
     expect((await mrFigures(mr.id))[0]).toEqual([0, 0, 3000]);
     const earlier = async (by = 'nita') => http().get(`/admin/rfqs/earlier-quotes/${mr.lines[0].id}`).set('Authorization', `Bearer ${s.t.users[by].token}`);
     const offered = (await earlier()).body.data;
@@ -289,12 +285,11 @@ describe('purchase orders', () => {
     expect((await earlier('ravi')).status).toBe(403);
   });
 
-  test('cancelled while held: the hold ends with it and (released on its review) the need goes back to the MR; nothing is left to hold or resume', async () => {
-    const { mr, poId, reviewId } = await draftPo();
+  test('cancelled while held: the hold ends with it and the need goes back to the MR; nothing is left to hold or resume', async () => {
+    const { mr, poId } = await draftPo();
     await hold(poId, 'client payment pending');
     const cancelled = await s.inT((ctx) => pos().cancel(ctx, poId, 'job dropped by the client'));
     expect(cancelled).toMatchObject({ status: 'cancelled', onHold: false, number: null });
-    await release(reviewId, poId);
     expect(await mrFigures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
     expect(await refusal(hold(poId, 'client payment pending'))).toBe('Draft PO is cancelled: there is nothing left to hold');
     expect(await refusal(resume(poId))).toBe('Draft PO is not on hold');

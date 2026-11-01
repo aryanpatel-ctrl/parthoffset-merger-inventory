@@ -352,7 +352,7 @@ export class QuotationReviewService {
     const open = this.openOf(review, rfq, input);
     if (!open.length) {
       throw new DomainError(input.purchaseOrderId
-        ? 'That cancelled purchase order left nothing open on this RFQ (its quantity was already re-awarded or released).'
+        ? 'A cancelled purchase order leaves nothing on the review: its quantity is back on its MR, to buy again there (an earlier quote that still holds, or a new RFQ).'
         : 'That quotation has no open award on this RFQ (its quantity was already ordered or re-awarded).', 409);
     }
     const quoteId = idOf(input.quoteId, 'quotation');
@@ -398,7 +398,9 @@ export class QuotationReviewService {
     const review = await this.pending(ctx, actor, reviewId, ['sent_for_po']);
     const rfq = await this.rfqs.get(ctx, review.rfqId);
     const open = this.openOf(review, rfq, input);
-    if (!open.length) throw new DomainError('Nothing is open on this RFQ for that (its quantity was already re-awarded, ordered or released).', 409);
+    if (!open.length) throw new DomainError(input.purchaseOrderId
+      ? 'A cancelled purchase order leaves nothing on the review: its quantity is back on its MR, to buy again there (an earlier quote that still holds, or a new RFQ).'
+      : 'Nothing is open on this RFQ for that (its quantity was already re-awarded, ordered or released).', 409);
     for (const a of open) {
       const where = and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, a.rfqLineId), eq(reviewAwards.supplierId, a.supplierId));
       if (a.ordered > EPS) await ctx.tx.update(reviewAwards).set({ quantity: String(a.ordered) }).where(where);
@@ -428,10 +430,15 @@ export class QuotationReviewService {
       .from(purchaseOrders).innerJoin(documents, eq(documents.id, purchaseOrders.id)).where(eq(purchaseOrders.reviewId, reviewId)).orderBy(desc(purchaseOrders.createdAt));
     const poRows = pos.length ? await ctx.tx.select({ poId: poLines.poId, rfqLineId: poLines.rfqLineId, quantityStock: poLines.quantityStock, status: poLines.status }).from(poLines).where(inArray(poLines.poId, pos.map((p) => p.id))) : [];
     const failedPos = pos.filter((p) => p.status === 'cancelled' && !p.deletedAt);
+    // What uses an award up: a live PO's live lines, and every line of a PO really cancelled (not a draft deleted):
+    // a cancelled PO's need goes back to its MR (owner decision 2026-10-30, kept: "cancelled PO need back to MR"),
+    // never held by the review. A draft deleted, or a line taken off a draft, leaves its award open again (2026-10-23)
+    const cancelledForGood = new Set(pos.filter((p) => p.status === 'cancelled' && !p.deletedAt).map((p) => p.id));
     const states = awards.map((a) => {
       const live = pos.filter((p) => p.supplierId === a.supplierId && p.status !== 'cancelled');
       const on = poRows.filter((l) => l.rfqLineId === a.rfqLineId && l.status !== 'cancelled' && live.some((p) => p.id === l.poId));
-      const ordered = on.reduce((t, l) => t + Number(l.quantityStock), 0);
+      const spent = poRows.filter((l) => l.rfqLineId === a.rfqLineId && cancelledForGood.has(l.poId) && pos.some((p) => p.id === l.poId && p.supplierId === a.supplierId));
+      const ordered = [...on, ...spent].reduce((t, l) => t + Number(l.quantityStock), 0);
       const open = Math.max(0, roundTo(Number(a.quantity) - ordered, 3));
       const from = failedPos.find((p) => p.supplierId === a.supplierId && poRows.some((l) => l.poId === p.id && l.rfqLineId === a.rfqLineId));
       return { ordered, open, released: open > EPS && !!from, poId: on[0]?.poId ?? null, releasedFromPoId: open > EPS && from ? from.id : null };
