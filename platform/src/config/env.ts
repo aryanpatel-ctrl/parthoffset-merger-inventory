@@ -23,6 +23,20 @@ const schema = z.object({
     for (const o of list) if (!/^https?:\/\/[^/\s]+$/.test(o)) issue.addIssue({ code: 'custom', message: `not an origin (scheme://host[:port]): ${o}` });
     return list;
   }),
+  // Behind a reverse proxy (nginx on the server): which proxy's X-Forwarded-For to believe for the caller's address,
+  // as Express's "trust proxy" (loopback: only a proxy on this machine; a number: that many hops). Not set: the
+  // connection's own address. Without it behind nginx every caller is 127.0.0.1, and the failed-login lock-out
+  // (per address + user name) would lock out the real user with anyone guessing his password
+  TRUST_PROXY: z.string().optional().transform((v, issue) => {
+    const t = String(v ?? '').trim();
+    if (!t || t === 'false') return false;
+    if (/^\d+$/.test(t)) return Number(t);
+    if (['loopback', 'linklocal', 'uniquelocal', 'true'].includes(t) || /^[\d.:/a-f,\s]+$/i.test(t)) return t === 'true' ? 1 : t;
+    issue.addIssue({ code: 'custom', message: `TRUST_PROXY: loopback, a hop count or addresses, not "${t}"` });
+    return false;
+  }),
+  // The largest JSON or form body a request may send (the current app's 1 MB)
+  BODY_LIMIT: z.string().regex(/^\d+(kb|mb)$/i).default('1mb'),
 
   // ---- The outside world (src/integration): every adapter is off ("disabled") until it is set up
   // Where the public pages are (the links in emails and WhatsApp messages: https://erp.example.com)
