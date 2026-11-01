@@ -387,13 +387,13 @@ export class PoService {
    * Revise a PO the supplier has (SAP: the PO changed and output again; the current app's Revise PO): a revision is
    * prepared on the PO (its lines, rates, dates and charges edited as a draft's, never below what was received or
    * closed short; receiving goes on meanwhile), then sent: the supplier gets it and the version sent before stays as
-   * it was. A reason of 5 characters at least; not while on hold, nor twice at once
+   * it was. A reason of 5 characters at least; not twice at once. On hold it may be prepared (the hold blocks only the
+   * send and new receipts, owner decision 2026-10-30): sending it waits for the resume
    */
   async revise(ctx: Ctx, poId: string, reason: string) {
     const po = await this.lock(ctx, poId);
     const why = String(reason ?? '').trim();
     if (!['sent', 'partially_received'].includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: only a PO sent to the supplier is revised${po.status === 'draft' ? ' (edit the draft instead)' : ''}`, 422);
-    if (po.onHold) throw new DomainError(`${po.label} is on hold: resume it first`, 409);
     if (po.revisionOpen) throw new DomainError(`${po.label} has revision ${po.revision} being prepared: send it or discard it first`, 409);
     if (why.length < 5) throw new DomainError('Give the reason for the revision (at least 5 characters)', 422);
     await ctx.tx.update(purchaseOrders).set({ revisionOpen: true, revision: po.revision + 1, revisionReason: why, updatedAt: new Date() }).where(eq(purchaseOrders.id, poId));

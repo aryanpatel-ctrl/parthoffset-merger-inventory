@@ -220,7 +220,10 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     if (byName) return { department: byName._id };
     return {};
   };
+  // The version the form was loaded at (form.__v, as every loaded field) goes back with the save: a save made on an
+  // older copy is refused, never overwrites (#63)
   const payload = () => ({
+    ...(form.__v !== undefined && form.__v !== null && form.__v !== "" ? { __v: form.__v } : {}),
     jobCard: form.jobCard || undefined,
     requiredDate: form.requiredDate,
     urgencyLevel: form.urgencyLevel,
@@ -300,7 +303,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     setBusyKey("save");
     try {
       if (allowOnSubmit) {
-        await act(materialRequisitionService.update, id, { remarks: form.remarks || "", requiredDate: form.requiredDate });
+        await act(materialRequisitionService.update, id, { remarks: form.remarks || "", requiredDate: form.requiredDate, ...(form.__v !== undefined && form.__v !== null && form.__v !== "" ? { __v: form.__v } : {}) });
         setDirty(false);
         showSuccess("Saved", "Required by and remarks updated");
       } else {

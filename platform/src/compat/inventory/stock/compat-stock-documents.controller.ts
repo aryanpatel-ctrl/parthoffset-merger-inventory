@@ -203,6 +203,8 @@ export class CompatMaterialIssueController {
       jobCard: mr.jobDocId ? { _id: L(mr.jobDocId), jobCardNo: jobNo ?? null } : null, issueDate: mi.issueDate, issueType: items.every((l) => l.issuedQty >= l.requestedQty) ? 'full' : 'partial',
       issuedTo: person(who, mi.issuedTo), operator: person(who, mi.operatorId), department: dept ? { _id: L(dept.id), name: dept.name } : null,
       items, totalAmount: round2(items.reduce((t, l) => t + (l.amount || 0), 0)), remarks: mi.remarks,
+      // Its stock postings (one per lot issued, one per return): the side panel's "Stock movements" links read them
+      inventoryTransactions: [...new Set([...mi.lines.flatMap((l) => l.lots.map((x) => x.materialDocId)), ...mi.returns.map((r) => r.materialDocId)].filter(Boolean))].map((v) => L(v as string)),
       issuedAt: mi.issuedAt, issuedBy: person(who, mi.issuedBy),
       returns: mi.returns.map((r) => ({
         _id: `${L(mi.id)}-${r.returnNo}`, returnDate: r.returnDate, itemIndex: lineIndex.get(r.lineId) ?? 0, returnedQty: r.quantity, returnTo: r.returnTo, reason: r.reason,

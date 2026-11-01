@@ -42,7 +42,8 @@ export class ReceivingReader {
     const [times] = await ctx.tx.select({ createdAt: grns.createdAt, updatedAt: grns.updatedAt }).from(grns).where(eq(grns.id, grnId));
     const qc = grn.inspection ? { at: grn.inspection.recordedAt } : null;
     const [loc] = await ctx.tx.select({ code: storageLocations.code }).from(storageLocations).where(eq(storageLocations.id, grn.storageLocationId));
-    const pr = grn.status === 'qc_done' ? await this.returns.ofGrn(ctx, grnId) : null;
+    // Its purchase return whatever the GRN's status now (a GRN cancelled keeps it: cancelled with it, shown as such)
+    const pr = await this.returns.ofGrn(ctx, grnId);
     const landed = grn.status === 'qc_done' ? await this.pos.landedRates(ctx, po) : null;
     const cancelReason = grn.status === 'cancelled' ? ([...await this.history(ctx, grnId)].reverse().find((h) => h.action === 'cancel')?.reason ?? null) : null;
     const types = await itemRows(ctx, grn.lines.map((l) => l.itemId));

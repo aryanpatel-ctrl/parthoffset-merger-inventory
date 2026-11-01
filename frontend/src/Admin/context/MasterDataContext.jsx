@@ -143,6 +143,9 @@ export const clearMasterDataCache = () => {
   } catch (_) {}
 };
 
+/** The same list again (a reload that changed nothing): kept as it is, so nothing on the page re-renders mid-typing */
+const sameList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && JSON.stringify(a) === JSON.stringify(b));
+
 export const MasterDataProvider = ({ children }) => {
   const initialData = () => {
     const stored = readFromStorage();
@@ -201,10 +204,10 @@ export const MasterDataProvider = ({ children }) => {
         criticalData[k] = v;
       });
 
-      setData((prev) => ({
-        ...prev,
-        ...criticalData,
-      }));
+      setData((prev) => {
+        const changed = Object.entries(criticalData).filter(([k, v]) => !sameList(prev[k], v));
+        return changed.length ? { ...prev, ...Object.fromEntries(changed) } : prev;
+      });
 
       writeToStorage({
         data: criticalData,
@@ -229,12 +232,10 @@ export const MasterDataProvider = ({ children }) => {
           const timestamp = Date.now();
           timestampRef.current = timestamp;
 
+          // Only what really changed replaces the lists held: an unchanged reload keeps the same state (no re-render)
           setData((prev) => {
-            const merged = { ...prev };
-            Object.entries(fullData).forEach(([k, v]) => {
-              if (v && v.length > 0) merged[k] = v;
-            });
-            return merged;
+            const changed = Object.entries(fullData).filter(([k, v]) => v && v.length > 0 && !sameList(prev[k], v));
+            return changed.length ? { ...prev, ...Object.fromEntries(changed) } : prev;
           });
 
           writeToStorage({

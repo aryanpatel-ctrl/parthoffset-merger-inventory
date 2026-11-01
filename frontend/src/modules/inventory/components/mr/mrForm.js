@@ -223,12 +223,14 @@ const normKey = (v) => {
   return t !== "" && Number.isFinite(Number(t)) ? String(Number(t)) : t;
 };
 export const lineKeyOf = (line) => {
-  const ref = idOf(line?.item);
+  // An "other" item (free-text goods) is known by its name: a line saved with its master and one typed again are
+  // the same item when their names match (spaces and case aside)
+  const ref = (line?.itemType || "other") === "other" ? null : idOf(line?.item);
   const spec = [line?.specification];
   if (!ref) {
     if (line?.itemType === "paper") spec.push(line.gsm, line.length, line.width);
     if (line?.itemType === "films") spec.push(line.filmType, line.width);
-    if (line?.itemType === "other") spec.push(line.description);
+    if ((line?.itemType || "other") === "other") spec.push(line.description);
   }
   const itemPart = ref ? `item:${ref}` : `name:${line?.itemType || "other"}:${normKey(line?.itemName || line?.paperType)}`;
   return `${itemPart}#${spec.map(normKey).join("|")}`;

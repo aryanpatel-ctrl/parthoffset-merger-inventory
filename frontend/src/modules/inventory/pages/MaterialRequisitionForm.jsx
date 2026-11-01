@@ -1150,6 +1150,8 @@ export default function MaterialRequisitionForm() {
                     <Td py={1}>
                       <CustomInput
                         placeholder="Enter item name"
+                        // An item is named as typed ("Binding glue", "Board 23×36", "Form  GLUE"): no title case, only its first letter a capital
+                        isName={false}
                         value={item.itemName}
                         onChange={(e) => handleItemChange("films", idx, "itemName", e.target.value)}
                         isReadOnly={isJobCardLinked}
@@ -1275,6 +1277,8 @@ export default function MaterialRequisitionForm() {
                     <Td py={1}>
                       <CustomInput
                         placeholder="Enter item name"
+                        // An item is named as typed ("Binding glue", "Board 23×36", "Form  GLUE"): no title case, only its first letter a capital
+                        isName={false}
                         value={item.itemName}
                         onChange={(e) => handleItemChange("packing", idx, "itemName", e.target.value)}
                         isReadOnly={isJobCardLinked}
@@ -1387,6 +1391,8 @@ export default function MaterialRequisitionForm() {
                     <Td py={1}>
                       <CustomInput
                         placeholder="Enter item name"
+                        // An item is named as typed ("Binding glue", "Board 23×36", "Form  GLUE"): no title case, only its first letter a capital
+                        isName={false}
                         value={item.itemName}
                         onChange={(e) => handleItemChange("other", idx, "itemName", e.target.value)}
                         isReadOnly={isJobCardLinked}

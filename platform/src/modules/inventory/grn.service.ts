@@ -6,7 +6,7 @@ import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, storageLocations, suppliers } from '../../db/schema';
+import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, purchaseOrders, storageLocations, suppliers } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from './batch.service';
@@ -499,9 +499,11 @@ export class GrnService {
     const doc = await this.docs.get(ctx, grnId);
     const [h] = await ctx.tx.select().from(grns).where(eq(grns.id, grnId)).limit(1);
     if (!h) throw new DomainError('GRN not found', 404);
+    // The supplier as on its PO when sent (point in time: a supplier renamed later keeps its old name here), else today's
     const [poDoc, [s], [loc]] = await Promise.all([
       this.docs.get(ctx, h.poId),
-      ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, h.supplierId)),
+      ctx.tx.select({ name: sql<string>`coalesce(${purchaseOrders.supplierSnapshot} ->> 'name', ${suppliers.name})` }).from(suppliers)
+        .leftJoin(purchaseOrders, eq(purchaseOrders.id, h.poId)).where(eq(suppliers.id, h.supplierId)),
       ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, h.storageLocationId)),
     ]);
     // The GRN's own QC: its current round (a reset set the earlier ones aside, kept as recorded)

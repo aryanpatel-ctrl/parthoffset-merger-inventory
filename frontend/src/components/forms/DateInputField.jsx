@@ -12,11 +12,10 @@
  * />
  */
 
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { FormControl, FormErrorMessage, InputGroup, InputRightElement } from '@chakra-ui/react';
 import { CalendarIcon } from '@chakra-ui/icons';
-import InputMask from 'react-input-mask';
 import CustomFormLabel from '@shared/components/forms/CustomFormLabel';
 import CustomInput from '@shared/components/forms/CustomInput';
 import { toDisplayDate, toStateDate } from '@utils/dateUtils';
@@ -36,10 +35,22 @@ const DateInputField = ({
   onClearError,
 }) => {
   const datePickerRef = useRef(null);
+  // The text as typed, kept here: the parent holds only a complete date (YYYY-MM-DD), so a half-typed "06/1_/____"
+  // would be wiped by any re-render of the page while typing (master data arriving, a list refreshing). Taken from
+  // the value only when that changes from outside (the picker, a reset, the record loaded)
+  const [text, setText] = useState(() => toDisplayDate(value));
+  useEffect(() => {
+    if ((toStateDate(text) || '') !== (value || '')) setText(toDisplayDate(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
 
+  // Typed digits shown as DD/MM/YYYY (slashes typed or not): no input-mask library, whose caret juggling dropped
+  // keystrokes typed fast while the page re-rendered ("06/11/2026" became "06/10/26")
   const handleMaskChange = (e) => {
-    const stateVal = toStateDate(e.target.value);
-    onChange(stateVal);
+    const digits = String(e.target.value || '').replace(/\D/g, '').slice(0, 8);
+    const shown = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4, 8)].filter(Boolean).join('/');
+    setText(shown);
+    onChange(digits.length === 8 ? toStateDate(shown) : shown);
     if (onClearError) onClearError();
   };
 
@@ -59,21 +70,16 @@ const DateInputField = ({
     <FormControl maxW={maxW} isInvalid={!!error} isRequired={isRequired} isDisabled={isDisabled}>
       {label && <CustomFormLabel>{label}</CustomFormLabel>}
       <InputGroup size={size}>
-        <InputMask
-          mask="99/99/9999"
-          value={toDisplayDate(value)}
+        <CustomInput
+          value={text}
           onChange={handleMaskChange}
-          disabled={isDisabled}
-        >
-          {(inputProps) => (
-            <CustomInput
-              {...inputProps}
-              placeholder={placeholder}
-              style={{ height: '1.5rem', fontSize: '0.75rem' }}
-              onKeyDown={handleKeyDown}
-            />
-          )}
-        </InputMask>
+          isDisabled={isDisabled}
+          inputMode="numeric"
+          maxLength={10}
+          placeholder={placeholder}
+          style={{ height: '1.5rem', fontSize: '0.75rem' }}
+          onKeyDown={handleKeyDown}
+        />
         <InputRightElement
           h="1.5rem"
           pr={1}
@@ -85,7 +91,7 @@ const DateInputField = ({
             type="date"
             ref={datePickerRef}
             tabIndex={-1}
-            value={value}
+            value={/^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value : ''}
             max={maxDate}
             min={minDate}
             onChange={handlePickerChange}
