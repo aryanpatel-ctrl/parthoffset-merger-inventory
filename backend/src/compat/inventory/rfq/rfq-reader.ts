@@ -200,9 +200,10 @@ export class CompatRfqReader {
     const firstQuote = first ? rfq.quotes.find((q) => L(q.docId) === first.quote._id && q.status === 'current') : undefined;
     const mrIds = [...new Set(lines.map((l) => l.mrId).filter(Boolean))];
     const mrRefs = mrIds.map((id) => { const l = lines.find((x) => x.mrId === id) as LineInfo; return { _id: L(id), requisitionNo: l.mrNumber, requiredDate: endOfDay(l.requiredBy), isReorder: l.mrType === 'reorder' }; });
-    const poRefs = pos.map(oldPoRef);
-    const hasAwards = (review?.awards.length ?? 0) > 0 && review?.status === 'pending';
+    // A cancelled PO leaves the RFQ (the current app takes it off rfq.purchaseOrders); the review keeps it in its history
     const live = pos.filter((p) => p.status !== 'cancelled');
+    const poRefs = live.map(oldPoRef);
+    const hasAwards = (review?.awards.length ?? 0) > 0 && review?.status === 'pending';
     // Every award on a live PO (none open): the current app's purchaseOrderGenerated / po_generated
     const allOrdered = !!review && review.awards.length > 0 && review.awards.every((a) => a.open <= 1e-9) && live.length > 0;
     const toOrder = !!review && review.awards.some((a) => a.open > 1e-9 && !a.released);
@@ -305,7 +306,7 @@ export class CompatRfqReader {
       const review = reviewRows.find((x) => x.rfqId === r.id);
       const mrIds = [...new Set(ls.map((l) => l.mrId))];
       const mrs = mrIds.map((id) => ({ _id: L(id), requisitionNo: ls.find((l) => l.mrId === id)?.mrNumber ?? null }));
-      const poRefs = pos.filter((p) => p.rfqId === r.id).map((p) => oldPoRef({ ...p, supplierId: p.supplierId }));
+      const poRefs = pos.filter((p) => p.rfqId === r.id && p.status !== 'cancelled').map((p) => oldPoRef({ ...p, supplierId: p.supplierId }));
       const allOrdered = !!review && review.awards > 0 && review.open === 0 && pos.some((p) => p.rfqId === r.id && p.status !== 'cancelled');
       const d = docRows.find((x) => x.id === r.id);
       return {

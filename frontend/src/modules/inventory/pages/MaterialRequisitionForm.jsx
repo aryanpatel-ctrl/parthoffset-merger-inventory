@@ -650,6 +650,17 @@ export default function MaterialRequisitionForm() {
       }
     });
 
+    // A line's own problem (no paper, quantity 0 …): the alert above the lines says it with the line's item, since the
+    // rows show no message of their own and a field check gets no toast (it was refused silently)
+    const lineProblems = formData.items
+      .map((item, index) => [item, ["item", "itemName", "quantity", "unit"].map((f) => newErrors[`item_${index}_${f}`]).find(Boolean)])
+      .filter(([, message]) => message);
+    if (lineProblems.length) {
+      const [[item, message]] = lineProblems;
+      const name = item.itemName || item.paperType;
+      newErrors.items = newErrors.items || `${name ? `${name}: ` : ""}${message}${lineProblems.length > 1 ? ` (and ${lineProblems.length - 1} more)` : ""}`;
+    }
+
     // The same item twice: refused (the line says where the item already is)
     const repeated = Object.entries(duplicates);
     if (repeated.length) {

@@ -28,7 +28,7 @@ import { PurchaseReturnService } from '../src/modules/receiving/purchase-return.
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
-import { startApp } from './helpers';
+import { pdfText, startApp } from './helpers';
 
 const BASE = 'https://erp.example.test';
 const DIR = mkdtempSync(path.join(tmpdir(), 'platform-files-'));
@@ -708,19 +708,3 @@ describe('the RFQ\'s PDF', () => {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); };
 
-/** The text drawn on a PDF's pages (pdf-lib writes standard-font text as hex strings, its content streams deflated) */
-export const pdfText = (pdf: Buffer): string => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const zlib = require('node:zlib') as typeof import('node:zlib');
-  const out: string[] = [];
-  const raw = pdf.toString('latin1');
-  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  for (let m = re.exec(raw); m; m = re.exec(raw)) {
-    const bytes = Buffer.from(m[1], 'latin1');
-    let body: string;
-    try { body = zlib.inflateSync(bytes).toString('latin1'); } catch { body = m[1]; }
-    for (const t of body.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) out.push(Buffer.from(t[1], 'hex').toString('latin1'));
-    for (const t of body.matchAll(/\(((?:\\.|[^\\)])*)\) Tj/g)) out.push(t[1]);
-  }
-  return out.join('\n');
-};

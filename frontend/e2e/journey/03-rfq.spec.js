@@ -59,7 +59,7 @@ test("Mixed item types: the waiting list has one row per type and each Create RF
   test.info().annotations.push({ type: "proves", description: "Paper and ink of one MR go to their own suppliers: the RFQ form never mixes them." });
   const p = await people(team);
   const { mrId, mr } = await approvedMr(p, [
-    { itemType: "paper", itemName: "Mixed kraft 120", quantity: 400, unit: "Kg" },
+    { itemType: "paper", itemName: "Mixed kraft 120", paperType: "Kraft", gsm: 120, quantity: 400, unit: "Kg" },
     { itemType: "ink", itemName: "Mixed varnish", quantity: 15, unit: "Kg" },
   ]);
   const page = await team.page("buyer");
@@ -293,31 +293,26 @@ test("Send for PO pressed by two reviewers at the same moment: one draft PO, the
   expect((await p.buyer.get(`/inventory/rfq/${rfqId}`)).purchaseOrders).toHaveLength(1);
 });
 
-test("Released RFQ: its PO cancelled and the award released; the failed supplier cannot be selected again, another can", async ({ team, admin }) => {
-  test.info().annotations.push({ type: "proves", description: "After a supplier fails, the buyer picks another quotation on the same RFQ; the failed one is marked and not offered." });
+test("PO cancelled after its review (owner rule 2026-10-30): its quantity is back on the MR to buy again, nothing is released on the review", async ({ team, admin }) => {
+  test.info().annotations.push({ type: "proves", description: "A cancelled PO's need goes back to its MR at once: the review has nothing to release, the MR waits to be bought again." });
   const p = await people(team);
   const [failed, otherCo] = await mkSuppliers(admin, ["Failed Glue Co", "Backup Glue Co"]);
-  const { mrId } = await approvedMr(p, [other("Released glue", 40)]);
+  const { mrId, mr } = await approvedMr(p, [other("Released glue", 40)]);
   const { rfqId, quotes } = await quotedRfq(p.buyer, { mrId, lines: [{ itemName: "Released glue", quantity: 40, unit: "Kg", mrItemIndex: 0 }], supplierList: [failed, otherCo], rates: [[10], [11]] });
   const { csId, poId } = await reviewToPo(p.buyer, p.reviewer, rfqId, { quoteId: quotes[failed.id], selectionReason: "cheapest" });
   await p.buyer.put(`/inventory/purchase-order/${poId}`, { modeOfTransport: "road" });
   await p.buyer.post(`/inventory/purchase-order/${poId}/send-to-vendor`, { sendVia: "manual" });
   await p.buyer.post(`/inventory/purchase-order/${poId}/cancel`, { reason: "supplier could not deliver" });
-  await p.reviewer.post(`/inventory/quotation-review/${csId}/drop-award`, { purchaseOrderId: poId, reason: "buy it from someone else" });
-  const page = await team.page("buyer");
-  await page.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
-  await expect(noticeOf(page)).toContainText("Released: choose another supplier or cancel");
-  await expect(pillOf(page)).toHaveText("Released");
-  // The reviewer chooses again on the review (pending review again: nothing is awarded)
-  const reviewer = await team.page("reviewer");
-  await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
-  await expect(pillOf(reviewer)).toHaveText("Pending review");
-  const head = (n) => reviewer.locator("#cs-compare").getByRole("columnheader").filter({ hasText: n });
-  await expect(head("Failed Glue Co")).toContainText("Award withdrawn");
-  await expect(head("Failed Glue Co").getByRole("button", { name: "Select", exact: true })).toHaveCount(0);
-  await expect(head("Backup Glue Co").getByRole("button", { name: "Select", exact: true })).toBeVisible();
-  const res = await p.reviewer.try.post(`/inventory/quotation-review/${csId}/select`, { quoteId: quotes[failed.id], selectionReason: "try again" });
+  // Nothing to release on the review: refused, saying where the quantity went
+  const res = await p.reviewer.try.post(`/inventory/quotation-review/${csId}/drop-award`, { purchaseOrderId: poId, reason: "buy it from someone else" });
   expect(res.status).toBe(400);
+  expect(res.body.message).toMatch(/^A cancelled purchase order leaves nothing on the review: its quantity is back on its MR, to buy again there/);
+  // The MR is back under Waiting to buy; the RFQ is not "Released"
+  const page = await team.page("buyer");
+  await page.goto("/admin/inventory/vendor-rfq?view=waiting");
+  await expect(page.getByRole("row").filter({ hasText: mr.requisitionNo })).toHaveCount(1, { timeout: 15_000 });
+  await page.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
+  await expect(pillOf(page)).not.toHaveText("Released");
 });
 
 test("RFQ in Ream for an MR in Sheets (the RFQ form has no unit choice: made through the API as the form sends lines): 2 Ream = 1,000 Sheets on the MR; 3 Ream refused with the figures", async ({ team, admin, seed }) => {

@@ -55,8 +55,10 @@ const REGISTRY = {
     // its award was released to a new RFQ; it stays "closed" underneath
     // Handed to Quotation Review (user decision 2026-10-25): its live CS waits, has a supplier selected or was sent
     // for PO; from the RFQ's side that is all "Sent for Quotation Review" (a CS sent back is the buyer's again)
-    // (Released stays "Released": its PO failed and the award went back, which the buyer needs to see)
-    resolve: (doc) => (doc?.rfqStatus === "closed" && !(doc.awards || []).length && !doc.purchaseOrderGenerated ? "released"
+    // (Released stays "Released": its PO failed and the award went back, which the buyer needs to see). Cancelled
+    // always reads "Cancelled": a review sent for PO stays in the history after its PO and then the RFQ were cancelled
+    resolve: (doc) => (doc?.rfqStatus === "cancelled" ? "cancelled"
+      : doc?.rfqStatus === "closed" && !(doc.awards || []).length && !doc.purchaseOrderGenerated ? "released"
       : ["pending_review", "selected", "sent_for_po"].includes(doc?.quotationReview?.status) ? "sent_for_review" : doc?.rfqStatus || null),
     states: {
       draft: { label: "Draft", color: "gray" },

@@ -17,8 +17,9 @@ import { conditionsOn, OldListQuery } from '../../compat-shapes';
  *     the item's stock unit, are given in the line's unit (× entry quantity ÷ stock quantity)
  *   - decisions: pending → no review yet ({}), held → 'hold'; approvedQty only when approved for less (as the current
  *     app stores it); the figures decided on (atReview) → stockAtReview
- *   - the RFQ plan from the line figures: need = short, toBuy = the platform's toRfq (0 for a held line), sendPending =
- *     approved, not sent for RFQ and something to buy, toRfq = toBuy unless waiting for its Send for RFQ
+ *   - the RFQ plan from the line figures: need = short, toBuy = the platform's toRfq (0 for a held line, and for a
+ *     line back in Review), sendPending = approved, not sent for RFQ and something to buy, toRfq = toBuy unless
+ *     waiting for its Send for RFQ
  *   - the dates and people of the steps (approvedAt / By, rejectedAt, cancelledAt …), reviewHistory and the activity
  *     timeline from the change documents (status transitions, the review's line decisions and note, sends for RFQ,
  *     rejections accepted, field edits)
@@ -191,6 +192,7 @@ const textOf = (field: string, v: unknown): string | null => {
 /** "approved 30 of 50" (the platform's change) → "approved for 30 of 50 Kg" (the current app's words) */
 const DECISION_REOPENED = /^line (\d+) decision$/;
 const DECISION_CHANGED = /^line (\d+) decision changed$/;
+const SENT_FOR_RFQ = /^line (\d+) sent for RFQ$/;
 /** A line's decision in the current app's words (wordOf): Approved, Approved 30 of 50 Kg, On hold, Rejected */
 const decisionWord = (code: unknown, unit: string) => {
   const t = String(code ?? '');
@@ -238,6 +240,14 @@ export const mrSteps = (history: ChangeEntry[], lineOf: (lineNo: number) => { it
     }
     if (h.action !== 'update') return;
     const changes = changesOf(h);
+    // The buyer's Send back (decisions back to pending, not sent for RFQ) and the approver's undo of a send (only not
+    // sent any more), as the current app's sent_back / send_undone entries with the step's reason
+    const unsent = changes.filter((c) => SENT_FOR_RFQ.test(c.field) && c.to === null);
+    if (unsent.length && changes.every((c) => SENT_FOR_RFQ.test(c.field) || (DECISION_REOPENED.test(c.field) && c.to === 'pending'))) {
+      const back = unsent.length < changes.length;
+      out.push({ ...base, type: back ? 'sent_back' : 'send_undone', text: back ? 'sent items back to Review' : 'took items back from the RFQ list', comment: h.reason || undefined, extra: true });
+      return;
+    }
     // Decisions edited on an approved MR (S5c): the lines opened again are a step of the edit, not shown; each line
     // changed is its own entry, as the current app's: "changed <item> from Approved to On hold: <reason>"
     if (changes.length && changes.every((c) => DECISION_REOPENED.test(c.field))) return;
@@ -289,6 +299,7 @@ export const oldReviewHistory = (steps: MrStep[], personOf: PersonOf) => steps
 /** A review step as the current app words "MR-… was just <words> by <name>" (materialRequisition.service REVIEW_STEP_WORDS) */
 const STEP_WORDS: Record<string, string> = {
   approved: 'approved', rejected: 'rejected', held: 'put on hold', hold_released: 'decided (items on hold)', sent_for_rfq: 'sent for RFQ',
+  sent_back: 'sent back to Review', send_undone: 'taken back from the RFQ list',
   rejection_accepted: 'changed (a rejection accepted)', resubmitted: 'resubmitted', submitted: 'submitted', cancelled: 'cancelled', closed: 'closed', fulfilled: 'fulfilled',
 };
 
@@ -420,7 +431,10 @@ export const oldRfqPlan = (
   const items = mr.lines.map((l, index) => {
     const f = x.figures.get(l.id);
     const line = oldMrLine(l, index, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: f, mrStatus: mr.status });
-    const toBuy = f ? inLineUnit(l, f.toRfq) : 0;
+    // A line of an approved MR waiting for its decision again (sent back to Review, or resubmitted) buys nothing until
+    // it is decided (the current app's isPendingReview); required: what it needs whatever its decision
+    const required = f ? inLineUnit(l, f.toRfq) : 0;
+    const toBuy = l.decision === 'pending' && mr.status === 'approved' ? 0 : required;
     const p = x.projected.get(l.itemId);
     return {
       ...line,
@@ -429,7 +443,7 @@ export const oldRfqPlan = (
       need: f ? inLineUnit(l, f.short) : 0,
       rfqQty: f ? inLineUnit(l, f.inRfq) : 0,
       onOrder: f ? inLineUnit(l, f.onOrder) : 0,
-      required: toBuy,
+      required,
       toBuy,
       toRfq: line.rfqSendPending ? 0 : toBuy,
       sendPending: line.rfqSendPending,

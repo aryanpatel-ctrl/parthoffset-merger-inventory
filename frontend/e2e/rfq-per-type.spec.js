@@ -12,7 +12,7 @@ test("an MR with paper and ink: one row per item type, each RFQ / PO for that ty
   const mr = await api.post("/inventory/material-requisition", {
     origin: "advance_purchase", purpose: { category: "safety_stock", text: "season buffer" }, requestingDepartment: "production", requiredDate: day(10),
     items: [
-      { itemType: "paper", itemName: "Typewise kraft 120", quantity: 400, unit: "Kg" },
+      { itemType: "paper", itemName: "Typewise kraft 120", paperType: "Kraft", gsm: 120, quantity: 400, unit: "Kg" },
       { itemType: "ink", itemName: "Typewise varnish", quantity: 15, unit: "Kg" },
     ],
   });
@@ -40,7 +40,8 @@ test("an MR with paper and ink: one row per item type, each RFQ / PO for that ty
   const earlier = await api.post("/inventory/purchase-order", {
     supplier: seed.supplier.id, expectedDeliveryDate: day(5), items: [{ itemType: "paper", itemName: "Typewise kraft 120", quantity: 50, unit: "Kg", rate: 61 }],
   });
-  await api.post(`/inventory/purchase-order/${idOf(earlier)}/submit`);
+  // Bought: sent to the supplier (a draft PO is no purchase yet; it gets its number when sent)
+  await api.post(`/inventory/purchase-order/${idOf(earlier)}/send-to-vendor`, { sendVia: "manual" });
   await page.goto("/admin/inventory/vendor-rfq?view=waiting");
   const posOfMr = async () => {
     const list = await api.get("/inventory/purchase-order?limit=500");

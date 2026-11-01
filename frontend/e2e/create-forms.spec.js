@@ -86,10 +86,12 @@ test("PO form: a Job Card's MR is ordered directly; the saved PO carries the MR 
 
   await expect(page).toHaveURL(/\/inventory\/purchase-order\/[0-9a-f]{24}$/, { timeout: 15_000 });
   const poId = page.url().split("/").pop();
-  await expect(pillOf(page)).toHaveText("Approved");
-  await expect(page.getByRole("link", { name: mrNumber })).toBeVisible();
+  // No PO approval (owner decision, test/parity/intended-changes.json): the saved PO is a draft, ready to send
+  await expect(pillOf(page)).toHaveText("Draft");
+  // (linked in the details and in the side panel's Connections)
+  await expect(page.getByRole("link", { name: mrNumber }).first()).toBeVisible();
   const po = await api.get(`/inventory/purchase-order/${poId}`);
-  expect(po).toMatchObject({ poStatus: "approved", modeOfTransport: expect.any(String) });
+  expect(po).toMatchObject({ poStatus: "draft", modeOfTransport: expect.any(String) });
   expect(String(po.supplier?._id || po.supplier)).toBe(seed.supplier.id);
   expect(po.items[0]).toMatchObject({ itemName: "Kraft paper", quantity: 40, unit: "Kg", rate: 12 });
   expect(String(po.items[0].mrItemId)).toBe(String((await api.get(`/inventory/material-requisition/${mrId}`)).items[0]._id));

@@ -425,22 +425,6 @@ const back = {
     await expect(pillOf(p)).toHaveText("Cancelled");
     await expect(noticeOf(p)).toContainText(reason);
   },
-  /** Rekha: the Quotation Review's open award → Release to new RFQ → reason → Release (the RFQ is Released) */
-  async releaseAward(w, reason) {
-    const p = await w.page("reviewer");
-    await p.goto(`/admin/inventory/quotation-review/${w.csId}`);
-    await p.getByRole("button", { name: "Release to new RFQ" }).click();
-    const dialog = p.getByRole("alertdialog", { name: "Release this quantity to a new RFQ?" });
-    await dialog.getByRole("textbox").fill(reason);
-    await dialog.getByRole("button", { name: "Release" }).click();
-    await expect(dialog).toBeHidden();
-    // Nothing is awarded: the review is pending again (another supplier may be chosen, or the review cancelled)
-    await expect(pillOf(p)).toHaveText("Pending review");
-    const b = await w.page("buyer");
-    await b.goto(`/admin/inventory/vendor-rfq/${w.rfqId}`);
-    await expect(noticeOf(b)).toContainText("Released: choose another supplier or cancel");
-    await expect(pillOf(b)).toHaveText("Released");
-  },
   /** Rekha: the Quotation Review → the selected supplier's ⋮ → Undo selection… → reason → Undo selection */
   async undoSelection(w, supplierName, reason) {
     const p = await w.page("reviewer");
@@ -699,8 +683,9 @@ test("forward → all the way back → forward again: every undo restores the fi
   });
 
   // ---------------------------------------------------------------- back, in reverse, with the screens' buttons
-  // The route the screens allow: after a PO was cancelled the RFQ offers "Release to new RFQ" (Undo selection and
-  // Remove quotation are for an RFQ that never had a PO: the zig-zag test uses them); Review's "Undo send" cannot be
+  // The route the screens allow: a cancelled PO's quantity is back on its MR at once (owner rule 2026-10-30: nothing to
+  // release on the review); Undo selection and Remove quotation are for an RFQ that never had a PO (the zig-zag test
+  // uses them); Review's "Undo send" cannot be
   // reached once the page is reopened (BUG test below), so the buyer sends the MR back to Review instead; a rejection
   // of the item sent back strands the MR (BUG test below), so Asha decides it again (approves).
   /** The figures now equal those of the forward step the undo returns to (only the parts named) */
@@ -763,34 +748,26 @@ test("forward → all the way back → forward again: every undo restores the fi
     await gatePage("Cancelled", { makeGrn: false });
     await poPage("Sent to supplier", "Goods can be received against it");
   });
-  await test.step("B4 Bharat cancels the PO from the PO list (Cancel PO, reason): nothing on order; the award is open on the RFQ again (as when Alpha was selected)", async () => {
+  await test.step("B4 Bharat cancels the PO from the PO list (Cancel PO, reason): its 600 are back on the MR to buy again (owner rule 2026-10-30), as when it was sent for RFQ", async () => {
     await back.cancelPo(w, "Client put the job on hold");
-    const now = await same("B4", F.selected, ["plan", "stock", "rfq"]);
+    // The MR's figures and the stock are those of "sent for RFQ"; the RFQ keeps its award used up by the cancelled PO
+    const now = await same("B4", F.sent, ["plan", "stock"]);
     expect(now.po.status).toBe("cancelled");
+    expect(now.rfq).toMatchObject({ status: "closed", awarded: 600, ordered: 0, quotes: 2 });
     await expectHistory(w.api.buyer, "po", w.poId, { name: w.users.buyer.name, text: "Cancelled", why: "Client put the job on hold" });
+    await expectWaiting(w, true);
+    // The PO list: the cancelled PO is no longer cancellable
     const p = await w.page("buyer");
-    // The RFQ stays sent for review; what the cancelled PO leaves is decided on the review (user decision 2026-10-25)
-    await p.goto(`/admin/inventory/vendor-rfq/${w.rfqId}`);
-    await expect(pillOf(p)).toHaveText("Sent for Quotation Review");
-    await expect(noticeOf(p)).toContainText("Sent for Quotation Review: CS-");
-    // The PO list: the cancelled PO is no longer cancellable; nothing else is on order for this MR
     await p.goto("/admin/inventory/purchase-order?view=all");
     await expect(p.getByRole("row").filter({ hasText: w.poNo }).getByRole("button", { name: "Cancel PO" })).toHaveCount(0);
   });
-  await test.step("B5 Rekha releases the open award on the Quotation Review (Release to new RFQ, reason): the MR has 600 to RFQ again (as when it was sent for RFQ)", async () => {
-    await back.releaseAward(w, "Job on hold, buy again later on a new RFQ");
-    const now = await same("B5", F.sent, ["plan", "stock", "mr"]);
-    expect(now.rfq).toMatchObject({ status: "closed", awarded: 0, ordered: 0 });
-    await expectHistory(w.api.buyer, "rfq", w.rfqId, { name: w.users.reviewer.name, text: "released an open award", why: "Job on hold, buy again later on a new RFQ" });
-    await expectWaiting(w, true);
-  });
-  await test.step("B5b Rekha cancels the Quotation Review (Cancel…, reason): the RFQ is no longer held by a review", async () => {
-    await back.cancelReview(w, "Job on hold, no review needed now");
-    const now = await same("B5b", F.sent, ["plan", "stock", "mr"]);
-    expect(now.rfq).toMatchObject({ status: "closed", awarded: 0, ordered: 0 });
-    const { cs } = await w.api.reviewer.get(`/inventory/quotation-review/${w.csId}`);
-    expect(cs).toMatchObject({ status: "cancelled", cancelReason: "Job on hold, no review needed now" });
-    expect((await w.api.buyer.get(`/inventory/rfq/${w.rfqId}`)).quotationReview || null).toBeNull();
+  await test.step("B5 Rekha's Quotation Review keeps nothing to release (owner rule): no Release to new RFQ; asked anyway, refused saying where the 600 went", async () => {
+    const p = await w.page("reviewer");
+    await p.goto(`/admin/inventory/quotation-review/${w.csId}`);
+    await expect(p.getByRole("button", { name: "Release to new RFQ" })).toHaveCount(0);
+    const res = await w.api.reviewer.try.post(`/inventory/quotation-review/${w.csId}/drop-award`, { purchaseOrderId: w.poId, reason: "Job on hold, buy again later on a new RFQ" });
+    expect([res.status, res.message]).toEqual([400, expect.stringMatching(/^A cancelled purchase order leaves nothing on the review: its quantity is back on its MR/)]);
+    await same("B5", F.sent, ["plan", "stock"]);
   });
   await test.step("B6 Bharat cancels the RFQ from the RFQ list (Cancel RFQ, reason): the MR still waits to buy 600", async () => {
     await back.cancelRfq(w, "Job on hold, no quotes needed now");

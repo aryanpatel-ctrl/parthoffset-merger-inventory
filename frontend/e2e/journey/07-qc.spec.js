@@ -242,7 +242,8 @@ test("Ream receipt rejected in part: 2 Ream received, ½ Ream rejected → 750 S
     await (await team.api("storeManager")).post(`/inventory/grn/${idOf(grn)}/post`);
     const rows = await admin.stockRows(paper.itemName);
     const usable = rows.find((r) => r.locationName !== "Quarantine" && r.batchNumber === "RM1");
-    const quarantined = rows.find((r) => r.locationName === "Quarantine" && r.batchNumber === "RM1");
+    // Rejected goods wait in their own batch, named after the GRN (QC-<GRN>, 2026-10-26)
+    const quarantined = rows.find((r) => r.locationName === "Quarantine" && r.batchNumber === `QC-${grn.grnNumber}`);
     expect(usable).toMatchObject({ quantity: 750, unit: "Sheets", rate: 9.5, value: 7125 });
     expect(quarantined).toMatchObject({ quantity: 250, unit: "Sheets", rate: 9.5, value: 2375 });
     const saved = await admin.get(`/inventory/grn/${idOf(grn)}`);

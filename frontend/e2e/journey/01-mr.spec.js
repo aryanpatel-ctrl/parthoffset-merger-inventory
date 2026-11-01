@@ -39,12 +39,12 @@ test("New MR form: an empty form names every missing field and saves nothing", a
   await page.goto("/admin/inventory/material-requisition/new");
   await test.step("Save as Draft on the empty form: purpose, department and item type are named", async () => {
     await page.getByRole("button", { name: "Save as Draft" }).click();
-    // Under each field (the first one is also the toast)
+    // Under each field, and no toast as well (TEAM rule: a field check is shown on its field only)
     const fieldError = (text) => page.locator(".chakra-form__error-message").filter({ hasText: text });
     await expect(fieldError("Choose why this material is bought in advance")).toBeVisible();
     await expect(fieldError("Requesting Department is required")).toBeVisible();
     await expect(fieldError("Please select at least one item type")).toBeVisible();
-    await expect(toast(page, "Requesting Department is required")).toBeVisible();
+    await expect(page.locator(".chakra-alert").filter({ hasText: "Requesting Department is required" })).toHaveCount(0);
     await expect(page).toHaveURL(/\/material-requisition\/new$/);
     expect(await mrsOf(ravi)).toHaveLength(0);
   });
@@ -70,10 +70,10 @@ test("New MR form: quantity 0 and -5 are refused; 1,00,00,000 Kg is kept exactly
   const row = await openAdvanceForm(page);
   await row.getByRole("textbox", { name: "Enter item name" }).fill("Binding glue");
   for (const bad of ["0", "-5"]) {
-    await test.step(`Quantity ${bad}: refused with 'Quantity must be greater than 0', nothing saved`, async () => {
+    await test.step(`Quantity ${bad}: refused with 'Quantity must be greater than 0' above the lines, nothing saved`, async () => {
       await row.getByRole("spinbutton", { name: "Qty" }).fill(bad);
       await page.getByRole("button", { name: "Save as Draft" }).click();
-      await expect(toast(page, "Quantity must be greater than 0")).toBeVisible();
+      await expect(page.getByRole("alert").filter({ hasText: "Binding glue: Quantity must be greater than 0" })).toBeVisible();
       await expect(page).toHaveURL(/\/material-requisition\/new$/);
       expect(await mrsOf(ravi)).toHaveLength(0);
     });

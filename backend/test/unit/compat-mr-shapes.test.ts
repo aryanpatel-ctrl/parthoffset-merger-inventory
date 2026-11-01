@@ -91,16 +91,22 @@ describe('the MR', () => {
     }).mrStatus).toBe('partially_fulfilled');
   });
 
-  test('the RFQ plan: need / toBuy / toRfq, a held line buys nothing, a line waiting for its Send for RFQ is not "to RFQ" yet', () => {
-    const lines = [line(), line({ id: U(12), lineNo: 2, itemName: 'Review thread', decision: 'held' }), line({ id: U(13), lineNo: 3, itemName: 'Review tape', decision: 'approved', approvedQty: 100 })];
+  test('the RFQ plan: need / toBuy / toRfq, a held line or one back in Review buys nothing, a line waiting for its Send for RFQ is not "to RFQ" yet', () => {
+    const lines = [
+      line({ decision: 'approved', approvedQty: 100, sentForRfqAt: new Date('2026-10-31T06:00:00Z') }),
+      line({ id: U(12), lineNo: 2, itemName: 'Review thread', decision: 'held' }),
+      line({ id: U(13), lineNo: 3, itemName: 'Review tape', decision: 'approved', approvedQty: 100 }),
+      // Sent back to Review by the buyer (pending again on the approved MR): it still needs 70, buys nothing until decided
+      line({ id: U(14), lineNo: 4, itemName: 'Review board', decisionReason: 'Sent back by the buyer: check the sheets' }),
+    ];
     const plan = oldRfqPlan(mrOf({ status: 'approved' }, lines), {
       itemTypes: new Map([[U(21), 'other']]), personOf, rfqs: [], projected: new Map(),
-      figures: new Map([[U(11), figures()], [U(12), figures({ toRfq: 0 })], [U(13), figures({ toRfq: 40 })]]),
+      figures: new Map([[U(11), figures()], [U(12), figures({ toRfq: 0 })], [U(13), figures({ toRfq: 40 })], [U(14), figures()]]),
     });
-    expect(plan.items.map((i) => [i.itemName, i.need, i.toBuy, i.toRfq, i.sendPending])).toEqual([
-      ['Review glue', 70, 70, 70, false], ['Review thread', 70, 0, 0, false], ['Review tape', 70, 40, 0, true],
+    expect(plan.items.map((i) => [i.itemName, i.need, i.required, i.toBuy, i.toRfq, i.sendPending])).toEqual([
+      ['Review glue', 70, 70, 70, 70, false], ['Review thread', 70, 0, 0, 0, false], ['Review tape', 70, 40, 40, 0, true], ['Review board', 70, 70, 0, 0, false],
     ]);
-    expect(plan.summary).toMatchObject({ isApproved: true, hasJobCard: true, itemsToSend: 1, itemsToRfq: 1, byType: [{ itemType: 'other', items: 3, toRfq: 1 }] });
+    expect(plan.summary).toMatchObject({ isApproved: true, hasJobCard: true, itemsToSend: 1, itemsToRfq: 1, byType: [{ itemType: 'other', items: 4, toRfq: 1 }] });
   });
 });
 

@@ -50,7 +50,7 @@ test("sent PO: cancelled from the PO list (reason needed), the page shows it wit
   await expect(page.locator('[data-field="amendedFrom"]')).toContainText(poNumber);
 });
 
-test("rejected goods: return cancelled as scrapped from its page, then the GRN cancelled from its page", async ({ page, api, seed }) => {
+test("rejected goods: return cancelled as scrapped from its page; the GRN then cannot be cancelled (its scrapped goods stay written off)", async ({ page, api, seed }) => {
   const notice = noticeOf(page); const pill = pillOf(page);
   const po = await api.post("/inventory/purchase-order", { supplier: seed.supplier.id, expectedDeliveryDate: day(5), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 100, unit: "Kg", rate: 10 }] });
   const poId = idOf(po);
@@ -88,7 +88,9 @@ test("rejected goods: return cancelled as scrapped from its page, then the GRN c
   await expect(page.getByRole("row", { name: /Kraft paper.*50 Kg/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /Kraft paper.*10 Kg/ })).toHaveCount(0);
 
-  // The GRN is cancelled from its page: the 50 leave stock, the PO is open again for the whole 100
+  // The GRN cannot be cancelled now: rejected goods already kept, scrapped or sent to retest are not undone with the
+  // receipt, also when its return was cancelled as scrapped (grn.service cancel, both apps). Its dialog says why and
+  // nothing changes: the 50 stay in stock, the PO line stays closed short by the 10 scrapped
   await page.goto(`/admin/inventory/grn/${grnId}`);
   await expect(pill).toHaveText("Posted");
   await page.getByRole("button", { name: "Actions" }).click();
@@ -96,15 +98,13 @@ test("rejected goods: return cancelled as scrapped from its page, then the GRN c
   const cancelGrn = page.getByRole("alertdialog", { name: new RegExp(`Cancel ${grnNumber}`) });
   await cancelGrn.getByRole("textbox").fill("Wrong consignment booked");
   await cancelGrn.getByRole("button", { name: /Cancel (GRN|document)/ }).click();
-  await expect(pill).toHaveText("Cancelled");
-  await expect(notice).toContainText("Wrong consignment booked");
-  await expect(page.getByRole("button", { name: "Amend" })).toBeVisible();
+  await expect(cancelGrn).toContainText(`${grnNumber} cannot be cancelled: its rejected goods were already reviewed on ${pr.returnNumber} (kept, scrapped or sent to retest).`);
+  await page.reload();
+  await expect(pill).toHaveText("Posted");
 
   const poAfter = await api.get(`/inventory/purchase-order/${poId}`);
-  expect(poAfter.poStatus).toBe("sent_to_vendor");
-  expect(poAfter.items[0]).toMatchObject({ receivedQty: 0, shortClosedQty: 0, pendingQty: 100 });
-  const stock = await api.stock("Kraft paper");
-  expect(stock ? stock.quantity : 0).toBe(0);
+  expect(poAfter.items[0]).toMatchObject({ receivedQty: 50, shortClosedQty: 10 });
+  expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 50 });
   const rec = await api.reconcile();
   expect(rec.mismatches || rec.data?.mismatches || []).toEqual([]);
 });

@@ -23,7 +23,7 @@ import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { legacyId } from '../src/compat/compat-ids';
-import { startApp } from './helpers';
+import { pdfText, startApp } from './helpers';
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -55,20 +55,6 @@ const mrs = () => app.get(MrService);
 const earlier = (mrLineId: string, auth = bearer(pooja)) => http().get(`/admin/rfqs/earlier-quotes/${mrLineId}`).set(auth);
 const fromQuote = (body: object, auth = bearer(pooja)) => http().post('/admin/purchase-orders/from-earlier-quote').set(auth).send(body);
 const mrFigures = async (mrId: string) => (await s.inT((ctx) => mrs().figures(ctx, mrId))).map((f) => [f.figures.inRfq, f.figures.onOrder, f.figures.toRfq]);
-/** The text drawn on a PDF's pages (pdf-lib: hex strings in deflated content streams), as mailer.test.ts reads it */
-const pdfText = (pdf: Buffer): string => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const zlib = require('node:zlib') as typeof import('node:zlib');
-  const out: string[] = [];
-  const raw = pdf.toString('latin1');
-  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  for (let m = re.exec(raw); m; m = re.exec(raw)) {
-    let body: string;
-    try { body = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'); } catch { body = m[1]; }
-    for (const t of body.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) out.push(Buffer.from(t[1], 'hex').toString('latin1'));
-  }
-  return out.join('\n');
-};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); };
 const quoteOf = async (rfqId: string, supplierId: string) => (await s.inT((ctx) => app.get(RfqService).get(ctx, rfqId))).quotes.find((q) => q.supplierId === supplierId && q.status === 'current') as { id: string; docId: string; number: string };

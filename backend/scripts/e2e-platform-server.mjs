@@ -194,7 +194,7 @@ try {
       token: base.token,
       user: { id: L(base.user.id), name: base.user.name },
       approver: { id: L(base.approver.id), name: base.approver.name, token: base.approver.token },
-      supplier: { id: L(supplier.id), name: supplier.name ?? 'Shree Paper Mart' },
+      supplier: { id: L(supplier.id), name: supplier.name ?? 'Shree Paper Mart', email: supplier.email },
       bin: { id: L(base.org.storeId), name: 'Main Store' },
       org: { companyId: L(base.org.companyId), plantId: L(base.org.plantId), storeId: L(base.org.storeId) },
     };

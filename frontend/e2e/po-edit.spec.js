@@ -239,7 +239,7 @@ test("Send to supplier by email: To is the supplier's email, CC takes more addre
   await page.getByRole("button", { name: "Send to supplier…" }).click();
   const dialog = page.getByRole("dialog", { name: /Send the PO to/ });
   await dialog.getByRole("radio", { name: /Email only/ }).check({ force: true });
-  await expect(dialog.getByTestId("po-email-to")).toHaveText("supplier@test.local");
+  await expect(dialog.getByTestId("po-email-to")).toHaveText(seed.supplier.email);
   const cc = dialog.getByRole("textbox", { name: "CC" });
   await cc.fill("accounts@supplier.com, not-an-email");
   await expect(dialog).toContainText("Not a valid email: not-an-email");

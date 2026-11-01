@@ -5,7 +5,6 @@
  * (the MR may buy it again). A deleted draft is kept, cancelled "Deleted while a draft", flagged with its change document.
  * The supplier's link copied by the buyer: a new link for a PO sent and not finished.
  */
-import { inflateSync } from 'node:zlib';
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
@@ -14,7 +13,7 @@ import { GrnService } from '../src/modules/receiving/grn.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { PoService } from '../src/modules/purchasing/po.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
-import { startApp } from './helpers';
+import { pdfText, startApp } from './helpers';
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -31,18 +30,6 @@ beforeEach(async () => { s = await buyingSetup(app, owner, http); });
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const binary = (r: any, cb: (err: Error | null, body: Buffer) => void) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); };
-/** The text drawn on a PDF's pages (pdf-lib: hex strings in deflated content streams), as mailer.test.ts reads it */
-const pdfText = (pdf: Buffer): string => {
-  const out: string[] = [];
-  const raw = pdf.toString('latin1');
-  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  for (let m = re.exec(raw); m; m = re.exec(raw)) {
-    let body: string;
-    try { body = inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'); } catch { body = m[1]; }
-    for (const t of body.matchAll(/<([0-9A-Fa-f]+)> Tj/g)) out.push(Buffer.from(t[1], 'hex').toString('latin1'));
-  }
-  return out.join('\n');
-};
 const as = (name: string) => ({ Authorization: `Bearer ${s.t.users[name].token}` });
 const grns = () => app.get(GrnService);
 

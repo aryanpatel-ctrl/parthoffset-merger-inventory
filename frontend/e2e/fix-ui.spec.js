@@ -95,7 +95,7 @@ test("Gate entry: its page shows who recorded it and who changed the vehicle", a
   await expect(activity).toContainText("GJ01AA2222");
 });
 
-test("RFQ released after its PO was cancelled: says so; the failed supplier cannot be selected again on its Quotation Review, another can", async ({ page, api, apiAs, pageAs, seed }) => {
+test("PO cancelled after its review (owner rule 2026-10-30): its quantity is back on the MR to buy again; nothing is left to release on the review", async ({ page, api, apiAs, seed }) => {
   const approverApi = await apiAs(seed.approver.token);
   const failed = idOf(await api.post("/supplier", { supplierName: "FixUI Failed Co", gstRegistrationType: "unregistered", itemTypes: ["other"], status: 1 }));
   const other = idOf(await api.post("/supplier", { supplierName: "FixUI Other Co", gstRegistrationType: "unregistered", itemTypes: ["other"], status: 1 }));
@@ -108,23 +108,18 @@ test("RFQ released after its PO was cancelled: says so; the failed supplier cann
   await api.post(`/inventory/rfq/${rfqId}/send`, { sendVia: "manual" });
   const q1 = await api.post(`/inventory/rfq/${rfqId}/quote`, { supplier: failed, validUntil: day(30), items: [{ rfqItemIndex: 0, itemName: "FixUI resin", quotedQty: 40, unit: "Kg", rate: 10 }] });
   await api.post(`/inventory/rfq/${rfqId}/quote`, { supplier: other, validUntil: day(30), items: [{ rfqItemIndex: 0, itemName: "FixUI resin", quotedQty: 40, unit: "Kg", rate: 11 }] });
-  // Quotation Review: the approver selects and sends for PO; after the PO is cancelled the reviewer releases the award
+  // Quotation Review: the approver selects and sends for PO; the PO is sent, then cancelled
   const { csId, purchaseOrder: po } = await reviewAward(api, approverApi, rfqId, { quoteId: idOf(q1.quote || q1), selectionReason: "cheapest" }, { toPo: true });
   await api.post(`/inventory/purchase-order/${idOf(po)}/send-to-vendor`, { sendVia: "manual" });
   await api.post(`/inventory/purchase-order/${idOf(po)}/cancel`, { reason: "supplier could not deliver" });
-  await approverApi.post(`/inventory/quotation-review/${csId}/drop-award`, { purchaseOrderId: idOf(po), reason: "buy it from someone else" });
-  const rfq = await api.get(`/inventory/rfq/${rfqId}`);
-  test.skip(!(rfq.rfqStatus === "closed" && !(rfq.awards || []).length && !rfq.purchaseOrderGenerated), `not released on this backend (${rfq.rfqStatus}, ${(rfq.awards || []).length} awards)`);
-
+  // The review keeps nothing to release: the platform says where the quantity went
+  await expect(approverApi.post(`/inventory/quotation-review/${csId}/drop-award`, { purchaseOrderId: idOf(po), reason: "buy it from someone else" }))
+    .rejects.toThrow(/A cancelled purchase order leaves nothing on the review: its quantity is back on its MR, to buy again there/);
+  // The MR waits to be bought again (Waiting to buy); its RFQ is not "Released"
+  await page.goto("/admin/inventory/vendor-rfq?view=waiting");
+  await expect(page.getByRole("row").filter({ hasText: mr.requisitionNo })).toHaveCount(1, { timeout: 15_000 });
   await page.goto(`/admin/inventory/vendor-rfq/${rfqId}`);
-  await expect(page.locator("[data-notice]")).toContainText("Released: choose another supplier or cancel");
-  // The reviewer chooses again on the Quotation Review
-  const reviewer = await pageAs(seed.approver.token);
-  await reviewer.goto(`/admin/inventory/quotation-review/${csId}`);
-  const head = (name) => reviewer.locator("#cs-compare").getByRole("columnheader").filter({ hasText: name });
-  await expect(head("FixUI Failed Co")).toContainText("Award withdrawn");
-  await expect(head("FixUI Failed Co").getByRole("button", { name: "Select", exact: true })).toHaveCount(0);
-  await expect(head("FixUI Other Co").getByRole("button", { name: "Select", exact: true })).toBeVisible();
+  await expect(page.locator("[data-notice]")).not.toContainText("Released");
 });
 
 test("Material Issue: a return is cancelled from its row (reason asked), shown struck through; then the issue can be cancelled", async ({ page, api, apiAs, seed }) => {
