@@ -2,7 +2,7 @@ import { Get, Param } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { debitNotes, grns, purchaseReturns } from '../../../db/schema';
+import { debitNotes, gateEntries, grns, purchaseReturns } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
@@ -29,7 +29,7 @@ export class CompatReceivingActivityController {
   ) {}
 
   /** The document's history, once its reader is allowed (its type's read right for its company and plant) */
-  private async timeline(ctx: Ctx, who: Principal, docId: string, docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNote', doc: Parameters<typeof oldActivity>[4] = {}) {
+  private async timeline(ctx: Ctx, who: Principal, docId: string, docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNote' | 'gateEntry', doc: Parameters<typeof oldActivity>[4] = {}) {
     await this.docs.assertHistoryRead(ctx, who, docId, 'see the activity of');
     const history = await this.reader.history(ctx, docId);
     return mongoIds(oldActivity(docType, docId, history, await people(ctx, history.map((h) => h.userId)), doc));
@@ -46,8 +46,8 @@ export class CompatReceivingActivityController {
 
   @Get('gateEntry/:docId')
   @RequirePermission('grn_read')
-  gateEntry() {
-    throw new CompatError(404, 'Gate entry not found');
+  async gateEntry(@Auth() who: Principal, @Param('docId') docId: string) {
+    return oldOk(DONE, await run(this.db, who, async (ctx) => this.timeline(ctx, who, await idIn(ctx.tx, gateEntries, docId, 'Gate entry not found'), 'gateEntry')));
   }
 
   private async returnTimeline(who: Principal, docId: string, docType: 'pr' | 'purchaseReturn') {

@@ -31,9 +31,9 @@ export class WorkflowService {
   async createRule(ctx: Ctx, input: { docType: string; name: string; companyId?: string | null; plantId?: string | null; minAmount?: number | null; maxAmount?: number | null; steps: unknown }) {
     const def = this.types.get(input.docType);
     if (!def.approval) throw new DomainError(`${def.label} documents do not go through approval`, 422);
-    const steps = validateSteps(input.steps);
     const min = input.minAmount ?? null;
     const max = input.maxAmount ?? null;
+    const steps = validateSteps(input.steps, { bounded: max !== null });
     validateBand(min, max);
     let companyId = input.companyId ?? null;
     if (input.plantId) {

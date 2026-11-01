@@ -194,6 +194,9 @@ export const oldMovementType = (m: { movementType: string; quantity: number; sto
       const qcThere = m.pairStockType === 'quality';
       if (m.quantity > 0 && heldHere) return 'to_quarantine';
       if (m.quantity < 0 && heldThere) return 'to_quarantine';
+      // Out of quality inspection into usable stock: the receipt (the current app has no inspection stock: its goods
+      // enter stock as a receipt when the GRN is posted); its reversal (a posted GRN cancelled) too (S5b)
+      if (qcThere && m.stockType === 'unrestricted' && USABLE_KINDS.includes(m.locationKind)) return 'receipt';
       if (m.quantity > 0 && qcThere) return 'putaway';
       if (m.quantity < 0 && m.stockType === 'quality') return 'putaway';
       if ((m.quantity > 0 && heldThere) || (m.quantity < 0 && heldHere)) return 'from_quarantine';

@@ -34,10 +34,21 @@ export const grns = pgTable('grns', {
   // The receipt into quality inspection, and its reversal when the GRN was cancelled before QC
   receiptDocId: uuid('receipt_doc_id'),
   reversalDocId: uuid('reversal_doc_id'),
+  // The gate entry the goods came in by (S5b): one GRN takes it at a time (a cancelled GRN gives it back)
+  gateEntryId: uuid('gate_entry_id'),
+  // The QC's stock posting (accepted goods usable, rejected goods blocked) and who posted it: at the QC itself when the
+  // inspector may post (grn_post), else later by someone who may (S5b: the current app's Post to stock)
+  postedDocId: uuid('posted_doc_id'),
+  postedAt: timestamp('posted_at', { withTimezone: true }),
+  postedBy: uuid('posted_by'),
+  // Which inspection is the GRN's own: a QC reset before posting (SAP: usage decision changed before the stock
+  // posting) starts the next round; earlier rounds stay as they were recorded
+  qcRound: integer('qc_round').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('grns_tenant_id').on(t.tenantId, t.id),
+  index('grns_gate_entry').on(t.tenantId, t.gateEntryId),
   index('grns_po').on(t.tenantId, t.poId),
   // The GRN list: the newest receipt first
   index('grns_list').on(t.tenantId, t.receiptDate, t.createdAt),
@@ -48,6 +59,8 @@ export const grns = pgTable('grns', {
   foreignKey({ name: 'grns_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
   foreignKey({ name: 'grns_receipt_doc_fk', columns: [t.tenantId, t.receiptDocId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'grns_reversal_doc_fk', columns: [t.tenantId, t.reversalDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'grns_gate_entry_fk', columns: [t.tenantId, t.gateEntryId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'grns_posted_doc_fk', columns: [t.tenantId, t.postedDocId], foreignColumns: [documents.tenantId, documents.id] }),
 ]);
 
 /** One PO line received: as counted in the PO line's unit, and in the item's stock unit */
@@ -98,11 +111,14 @@ export const grnInspections = pgTable('grn_inspections', {
   notes: text('notes'),
   // Where rejected goods went (blocked stock)
   rejectLocationId: uuid('reject_location_id'),
-  materialDocId: uuid('material_doc_id').notNull(),
+  // The stock posting made with the QC itself (null: posted later, grns.posted_doc_id)
+  materialDocId: uuid('material_doc_id'),
+  // The GRN's QC round this is (a reset before posting starts the next one; S5b)
+  round: integer('round').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('grn_inspections_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('grn_inspections_one_per_grn').on(t.grnId),
+  uniqueIndex('grn_inspections_one_per_round').on(t.grnId, t.round),
   foreignKey({ name: 'grn_inspections_grn_fk', columns: [t.tenantId, t.grnId], foreignColumns: [grns.tenantId, grns.id] }),
   foreignKey({ name: 'grn_inspections_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'grn_inspections_location_fk', columns: [t.tenantId, t.rejectLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
@@ -120,7 +136,7 @@ export const grnInspectionLines = pgTable('grn_inspection_lines', {
   rejectionNote: text('rejection_note'),
   remarks: text('remarks'),
 }, (t) => [
-  uniqueIndex('grn_inspection_lines_line').on(t.grnLineId),
+  uniqueIndex('grn_inspection_lines_line').on(t.inspectionId, t.grnLineId),
   foreignKey({ name: 'grn_inspection_lines_inspection_fk', columns: [t.tenantId, t.inspectionId], foreignColumns: [grnInspections.tenantId, grnInspections.id] }),
   foreignKey({ name: 'grn_inspection_lines_grn_line_fk', columns: [t.tenantId, t.grnLineId], foreignColumns: [grnLines.tenantId, grnLines.id] }),
 ]);
@@ -257,11 +273,19 @@ export const debitNotes = pgTable('debit_notes', {
   // raised it charged another amount (owner decision 2026-10-31: editable, with the reason when it differs)
   chargesProposed: numeric('charges_proposed', { precision: 18, scale: 2 }),
   chargesReason: text('charges_reason'),
+  // Notes kept on it after it is raised (the current app's allow-on-submit remarks)
+  remarks: text('remarks'),
+  // The supplier disputes it (S5b): why, recorded by whom; settled by the supplier agreeing after all or by cancelling it
+  disputeReason: text('dispute_reason'),
+  disputedAt: timestamp('disputed_at', { withTimezone: true }),
+  disputedBy: uuid('disputed_by'),
+  // Withdrawn after a dispute: its return is open again for the supplier's decision (the next debit note is a new one)
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('debit_notes_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('debit_notes_one_per_return').on(t.returnId),
+  uniqueIndex('debit_notes_one_per_return').on(t.returnId).where(sql`${t.cancelledAt} is null`),
   // The debit note list: newest first
   index('debit_notes_list').on(t.tenantId, t.createdAt),
   foreignKey({ name: 'debit_notes_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
@@ -305,4 +329,73 @@ export const debitNoteLines = pgTable('debit_note_lines', {
   foreignKey({ name: 'debit_note_lines_return_line_fk', columns: [t.tenantId, t.returnLineId], foreignColumns: [purchaseReturnLines.tenantId, purchaseReturnLines.id] }),
   foreignKey({ name: 'debit_note_lines_po_line_fk', columns: [t.tenantId, t.poLineId], foreignColumns: [poLines.tenantId, poLines.id] }),
   foreignKey({ name: 'debit_note_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * Gate entries (SAP: inbound delivery / gate entry; Dynamics 365: arrival journal): the lorry at the gate before any
+ * stock moves: vehicle, driver, the supplier's challan and bill, packages, what the challan says is on board. A GRN is
+ * made from it (one at a time); a delivery with no PO, or with lines not on the PO, is unordered: linked to the
+ * supplier's own PO or sent back at the gate. The number, status (open → received / returned / cancelled) and flow are
+ * in the document registry.
+ */
+export const gateEntries = pgTable('gate_entries', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  poId: uuid('po_id'),
+  supplierId: uuid('supplier_id'),
+  // The name on the challan (typed for a delivery from no known supplier, else the supplier's at the gate)
+  supplierName: text('supplier_name').notNull(),
+  // The supplier as at the gate (a known supplier only)
+  supplierSnapshot: jsonb('supplier_snapshot'),
+  gateInAt: timestamp('gate_in_at', { withTimezone: true }).notNull(),
+  vehicleNo: text('vehicle_no'),
+  driverName: text('driver_name'),
+  driverPhone: text('driver_phone'),
+  transporterName: text('transporter_name'),
+  lrNo: text('lr_no'),
+  challanNo: text('challan_no'),
+  challanDate: date('challan_date'),
+  supplierInvoiceNo: text('supplier_invoice_no'),
+  supplierInvoiceDate: date('supplier_invoice_date'),
+  packages: integer('packages'),
+  // No PO, or a challan line not on it
+  unordered: boolean('unordered').notNull(),
+  // The GRN that took it (received)
+  grnId: uuid('grn_id'),
+  returnReason: text('return_reason'),
+  returnedAt: timestamp('returned_at', { withTimezone: true }),
+  returnedBy: uuid('returned_by'),
+  remarks: text('remarks'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('gate_entries_tenant_id').on(t.tenantId, t.id),
+  index('gate_entries_list').on(t.tenantId, t.gateInAt),
+  index('gate_entries_po').on(t.tenantId, t.poId),
+  check('gate_entries_packages', sql`${t.packages} is null or ${t.packages} >= 0`),
+  foreignKey({ name: 'gate_entries_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'gate_entries_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }),
+  foreignKey({ name: 'gate_entries_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'gate_entries_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'gate_entries_grn_fk', columns: [t.tenantId, t.grnId], foreignColumns: [grns.tenantId, grns.id] }),
+]);
+
+/** What the challan says is on board: a PO line (ordered) or an item typed by name (unordered), in the challan's unit */
+export const gateEntryLines = pgTable('gate_entry_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  gateEntryId: uuid('gate_entry_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  poLineId: uuid('po_line_id'),
+  itemName: text('item_name').notNull(),
+  uom: text('uom'),
+  challanQuantity: numeric('challan_quantity', { precision: 18, scale: 3 }).notNull(),
+}, (t) => [
+  uniqueIndex('gate_entry_lines_no').on(t.gateEntryId, t.lineNo),
+  check('gate_entry_lines_quantity', sql`${t.challanQuantity} >= 0`),
+  foreignKey({ name: 'gate_entry_lines_entry_fk', columns: [t.tenantId, t.gateEntryId], foreignColumns: [gateEntries.tenantId, gateEntries.id] }).onDelete('cascade'),
+  foreignKey({ name: 'gate_entry_lines_po_line_fk', columns: [t.tenantId, t.poLineId], foreignColumns: [poLines.tenantId, poLines.id] }),
 ]);

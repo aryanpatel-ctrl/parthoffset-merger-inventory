@@ -72,7 +72,7 @@ test('settings: read with settings_read (the current app\'s inventorySettings_re
 test("the forms' own settings (owner decision 2026-10-31): anyone signed in reads them, for a company or plant; every other setting needs settings_read", async () => {
   // A fixed list: a setting is opened by a decision, never by being defined
   expect(FORM_SETTINGS).toEqual(['orders.max_days_back', 'mr.advance_purchase_purpose_required', 'production.max_over_order', 'stock.open_months_back', 'stock.gst_input_credit', 'stock.value_includes_po_charges',
-    'masters.time_zone']);
+    'receiving.over_receipt_percent', 'masters.time_zone']);
   const as = (token: string) => (path: string) => http().get(`/admin${path}`).set('Authorization', `Bearer ${token}`);
   const company = (await http().post('/admin/org/companies').set('Authorization', `Bearer ${admin}`).send({ code: 'BETA', name: 'Beta Boxes' })).body.data;
   const plant = (await http().post('/admin/org/plants').set('Authorization', `Bearer ${admin}`).send({ companyId: company.id, code: 'SRT', name: 'Surat' })).body.data;
@@ -84,7 +84,7 @@ test("the forms' own settings (owner decision 2026-10-31): anyone signed in read
   expect([all.status, all.body.message, all.body.data]).toEqual([200, 'Form settings', {
     'orders.max_days_back': { value: 3, from: 'tenant' }, 'mr.advance_purchase_purpose_required': { value: false, from: 'plant' }, 'production.max_over_order': { value: 5000, from: 'default' },
     'stock.open_months_back': { value: 1, from: 'default' }, 'stock.gst_input_credit': { value: true, from: 'default' }, 'stock.value_includes_po_charges': { value: true, from: 'default' },
-    'masters.time_zone': { value: 'Asia/Kolkata', from: 'default' },
+    'receiving.over_receipt_percent': { value: 0, from: 'default' }, 'masters.time_zone': { value: 'Asia/Kolkata', from: 'default' },
   }]);
   // The time zone (owner decision 2026-10-31): a tenant setting, read by anyone signed in, changed only with settings_manage
   await http().put('/admin/settings/masters.time_zone').set('Authorization', `Bearer ${admin}`).send({ value: 'Asia/Dubai' });

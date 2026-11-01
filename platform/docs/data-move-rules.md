@@ -13,11 +13,12 @@ The platform checks rights the current app did not have. When roles are copied, 
 | `user_pick` | every role | the user pickers on the PO and process forms list active users' names to anyone signed in today (2026-10-30, question 7) |
 | `item_pick`, `supplier_pick` | every role | the paper, ink & chemical and supplier pickers on the MR, PO and RFQ forms list active items' and suppliers' codes and names to anyone signed in today; the full records still need `item_read` / `supplier_read` (lead decision 2026-10-31) |
 | `paperType_pick`, `category_pick`, `orderMode_pick`, `client_pick`, `product_pick`, `machine_pick`, `coating_pick`, `lamination_pick`, `binding_pick`, `pesting_pick`, `offsetDie_pick`, `embossBlock_pick`, `foilsBlock_pick` | every role | the screens' app shell loads these masters for everyone signed in today (MasterDataContext); the pick right gives their active rows' names and codes only, the records still need `<master>_read` (lead decision 2026-11-01) |
+| `department_pick`, `designation_pick` | every role | the department and designation pickers on the user, MR and issue forms list active names to anyone signed in today; the full lists still need `department_read` / `designation_read` (lead decision 2026-10-31, S5b) |
 | `pendingQty_update`, `productWiseProgress_read` | the roles the current app lets in by name: Admin and Super Admin | the current app checks the role name, not a right (2026-10-30, question 8) |
 | `settings_read` | every role that holds the current app's `inventorySettings_read` | reading a setting needs a right on the platform; the forms' GST, approval-rule and option lists stay open to anyone signed in, as today (2026-10-31, round 2 question 1; on the platform: GET /admin/form-settings, the fixed list in core/settings/form-settings.ts) |
 
 Every role gets the dispatch / shipping label rights (both screens and their routes check no right in the current app,
-their menu entries none either), the pick rights (`user_pick`, `item_pick`, `supplier_pick` and the app shell's master `<master>_pick` rights); Admin and Super Admin (the current app's own check: the role's name,
+their menu entries none either), the pick rights (`user_pick`, `item_pick`, `supplier_pick`, `department_pick`, `designation_pick` and the app shell's master `<master>_pick` rights); Admin and Super Admin (the current app's own check: the role's name,
 case and spaces aside, is "admin" or "super admin") also `pendingQty_update` and `productWiseProgress_read`. The dry run
 lists, per role, the rights kept, renamed, not carried and added.
 

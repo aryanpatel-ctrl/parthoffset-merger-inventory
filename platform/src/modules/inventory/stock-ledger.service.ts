@@ -168,7 +168,7 @@ export class StockLedgerService {
    * moves back exactly the value that leaves the other lot. Refused when the stock it brought in has since been used
    * (a lot would go below zero).
    */
-  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal } = {}) {
+  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal; forMrLineId?: string; forMrLineIds?: string[] } = {}) {
     if (!reason?.trim()) throw new DomainError('A reason is required to reverse a stock posting', 422);
     const doc = await this.get(ctx, materialDocId);
     if (doc.reversalOf) throw new DomainError(`${doc.number} is itself a reversal: post the movement again instead`, 422);
@@ -200,6 +200,8 @@ export class StockLedgerService {
     // A reversal puts the stock back where it was: the batch rules of a new movement are not asked again
     const reversal = await this.write(ctx, {
       legs, companyId: doc.companyId, plantId: doc.plantId, postingDate, moment, today: true, localDay: postingDate, checkBatches: false, input: { lines: [], reason, reference: { docId: doc.id } }, reversalOf: doc.id,
+      // A return from the floor reversed goes back to its MR line: it may take that line's own reservation (as its issue did)
+      forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds,
     });
     await this.docs.transition(ctx, { id: doc.id, action: 'reverse', reason });
     return reversal;
@@ -241,7 +243,7 @@ export class StockLedgerService {
   }
 
   /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
-  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string }) {
+  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[] }) {
     const recordOf = await this.applyBatches(ctx, w);
     const lots = new Map(w.legs.map((l) => [lotKey(l.lot), l]));
     const balance = new Map<string, { quantity: number; value: number }>();
@@ -292,7 +294,7 @@ export class StockLedgerService {
     }
     for (const e of [...usableOut.values()].filter((x) => roundTo(x.quantity, 3) > 0).sort((a, b) => `${a.itemId}${a.plantId}`.localeCompare(`${b.itemId}${b.plantId}`))) {
       const [item] = await ctx.tx.select({ name: items.name, uom: items.stockUom }).from(items).where(eq(items.id, e.itemId));
-      await this.reservations.assertOutflow(ctx, { ...e, forMrLineId: w.forMrLineId, itemName: item.name, uom: item.uom });
+      await this.reservations.assertOutflow(ctx, { ...e, forMrLineId: w.forMrLineId, forMrLineIds: w.forMrLineIds, itemName: item.name, uom: item.uom });
     }
 
     const id = randomUUID();

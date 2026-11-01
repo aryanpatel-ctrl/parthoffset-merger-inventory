@@ -1,0 +1,359 @@
+import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { eq as idEq } from 'drizzle-orm';
+import { parsePaging } from '../../../common/paging';
+import { assertCan, Principal } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import type { Ctx } from '../../../db/db.service';
+import { DbService } from '../../../db/db.service';
+import { departments, materialIssues, materialRequisitions, stockTransfers, storageLocations, users } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { IssueLineInput, MaterialIssueService } from '../../../modules/inventory/material-issue.service';
+import { MrService } from '../../../modules/inventory/mr.service';
+import { StockTransferService, TransferLineInput } from '../../../modules/inventory/stock-transfer.service';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
+import { mongoIds } from '../../compat-shapes';
+import { dayOf, idIn, L, optionalIdIn, pageOf, people, person, read, refId, run } from '../shared';
+import { lotIdOf } from './lot-id';
+import { itemModelOf, LOCATION_TYPE_OF_KIND } from './old-stock';
+import { StockViewService } from './stock-view.service';
+
+const READ = 'stock_read';
+const POST = 'stock_post';
+type Body = Record<string, unknown>;
+type Transfer = Awaited<ReturnType<StockTransferService['get']>>;
+type Issue = Awaited<ReturnType<MaterialIssueService['get']>>;
+const text = (v: unknown) => (typeof v === 'string' ? v : v === null ? null : undefined);
+const has = (b: Body, k: string) => Object.prototype.hasOwnProperty.call(b, k);
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A platform refusal as the current app answers it (400; not found 404, a missing right 403) */
+const wrap = <T>(p: Promise<T>) => p.catch((e) => {
+  if (e instanceof DomainError) throw new CompatError(e.httpStatus === 404 ? 404 : e.httpStatus === 403 ? 403 : 400, e.message);
+  throw e;
+});
+
+/**
+ * Stock transfers (the current app's /admin/inventory/stock-transfers: StockTransfer.jsx, StockTransferForm.jsx, the
+ * quarantine page's release / scrap) on the platform's StockTransferService. A line names the stock row it leaves
+ * (inventoryStock: the lot's id, lot-id.ts) and the quantity in the lot's stock unit. Shapes and words as the current
+ * app: transferNumber, purpose, transferStatus draft / submitted / cancelled, from / to locations populated.
+ */
+@CompatController('inventory/stock-transfers')
+export class CompatStockTransfersController {
+  constructor(private readonly db: DbService, private readonly transfers: StockTransferService, private readonly view: StockViewService) {}
+
+  private async old(ctx: Ctx, t: Transfer) {
+    const who = await people(ctx, [t.createdBy, t.postedBy]);
+    const loc = (l: Transfer['fromLocation']) => (l ? { _id: L(l.id), fullName: l.name, locationCode: l.code, locationType: LOCATION_TYPE_OF_KIND[l.kind] ?? l.kind } : null);
+    const cancelled = t.status === 'cancelled';
+    return {
+      _id: L(t.id), id: L(t.id), transferNumber: t.number, purpose: t.purpose, transferStatus: t.status, docstatus: cancelled ? 2 : t.status === 'submitted' ? 1 : 0,
+      fromLocation: loc(t.fromLocation), fromLocationName: t.fromLocation?.name ?? null, toLocation: loc(t.toLocation), toLocationName: t.toLocation?.name ?? null,
+      transferDate: t.transferDate, reason: t.reason,
+      items: t.lines.map((l) => ({
+        _id: L(l.id), inventoryStock: lotIdOf({ storageLocationId: l.storageLocationId, itemId: l.itemId, batch: l.batch, stockType: l.stockType }), itemType: l.itemType, item: L(l.itemId),
+        itemModel: itemModelOf(l.itemType), itemCode: l.itemCode, itemName: l.itemName, batchNumber: l.batch || null, unit: l.stockUom, quantity: l.quantity, locationName: l.locationName, remarks: l.remarks,
+      })),
+      postedAt: t.postedAt, postedBy: person(who, t.postedBy), cancelledAt: cancelled ? t.updatedAt : null, createdBy: person(who, t.createdBy),
+      status: t.deletedAt ? 2 : 1, createdAt: t.createdAt, updatedAt: t.updatedAt,
+    };
+  }
+
+  /** The current form's body as the platform's input: lots by their stock row ids */
+  private async input(ctx: Ctx, b: Body) {
+    const out: Record<string, unknown> = {};
+    if (has(b, 'purpose')) out.purpose = text(b.purpose) ?? undefined;
+    if (has(b, 'fromLocation')) out.fromLocationId = await optionalIdIn(ctx.tx, storageLocations, b.fromLocation, 'The source bin was not found');
+    if (has(b, 'toLocation')) out.toLocationId = await optionalIdIn(ctx.tx, storageLocations, b.toLocation, 'The destination bin was not found');
+    if (has(b, 'transferDate')) out.transferDate = dayOf(b.transferDate);
+    if (has(b, 'reason')) out.reason = text(b.reason);
+    if (Array.isArray(b.items)) {
+      const lines: TransferLineInput[] = [];
+      for (const raw of b.items as { inventoryStock?: unknown; quantity?: unknown; remarks?: unknown }[]) {
+        const lot = await this.view.findLot(ctx, refId(raw?.inventoryStock));
+        if (!lot) throw new CompatError(400, 'A chosen stock row no longer exists. Reload and choose again.');
+        lines.push({ itemId: lot.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, stockType: lot.stockType, quantity: Number(raw?.quantity), remarks: text(raw?.remarks) ?? null });
+      }
+      out.lines = lines;
+    }
+    return out;
+  }
+
+  private async transferId(ctx: Ctx, id: string) { return idIn(ctx.tx, stockTransfers, id, 'Stock transfer not found'); }
+
+  @Get('counts')
+  @RequirePermission(READ)
+  async counts(@Auth() who: Principal) {
+    return oldOk('Stock transfer counts', await read(this.db, who, (ctx) => this.transfers.counts(ctx, scopeOfAny(who, [READ]))));
+  }
+
+  /** ?transferStatus=<one or a list>, ?purpose, ?search (number, item), page, limit; the newest first */
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() q: Record<string, string>) {
+    return oldOk('Stock transfers', await read(this.db, who, async (ctx) => {
+      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.transfers.list(ctx, { q: q.search || undefined, status: q.transferStatus || undefined, purpose: q.purpose || undefined }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const data = [];
+      for (const t of page.data) data.push(await this.old(ctx, t));
+      return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
+    }));
+  }
+
+  @Get(':id')
+  @RequirePermission(READ)
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Stock transfer', await run(this.db, who, async (ctx) => {
+      const t = await this.transfers.get(ctx, await this.transferId(ctx, id));
+      assertCan(who, READ, { companyId: t.companyId, plantId: t.plantId }, 'see this stock transfer');
+      return mongoIds(await this.old(ctx, t));
+    }));
+  }
+
+  @Post()
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    return oldOk('Stock transfer created', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.transfers.create(ctx, await this.input(ctx, body || {}), who))))));
+  }
+
+  @Put(':id')
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Stock transfer updated', await run(this.db, who, async (ctx) => {
+      const tid = await this.transferId(ctx, id);
+      return mongoIds(await this.old(ctx, await wrap(this.transfers.update(ctx, tid, await this.input(ctx, body || {}), who))));
+    }));
+  }
+
+  @Delete(':id')
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400 })
+  async remove(@Auth() who: Principal, @Param('id') id: string, @Query('reason') reason?: string) {
+    return oldOk('Stock transfer deleted', await run(this.db, who, async (ctx) => {
+      await wrap(this.transfers.remove(ctx, await this.transferId(ctx, id), reason, who));
+      return { deleted: true };
+    }));
+  }
+
+  @Post(':id/submit')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async submit(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Stock transfer posted', await run(this.db, who, async (ctx) => {
+      const done = await wrap(this.transfers.submit(ctx, await this.transferId(ctx, id), who));
+      return mongoIds(await this.old(ctx, done.transfer));
+    }));
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Stock transfer cancelled', await run(this.db, who, async (ctx) => {
+      const t = await wrap(this.transfers.cancel(ctx, await this.transferId(ctx, id), String(body?.reason ?? ''), who));
+      return mongoIds({ ...(await this.old(ctx, t)), cancelReason: String(body?.reason ?? '').trim() });
+    }));
+  }
+}
+
+/**
+ * Material issue slips (the current app's /admin/inventory/material-issue: MaterialIssue.jsx, MaterialIssueForm.jsx,
+ * MaterialIssueDoc.jsx) on the platform's MaterialIssueService. A slip's lines are its MR's lines (mrItemIndex, or
+ * mrItemId) with the quantity in the MR line's unit (the item's stock unit on the platform); returns name the slip's
+ * line by its place (itemIndex). Shapes and words as the current app: issueNumber, issueStatus draft / issued /
+ * partially_returned / returned / cancelled, items with issuedQty / returnedQty / stockAllocations, returns[].
+ * Not kept (the current form's): jobCard (the MR's job is the slip's), issueType, clientRequestId.
+ */
+@CompatController('inventory/material-issue')
+export class CompatMaterialIssueController {
+  constructor(private readonly db: DbService, private readonly issues: MaterialIssueService, private readonly mrs: MrService) {}
+
+  private async old(ctx: Ctx, mi: Issue) {
+    const who = await people(ctx, [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)]);
+    const mr = await this.mrs.get(ctx, mi.mrId);
+    const [dept] = mi.departmentId ? await ctx.tx.select({ id: departments.id, name: departments.name }).from(departments).where(idEq(departments.id, mi.departmentId)) : [];
+    const draft = mi.status === 'draft';
+    const items = mi.lines.map((l) => {
+      const mrIndex = mr.lines.findIndex((x) => x.id === l.mrLineId);
+      const mrLine = mr.lines[mrIndex];
+      const issued = draft ? l.quantity : l.issuedQty;
+      return {
+        _id: L(l.id), itemType: l.itemType, item: L(l.itemId), itemModel: itemModelOf(l.itemType), itemCode: l.itemCode, itemName: l.itemName,
+        specification: mrLine?.specification ?? null, requestedQty: mrLine ? mrLine.approvedQty ?? mrLine.quantity : l.quantity, issuedQty: issued, returnedQty: l.returnedQty,
+        consumedQty: draft ? 0 : l.outQty, unit: l.stockUom, conversionFactor: 1, stockUom: l.stockUom, stockQty: issued, batchNumber: l.lots[0]?.batch || l.batch || null,
+        fromLocation: l.lots[0] ? L(l.lots[0].storageLocationId) : l.storageLocationId ? L(l.storageLocationId) : null, locationName: l.lots[0]?.locationName ?? null,
+        rate: l.rate, amount: l.value, mrItemIndex: mrIndex >= 0 ? mrIndex : null, mrItemId: L(l.mrLineId), remarks: l.remarks, sentToJobWorkQty: 0,
+        stockAllocations: l.lots.map((a) => ({ inventoryStock: lotIdOf({ storageLocationId: a.storageLocationId, itemId: l.itemId, batch: a.batch, stockType: 'unrestricted' }), quantity: a.quantity, returnedQty: a.returned })),
+      };
+    });
+    const lineIndex = new Map(mi.lines.map((l, i) => [l.id, i]));
+    return {
+      _id: L(mi.id), id: L(mi.id), issueNumber: mi.number, issueStatus: mi.status, docstatus: mi.status === 'cancelled' ? 2 : draft ? 0 : 1,
+      materialRequisition: { _id: L(mr.id), requisitionNo: mr.number, mrStatus: mr.status, jobCard: mr.jobDocId ? L(mr.jobDocId) : null },
+      jobCard: mr.jobDocId ? L(mr.jobDocId) : null, issueDate: mi.issueDate, issueType: items.every((l) => l.issuedQty >= l.requestedQty) ? 'full' : 'partial',
+      issuedTo: person(who, mi.issuedTo), operator: person(who, mi.operatorId), department: dept ? { _id: L(dept.id), name: dept.name } : null,
+      items, totalAmount: round2(items.reduce((t, l) => t + (l.amount || 0), 0)), remarks: mi.remarks,
+      issuedAt: mi.issuedAt, issuedBy: person(who, mi.issuedBy),
+      returns: mi.returns.map((r) => ({
+        _id: `${L(mi.id)}-${r.returnNo}`, returnDate: r.returnDate, itemIndex: lineIndex.get(r.lineId) ?? 0, returnedQty: r.quantity, returnTo: r.returnTo, reason: r.reason,
+        returnedBy: person(who, r.returnedBy), cancelled: !!r.cancelledAt, cancelledAt: r.cancelledAt, cancelReason: r.cancelReason,
+      })),
+      createdBy: person(who, mi.createdBy), status: mi.deletedAt ? 2 : 1, createdAt: mi.createdAt, updatedAt: mi.updatedAt,
+    };
+  }
+
+  /** The current form's body as the platform's input: the MR, who takes it, the lines by their MR line */
+  private async input(ctx: Ctx, b: Body, mrId?: string) {
+    const out: Record<string, unknown> = {};
+    const mrGiven = refId(b.materialRequisition);
+    const theMr = mrGiven ? await idIn(ctx.tx, materialRequisitions, b.materialRequisition, 'Material requisition not found') : mrId;
+    if (!theMr) throw new CompatError(400, 'Choose the material requisition to issue against');
+    out.mrId = theMr;
+    if (has(b, 'issueDate')) out.issueDate = dayOf(b.issueDate);
+    if (refId(b.issuedTo)) out.issuedTo = await idIn(ctx.tx, users, b.issuedTo, 'The person the goods are issued to was not found');
+    if (has(b, 'operator')) out.operatorId = await optionalIdIn(ctx.tx, users, b.operator, 'Operator not found');
+    if (has(b, 'department')) out.departmentId = await optionalIdIn(ctx.tx, departments, b.department, 'Department not found');
+    if (has(b, 'remarks')) out.remarks = text(b.remarks);
+    if (Array.isArray(b.items)) {
+      const mr = await this.mrs.get(ctx, theMr);
+      out.lines = (b.items as { mrItemIndex?: unknown; mrItemId?: unknown; issuedQty?: unknown; unit?: unknown; remarks?: unknown }[]).map((l, i): IssueLineInput => {
+        const byId = refId(l?.mrItemId);
+        const line = byId ? mr.lines.find((x) => x.id === byId || x.id.replace(/-/g, '').startsWith(byId.toLowerCase())) : mr.lines[Number(l?.mrItemIndex ?? -1)];
+        if (!line) throw new CompatError(400, `Line ${i + 1} is not a line of ${mr.number}`);
+        return { mrLineId: line.id, quantity: Number(l?.issuedQty), remarks: text(l?.remarks) ?? null };
+      });
+    }
+    return out;
+  }
+
+  private async issueId(ctx: Ctx, id: string) { return idIn(ctx.tx, materialIssues, id, 'Material Issue not found'); }
+
+  @Get('stats')
+  @RequirePermission(READ)
+  async stats(@Auth() who: Principal) {
+    return oldOk('Material issue stats', await read(this.db, who, async (ctx) => {
+      const { counts: c, today } = await this.issues.stats(ctx, scopeOfAny(who, [READ]));
+      const b = c.byStatus;
+      return { total: c.total - (b.cancelled ?? 0), draft: b.draft, issued: b.issued, partialReturn: b.partially_returned, returned: b.returned, todayCount: today, pendingReturn: b.issued + b.partially_returned };
+    }));
+  }
+
+  @Get('counts')
+  @RequirePermission(READ)
+  async counts(@Auth() who: Principal) {
+    return oldOk('Material issue counts', await read(this.db, who, (ctx) => this.issues.counts(ctx, scopeOfAny(who, [READ]))));
+  }
+
+  /** ?issueStatus=<one or a list>, ?search (number, item, MR), ?materialRequisition, page, limit; the newest first */
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() q: Record<string, string>) {
+    return oldOk('Material issues fetched successfully', await read(this.db, who, async (ctx) => {
+      const mrId = q.materialRequisition ? await idIn(ctx.tx, materialRequisitions, q.materialRequisition, 'Material requisition not found') : undefined;
+      const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.issues.list(ctx, { q: q.search || undefined, status: q.issueStatus || undefined, mrId }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const data = [];
+      for (const mi of page.data) data.push(await this.old(ctx, mi));
+      return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
+    }));
+  }
+
+  @Get(':id')
+  @RequirePermission(READ)
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Material issue fetched successfully', await run(this.db, who, async (ctx) => {
+      const mi = await this.issues.get(ctx, await this.issueId(ctx, id));
+      assertCan(who, READ, { companyId: mi.companyId, plantId: mi.plantId }, 'see this material issue');
+      return mongoIds(await this.old(ctx, mi));
+    }));
+  }
+
+  @Post()
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    return oldOk('Material issue created successfully', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.issues.create(ctx, await this.input(ctx, body || {}), who))))));
+  }
+
+  @Put(':id')
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Material issue updated successfully', await run(this.db, who, async (ctx) => {
+      const iid = await this.issueId(ctx, id);
+      const current = await this.issues.get(ctx, iid);
+      return mongoIds(await this.old(ctx, await wrap(this.issues.update(ctx, iid, await this.input(ctx, body || {}, current.mrId), who))));
+    }));
+  }
+
+  @Delete(':id')
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400 })
+  async remove(@Auth() who: Principal, @Param('id') id: string, @Query('reason') reason?: string) {
+    return oldOk('Material issue deleted successfully', await run(this.db, who, async (ctx) => {
+      await wrap(this.issues.remove(ctx, await this.issueId(ctx, id), reason, who));
+      return { deleted: true };
+    }));
+  }
+
+  @Post(':id/issue')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async issue(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Material issued successfully', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.issues.issue(ctx, await this.issueId(ctx, id), who))))));
+  }
+
+  /** { returnDate, returnReason, returnTo: stock | quarantine, items: [{ itemIndex, returnQuantity }] } (the current form's) */
+  @Post(':id/return')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async recordReturn(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Return recorded successfully', await run(this.db, who, async (ctx) => {
+      const iid = await this.issueId(ctx, id);
+      const mi = await this.issues.get(ctx, iid);
+      const reason = String(body?.returnReason ?? body?.reason ?? '');
+      const returnTo = body?.returnTo === 'quarantine' ? 'quarantine' as const : 'stock' as const;
+      const lines = (Array.isArray(body?.items) ? body.items as { itemIndex?: unknown; returnQuantity?: unknown; returnedQty?: unknown }[] : []).map((r) => {
+        const line = mi.lines[Number(r?.itemIndex)];
+        if (!line) throw new CompatError(400, `Line ${Number(r?.itemIndex) + 1} is not a line of ${mi.number}`);
+        return { lineId: line.id, quantity: Number(r?.returnQuantity ?? r?.returnedQty), returnTo, reason };
+      });
+      return mongoIds(await this.old(ctx, await wrap(this.issues.recordReturn(ctx, iid, { returnDate: dayOf(body?.returnDate), lines }, who))));
+    }));
+  }
+
+  /** returnIndex: the return's place in the slip's returns (the current page's row) */
+  @Post(':id/returns/:returnIndex/cancel')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async cancelReturn(@Auth() who: Principal, @Param('id') id: string, @Param('returnIndex') returnIndex: string, @Body() body: Body) {
+    return oldOk('Return cancelled', await run(this.db, who, async (ctx) => {
+      const iid = await this.issueId(ctx, id);
+      const mi = await this.issues.get(ctx, iid);
+      const r = mi.returns[Number(returnIndex)];
+      if (!r) throw new CompatError(404, `${mi.number} has no return ${Number(returnIndex) + 1}`);
+      return mongoIds(await this.old(ctx, await wrap(this.issues.cancelReturn(ctx, iid, r.returnNo, String(body?.reason ?? ''), who))));
+    }));
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Material issue cancelled', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.issues.cancel(ctx, await this.issueId(ctx, id), String(body?.reason ?? ''), who))))));
+  }
+
+  @Post(':id/amend')
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Material issue amended', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.issues.amend(ctx, await this.issueId(ctx, id), who))))));
+  }
+}

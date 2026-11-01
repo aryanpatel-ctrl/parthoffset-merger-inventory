@@ -7,7 +7,9 @@ import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { INVENTORY_REPORT_READ, StockReportQuery, StockReportsService } from '../../../modules/reports/stock-reports.service';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { optionalIdIn, read } from '../shared';
+import { defaultOrg, optionalIdIn, read } from '../shared';
+import { SettingsService } from '../../../core/settings/settings.service';
+import { OVER_RECEIPT_PERCENT } from '../../../modules/inventory/grn.service';
 import { lotIdOf } from './lot-id';
 import { inventoryEnums } from './old-enums';
 
@@ -19,7 +21,8 @@ const OWN_RIGHT_LABELS = { mr: 'Approve own MR', quotationReview: 'Review own qu
  * in as there and as the platform's forms' settings (GET /admin/form-settings, @SignedIn). Each answers what the
  * platform does, in the current app's shape:
  *   gst             roundOff: false (the platform's money engine never rounds GST to whole rupees: no setting turns
- *                   it on), overReceiptTolerance: 0 (a GRN never takes more than its PO line still has open)
+ *                   it on), overReceiptTolerance: the receiving setting receiving.over_receipt_percent at the default
+ *                   plant (a form setting, S5b)
  *   approval-rules  ownRights from the user's own-work rights (the platform's _own rights); selfApproval.po false
  *                   (the platform has no PO approval step); quotationReviewRequired: true (the platform always selects
  *                   a supplier on a Quotation Review)
@@ -27,10 +30,16 @@ const OWN_RIGHT_LABELS = { mr: 'Approve own MR', quotationReview: 'Review own qu
  */
 @CompatController('inventory/settings')
 export class CompatInventorySettingsController {
+  constructor(private readonly db: DbService, private readonly settings: SettingsService) {}
+
   @Get('gst')
   @SignedIn()
-  async gst() {
-    return oldOk('GST settings', { roundOff: false, overReceiptTolerance: 0 });
+  async gst(@Auth() who: Principal) {
+    const overReceiptTolerance = await read(this.db, who, async (ctx) => {
+      const org = await defaultOrg(ctx).catch(() => null);
+      return org ? (await this.settings.get<number>(ctx, OVER_RECEIPT_PERCENT, { companyId: org.companyId, plantId: org.plantId })).value : 0;
+    });
+    return oldOk('GST settings', { roundOff: false, overReceiptTolerance });
   }
 
   @Get('approval-rules')

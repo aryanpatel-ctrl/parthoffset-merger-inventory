@@ -110,4 +110,11 @@ export class StockAdjustmentController {
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('Stock adjustment cancelled', await run(this.db, who, async (ctx) => { await this.adjustments.cancel(ctx, id, body?.reason || '', who); return this.view(ctx, id); }));
   }
+
+  /** A cancelled adjustment amended into a new draft */
+  @Post(':id/amend')
+  @RequirePermission('stockAdjustment_create')
+  async amend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Stock adjustment amended', await run(this.db, who, async (ctx) => this.view(ctx, (await this.adjustments.amend(ctx, id, who)).id)));
+  }
 }

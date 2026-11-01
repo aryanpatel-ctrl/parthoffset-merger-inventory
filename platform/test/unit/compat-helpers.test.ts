@@ -130,7 +130,7 @@ describe('rights: the platform\'s and the current app\'s keys', () => {
   test('from the current app\'s keys: its viewer and buyer read in as platform rights; keys the platform has no right for dropped', () => {
     expect(toPlatformRights(['materialRequisition_read', 'vendorRFQ_read', 'purchaseOrder_read', 'grn_read', 'inventoryStock_read', 'purchaseReturn_read']))
       .toEqual(['grn_read', 'materialRequisition_read', 'purchaseOrder_read', 'purchaseReturn_read', 'rfq_read', 'stock_read']);
-    expect(toPlatformRights(['vendorRFQ_update', 'vendorRFQ_approve', 'grn_post', 'grn_qcOwn'])).toEqual(['grn_qc_own', 'rfq_quote', 'rfq_send']);
+    expect(toPlatformRights(['vendorRFQ_update', 'vendorRFQ_approve', 'grn_post', 'grn_qcOwn'])).toEqual(['grn_post', 'grn_qc_own', 'rfq_quote', 'rfq_send']);
     expect(Object.keys(UNMAPPED_CURRENT_KEYS).flatMap((k) => toPlatformRights([k]))).toEqual([]);
   });
 

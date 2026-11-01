@@ -33,9 +33,13 @@ import { StockBatchController } from './batch.controller';
 import { StockAdjustmentController } from './stock-adjustment.controller';
 import { StockCountController } from './stock-count.controller';
 import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
-import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
+import { DebitNoteController, GateEntryController, GrnController, PurchaseReturnController } from './receiving.controller';
 import { CHARGES_GST, DebitNoteService, DN } from './debit-note.service';
-import { GRN, GrnService } from './grn.service';
+import { BATCH_REQUIRED, GRN, GrnService, OVER_RECEIPT_PERCENT } from './grn.service';
+import { GATE, GateEntryService } from './gate-entry.service';
+import { StockTransferService, TRF } from './stock-transfer.service';
+import { MaterialIssueService, MI } from './material-issue.service';
+import { MaterialIssueController, StockTransferController } from './stock-documents.controller';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 import { InventoryListsService } from './inventory-lists.service';
 
@@ -46,15 +50,15 @@ import { InventoryListsService } from './inventory-lists.service';
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, GateEntryController, PurchaseReturnController, DebitNoteController, StockTransferController, MaterialIssueController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, GateEntryService, StockTransferService, MaterialIssueService,
   ],
   // Every service: the compatibility layer (src/compat/inventory) answers the current screens with them
   exports: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, GateEntryService, StockTransferService, MaterialIssueService,
   ],
 })
 export class InventoryModule implements OnModuleInit {
@@ -69,6 +73,9 @@ export class InventoryModule implements OnModuleInit {
     this.settings.define({
       key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
     });
+    // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
+    this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: BATCH_REQUIRED, label: "Every receipt names the supplier's batch / lot number", schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     // The current app's debit_note_recovered_charges_gst_percent (category general, default 0)
     this.settings.define({
       key: CHARGES_GST, label: 'GST % on the freight and charges of rejected goods recovered from the supplier on a debit note (0 = not creditable, the usual case)',
@@ -149,6 +156,10 @@ export class InventoryModule implements OnModuleInit {
           // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again
           reopen: { from: ['closed'], to: 'approved', label: 'reopen' },
           fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
+          // Stock back from the floor on a fulfilled MR (an issue slip's return, S5b): it waits for that stock again
+          unfulfil: { from: ['fulfilled'], to: 'approved', label: 'take a return on' },
+          // A re-order MR withdrawn with its debit note (S5b; the debit note cancelled after a dispute)
+          withdraw: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'withdraw', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] },
@@ -217,12 +228,18 @@ export class InventoryModule implements OnModuleInit {
           send: { from: ['draft'], to: 'sent', label: 'send' },
           receive_part: { from: ['sent', 'partially_received'], to: 'partially_received', label: 'receive' },
           receive_all: { from: ['sent', 'partially_received'], to: 'received', label: 'receive' },
+          // A debit note cancelled after a dispute (S5b): what it closed short is due again
+          reopen_receipt: { from: ['received', 'closed'], to: 'partially_received', label: 'open again' },
+          reopen_sent: { from: ['received', 'closed', 'partially_received'], to: 'sent', label: 'open again' },
           close: { from: ['partially_received', 'received'], to: 'closed', label: 'close', requiresReason: true },
           cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
     });
-    // GRNs: draft (editable) → sent to QC (stock in quality inspection) → QC done; cancelled before the QC only
+    // GRNs: draft (editable) → sent to QC (stock in quality inspection) → QC done (posted to stock); the QC is posted
+    // with the QC itself when the inspector may post (grn_post), else it waits as QC passed / QC failed for someone who
+    // may (post; the current app's Post to stock), and may be reset before it is posted (SAP: usage decision changed
+    // before its stock posting); cancelled before the QC is posted only
     this.types.register({
       type: GRN,
       label: 'GRN',
@@ -234,7 +251,66 @@ export class InventoryModule implements OnModuleInit {
         actions: {
           send_to_qc: { from: ['draft'], to: 'sent_to_qc', label: 'send to QC' },
           record_qc: { from: ['sent_to_qc'], to: 'qc_done', label: 'record the QC of' },
-          cancel: { from: ['draft', 'sent_to_qc'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          record_qc_passed: { from: ['sent_to_qc'], to: 'qc_passed', label: 'record the QC of' },
+          record_qc_failed: { from: ['sent_to_qc'], to: 'qc_failed', label: 'record the QC of' },
+          post: { from: ['qc_passed', 'qc_failed'], to: 'qc_done', label: 'post' },
+          reset_qc: { from: ['qc_passed', 'qc_failed'], to: 'sent_to_qc', label: 'reset the QC of' },
+          cancel: { from: ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          // A posted GRN cancelled (SAP 102: its receipt reversed while its stock is still there; grn_post)
+          cancel_posted: { from: ['qc_done'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Stock transfers: draft → submitted (posted) → cancelled (reversed); a draft cancelled as it is
+    this.types.register({
+      type: TRF,
+      label: 'Stock transfer',
+      readRights: ['stock_read'],
+      numberPattern: 'TRF-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['submitted', 'cancelled'],
+        actions: {
+          submit: { from: ['draft'], to: 'submitted', label: 'submit' },
+          cancel: { from: ['draft', 'submitted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Material issue slips: draft → issued → partly returned → returned (stock back from the floor; a return cancelled
+    // goes back a step); cancelled while a draft, or issued with nothing back (its postings reversed)
+    this.types.register({
+      type: MI,
+      label: 'Material issue',
+      readRights: ['stock_read'],
+      numberPattern: 'MI-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['issued', 'partially_returned', 'returned', 'cancelled'],
+        actions: {
+          issue: { from: ['draft'], to: 'issued', label: 'issue' },
+          return_part: { from: ['issued'], to: 'partially_returned', label: 'record a return on' },
+          return_all: { from: ['issued', 'partially_returned'], to: 'returned', label: 'record a return on' },
+          unreturn_part: { from: ['returned'], to: 'partially_returned', label: 'cancel a return on' },
+          unreturn_all: { from: ['partially_returned', 'returned'], to: 'issued', label: 'cancel a return on' },
+          cancel: { from: ['draft', 'issued'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Gate entries: open (the lorry at the gate) → received (a GRN took it; open again when that GRN is cancelled) /
+    // sent back at the gate / cancelled
+    this.types.register({
+      type: GATE,
+      label: 'Gate entry',
+      readRights: ['grn_read'],
+      numberPattern: 'GE-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'open',
+        closed: ['received', 'returned', 'cancelled'],
+        actions: {
+          receive: { from: ['open'], to: 'received', label: 'receive' },
+          release: { from: ['received'], to: 'open', label: 'open again' },
+          return: { from: ['open'], to: 'returned', label: 'send back', requiresReason: true },
+          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });
@@ -247,22 +323,37 @@ export class InventoryModule implements OnModuleInit {
       numberPattern: 'PR-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
-        closed: ['closed'],
+        closed: ['closed', 'cancelled'],
         actions: {
           send: { from: ['draft'], to: 'sent', label: 'send' },
+          // Cancelled with its GRN (a posted GRN cancelled before anything was done with its rejected goods)
+          cancel: { from: ['draft'], to: 'cancelled', label: 'cancel', requiresReason: true },
           choose_replacement: { from: ['sent'], to: 'replacement_pending', label: 'record a replacement on' },
           choose_debit_note: { from: ['sent'], to: 'debit_note_raised', label: 'record a debit note on' },
+          // The supplier's decision taken back (S5b): its debit note cancelled after a dispute, or a late replacement
+          // switched to a debit note (the decision is recorded again)
+          reopen_decision: { from: ['debit_note_raised', 'replacement_pending'], to: 'sent', label: 'take back the decision on', requiresReason: true },
           close: { from: ['draft', 'sent', 'replacement_pending', 'debit_note_raised'], to: 'closed', label: 'close' },
         },
       }),
     });
-    // Debit notes: raised by a return's decision (never by hand) → settled
+    // Debit notes: raised by a return's decision (never by hand) → settled; the supplier may dispute it (S5b): it agrees
+    // after all (raised again) or the debit note is cancelled (its return waits for the supplier's decision again)
     this.types.register({
       type: DN,
       label: 'Debit note',
       readRights: ['debitNote_read'],
       numberPattern: 'DN-{YYYY}-{####}',
-      lifecycle: defineLifecycle({ initial: 'raised', closed: ['settled'], actions: { settle: { from: ['raised'], to: 'settled', label: 'settle' } } }),
+      lifecycle: defineLifecycle({
+        initial: 'raised',
+        closed: ['settled', 'cancelled'],
+        actions: {
+          settle: { from: ['raised'], to: 'settled', label: 'settle' },
+          dispute: { from: ['raised'], to: 'disputed', label: 'record a dispute on', requiresReason: true },
+          agree: { from: ['disputed'], to: 'raised', label: 'settle the dispute on' },
+          cancel: { from: ['disputed'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
     });
     // Records of a company with readers of their own (owner decision 2026-10-31): their history (GET
     // /admin/documents/:id/changes, the Audit Logs' GET /admin/audit/documents/:id) for whoever reads them on their own

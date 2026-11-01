@@ -104,13 +104,15 @@ export class ReservationService {
    * Refuse taking `quantity` of usable stock beyond what is free (plus the MR line's own reservation, for an issue to
    * it). Serialised per item and plant, so two postings can't both take the same free stock.
    */
-  async assertOutflow(ctx: Ctx, o: { itemId: string; plantId: string; quantity: number; forMrLineId?: string; itemName: string; uom: string }) {
+  async assertOutflow(ctx: Ctx, o: { itemId: string; plantId: string; quantity: number; forMrLineId?: string; forMrLineIds?: string[]; itemName: string; uom: string }) {
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock:${ctx.tenantId}:${o.itemId}:${o.plantId}`}, 0))`);
     const a = await this.allocation(ctx, o.itemId, o.plantId);
-    const own = o.forMrLineId ? (a.reserved.get(o.forMrLineId) ?? 0) : 0;
+    // The MR lines whose own reservation this outflow may take (an issue to one; a receipt reversed: its PO's MR lines)
+    const mine = [...(o.forMrLineIds ?? []), ...(o.forMrLineId ? [o.forMrLineId] : [])];
+    const own = mine.reduce((t, id) => t + (a.reserved.get(id) ?? 0), 0);
     // Fits in what is free (or the stock is simply short, which the lot check refuses with its own message)
     if (roundTo(o.quantity - a.free - own, 3) <= 0 || roundTo(o.quantity - a.onHand, 3) > 0) return;
-    const holders = a.demands.filter((d) => d.lineId !== o.forMrLineId && (a.reserved.get(d.lineId) ?? 0) > 0);
+    const holders = a.demands.filter((d) => !mine.includes(d.lineId) && (a.reserved.get(d.lineId) ?? 0) > 0);
     const names = [...new Set(holders.map((d) => d.number))];
     throw new DomainError(
       `Only ${roundTo(a.free + own, 3)} ${o.uom} of ${o.itemName} can be taken here${own ? ` (this MR's ${roundTo(own, 3)} reserved + ${roundTo(a.free, 3)} free)` : ''}: ${roundTo(a.onHand - a.free - own, 3)} ${o.uom} are reserved for ${names.join(', ')}`,

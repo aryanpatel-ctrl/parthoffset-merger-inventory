@@ -35,9 +35,12 @@ const ROLES: Record<string, string[]> = {
   kavya: ['quotationReview_approve', 'quotationReview_read', 'purchaseOrder_read'],
   // Receiving: the store keeper (who also holds the QC right, but not for his own receipts), the QC inspector, the
   // purchase manager who reviews rejected goods and records the supplier's decision
-  sunil: ['grn_create', 'grn_read', 'grn_qc', 'purchaseOrder_read', 'stock_read', 'purchaseReturn_read'],
-  qadir: ['grn_qc', 'grn_read', 'purchaseReturn_read', 'stock_read'],
-  mohan: ['purchaseReturn_resolve', 'purchaseReturn_update', 'purchaseReturn_read', 'debitNote_settle', 'debitNote_read', 'grn_read', 'purchaseOrder_update', 'purchaseOrder_read'],
+  sunil: ['grn_create', 'grn_read', 'grn_qc', 'grn_post', 'purchaseOrder_read', 'stock_read', 'purchaseReturn_read'],
+  qadir: ['grn_qc', 'grn_post', 'grn_read', 'purchaseReturn_read', 'stock_read'],
+  // S5b: an inspector who may not post to stock (the QC waits as QC passed / failed), and the store manager who posts
+  isha: ['grn_qc', 'grn_read', 'purchaseReturn_read', 'stock_read'],
+  pawan: ['grn_post', 'grn_read', 'stock_read', 'purchaseReturn_read', 'purchaseOrder_read'],
+  mohan: ['purchaseReturn_resolve', 'purchaseReturn_update', 'purchaseReturn_read', 'debitNote_settle', 'debitNote_read', 'debitNote_update', 'grn_read', 'purchaseOrder_update', 'purchaseOrder_read'],
 };
 
 export const registerTestJob = (app: INestApplication) => {

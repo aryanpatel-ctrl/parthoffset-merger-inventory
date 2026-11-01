@@ -114,6 +114,13 @@ export const poReceiptAction = (status: string, lineStatuses: string[]): 'receiv
 export const openOnLine = (l: { quantityStock: number; receivedStock: number; closedShortStock: number }, inOpenGrns: number): number =>
   Math.max(0, roundTo(l.quantityStock - l.receivedStock - l.closedShortStock - inOpenGrns, 3));
 
+/**
+ * What a PO line may still receive with an over-receipt tolerance (the current app's over_receipt_tolerance_percent):
+ * (ordered − closed short) × (1 + % / 100) − received − in open GRNs; 0 % is openOnLine
+ */
+export const openWithTolerance = (l: { quantityStock: number; receivedStock: number; closedShortStock: number }, inOpenGrns: number, percent: number): number =>
+  Math.max(0, roundTo((l.quantityStock - l.closedShortStock) * (1 + (percent || 0) / 100) - l.receivedStock - inOpenGrns, 3));
+
 /** The steps at which a PO is with the supplier (the current app's WITH_SUPPLIER: sent, partly received) */
 export const WITH_SUPPLIER = ['sent', 'partially_received'];
 

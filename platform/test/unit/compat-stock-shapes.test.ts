@@ -61,10 +61,12 @@ describe('Stock Balance and the item page', () => {
     expect(itemStatusOf({ quantity: 3, itemTotal: 3, minLevel: 5, maxLevel: 0 })).toBe('low_stock');
   });
 
-  test('movement words: QC acceptance is put away, rejection to quarantine, a release back, the rest by type', () => {
+  test('movement words: QC acceptance is the receipt into stock (put away on the inspection side), rejection to quarantine, a release back, the rest by type', () => {
     const m = (movementType: string, quantity: number, stockType: string, pairStockType: string | null = null, locationKind = 'store') => oldMovementType({ movementType, quantity, stockType, locationKind, pairStockType, pairLocationKind: 'store' });
     expect(m('receipt', 10, 'quality')).toBe('receipt');
-    expect(m('transfer', 8, 'unrestricted', 'quality')).toBe('putaway');
+    // S5b: the usable side of the QC posting is the receipt into stock (as the current app's posting), also when reversed
+    expect(m('transfer', 8, 'unrestricted', 'quality')).toBe('receipt');
+    expect(m('transfer', -8, 'unrestricted', 'quality')).toBe('receipt');
     expect(m('transfer', -8, 'quality', 'unrestricted')).toBe('putaway');
     expect(m('transfer', 2, 'blocked', 'quality')).toBe('to_quarantine');
     expect(m('transfer', -2, 'quality', 'blocked')).toBe('to_quarantine');

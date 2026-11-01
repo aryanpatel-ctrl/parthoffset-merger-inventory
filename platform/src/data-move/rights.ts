@@ -43,9 +43,9 @@ notCarried('Job Work is not on the platform (it stays in the current app\'s manu
   'jobWorkChallan_receive', 'jobWorkChallan_update', 'jobWorkInward_create', 'jobWorkInward_delete', 'jobWorkInward_read', 'jobWorkInward_update',
   'jobWorkOutward_create', 'jobWorkOutward_delete', 'jobWorkOutward_read', 'jobWorkOutward_update', 'jobWorkInward', 'jobWorkOutward',
 ]);
-notCarried('no such screen on the platform yet (material issue slips, stock transfers, supplier terms, gate entries)', [
-  'materialIssue_cancel', 'materialIssue_create', 'materialIssue_issue', 'materialIssue_read', 'materialIssue_update',
-  'stockTransfer_create', 'stockTransfer_delete', 'stockTransfer_post', 'stockTransfer_read', 'stockTransfer_update',
+// Material issue slips and stock transfers are stock postings on the platform (rights-map.ts: stock_read / stock_post);
+// gate entries are GRN work (grn_read / grn_create)
+notCarried('no such screen on the platform yet (supplier terms)', [
   'supplierTerms_approve', 'supplierTerms_manage', 'vendorManagement_read', 'vendorManagement_update', 'documentManagement_create',
   'documentManagement_delete', 'documentManagement_read', 'inventoryApprovals_read', 'inventoryApprovals_update',
   'jobcardgenerate_stock', 'jobcardgenerate_stock_update', 'materialRequisition_substitute_signoff',

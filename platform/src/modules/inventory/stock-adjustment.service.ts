@@ -362,6 +362,24 @@ export class StockAdjustmentService {
     return this.get(ctx, id);
   }
 
+  /**
+   * A cancelled adjustment amended (the current app's Amend): a new draft with the same lots, quantities as entered and
+   * rates given, priced again when submitted; linked from the cancelled one in the document flow (a count's adjustment
+   * amended is a manual one: the count made its own once)
+   */
+  async amend(ctx: Ctx, id: string, actor?: Principal) {
+    const adj = await this.get(ctx, id);
+    if (actor) assertCan(actor, CREATE, { companyId: adj.companyId, plantId: adj.plantId }, `amend ${adj.number}`);
+    if (adj.status !== 'cancelled') throw new DomainError(`Only a cancelled adjustment is amended: ${adj.number} is ${label(adj.status)}`, 409);
+    const made = await this.create(ctx, {
+      plantId: adj.plantId, adjustmentType: adj.adjustmentType, reasonCode: adj.reasonCode, reasonText: adj.reasonText,
+      remarks: (adj.remarks ?? '').split('\n').filter((l) => !/^Cancelled: /.test(l)).join('\n') || null,
+      lines: adj.lines.map((l) => ({ itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.entryQuantity, uom: l.entryUom, rate: l.givenRate, remarks: l.remarks })),
+    }, actor);
+    await this.docs.link(ctx, { fromId: id, toId: made.id, relation: 'amended_as' });
+    return made;
+  }
+
   async get(ctx: Ctx, id: string) {
     const doc = await this.docs.get(ctx, id);
     const [h] = await ctx.tx.select().from(stockAdjustments).where(eq(stockAdjustments.id, id)).limit(1);

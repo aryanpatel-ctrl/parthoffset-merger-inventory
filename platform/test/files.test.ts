@@ -17,6 +17,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { DbService } from '../src/db/db.service';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
+import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
 import { PoService } from '../src/modules/inventory/po.service';
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
@@ -93,7 +94,7 @@ describe('files of documents', () => {
     const { po } = await s.sentPo('local');
     expect((await upload(po.id, 'challan.jpg', PNG, 'nita', 'image/jpeg')).status).toBe(201);
     const [{ id: grnTypeDoc }] = (await owner.query(`select id from documents where doc_type = 'QR' limit 1`)).rows;
-    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, RFQ, PO' });
+    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, RFQ, PO, GRN' });
 
     await s.inT((ctx) => app.get(RfqService).cancel(ctx, rfq.id, 'The job was cancelled'), 'nita');
     expect((await upload(rfq.id, 'late.pdf', PDF)).body.message).toBe(`${rfq.number} is cancelled: files cannot be attached any more`);
@@ -140,5 +141,34 @@ describe('the company\'s logo', () => {
     const [{ id: other }] = (await owner.query(`insert into tenants (code, name) values ('bravo', 'Bravo') returning id`)).rows;
     const seen = await app.get(DbService).forTenant(other, (tx) => tx.execute('select count(*)::int as n from stored_files'));
     expect(seen.rows[0].n).toBe(0);
+  });
+});
+
+describe('files uploaded before their record (S5b: the current screens\' POST /upload)', () => {
+  const stage = (name: string, content: Buffer, by = 'sunil') => http().post('/admin/files/staged').set(as(by)).attach('file', content, { filename: name, contentType: 'application/pdf' });
+
+  test('kept for the uploader only; a GRN saved with its id takes it; never someone else\'s; gone after 24 hours unless a record took it', async () => {
+    const made = await stage('challan.pdf', PDF);
+    expect(made.status).toBe(201);
+    expect(made.body.data).toMatchObject({ ownerType: 'staged', fileName: 'challan.pdf', uploadedBy: s.t.users.sunil.id });
+    const fileId = made.body.data.id;
+    // Only its uploader sees it while it waits
+    expect((await http().get(`/admin/files/${fileId}`).set(as('qadir'))).status).toBe(404);
+    expect((await http().get(`/admin/files/${fileId}`).set(as('sunil'))).status).toBe(200);
+    // A GRN takes it by its id
+    const { po } = await s.sentPo('mumbai');
+    const grn = await http().post('/admin/grns').set(as('sunil')).send({ poId: po.id, storageLocationId: s.t.store, lines: [{ poLineId: po.lines[0].id, quantity: 6 }] });
+    expect((await http().post(`/admin/documents/${grn.body.data.id}/files/staged/${fileId}`).set(as('qadir'))).status).toBe(404);
+    const attached = await http().post(`/admin/documents/${grn.body.data.id}/files/staged/${fileId}`).set(as('sunil'));
+    expect(attached.status).toBe(201);
+    expect(attached.body.data).toMatchObject({ ownerType: 'document', ownerId: grn.body.data.id });
+    expect((await http().get(`/admin/documents/${grn.body.data.id}/files`).set(as('qadir'))).body.data.map((f: { fileName: string }) => f.fileName)).toEqual(['challan.pdf']);
+    // Another one never attached: removed by the scheduler after its time, its bytes out of the store
+    const left = (await stage('photo.pdf', PDF)).body.data.id;
+    expect((await app.get(SchedulerService).runDue(new Date(Date.now() + 23 * 3600e3))).stagedFilesRemoved).toBe(0);
+    expect((await app.get(SchedulerService).runDue(new Date(Date.now() + 25 * 3600e3))).stagedFilesRemoved).toBe(1);
+    expect((await http().get(`/admin/files/${left}`).set(as('sunil'))).status).toBe(404);
+    expect((await owner.query('select deleted_at is not null as gone from stored_files where id = $1', [left])).rows[0].gone).toBe(true);
+    expect(filesOnDisk().filter((f) => f.includes(s.t.tenantId))).toHaveLength(1);
   });
 });

@@ -42,8 +42,8 @@ describe('data move: the source is named twice', () => {
 describe('data move: rights', () => {
   it('every right a rule gives is one the platform checks', () => {
     const given = [...Object.values(RENAMED).flat(), ...SCREEN_RIGHTS_DISPATCH, ...RIGHTS_BY_ROLE_NAME, ...PICK_RIGHTS, 'settings_read'];
-    // The masters the app shell loads: a pick right each (lead decision 2026-11-01)
-    expect(PICK_RIGHTS).toEqual(expect.arrayContaining(['user_pick', 'item_pick', 'supplier_pick', 'client_pick', 'product_pick', 'category_pick', 'paperType_pick', 'orderMode_pick', 'machine_pick', 'coating_pick', 'lamination_pick', 'binding_pick', 'pesting_pick', 'offsetDie_pick', 'embossBlock_pick', 'foilsBlock_pick']));
+    // The pickers on forms and the masters the app shell loads: a pick right each (lead decisions 2026-10-31, 2026-11-01)
+    expect(PICK_RIGHTS).toEqual(expect.arrayContaining(['user_pick', 'item_pick', 'supplier_pick', 'department_pick', 'designation_pick', 'client_pick', 'product_pick', 'category_pick', 'paperType_pick', 'orderMode_pick', 'machine_pick', 'coating_pick', 'lamination_pick', 'binding_pick', 'pesting_pick', 'offsetDie_pick', 'embossBlock_pick', 'foilsBlock_pick']));
     expect(given.filter((r) => !isKnownRight(r))).toEqual([]);
   });
 

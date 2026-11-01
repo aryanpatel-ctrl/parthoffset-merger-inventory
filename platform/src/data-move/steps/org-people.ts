@@ -101,7 +101,7 @@ export const peopleStep: Step = {
       SCREEN_RIGHTS_DISPATCH.forEach((x) => added.add(x));
       why.push('dispatch_* and shippingLabel_* (every role opens those screens today)');
       // The pickers: users, items and suppliers on forms (lead decision 2026-10-31) and the masters the app shell loads
-      // (lead decision 2026-11-01): open to anyone signed in today
+      // (lead decision 2026-11-01), departments and designations (S5b): open to anyone signed in today
       PICK_RIGHTS.forEach((x) => added.add(x));
       why.push(`${PICK_RIGHTS.join(', ')} (every role)`);
       if (ADMIN_ROLE_NAMES.includes(name.trim().toLowerCase())) {

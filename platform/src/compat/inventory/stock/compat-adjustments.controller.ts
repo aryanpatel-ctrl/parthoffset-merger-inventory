@@ -5,6 +5,7 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { WorkflowService } from '../../../core/workflow/workflow.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { changeLog, documents, stockAdjustments, storageLocations } from '../../../db/schema';
+import { DomainError } from '../../../core/domain-error';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../../../modules/inventory/stock-adjustment.service';
@@ -19,6 +20,12 @@ import { StockViewService } from './stock-view.service';
 const READ = 'stockAdjustment_read';
 const NOT_FOUND = 'Stock adjustment not found';
 const text = (v: unknown) => (typeof v === 'string' ? v : Array.isArray(v) && typeof v[0] === 'string' ? v[0] : '');
+
+/** The workflow's own-document refusal in the current app's words (stockAdjustment.service.js approve, S5b) */
+const ownWords = (e: unknown) => {
+  const m = e instanceof DomainError ? /^(\S+) is your own: deciding it needs the right stockAdjustment_approve_own$/.exec(e.message) : null;
+  return m ? new CompatError(403, `You created ${m[1]}: only a role with 'Approve own adjustment' may approve it. Ask another approver, or log in as one.`) : e;
+};
 
 /**
  * Stock adjustments (backend routes/stockAdjustment.routes.js) on the platform's StockAdjustmentService and approval
@@ -201,7 +208,7 @@ export class CompatAdjustmentsController {
   async approve(@Auth() who: Principal, @Param('id') id: string, @Body() body: { comment?: string; comments?: string }) {
     return oldOk('Stock adjustment approved successfully', await run(this.db, who, async (ctx) => {
       const adjId = await this.idOf(ctx, id);
-      await this.adjustments.decide(ctx, who, adjId, 'approve', body?.comment ?? body?.comments);
+      await this.adjustments.decide(ctx, who, adjId, 'approve', body?.comment ?? body?.comments).catch((e) => { throw ownWords(e); });
       return this.old(ctx, adjId);
     }));
   }
@@ -213,7 +220,7 @@ export class CompatAdjustmentsController {
   async reject(@Auth() who: Principal, @Param('id') id: string, @Body() body: { reason?: string; rejectionReason?: string }) {
     return oldOk('Stock adjustment rejected', await run(this.db, who, async (ctx) => {
       const adjId = await this.idOf(ctx, id);
-      await this.adjustments.decide(ctx, who, adjId, 'reject', body?.reason ?? body?.rejectionReason);
+      await this.adjustments.decide(ctx, who, adjId, 'reject', body?.reason ?? body?.rejectionReason).catch((e) => { throw ownWords(e); });
       return this.old(ctx, adjId);
     }));
   }
@@ -245,10 +252,15 @@ export class CompatAdjustmentsController {
     return oldOk(wasPosted ? `${adj.adjustmentNumber} cancelled: its stock movements were reversed (1 ledger reversal).` : 'Stock adjustment cancelled', adj);
   }
 
+  /** A cancelled adjustment amended into a new draft (the platform numbers it from its range) */
   @Post(':id/amend')
+  @OldStatus({ 409: 400, 422: 400 })
   @RequirePermission('stockAdjustment_create')
-  async amend() {
-    throw new CompatError(400, 'Amending a stock adjustment is not on the platform yet: make a new adjustment instead');
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Stock adjustment amended', await run(this.db, who, async (ctx) => {
+      const made = await this.adjustments.amend(ctx, await this.idOf(ctx, id), who);
+      return this.old(ctx, made.id);
+    }));
   }
 }
 

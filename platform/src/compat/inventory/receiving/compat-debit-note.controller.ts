@@ -1,6 +1,7 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
+import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { debitNotes, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
@@ -11,14 +12,14 @@ import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { idIn, pageOf, read, refId, run } from '../shared';
-import { DN_STATUS_IN, emptyPage, oldDebitNoteCounts, oldDebitNoteRow, platformStatuses } from './old-receiving';
+import { DN_STATUS_IN, emptyPage, oldDebitNoteCounts, oldDebitNoteRow, oldDnStatus, platformStatuses } from './old-receiving';
 import { ReceivingReader } from './receiving-reader';
 
 const READ = 'debitNote_read';
 const SETTLE = 'debitNote_settle';
+const UPDATE = 'debitNote_update';
 type Body = Record<string, unknown>;
 /** The current app's debit note steps the platform does not have (UNMAPPED_CURRENT_KEYS debitNote_update) */
-const notOnPlatform = (what: string) => new CompatError(400, `${what} is not on the platform: a debit note is raised from the supplier's decision on its purchase return (already agreed) and is settled once, for its whole amount`);
 
 /**
  * Debit notes, as the current app's /admin/inventory/debit-note routes, on the platform's debit notes: raised only by a
@@ -93,36 +94,109 @@ export class CompatDebitNoteController {
     }));
   }
 
+  /** The status the current app had for it ('accepted': raised from the supplier's own decision) */
+  private async current(ctx: Ctx, id: string) {
+    const dnId = await idIn(ctx.tx, debitNotes, id, 'Debit note not found');
+    const dn = await this.debitNotes.get(ctx, dnId);
+    return { dnId, dn, status: oldDnStatus(dn.status) };
+  }
+
+  /**
+   * Send / record acceptance: steps of a manual debit note (draft → sent → accepted). The platform raises a debit
+   * note from the supplier's own decision on a purchase return (no manual debit notes: owner rule 2026-10-15), so it is
+   * agreed already: refused in the current app's words for a note past those steps
+   */
   @Post(':id/send')
   @HttpCode(200)
-  @RequirePermission(SETTLE)
-  send() { throw notOnPlatform('Sending a debit note'); }
+  @RequirePermission(UPDATE)
+  async send(@Auth() who: Principal, @Param('id') id: string) {
+    return run(this.db, who, async (ctx) => { const { status } = await this.current(ctx, id); throw new CompatError(400, `Cannot send debit note in '${status}' status`); });
+  }
 
   @Post(':id/accept')
   @HttpCode(200)
-  @RequirePermission(SETTLE)
-  accept() { throw notOnPlatform("Recording the supplier's acceptance"); }
+  @RequirePermission(UPDATE)
+  async accept(@Auth() who: Principal, @Param('id') id: string) {
+    return run(this.db, who, async (ctx) => { const { status } = await this.current(ctx, id); throw new CompatError(400, `Cannot record acceptance for debit note in '${status}' status`); });
+  }
 
+  /** { reason }: the supplier disputes it */
   @Post(':id/dispute')
   @HttpCode(200)
-  @RequirePermission(SETTLE)
-  dispute() { throw notOnPlatform('A dispute of a debit note'); }
+  @RequirePermission(UPDATE)
+  @OldStatus({ 409: 400, 422: 400 })
+  async dispute(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Debit note marked as disputed', await run(this.db, who, async (ctx) => {
+      const { dnId, dn, status } = await this.current(ctx, id);
+      assertCan(who, UPDATE, { companyId: dn.companyId, plantId: dn.plantId }, `record a dispute on ${dn.number}`);
+      if (dn.status !== 'raised') throw new CompatError(400, `Cannot mark debit note as disputed in '${status}' status`);
+      await this.debitNotes.dispute(ctx, dnId, String(body?.reason ?? '').trim() || 'Disputed by the supplier');
+      return mongoIds((await this.reader.dn(ctx, dnId)).old);
+    }));
+  }
 
+  /** { action: accept (the supplier agreed) | cancel (withdraw it: its return waits for a decision again), reason } */
   @Post(':id/resolve-dispute')
   @HttpCode(200)
-  @RequirePermission(SETTLE)
-  resolveDispute() { throw notOnPlatform('A dispute of a debit note'); }
+  @RequirePermission(UPDATE)
+  @OldStatus({ 409: 400, 422: 400 })
+  async resolveDispute(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Debit note dispute resolved', await run(this.db, who, async (ctx) => {
+      const action = body?.action;
+      if (action !== 'accept' && action !== 'cancel') throw new CompatError(400, 'Choose "accept" (the supplier agreed) or "cancel" (withdraw the debit note)');
+      const { dnId, dn, status } = await this.current(ctx, id);
+      assertCan(who, UPDATE, { companyId: dn.companyId, plantId: dn.plantId }, `resolve the dispute on ${dn.number}`);
+      if (dn.status !== 'disputed') throw new CompatError(400, `${dn.number} is ${status}; only a disputed debit note can be resolved this way.`);
+      const reason = String(body?.reason ?? '').trim();
+      if (action === 'accept') await this.debitNotes.agree(ctx, dnId, reason || null);
+      else {
+        if (reason.length < 5) throw new CompatError(400, 'Give the reason for cancelling the debit note (at least 5 characters)');
+        await this.returns.cancelDebitNote(ctx, who, dnId, reason);
+      }
+      return mongoIds((await this.reader.dn(ctx, dnId)).old);
+    }));
+  }
 
+  /** { reason }: a disputed debit note cancelled (as resolve-dispute cancel); any other refused in the current app's words */
   @Post(':id/cancel')
   @HttpCode(200)
-  @RequirePermission(SETTLE)
-  cancel() { throw notOnPlatform('Cancelling a debit note'); }
+  @RequirePermission(UPDATE)
+  @OldStatus({ 409: 400, 422: 400 })
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Debit note cancelled', await run(this.db, who, async (ctx) => {
+      const { dnId, dn, status } = await this.current(ctx, id);
+      if (dn.status !== 'disputed') throw new CompatError(400, `Cannot cancel debit note in '${status}' status. Only draft or disputed notes can be cancelled.`);
+      const reason = String(body?.reason ?? '').trim();
+      if (reason.length < 5) throw new CompatError(400, 'Give the reason for cancelling the debit note (at least 5 characters)');
+      await this.returns.cancelDebitNote(ctx, who, dnId, reason);
+      return mongoIds((await this.reader.dn(ctx, dnId)).old);
+    }));
+  }
 
+  /**
+   * The page's remarks (the only field of a raised debit note that changes, the current app's allow-on-submit); the
+   * Cancelled Records' revoke ({ status }) is refused: a cancelled debit note is not brought back
+   */
   @Put(':id')
-  @RequirePermission(SETTLE)
-  update() { throw notOnPlatform('Editing a debit note'); }
+  @RequirePermission(UPDATE)
+  @OldStatus({ 409: 400, 422: 400 })
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Debit note updated', await run(this.db, who, async (ctx) => {
+      const { dnId, dn } = await this.current(ctx, id);
+      assertCan(who, UPDATE, { companyId: dn.companyId, plantId: dn.plantId }, `edit ${dn.number}`);
+      if (!Object.prototype.hasOwnProperty.call(body ?? {}, 'remarks')) throw new CompatError(400, `${dn.number} was raised from a purchase return: only its remarks change`);
+      await this.debitNotes.setRemarks(ctx, dnId, typeof body.remarks === 'string' ? body.remarks : null);
+      return mongoIds((await this.reader.dn(ctx, dnId)).old);
+    }));
+  }
 
+  /** The list's Delete: every debit note is raised from a purchase return (the current app refuses those) */
   @Delete(':id')
-  @RequirePermission(SETTLE)
-  remove() { throw notOnPlatform('Deleting a debit note'); }
+  @RequirePermission(UPDATE)
+  async remove(@Auth() who: Principal, @Param('id') id: string) {
+    return run(this.db, who, async (ctx) => {
+      const { dn } = await this.current(ctx, id);
+      throw new CompatError(400, `${dn.number} was raised from a purchase return and cannot be deleted. Cancel it instead.`);
+    });
+  }
 }

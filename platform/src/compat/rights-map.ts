@@ -95,9 +95,7 @@ export const SIGNED_IN_KEYS: readonly string[] = ['notification_read'];
 export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
   vendorRFQ_approve: "the RFQ's own select / generate PO: the quotation review chooses (quotationReview_approve)",
   purchaseOrder_approve: 'no PO approval step on the platform',
-  grn_post: 'QC posts the accepted goods at once: no separate Post to stock',
   debitNote_create: 'no manual debit notes (owner rule)',
-  debitNote_update: 'a debit note is settled (debitNote_settle); no send / accept / dispute',
   salesOrderBooking_create: 'an SOB is made when its order is completed',
   materialRequisition_substitute_signoff: 'no substitutes on the platform yet',
   notification_read: 'anyone signed in reads their notifications (SIGNED_IN_KEYS: every user holds it on the screens)',
@@ -109,7 +107,7 @@ export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
  * the pickers on forms, open to anyone signed in in the current app. The browser-test server gives them to the roles it
  * makes from current keys too, as a moved role has them
  */
-export const EVERY_ROLE_RIGHTS = ['user_pick', 'item_pick', 'supplier_pick', ...MASTER_PICK_RIGHTS.map(([right]) => `${right}_pick`)];
+export const EVERY_ROLE_RIGHTS = ['user_pick', 'item_pick', 'supplier_pick', 'department_pick', 'designation_pick', ...MASTER_PICK_RIGHTS.map(([right]) => `${right}_pick`)];
 
 const BY_PLATFORM = new Map<string, string[]>();
 for (const p of RIGHT_PAIRS) BY_PLATFORM.set(p.platform, [...new Set([...(BY_PLATFORM.get(p.platform) ?? []), ...p.current])]);

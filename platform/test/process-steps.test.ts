@@ -785,8 +785,8 @@ describe('API and rights', () => {
     // A plate at Vapi: not the Ahmedabad plate maker's
     const atVapi = await one((await plan([{ artworkId: (await order({ plantId: t.vapi, productId: t.product2 })).aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi })).id, 'printing_plate');
     expect((await http().get(`/admin/documents/${atVapi.id}/messages`).set(as('plates'))).status).toBe(403);
-    // Files stay the file types' (MR, RFQ, PO)
-    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, RFQ, PO');
+    // Files stay the file types' (MR, RFQ, PO, GRN)
+    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, RFQ, PO, GRN');
   });
 
   test('the link\'s days come from the company\'s setting', async () => {
