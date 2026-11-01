@@ -315,7 +315,10 @@ export class InventoryListsService {
     const rows = await ctx.tx.select({
       id: po.id, number: documents.number, label: sql<string>`coalesce(${documents.number}, 'Draft PO')`, status, onHold: po.onHold,
       stage: sql<string>`case when ${held} then 'on_hold' else ${status} end`, companyId: po.companyId, plantId: po.plantId, plantName: plants.name,
-      supplierId: po.supplierId, supplierName, supplierGstin: sql<string | null>`coalesce(${po.supplierSnapshot}->>'gstin', ${suppliers.gstin})`, mrNumbers, rfqId: po.rfqId, rfqNumber: rfqNo,
+      supplierId: po.supplierId, supplierName, supplierGstin: sql<string | null>`coalesce(${po.supplierSnapshot}->>'gstin', ${suppliers.gstin})`, mrNumbers,
+      // The MRs it orders for, in the order of their numbers (S5c: the current list's materialRequisition with its id)
+      mrIds: sql<string[]>`array(select ml.mr_id from po_lines l join mr_lines ml on ml.id = l.mr_line_id join documents md on md.id = ml.mr_id where l.po_id = ${po.id} group by ml.mr_id, md.number order by md.number)`,
+      rfqId: po.rfqId, rfqNumber: rfqNo,
       source: po.source, items: sql<number>`(select count(*)::int from po_lines l where l.po_id = ${po.id})`, totalAmount: num(sql`${po.totalAmount}`), deliveryDate: po.deliveryDate,
       overdue: sql<boolean>`coalesce(${overdue}, false)`, modeOfTransport: po.modeOfTransport, sentAt: po.sentAt, createdAt: po.createdAt, createdOn: localDayOf(po.createdAt, po.companyId),
     }).from(po).innerJoin(documents, eq(documents.id, po.id)).innerJoin(suppliers, eq(suppliers.id, po.supplierId)).innerJoin(plants, eq(plants.id, po.plantId)).where(where)

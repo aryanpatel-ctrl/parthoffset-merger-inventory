@@ -163,7 +163,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
 
 export interface PlatformPoRow {
   id: string; number: string | null; status: string; onHold: boolean; stage: string; supplierId: string; supplierName: string; supplierGstin: string | null; mrNumbers: string[];
-  rfqId: string | null; rfqNumber: string | null; source: string; items: number; totalAmount: number; deliveryDate: string | null; overdue: boolean; modeOfTransport: string | null;
+  rfqId: string | null; rfqNumber: string | null; mrIds?: string[]; source: string; items: number; totalAmount: number; deliveryDate: string | null; overdue: boolean; modeOfTransport: string | null;
   sentAt: Date | string | null; createdAt: Date | string; companyId: string; plantId: string;
 }
 
@@ -171,7 +171,7 @@ export interface PlatformPoRow {
 export const oldPoRow = (r: PlatformPoRow, lines: ReturnType<typeof oldPoLine>[]) => mongoIds({
   _id: r.id, id: r.id, poNumber: r.number, revision: 0, poStatus: oldPoStatus(r.status), docstatus: r.status === 'draft' ? 0 : r.status === 'cancelled' ? 2 : 1,
   supplier: { _id: r.supplierId, supplierName: r.supplierName }, supplierName: r.supplierName, supplierSnapshot: { name: r.supplierName, gstNo: r.supplierGstin }, supplierGstNo: r.supplierGstin,
-  materialRequisition: r.mrNumbers[0] ? { requisitionNo: r.mrNumbers[0] } : null, materialRequisitions: r.mrNumbers.map((n) => ({ requisitionNo: n })),
+  materialRequisition: r.mrNumbers[0] ? { _id: r.mrIds?.[0] ?? null, requisitionNo: r.mrNumbers[0] } : null, materialRequisitions: r.mrNumbers.map((n, i) => ({ _id: r.mrIds?.[i] ?? null, requisitionNo: n })),
   linkedRfq: r.source === 'rfq' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null,
   source: { kind: oldSourceKind(r.source), rfq: r.source === 'old_quote' && r.rfqId ? { _id: r.rfqId, rfqNumber: r.rfqNumber } : null },
   items: lines, totalAmount: r.totalAmount, hold: { active: r.stage === 'on_hold' }, supplierResponse: { status: 'pending' },

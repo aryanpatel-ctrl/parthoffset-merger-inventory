@@ -336,8 +336,9 @@ describe('Job Cards', () => {
     expect((await inT((ctx) => app.get(DocumentService).flow(ctx, card.id))).filter((f) => f.depth === 1).map((f) => [f.label, f.relation])).toEqual([[made.mr.number, 'material_for']]);
 
     const second = `${card.number} already has ${made.mr.number}. For extra material, raise a supplementary MR (with the reason) instead of a second MR.`;
-    expect(await refusal(raiseMr(card.id))).toBe(second);
-    expect(await refusal(mr({ mrType: 'job', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 10 }] }))).toBe(second);
+    // S5c: a second MR asking the card's paper again names the sheet figures first (the current app's 01-mr limit); for less paper than is left, or other material: the second-MR refusal
+    expect(await refusal(raiseMr(card.id))).toBe(`${card.number} needs 1300 paper sheets. ${made.mr.number} already asks 1300; this MR asks 1300. Raise a supplementary MR for wastage if more sheets are really needed.`);
+    expect(await refusal(mr({ mrType: 'job', jobDocId: card.id, lines: [{ itemId: t.inks.c, quantity: 1 }] }))).toBe(second);
     const paperLine = made.mr.lines[0];
     const edit = (quantity: number) => inT((ctx) => mrs().update(ctx, made.mr.id, { lines: made.mr.lines.map((l) => ({ id: l.id, itemId: l.itemId, quantity: l.id === paperLine.id ? quantity : l.quantity })) }));
     expect(await refusal(edit(1301))).toBe(`${card.number} needs 1300 paper sheets. this MR asks 1301. Reduce it to 1300 sheets, or raise a supplementary MR for wastage.`);
