@@ -22,6 +22,8 @@ export const FORM_SETTINGS: readonly string[] = [
   'stock.gst_input_credit',
   // The landed cost the money screens show: the PO's freight, packing and other charges in it
   'stock.value_includes_po_charges',
+  // The GRN form: how much more than ordered a PO line may receive (its cap is the server's; S5b)
+  'receiving.over_receipt_percent',
   // The company's local day on every form with a date (owner decision 2026-10-31): the day a rate or GSM change takes
   // effect, the days a list or the change log is filtered by
   'masters.time_zone',

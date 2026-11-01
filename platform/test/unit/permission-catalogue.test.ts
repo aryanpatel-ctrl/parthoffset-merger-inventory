@@ -7,6 +7,7 @@ import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
 import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS, ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
+import { QC_OR_RECEIVER } from '../../src/compat/inventory/receiving/compat-grn.controller';
 import { BUYERS, MR_READERS } from '../../src/modules/inventory/mr.controller';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
 import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
@@ -66,6 +67,8 @@ const DERIVED: Record<string, string[]> = {
   'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
+  // S5b: the QC route reached by the inspector or the receiver (told why his own receipt is refused)
+  'compat/inventory/receiving/compat-grn.controller.ts: QC_OR_RECEIVER': QC_OR_RECEIVER,
   // S5b: the department and designation pickers (lead decision 2026-10-31)
   'compat/admin/compat-people.controller.ts: DEPARTMENT_PICKERS': DEPARTMENT_PICKERS,
   'compat/admin/compat-people.controller.ts: DESIGNATION_PICKERS': DESIGNATION_PICKERS,

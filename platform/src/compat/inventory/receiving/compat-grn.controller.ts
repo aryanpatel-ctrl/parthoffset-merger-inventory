@@ -22,6 +22,11 @@ import { attachUploads } from '../../admin/compat-upload.controller';
 const READ = 'grn_read';
 const CREATE = 'grn_create';
 const QC = 'grn_qc';
+/**
+ * Who reaches the QC route: the inspector (grn_qc), and the receiver (grn_create), who is told why his own receipt is
+ * refused (the current app's QC route also takes the receiver's grn_update, then refuses his own receipt in words)
+ */
+export const QC_OR_RECEIVER = [QC, CREATE];
 type Body = Record<string, unknown>;
 type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown };
 type OldQcLine = { itemIndex?: unknown; acceptedQty?: unknown; rejectedQty?: unknown; rejectionReasonCode?: unknown; rejectionReason?: unknown; qcRemarks?: unknown };
@@ -210,12 +215,17 @@ export class CompatGrnController {
    */
   @Post(':id/complete-qc')
   @HttpCode(200)
-  @RequirePermission(QC)
+  @RequirePermission(QC_OR_RECEIVER)
   @OldStatus({ 409: 400 })
   async completeQc(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
       const grn = await this.grns.get(ctx, grnId);
+      if (!can(who, QC, { companyId: grn.companyId, plantId: grn.plantId })) {
+        // The receiver without the QC right: his own receipt is refused in the current words; anyone else plainly
+        if ([grn.createdBy, grn.sentToQcBy].includes(who.userId)) throw new CompatError(403, oldGrnMessage(`You received ${grn.number}: recording its QC needs the right grn_qc_own`, { lines: [] }));
+        throw new CompatError(403, NO_PERMISSION);
+      }
       const given = Array.isArray(body?.items) ? (body.items as OldQcLine[]) : [];
       const toStock = (q: number | undefined, l: Grn['lines'][number]) => (q === undefined || Number.isNaN(q) ? undefined : roundTo(q * (l.quantity > 0 ? l.receivedStock / l.quantity : 1), UNITS[l.stockUom]?.decimals ?? 3));
       const byLine = new Map<number, OldQcLine>(given.map((g, i) => [Number(g?.itemIndex ?? i), g]));
