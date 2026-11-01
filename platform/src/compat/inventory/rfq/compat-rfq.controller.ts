@@ -619,12 +619,28 @@ export class CompatRfqController {
     return oldOk('Quotation validity extended', out);
   }
 
-  /** The buyer asking the supplier to extend (an email): not on the platform (the supplier asks on its link) */
+  /**
+   * The buyer asking the supplier to extend its quotation (S5c, the current app's "Ask to extend validity (email)"):
+   * an email with its quote link, where the supplier asks for the new date; { reason }. Email off: the current app's
+   * "Could not email …" refusal (confirm another way and record the extension here)
+   */
   @Post(':id/quotes/:quoteId/request-extension')
   @HttpCode(200)
   @RequirePermission('rfq_quote')
-  async requestExtension() {
-    return notOnPlatform('Asking the supplier to extend a quotation', 'the supplier asks on its quotation link, and the buyer accepts or refuses it');
+  @OldStatus({ 409: 400, 404: 400, 422: 400 })
+  async requestExtension(@Auth() who: Principal, @Param('id') id: string, @Param('quoteId') quoteId: string, @Body() body: Body) {
+    const out = await run(this.db, who, async (ctx) => {
+      const rfq = await this.owned(ctx, who, id, 'rfq_quote');
+      const q = await this.quoteOf(ctx, who, quoteId, 'rfq_quote');
+      const off = this.outbound.emailOff();
+      if (off) {
+        const name = rfq.suppliers.find((x) => x.supplierId === q.supplierId)?.name ?? 'the supplier';
+        throw new CompatError(400, `Could not email ${name}: ${off}. Confirm with the supplier another way and record the extension here.`);
+      }
+      const asked = await inOldWords(() => this.extensions.askSupplier(ctx, who, rfq.id, q.docId, { reason: body?.reason }), () => null);
+      return { emailed: asked.email, supplierName: asked.supplierName };
+    });
+    return oldOk(`Extension request emailed to ${out.supplierName}`, out);
   }
 
   /** The RFQ's last step: its quotes to the quotation review, where the reviewer chooses ({ remarks }) */

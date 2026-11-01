@@ -151,6 +151,9 @@ describe('sending, suppliers and quotes', () => {
     const fixed = await as('nita').put(`/inventory/rfq/quote/${q.body.data.quote._id}`, { items: [{ rfqItemIndex: 0, quotedQty: 3000, unit: 'Sheets', rate: 9, gstPercent: 18 }] });
     expect(fixed.body.data).toMatchObject({ _id: q.body.data.quote._id, quoteNumber: q.body.data.quote.quoteNumber, revision: 1, subtotal: 27000 });
     expect((await as('nita').get(`/inventory/rfq/quote/${q.body.data.quote._id}`)).body.data.grandTotal).toBe(31860);
+    // S5c: asking the supplier to extend it emails its quote link; email is off on this server: the current app's refusal
+    const ask = await as('nita').post(`/inventory/rfq/${rfqId}/quotes/${q.body.data.quote._id}/request-extension`, { reason: 'we order next week' });
+    expect([ask.status, ask.body.message]).toEqual([400, 'Could not email Gujarat Board House: Email is turned off on this server (MAIL_TRANSPORT=disabled). Confirm with the supplier another way and record the extension here.']);
 
     const activity = (await as('nita').get(`/inventory/activity/rfq/${rfqId}`)).body.data.entries.map((e: any) => `${e.actor?.name}: ${e.text}`);
     expect(activity).toEqual(expect.arrayContaining([
