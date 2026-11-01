@@ -1,3 +1,4 @@
+import { pushTo } from '../../../common/collections';
 import { legacyId } from '../../compat-ids';
 import { oldCode, oldWord } from '../../compat-shapes';
 
@@ -356,7 +357,7 @@ export const waitingRows = (lines: WaitingLine[], totals: Map<string, number> = 
   const groups = new Map<string, WaitingLine[]>();
   for (const l of lines) {
     const key = `${l.mrId}:${l.itemType}`;
-    groups.set(key, [...(groups.get(key) ?? []), l]);
+    pushTo(groups, key, l);
   }
   const rows = [...groups.entries()].map(([key, ls]) => {
     const first = ls[0];
@@ -375,7 +376,7 @@ export const waitingRows = (lines: WaitingLine[], totals: Map<string, number> = 
 /** The MRs ready for an RFQ (GET /rfq/ready-for-rfq): one per MR of the waiting lines, as the current planner lists them */
 export const readyMrs = (lines: WaitingLine[], totals: Map<string, number> = new Map()): Row[] => {
   const byMr = new Map<string, WaitingLine[]>();
-  for (const l of lines) byMr.set(l.mrId, [...(byMr.get(l.mrId) ?? []), l]);
+  for (const l of lines) pushTo(byMr, l.mrId, l);
   return [...byMr.values()].map((ls) => {
     const first = ls[0];
     const types = [...new Set(ls.map((l) => l.itemType))];

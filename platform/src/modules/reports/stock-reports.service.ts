@@ -1,3 +1,4 @@
+import { pushTo } from '../../common/collections';
 import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { filterDateOf, idsOf } from '../../common/list-filters';
@@ -124,7 +125,9 @@ export class StockReportsService {
         from mv2 group by storage_location_id, item_id, batch, stock_type, plant_id, company_id
         having sum(quantity) > 0
       ),
-      dated as (
+      -- MATERIALIZED: worked out once per lot; inlined, its batch_since subquery ran again for every place that reads it
+      -- (since, age_days, the bucket: six times over 60,000 lots)
+      dated as materialized (
         select l.*, co.on_date, co.time_zone, i.code as item_code, i.name as item_name, i.item_type, i.stock_uom, sl.name as location_name, sl.kind as location_kind,
                root.expiry_date, root.status as batch_status,
                -- The batch's first receipt (its own, or of the batch it follows); a batch without a record (no expiry, not
@@ -232,7 +235,7 @@ export class StockReportsService {
     }));
     const groups = new Map<string, typeof lotRows>();
     const keyOf = (l: (typeof lotRows)[number]) => (groupBy === 'lot' ? l.key : groupBy === 'item' ? l.itemId : groupBy === 'location' ? l.storageLocationId : l.itemType);
-    for (const l of lotRows) groups.set(keyOf(l), [...(groups.get(keyOf(l)) ?? []), l]);
+    for (const l of lotRows) pushTo(groups, keyOf(l), l);
     const data = [...groups.values()].map((list) => {
       const first = list[0];
       const totalQuantity = roundTo(list.reduce((t, l) => t + l.quantity, 0), 3);

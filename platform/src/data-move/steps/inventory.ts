@@ -1,3 +1,4 @@
+import { pushTo } from '../../common/collections';
 import { sql } from 'drizzle-orm';
 import {
   approvalDecisions, approvalRequests, debitNoteLines, debitNotes, grnInspectionLines, grnInspections, grnLines, grns, materialDocuments, materialRequisitions,
@@ -215,7 +216,7 @@ const rfqStep: Step = {
   plan: (m) => {
     const b = m.builder('rfq', 'RFQs, quotes and quotation reviews');
     const reviewsByRfq = new Map<string, Doc[]>();
-    for (const r of m.src.all('quotationreviews')) reviewsByRfq.set(String(r.vendorRFQ), [...(reviewsByRfq.get(String(r.vendorRFQ)) ?? []), r]);
+    for (const r of m.src.all('quotationreviews')) pushTo(reviewsByRfq, String(r.vendorRFQ), r);
     const rfqRows: Record<string, unknown>[] = []; const rfqLineRows: Record<string, unknown>[] = []; const supplierRows: Record<string, unknown>[] = [];
     const quoteRows: Record<string, unknown>[] = []; const quoteLineRows: Record<string, unknown>[] = []; const awardRows: Record<string, unknown>[] = [];
     const reviews: { rfqId: string; row: Record<string, unknown> }[] = [];

@@ -1,3 +1,4 @@
+import { pushTo } from '../../common/collections';
 import { artworks, jobCards, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import type { PrintSide } from '../../db/schema/sales';
@@ -83,7 +84,7 @@ export const jobCardNumbers = (m: Move): { numbers: Map<string, string>; problem
   const bySheet = new Map<string, Doc[]>();
   for (const c of m.src.all('jobcardgenerates')) {
     const sheet = refId(c.jobCardNo) ?? '';
-    bySheet.set(sheet, [...(bySheet.get(sheet) ?? []), c]);
+    pushTo(bySheet, sheet, c);
   }
   for (const [sheetId, cards] of bySheet) {
     const sheet = m.src.byId('jobsheetpreparations', sheetId);
@@ -157,7 +158,7 @@ export const sobOfArtwork = (m: Move, aw: Doc) => m.src.byId('salesorderbookings
 
 /** The chain's children, indexed once per run: an order's SOBs, an SOB's ArtWorks, an ArtWork's sheets, a sheet's cards */
 const children = (m: Move) => cached(m, 'children', () => {
-  const add = (map: Map<string, Doc[]>, key: string | null, d: Doc) => { if (key) map.set(key, [...(map.get(key) ?? []), d]); };
+  const add = (map: Map<string, Doc[]>, key: string | null, d: Doc) => { if (key) pushTo(map, key, d); };
   const sobs = new Map<string, Doc[]>(); const aws = new Map<string, Doc[]>(); const sheets = new Map<string, Doc[]>(); const cards = new Map<string, Doc[]>();
   for (const s of m.src.all('salesorderbookings')) add(sobs, refId(s.orderReceivedId), s);
   for (const a of m.src.all('artworks')) add(aws, refId(a.salesOrderBookingId), a);

@@ -1,3 +1,4 @@
+import { pushTo } from '../../common/collections';
 import { processStepReviews, processStepRounds, processSteps } from '../../db/schema';
 import type { CorrectionRevision } from '../../db/schema/artwork';
 import type { DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, RoundSnapshot, StepDetails, StepMode } from '../../db/schema/process-steps';
@@ -298,7 +299,7 @@ export const auditIndex = (m: Move): Map<string, Doc[]> => {
   const out = new Map<string, Doc[]>();
   for (const a of m.src.all('auditlogs')) {
     const k = `${a.moduleName}|${refId(a.documentId)}`;
-    out.set(k, [...(out.get(k) ?? []), a]);
+    pushTo(out, k, a);
   }
   return out;
 };

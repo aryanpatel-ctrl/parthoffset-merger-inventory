@@ -42,7 +42,7 @@ export class InventoryController {
   @Get('balances')
   @RequirePermission('stock_read')
   async balances(@Auth() who: Principal, @Query() q: { itemId?: string; plantId?: string; storageLocationId?: string; stockType?: string }) {
-    return ok('Stock', await this.run(who, (ctx) => this.ledger.balances(ctx, { ...q, scopes: scopesFor(who, 'stock_read') })));
+    return ok('Stock', await this.run(who, (ctx) => this.ledger.balances(ctx, { itemId: q.itemId, plantId: q.plantId, storageLocationId: q.storageLocationId, stockType: q.stockType, scopes: scopesFor(who, 'stock_read') })));
   }
 
   @Get('ledger')

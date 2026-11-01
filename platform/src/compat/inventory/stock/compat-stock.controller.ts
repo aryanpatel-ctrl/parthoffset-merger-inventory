@@ -9,6 +9,7 @@ import { ProjectedStockService } from '../../../modules/inventory/projected-stoc
 import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
 import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { LEDGER_CHECK_READ, StockReportsService } from '../../../modules/reports/stock-reports.service';
+import { pushTo } from '../../../common/collections';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { LEGACY_ID, platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
@@ -52,11 +53,12 @@ export class CompatStockController {
       // itemTotal: the item over every bin (the lots read here, unless only one bin was asked for)
       const totals = await this.itemTotals(ctx, who, lots, !location);
       const itemType = text(q.itemType);
-      const rows = lots
+      const chosen = lots
         .filter((l) => !itemType || itemType === 'all' || l.itemType === itemType)
-        .filter((l) => matches({ itemName: l.itemName, itemCode: l.itemCode, batchNumber: l.batch }, ['itemName', 'itemCode', 'batchNumber'], text(q.search)))
-        .map((l) => oldStockRow(l, { itemTotal: totals.get(l.itemId), holders: allocations.get(`${l.itemId}|${l.plantId}`)?.holders }));
-      return pageOfRows(rows, q);
+        .filter((l) => matches({ itemName: l.itemName, itemCode: l.itemCode, batchNumber: l.batch }, ['itemName', 'itemCode', 'batchNumber'], text(q.search)));
+      // The page first, then only its rows in the current app's shape (not every lot of the factory)
+      const one = pageOfRows(chosen, q);
+      return { ...one, data: one.data.map((l) => oldStockRow(l, { itemTotal: totals.get(l.itemId), holders: allocations.get(`${l.itemId}|${l.plantId}`)?.holders })) };
     });
     return oldOk('Stock entries fetched successfully', page);
   }
@@ -100,11 +102,16 @@ export class CompatStockController {
     const scope = scopesFor(who, STOCK_READ);
     const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: f.itemIds });
     const type = f.itemType && f.itemType !== 'all' ? f.itemType : '';
-    const ofType = lots.filter((l) => !type || l.itemType === type);
-    const ids = [...new Set(ofType.map((l) => l.itemId))];
-    if (f.withEmpty) ids.push(...(await this.view.emptyItems(ctx, scope, type || undefined)).filter((id) => !ids.includes(id) && (!f.itemIds || f.itemIds.includes(id))));
+    // Each item's lots grouped once (in the lots' order), not looked for over every lot per item
+    const lotsOf = new Map<string, ViewLot[]>();
+    for (const l of lots) if (!type || l.itemType === type) pushTo(lotsOf, l.itemId, l);
+    const ids = [...lotsOf.keys()];
+    if (f.withEmpty) {
+      const asked = f.itemIds ? new Set(f.itemIds) : null;
+      ids.push(...(await this.view.emptyItems(ctx, scope, type || undefined)).filter((id) => !lotsOf.has(id) && (!asked || asked.has(id))));
+    }
     const facts = await this.view.itemFacts(ctx, ids, allocations);
-    return ids.filter((id) => facts.has(id)).map((id) => oldItemRow(facts.get(id)!, ofType.filter((l) => l.itemId === id)));
+    return ids.filter((id) => facts.has(id)).map((id) => oldItemRow(facts.get(id)!, lotsOf.get(id) ?? []));
   }
 
   /** The item page: ref is the item's id (24 hex) or ~ + its name (an older link) */

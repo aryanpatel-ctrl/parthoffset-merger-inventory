@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -444,9 +444,10 @@ export class StockLedgerService {
    * What is in stock: per lot, with item and location, its value and rate, its batch's expiry date and status and
    * whether it is expired today (filtered to what the caller may see)
    */
-  async balances(ctx: Ctx, filter: { itemId?: string; plantId?: string; storageLocationId?: string; stockType?: string; scopes?: 'all' | { companyIds: string[]; plantIds: string[] } } = {}) {
+  async balances(ctx: Ctx, filter: { itemId?: string; itemIds?: string[]; plantId?: string; storageLocationId?: string; stockType?: string; scopes?: 'all' | { companyIds: string[]; plantIds: string[] } } = {}) {
     const scope = filter.scopes && filter.scopes !== 'all' ? filter.scopes : null;
     if (scope && !scope.companyIds.length && !scope.plantIds.length) return [];
+    if (filter.itemIds && !filter.itemIds.length) return [];
     const rows = await ctx.tx.select({
       itemId: stockBalances.itemId, itemCode: items.code, itemName: items.name, uom: items.stockUom, storageLocationId: stockBalances.storageLocationId,
       location: storageLocations.name, plantId: stockBalances.plantId, companyId: stockBalances.companyId, batch: stockBalances.batch, stockType: stockBalances.stockType,
@@ -461,6 +462,7 @@ export class StockLedgerService {
       .where(and(
         sql`${stockBalances.quantity} > 0`,
         filter.itemId ? eq(stockBalances.itemId, filter.itemId) : undefined,
+        filter.itemIds ? inArray(stockBalances.itemId, filter.itemIds) : undefined,
         filter.plantId ? eq(stockBalances.plantId, filter.plantId) : undefined,
         filter.storageLocationId ? eq(stockBalances.storageLocationId, filter.storageLocationId) : undefined,
         filter.stockType ? eq(stockBalances.stockType, stockTypeOf(filter.stockType)) : undefined,

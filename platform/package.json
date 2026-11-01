@@ -15,7 +15,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "data-move": "node dist/data-move/cli.js",
-    "test:data-move": "vitest run --config vitest.data-move.config.mts"
+    "test:data-move": "vitest run --config vitest.data-move.config.mts",
+    "test:perf": "vitest run --config vitest.perf.config.mts"
   },
   "dependencies": {
     "@nestjs/common": "12.3.2",

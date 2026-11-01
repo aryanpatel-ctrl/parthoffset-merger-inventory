@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { inArray, sql } from 'drizzle-orm';
+import { pushTo } from '../../../common/collections';
 import { Ctx } from '../../../db/db.service';
 import { items, plants, storageLocations } from '../../../db/schema';
 import { ReservationService } from '../../../modules/inventory/reservation.service';
@@ -25,9 +26,7 @@ export class StockViewService {
   /** The lots with stock (quality-inspection stock too when asked), with each item's reservation shared over them */
   async lots(ctx: Ctx, scope: Scope, f: { itemIds?: string[]; storageLocationId?: string; includeQc?: boolean } = {}) {
     if (f.itemIds && !f.itemIds.length) return { lots: [] as ViewLot[], allocations: new Map<string, { reserved: number; free: number; holders: Holder[] }>() };
-    const wanted = f.itemIds ? new Set(f.itemIds) : null;
-    const rows = (await this.ledger.balances(ctx, { itemId: f.itemIds?.length === 1 ? f.itemIds[0] : undefined, storageLocationId: f.storageLocationId, scopes: scope }))
-      .filter((r) => !wanted || wanted.has(r.itemId));
+    const rows = await this.ledger.balances(ctx, { itemIds: f.itemIds, storageLocationId: f.storageLocationId, scopes: scope });
     const itemIds = uniq(rows.map((r) => r.itemId));
     const locIds = uniq(rows.map((r) => r.storageLocationId));
     if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map() };
@@ -114,12 +113,12 @@ export class StockViewService {
       ctx.tx.execute<{ item_id: string; at: string }>(sql`select item_id, max(created_at) as at from stock_movements where item_id in ${itemIds} group by item_id`),
     ]);
     const lastOf = new Map(last.rows.map((r) => [r.item_id, d(r.at)]));
+    // Each item's plants (keys item|plant) grouped once
+    const plantsOf = new Map<string, { reserved: number; free: number; holders: Holder[] }[]>();
+    for (const [key, a] of allocations) pushTo(plantsOf, key.slice(0, key.indexOf('|')), a);
     for (const r of rows) {
       let reserved = 0; let free = 0; const holders: Holder[] = [];
-      for (const [key, a] of allocations) {
-        if (!key.startsWith(`${r.id}|`)) continue;
-        reserved += a.reserved; free += a.free; holders.push(...a.holders);
-      }
+      for (const a of plantsOf.get(r.id) ?? []) { reserved += a.reserved; free += a.free; holders.push(...a.holders); }
       out.set(r.id, { itemId: r.id, itemType: r.itemType, itemName: r.name, itemCode: r.code, uom: r.stockUom, minStock: Number(r.minStock ?? 0), reserved: round3(reserved), free: round3(free), holders, lastMovementAt: lastOf.get(r.id) ?? null });
     }
     return out;
