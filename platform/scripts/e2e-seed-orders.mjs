@@ -5,10 +5,10 @@
  *   POST /seed-order-masters → { client: { id, name }, product: { id, name }, box, artCard, email, p186, millA: { id, name }, millB }
  *        the masters a sales order needs: client Mehta Pharma Pvt Ltd (office in Ahmedabad), its product Paracetamol
  *        500 mg Carton (category Box, 300 GSM), paper type Art Card (allowed for Box), the order mode EMail (the
- *        standard one), the paper Art Card - 300 GSM - ITC 23 x 36, CMYK process inks (set as production.process_inks)
+ *        standard one), the paper Art Card - 300 GSM - ITC 23 x 36, CMYK process inks (in the master, not set as production.process_inks: the Job Card's MR asks its paper alone, as the current app's seed)
  *        and Pantone 186 C, the lamination Gloss Thermal and the pesting Side+Bottom, two paper suppliers (Mill One Papers, Mill Two Papers); made once, found again after
  *   POST /seed-job-card { sheets? } → { id, jobCardNo }
- *        a real Job Card through the order flow: an order of `sheets` (default 1000) → its SOB (front, no colours) → its
+ *        a real Job Card through the order flow: an order of `sheets` (default 1000) → its SOB (front CMYK) → its
  *        ArtWork approved by us (NVZ No, a design image) → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1:
  *        the card's paper sheets are `sheets`) → complete → the card, numbered JC-E2E-<n> as the current app's
  *
@@ -58,7 +58,9 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       return named(list, name) ?? await svc.items.create(ctx, { itemType: 'ink', name });
     };
     const [c, m, y, k] = [await ink('Process Cyan'), await ink('Process Magenta'), await ink('Process Yellow'), await ink('Process Black')];
-    await svc.settings.set(ctx, 'production.process_inks', { c: c.id, m: m.id, y: y.id, k: k.id });
+    // No process inks set (S5c): the seeded Job Card's MR asks its paper alone, as the current app's seeded Job Card
+    // (paper only; the forward-back ladder and the journeys decide that one line). The inks stay in the master
+    void [c, m, y, k];
     const p186 = await ink('Pantone 186 C');
     const mill = async (name, tag) => (await found(svc.suppliers, ctx, name)) ?? await svc.suppliers.create(ctx, {
       name, gstRegistrationType: 'unregistered', country: 'India', state: 'Gujarat', city: 'Ahmedabad', phone: '9876543210',
@@ -88,9 +90,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       const plantId = plants.rows[0].id;
       const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${cards + 1}` });
       const { sob } = await svc.flow.completeOrder(ctx, order.id);
-      // No printing colours (S5c): as the current app's seeded Job Card (paper only), so its MR asks the paper alone
-      // (the forward-back ladder decides that one line)
-      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: false, m: false, y: false, k: false, pantone: false }, pantoneInkIds: [] } });
+      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] } });
       await svc.flow.completeSob(ctx, sob.id);
       const aw = await svc.artworks.openOfSob(ctx, sob.id);
       await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
