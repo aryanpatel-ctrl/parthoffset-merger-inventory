@@ -58,7 +58,7 @@ modules' queries. Reports, the dashboard and notifications are read models on to
 | **Change documents** | Who changed which field, from what to what, when, why; per document, readable on its page | Change documents | Database log |
 | **Approval workflow** | Configurable approval steps per document type and condition (amount, plant); own-work rights | Flexible workflow | Workflow |
 | **Authorisation** | Permission plus organisation level (a role valid only for plant X) | Authorisation objects with org levels | Security roles, data security policies |
-| **Stock postings** | Every stock change is a posting with a movement type (receipt, issue to job, return, transfer, adjustment) into the stock ledger; balances are derived, never edited | Movement types, material documents | Inventory transactions |
+| **Stock postings** | Every stock change is a posting with a movement type (receipt, issue to job, return, transfer, adjustment) into the stock ledger; balances are derived, never edited; a lot is item × storage location × batch × stock type × special stock (free, or kept for a Job Card, a supplier or an order) | Movement types, material documents, special stock | Inventory transactions |
 | **Settings** | Per company and plant, with defaults | Customizing | Parameters |
 | **Extensibility (clean core)** | Per-company custom fields and extension points; a customer's need never forks the core code | Key-user extensibility, clean core | Extensions (no overlayering) |
 | **Units of measure** | Units and conversions per item (sheet / ream / kg) | Alternative units | Unit conversions |

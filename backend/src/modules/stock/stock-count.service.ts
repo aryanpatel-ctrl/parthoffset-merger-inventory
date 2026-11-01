@@ -115,7 +115,7 @@ export class StockCountService {
     const lots = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; quantity: string }>(sql`
       select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.quantity
       from stock_balances b join storage_locations l on l.id = b.storage_location_id join items i on i.id = b.item_id
-      where b.plant_id = ${count.plantId} and b.quantity > 0
+      where b.plant_id = ${count.plantId} and b.quantity > 0 and b.special_stock = ''
         ${count.locationIds.length ? sql`and b.storage_location_id in ${count.locationIds}` : sql``}
         ${count.itemTypes.length ? sql`and i.item_type in ${count.itemTypes}` : sql``}
       order by l.name, i.name, b.batch, b.stock_type`);
@@ -123,7 +123,7 @@ export class StockCountService {
     const busy = await ctx.tx.execute<{ number: string; status: string; n: number }>(sql`
       select d.number, d.status, count(*)::int as n
       from stock_count_lines cl join documents d on d.id = cl.count_id
-      join stock_balances b on b.storage_location_id = cl.storage_location_id and b.item_id = cl.item_id and b.batch = cl.batch and b.stock_type = cl.stock_type
+      join stock_balances b on b.storage_location_id = cl.storage_location_id and b.item_id = cl.item_id and b.batch = cl.batch and b.stock_type = cl.stock_type and b.special_stock = ''
       where d.status in ${COUNTING} and cl.count_id <> ${id} and b.plant_id = ${count.plantId} and b.quantity > 0
         ${count.locationIds.length ? sql`and b.storage_location_id in ${count.locationIds}` : sql``}
         ${count.itemTypes.length ? sql`and b.item_id in (select id from items where item_type in ${count.itemTypes})` : sql``}
@@ -142,7 +142,7 @@ export class StockCountService {
   /** The lot's quantity in the books now */
   private async bookNow(ctx: Ctx, l: { storageLocationId: string; itemId: string; batch: string; stockType: string }): Promise<number> {
     const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity }).from(stockBalances).where(and(
-      eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType),
+      eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
     )).limit(1);
     return lot ? Number(lot.quantity) : 0;
   }
@@ -269,7 +269,7 @@ export class StockCountService {
     const adjustment = h.adjustmentId ? await this.docs.get(ctx, h.adjustmentId) : null;
     const rows = await ctx.tx.select({ l: stockCountLines, itemName: items.name, uom: items.stockUom, storageLocation: storageLocations.name, now: stockBalances.quantity })
       .from(stockCountLines).innerJoin(items, eq(items.id, stockCountLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, stockCountLines.storageLocationId))
-      .leftJoin(stockBalances, and(eq(stockBalances.storageLocationId, stockCountLines.storageLocationId), eq(stockBalances.itemId, stockCountLines.itemId), eq(stockBalances.batch, stockCountLines.batch), eq(stockBalances.stockType, stockCountLines.stockType)))
+      .leftJoin(stockBalances, and(eq(stockBalances.storageLocationId, stockCountLines.storageLocationId), eq(stockBalances.itemId, stockCountLines.itemId), eq(stockBalances.batch, stockCountLines.batch), eq(stockBalances.stockType, stockCountLines.stockType), eq(stockBalances.specialStock, '')))
       .where(eq(stockCountLines.countId, id)).orderBy(asc(stockCountLines.lineNo));
     return {
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, title: h.title, countType: h.countType, countDate: h.countDate,

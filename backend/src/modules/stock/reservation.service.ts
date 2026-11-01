@@ -34,7 +34,7 @@ export class ReservationService {
       join companies c on c.id = b.company_id
       left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
       left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
-      where b.item_id in ${itemIds} and b.plant_id in ${plantIds} and b.stock_type = 'unrestricted' and l.kind in ${USABLE_KINDS}
+      where b.item_id in ${itemIds} and b.plant_id in ${plantIds} and b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${USABLE_KINDS}
         and (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))
       group by b.item_id, b.plant_id`);
     return new Map(res.rows.map((r) => [`${r.item_id}|${r.plant_id}`, Number(r.q)]));

@@ -34,7 +34,7 @@ export const materialDocuments = pgTable('material_documents', {
 ]);
 
 /**
- * One stock change of one lot: item × storage location × batch × stock type. Quantity in the item's stock unit,
+ * One stock change of one lot: item × storage location × batch × stock type × special stock (and its owner). Quantity in the item's stock unit,
  * + in / − out; value + / − at the lot's rate (moving average), so the lot's value is always the sum of its lines.
  */
 export const stockMovements = pgTable('stock_movements', {
@@ -51,6 +51,9 @@ export const stockMovements = pgTable('stock_movements', {
   batch: text('batch').notNull().default(''),
   // unrestricted / quality / blocked (SAP stock types)
   stockType: text('stock_type').notNull(),
+  // Special stock (domain/movement-types SPECIAL_STOCKS): '' free, or job / vendor / order with its owner's id (free: nil)
+  specialStock: text('special_stock').notNull().default(''),
+  specialRef: uuid('special_ref').notNull().default('00000000-0000-0000-0000-000000000000'),
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   value: numeric('value', { precision: 18, scale: 4 }).notNull(),
   // As entered: 5 Ream (the quantity above is 2500 Sheets)
@@ -68,7 +71,8 @@ export const stockMovements = pgTable('stock_movements', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   check('stock_movements_aged_from', sql`${t.agedFrom} is null or ${t.agedFrom} <= ${t.moment}`),
-  index('stock_movements_lot').on(t.tenantId, t.storageLocationId, t.itemId, t.batch, t.stockType, t.moment),
+  index('stock_movements_lot').on(t.tenantId, t.storageLocationId, t.itemId, t.batch, t.stockType, t.specialStock, t.specialRef, t.moment),
+  check('stock_movements_special', sql`(${t.specialStock} = '' and ${t.specialRef} = '00000000-0000-0000-0000-000000000000') or (${t.specialStock} in ('job', 'vendor', 'order') and ${t.specialRef} <> '00000000-0000-0000-0000-000000000000')`),
   index('stock_movements_item').on(t.tenantId, t.itemId, t.moment),
   index('stock_movements_doc').on(t.tenantId, t.materialDocId),
   uniqueIndex('stock_movements_one_reversal').on(t.reversalOf).where(sql`${t.reversalOf} is not null`),
@@ -85,13 +89,17 @@ export const stockBalances = pgTable('stock_balances', {
   itemId: uuid('item_id').notNull(),
   batch: text('batch').notNull().default(''),
   stockType: text('stock_type').notNull(),
+  // Special stock, as on the movements: part of the lot (a Job Card's paper is not the store's)
+  specialStock: text('special_stock').notNull().default(''),
+  specialRef: uuid('special_ref').notNull().default('00000000-0000-0000-0000-000000000000'),
   plantId: uuid('plant_id').notNull(),
   companyId: uuid('company_id').notNull(),
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull().default('0'),
   value: numeric('value', { precision: 18, scale: 4 }).notNull().default('0'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
-  primaryKey({ columns: [t.tenantId, t.storageLocationId, t.itemId, t.batch, t.stockType] }),
+  primaryKey({ columns: [t.tenantId, t.storageLocationId, t.itemId, t.batch, t.stockType, t.specialStock, t.specialRef] }),
+  check('stock_balances_special', sql`(${t.specialStock} = '' and ${t.specialRef} = '00000000-0000-0000-0000-000000000000') or (${t.specialStock} in ('job', 'vendor', 'order') and ${t.specialRef} <> '00000000-0000-0000-0000-000000000000')`),
   index('stock_balances_item').on(t.tenantId, t.itemId),
   index('stock_balances_plant').on(t.tenantId, t.plantId),
   check('stock_balances_not_negative', sql`${t.quantity} >= 0`),

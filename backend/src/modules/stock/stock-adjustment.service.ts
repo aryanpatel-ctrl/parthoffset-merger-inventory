@@ -87,7 +87,7 @@ export class StockAdjustmentService {
    */
   private async price(ctx: Ctx, companyId: string, l: { at: string; itemId: string; itemName: string; storageLocationId: string; where: string; batch: string; stockType: string; quantity: number; givenRate: number | null }) {
     const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity, value: stockBalances.value }).from(stockBalances).where(and(
-      eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType),
+      eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
     )).limit(1);
     const systemQty = lot ? Number(lot.quantity) : 0;
     if (l.quantity > 0 && systemQty <= 0 && l.givenRate === null) throw new DomainError(`${l.at}: ${l.where} has no ${l.itemName} to take a rate from: give the rate of the stock found`, 422);
@@ -295,7 +295,7 @@ export class StockAdjustmentService {
       const held = await this.returns.heldIn(ctx, l);
       if (!held.quantity) continue;
       const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity }).from(stockBalances).where(and(
-        eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType),
+        eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
       )).limit(1);
       const free = Math.max(0, roundTo(Number(lot?.quantity ?? 0) - held.quantity, 3));
       if (roundTo(-l.quantity - free, 3) > 0) {
@@ -327,7 +327,7 @@ export class StockAdjustmentService {
     for (const [i, m] of posted.movements.entries()) {
       const l = adj.lines[i];
       const [lot] = await ctx.tx.select({ quantity: stockBalances.quantity }).from(stockBalances).where(and(
-        eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType),
+        eq(stockBalances.storageLocationId, l.storageLocationId), eq(stockBalances.itemId, l.itemId), eq(stockBalances.batch, l.batch), eq(stockBalances.stockType, l.stockType), eq(stockBalances.specialStock, ''),
       )).limit(1);
       const after = Number(lot.quantity);
       await ctx.tx.update(stockAdjustmentLines).set({ postedValue: String(m.value), lotAfter: String(after), lotBefore: String(roundTo(after - m.quantity, 3)) }).where(eq(stockAdjustmentLines.id, l.id));

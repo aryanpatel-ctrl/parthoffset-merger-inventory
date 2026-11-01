@@ -12,7 +12,7 @@ import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { BatchRecord, BatchService } from './batch.service';
 import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
-import { movementTypeOf, StockType, stockTypeOf } from './domain/movement-types';
+import { movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { openPeriodFrom, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
@@ -38,6 +38,12 @@ export interface PostingLine {
   toStorageLocationId?: string;
   toStockType?: string;
   toBatch?: string;
+  /** Special stock (domain/movement-types SPECIAL_STOCKS): the lot is kept for its owner (job: a Job Card …); none: free */
+  specialStock?: string;
+  specialRef?: string;
+  /** A transfer into another owner's stock (free paper issued to a Job Card's work in process); none: the same as from */
+  toSpecialStock?: string;
+  toSpecialRef?: string;
   /** A receipt's or opening stock's batch expiry date (a new batch takes it; a batch that has one must have the same) */
   expiryDate?: string | null;
 }
@@ -51,7 +57,7 @@ export interface PostingInput {
   reason?: string;
 }
 
-interface Lot { storageLocationId: string; itemId: string; batch: string; stockType: StockType }
+interface Lot { storageLocationId: string; itemId: string; batch: string; stockType: StockType; specialStock: SpecialStock; specialRef: string }
 interface Leg {
   at: string; itemName: string; lot: Lot; plantId: string; usable: boolean; quantity: number; value: number | null; entryQuantity: number; entryUom: string; movementType: string;
   reversalOf?: string; pairWith?: number; rateForEmptyLot?: number; expiryDate?: string | null;
@@ -59,7 +65,8 @@ interface Leg {
   agedFrom?: Date | null;
 }
 
-const isUsable = (kind: string, stockType: string) => stockType === 'unrestricted' && USABLE_KINDS.includes(kind);
+/** Usable stock: unrestricted, free (no owner's special stock), in a usable kind of location */
+const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && USABLE_KINDS.includes(kind);
 const olderOf = (a: Date | null, b: Date | null) => (a && b ? (a <= b ? a : b) : a ?? b);
 /**
  * The age an in leg keeps: `since`, the age its stock brings; nothing (null) when it goes into its own batch and that
@@ -70,7 +77,9 @@ const keptAge = (since: Date | null, batchSince: Date | null, sameBatch: boolean
   if (sameBatch && batchSince && since && batchSince.getTime() === since.getTime()) return null;
   return since ?? moment;
 };
-const lotKey = (l: Lot) => `${l.storageLocationId}|${l.itemId}|${l.batch}|${l.stockType}`;
+const lotKey = (l: Lot) => `${l.storageLocationId}|${l.itemId}|${l.batch}|${l.stockType}|${l.specialStock}|${l.specialRef}`;
+/** How a lot reads in a message: its location, batch, stock type and owner */
+const lotWords = (name: string, l: Lot) => `${name}${l.batch ? `, batch ${l.batch}` : ''}${l.stockType !== 'unrestricted' ? ` (${l.stockType})` : ''}${l.specialStock ? ` (${l.specialStock} stock)` : ''}`;
 const MONEY = 4;
 const lotBatch = alias(stockBatches, 'lot_batch');
 const lotBatchRoot = alias(stockBatches, 'lot_batch_root');
@@ -131,7 +140,7 @@ export class StockLedgerService {
       const from = await this.location(ctx, line.storageLocationId, at);
       companyId = companyId ?? from.companyId;
       if (from.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
-      const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType) };
+      const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType), ...specialOf(line.specialStock, line.specialRef) };
       const expiryDate = line.expiryDate ? checkDate(line.expiryDate, `${at}: the expiry date`) : null;
       if (expiryDate && !(mt.direction === 'in' && mt.needsRate)) throw new DomainError(`${at}: an expiry date comes with a receipt or opening stock`, 422);
       if (expiryDate && !lot.batch) throw new DomainError(`${at}: an expiry date belongs to a batch: give the batch`, 422);
@@ -143,18 +152,21 @@ export class StockLedgerService {
 
       if (mt.direction === 'in') {
         if (mt.needsRate && rate === undefined) throw new DomainError(`${at}: a ${mt.label.toLowerCase()} needs its rate`, 422);
-        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot.stockType), quantity: qty, value: mt.needsRate ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty, expiryDate });
+        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: qty, value: mt.needsRate ? roundTo(line.quantity * (rate as number), MONEY) : null, rateForEmptyLot: rate === undefined ? undefined : (rate * line.quantity) / qty, expiryDate });
       } else if (mt.direction === 'out') {
-        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot.stockType), quantity: -qty, value: null, entryQuantity: -line.quantity });
+        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: -qty, value: null, entryQuantity: -line.quantity });
       } else {
         const to = line.toStorageLocationId ? await this.location(ctx, line.toStorageLocationId, at) : from;
         if (to.companyId !== companyId) throw new DomainError(`${at}: stock moves between companies by a sale and a purchase, not a transfer`, 422);
-        const target: Lot = { storageLocationId: to.id, itemId: item.id, batch: line.toBatch === undefined ? lot.batch : line.toBatch.trim(), stockType: stockTypeOf(line.toStockType ?? lot.stockType) };
-        if (lotKey(target) === lotKey(lot)) throw new DomainError(`${at}: a transfer needs another storage location, stock type or batch`, 422);
+        const target: Lot = {
+          storageLocationId: to.id, itemId: item.id, batch: line.toBatch === undefined ? lot.batch : line.toBatch.trim(), stockType: stockTypeOf(line.toStockType ?? lot.stockType),
+          ...(line.toSpecialStock === undefined ? { specialStock: lot.specialStock, specialRef: lot.specialRef } : specialOf(line.toSpecialStock, line.toSpecialRef)),
+        };
+        if (lotKey(target) === lotKey(lot)) throw new DomainError(`${at}: a transfer needs another storage location, stock type, batch or owner`, 422);
         if (options.actor) assertCan(options.actor, 'stock_post', { companyId: to.companyId, plantId: to.plantId }, 'post stock');
         plantsUsed.add(to.plantId);
-        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot.stockType), quantity: -qty, value: null, entryQuantity: -line.quantity });
-        legs.push({ ...base, lot: target, plantId: to.plantId, usable: isUsable(to.kind, target.stockType), quantity: qty, value: null, pairWith: legs.length - 1 });
+        legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: -qty, value: null, entryQuantity: -line.quantity });
+        legs.push({ ...base, lot: target, plantId: to.plantId, usable: isUsable(to.kind, target), quantity: qty, value: null, pairWith: legs.length - 1 });
       }
     }
 
@@ -187,8 +199,8 @@ export class StockLedgerService {
       if (options.actor) assertCan(options.actor, 'stock_post', { companyId: doc.companyId, plantId: m.plantId }, 'post stock');
       return {
         at: `Line ${m.lineNo}`, itemName: '',
-        lot: { storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType as StockType },
-        plantId: m.plantId, usable: isUsable(kinds.get(m.storageLocationId) as string, m.stockType), quantity: -m.quantity, value: -m.value, entryQuantity: -m.entryQuantity, entryUom: m.entryUom, movementType: m.movementType, reversalOf: m.id,
+        lot: { storageLocationId: m.storageLocationId, itemId: m.itemId, batch: m.batch, stockType: m.stockType as StockType, specialStock: m.specialStock as SpecialStock, specialRef: m.specialRef },
+        plantId: m.plantId, usable: isUsable(kinds.get(m.storageLocationId) as string, { stockType: m.stockType, specialStock: m.specialStock }), quantity: -m.quantity, value: -m.value, entryQuantity: -m.entryQuantity, entryUom: m.entryUom, movementType: m.movementType, reversalOf: m.id,
       };
     };
     const legs: Leg[] = [];
@@ -259,12 +271,13 @@ export class StockLedgerService {
     for (const key of [...lots.keys()].sort()) {
       const { lot, plantId } = lots.get(key) as Leg;
       await ctx.tx.execute(sql`
-        insert into stock_balances (tenant_id, storage_location_id, item_id, batch, stock_type, plant_id, company_id)
-        values (${ctx.tenantId}, ${lot.storageLocationId}, ${lot.itemId}, ${lot.batch}, ${lot.stockType}, ${plantId}, ${w.companyId})
+        insert into stock_balances (tenant_id, storage_location_id, item_id, batch, stock_type, special_stock, special_ref, plant_id, company_id)
+        values (${ctx.tenantId}, ${lot.storageLocationId}, ${lot.itemId}, ${lot.batch}, ${lot.stockType}, ${lot.specialStock}, ${lot.specialRef}, ${plantId}, ${w.companyId})
         on conflict do nothing`);
       const res = await ctx.tx.execute<{ quantity: string; value: string }>(sql`
         select quantity, value from stock_balances
         where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
+          and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef}
         for update`);
       balance.set(key, { quantity: Number(res.rows[0].quantity), value: Number(res.rows[0].value) });
     }
@@ -314,7 +327,8 @@ export class StockLedgerService {
     });
     await ctx.tx.insert(stockMovements).values(w.legs.map((leg, i) => ({
       tenantId: ctx.tenantId, materialDocId: id, lineNo: i + 1, movementType: leg.movementType, itemId: leg.lot.itemId, storageLocationId: leg.lot.storageLocationId,
-      plantId: leg.plantId, companyId: w.companyId, batch: leg.lot.batch, stockType: leg.lot.stockType, quantity: String(leg.quantity), value: String(leg.value),
+      plantId: leg.plantId, companyId: w.companyId, batch: leg.lot.batch, stockType: leg.lot.stockType, specialStock: leg.lot.specialStock, specialRef: leg.lot.specialRef,
+      quantity: String(leg.quantity), value: String(leg.value),
       entryQuantity: String(leg.entryQuantity), entryUom: leg.entryUom, moment: w.moment, reversalOf: leg.reversalOf ?? null, expiryDate: recordOf(leg.lot)?.state.expiryDate ?? null,
       agedFrom: leg.agedFrom ?? null,
     })));
@@ -322,6 +336,7 @@ export class StockLedgerService {
       const { lot } = lots.get(key) as Leg;
       await ctx.tx.update(stockBalances).set({ quantity: String(b.quantity), value: String(b.value), updatedAt: new Date() }).where(and(
         eq(stockBalances.storageLocationId, lot.storageLocationId), eq(stockBalances.itemId, lot.itemId), eq(stockBalances.batch, lot.batch), eq(stockBalances.stockType, lot.stockType),
+        eq(stockBalances.specialStock, lot.specialStock), eq(stockBalances.specialRef, lot.specialRef),
       ));
     }
     return { ...(await this.get(ctx, id)), number: registered.label };
@@ -381,7 +396,8 @@ export class StockLedgerService {
                (m.quantity > 0 and exists (select 1 from stock_movements r where r.reversal_of = m.id and ${upTo('r')})) as reversed,
                sum(m.quantity) over w as bal, row_number() over w as rn
         from stock_movements m
-        where m.storage_location_id = ${lot.storageLocationId} and m.item_id = ${lot.itemId} and m.batch = ${lot.batch} and m.stock_type = ${lot.stockType} and ${upTo('m')}
+        where m.storage_location_id = ${lot.storageLocationId} and m.item_id = ${lot.itemId} and m.batch = ${lot.batch} and m.stock_type = ${lot.stockType}
+          and m.special_stock = ${lot.specialStock} and m.special_ref = ${lot.specialRef} and ${upTo('m')}
         window w as (order by m.moment, m.created_at, m.material_doc_id, m.line_no)
       ),
       emptied as (select coalesce(max(rn) filter (where bal <= 0), 0) as rn from mv),
@@ -412,13 +428,14 @@ export class StockLedgerService {
         select moment, quantity, sum(quantity) over (order by moment, created_at, material_doc_id, line_no) as running
         from stock_movements
         where storage_location_id = ${lot.storageLocationId} and item_id = ${lot.itemId} and batch = ${lot.batch} and stock_type = ${lot.stockType}
+          and special_stock = ${lot.specialStock} and special_ref = ${lot.specialRef}
       ) ledger`);
     const atMoment = Number(res.rows[0].at_moment) + pending;
     const minLater = res.rows[0].min_later === null ? null : Number(res.rows[0].min_later) + pending;
     if (roundTo(atMoment + leg.quantity, 3) < 0 || (minLater !== null && roundTo(minLater + leg.quantity, 3) < 0)) {
       const [item] = await ctx.tx.select({ name: items.name, uom: items.stockUom }).from(items).where(eq(items.id, lot.itemId));
       const [loc] = await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, lot.storageLocationId));
-      const where = `${loc.name}${lot.batch ? `, batch ${lot.batch}` : ''}${lot.stockType !== 'unrestricted' ? ` (${lot.stockType})` : ''}`;
+      const where = lotWords(loc.name, lot);
       if (roundTo(atMoment + leg.quantity, 3) < 0) {
         throw new DomainError(`Not enough stock of ${item.name} in ${where}: ${Math.max(0, roundTo(atMoment, 3))} ${item.uom} there, ${-leg.quantity} needed`, 409);
       }
@@ -436,7 +453,7 @@ export class StockLedgerService {
       reversalOf: head.reversalOf, referenceDocId: head.referenceDocId,
       movements: lines.map((m) => ({
         id: m.id, lineNo: m.lineNo, movementType: m.movementType, itemId: m.itemId, storageLocationId: m.storageLocationId, plantId: m.plantId,
-        batch: m.batch, stockType: m.stockType, quantity: Number(m.quantity), value: Number(m.value), entryQuantity: Number(m.entryQuantity), entryUom: m.entryUom,
+        batch: m.batch, stockType: m.stockType, specialStock: m.specialStock, specialRef: m.specialRef, quantity: Number(m.quantity), value: Number(m.value), entryQuantity: Number(m.entryQuantity), entryUom: m.entryUom,
         expiryDate: m.expiryDate, agedFrom: m.agedFrom,
       })),
     };
@@ -446,14 +463,14 @@ export class StockLedgerService {
    * What is in stock: per lot, with item and location, its value and rate, its batch's expiry date and status and
    * whether it is expired today (filtered to what the caller may see)
    */
-  async balances(ctx: Ctx, filter: { itemId?: string; itemIds?: string[]; plantId?: string; storageLocationId?: string; stockType?: string; scopes?: 'all' | { companyIds: string[]; plantIds: string[] } } = {}) {
+  async balances(ctx: Ctx, filter: { itemId?: string; itemIds?: string[]; plantId?: string; storageLocationId?: string; stockType?: string; freeOnly?: boolean; scopes?: 'all' | { companyIds: string[]; plantIds: string[] } } = {}) {
     const scope = filter.scopes && filter.scopes !== 'all' ? filter.scopes : null;
     if (scope && !scope.companyIds.length && !scope.plantIds.length) return [];
     if (filter.itemIds && !filter.itemIds.length) return [];
     const rows = await ctx.tx.select({
       itemId: stockBalances.itemId, itemCode: items.code, itemName: items.name, uom: items.stockUom, storageLocationId: stockBalances.storageLocationId,
       location: storageLocations.name, plantId: stockBalances.plantId, companyId: stockBalances.companyId, batch: stockBalances.batch, stockType: stockBalances.stockType,
-      quantity: stockBalances.quantity, value: stockBalances.value, expiryDate: lotBatchRoot.expiryDate, batchStatus: lotBatchRoot.status,
+      specialStock: stockBalances.specialStock, specialRef: stockBalances.specialRef, quantity: stockBalances.quantity, value: stockBalances.value, expiryDate: lotBatchRoot.expiryDate, batchStatus: lotBatchRoot.status,
       expired: sql<boolean>`coalesce(${lotBatchRoot.expiryDate} < (now() at time zone ${companies.timeZone})::date, false)`,
     }).from(stockBalances)
       .innerJoin(items, eq(items.id, stockBalances.itemId))
@@ -468,9 +485,10 @@ export class StockLedgerService {
         filter.plantId ? eq(stockBalances.plantId, filter.plantId) : undefined,
         filter.storageLocationId ? eq(stockBalances.storageLocationId, filter.storageLocationId) : undefined,
         filter.stockType ? eq(stockBalances.stockType, stockTypeOf(filter.stockType)) : undefined,
+        filter.freeOnly ? eq(stockBalances.specialStock, '') : undefined,
         scope ? sql`(${scope.companyIds.length ? sql`${stockBalances.companyId} in ${scope.companyIds}` : sql`false`} or ${scope.plantIds.length ? sql`${stockBalances.plantId} in ${scope.plantIds}` : sql`false`})` : undefined,
       ))
-      .orderBy(asc(items.name), asc(storageLocations.name), asc(stockBalances.batch));
+      .orderBy(asc(items.name), asc(storageLocations.name), asc(stockBalances.batch), asc(stockBalances.specialStock), asc(stockBalances.specialRef));
     return rows.map((r) => {
       const quantity = Number(r.quantity);
       const value = Number(r.value);
@@ -480,9 +498,9 @@ export class StockLedgerService {
 
   /** An item's movements, oldest first, with the lot's running balance after each */
   async ledger(ctx: Ctx, filter: { itemId: string; storageLocationId?: string }) {
-    const res = await ctx.tx.execute<{ number: string; posting_date: string; movement_type: string; storage_location_id: string; plant_id: string; company_id: string; batch: string; stock_type: string; quantity: string; value: string; balance: string }>(sql`
-      select d.number, md.posting_date, m.movement_type, m.storage_location_id, m.plant_id, m.company_id, m.batch, m.stock_type, m.quantity, m.value,
-             sum(m.quantity) over (partition by m.storage_location_id, m.batch, m.stock_type order by m.moment, m.created_at, m.material_doc_id, m.line_no) as balance
+    const res = await ctx.tx.execute<{ number: string; posting_date: string; movement_type: string; storage_location_id: string; plant_id: string; company_id: string; batch: string; stock_type: string; special_stock: string; special_ref: string; quantity: string; value: string; balance: string }>(sql`
+      select d.number, md.posting_date, m.movement_type, m.storage_location_id, m.plant_id, m.company_id, m.batch, m.stock_type, m.special_stock, m.special_ref, m.quantity, m.value,
+             sum(m.quantity) over (partition by m.storage_location_id, m.batch, m.stock_type, m.special_stock, m.special_ref order by m.moment, m.created_at, m.material_doc_id, m.line_no) as balance
       from stock_movements m
       join material_documents md on md.id = m.material_doc_id
       join documents d on d.id = m.material_doc_id
@@ -490,19 +508,20 @@ export class StockLedgerService {
       order by m.moment, m.created_at, m.material_doc_id, m.line_no`);
     return res.rows.map((r) => ({
       number: r.number, postingDate: r.posting_date, movementType: r.movement_type, storageLocationId: r.storage_location_id, plantId: r.plant_id, companyId: r.company_id,
-      batch: r.batch, stockType: r.stock_type,
+      batch: r.batch, stockType: r.stock_type, specialStock: r.special_stock, specialRef: r.special_ref,
       quantity: Number(r.quantity), value: Number(r.value), balance: Number(r.balance),
     }));
   }
 
   /** Lots whose balance is not the sum of their movements (should always be none) */
   async reconcile(ctx: Ctx) {
-    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; balance_qty: string; ledger_qty: string; balance_value: string; ledger_value: string }>(sql`
-      select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.quantity as balance_qty, coalesce(sum(m.quantity), 0) as ledger_qty,
+    const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; special_stock: string; special_ref: string; balance_qty: string; ledger_qty: string; balance_value: string; ledger_value: string }>(sql`
+      select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.special_stock, b.special_ref, b.quantity as balance_qty, coalesce(sum(m.quantity), 0) as ledger_qty,
              b.value as balance_value, coalesce(sum(m.value), 0) as ledger_value
       from stock_balances b
       left join stock_movements m on m.storage_location_id = b.storage_location_id and m.item_id = b.item_id and m.batch = b.batch and m.stock_type = b.stock_type
-      group by b.storage_location_id, b.item_id, b.batch, b.stock_type, b.quantity, b.value
+        and m.special_stock = b.special_stock and m.special_ref = b.special_ref
+      group by b.storage_location_id, b.item_id, b.batch, b.stock_type, b.special_stock, b.special_ref, b.quantity, b.value
       having b.quantity <> coalesce(sum(m.quantity), 0) or abs(b.value - coalesce(sum(m.value), 0)) > 0.0001`);
     return res.rows;
   }

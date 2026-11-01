@@ -51,9 +51,10 @@ export const stockChecks: Check[] = [
   {
     name: 'stock: the ledger gives the balances, every line aged from its receipt',
     run: async (c) => {
-      const rows = await c.q(`select b.item_id, b.storage_location_id, b.batch, b.stock_type, b.quantity, coalesce(sum(m.quantity), 0) as moved
+      const rows = await c.q(`select b.item_id, b.storage_location_id, b.batch, b.stock_type, b.special_stock, b.special_ref, b.quantity, coalesce(sum(m.quantity), 0) as moved
         from stock_balances b left join stock_movements m on m.item_id = b.item_id and m.storage_location_id = b.storage_location_id and m.batch = b.batch and m.stock_type = b.stock_type
-        group by 1, 2, 3, 4, 5`);
+          and m.special_stock = b.special_stock and m.special_ref = b.special_ref
+        group by 1, 2, 3, 4, 5, 6, 7`);
       for (const r of rows) { c.compared(); if (!close(num(r.quantity), num(r.moved), 3)) c.diff(`Lot ${r.item_id} ${r.batch}: balance against its movements`, num(r.moved), num(r.quantity)); }
       const lots = openingLots(c.move);
       const aged = new Map((await c.q(`select item_id, storage_location_id, batch, stock_type, coalesce(aged_from, moment) as since from stock_movements where movement_type = 'opening'`))

@@ -70,7 +70,7 @@ export class BatchQualityService {
       const lots = await ctx.tx.execute<{ storage_location_id: string; plant_id: string; batch: string; quantity: string }>(sql`
         select b.storage_location_id, b.plant_id, b.batch, b.quantity from stock_balances b
         join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
-        where b.company_id = ${plant.companyId} and b.item_id = ${item.id} and b.stock_type = 'unrestricted' and b.quantity > 0 and coalesce(sb.parent_id, sb.id) = ${rec.id}
+        where b.company_id = ${plant.companyId} and b.item_id = ${item.id} and b.stock_type = 'unrestricted' and b.special_stock = '' and b.quantity > 0 and coalesce(sb.parent_id, sb.id) = ${rec.id}
         order by b.plant_id, b.storage_location_id, b.batch`);
       for (const plantId of new Set(lots.rows.map((l) => l.plant_id))) assertCan(actor, QC, { companyId: plant.companyId, plantId }, `block the stock of batch ${rec.batch} at every plant that has it`);
       if (lots.rows.length) {

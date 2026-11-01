@@ -113,8 +113,8 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
   /** How many stock lots differ from the sum of their movements (quantity, or value to the paisa) */
   private async stockDrift(ctx: Ctx): Promise<number> {
     const res = await ctx.tx.execute<{ n: string }>(sql`
-      with m as (select storage_location_id, item_id, batch, stock_type, sum(quantity) q, sum(value) v from stock_movements group by 1, 2, 3, 4)
-      select count(*) as n from stock_balances b full join m using (storage_location_id, item_id, batch, stock_type)
+      with m as (select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, sum(quantity) q, sum(value) v from stock_movements group by 1, 2, 3, 4, 5, 6)
+      select count(*) as n from stock_balances b full join m using (storage_location_id, item_id, batch, stock_type, special_stock, special_ref)
       where coalesce(b.quantity, 0) <> coalesce(m.q, 0) or abs(coalesce(b.value, 0) - coalesce(m.v, 0)) >= 0.01`);
     return Number(res.rows[0]?.n ?? 0);
   }

@@ -128,7 +128,7 @@ const stockStep: Step = {
     b.rows(stockMovements, movementRows);
     b.rows(stockBalances, [...balances.values()].map(({ lot, quantity, value }) => ({
       tenantId: m.tenantId, storageLocationId: lot.locationId, itemId: lot.itemId, batch: lot.batch, stockType: lot.stockType, plantId: m.plantId, companyId: m.companyId, quantity: dec(quantity, 3), value: dec(value, 4), updatedAt: moment,
-    })), [stockBalances.tenantId, stockBalances.storageLocationId, stockBalances.itemId, stockBalances.batch, stockBalances.stockType]);
+    })), [stockBalances.tenantId, stockBalances.storageLocationId, stockBalances.itemId, stockBalances.batch, stockBalances.stockType, stockBalances.specialStock, stockBalances.specialRef]);
     // Batches with an expiry date: one per company, item and batch (rule stock.batches)
     const batches = new Map<string, { itemId: string; batch: string; expiryDate: string }>();
     for (const d of docs) for (const lot of d.lots) {

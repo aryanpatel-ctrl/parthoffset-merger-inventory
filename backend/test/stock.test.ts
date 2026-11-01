@@ -3,6 +3,7 @@
  * back-dated posting), transfers between locations and stock types, reversals, double posts, two people at once,
  * rights by plant, and the balances always equal to their movements.
  */
+import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
@@ -12,10 +13,12 @@ import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
 import { Ctx, DbService } from '../src/db/db.service';
 import { SettingsService } from '../src/core/settings/settings.service';
+import { NIL_REF } from '../src/modules/stock/domain/movement-types';
 import { openPeriodFrom } from '../src/modules/stock/domain/posting-date';
 import { localToday } from '../src/common/local-dates';
 import { OPEN_MONTHS_BACK, PostingInput, StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
+import { ReservationService } from '../src/modules/stock/reservation.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -153,7 +156,7 @@ describe('transfers, quality stock, reversals', () => {
     expect(await qtyOf({ batch: 'GRN-1' })).toEqual({ quantity: 500, value: 5000, rate: 10 });
     await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, batch: 'GRN-1', quantity: 200, toStorageLocationId: t.vapiStore }] });
     expect(await qtyOf({ storageLocationId: t.vapiStore, batch: 'GRN-1' })).toEqual({ quantity: 200, value: 2000, rate: 10 });
-    expect(await refusal(post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, batch: 'GRN-1', quantity: 1 }] }))).toBe('Line 1: a transfer needs another storage location, stock type or batch');
+    expect(await refusal(post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, batch: 'GRN-1', quantity: 1 }] }))).toBe('Line 1: a transfer needs another storage location, stock type, batch or owner');
   });
 
   test('a reversal books the exact opposite at the posted values, once; refused when the stock was used since', async () => {
@@ -218,5 +221,43 @@ describe('safety', () => {
     expect([refused.status, refused.body.message]).toEqual([403, 'You do not have the right to post stock for this company / plant (stock_post)']);
     const seen = (await asRavi(`/balances?itemId=${t.paper}`)).body.data;
     expect(seen.map((r: { location: string; quantity: number }) => [r.location, r.quantity])).toEqual([['Main store', 10]]);
+  });
+});
+
+describe('special stock (a Job Card\'s work in process)', () => {
+  test('free paper moved into a job\'s stock is its own lot, never usable for others; used up by the job, put back by reversal', async () => {
+    const job = randomUUID();
+    const wip = await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'WIP', name: 'Production floor', kind: 'production' }));
+    await opening(1000, 5);
+    // Issued to the job's work in process: a transfer from the free store lot into the job's own lot on the floor
+    const moved = await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 400, toStorageLocationId: wip.id, toSpecialStock: 'job', toSpecialRef: job }] });
+    const lots = async (freeOnly = false) => (await inT((ctx) => ledger.balances(ctx, { itemId: t.paper, freeOnly })))
+      .map((l) => [l.storageLocationId === wip.id ? 'floor' : 'store', l.specialStock, l.specialRef, l.quantity, l.value]);
+    expect(await lots()).toEqual([['store', '', NIL_REF, 600, 3000], ['floor', 'job', job, 400, 2000]]);
+    expect(await lots(true)).toEqual([['store', '', NIL_REF, 600, 3000]]);
+    // The floor is a usable kind of location, but the job's paper is not usable stock: MRs reserve only the free 600
+    expect(await inT((ctx) => app.get(ReservationService).usableOnHand(ctx, t.paper, t.ahd))).toBe(600);
+    // Nobody takes it as free stock from the floor
+    expect(await refusal(issue(10, { storageLocationId: wip.id }))).toMatch(/^Not enough stock of .+ in Production floor: 0 \S+ there, 10 needed$/);
+    // The job uses 300 of it, at its rate; more than it has is refused, said as the job's stock
+    const used = await post({ lines: [{ movementType: 'issue', itemId: t.paper, storageLocationId: wip.id, quantity: 300, specialStock: 'job', specialRef: job }] });
+    expect(used.movements.map((m) => [m.specialStock, m.specialRef, m.quantity, m.value])).toEqual([['job', job, -300, -1500]]);
+    expect(await refusal(post({ lines: [{ movementType: 'issue', itemId: t.paper, storageLocationId: wip.id, quantity: 200, specialStock: 'job', specialRef: job }] })))
+      .toMatch(/^Not enough stock of .+ in Production floor \(job stock\): 100 \S+ there, 200 needed$/);
+    // The transfer is not reversed while the job has used its paper; the use first, then the transfer: all back in the store
+    expect(await refusal(inT((ctx) => ledger.reverse(ctx, moved.id, 'issued by mistake')))).toMatch(/^Not enough stock of .+ in Production floor \(job stock\)/);
+    await inT((ctx) => ledger.reverse(ctx, used.id, 'not used after all'));
+    await inT((ctx) => ledger.reverse(ctx, moved.id, 'issued by mistake'));
+    expect(await lots()).toEqual([['store', '', NIL_REF, 1000, 5000]]);
+    expect(await inT((ctx) => ledger.reconcile(ctx))).toEqual([]);
+  });
+
+  test('special stock names its owner; free stock names none; only job, vendor and order', async () => {
+    await opening(100, 5);
+    const line = (extra: Partial<PostingInput['lines'][0]>) => post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 1, toStorageLocationId: t.quarantine, ...extra }] });
+    expect(await refusal(line({ toSpecialStock: 'job' }))).toBe('job stock names its owner (the Job Card)');
+    expect(await refusal(line({ toSpecialStock: 'vendor', toSpecialRef: NIL_REF }))).toBe('vendor stock names its owner (the supplier)');
+    expect(await refusal(line({ toSpecialStock: 'consignment', toSpecialRef: randomUUID() }))).toBe('Special stock is one of: job, vendor, order (or none: free stock), not "consignment"');
+    expect(await refusal(line({ specialRef: randomUUID() }))).toBe('Free stock names no owner');
   });
 });

@@ -26,7 +26,8 @@ export class StockViewService {
   /** The lots with stock (quality-inspection stock too when asked), with each item's reservation shared over them */
   async lots(ctx: Ctx, scope: Scope, f: { itemIds?: string[]; storageLocationId?: string; includeQc?: boolean } = {}) {
     if (f.itemIds && !f.itemIds.length) return { lots: [] as ViewLot[], allocations: new Map<string, { reserved: number; free: number; holders: Holder[] }>() };
-    const rows = await this.ledger.balances(ctx, { itemIds: f.itemIds, storageLocationId: f.storageLocationId, scopes: scope });
+    // The current screens know free stock only: a job's, a supplier's or an order's special stock is not theirs to show
+    const rows = await this.ledger.balances(ctx, { itemIds: f.itemIds, storageLocationId: f.storageLocationId, scopes: scope, freeOnly: true });
     const itemIds = uniq(rows.map((r) => r.itemId));
     const locIds = uniq(rows.map((r) => r.storageLocationId));
     if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map() };
@@ -76,7 +77,7 @@ export class StockViewService {
     const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; first_in: string | null; last_in: string | null; last_out: string | null; last_at: string | null }>(sql`
       select storage_location_id, item_id, batch, stock_type, min(moment) filter (where quantity > 0) as first_in, max(moment) filter (where quantity > 0) as last_in,
              max(moment) filter (where quantity < 0) as last_out, max(created_at) as last_at
-      from stock_movements where item_id in ${itemIds} group by storage_location_id, item_id, batch, stock_type`);
+      from stock_movements where item_id in ${itemIds} and special_stock = '' group by storage_location_id, item_id, batch, stock_type`);
     for (const r of res.rows) {
       out.set(lotIdOf({ storageLocationId: r.storage_location_id, itemId: r.item_id, batch: r.batch, stockType: r.stock_type }), { firstIn: d(r.first_in), lastIn: d(r.last_in), lastOut: d(r.last_out), lastAt: d(r.last_at) });
     }
@@ -88,7 +89,7 @@ export class StockViewService {
     const text = typeof id === 'string' ? id.trim().toLowerCase() : '';
     if (!/^[0-9a-f]{24}$/.test(text)) return null;
     const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string }>(sql`
-      select storage_location_id, item_id, batch, stock_type from stock_balances where ${lotIdSql()} = ${text} limit 1`);
+      select storage_location_id, item_id, batch, stock_type from stock_balances where special_stock = '' and ${lotIdSql()} = ${text} limit 1`);
     const r = res.rows[0];
     return r ? { storageLocationId: r.storage_location_id, itemId: r.item_id, batch: r.batch, stockType: r.stock_type } : null;
   }
@@ -98,8 +99,8 @@ export class StockViewService {
     const where = inScope(scope, sql`b.company_id`, sql`b.plant_id`);
     const res = await ctx.tx.execute<{ item_id: string }>(sql`
       select distinct b.item_id from stock_balances b
-      where b.quantity = 0 ${where ? sql`and ${where}` : sql``}
-        and not exists (select 1 from stock_balances c where c.item_id = b.item_id and c.quantity > 0 ${inScope(scope, sql`c.company_id`, sql`c.plant_id`) ? sql`and ${inScope(scope, sql`c.company_id`, sql`c.plant_id`)}` : sql``})
+      where b.quantity = 0 and b.special_stock = '' ${where ? sql`and ${where}` : sql``}
+        and not exists (select 1 from stock_balances c where c.item_id = b.item_id and c.special_stock = '' and c.quantity > 0 ${inScope(scope, sql`c.company_id`, sql`c.plant_id`) ? sql`and ${inScope(scope, sql`c.company_id`, sql`c.plant_id`)}` : sql``})
         ${itemType ? sql`and b.item_id in (select i.id from items i where i.item_type = ${itemType})` : sql``}`);
     return res.rows.map((r) => r.item_id);
   }
@@ -144,7 +145,7 @@ export class StockViewService {
              rd.id as ref_id, rd.doc_type as ref_type, rd.number as ref_number,
              exists (select 1 from material_documents r where r.reversal_of = md.id) as reversed,
              p.stock_type as pair_stock_type, pl.kind as pair_kind,
-             sum(m.quantity) over (partition by m.storage_location_id, m.batch, m.stock_type order by m.moment, m.created_at, m.material_doc_id, m.line_no) as balance
+             sum(m.quantity) over (partition by m.storage_location_id, m.batch, m.stock_type, m.special_stock, m.special_ref order by m.moment, m.created_at, m.material_doc_id, m.line_no) as balance
       from stock_movements m
       join material_documents md on md.id = m.material_doc_id
       join documents d on d.id = md.id
@@ -157,7 +158,7 @@ export class StockViewService {
         order by abs(x.line_no - m.line_no) limit 1
       ) p on true
       left join storage_locations pl on pl.id = p.storage_location_id
-      where m.item_id = ${itemId}
+      where m.item_id = ${itemId} and m.special_stock = ''
       order by m.moment desc, m.created_at desc, m.material_doc_id desc, m.line_no desc
       limit ${limit}`);
     return res.rows;
@@ -172,7 +173,7 @@ export class StockViewService {
                (select x.batch from stock_movements x where x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.quantity < 0 order by abs(x.line_no - m.line_no) limit 1) as source_batch
         from stock_movements m join material_documents md on md.id = m.material_doc_id join documents d on d.id = md.id
         left join documents rd on rd.id = md.reference_doc_id
-        where m.storage_location_id = ${l.storageLocationId} and m.item_id = ${l.itemId} and m.batch = ${l.batch} and m.stock_type = ${l.stockType} and m.quantity > 0
+        where m.storage_location_id = ${l.storageLocationId} and m.item_id = ${l.itemId} and m.batch = ${l.batch} and m.stock_type = ${l.stockType} and m.special_stock = '' and m.quantity > 0
         order by m.moment desc, m.created_at desc limit 1`);
       if (res.rows[0]) out.set(lotIdOf(l), res.rows[0]);
     }

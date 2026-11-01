@@ -29,7 +29,8 @@ export type StockReportQuery = {
 const GROUP_BY = ['itemType', 'location', 'item', 'lot'] as const;
 type GroupBy = (typeof GROUP_BY)[number];
 const num = (v: unknown) => Number(v ?? 0);
-const lotKey = (r: Record<string, unknown>) => `${String(r.storage_location_id)}|${String(r.item_id)}|${String(r.batch)}|${String(r.stock_type)}`;
+/** A lot's key: free stock as before; special stock (a job's, a supplier's, an order's) with its kind and owner */
+const lotKey = (r: Record<string, unknown>) => `${String(r.storage_location_id)}|${String(r.item_id)}|${String(r.batch)}|${String(r.stock_type)}${r.special_stock ? `|${String(r.special_stock)}|${String(r.special_ref)}` : ''}`;
 
 /**
  * Stock reports read from the stock ledger, worked out in the database (GROUP BY and window functions; no ledger row
@@ -104,11 +105,11 @@ export class StockReportsService {
     const filters = this.lotFilters(scope, query);
     // Now: only lots with stock now (their history is still read whole)
     const inStock = asOf ? sql`` : sql`and exists (select 1 from stock_balances b where b.storage_location_id = m.storage_location_id and b.item_id = m.item_id
-      and b.batch = m.batch and b.stock_type = m.stock_type and b.quantity > 0)`;
+      and b.batch = m.batch and b.stock_type = m.stock_type and b.special_stock = m.special_stock and b.special_ref = m.special_ref and b.quantity > 0)`;
     const res = await ctx.tx.execute<{ rows: Record<string, unknown>[] | null; total: number; summary: Record<string, unknown>[] | null }>(sql`
       with co as (${this.companiesAt(asOf)}),
       mv as (
-        select m.storage_location_id, m.item_id, m.batch, m.stock_type, m.plant_id, m.company_id, m.moment, m.quantity, m.value,
+        select m.storage_location_id, m.item_id, m.batch, m.stock_type, m.special_stock, m.special_ref, m.plant_id, m.company_id, m.moment, m.quantity, m.value,
                -- The stock's own age: moved in, it keeps the age it had where it came from (aged_from), put back by a
                -- reversal the age it left with, else its moment; stock in that was reversed (by then: a receipt, a
                -- transfer in …) gives none: it went back out
@@ -117,13 +118,13 @@ export class StockReportsService {
                sum(m.quantity) over w as bal, row_number() over w as rn
         from stock_movements m join co on co.id = m.company_id
         where m.moment < co.cutoff ${filters.length ? sql`and ${sql.join(filters, sql` and `)}` : sql``} ${inStock}
-        window w as (partition by m.storage_location_id, m.item_id, m.batch, m.stock_type order by m.moment, m.created_at, m.material_doc_id, m.line_no)
+        window w as (partition by m.storage_location_id, m.item_id, m.batch, m.stock_type, m.special_stock, m.special_ref order by m.moment, m.created_at, m.material_doc_id, m.line_no)
       ),
-      mv2 as (select mv.*, max(case when bal <= 0 then rn end) over (partition by storage_location_id, item_id, batch, stock_type) as emptied_rn from mv),
+      mv2 as (select mv.*, max(case when bal <= 0 then rn end) over (partition by storage_location_id, item_id, batch, stock_type, special_stock, special_ref) as emptied_rn from mv),
       lots as (
-        select storage_location_id, item_id, batch, stock_type, plant_id, company_id, sum(quantity) as quantity, sum(value) as value,
+        select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, plant_id, company_id, sum(quantity) as quantity, sum(value) as value,
                min(aged_at) filter (where quantity > 0 and not reversed_in and rn > coalesce(emptied_rn, 0)) as lot_since
-        from mv2 group by storage_location_id, item_id, batch, stock_type, plant_id, company_id
+        from mv2 group by storage_location_id, item_id, batch, stock_type, special_stock, special_ref, plant_id, company_id
         having sum(quantity) > 0
       ),
       -- MATERIALIZED: worked out once per lot; inlined, its batch_since subquery ran again for every place that reads it
@@ -146,7 +147,7 @@ export class StockReportsService {
       aged as (
         select d.*, least(d.lot_since, d.batch_since) as since,
                greatest(0, d.on_date - (least(d.lot_since, d.batch_since) at time zone d.time_zone)::date) as age_days,
-               (d.stock_type <> 'unrestricted' or d.location_kind not in ${USABLE_KINDS} or coalesce(d.batch_status, 'usable') = 'blocked') as held,
+               (d.stock_type <> 'unrestricted' or d.special_stock <> '' or d.location_kind not in ${USABLE_KINDS} or coalesce(d.batch_status, 'usable') = 'blocked') as held,
                (d.expiry_date is not null and d.expiry_date < d.on_date) as expired,
                coalesce((${JSON.stringify(retest)}::jsonb ->> d.company_id::text)::int, 0) as retest_days
         from dated d
@@ -159,7 +160,7 @@ export class StockReportsService {
       chosen as (select * from bucketed ${bucket ? sql`where bucket = ${bucket}` : sql``})
       select
         (select json_agg(x) from (
-          select storage_location_id, item_id, batch, stock_type, plant_id, company_id, item_code, item_name, item_type, stock_uom, location_name, location_kind,
+          select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, plant_id, company_id, item_code, item_name, item_type, stock_uom, location_name, location_kind,
                  quantity, value, since, (since at time zone time_zone)::date::text as since_on, on_date::text as on_date, age_days, bucket, expiry_date::text as expiry_date, batch_status, held, expired, retest_suggested
           from chosen order by age_days desc, value desc, item_name, location_name, batch limit ${paging.limit} offset ${paging.offset}) x) as rows,
         (select count(*)::int from chosen) as total,
@@ -216,14 +217,14 @@ export class StockReportsService {
     const filters = this.lotFilters(scope, query, asOf ? 'm' : 'b');
     const where = filters.length ? sql`and ${sql.join(filters, sql` and `)}` : sql``;
     const lots = asOf
-      ? sql`select m.storage_location_id, m.item_id, m.batch, m.stock_type, m.plant_id, m.company_id, sum(m.quantity) as quantity, sum(m.value) as value
+      ? sql`select m.storage_location_id, m.item_id, m.batch, m.stock_type, m.special_stock, m.special_ref, m.plant_id, m.company_id, sum(m.quantity) as quantity, sum(m.value) as value
             from stock_movements m join co on co.id = m.company_id where m.moment < co.cutoff ${where}
-            group by m.storage_location_id, m.item_id, m.batch, m.stock_type, m.plant_id, m.company_id having sum(m.quantity) > 0`
-      : sql`select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.plant_id, b.company_id, b.quantity, b.value from stock_balances b where b.quantity > 0 ${where}`;
+            group by m.storage_location_id, m.item_id, m.batch, m.stock_type, m.special_stock, m.special_ref, m.plant_id, m.company_id having sum(m.quantity) > 0`
+      : sql`select b.storage_location_id, b.item_id, b.batch, b.stock_type, b.special_stock, b.special_ref, b.plant_id, b.company_id, b.quantity, b.value from stock_balances b where b.quantity > 0 ${where}`;
     const res = await ctx.tx.execute<Record<string, unknown>>(sql`
       with co as (${this.companiesAt(asOf)}),
       lots as (${lots})
-      select l.storage_location_id, l.item_id, l.batch, l.stock_type, l.plant_id, l.quantity, l.value, i.code as item_code, i.name as item_name, i.item_type, i.stock_uom,
+      select l.storage_location_id, l.item_id, l.batch, l.stock_type, l.special_stock, l.special_ref, l.plant_id, l.quantity, l.value, i.code as item_code, i.name as item_name, i.item_type, i.stock_uom,
              sl.name as location_name, root.expiry_date::text as expiry_date, (root.expiry_date is not null and root.expiry_date < co.on_date) as expired
       from lots l join co on co.id = l.company_id join items i on i.id = l.item_id join storage_locations sl on sl.id = l.storage_location_id
       left join stock_batches lb on lb.company_id = l.company_id and lb.item_id = l.item_id and lb.batch = l.batch
@@ -283,16 +284,18 @@ export class StockReportsService {
   async ledgerCheck(ctx: Ctx, scope: DataScope) {
     const bScope = inScope(scope, sql`company_id`, sql`plant_id`);
     const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; balance_qty: string | null; ledger_qty: string; balance_value: string | null; ledger_value: string; item_name: string; location_name: string }>(sql`
-      with b as (select storage_location_id, item_id, batch, stock_type, quantity, value from stock_balances ${bScope ? sql`where ${bScope}` : sql``}),
+      with b as (select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, quantity, value from stock_balances ${bScope ? sql`where ${bScope}` : sql``}),
       m as (
-        select storage_location_id, item_id, batch, stock_type, sum(quantity) as quantity, sum(value) as value
-        from stock_movements ${bScope ? sql`where ${bScope}` : sql``} group by storage_location_id, item_id, batch, stock_type
+        select storage_location_id, item_id, batch, stock_type, special_stock, special_ref, sum(quantity) as quantity, sum(value) as value
+        from stock_movements ${bScope ? sql`where ${bScope}` : sql``} group by storage_location_id, item_id, batch, stock_type, special_stock, special_ref
       ),
       diff as (
         select coalesce(b.storage_location_id, m.storage_location_id) as storage_location_id, coalesce(b.item_id, m.item_id) as item_id,
                coalesce(b.batch, m.batch) as batch, coalesce(b.stock_type, m.stock_type) as stock_type,
+               coalesce(b.special_stock, m.special_stock) as special_stock, coalesce(b.special_ref, m.special_ref) as special_ref,
                b.quantity as balance_qty, coalesce(m.quantity, 0) as ledger_qty, b.value as balance_value, coalesce(m.value, 0) as ledger_value
         from b full outer join m on m.storage_location_id = b.storage_location_id and m.item_id = b.item_id and m.batch = b.batch and m.stock_type = b.stock_type
+          and m.special_stock = b.special_stock and m.special_ref = b.special_ref
         where coalesce(b.quantity, 0) <> coalesce(m.quantity, 0) or abs(coalesce(b.value, 0) - coalesce(m.value, 0)) > 0.0001
       )
       select d.*, i.name as item_name, sl.name as location_name from diff d join items i on i.id = d.item_id join storage_locations sl on sl.id = d.storage_location_id

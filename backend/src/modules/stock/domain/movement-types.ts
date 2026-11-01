@@ -39,6 +39,31 @@ export const movementTypeOf = (code: string): MovementType => {
   return type;
 };
 
+/**
+ * Special stock (SAP: special stock indicator): stock kept for someone, in its own lots, never free for others.
+ *   ''      free stock (the company's own, usable by any MR)
+ *   job     work in process of a Job Card (its ref): issued to the job, used up by it (SAP: stock of a production order)
+ *   vendor  the company's stock lying at a supplier for job work (its ref: the supplier; SAP O)
+ *   order   finished goods made for a customer's order (its ref: the order; SAP E, sales order stock)
+ * Free stock has the nil ref; special stock always names its owner. Nothing posts special stock yet: manufacturing will
+ */
+export const SPECIAL_STOCKS = ['', 'job', 'vendor', 'order'] as const;
+export type SpecialStock = (typeof SPECIAL_STOCKS)[number];
+export const NIL_REF = '00000000-0000-0000-0000-000000000000';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A lot's special stock and its owner, checked: free with the nil ref, or a kind with its owner's id */
+export const specialOf = (kind: string | undefined, ref: string | undefined | null): { specialStock: SpecialStock; specialRef: string } => {
+  const k = (kind ?? '') as SpecialStock;
+  if (!SPECIAL_STOCKS.includes(k)) throw new DomainError(`Special stock is one of: job, vendor, order (or none: free stock), not "${kind}"`, 422);
+  if (!k) {
+    if (ref && ref !== NIL_REF) throw new DomainError('Free stock names no owner', 422);
+    return { specialStock: '', specialRef: NIL_REF };
+  }
+  if (!ref || !UUID.test(ref) || ref === NIL_REF) throw new DomainError(`${k} stock names its owner (the ${k === 'job' ? 'Job Card' : k === 'vendor' ? 'supplier' : 'order'})`, 422);
+  return { specialStock: k, specialRef: ref.toLowerCase() };
+};
+
 export const stockTypeOf = (value: string | undefined): StockType => {
   const type = (value || 'unrestricted') as StockType;
   if (!STOCK_TYPES.includes(type)) throw new DomainError(`Stock type is one of: ${STOCK_TYPES.join(', ')}`, 422);

@@ -115,7 +115,7 @@ export class StockTransferService {
       const total = roundTo((totals.get(key) ?? 0) + quantity, 3);
       totals.set(key, total);
       const [bal] = await ctx.tx.select({ q: stockBalances.quantity }).from(stockBalances)
-        .where(and(eq(stockBalances.storageLocationId, lot.id), eq(stockBalances.itemId, item.id), eq(stockBalances.batch, batch), eq(stockBalances.stockType, stockType))).limit(1);
+        .where(and(eq(stockBalances.storageLocationId, lot.id), eq(stockBalances.itemId, item.id), eq(stockBalances.batch, batch), eq(stockBalances.stockType, stockType), eq(stockBalances.specialStock, ''))).limit(1);
       const inLot = Number(bal?.q ?? 0);
       // What open purchase returns hold of a blocked lot is the supplier's until it leaves (released or scrapped: never)
       const hold = stockType === 'blocked' ? await this.returns.heldIn(ctx, { itemId: item.id, storageLocationId: lot.id, batch }) : { quantity: 0, numbers: [] as string[] };

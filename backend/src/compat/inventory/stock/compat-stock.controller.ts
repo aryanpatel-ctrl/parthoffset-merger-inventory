@@ -289,7 +289,7 @@ export class CompatStockController {
       const check = this.oldReconcile(await this.reports.ledgerCheck(ctx, scopeOfAny(who, [LEDGER_CHECK_READ])));
       const [lot] = await ctx.tx.execute<{ name: string; uom: string; quantity: string }>(sql`
         select i.name, i.stock_uom as uom, b.quantity from stock_balances b join items i on i.id = b.item_id
-        where b.storage_location_id = ${key.storageLocationId} and b.item_id = ${key.itemId} and b.batch = ${key.batch} and b.stock_type = ${key.stockType}`).then((r) => r.rows);
+        where b.storage_location_id = ${key.storageLocationId} and b.item_id = ${key.itemId} and b.batch = ${key.batch} and b.stock_type = ${key.stockType} and b.special_stock = ''`).then((r) => r.rows);
       if (check.mismatches.some((m) => m.stockId === lotIdOf(key))) {
         throw new CompatError(400, `${lot.name}: its stock differs from the stock ledger. The platform never sets a stock balance by hand (balances change only with their postings): report it.`);
       }
