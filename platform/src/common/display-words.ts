@@ -79,7 +79,7 @@ export const DISPLAY_WORDS = {
   // GRNs (grnStatus: pending_qc; a QC posted is Posted, one waiting for its stock posting QC Passed / QC Failed)
   grn: { draft: 'Draft', sent_to_qc: 'Pending QC', qc_passed: 'QC Passed', qc_failed: 'QC Failed', qc_done: 'Posted', cancelled: 'Cancelled' },
   // Purchase returns (returnStatus)
-  purchaseReturn: { draft: 'Draft', sent: 'Sent to Vendor', replacement_pending: 'Replacement Pending', debit_note_raised: 'Debit Note Raised', closed: 'Closed' },
+  purchaseReturn: { draft: 'Draft', sent: 'Sent to Vendor', replacement_pending: 'Replacement Pending', debit_note_raised: 'Debit Note Raised', closed: 'Closed', cancelled: 'Cancelled' },
   // The supplier's decision on a return (decision.type); mixed: some lines each way (the platform's)
   returnDecision: { replacement: 'Replacement', debit_note: 'Debit Note', mixed: 'Mixed' },
   // Debit notes: raised and not settled is the list's "Unsettled" (the current app's draft / sent / accepted / disputed)

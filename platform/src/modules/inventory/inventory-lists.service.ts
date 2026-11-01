@@ -63,7 +63,7 @@ export const LIST_TABS = {
   quotationReview: { tabs: ['pending_review', 'selected', 'sent_for_po', 'returned', 'cancelled'], views: [] },
   po: { tabs: ['draft', 'sent', 'partly_received', 'on_hold', 'received', 'cancelled'], views: ['overdue'] },
   grn: { tabs: ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed', 'qc_done', 'cancelled'], views: ['retest', 'ready'] },
-  purchaseReturn: { tabs: ['not_sent', 'sent', 'replacement', 'debit_note', 'closed'], views: [] },
+  purchaseReturn: { tabs: ['not_sent', 'sent', 'replacement', 'debit_note', 'closed', 'cancelled'], views: [] },
   debitNote: { tabs: ['unsettled', 'disputed', 'settled', 'cancelled'], views: [] },
   stockAdjustment: { tabs: ['draft', 'pending_approval', 'approved', 'rejected', 'posted', 'cancelled'], views: [] },
   stockCount: { tabs: ['draft', 'in_progress', 'pending_review', 'completed', 'cancelled'], views: [] },

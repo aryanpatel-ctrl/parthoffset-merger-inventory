@@ -216,9 +216,9 @@ describe('QC', () => {
     const flow = await s.inT((ctx) => app.get(DocumentService).flow(ctx, p.id));
     expect(flow.filter((f) => f.depth > 0).map((f) => [f.docType, f.depth])).toEqual([['GRN', 1], ['MATDOC', 2], ['MATDOC', 2], ['PR', 2]]);
 
-    // Frozen: once checked, never again, never cancelled
+    // Frozen: once checked, never again; cancelled once posted only while its rejected goods are untouched (S5b: SAP 102,
+    // test/s5b-receiving.test.ts); a QC never rewritten
     expect(await refusal(qc(grn.id, { lines: [{ lineId: paper.id, accepted: 3000 }, { lineId: ink.id, accepted: 5 }] }))).toBe(`${grn.number} was already checked on ${done.grn.inspection?.inspectedOn}`);
-    expect(await refusal(s.inT(async (ctx) => grns().cancel(ctx, grn.id, 'mistake', await s.who('sunil')), 'sunil'))).toBe(`${grn.number} was checked: it can't be cancelled (its goods are in stock or in its purchase return)`);
     expect(await refusal(s.inT((ctx) => ctx.tx.execute(`update grn_inspection_lines set accepted_stock = 3000` as never)))).toMatch(/permission denied/);
   });
 

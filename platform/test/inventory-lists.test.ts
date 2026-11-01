@@ -443,7 +443,7 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await refused(R, 'nita')).toEqual([403, 'You do not have the right to do this (purchaseReturn_read)']);
     await expectExportMatchesList(http, R, as('mohan'), 'purchaseReturn');
     expect((await expectExportMatchesList(http, R, as('mohan'), 'purchaseReturn')).cells[0].slice(6)).toEqual(['Debit Note', new Date(`${today}T00:00:00Z`), 'Debit Note Raised']);
-    expect(await expectCountsMatchList(http, R, as('mohan'), LIST_TABS.purchaseReturn)).toEqual({ total: 1, byStatus: { not_sent: 0, sent: 0, replacement: 0, debit_note: 1, closed: 0 }, views: {} });
+    expect(await expectCountsMatchList(http, R, as('mohan'), LIST_TABS.purchaseReturn)).toEqual({ total: 1, byStatus: { not_sent: 0, sent: 0, replacement: 0, debit_note: 1, closed: 0, cancelled: 0 }, views: {} });
     expect(await refused(`${R}/counts`, 'nita')).toEqual([403, 'You do not have the right to do this (purchaseReturn_read)']);
 
     // The debit note: unsettled until settled

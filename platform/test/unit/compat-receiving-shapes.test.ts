@@ -22,7 +22,8 @@ describe('statuses', () => {
     expect(platformStatuses(['pending_qc', 'posted'], GRN_STATUS_IN)).toEqual(['sent_to_qc', 'qc_done']);
     // S5b: a QC recorded and not posted (the current app's Post to stock)
     expect(platformStatuses(['qc_passed', 'qc_failed'], GRN_STATUS_IN)).toEqual(['qc_passed', 'qc_failed']);
-    expect(platformStatuses(['draft', 'submitted', 'cancelled'], PR_STATUS_IN)).toEqual(['draft']);
+    // S5b: a return cancelled with its posted GRN
+    expect(platformStatuses(['draft', 'submitted', 'cancelled'], PR_STATUS_IN)).toEqual(['draft', 'cancelled']);
     expect(platformStatuses(['draft', 'sent', 'accepted', 'disputed'], DN_STATUS_IN)).toEqual(['raised', 'disputed']);
   });
 });
