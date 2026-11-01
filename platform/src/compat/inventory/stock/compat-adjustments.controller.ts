@@ -245,10 +245,15 @@ export class CompatAdjustmentsController {
     return oldOk(wasPosted ? `${adj.adjustmentNumber} cancelled: its stock movements were reversed (1 ledger reversal).` : 'Stock adjustment cancelled', adj);
   }
 
+  /** A cancelled adjustment amended into a new draft (the platform numbers it from its range) */
   @Post(':id/amend')
+  @OldStatus({ 409: 400, 422: 400 })
   @RequirePermission('stockAdjustment_create')
-  async amend() {
-    throw new CompatError(400, 'Amending a stock adjustment is not on the platform yet: make a new adjustment instead');
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Stock adjustment amended', await run(this.db, who, async (ctx) => {
+      const made = await this.adjustments.amend(ctx, await this.idOf(ctx, id), who);
+      return this.old(ctx, made.id);
+    }));
   }
 }
 

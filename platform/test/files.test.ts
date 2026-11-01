@@ -17,6 +17,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { DbService } from '../src/db/db.service';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
+import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
 import { PoService } from '../src/modules/inventory/po.service';
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
@@ -164,7 +165,6 @@ describe('files uploaded before their record (S5b: the current screens\' POST /u
     expect((await http().get(`/admin/documents/${grn.body.data.id}/files`).set(as('qadir'))).body.data.map((f: { fileName: string }) => f.fileName)).toEqual(['challan.pdf']);
     // Another one never attached: removed by the scheduler after its time, its bytes out of the store
     const left = (await stage('photo.pdf', PDF)).body.data.id;
-    const { SchedulerService } = await import('../src/integration/scheduler/scheduler.service');
     expect((await app.get(SchedulerService).runDue(new Date(Date.now() + 23 * 3600e3))).stagedFilesRemoved).toBe(0);
     expect((await app.get(SchedulerService).runDue(new Date(Date.now() + 25 * 3600e3))).stagedFilesRemoved).toBe(1);
     expect((await http().get(`/admin/files/${left}`).set(as('sunil'))).status).toBe(404);

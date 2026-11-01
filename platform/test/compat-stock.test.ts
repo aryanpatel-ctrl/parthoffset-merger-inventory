@@ -178,7 +178,12 @@ describe('stock adjustments', () => {
     const list = (await admin().get('/inventory/adjustments', { adjustmentStatus: 'cancelled' })).body.data;
     expect(list.data.map((a: { _id: string }) => a._id)).toEqual([adj._id]);
     expect((await admin().get('/inventory/adjustments/counts')).body.data).toMatchObject({ total: 1, byStatus: { cancelled: 1, draft: 0 } });
-    expect((await admin().post(`/inventory/adjustments/${adj._id}/amend`)).status).toBe(400);
+    // S5b: the cancelled adjustment amended into a new draft of the same lines
+    const amended = await admin().post(`/inventory/adjustments/${adj._id}/amend`);
+    expect(amended.status).toBe(201);
+    expect(amended.body.data).toMatchObject({ adjustmentStatus: 'draft' });
+    expect(amended.body.data.adjustmentNumber).not.toBe(adj.adjustmentNumber);
+    expect((await admin().post(`/inventory/adjustments/${amended.body.data._id}/amend`)).body.message).toMatch(/^Only a cancelled adjustment is amended/);
   });
 
   test('a draft deleted from the list is cancelled with the reason; a typed line names its item, bin and batch; refusals are 400', async () => {
