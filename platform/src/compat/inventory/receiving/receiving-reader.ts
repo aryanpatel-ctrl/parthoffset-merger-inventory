@@ -119,8 +119,9 @@ export class ReceivingReader {
     const [grn, po, dn] = [await this.grns.get(ctx, pr.grnId), await this.pos.get(ctx, pr.poId), pr.debitNoteId ? await this.debitNotes.get(ctx, pr.debitNoteId) : null];
     const charges = pr.decision ? null : await this.returns.debitNoteCharges(ctx, prId);
     const types = await itemRows(ctx, pr.lines.map((l) => l.itemId));
+    const history = await this.history(ctx, prId);
     const old = oldReturn(pr, {
-      grn, po, dn, reorderMr: pr.debitNoteId ? await this.reorderOf(ctx, prId) : null, people: await people(ctx, [pr.createdBy, pr.sentBy, pr.decisionBy]),
+      grn, po, dn, reorderMr: pr.debitNoteId ? await this.reorderOf(ctx, prId) : null, people: await people(ctx, [pr.createdBy, pr.sentBy, pr.decisionBy, ...history.map((h) => h.userId as string)]), history,
       supplier: (await supplierRefs(ctx, [pr.supplierId])).get(pr.supplierId) ?? null, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])),
       charges: charges ? { amount: charges.amount, gstPercent: charges.gstPercent } : null,
     });

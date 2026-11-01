@@ -329,7 +329,32 @@ export interface ReturnExtras {
   itemTypes: Map<string, string>;
   /** What a debit note raised now would carry for the PO's freight and charges (platform debitNoteCharges) */
   charges: { amount: number; gstPercent: number } | null;
+  /** Its history (the review and retest steps for reviewLog, S5b) */
+  history?: HistoryRow[];
 }
+
+/**
+ * The review of the rejected goods, step by step (the current app's reviewLog), from the return's history: each
+ * review's keep / retest / scrap per line and each retest's passed / failed, in the GRN line's unit (S5b)
+ */
+export const reviewLogOf = (pr: Pr, grn: Grn | null, history: HistoryRow[], people: Map<string, PersonRef>) => {
+  const factors = returnFactors(pr, grn);
+  const out: Row[] = [];
+  for (const h of history) {
+    const by = h.userId ? (people.get(h.userId) ?? { _id: L(h.userId), id: L(h.userId), name: null, userName: null }) : null;
+    for (const c of (Array.isArray(h.changes) ? h.changes : []) as { field?: string; to?: Record<string, number> }[]) {
+      const m = /^line (\d+)( retest)?$/.exec(String(c.field ?? ''));
+      const line = m ? pr.lines.find((l) => l.lineNo === Number(m[1])) : null;
+      if (!line || !c.to || typeof c.to !== 'object') continue;
+      const f = factors.get(line.id) ?? { factor: 1, unit: line.uom };
+      const steps: [string, number][] = m?.[2] ? [['retest_passed', c.to.passed], ['retest_failed', c.to.failed]] : [['accepted', c.to.keep], ['retest', c.to.retest], ['scrapped', c.to.scrap]];
+      for (const [action, q] of steps) {
+        if (Number(q) > 0) out.push({ action, qty: round6(Number(q) / f.factor), unit: f.unit, itemName: line.itemName, itemIndex: line.lineNo - 1, note: h.reason ?? null, by, at: iso(h.at) });
+      }
+    }
+  }
+  return out;
+};
 
 /** The return's lines in the GRN line's unit: factor and unit per return line */
 export const returnFactors = (pr: Pr, grn: Grn | null) => new Map(pr.lines.map((l) => {
@@ -375,7 +400,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
     urgentRequisition: x.reorderMr ? { _id: L(x.reorderMr.id), requisitionNo: x.reorderMr.number, mrStatus: x.reorderMr.status } : null,
     dispatchDate: pr.dispatchDate, dispatchChallanNo: pr.dispatchChallanNo, vehicleNumber: pr.dispatchVehicleNo, lrNumber: pr.dispatchLrNo, transporterName: null,
     closedAt: iso(pr.closedAt), closedBy: null, disposition: null, dispositionRemarks: pr.closeReason, cancellationReason: null, cancelledAt: null, cancelledBy: null,
-    reviewLog: [], supplierDispute: null, supplierViewCount: 0, supplierFirstViewedAt: null, supplierLastViewedAt: null, remarks: null, createdBy: who(pr.createdBy),
+    reviewLog: x.history ? reviewLogOf(pr, x.grn, x.history, x.people) : [], supplierDispute: null, supplierViewCount: 0, supplierFirstViewedAt: null, supplierLastViewedAt: null, remarks: null, createdBy: who(pr.createdBy),
     proposedRecoveredCharges: !pr.decision && x.charges ? { freight: x.charges.amount, unloading: 0 } : { freight: 0, unloading: 0 },
     debitNotePreview: !pr.decision && x.charges ? { totalAmount: pr.totalAmount, chargesGstPercent: x.charges.gstPercent } : null,
   };
