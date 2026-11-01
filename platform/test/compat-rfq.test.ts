@@ -140,6 +140,16 @@ describe('S5c: one RFQ line for several MRs (the form\'s Combine with…)', () =
     expect(made.body.data.materialRequisitions.map((m: { requisitionNo: string }) => m.requisitionNo).sort()).toEqual([a.number, b.number].sort());
     const inRfq = async (mrId: string) => (await s.inT((ctx) => app.get(MrService).figures(ctx, mrId)))[0].figures.inRfq;
     expect([await inRfq(a.id), await inRfq(b.id)]).toEqual([3000, 2000]);
+    // S5c: a draft deleted is kept with its deletion flag (cancelled "Deleted while a draft"); the screens find it no more
+    const rfqId = made.body.data._id;
+    const del = await http().delete(`/compat/admin/inventory/rfq/${rfqId}`).set({ Authorization: `Bearer ${s.t.users.nita.token}` });
+    expect(del.status).toBe(200);
+    expect((await as('nita').get(`/inventory/rfq/${rfqId}`)).status).toBe(404);
+    expect((await as('nita').get('/inventory/rfq', { view: 'all' })).body.data.data.some((r: { _id: string }) => r._id === rfqId)).toBe(false);
+    const [row] = (await owner.query(`select d.status, r.deleted_at from rfqs r join documents d on d.id = r.id`)).rows;
+    expect(row.status).toBe('cancelled');
+    expect(row.deleted_at).not.toBeNull();
+    expect([await inRfq(a.id), await inRfq(b.id)]).toEqual([0, 0]);
   });
 });
 

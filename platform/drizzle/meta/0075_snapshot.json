@@ -1,5 +1,5 @@
 {
-  "id": "c1cb26fd-e810-415b-a25d-6a6f4c94e841",
+  "id": "75d6dd70-95aa-4ca5-bfbe-90ec99269aa3",
   "prevId": "2b961ee7-6f75-4085-925c-aeb8f48179a1",
   "version": "7",
   "dialect": "postgresql",
@@ -7745,6 +7745,18 @@
         },
         "sent_by": {
           "name": "sent_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deleted_by": {
+          "name": "deleted_by",
           "type": "uuid",
           "primaryKey": false,
           "notNull": false

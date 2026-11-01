@@ -57,6 +57,8 @@ export class CompatRfqController {
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
     const rfqId = await idIn(ctx.tx, rfqs, id, 'Vendor RFQ not found');
     const rfq = await this.rfqs.get(ctx, rfqId);
+    // A draft deleted (its deletion flag) is not found, as in the current app
+    if (rfq.deletedAt) throw new CompatError(404, 'Vendor RFQ not found');
     assertCan(who, permission, { companyId: rfq.companyId, plantId: rfq.plantId }, `work on ${rfq.number}`);
     return rfq;
   }
@@ -116,7 +118,7 @@ export class CompatRfqController {
   @RequirePermission('rfq_read')
   async stats(@Auth() who: Principal) {
     return oldOk('RFQ statistics retrieved successfully', await read(this.db, who, async (ctx) => {
-      const { total, byStatus } = await this.lists.rfqCounts(ctx, {}, scopeOfAny(who, ['rfq_read']));
+      const { total, byStatus } = await this.lists.rfqCounts(ctx, { deleted: 'exclude' }, scopeOfAny(who, ['rfq_read']));
       const n = (k: string) => byStatus[k] ?? 0;
       const awaiting = n('awaiting');
       return {
@@ -308,6 +310,8 @@ export class CompatRfqController {
       const lines = waiting && !filtered ? await this.waitingLines(ctx, who, query) : [];
       const wRows = waitingRows(lines, await this.lineTotals(ctx, [...new Set(lines.map((l) => l.mrId))]));
       const rfqQuery = {
+        // Drafts deleted (their deletion flag) are not in the current app's lists
+        deleted: 'exclude',
         ...(text(query.search) ? { q: text(query.search) } : {}),
         ...(query.supplierId ? { supplierId: await idIn(ctx.tx, suppliers, query.supplierId, 'Supplier not found') } : {}),
         ...(query.fromDate ? { fromDate: dayOf(query.fromDate) } : {}), ...(query.toDate ? { toDate: dayOf(query.toDate) } : {}),
@@ -371,6 +375,11 @@ export class CompatRfqController {
     const why = text(reason) ?? text(body?.reason) ?? 'Deleted by the buyer';
     const out = await run(this.db, who, async (ctx) => {
       const rfq = await this.owned(ctx, who, id, 'rfq_create');
+      // A draft: deleted (kept with its deletion flag, S5c); a sent RFQ: cancelled with the reason, as before
+      if (rfq.status === 'draft') {
+        await this.rfqs.deleteDraft(ctx, rfq.id, why);
+        return { _id: L(rfq.id), rfqNumber: rfq.number, status: 2 };
+      }
       await this.rfqs.cancel(ctx, rfq.id, why.length >= 5 ? why : `Deleted: ${why}`);
       return this.reader.rfqDoc(ctx, rfq.id);
     });

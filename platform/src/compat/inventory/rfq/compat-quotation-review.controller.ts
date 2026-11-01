@@ -3,7 +3,8 @@ import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { eq } from 'drizzle-orm';
-import { documents, purchaseOrders, quotationReviews, quotes } from '../../../db/schema';
+import { companies, documents, purchaseOrders, quotationReviews, quotes } from '../../../db/schema';
+import { localToday } from '../../../modules/inventory/domain/posting-date';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { QR, QR_READERS, QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
@@ -119,10 +120,14 @@ export class CompatQuotationReviewController {
     const out = await this.step(who, id, 'a supplier is selected only while it is pending review (undo the selection to choose again)', 'select the supplier on it', async (ctx, review) => {
       const rfq = await this.rfqs.get(ctx, review.rfqId);
       const lines = await this.reader.lines(ctx, rfq);
+      const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
+      const today = localToday(c?.timeZone ?? 'Asia/Kolkata');
       const quoteOf = async (value: unknown) => {
         const docId = await platformId(ctx.tx, documents, refId(value) ?? '', 'Quotation not found on this RFQ');
         const q = rfq.quotes.find((x) => (x.docId === docId || x.id === docId) && x.status === 'current');
         if (!q) throw new CompatError(400, 'That quotation is not one of this RFQ\'s current quotations.');
+        // Past its validity: the current app's refusal (the supplier extends or revises it first)
+        if (q.validUntil && (q.validUntil as string) < today) throw new CompatError(400, `${q.number} has expired. Ask the supplier to revise it, or award another quotation.`);
         return q;
       };
       const reason = body?.selectionReason ?? body?.remark;

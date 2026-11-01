@@ -643,6 +643,21 @@ export class RfqService {
     return this.get(ctx, rfqId);
   }
 
+  /**
+   * A draft deleted (SAP deletion flag, S5c, as an MR's and a PO's; the current app's Delete on the RFQ list and the
+   * draft's page): kept, cancelled "Deleted while a draft", flagged deleted with its change document (the reason given,
+   * if any); the current screens no longer show it. Only a draft
+   */
+  async deleteDraft(ctx: Ctx, rfqId: string, reason?: string | null) {
+    const before = await this.get(ctx, rfqId);
+    if (before.status !== 'draft') throw new DomainError(`${before.number} is ${before.status.replace(/_/g, ' ')}: only a draft RFQ is deleted (cancel it instead)`, 422);
+    await this.cancel(ctx, rfqId, 'Deleted while a draft');
+    const at = new Date();
+    await ctx.tx.update(rfqs).set({ deletedAt: at, deletedBy: ctx.userId, updatedAt: at }).where(eq(rfqs.id, rfqId));
+    await this.audit.record(ctx, { docType: RFQ, docId: rfqId, action: 'delete', changes: [{ field: 'deletedAt', from: null, to: at.toISOString() }], reason: reason?.trim() || 'Deleted while a draft' });
+    return this.get(ctx, rfqId);
+  }
+
   /** Cancelled (the need goes back to the MR): every quote link stops for good */
   async cancel(ctx: Ctx, rfqId: string, reason: string) {
     // A closed RFQ (S5c): not while its review still holds an award its failed PO left (re-awarded or released there first)
@@ -712,7 +727,7 @@ export class RfqService {
     const lineNoOf = new Map(lines.map(({ line }) => [line.id, line.lineNo]));
     const links = await this.links.latestOf(ctx, rfqId);
     return {
-      id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: head.plantId, paymentTerms: head.paymentTerms,
+      id: head.id, number: doc.label, status: doc.status, companyId: head.companyId, plantId: head.plantId, deletedAt: head.deletedAt, paymentTerms: head.paymentTerms,
       deliveryTerms: head.deliveryTerms, quoteDeadline: head.quoteDeadline, validityDays: head.validityDays, remarks: head.remarks, sentAt: head.sentAt,
       lines: await Promise.all(lines.map(async ({ line, itemName, uom }) => ({
         id: line.id, lineNo: line.lineNo, mrLineId: line.mrLineId, itemId: line.itemId, itemName, uom, specification: line.specification, quantity: Number(line.quantity),

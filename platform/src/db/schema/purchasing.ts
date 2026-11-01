@@ -122,6 +122,9 @@ export const rfqs = pgTable('rfqs', {
   remarks: text('remarks'),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   sentBy: uuid('sent_by'),
+  // A draft deleted (SAP deletion flag, S5c as the MR's and the PO's): kept, cancelled "Deleted while a draft"
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

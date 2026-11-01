@@ -145,8 +145,10 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     revisions: (x.versions ?? []).filter((v) => v.revision < Number(po.revision ?? 0)).map((v) => {
       const head = v.head as Record<string, unknown>;
       return {
-        // Why it was replaced: the reason of the revision that followed it (the current app's revisions[].reason)
-        revision: v.revision, reason: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.reason ?? (v.revision + 1 === Number(po.revision ?? 0) ? po.revisionReason ?? null : null), sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
+        // Why and when it was replaced: the revision that followed it (the current app's revisions[].replacedReason / replacedAt)
+        revision: v.revision, reason: v.reason,
+        replacedReason: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.reason ?? (v.revision + 1 === Number(po.revision ?? 0) ? po.revisionReason ?? null : null),
+        replacedAt: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.sentAt ?? null, sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
         subtotal: head.taxableAmount ?? null, items: (v.lines as Row[]).map((l) => ({ itemName: l.itemName, quantity: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, totalAmount: l.amount })),
       };
     }),
@@ -242,6 +244,9 @@ export const oldPoMessage = (text: string, po?: { label: string; holdReason?: st
   if (po && /is already on hold$/.test(text)) return `${po.label} is already on hold.`;
   if (po && /is not on hold$/.test(text)) return `${po.label} is not on hold.`;
   if (po && /has goods received: it can't be cancelled/.test(text)) return `Goods were already received against ${po.label}, so it cannot be cancelled.`;
+  // A GRN still open on it (the current app's assertNoOpenGrn): "Cancel GRN-… first: it is a goods receipt for this PO."
+  const grn = /^Can't cancel \S+: (GRN-\S+) \([^)]*\) is still open\. Deal with it first\.$/.exec(text);
+  if (grn) return `Cancel ${grn[1]} first: it is a goods receipt for this PO.`;
   return text;
 };
 

@@ -19,7 +19,7 @@ import { USABLE_KINDS } from './reservation.service';
 /** What every inventory list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
 export type MrListQuery = Base & { deleted?: string; mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
-export type RfqListQuery = Base & { supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
+export type RfqListQuery = Base & { deleted?: string; supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
 export type ReviewListQuery = Base & { rfqId?: string; supplierId?: string; mrId?: string };
 export type PoListQuery = Base & { deleted?: string; supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
 export type GrnListQuery = Base & { supplierId?: string; poId?: string; itemId?: string; storageLocationId?: string; inQc?: string };
@@ -235,6 +235,8 @@ export class InventoryListsService {
     const views = { awaiting: and(eq(status, 'sent'), waiting), quotes_in: and(eq(status, 'sent'), not(waiting)) };
     const common = and(
       inScope(scope, r.companyId, r.plantId),
+      // deleted=exclude: drafts deleted (their deletion flag) left out, as the current screens' lists (compat, S5c)
+      query.deleted === 'exclude' ? sql`${r.deletedAt} is null` : undefined,
       supplierIds.length ? sql`exists (select 1 from rfq_suppliers s where s.rfq_id = ${r.id} and s.supplier_id in ${supplierIds})` : undefined,
       itemIds.length ? sql`exists (select 1 from rfq_lines l where l.rfq_id = ${r.id} and l.item_id in ${itemIds})` : undefined,
       mrIds.length ? sql`exists (select 1 from rfq_lines l join mr_lines ml on ml.id = l.mr_line_id where l.rfq_id = ${r.id} and ml.mr_id in ${mrIds})` : undefined,
