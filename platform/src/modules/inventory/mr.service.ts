@@ -467,6 +467,8 @@ export class MrService {
         decisionReason: `Resubmitted (rejected: ${line.decisionReason ?? 'no reason'})`,
       }).where(eq(mrLines.id, line.id));
       changes.push({ field: `line ${line.lineNo} decision`, from: 'rejected', to: 'pending' });
+      // The rejection's reason, kept with the resubmit (the current app's rejectionLog: rejected (why) → resubmitted)
+      changes.push({ field: `line ${line.lineNo} rejection reason`, from: line.decisionReason ?? null, to: null });
       if (quantity !== line.quantity) changes.push({ field: `line ${line.lineNo} quantity`, from: line.quantity, to: quantity });
     }
     await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: 'Rejected items resubmitted for review' });

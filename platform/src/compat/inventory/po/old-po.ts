@@ -68,6 +68,8 @@ export interface PoExtras {
   /** The versions sent (po_versions), oldest first: the earlier ones are the current app's revisions[] */
   versions?: { revision: number; reason: string | null; head: unknown; lines: unknown; sentVia: string | null; sentAt: unknown }[];
   messages: { channel: string; status: string; recipient: string | null; cc: unknown; sentAt: unknown; lastError: string | null; deliveredAt: unknown; readAt: unknown }[];
+  /** Its files (S5c, the current app's attachments[]) */
+  attachments?: Row[];
   /** The cancelled PO this one amends (S5c, the current app's amendedFrom) */
   amendedFrom?: { id: string; number: string | null } | null;
   /** Delivery reminders sent or noted (S5c, the current app's communicationLog delivery_reminder*, lastReminderAt) */
@@ -128,6 +130,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     // linkedRfq: only a PO of the RFQ's own award (the current app); an earlier RFQ's quote reused is source.rfq
     linkedRfq: po.source === 'rfq' ? rfq : null,
     amendedFrom: x.amendedFrom ? { _id: x.amendedFrom.id, poNumber: x.amendedFrom.number } : null,
+    attachments: x.attachments ?? [],
     quotationReview: x.review ? { _id: x.review.id, csNumber: x.review.number, status: oldCode('quotationReview', x.review.status) } : null,
     sourceQuote: po.sourceQuoteId ? { _id: po.sourceQuoteId, quoteNumber: po.sourceRef ?? null, vendorRFQ: rfq } : null,
     source: { kind: oldSourceKind(po.source), rfq: po.source === 'old_quote' ? rfq : null, reason: po.sourceReason ?? null, ref: po.source === 'old_quote' ? null : po.sourceRef ?? null },
@@ -142,7 +145,8 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     revisions: (x.versions ?? []).filter((v) => v.revision < Number(po.revision ?? 0)).map((v) => {
       const head = v.head as Record<string, unknown>;
       return {
-        revision: v.revision, reason: v.reason, sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
+        // Why it was replaced: the reason of the revision that followed it (the current app's revisions[].reason)
+        revision: v.revision, reason: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.reason ?? (v.revision + 1 === Number(po.revision ?? 0) ? po.revisionReason ?? null : null), sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
         subtotal: head.taxableAmount ?? null, items: (v.lines as Row[]).map((l) => ({ itemName: l.itemName, quantity: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, totalAmount: l.amount })),
       };
     }),

@@ -348,8 +348,9 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
     // Its trail as the current app's rejectionLog: rejected (when, who, why) → resubmitted (the quantity from → to)
     const rejected = back.find((h) => new Date(h.at).getTime() <= new Date(at.at).getTime() && changesOf(h).some((c) => c.field === `line ${l.lineNo}` && c.to === 'rejected'));
     const qty = changesOf(at).find((c) => c.field === `line ${l.lineNo} quantity`);
+    const why = changesOf(at).find((c) => c.field === `line ${l.lineNo} rejection reason`)?.from as string | null | undefined;
     items[i].rejectionLog = [
-      { event: 'rejected', at: iso(rejected?.at), by: x.personOf(rejected?.userId ?? null), ...(review.previousReason ? { reason: review.previousReason as string } : {}) },
+      { event: 'rejected', at: iso(rejected?.at), by: x.personOf(rejected?.userId ?? null), ...((why ?? review.previousReason) ? { reason: (why ?? review.previousReason) as string } : {}) },
       { event: 'resubmitted', at: iso(at.at), by: x.personOf(at.userId), quantityFrom: qty ? inLineUnit(l, Number(qty.from)) : l.entryQuantity, quantityTo: l.entryQuantity },
       // Decided again since: approved / on hold / rejected again (with its reason)
       ...(l.decision !== 'pending' ? [{ event: l.decision === 'held' ? 'hold' : l.decision, at: iso(l.decidedAt), by: x.personOf(l.decidedBy), ...(l.decisionReason && l.decision !== 'approved' ? { reason: l.decisionReason } : {}) }] : []),

@@ -1,12 +1,12 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Response } from 'express';
 import { pagingOf } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import {
-  changeLog, companies, documents, grns, items, materialRequisitions, mrLines, outboundMessages, poLines, purchaseOrders, quotes, suppliers,
+  changeLog, companies, documents, grns, items, storedFiles, materialRequisitions, mrLines, outboundMessages, poLines, purchaseOrders, quotes, suppliers,
 } from '../../../db/schema';
 import { PO_ORDER } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
@@ -148,6 +148,10 @@ export class CompatPoController {
         .flatMap((r) => ((r.changes as { field: string; to: unknown }[] | null) ?? []).filter((c) => c.field === 'delivery reminder').map((c) => ({
           type: /^noted:/.test(String(c.to)) ? 'delivery_reminder_noted' : 'delivery_reminder_sent', at: r.at, by: r.userId, detail: [String(c.to), r.reason].filter(Boolean).join(': '),
         }))),
+      // Its files (the reader of the PO reads them: the Attachments panel's own list)
+      attachments: (await ctx.tx.select({ id: storedFiles.id, fileName: storedFiles.fileName, mimeType: storedFiles.mimeType, sizeBytes: storedFiles.sizeBytes, uploadedBy: storedFiles.uploadedBy, createdAt: storedFiles.createdAt })
+        .from(storedFiles).where(and(eq(storedFiles.ownerId, po.id), isNull(storedFiles.deletedAt))).orderBy(desc(storedFiles.createdAt)))
+        .map((f) => ({ _id: f.id, fileName: f.fileName, mimeType: f.mimeType, size: f.sizeBytes, uploadedBy: f.uploadedBy, uploadedAt: f.createdAt })),
       amendedFrom: (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
         select d.id, d.number from document_links k join documents d on d.id = k.from_id where k.to_id = ${po.id} and k.relation = 'amended_as' limit 1`)).rows[0] ?? null,
     };
