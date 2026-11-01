@@ -20,6 +20,17 @@ const securityHeaders = (_req: Request, res: Response, next: NextFunction) => {
   next();
 };
 
+/**
+ * The platform's own API, versioned (SAP: a released service's version in its path): /api/v1/admin/… is today's
+ * /admin/…, the path new screens and other systems call, so a later v2 can change a route without breaking them. The
+ * current screens' /compat/admin, the public pages' /api/public and the webhooks keep their paths (links already sent)
+ */
+export const API_V1 = '/api/v1';
+const apiVersion = (req: Request, _res: Response, next: NextFunction) => {
+  if (req.url === `${API_V1}/admin` || req.url.startsWith(`${API_V1}/admin/`) || req.url.startsWith(`${API_V1}/admin?`)) req.url = req.url.slice(API_V1.length);
+  next();
+};
+
 export const createApp = async (env = loadEnv()) => {
   // rawBody: the exact bytes of a JSON request are kept (req.rawBody), so Meta's webhook signature can be checked
   const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(env), { logger: env.NODE_ENV === 'test' ? ['error'] : ['log', 'warn', 'error'], rawBody: true, bodyParser: false });
@@ -30,6 +41,7 @@ export const createApp = async (env = loadEnv()) => {
   app.useBodyParser('json', { limit: env.BODY_LIMIT });
   app.useBodyParser('urlencoded', { limit: env.BODY_LIMIT, extended: true });
   app.use(securityHeaders);
+  app.use(apiVersion);
   // Each request's own store (the impersonating administrator, for the change log), before any route
   app.use(requestScope);
   // The current screens from their own site (CORS_ORIGINS): their token goes in the Authorization header, no cookies

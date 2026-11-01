@@ -13,6 +13,10 @@ folder) module by module; the parity tests (`test/parity`) prove each module doe
   the app uses its own role (`DATABASE_URL`).
 - **Same answers as the current app**, which the frontend reads: `{ status: true, message, data }`,
   errors `{ status: false, message }`, login `{ accessToken, refreshToken, message, status }`.
+- **The platform's own API is versioned: `/api/v1/admin/…`** (the same routes as `/admin/…`, which the tests call):
+  new screens and other systems use the versioned path, so a later v2 can change a route without breaking them. The
+  current screens' `/compat/admin`, the public pages' `/api/public` and the webhooks keep their paths (links already
+  sent).
 - **Every route needs a signed-in user** unless it is marked `@Public()`, and **every route says who may call it** with
   exactly one of `@Public()`, `@RequirePermission(right)`, `@SignedIn()` (any signed-in user: your own account, your
   own inboxes, the organisation structure) or `@RightInService('…')` (the right depends on the record: a kind's, a

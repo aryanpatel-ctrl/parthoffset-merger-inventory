@@ -20,8 +20,9 @@ Each request passes down these layers; a layer only calls the one below it.
 dates `local-dates.ts`, rounding `numbers.ts`, paging, list filters) or `core/` (the data scope by company and plant,
 `core/authz/data-scope.ts`), never inside one business module; `common/`, `db/` and `core/` import nothing from the
 modules. A module is reached from outside only through its services, its Nest module, its guard, its hooks, its types
-file and its `domain/` rules, never its controllers. `test/unit/module-boundaries.test.ts` reads the imports and fails
-on a new one across that line.
+file and its `domain/` rules, never its controllers. The data move (`src/data-move`) is a go-live tool that uses the
+app; the app never uses it. `test/unit/module-boundaries.test.ts` reads the imports and fails on a new one across
+that line.
 
 **One owner per record.** A module writes only its own tables. Another module that needs a change asks the owner
 (its service) or reacts to its event. This is the rule the current app breaks most often: the SOB writes into Job

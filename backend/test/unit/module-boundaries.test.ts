@@ -125,6 +125,10 @@ describe('module boundaries', () => {
     expect(writing).toEqual([]);
   });
 
+  test('the app never uses the data move (a go-live tool that uses the app, not part of it)', () => {
+    expect(imports.filter((i) => i.to === 'data-move' && i.from !== 'data-move').map((i) => `${i.file} → ${i.inner}`)).toEqual([]);
+  });
+
   test('the shared helpers are in common and core: no business module offers them any more', () => {
     const gone = ['modules/reports/report-scope.ts', 'modules/inventory'];
     expect(gone.filter((f) => fs.existsSync(path.join(SRC, f)))).toEqual([]);

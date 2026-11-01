@@ -55,6 +55,17 @@ test('organisation: a clerk without the right is refused; the admin builds compa
     .toEqual([['ACME', [['AHD', ['STORE']]]]]);
 });
 
+test('the versioned API: /api/v1/admin/… is /admin/… (a query string too); the current screens\' paths are not versioned', async () => {
+  const plain = await http().get('/admin/org/structure').set('Authorization', `Bearer ${clerk}`);
+  const v1 = await http().get('/api/v1/admin/org/structure').set('Authorization', `Bearer ${clerk}`);
+  expect([v1.status, v1.body]).toEqual([plain.status, plain.body]);
+  expect((await http().get('/api/v1/admin/org/structure?x=1').set('Authorization', `Bearer ${clerk}`)).body).toEqual(plain.body);
+  // Still signed in only, and only version 1 and the platform's own API
+  expect((await http().get('/api/v1/admin/org/structure')).status).toBe(401);
+  expect((await http().get('/api/v2/admin/org/structure').set('Authorization', `Bearer ${clerk}`)).status).toBe(404);
+  expect((await http().get('/api/v1/compat/admin/inventory/dashboard').set('Authorization', `Bearer ${clerk}`)).status).toBe(404);
+});
+
 test('settings: read with settings_read (the current app\'s inventorySettings_read), set only with settings_manage, value checked', async () => {
   const refused = await http().get('/admin/settings/mr_review_required').set('Authorization', `Bearer ${clerk}`);
   expect([refused.status, refused.body]).toEqual([403, { status: false, message: 'You do not have the right to do this (settings_read)' }]);
