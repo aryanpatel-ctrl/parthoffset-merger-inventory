@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { materialDocuments, stockBalances, stockBatches, stockMovements } from '../../db/schema';
 import { landedLines } from '../../modules/inventory/domain/landed-cost';
+import { OPENING_REASON } from '../../modules/inventory/stock-ledger.service';
 import { Doc, dateOf, dec, localDay, num, round, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
 import { itemOf, stockQty } from './items-suppliers';
@@ -64,7 +65,7 @@ export const openingLots = (m: Move): OpeningLot[] => {
 export const waitingQc = (m: Move): { grn: Doc; lots: OpeningLot[] }[] => {
   const info = grnLineIndex(m);
   const out: { grn: Doc; lots: OpeningLot[] }[] = [];
-  for (const grn of m.src.all('grns').filter((g) => g.grnStatus === 'pending_qc' && !isDeleted(g))) {
+  for (const grn of m.src.all('grns').filter((g) => ['pending_qc', 'qc_passed', 'qc_failed'].includes(String(g.grnStatus)) && !isDeleted(g))) {
     const po = m.src.byId('purchaseorders', grn.purchaseOrder);
     if (!po) continue;
     const poLines: Doc[] = po.items ?? [];
@@ -106,9 +107,9 @@ const stockStep: Step = {
     const balances = new Map<string, { lot: OpeningLot; quantity: number; value: number }>();
     const movementRows: Record<string, unknown>[] = [];
     const docs: { id: string; number: string; lots: OpeningLot[]; movement: string; reason: string; key: string; from?: string }[] = [];
-    if (lots.length) docs.push({ id: m.id('opening', 'stock'), number: `MD-${year}-000001`, lots, movement: 'opening', key: 'data-move:opening', reason: `Opening stock: the current app's stock at the move (${m.src.dbName}), each line aged from its receipt` });
+    if (lots.length) docs.push({ id: m.id('opening', 'stock'), number: `MD-${year}-000001`, lots, movement: 'opening', key: 'data-move:opening', reason: `${OPENING_REASON} (${m.src.dbName}), each line aged from its receipt` });
     for (const { grn, lots: l } of waiting) {
-      if (l.length) docs.push({ id: m.id('grn_receipt', String(grn._id)), number: `MD-${year}-${String(docs.length + 1).padStart(6, '0')}`, lots: l, movement: 'receipt', key: `data-move:grn:${grn._id}`, from: m.id('grns', grn._id), reason: `${grn.grnNumber} waiting for QC in the current app: its goods into quality inspection at the move` });
+      if (l.length) docs.push({ id: m.id('grn_receipt', String(grn._id)), number: `MD-${year}-${String(docs.length + 1).padStart(6, '0')}`, lots: l, movement: 'receipt', key: `data-move:grn:${grn._id}`, from: m.id('grns', grn._id), reason: `${grn.grnNumber} waiting for its QC or its posting in the current app: its goods into quality inspection at the move` });
     }
     for (const d of docs) {
       b.doc({ id: d.id, docType: 'MATDOC', number: d.number, status: 'posted', createdBy: null, createdAt: moment, updatedAt: moment, source: { collection: d.movement === 'opening' ? 'inventorystocks' : 'grns', id: d.key, status: 'posted' }, from: d.from ? [{ id: d.from, relation: 'posted_as' }] : [] });

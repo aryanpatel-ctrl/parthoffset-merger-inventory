@@ -81,7 +81,7 @@ export const runScenarios = async (target, { only = null } = {}) => {
     try { await mod.run(t); } catch (e) { error = e.message; }
     // The owner's fix before the move (lead decision 2026-10-31: a client needs its state): the parity kit's client has
     // only its office address text, so its office state is set through the current app's own client edit
-    if (!error && !id.startsWith('dataMove/')) {
+    if (!error) {
       const list = await t.api.get('/client?limit=100');
       for (const c of list.body?.data?.data ?? []) {
         if (c.officeState) continue;

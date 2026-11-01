@@ -1,0 +1,219 @@
+import { sql } from 'drizzle-orm';
+import { approvalRules, gateEntries, gateEntryLines, jobCardStockChecks, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
+import { BATCH_REQUIRED, OVER_RECEIPT_PERCENT } from '../../modules/inventory/grn.service';
+import { Doc, dateOf, dec, localDay, num, optNum, text } from '../core';
+import { isDeleted, Move, Step } from '../context';
+import { itemOf, stockQty, unitName } from './items-suppliers';
+import { deletedDraft, historicalPosting, isQuarantine, mapStatus } from './inventory';
+
+/**
+ * Round 2 of the move (the platform's S3 / S5b documents and settings; rules in docs/data-move-rules.md):
+ * gate entries, stock transfers, material issue slips with their returns, the receiving settings and the stock
+ * adjustment approval threshold, the Job Card's stored stock check.
+ */
+export const GATE_STATUS: Record<string, string> = { open: 'open', received: 'received', returned: 'returned', cancelled: 'cancelled' };
+export const TRANSFER_STATUS: Record<string, string> = { draft: 'draft', submitted: 'submitted', cancelled: 'cancelled' };
+export const ISSUE_STATUS: Record<string, string> = { draft: 'draft', issued: 'issued', partially_returned: 'partially_returned', returned: 'returned', cancelled: 'cancelled' };
+
+const day = (v: unknown) => localDay(dateOf(v));
+const setting = (m: Move, key: string): unknown => m.src.all('inventorysettings').find((s) => s.settingKey === key && s.status !== 2)?.settingValue;
+/** The current app's adjustment approval threshold (setting adjustment_approval_threshold, default 10,000) */
+export const adjustmentThreshold = (m: Move): number => { const v = optNum(setting(m, 'adjustment_approval_threshold')); return v === null ? 10000 : v; };
+
+/** Receiving settings and the stock adjustment approval rule, from the current app's settings (rules settings.*) */
+const settingsStep: Step = {
+  type: 'settings',
+  label: 'Settings: receiving (over-receipt, batch required) and the stock adjustment approval threshold',
+  plan: (m) => {
+    const b = m.builder('settings', 'Settings: receiving (over-receipt, batch required) and the stock adjustment approval threshold');
+    const over = setting(m, 'over_receipt_tolerance_percent');
+    if (over !== undefined && over !== null && over !== '') {
+      const v = Number(over);
+      if (!(Number.isFinite(v) && v >= 0 && v <= 100)) m.problems.stop('settings.receiving', `over_receipt_tolerance_percent "${over}" is not a percentage from 0 to 100`);
+      else b.row(settings, { id: m.id('setting', OVER_RECEIPT_PERCENT), tenantId: m.tenantId, key: OVER_RECEIPT_PERCENT, value: v });
+    }
+    const batch = setting(m, 'require_batch_number');
+    if (batch !== undefined && batch !== null && batch !== '') {
+      const v = batch === true || batch === 'true' || batch === 1 || batch === '1' ? true : batch === false || batch === 'false' || batch === 0 || batch === '0' ? false : null;
+      if (v === null) m.problems.stop('settings.receiving', `require_batch_number "${batch}" is not true or false`);
+      else b.row(settings, { id: m.id('setting', BATCH_REQUIRED), tenantId: m.tenantId, key: BATCH_REQUIRED, value: v });
+    }
+    // The current app asks approval of an adjustment worth more than the threshold: two bands (min ≤ value < max)
+    const t = adjustmentThreshold(m);
+    const above = Math.round((t + 0.01) * 100) / 100;
+    b.rows(approvalRules, [
+      { id: m.id('approval_rule', 'ADJ:up_to'), tenantId: m.tenantId, docType: 'ADJ', name: `Up to ₹${t}: approved on submit (the current app's adjustment approval threshold)`, minAmount: null, maxAmount: dec(above, 2), steps: [], status: 1 },
+      { id: m.id('approval_rule', 'ADJ:above'), tenantId: m.tenantId, docType: 'ADJ', name: `Above ₹${t}: approved by stockAdjustment_approve (the current app's adjustment approval threshold)`, minAmount: dec(above, 2), maxAmount: null, steps: [{ label: 'Approve', permission: 'stockAdjustment_approve' }], status: 1 },
+    ]);
+    b.note(`Stock adjustments above ₹${t} need approval (setting adjustment_approval_threshold${setting(m, 'adjustment_approval_threshold') === undefined ? ' not set: the current app\'s default' : ''})`);
+    return b.build();
+  },
+};
+
+/** Gate entries (GE): the lorry at the gate, before its GRN */
+const gateStep: Step = {
+  type: 'gate-entries',
+  label: 'Gate entries',
+  plan: (m) => {
+    const b = m.builder('gate-entries', 'Gate entries');
+    const rows: Record<string, unknown>[] = []; const lines: Record<string, unknown>[] = [];
+    for (const ge of m.src.all('gateentries')) {
+      b.read += 1;
+      const at = `Gate entry ${ge.gateEntryNumber} (${ge._id})`;
+      const status = mapStatus(m, 'gate_entry.status', GATE_STATUS, ge.entryStatus, ge, at, 'cancelled');
+      if (!status) continue;
+      const id = m.id('gateentries', ge._id);
+      const poId = ge.purchaseOrder ? m.ref('purchaseorders', ge.purchaseOrder, `${at}'s PO`) : null;
+      const supplierId = ge.supplier ? m.ref('suppliers', ge.supplier, `${at}'s supplier`) : null;
+      const supplierName = text(ge.supplierName) ?? text(ge.supplierSnapshot?.name) ?? text(m.src.byId('suppliers', ge.supplier)?.supplierName);
+      if (!supplierName) { m.problems.stop('gate_entry.supplier', `${at}: no supplier name`); continue; }
+      const gateInAt = dateOf(ge.gateInAt) ?? dateOf(ge.createdAt);
+      b.doc({ id, docType: 'GATE', number: ge.gateEntryNumber, status, createdBy: m.user(ge.createdBy, `${at} (created by)`), createdAt: ge.createdAt, updatedAt: ge.updatedAt, source: { collection: 'gateentries', id: String(ge._id), status: isDeleted(ge) ? 'deleted' : String(ge.entryStatus) }, from: poId ? [{ id: poId, relation: 'arrived_as' }] : [] });
+      rows.push({
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, poId, supplierId, supplierName, supplierSnapshot: ge.supplierSnapshot ? { ...ge.supplierSnapshot, movedFrom: 'the current app' } : null,
+        gateInAt: gateInAt ?? m.cfg.goLive, vehicleNo: text(ge.vehicleNumber), driverName: text(ge.driverName), driverPhone: text(ge.driverPhone), transporterName: text(ge.transporterName), lrNo: text(ge.lrNumber),
+        challanNo: text(ge.challanNumber), challanDate: day(ge.challanDate), supplierInvoiceNo: text(ge.supplierInvoiceNo), supplierInvoiceDate: day(ge.supplierInvoiceDate),
+        packages: optNum(ge.numberOfPackages) === null ? null : Math.round(num(ge.numberOfPackages)), unordered: !!ge.unordered, grnId: null,
+        returnReason: status === 'returned' ? (text(ge.returnReason) ?? 'Sent back at the gate in the current app') : null, returnedAt: status === 'returned' ? dateOf(ge.returnedAt ?? ge.updatedAt) : null,
+        returnedBy: status === 'returned' ? m.user(ge.returnedBy ?? ge.updatedBy, `${at} (sent back by)`) : null, remarks: text(ge.remarks),
+        createdBy: m.user(ge.createdBy, `${at} (created by)`), createdAt: ge.createdAt ?? m.cfg.goLive, updatedAt: ge.updatedAt ?? ge.createdAt ?? m.cfg.goLive,
+      });
+      (ge.items ?? []).forEach((l: Doc, i: number) => {
+        const qty = num(l.challanQty);
+        if (qty < 0) { m.problems.stop('gate_entry.lines', `${at} line ${i + 1}: challan quantity ${l.challanQty}`); return; }
+        lines.push({ id: m.id('gateentries.items', l._id ?? `${ge._id}:${i}`), tenantId: m.tenantId, gateEntryId: id, lineNo: i + 1, poLineId: l.poItemId ? m.id('purchaseorders.items', l.poItemId) : null, itemName: text(l.itemName) ?? '(no name)', uom: unitName(l.unit) ?? text(l.unit), challanQuantity: dec(qty, 3) });
+      });
+    }
+    b.rows(gateEntries, rows); b.rows(gateEntryLines, lines);
+    return b.build();
+  },
+};
+
+/** Stock transfers (TRF) and material issue slips (MI) with their returns: their stock is in the opening stock */
+const stockDocumentsStep: Step = {
+  type: 'stock-documents',
+  label: 'Stock transfers and material issue slips (with their returns)',
+  plan: (m) => {
+    const b = m.builder('stock-documents', 'Stock transfers and material issue slips (with their returns)');
+    const tRows: Record<string, unknown>[] = []; const tLines: Record<string, unknown>[] = [];
+    for (const t of m.src.all('stocktransfers')) {
+      b.read += 1;
+      const at = `Stock transfer ${t.transferNumber} (${t._id})`;
+      const deleted = deletedDraft(t, 'transferStatus');
+      const status = deleted ? 'draft' : mapStatus(m, 'transfer.status', TRANSFER_STATUS, t.transferStatus, t, at, 'cancelled');
+      if (!status) continue;
+      const purpose = String(t.purpose ?? '');
+      if (!['putaway', 'transfer', 'release_from_quarantine', 'scrap'].includes(purpose)) { m.problems.stop('transfer.purpose', `${at}: purpose "${t.purpose}"`); continue; }
+      const id = m.id('stocktransfers', t._id);
+      const posted = status === 'submitted' || (status === 'cancelled' && !!t.postedAt);
+      b.doc({ id, docType: 'TRF', number: t.transferNumber, status, createdBy: m.user(t.createdBy, `${at} (created by)`), createdAt: t.createdAt, updatedAt: t.updatedAt, source: { collection: 'stocktransfers', id: String(t._id), status: isDeleted(t) ? 'deleted' : String(t.transferStatus) } });
+      const postedDocId = posted ? historicalPosting(b, m, `${t._id}:post`, `${t.transferNumber}-POST`, id, dateOf(t.postedAt), m.user(t.postedBy, `${at} (submitted by)`), 'Submitted in the current app: its movement is in the opening stock of the move') : null;
+      tRows.push({
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, purpose, fromLocationId: t.fromLocation ? m.ref('inventorylocations', t.fromLocation, `${at}'s from location`) : null,
+        toLocationId: t.toLocation ? m.ref('inventorylocations', t.toLocation, `${at}'s to location`) : null, transferDate: day(t.transferDate) ?? day(t.createdAt), reason: text(t.reason) ?? text(t.cancelReason),
+        postedDocId, postedBy: posted ? m.user(t.postedBy, `${at} (submitted by)`) : null, postedAt: posted ? dateOf(t.postedAt) : null, reversalDocId: null,
+        deletedAt: deleted ? (dateOf(t.updatedAt) ?? m.cfg.goLive) : null, createdBy: m.user(t.createdBy, `${at} (created by)`), createdAt: t.createdAt ?? m.cfg.goLive, updatedAt: t.updatedAt ?? t.createdAt ?? m.cfg.goLive,
+      });
+      (t.items ?? []).forEach((l: Doc, i: number) => {
+        const lat = `${at} line ${i + 1} (${l.itemName})`;
+        const item = itemOf(m, l, lat);
+        if (!item) return;
+        const q = stockQty(m, l, num(l.quantity), lat, item);
+        if (!q || q.stock <= 0) { if (q) m.problems.stop('transfer.lines', `${lat}: quantity ${l.quantity}`); return; }
+        const from = m.ref('inventorylocations', t.fromLocation, `${lat}'s from location`);
+        if (!from) return;
+        tLines.push({ id: m.id('stocktransfers.items', l._id ?? `${t._id}:${i}`), tenantId: m.tenantId, transferId: id, lineNo: i + 1, itemId: item.id, storageLocationId: from, batch: text(l.batchNumber) ?? '', stockType: isQuarantine(m, t.fromLocation) ? 'blocked' : 'unrestricted', quantity: dec(q.stock, 3), remarks: text(l.remarks) });
+      });
+    }
+    b.rows(stockTransfers, tRows); b.rows(stockTransferLines, tLines);
+
+    const iRows: Record<string, unknown>[] = []; const iLines: Record<string, unknown>[] = []; const lots: Record<string, unknown>[] = []; const returns: Record<string, unknown>[] = [];
+    for (const mi of m.src.all('materialissues')) {
+      b.read += 1;
+      const at = `Material issue ${mi.issueNumber} (${mi._id})`;
+      const deleted = deletedDraft(mi, 'issueStatus');
+      const status = deleted ? 'draft' : mapStatus(m, 'issue.status', ISSUE_STATUS, mi.issueStatus, mi, at, 'cancelled');
+      if (!status) continue;
+      const id = m.id('materialissues', mi._id);
+      const mrId = m.ref('materialrequisitions', mi.materialRequisition, `${at}'s MR`);
+      const issuedTo = m.user(mi.issuedTo, `${at} (issued to)`);
+      if (!mrId || !issuedTo) { if (!issuedTo) m.problems.stop('issue.issued_to', `${at}: issued to nobody`); continue; }
+      const issued = ['issued', 'partially_returned', 'returned'].includes(status) || (status === 'cancelled' && !!mi.issuedAt);
+      b.doc({ id, docType: 'MI', number: mi.issueNumber, status, createdBy: m.user(mi.createdBy, `${at} (created by)`), createdAt: mi.createdAt, updatedAt: mi.updatedAt, source: { collection: 'materialissues', id: String(mi._id), status: isDeleted(mi) ? 'deleted' : String(mi.issueStatus) }, from: [{ id: mrId, relation: 'issued_as' }, ...(mi.amendedFrom ? [{ id: m.ref('materialissues', mi.amendedFrom, `${at}: the slip it amends`), relation: 'amended_as' }] : [])] });
+      const postedDocId = issued ? historicalPosting(b, m, `${mi._id}:issue`, `${mi.issueNumber}-ISSUE`, id, dateOf(mi.issuedAt), m.user(mi.issuedBy, `${at} (issued by)`), 'Issued in the current app: its movement is in the opening stock of the move') : null;
+      iRows.push({
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, mrId, issueDate: day(mi.issueDate) ?? day(mi.createdAt), issuedTo, operatorId: mi.operator ? m.user(mi.operator, `${at} (operator)`) : null,
+        departmentId: mi.department ? m.ref('departments', mi.department, `${at}'s department`) : null, remarks: text(mi.remarks), postedDocId, issuedAt: issued ? dateOf(mi.issuedAt) : null,
+        issuedBy: issued ? m.user(mi.issuedBy, `${at} (issued by)`) : null, reversalDocId: null, deletedAt: deleted ? (dateOf(mi.updatedAt) ?? m.cfg.goLive) : null,
+        createdBy: m.user(mi.createdBy, `${at} (created by)`), createdAt: mi.createdAt ?? m.cfg.goLive, updatedAt: mi.updatedAt ?? mi.createdAt ?? m.cfg.goLive,
+      });
+      const lineIds: (string | null)[] = []; const factors: number[] = [];
+      (mi.items ?? []).forEach((l: Doc, i: number) => {
+        const lat = `${at} line ${i + 1} (${l.itemName})`;
+        lineIds.push(null); factors.push(1);
+        const item = itemOf(m, l, lat);
+        if (!item) return;
+        if (!l.mrItemId) { m.problems.stop('issue.lines', `${lat}: it names no MR line`); return; }
+        const asked = num(l.issuedQty) > 0 ? num(l.issuedQty) : num(l.requestedQty);
+        if (asked <= 0) { b.note(`${lat}: nothing issued or asked: not moved`); return; }
+        const q = stockQty(m, l, asked, lat, item);
+        if (!q) return;
+        const lineId = m.id('materialissues.items', l._id ?? `${mi._id}:${i}`);
+        lineIds[i] = lineId; factors[i] = q.factor;
+        iLines.push({ id: lineId, tenantId: m.tenantId, issueId: id, lineNo: i + 1, mrLineId: m.id('materialrequisitions.items', l.mrItemId), itemId: item.id, quantity: dec(q.stock, 3), storageLocationId: l.fromLocation ? m.ref('inventorylocations', l.fromLocation, `${lat}'s location`) : null, batch: text(l.batchNumber), remarks: text(l.remarks) });
+        if (!issued || !postedDocId) return;
+        // Where the goods came from: the stock rows it took (the current app's allocations), else its own location and batch
+        const allocations: Doc[] = (l.stockAllocations ?? []).length ? l.stockAllocations : [{ inventoryStock: l.inventoryStock, quantity: num(l.issuedQty) * q.factor }];
+        allocations.forEach((a, k) => {
+          const row = a.inventoryStock ? m.src.byId('inventorystocks', a.inventoryStock) : undefined;
+          const loc = row?.location ?? l.fromLocation;
+          const locId = loc ? m.ref('inventorylocations', loc, `${lat}'s lot`) : null;
+          if (!locId) { m.problems.stop('issue.lots', `${lat}: the stock it was issued from is not known`); return; }
+          const qty = num(a.quantity);
+          lots.push({ id: m.id('materialissues.lots', `${mi._id}:${i}:${k}`), tenantId: m.tenantId, lineId, storageLocationId: locId, batch: text(row?.batchNumber ?? l.batchNumber) ?? '', quantity: dec(qty, 3), value: dec(qty * num(row?.rate ?? l.rate / q.factor), 4), materialDocId: postedDocId });
+        });
+      });
+      (mi.returns ?? []).forEach((r: Doc, k: number) => {
+        const lineId = lineIds[num(r.itemIndex)];
+        if (!lineId) { m.problems.stop('issue.returns', `${at} return ${k + 1}: it names line ${num(r.itemIndex) + 1}, which is not moved`); return; }
+        const qty = num(r.returnedQty) * factors[num(r.itemIndex)];
+        if (qty <= 0) return;
+        const returnTo = r.returnTo === 'quarantine' ? 'quarantine' : 'stock';
+        const docId = historicalPosting(b, m, `${mi._id}:return:${k}`, `${mi.issueNumber}-R${k + 1}`, id, dateOf(r.returnDate), m.user(r.returnedBy, `${at} return ${k + 1} (by)`), 'Returned from production in the current app: in the opening stock of the move');
+        returns.push({ id: m.id('materialissues.returns', `${mi._id}:${k}`), tenantId: m.tenantId, issueId: id, lineId, returnNo: k + 1, returnDate: day(r.returnDate) ?? day(mi.updatedAt), quantity: dec(qty, 3), returnTo, reason: text(r.reason) ?? 'Returned in the current app', materialDocId: docId, returnedBy: m.user(r.returnedBy, `${at} return ${k + 1} (by)`), createdAt: dateOf(r.returnDate) ?? m.cfg.goLive });
+      });
+    }
+    b.rows(materialIssues, iRows); b.rows(materialIssueLines, iLines); b.rows(materialIssueLots, lots); b.rows(materialIssueReturns, returns);
+    // A gate entry names the GRN that took it (written after the GRNs, which name their gate entry)
+    const taken = m.src.all('gateentries').filter((ge) => ge.grn && m.src.byId('grns', ge.grn)).map((ge) => ({ id: m.id('gateentries', ge._id), grnId: m.id('grns', ge.grn) }));
+    if (taken.length) b.run('gate entries: the GRN that took each', async (tx) => {
+      for (const t of taken) await tx.execute(sql`update gate_entries set grn_id = ${t.grnId} where id = ${t.id} and grn_id is null`);
+    });
+    return b.build();
+  },
+};
+
+/** The Job Card's stock check as the current app stored it (jobCardStatus stock_available / stock_shortfall) */
+const stockChecksStep: Step = {
+  type: 'job-card-stock-checks',
+  label: 'Job Card stock checks (as the current app stored them)',
+  plan: (m) => {
+    const b = m.builder('job-card-stock-checks', 'Job Card stock checks (as the current app stored them)');
+    for (const jc of m.src.all('jobcardgenerates')) {
+      if (!['stock_available', 'stock_shortfall'].includes(String(jc.jobCardStatus)) || isDeleted(jc)) continue;
+      b.read += 1;
+      const at = `Job Card ${jc._id}`;
+      b.row(jobCardStockChecks, {
+        id: m.id('jobcardgenerates.stock_check', String(jc._id)), tenantId: m.tenantId, cardId: m.id('jobcardgenerates', jc._id), result: jc.jobCardStatus, method: 'manual', remarks: text(jc.stockRemarks),
+        figures: {
+          movedFrom: 'the current app (its stock verification: the short items it named)', materials: ((jc.shortfallItems ?? []) as Doc[]).map((x) => ({ itemName: text(x.itemName), required: optNum(x.required), available: optNum(x.available), short: optNum(x.shortfall), uom: text(x.unit) })),
+          skipped: [], verification: text(jc.stockVerificationResult),
+        },
+        checkedBy: m.user(jc.stockVerifiedBy ?? jc.updatedBy, `${at} (stock checked by)`), checkedAt: dateOf(jc.stockVerifiedAt) ?? dateOf(jc.updatedAt) ?? m.cfg.goLive,
+      });
+    }
+    return b.build();
+  },
+};
+
+export { settingsStep, gateStep, stockDocumentsStep, stockChecksStep };

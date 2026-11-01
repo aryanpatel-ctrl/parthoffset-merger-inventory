@@ -114,5 +114,6 @@ import { processStepsChecks } from './reconcile-process-steps';
 import { dispatchChecks } from './reconcile-dispatch';
 import { inventoryChecks } from './reconcile-inventory';
 import { stockChecks } from './reconcile-stock';
+import { round2Checks } from './reconcile-round2';
 
-export const CHECKS: Check[] = [...MASTER_CHECKS, ...orderMastersChecks, ...orderFlowChecks, ...processStepsChecks, ...inventoryChecks, ...stockChecks, ...dispatchChecks];
+export const CHECKS: Check[] = [...MASTER_CHECKS, ...orderMastersChecks, ...orderFlowChecks, ...processStepsChecks, ...inventoryChecks, ...stockChecks, ...dispatchChecks, ...round2Checks];

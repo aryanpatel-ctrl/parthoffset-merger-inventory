@@ -19,6 +19,8 @@ import { ReservationService, USABLE_KINDS } from './reservation.service';
 export const MATDOC = 'MATDOC';
 /** Setting: how many months before this one stock may still be posted in (0: this month only) */
 export const OPEN_MONTHS_BACK = 'stock.open_months_back';
+/** The reason the data move gives the opening stock's material document (src/data-move/steps/stock.ts) */
+export const OPENING_REASON = 'Opening stock: the current app\'s stock at the move';
 
 export interface PostingLine {
   movementType: string;
@@ -173,6 +175,11 @@ export class StockLedgerService {
     const doc = await this.get(ctx, materialDocId);
     if (doc.reversalOf) throw new DomainError(`${doc.number} is itself a reversal: post the movement again instead`, 422);
     if (doc.status === 'reversed') throw new DomainError(`${doc.number} is already reversed`, 409);
+    // The data move (src/data-move): a posting the current app made is kept without lines (its stock is in the opening
+    // stock), and the opening stock itself is the whole stock at go-live; reversing either would put back nothing, or
+    // everything. Refused, so a document moved from the current app is corrected with a new posting instead
+    if (!doc.movements.length) throw new DomainError(`${doc.number} has no stock lines to reverse (a posting made in the current app before the move: its stock is in the opening stock). Post the correction instead (a transfer, a return or a stock adjustment)`, 409);
+    if (doc.reason?.startsWith(OPENING_REASON)) throw new DomainError(`${doc.number} is the opening stock of the move: it is never reversed. Correct a lot with a stock adjustment`, 409);
     const kinds = new Map((await ctx.tx.select({ id: storageLocations.id, kind: storageLocations.kind }).from(storageLocations)).map((l) => [l.id, l.kind]));
     const legOf = (m: (typeof doc.movements)[number]): Leg => {
       if (options.actor) assertCan(options.actor, 'stock_post', { companyId: doc.companyId, plantId: m.plantId }, 'post stock');

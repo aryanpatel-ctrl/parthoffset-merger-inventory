@@ -463,6 +463,13 @@
       "when": 1793507840840,
       "tag": "0065_s5b_tenant_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1793508484708,
+      "tag": "0080_machine_extra_details",
+      "breakpoints": true
     }
   ]
 }
