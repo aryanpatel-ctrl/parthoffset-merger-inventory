@@ -454,6 +454,9 @@ export const oldMrMessage = (message: string, action: 'approve' | 'decide' | 're
       + (left ? `Reduce it to ${indian(left)} sheets, or raise a supplementary MR for wastage.` : 'Raise a supplementary MR for wastage if more sheets are really needed.');
   }
   if (/^\S+ already has \S+\. For extra material, raise a supplementary MR/.test(message)) return `Job Card ${message}`;
+  // Cancel / close refused while buying is open on it (the current app's words: "… is already being purchased. Cancel RFQ-… first.")
+  m = /^Can't (?:cancel|close) (\S+): (.+) (?:is|are) still open\. Deal with (?:it|them) first\.$/.exec(message);
+  if (m && /^MR-/.test(m[1])) return `${m[1]} is already being purchased. Cancel ${m[2].replace(/ \([^)]*\)/g, '')} first.`;
   return message;
 };
 

@@ -2,7 +2,8 @@ import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { documents, quotationReviews } from '../../../db/schema';
+import { eq } from 'drizzle-orm';
+import { documents, purchaseOrders, quotationReviews, quotes } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { QR, QR_READERS, QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
@@ -10,10 +11,10 @@ import { RfqService } from '../../../modules/inventory/rfq.service';
 import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
-import { idIn, L, pageOf, read, refId, run } from '../shared';
+import { idIn, L, pageOf, read, refId, run, supplierRefs } from '../shared';
 import { CS_LABELS, csStageCode, csStatusOf, csStatusQuery, selfReviewMessage } from './old-rfq';
 import { CompatRfqReader } from './rfq-reader';
-import { inOldWords, notOnPlatform, num, text } from './util';
+import { inOldWords, num, text } from './util';
 
 type Body = Record<string, unknown>;
 
@@ -204,18 +205,77 @@ export class CompatQuotationReviewController {
     return oldOk('Quotation review cancelled', out);
   }
 
-  /** Re-awarding / releasing an award after its PO failed: not on the platform (a cancelled PO's need goes back to the MR) */
+  /**
+   * After a PO from the review was cancelled (S5c): the quotes its open quantity can go to, as the current app's
+   * fallbackOptions: ?purchaseOrderId (the cancelled PO) or ?fromQuoteId; { open: [{ rfqItemIndex, itemName, quantity,
+   * unit }], options: [{ quoteId, quoteNumber, supplier, validUntil, expired, complete, enough, lines, total }] } in the
+   * RFQ line's unit
+   */
   @Get(':id/fallback-options')
   @RequirePermission(QR_READERS)
-  async fallbackOptions() { return notOnPlatform('Re-awarding a released quantity', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async fallbackOptions(@Auth() who: Principal, @Param('id') id: string, @Query() query: Body) {
+    return oldOk('Fallback options', await read(this.db, who, async (ctx) => {
+      const review = await this.reviewOf(ctx, who, id);
+      const source = await this.sourceOf(ctx, query);
+      const got = await this.reviews.fallbackOptions(ctx, who, review.id, source);
+      const rfq = await this.rfqs.get(ctx, review.rfqId);
+      const lines = await this.reader.lines(ctx, rfq);
+      const lineOf = (rfqLineId: string) => lines.find((l) => l.id === rfqLineId);
+      const inLine = (rfqLineId: string, v: number) => Math.round((v / (lineOf(rfqLineId)?.factor || 1)) * 1e6) / 1e6;
+      const refs = await supplierRefs(ctx, got.options.map((o) => o.supplierId));
+      return {
+        open: got.open.map((o) => ({ rfqItemIndex: lineOf(o.rfqLineId)?.index ?? 0, itemName: lineOf(o.rfqLineId)?.itemName, quantity: inLine(o.rfqLineId, o.quantity), unit: lineOf(o.rfqLineId)?.unit })),
+        options: got.options.map((o) => ({
+          quoteId: L(o.quoteDocId), quoteNumber: o.quoteNumber, supplier: refs.get(o.supplierId) ?? { _id: L(o.supplierId), supplierName: o.supplierName }, validUntil: o.validUntil, expired: o.expired,
+          complete: o.complete, enough: o.enough, total: o.total,
+          lines: o.lines.map((l) => (l ? { rfqItemIndex: lineOf(l.rfqLineId)?.index ?? 0, rate: Math.round(l.rate * (lineOf(l.rfqLineId)?.factor || 1) * 1e4) / 1e4, quotedQty: inLine(l.rfqLineId, l.quotedQty), held: inLine(l.rfqLineId, l.held), enough: l.enough } : null)),
+        })),
+      };
+    }));
+  }
 
+  /** { purchaseOrderId | fromQuoteId, quoteId, reason }: that open quantity to another supplier's quote (Send for PO next) */
   @Post(':id/reaward')
   @HttpCode(200)
   @RequirePermission('quotationReview_approve')
-  async reaward() { return notOnPlatform('Re-awarding a released quantity', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  @OldStatus({ 409: 400, 422: 400 })
+  async reaward(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await this.step(who, id, 'it has no open award to give to another supplier', 're-award it', async (ctx, review) => {
+      const source = await this.sourceOf(ctx, body);
+      const quoteId = await this.quoteDocOf(ctx, body?.quoteId);
+      await this.reviews.reaward(ctx, who, review.id, { ...source, quoteId, reason: body?.reason });
+    });
+    return oldOk('Re-awarded: Send for PO makes its draft purchase order', out);
+  }
 
+  /** { purchaseOrderId | quoteId, reason }: that open quantity released back to its MR (Release to new RFQ) */
   @Post(':id/drop-award')
   @HttpCode(200)
   @RequirePermission('quotationReview_approve')
-  async dropAward() { return notOnPlatform('Releasing an award', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  @OldStatus({ 409: 400, 422: 400 })
+  async dropAward(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await this.step(who, id, 'it has no award to release', 'release its award', async (ctx, review) => {
+      const source = await this.sourceOf(ctx, { purchaseOrderId: body?.purchaseOrderId, fromQuoteId: body?.fromQuoteId ?? body?.quoteId });
+      await this.reviews.dropAward(ctx, who, review.id, { ...source, reason: body?.reason });
+    });
+    return oldOk('Open quantity released: the MR can be bought again on a new RFQ', out);
+  }
+
+  /** The source of an open award as the screens send it: a PO's legacy id, or a quote's (the quote document's) */
+  private async sourceOf(ctx: Ctx, body: Body) {
+    const po = typeof body?.purchaseOrderId === 'string' && body.purchaseOrderId ? await idIn(ctx.tx, purchaseOrders, body.purchaseOrderId, 'Purchase Order not found') : null;
+    const quote = !po && typeof body?.fromQuoteId === 'string' && body.fromQuoteId ? await this.quoteDocOf(ctx, body.fromQuoteId) : null;
+    if (!po && !quote) throw new CompatError(400, 'Choose the cancelled purchase order (or the quotation) the open quantity comes from');
+    return { purchaseOrderId: po, fromQuoteId: quote };
+  }
+
+  /** A quote's document id from what the screens hold (its legacy id: the quote document, or one of its revisions) */
+  private async quoteDocOf(ctx: Ctx, id: unknown) {
+    if (typeof id !== 'string' || !id) throw new CompatError(400, 'Choose the quotation');
+    const docId = await idIn(ctx.tx, documents, id, 'Quote not found for this RFQ').catch(() => null);
+    if (docId) return docId;
+    const row = await idIn(ctx.tx, quotes, id, 'Quote not found for this RFQ');
+    const [q] = await ctx.tx.select({ docId: quotes.docId }).from(quotes).where(eq(quotes.id, row));
+    return q.docId;
+  }
 }

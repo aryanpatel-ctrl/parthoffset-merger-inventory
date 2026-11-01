@@ -87,12 +87,20 @@ const reviewed = async ({ paperIn = 'Sheets', paperTo = 'mumbai', ink = false, l
   await s.inT(async (ctx) => reviews().award(ctx, await by(), review.id, paper.id, [{ supplierId: paperTo === 'mumbai' ? s.t.mumbai : s.t.local }]), 'kavya');
   if (ink) await s.inT(async (ctx) => reviews().award(ctx, await by(), review.id, inkLine.id, [{ supplierId: s.t.local }]), 'kavya');
   const { poIds } = await s.inT(async (ctx) => reviews().sendForPo(ctx, await by(), review.id), 'kavya');
-  return { mr, rfq, poIds };
+  return { mr, rfq, poIds, reviewId: review.id };
+};
+/**
+ * A PO from the review cancelled, its quantity released on the review (S5c, the current app's Release to new RFQ:
+ * until then the review holds it): the MR needs it again
+ */
+const cancelReleased = async (reviewId: string, poId: string, reason: string) => {
+  await s.inT((ctx) => pos().cancel(ctx, poId, reason));
+  await s.inT(async (ctx) => reviews().dropAward(ctx, await s.who('kavya'), reviewId, { purchaseOrderId: poId, reason: 'buy it again' }), 'kavya');
 };
 /** The paper's PO (Shree Paper Mart) cancelled: MR line 1 needs its 3000 sheets again */
 const cancelledPaperPo = async (paperIn: 'Sheets' | 'Ream' = 'Sheets', localQty?: number) => {
   const made = await reviewed({ paperIn, localQty });
-  await s.inT((ctx) => pos().cancel(ctx, made.poIds[0], 'supplier cannot deliver in time'));
+  await cancelReleased(made.reviewId, made.poIds[0], 'supplier cannot deliver in time');
   return made;
 };
 
@@ -268,8 +276,8 @@ describe('a re-order after a debit note and an order increase (the current app\'
 describe('one PO for several MR lines from the same supplier\'s quote (owner decision 2026-10-31, as the current app\'s re-order PO)', () => {
   test('{ mrId, quoteId }: the MR\'s lines that still need buying, ONE draft PO with a line each, the quote\'s charges for all ordered; refused when the quote does not cover a line', async () => {
     // Both lines bought from Gujarat Board House on one PO, which is cancelled: the MR needs both again
-    const { mr, rfq, poIds } = await reviewed({ paperTo: 'local', ink: true });
-    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    const { mr, rfq, poIds, reviewId } = await reviewed({ paperTo: 'local', ink: true });
+    await cancelReleased(reviewId, poIds[0], 'supplier cannot deliver in time');
     expect(await mrFigures(mr.id)).toEqual([[0, 0, 3000], [0, 0, 5]]);
     const local = await quoteOf(rfq.id, s.t.local);
     const shree = await quoteOf(rfq.id, s.t.mumbai);
@@ -298,8 +306,8 @@ describe('one PO for several MR lines from the same supplier\'s quote (owner dec
   });
 
   test('{ mrLineIds, quoteId }: the lines given, of one MR or several (one plant), each for all it needs; the quote\'s free quantity shared by the lines on one quoted line; the single-line call unchanged', async () => {
-    const { mr, rfq, poIds } = await reviewed({ paperTo: 'local', ink: true });
-    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'supplier cannot deliver in time'));
+    const { mr, rfq, poIds, reviewId } = await reviewed({ paperTo: 'local', ink: true });
+    await cancelReleased(reviewId, poIds[0], 'supplier cannot deliver in time');
     const shree = await quoteOf(rfq.id, s.t.mumbai);
     const refused = async (body: object) => { const r = await fromQuote(body); return [r.status, r.body.message]; };
     expect(await refused({ mrLineId: mr.lines[0].id, mrId: mr.id, quoteId: shree.id })).toEqual([422, 'Give one MR line (mrLineId), the MR lines (mrLineIds) or the MR (mrId): only one of them']);
@@ -328,7 +336,7 @@ describe('one PO for several MR lines from the same supplier\'s quote (owner dec
     const review = await s.inT(async (ctx) => reviews().sendRfqForReview(ctx, rfq.id, await s.who('nita')), 'nita');
     for (const l of rfq.lines) await s.inT(async (ctx) => reviews().award(ctx, await s.who('kavya'), review.id, l.id, [{ supplierId: s.t.local }]), 'kavya');
     const { poIds } = await s.inT(async (ctx) => reviews().sendForPo(ctx, await s.who('kavya'), review.id), 'kavya');
-    await s.inT((ctx) => pos().cancel(ctx, poIds[0], 'price dispute'));
+    await cancelReleased(review.id, poIds[0], 'price dispute');
     const local = await quoteOf(rfq.id, s.t.local);
 
     const po = (await fromQuote({ mrLineIds: [b.lines[0].id, a.lines[0].id], quoteId: local.id })).body.data;

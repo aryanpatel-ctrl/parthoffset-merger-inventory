@@ -20,6 +20,7 @@ import { localToday } from './domain/posting-date';
 import { isComplete, lowestQuotes, quoteLanded, rankOffers } from './domain/quote-rules';
 import { MrService } from './mr.service';
 import { GST_INPUT_CREDIT } from './po.service';
+import { awardOrderedSql } from './procurement-quantities.service';
 import { QuoteLinkService, SentQuoteLink } from './quote-link.service';
 
 export const RFQ = 'RFQ';
@@ -644,6 +645,14 @@ export class RfqService {
 
   /** Cancelled (the need goes back to the MR): every quote link stops for good */
   async cancel(ctx: Ctx, rfqId: string, reason: string) {
+    // A closed RFQ (S5c): not while its review still holds an award its failed PO left (re-awarded or released there first)
+    const [held] = (await ctx.tx.execute<{ number: string }>(sql`
+      select rd.number from review_awards a join rfq_lines l on l.id = a.rfq_line_id join documents rd on rd.id = a.review_id
+      where l.rfq_id = ${rfqId} and rd.status in ('pending', 'sent_for_po') and a.quantity - ${awardOrderedSql('a')} > 0 limit 1`)).rows;
+    if (held) {
+      const [d] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, rfqId));
+      throw new DomainError(`${d?.number ?? 'This RFQ'} still has an open award on Quotation Review ${held.number}. The reviewer re-awards it to another supplier or releases it on ${held.number} first, and cancels the review; then the RFQ can be cancelled.`, 409);
+    }
     await this.docs.transition(ctx, { id: rfqId, action: 'cancel', reason });
     await this.links.stop(ctx, rfqId, 'cancelled');
     return this.get(ctx, rfqId);

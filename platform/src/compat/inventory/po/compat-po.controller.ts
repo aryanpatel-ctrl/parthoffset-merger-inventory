@@ -332,7 +332,8 @@ export class CompatPoController {
       const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
       const { lines, added, removed } = changedLines(body?.items, current.lines, (raw) => current.lines.find((l) => l.id === raw.toLowerCase() || legacyId(l.id) === raw.toLowerCase())?.id);
       if (added) throw new CompatError(400, `Lines can't be added to ${current.label}: it orders what was chosen on the quotation`);
-      if (removed.length) throw new CompatError(400, `"${removed[0].itemName}" can't be removed from ${current.label}: lower its quantity, or cancel the PO`);
+      // A line taken off a draft (Delete row): from a review, its award is open again there (Send for PO again)
+      if (removed.length && current.status !== 'draft') throw new CompatError(400, `"${removed[0].itemName}" can't be removed from ${current.label}: lower its quantity, or cancel the PO`);
       const has = (k: string) => body && Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
       const input: Record<string, unknown> = {};
       if (has('expectedDeliveryDate')) input.deliveryDate = dayOf(body.expectedDeliveryDate);
@@ -342,6 +343,8 @@ export class CompatPoController {
       if (has('paymentTerms') && body.paymentTerms) input.paymentTerms = body.paymentTerms;
       if (has('discountPercent') && body.discountPercent !== null) input.discountPercent = Number(body.discountPercent);
       if (lines) input.lines = lines;
+      if (removed.length) input.removeLineIds = removed.map((l) => l.id);
+      for (const k of ['contactPerson', 'contactPhone']) if (has(k)) input[k] = typeof body[k] === 'string' ? body[k] : null;
       return this.full(ctx, await inOldWords(current, () => this.pos.update(ctx, current.id, input)));
     });
     return oldOk('Purchase order updated successfully', po);

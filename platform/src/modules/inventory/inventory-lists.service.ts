@@ -13,7 +13,7 @@ import { ITEM_TYPES } from '../masters/domain/item-types';
 import { inScope, ReportScope } from '../reports/report-scope';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
 import { MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
-import { OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
+import { heldByReviewsSql, OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
 import { USABLE_KINDS } from './reservation.service';
 
 /** What every inventory list takes: the common filters, the plant or company, and its own ids */
@@ -687,7 +687,7 @@ export class InventoryListsService {
         select c.*, coalesce(oh.q, 0) as on_hand,
           case when c.mr_type in ('job', 'supplementary') then least(coalesce(a.q, 0), greatest(0, coalesce(oh.q, 0) - coalesce(a.before, 0))) else 0 end as reserved,
           greatest(0, coalesce(oh.q, 0) - coalesce(t.q, 0)) as free,
-          coalesce((select sum(rl.quantity) from rfq_lines rl join documents rd on rd.id = rl.rfq_id where rl.mr_line_id = c.mr_line_id and rd.status in ${OPEN_RFQ}), 0) as in_rfq,
+          coalesce((select sum(rl.quantity) from rfq_lines rl join documents rd on rd.id = rl.rfq_id where rl.mr_line_id = c.mr_line_id and rd.status in ${OPEN_RFQ}), 0) + ${heldByReviewsSql(sql`c.mr_line_id`)} as in_rfq,
           coalesce((select sum(greatest(0, pl.quantity_stock - pl.received_stock - pl.closed_short_stock)) from po_lines pl join documents pd on pd.id = pl.po_id
             where pl.mr_line_id = c.mr_line_id and pd.status in ${OPEN_PO} and pl.status not in ('cancelled', 'closed_short')), 0) as on_order,
           coalesce((select sum(pl.received_stock) from po_lines pl join documents pd on pd.id = pl.po_id where pl.mr_line_id = c.mr_line_id and pd.status <> 'cancelled' and pl.status <> 'cancelled'), 0) as received

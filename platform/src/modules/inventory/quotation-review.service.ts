@@ -1,21 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, quotationReviews, quotationReviewVersions, quotes, reviewAwards, rfqLines } from '../../db/schema';
-import { optionalText } from '../masters/domain/fields';
+import { companies, documents, poLines, purchaseOrders, quotationReviews, quotationReviewVersions, quotes, reviewAwards, rfqLines } from '../../db/schema';
+import { idOf, optionalText } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from './domain/movement-types';
 import { addDays } from './domain/batch-rules';
 import { localToday } from './domain/posting-date';
 import { PoService } from './po.service';
+import { MrService } from './mr.service';
 import { RfqService } from './rfq.service';
 
 export const QR = 'QR';
+const EPS = 1e-9;
 const REVIEW = 'quotationReview_approve';
 /**
  * Who reads a quotation review, everywhere it is read (its page, its count on the dashboard, its history, messages,
@@ -52,6 +54,7 @@ export class QuotationReviewService {
     private readonly pos: PoService,
     private readonly items: ItemsService,
     private readonly audit: AuditService,
+    private readonly mrs: MrService,
   ) {}
 
   /**
@@ -77,9 +80,11 @@ export class QuotationReviewService {
     return this.get(ctx, id);
   }
 
-  private async pending(ctx: Ctx, actor: Principal, reviewId: string) {
+  private async pending(ctx: Ctx, actor: Principal, reviewId: string, statuses: string[] = ['pending']) {
+    // One decision at a time on a review (a double click, two reviewers): the second sees the first's result
+    await ctx.tx.execute(sql`select id from documents where id = ${reviewId} for update`);
     const review = await this.get(ctx, reviewId);
-    if (review.status !== 'pending') throw new DomainError(`${review.number} is ${review.status.replace(/_/g, ' ')}`, 409);
+    if (!statuses.includes(review.status)) throw new DomainError(`${review.number} is ${review.status.replace(/_/g, ' ')}`, 409);
     const org = { companyId: review.companyId, plantId: review.plantId };
     assertCan(actor, REVIEW, org, `review the quotes of ${review.number}`);
     if (review.sentBy === actor.userId && !can(actor, `${REVIEW}_own`, org)) throw new DomainError(`You sent ${review.number} for review: choosing the supplier needs the right ${REVIEW}_own`, 403);
@@ -92,12 +97,21 @@ export class QuotationReviewService {
    * is chosen undoes it or sends for PO; sends it back or cancels it; all while it is pending. Nothing is dropped or
    * re-awarded on a review (owner decision: a cancelled PO's need goes straight back to the MR)
    */
-  actionsFor(review: { status: string; companyId: string; plantId: string; sentBy: string | null; awards: unknown[] }, actor: Principal) {
+  actionsFor(review: { status: string; companyId: string; plantId: string; sentBy: string | null; awards: { open: number; released: boolean }[]; everOrdered: boolean; rfqClosed: boolean }, actor: Principal) {
     const org = { companyId: review.companyId, plantId: review.plantId };
     const decides = can(actor, REVIEW, org) && !(review.sentBy === actor.userId && !can(actor, `${REVIEW}_own`, org));
     const open = decides && review.status === 'pending';
+    const sent = decides && review.status === 'sent_for_po';
     const chosen = review.awards.length > 0;
-    const actions = { select: open, undoSelection: open && chosen, sendForPo: open && chosen, sendBack: open, cancel: open, dropAward: false, reaward: false };
+    const toOrder = review.awards.some((a) => a.open > EPS && !a.released);
+    const released = review.awards.some((a) => a.released);
+    // S5c: after Send for PO, what a deleted draft or a cut line left is sent for PO again; what a cancelled PO left
+    // (released) is re-awarded to another quote or released back to the MR; the selection is undone only while no PO
+    // was ever made from the review (every draft deleted)
+    const actions = {
+      select: open, undoSelection: (open && chosen) || (sent && chosen && !review.everOrdered), sendForPo: (open && chosen) || (sent && toOrder),
+      sendBack: open && !review.rfqClosed, cancel: open, dropAward: sent && released, reaward: sent && released,
+    };
     return { canSelect: actions.select, actions };
   }
 
@@ -139,6 +153,23 @@ export class QuotationReviewService {
     }
     const total = rows.reduce((t, r) => t + Number(r.quantity), 0);
     if (roundTo(total - line.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${total} ${line.uom} chosen, more than the ${line.quantity} asked`, 422);
+    // A supplier whose PO from this review was cancelled lost its award (the current app's awardWithdrawn): never chosen again
+    for (const r of rows) {
+      const failed = review.failedSuppliers.find((f) => f.supplierId === r.supplierId);
+      if (!failed) continue;
+      const offer = line.offers.find((o) => o.supplierId === r.supplierId) as (typeof line.offers)[number];
+      throw new DomainError(`${offer.quoteNumber ?? 'That quotation'} lost its award on ${review.rfqNumber} when its purchase order ${failed.poLabel} was cancelled; it cannot be selected again. Choose another quotation, or ask that supplier for a fresh quotation on a new RFQ.`, 422);
+    }
+    // Chosen again after a release (S5c: the RFQ is closed, its quantity went back to the MR): never more than the
+    // MR still needs now (a new RFQ may have taken it meanwhile); what this line holds already is given back first
+    if (review.rfqClosed) {
+      const [rl] = await ctx.tx.select({ mrLineId: rfqLines.mrLineId }).from(rfqLines).where(eq(rfqLines.id, rfqLineId));
+      const [ml] = await ctx.tx.execute<{ mr_id: string }>(sql`select mr_id from mr_lines where id = ${rl.mrLineId}`).then((x) => x.rows);
+      const f = (await this.mrs.figures(ctx, ml.mr_id)).find((x) => x.lineId === rl.mrLineId)?.figures;
+      const holding = review.awards.filter((a) => a.rfqLineId === rfqLineId).reduce((t, a) => t + a.open, 0);
+      const free = roundTo((f?.toRfq ?? 0) + holding, 3);
+      if (roundTo(total - free, 3) > 0) throw new DomainError(`Line ${line.lineNo}: only ${free} ${line.uom} is still needed (the rest was bought meanwhile): choose that much at most`, 422);
+    }
     await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
     await ctx.tx.insert(reviewAwards).values(rows);
     await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: null, to: rows.map((r) => ({ supplierId: r.supplierId, quantity: Number(r.quantity) })) }], reason: text });
@@ -148,24 +179,43 @@ export class QuotationReviewService {
   /** A line's choice undone; the reviewer's remark (the current app's undo reason), if any, kept as its change document's reason */
   async undo(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, remark?: unknown) {
     const text = optionalText(remark, 'The remark', 1000);
-    const review = await this.pending(ctx, actor, reviewId);
+    const review = await this.pending(ctx, actor, reviewId, ['pending', 'sent_for_po']);
+    // After Send for PO only while no PO was ever made from it (each draft deleted: the selection is back as it was)
+    if (review.status === 'sent_for_po' && review.everOrdered) {
+      throw new DomainError(review.awards.some((a) => a.released)
+        ? `${review.number} is sent for PO and a purchase order from it was cancelled: re-award its quantity to another supplier or release it, instead of undoing the selection`
+        : `${review.number} is sent for PO: delete or cancel its purchase order first, then undo the selection`, 409);
+    }
     const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
     if (!line || !review.awards.some((a) => a.rfqLineId === rfqLineId)) throw new DomainError('Nothing chosen on that line', 422);
     await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, rfqLineId)));
     await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: `line ${line.lineNo}`, from: 'chosen', to: null }], reason: text });
+    // Nothing chosen any more on a review sent for PO: with the reviewer again, its RFQ in review again (before Send for PO)
+    if (review.status === 'sent_for_po' && !review.awards.some((a) => a.rfqLineId !== rfqLineId)) {
+      await this.docs.transition(ctx, { id: reviewId, action: 'release' });
+      if (review.rfqClosed && !review.everOrdered && !review.failedSuppliers.length) await this.docs.transition(ctx, { id: review.rfqId, action: 'reopen_review' });
+    }
     return this.get(ctx, reviewId);
   }
 
   /** One draft PO per chosen supplier, at its quote; the quotes must still be valid. The RFQ is done */
   async sendForPo(ctx: Ctx, actor: Principal, reviewId: string) {
-    const review = await this.pending(ctx, actor, reviewId);
+    const review = await this.pending(ctx, actor, reviewId, ['pending', 'sent_for_po']);
     if (!review.awards.length) throw new DomainError(`Choose a supplier on ${review.number} first`, 422);
+    // What no live PO orders yet (all of it the first time; after a draft deleted or a line removed, that part; never
+    // what a cancelled PO released: that is re-awarded or released first)
+    const toOrder = review.awards.filter((a) => a.open > EPS && !a.released).map((a) => ({ ...a, quantity: a.open }));
+    if (!toOrder.length) {
+      throw new DomainError(review.awards.some((a) => a.released)
+        ? `What is open on ${review.number} came from a cancelled purchase order: re-award it to another supplier or release it first`
+        : `Everything chosen on ${review.number} is on a purchase order already`, 409);
+    }
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, review.companyId));
     const today = localToday(company.timeZone);
     const rfq = await this.rfqs.get(ctx, review.rfqId);
     const poIds = [];
-    for (const supplierId of [...new Set(review.awards.map((a) => a.supplierId))]) {
-      const awards = review.awards.filter((a) => a.supplierId === supplierId);
+    for (const supplierId of [...new Set(toOrder.map((a) => a.supplierId))]) {
+      const awards = toOrder.filter((a) => a.supplierId === supplierId);
       const quote = rfq.quotes.find((q) => q.id === awards[0].quoteId) as (typeof rfq.quotes)[number];
       if ((quote.validUntil as string) < today) throw new DomainError(`The quote of ${quote.supplierName} was valid until ${quote.validUntil}: send it back to the buyer to have it extended`, 409);
       const [q] = await ctx.tx.select().from(quotes).where(eq(quotes.id, quote.id));
@@ -192,9 +242,10 @@ export class QuotationReviewService {
         deliveryDate: addDays(today, leadDays || 7),
       }));
     }
-    await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });
+    if (review.status === 'pending') await this.docs.transition(ctx, { id: reviewId, action: 'send_for_po' });
+    else await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: 'sent for PO again', from: null, to: poIds.length }] });
     await ctx.tx.update(quotationReviews).set({ sentForPoAt: new Date(), sentForPoBy: actor.userId }).where(eq(quotationReviews.id, reviewId));
-    await this.rfqs.close(ctx, rfq.id);
+    if (rfq.status === 'sent_for_review') await this.rfqs.close(ctx, rfq.id);
     return { review: await this.get(ctx, reviewId), poIds };
   }
 
@@ -226,7 +277,139 @@ export class QuotationReviewService {
     const review = await this.pending(ctx, actor, reviewId);
     await this.docs.transition(ctx, { id: reviewId, action: 'cancel', reason });
     await ctx.tx.delete(reviewAwards).where(eq(reviewAwards.reviewId, reviewId));
-    await this.rfqs.reopen(ctx, review.rfqId, `${review.number} cancelled: ${reason.trim()}`, { notifySuppliers: false });
+    // Its RFQ closed (a PO from it failed and was released, S5c): the RFQ stays closed, for the buyer to cancel
+    if (!review.rfqClosed) await this.rfqs.reopen(ctx, review.rfqId, `${review.number} cancelled: ${reason.trim()}`, { notifySuppliers: false });
+    return this.get(ctx, reviewId);
+  }
+
+  /**
+   * The open awards a source left (S5c, the current app's openAwardsOf): { purchaseOrderId } the quantities its
+   * cancelled PO released; { fromQuoteId } (a quote document) what that quote's awards still have open, not released
+   */
+  private openOf(review: Awaited<ReturnType<QuotationReviewService['get']>>, rfq: Awaited<ReturnType<RfqService['get']>>, source: { purchaseOrderId?: string | null; fromQuoteId?: string | null }) {
+    if (source.purchaseOrderId) return review.awards.filter((a) => a.released && a.releasedFromPoId === source.purchaseOrderId);
+    if (source.fromQuoteId) {
+      const quoteIds = rfq.quotes.filter((q) => q.docId === source.fromQuoteId || q.id === source.fromQuoteId).map((q) => q.id);
+      return review.awards.filter((a) => a.open > EPS && !a.released && quoteIds.includes(a.quoteId));
+    }
+    throw new DomainError('Say which purchase order (or quotation) the open quantity comes from', 422);
+  }
+
+  /** What one line's open award is, in the words the refusals use: "40 Kg Kraft liner" */
+  private async describe(ctx: Ctx, rfq: Awaited<ReturnType<RfqService['get']>>, open: { rfqLineId: string; open: number }[]) {
+    return open.map((a) => { const l = rfq.lines.find((x) => x.id === a.rfqLineId); return `${roundTo(a.open, 3)} ${l?.uom ?? ''} ${l?.itemName ?? ''}`.replace(/\s+/g, ' ').trim(); }).join(', ');
+  }
+
+  /**
+   * The quotes a cancelled PO's open award can go to (the current app's fallback options): the other suppliers'
+   * current quotes on the RFQ (never a supplier whose PO from this review was cancelled), each with its rate per open
+   * line, what it already holds there, whether it can take all of it, and the total; cheapest first. Quantities in
+   * the item's stock unit (the line's uom)
+   */
+  async fallbackOptions(ctx: Ctx, actor: Principal | undefined, reviewId: string, source: { purchaseOrderId?: string | null; fromQuoteId?: string | null }) {
+    const review = await this.get(ctx, reviewId);
+    const org = { companyId: review.companyId, plantId: review.plantId };
+    if (actor && !QR_READERS.some((r) => can(actor, r, org))) assertCan(actor, QR_READERS[0], org, `see ${review.number}`);
+    const rfq = await this.rfqs.get(ctx, review.rfqId);
+    const open = source.purchaseOrderId || source.fromQuoteId ? this.openOf(review, rfq, source) : [];
+    if (!open.length) return { open: [], options: [] };
+    const today = await this.todayOf(ctx, review.companyId);
+    const failed = new Set([...review.failedSuppliers.map((f) => f.supplierId), open[0].supplierId]);
+    const options = [];
+    for (const q of rfq.quotes.filter((x) => x.status === 'current' && !failed.has(x.supplierId))) {
+      const lines = [];
+      for (const a of open) {
+        const ql = q.lines.find((l) => l.rfqLineId === a.rfqLineId && l.quantity > 0 && l.rate > 0);
+        const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
+        if (!ql) { lines.push(null); continue; }
+        const perUnit = await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom);
+        const held = review.awards.filter((x) => x.rfqLineId === a.rfqLineId && x.supplierId === q.supplierId).reduce((t, x) => t + x.quantity, 0);
+        const quoted = roundTo(ql.quantity * perUnit, 3);
+        lines.push({ rfqLineId: a.rfqLineId, rate: roundTo(ql.rate / perUnit, 4), quotedQty: quoted, held, enough: quoted - held >= a.open - 1e-6 });
+      }
+      const complete = lines.every(Boolean);
+      const total = complete ? roundTo(lines.reduce((t, l, i) => t + (l as { rate: number }).rate * open[i].open, 0), 2) : null;
+      options.push({
+        quoteId: q.id, quoteDocId: q.docId, quoteNumber: q.number, supplierId: q.supplierId, supplierName: q.supplierName, validUntil: q.validUntil,
+        expired: !!q.validUntil && (q.validUntil as string) < today, complete, enough: complete && lines.every((l) => (l as { enough: boolean }).enough), lines, total,
+      });
+    }
+    options.sort((a, b) => (a.total ?? Infinity) - (b.total ?? Infinity));
+    return { open: open.map((a) => ({ rfqLineId: a.rfqLineId, quantity: a.open, uom: rfq.lines.find((l) => l.id === a.rfqLineId)?.uom ?? '' })), options };
+  }
+
+  /**
+   * A cancelled PO's open quantity given to another supplier's quote on the same RFQ (the current app's re-award):
+   * that quote current, not expired, quoting every open line, able to take it (what it quoted, less what it holds
+   * there already); never the supplier who failed, nor one whose PO from this review was cancelled. The quantity
+   * stays in the review (in RFQ for its MR), now awarded to that supplier: Send for PO makes its draft PO. A reason
+   */
+  async reaward(ctx: Ctx, actor: Principal, reviewId: string, input: { purchaseOrderId?: string | null; fromQuoteId?: string | null; quoteId?: string; reason?: unknown }) {
+    const reason = optionalText(input.reason, 'The reason', 1000);
+    if (!reason || reason.length < 5) throw new DomainError('Give the reason for the re-award (at least 5 characters)', 422);
+    const review = await this.pending(ctx, actor, reviewId, ['sent_for_po']);
+    const rfq = await this.rfqs.get(ctx, review.rfqId);
+    const open = this.openOf(review, rfq, input);
+    if (!open.length) {
+      throw new DomainError(input.purchaseOrderId
+        ? 'That cancelled purchase order left nothing open on this RFQ (its quantity was already re-awarded or released).'
+        : 'That quotation has no open award on this RFQ (its quantity was already ordered or re-awarded).', 409);
+    }
+    const quoteId = idOf(input.quoteId, 'quotation');
+    const quote = rfq.quotes.find((q) => (q.id === quoteId || q.docId === quoteId) && q.status === 'current');
+    if (!quote) throw new DomainError('Quote not found for this RFQ', 404);
+    if (open.some((a) => a.supplierId === quote.supplierId) || review.failedSuppliers.some((f) => f.supplierId === quote.supplierId)) {
+      throw new DomainError('Choose a different supplier: this supplier\'s purchase order on this RFQ was cancelled.', 422);
+    }
+    const today = await this.todayOf(ctx, review.companyId);
+    if (quote.validUntil && (quote.validUntil as string) < today) throw new DomainError(`${quote.number} has expired (valid until ${quote.validUntil}). Ask the supplier to revise it, or raise a new RFQ.`, 422);
+    for (const a of open) {
+      const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
+      const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId && l.quantity > 0 && l.rate > 0);
+      if (!ql) throw new DomainError(`${rl.itemName}: ${quote.number} did not quote this item.`, 422);
+      const quoted = roundTo(ql.quantity * (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom)), 3);
+      const held = review.awards.filter((x) => x.rfqLineId === a.rfqLineId && x.supplierId === quote.supplierId).reduce((t, x) => t + x.quantity, 0);
+      if (roundTo(held + a.open - quoted, 3) > 0) throw new DomainError(`${rl.itemName}: ${quote.number} quoted ${quoted} ${rl.uom}; it cannot take ${roundTo(held + a.open, 3)}.`, 422);
+      // The failed award keeps only what a live PO still orders of it; the new supplier takes the rest
+      if (a.ordered > EPS) await ctx.tx.update(reviewAwards).set({ quantity: String(a.ordered) }).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, a.rfqLineId), eq(reviewAwards.supplierId, a.supplierId)));
+      else await ctx.tx.delete(reviewAwards).where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, a.rfqLineId), eq(reviewAwards.supplierId, a.supplierId)));
+      if (held > 0) {
+        await ctx.tx.update(reviewAwards).set({ quantity: String(roundTo(held + a.open, 3)), quoteId: quote.id, awardedBy: actor.userId, awardedAt: new Date() })
+          .where(and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, a.rfqLineId), eq(reviewAwards.supplierId, quote.supplierId)));
+      } else {
+        await ctx.tx.insert(reviewAwards).values({ tenantId: ctx.tenantId, reviewId, rfqLineId: a.rfqLineId, quoteId: quote.id, supplierId: quote.supplierId, quantity: String(a.open), awardedBy: actor.userId });
+      }
+    }
+    const what = await this.describe(ctx, rfq, open);
+    const why = `Re-awarded ${what} to ${quote.number} (${quote.supplierName}): ${reason}`;
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: 'reawarded', from: open[0].supplierId, to: quote.supplierId }], reason: why });
+    await this.audit.record(ctx, { docType: 'RFQ', docId: rfq.id, action: 'update', changes: [{ field: 'reawarded', from: open[0].supplierId, to: quote.supplierId }], reason: why });
+    return this.get(ctx, reviewId);
+  }
+
+  /**
+   * A cancelled PO's open quantity released back to its MR, to be bought again on a new RFQ (the current app's "Release
+   * to new RFQ"): the review lets go of it (the supplier's award is withdrawn: never chosen again); nothing chosen any
+   * more, the review is pending again (another supplier may be chosen, or it is cancelled). A reason
+   */
+  async dropAward(ctx: Ctx, actor: Principal, reviewId: string, input: { purchaseOrderId?: string | null; fromQuoteId?: string | null; reason?: unknown }) {
+    const reason = optionalText(input.reason, 'The reason', 1000);
+    if (!reason || reason.length < 5) throw new DomainError('Give the reason for releasing it (at least 5 characters)', 422);
+    const review = await this.pending(ctx, actor, reviewId, ['sent_for_po']);
+    const rfq = await this.rfqs.get(ctx, review.rfqId);
+    const open = this.openOf(review, rfq, input);
+    if (!open.length) throw new DomainError('Nothing is open on this RFQ for that (its quantity was already re-awarded, ordered or released).', 409);
+    for (const a of open) {
+      const where = and(eq(reviewAwards.reviewId, reviewId), eq(reviewAwards.rfqLineId, a.rfqLineId), eq(reviewAwards.supplierId, a.supplierId));
+      if (a.ordered > EPS) await ctx.tx.update(reviewAwards).set({ quantity: String(a.ordered) }).where(where);
+      else await ctx.tx.delete(reviewAwards).where(where);
+    }
+    const what = await this.describe(ctx, rfq, open);
+    const why = `Released ${what} to a new RFQ: ${reason}`;
+    await this.audit.record(ctx, { docType: QR, docId: reviewId, action: 'update', changes: [{ field: 'released award', from: what, to: null }], reason: why });
+    await this.audit.record(ctx, { docType: 'RFQ', docId: rfq.id, action: 'update', changes: [{ field: 'released award', from: what, to: null }], reason: why });
+    const left = await ctx.tx.select({ id: reviewAwards.id }).from(reviewAwards).where(eq(reviewAwards.reviewId, reviewId)).limit(1);
+    if (!left.length) await this.docs.transition(ctx, { id: reviewId, action: 'release', reason: why });
     return this.get(ctx, reviewId);
   }
 
@@ -239,11 +422,31 @@ export class QuotationReviewService {
       .where(eq(reviewAwards.reviewId, reviewId)).orderBy(asc(rfqLines.lineNo), asc(reviewAwards.awardedAt), asc(reviewAwards.id))).map((r) => r.a);
     const earlier = await ctx.tx.select().from(quotationReviewVersions).where(eq(quotationReviewVersions.reviewId, reviewId)).orderBy(asc(quotationReviewVersions.version));
     const comparison = h.comparison as Comparison;
+    const [rfqDoc] = await ctx.tx.select({ number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, h.rfqId));
+    // The POs made from it (S5c): what each award has on a live PO, what is open, what a cancelled PO released
+    const pos = await ctx.tx.select({ id: purchaseOrders.id, supplierId: purchaseOrders.supplierId, deletedAt: purchaseOrders.deletedAt, status: documents.status, number: documents.number, createdAt: purchaseOrders.createdAt })
+      .from(purchaseOrders).innerJoin(documents, eq(documents.id, purchaseOrders.id)).where(eq(purchaseOrders.reviewId, reviewId)).orderBy(desc(purchaseOrders.createdAt));
+    const poRows = pos.length ? await ctx.tx.select({ poId: poLines.poId, rfqLineId: poLines.rfqLineId, quantityStock: poLines.quantityStock, status: poLines.status }).from(poLines).where(inArray(poLines.poId, pos.map((p) => p.id))) : [];
+    const failedPos = pos.filter((p) => p.status === 'cancelled' && !p.deletedAt);
+    const states = awards.map((a) => {
+      const live = pos.filter((p) => p.supplierId === a.supplierId && p.status !== 'cancelled');
+      const on = poRows.filter((l) => l.rfqLineId === a.rfqLineId && l.status !== 'cancelled' && live.some((p) => p.id === l.poId));
+      const ordered = on.reduce((t, l) => t + Number(l.quantityStock), 0);
+      const open = Math.max(0, roundTo(Number(a.quantity) - ordered, 3));
+      const from = failedPos.find((p) => p.supplierId === a.supplierId && poRows.some((l) => l.poId === p.id && l.rfqLineId === a.rfqLineId));
+      return { ordered, open, released: open > EPS && !!from, poId: on[0]?.poId ?? null, releasedFromPoId: open > EPS && from ? from.id : null };
+    });
+    const failedSuppliers = [...new Map(failedPos.map((p) => [p.supplierId, { supplierId: p.supplierId, poId: p.id, poLabel: p.number ?? 'Draft PO' }])).values()];
     return {
       id: h.id, number: doc.label, status: doc.status, version: h.version, rfqId: h.rfqId, companyId: h.companyId, plantId: h.plantId, sentBy: h.sentBy, sentAt: h.createdAt, sentForPoAt: h.sentForPoAt,
+      rfqNumber: rfqDoc?.number ?? '', rfqClosed: rfqDoc?.status === 'closed',
+      // A PO was made from it that was not a draft deleted again (an undo of the selection is refused then)
+      everOrdered: pos.some((p) => !p.deletedAt),
+      // Suppliers whose PO from this review was cancelled: their award is withdrawn, they are not chosen again
+      failedSuppliers,
       earlierVersions: earlier.map((v) => ({ version: v.version, sentBy: v.sentBy, sentAt: v.sentAt, sentBackBy: v.sentBackBy, sentBackAt: v.sentBackAt, remark: v.remark, awards: v.awards as { rfqLineId: string; supplierId: string; quantity: number }[], comparison: v.comparison as Comparison })),
       comparison,
-      awards: awards.map((a) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy })),
+      awards: awards.map((a, i) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy, ...states[i] })),
       // Every line has its choice (owner decision 2026-10-31; a line nobody quoted has none to make): the review stays
       // pending until Send for PO, which closes the RFQ
       selected: selectedAll(comparison.lines, awards.map((a) => a.rfqLineId)),

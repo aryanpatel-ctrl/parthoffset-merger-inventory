@@ -111,6 +111,30 @@ export class QuotationReviewController {
   }
 
   /** Cancelled with a reason while pending: the RFQ is the buyer's again (the current app's cancel of a review) */
+  /**
+   * S5c, after a PO from the review was cancelled: the quotes its open quantity can go to (?purchaseOrderId, or
+   * ?fromQuoteId: a quote document's awards still open), cheapest first
+   */
+  @Get(':id/fallback-options')
+  @RequirePermission(QR_READERS)
+  async fallbackOptions(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Query() query: { purchaseOrderId?: string; fromQuoteId?: string }) {
+    return ok('Fallback options', await readFor(this.db, who, (ctx) => this.reviews.fallbackOptions(ctx, who, id, { purchaseOrderId: query?.purchaseOrderId ?? null, fromQuoteId: query?.fromQuoteId ?? null })));
+  }
+
+  /** That open quantity to another supplier's quote: { purchaseOrderId | fromQuoteId, quoteId, reason } */
+  @Post(':id/reaward')
+  @RequirePermission('quotationReview_approve')
+  async reaward(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { purchaseOrderId?: string; fromQuoteId?: string; quoteId?: string; reason?: string }) {
+    return ok('Re-awarded: Send for PO makes its draft PO', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.reaward(ctx, who, id, body || {}), who)));
+  }
+
+  /** That open quantity released back to its MR (to buy again on a new RFQ): { purchaseOrderId | fromQuoteId, reason } */
+  @Post(':id/drop-award')
+  @RequirePermission('quotationReview_approve')
+  async dropAward(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { purchaseOrderId?: string; fromQuoteId?: string; reason?: string }) {
+    return ok('Released to a new RFQ', await this.run(who, async (ctx) => this.reviews.withActions(await this.reviews.dropAward(ctx, who, id, body || {}), who)));
+  }
+
   @Post(':id/cancel')
   @RequirePermission('quotationReview_approve')
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {

@@ -116,7 +116,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     } : po.supplierId,
     supplierName: snapshot.name ?? po.supplierName, supplierSnapshot: snapshot,
     companySnapshot: po.companySnapshot ? { ...(po.companySnapshot as Row), gstNo: (po.companySnapshot as Row).gstin ?? null } : null,
-    supplierGstNo: snapshot.gstNo, supplierAddress: snapshot.address, contactPerson: live?.contactName ?? null, contactPhone: live?.contactPhone ?? live?.phone ?? null,
+    supplierGstNo: snapshot.gstNo, supplierAddress: snapshot.address, contactPerson: po.contactPerson ?? live?.contactName ?? null, contactPhone: po.contactPhone ?? live?.contactPhone ?? live?.phone ?? null,
     gstRegistrationType: snapshot.gstRegistrationType, placeOfSupply: snapshot.state,
     materialRequisition: mr ? { _id: mr.id, requisitionNo: mr.number, requiredDate: mr.requiredBy } : null,
     materialRequisitions: x.mrs.map((m) => ({ _id: m.id, requisitionNo: m.number, requiredDate: m.requiredBy })),

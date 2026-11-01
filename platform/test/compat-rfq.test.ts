@@ -176,7 +176,8 @@ describe('sending, suppliers and quotes', () => {
     expect(wa.status).toBe(400);
     const ownSelect = await as('nita').post(`/inventory/rfq/${rfqId}/select-quote`, { quoteId: L(s.t.local) });
     expect([ownSelect.status, ownSelect.body.message]).toEqual([400, expect.stringMatching(/^On RFQ-\S+ the supplier is selected in Quotation Review: send it for review\.$/)]);
-    for (const path of ['drop-award', 'reaward']) expect((await as('nita').post(`/inventory/rfq/${rfqId}/${path}`, { reason: 'try it' })).body.message).toMatch(/is not on the platform yet/);
+    // S5c: the review decides on open awards (the current app with Quotation Review on)
+    for (const path of ['drop-award', 'reaward']) expect((await as('nita').post(`/inventory/rfq/${rfqId}/${path}`, { reason: 'try it' })).body.message).toMatch(/^On RFQ-\S+ the supplier is selected in Quotation Review: send it for review/);
     // Reminders: email and WhatsApp are off on the test server (the platform's refusal, as the current app's 400)
     const remind = await as('nita').post(`/inventory/rfq/${rfqId}/remind`, {});
     expect([remind.status, remind.body.message]).toEqual([400, 'Email is turned off on this server (MAIL_TRANSPORT=disabled)']);

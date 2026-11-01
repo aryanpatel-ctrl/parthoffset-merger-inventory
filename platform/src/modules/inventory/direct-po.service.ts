@@ -13,6 +13,7 @@ import { roundTo } from './domain/movement-types';
 import { paymentTermsOf } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
 import { MrService } from './mr.service';
+import { awardOrderedSql } from './procurement-quantities.service';
 import { PoService, TRANSPORT_MODES } from './po.service';
 
 export interface DirectPoLineInput { itemId?: string; mrLineId?: string | null; quantity?: number; uom?: string; rate?: number; gstPercent?: number; discountPercent?: number }
@@ -152,8 +153,28 @@ export class DirectPoService {
     const po = await this.pos.get(ctx, poId);
     if (actor) assertCan(actor, 'purchaseOrder_create', { companyId: po.companyId, plantId: po.plantId }, 'make a PO');
     if (po.status !== 'cancelled' || po.deletedAt) throw new DomainError(`${po.label} is ${po.deletedAt ? 'deleted' : po.status.replace(/_/g, ' ')}: only a cancelled PO is amended`, 422);
+    // Amended once (the current app's assertAmendable): an amendment not itself deleted
+    const [earlier] = (await ctx.tx.execute<{ number: string | null }>(sql`
+      select d.number from document_links k join documents d on d.id = k.to_id join purchase_orders p on p.id = d.id
+      where k.from_id = ${poId} and k.relation = 'amended_as' and p.deleted_at is null limit 1`)).rows;
+    if (earlier) throw new DomainError(`${po.label} was already amended as ${earlier.number ?? 'a draft PO'}.`, 409);
     const byMr = new Map<string, Map<string, number>>();
+    // A PO from a review (S5c): its quantity stayed with the review when it was cancelled (released); the amendment
+    // takes back exactly that (the current app's releasedAwardsFor), so it needs no room in the MR's plan for it
+    const released = new Map<string, number>();
+    if (po.reviewId) {
+      const rows = (await ctx.tx.execute<{ rfq_line_id: string; q: string }>(sql`
+        select a.rfq_line_id, greatest(0, a.quantity - ${awardOrderedSql('a')}) as q from review_awards a
+        where a.review_id = ${po.reviewId} and a.supplier_id = ${po.supplierId}`)).rows;
+      for (const r of rows) released.set(r.rfq_line_id, Number(r.q));
+    }
     for (const l of po.lines.filter((x) => x.mrLineId)) {
+      if (l.rfqLineId && released.has(l.rfqLineId)) {
+        const left = released.get(l.rfqLineId) as number;
+        if (l.quantityStock > left + 1e-6) throw new DomainError(`"${l.itemName}" of ${po.label} is no longer open on its quotation review: since the cancel it was given to another quotation, or released to a new RFQ. ${po.label} cannot be amended; order it through the review or a new RFQ.`, 422);
+        released.set(l.rfqLineId, left - l.quantityStock);
+        continue;
+      }
       const [row] = await ctx.tx.execute<{ mr_id: string }>(sql`select mr_id from mr_lines where id = ${l.mrLineId}`).then((r) => r.rows);
       if (!row) continue;
       const per = byMr.get(row.mr_id) ?? new Map<string, number>();

@@ -665,18 +665,21 @@ export class CompatRfqController {
   @RequirePermission('rfq_read')
   async generatePo(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 
-  /** Releasing / re-awarding an open award (after its PO failed): the platform sends a cancelled PO's need straight back to the MR */
+  /**
+   * Releasing / re-awarding an open award after its PO failed: on the RFQ page only without a quotation review; with
+   * one (always on the platform) the reviewer decides on the review (S5c: /quotation-review/:id/reaward, drop-award)
+   */
   @Get(':id/fallback-options')
   @RequirePermission('rfq_read')
-  async fallbackOptions() { return notOnPlatform('Re-awarding a released quantity', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async fallbackOptions(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 
   @Post(':id/reaward')
   @HttpCode(200)
   @RequirePermission('rfq_read')
-  async reaward() { return notOnPlatform('Re-awarding a released quantity', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async reaward(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 
   @Post(':id/drop-award')
   @HttpCode(200)
   @RequirePermission('rfq_read')
-  async dropAward() { return notOnPlatform('Releasing an award', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async dropAward(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 }

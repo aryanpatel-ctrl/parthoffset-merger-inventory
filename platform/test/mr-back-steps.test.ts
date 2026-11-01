@@ -6,6 +6,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { legacyId as L } from '../src/compat/compat-ids';
 import { MrService } from '../src/modules/inventory/mr.service';
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
@@ -83,7 +84,6 @@ describe('MR one stage back', () => {
     const mr = await s.approvedMr();
     const [paper, ink] = mr.lines;
     await http().post(`/admin/material-requisitions/${mr.id}/send-back`).set(as('nita')).send({ lineIds: [paper.id, ink.id], reason: 'rates went up, check the quantity' });
-    const L = (await import('../src/compat/compat-ids')).legacyId;
     const old = async () => (await http().get(`/compat/admin/inventory/material-requisition/${L(mr.id)}`).set(as('meena'))).body.data;
     const before = await old();
     expect(before.linesInReview).toBe(2);
@@ -111,7 +111,6 @@ describe('MR one stage back', () => {
     await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
     await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, [{ lineId: paper.id, decision: 'approve' }, { lineId: ink.id, decision: 'reject', reason: 'too much, ask 4' }]), 'meena');
     await s.inT(async (ctx) => mrs().resubmitRejected(ctx, await s.who('ravi'), mr.id, [{ lineId: ink.id, quantity: 4 }]), 'ravi');
-    const L = (await import('../src/compat/compat-ids')).legacyId;
     const doc = (await http().get(`/compat/admin/inventory/material-requisition/${L(mr.id)}`).set(as('meena'))).body.data;
     expect(doc.linesInReview).toBe(1);
     expect(doc.items[1].review).toMatchObject({ decision: 'pending', previousReason: 'too much, ask 4', resubmittedBy: { name: 'ravi' } });

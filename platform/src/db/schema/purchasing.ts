@@ -415,6 +415,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   deliveryDate: date('delivery_date'),
   modeOfTransport: text('mode_of_transport'),
   remarks: text('remarks'),
+  // The supplier's contact for this order (S5c, the current app's PO contact person and phone); null: the master's
+  contactPerson: text('contact_person'),
+  contactPhone: text('contact_phone'),
   isInterState: boolean('is_inter_state').notNull(),
   discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
   freightCharges: numeric('freight_charges', { precision: 18, scale: 2 }).notNull().default('0'),
