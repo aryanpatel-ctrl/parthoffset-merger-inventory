@@ -1,5 +1,5 @@
 import { pushTo } from '../../common/collections';
-import { artworks, jobCards, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
+import { artworks, jobCardRowBatches, jobCardRows, jobCards, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import type { PrintSide } from '../../db/schema/sales';
 import { normaliseGstin } from '../../core/tax/gstin';
@@ -627,6 +627,8 @@ export const jobCardsStep: Step = {
     nums.problems.forEach((p) => m.problems.stop('orderflow.numbers', p));
     nums.oneOpen.forEach((p) => m.problems.stop('jobcards.one_open', p));
     const sheetsDiffer: string[] = []; const renumbered: string[] = [];
+    const cardRows: Record<string, unknown>[] = [];
+    const cardBatches: Record<string, unknown>[] = [];
     for (const card of m.src.all('jobcardgenerates')) {
       b.read += 1;
       const at = label(m, 'jobcardgenerates', card);
@@ -687,14 +689,28 @@ export const jobCardsStep: Step = {
       });
       b.row(jobCards, {
         id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, sheetId, sheetRevision: 1, typedNumber: true, paperItemId: paper.id, paperName: paper.name,
-        jobSize: text(card.jobSize) ?? text(card.sheetSize), machineName: text(sheet.machineName), ...fig, rows, process, notes: text(card.extraNotes),
+        jobSize: text(card.jobSize) ?? text(card.sheetSize), machineName: text(sheet.machineName), ...fig, process, notes: text(card.extraNotes),
         completedAt: null, cancelReason: s.cancelReason, createdBy, createdAt: card.createdAt ?? m.cfg.goLive, updatedAt: card.updatedAt ?? card.createdAt ?? m.cfg.goLive,
       });
       b.map('jobcardgenerates', card._id, 'job_cards', id);
+      // Its rows (job_card_rows, job_card_row_batches), written after every card
+      rows.forEach((r, i) => {
+        const rowId = m.id('jobcardgenerates.rows', `${card._id}:${i}`);
+        cardRows.push({
+          id: rowId, tenantId: m.tenantId, cardId: id, lineNo: i + 1, artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber,
+          orderId: r.orderId, orderNumber: r.orderNumber, clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+        });
+        r.batches.forEach((x, j) => cardBatches.push({
+          id: m.id('jobcardgenerates.batches', `${card._id}:${i}:${j}`), tenantId: m.tenantId, rowId, lineNo: j + 1, batchId: x.batchId, name: x.name,
+          orderQuantity: x.orderQuantity, ups: x.ups, productionQty: x.productionQty,
+        }));
+      });
       const platform = paperSheetsOf(fig);
       if (platform !== fig.paperSheets) sheetsDiffer.push(`${at}: ${fig.paperSheets} kept, the platform's formula gives ${platform}`);
       if (flowNumber(m, 'jobcardgenerates', card) !== text(sheet.jobCardNo)) renumbered.push(`${at} (its sheet's other card keeps ${sheet.jobCardNo})`);
     }
+    b.rows(jobCardRows, cardRows);
+    b.rows(jobCardRowBatches, cardBatches);
     listed(b, 'Job Cards whose paper sheets (what their MR asked) the platform\'s ceil((sheets + wastage) ÷ cut) would give otherwise (kept)', sheetsDiffer);
     listed(b, 'Job Cards numbered with /n (cancelled cards of a sheet whose other card keeps its Job Card No)', renumbered);
     b.note(`${m.src.count('jobcardgenerates')} Job Cards (numbered by their sheet's Job Card No; their rows and process as the platform keeps them, from the SOBs)`);

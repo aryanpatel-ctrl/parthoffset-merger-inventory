@@ -7,7 +7,7 @@ import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { departments, documents, grns, items, jobCards, materialRequisitions, mrLines, poLines, rfqLines } from '../../../db/schema';
+import { departments, documents, grns, items, materialRequisitions, mrLines, poLines, rfqLines } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { ItemsService } from '../../../modules/masters/items.service';
 import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
@@ -87,8 +87,7 @@ export class CompatMrController {
     if (!jobDocId) return null;
     const [d] = await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(eq(documents.id, jobDocId)).limit(1);
     if (!d) return null;
-    const [card] = await ctx.tx.select({ rows: jobCards.rows }).from(jobCards).where(eq(jobCards.id, jobDocId)).limit(1);
-    return { id: d.id, number: d.number, rows: (card?.rows ?? []) as JobRef['rows'] };
+    return { id: d.id, number: d.number, rows: (await this.cards.rowsOfCard(ctx, jobDocId)) as JobRef['rows'] };
   }
 
   /** The MR a supplementary MR adds to (its job's main MR) or a re-order MR replaces goods for */

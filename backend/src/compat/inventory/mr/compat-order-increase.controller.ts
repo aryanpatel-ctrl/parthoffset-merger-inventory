@@ -111,14 +111,14 @@ export class CompatOrderIncreaseController {
     const sobNo = sobDoc.label;
     const to = Number(order?.quantity) || 0;
     const base: Status = { sobNo, to, applies: false, canCreate: false, canUndo: false, card: null, orderId: sob.orderId, mainMrId: null, undoMrs: [] };
-    const cards = (await ctx.tx.execute<{ id: string; number: string; status: string; rows: Card['rows']; sheet_quantity: number; paper_sheets: number; wastage: number; paper_cut: number; paper_item_id: string | null; plant_id: string; company_id: string }>(sql`
-      select jc.id, d.number, d.status, jc.rows, jc.sheet_quantity, jc.paper_sheets, jc.wastage, jc.paper_cut, jc.paper_item_id, jc.plant_id, jc.company_id
+    const cards = (await ctx.tx.execute<{ id: string; number: string; status: string; sheet_quantity: number; paper_sheets: number; wastage: number; paper_cut: number; paper_item_id: string | null; plant_id: string; company_id: string }>(sql`
+      select jc.id, d.number, d.status, jc.sheet_quantity, jc.paper_sheets, jc.wastage, jc.paper_cut, jc.paper_item_id, jc.plant_id, jc.company_id
       from document_links l join job_cards jc on jc.id = l.to_id join documents d on d.id = jc.id
       where l.from_id = ${sobId} and l.relation = 'produced_as' and d.status <> 'cancelled'`)).rows;
     if (!cards.length) return { ...base, reason: 'No Job Card yet: it will be made with the new quantity.' };
     if (cards.length > 1) return { ...base, reason: `${sobNo} is on ${cards.length} Job Cards: change them on the Job Card page.` };
     const c = cards[0];
-    const card: Card = { id: c.id, number: c.number, status: c.status, rows: c.rows, sheetQuantity: Number(c.sheet_quantity), paperSheets: Number(c.paper_sheets), wastage: Number(c.wastage), paperCut: Number(c.paper_cut) || 1, paperItemId: c.paper_item_id, plantId: c.plant_id, companyId: c.company_id };
+    const card: Card = { id: c.id, number: c.number, status: c.status, rows: await this.cards.rowsOfCard(ctx, c.id), sheetQuantity: Number(c.sheet_quantity), paperSheets: Number(c.paper_sheets), wastage: Number(c.wastage), paperCut: Number(c.paper_cut) || 1, paperItemId: c.paper_item_id, plantId: c.plant_id, companyId: c.company_id };
     const row = card.rows.find((r) => r.sobId === sobId) ?? card.rows.find((r) => r.orderId === sob.orderId);
     const from = Number(row?.orderQuantity) || 0;
     const ups = Number(row?.ups) || 0;

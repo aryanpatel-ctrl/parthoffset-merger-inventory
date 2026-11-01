@@ -107,7 +107,7 @@ export const jobSheetBatches = pgTable('job_sheet_batches', {
   foreignKey({ name: 'job_sheet_batches_batch_fk', columns: [t.tenantId, t.batchId], foreignColumns: [orderBatches.tenantId, orderBatches.id] }),
 ]);
 
-/** A Job Card's row: the sheet's row as it was when the card was made (point in time), with the order's figures then */
+/** A Job Card's row as the services hand it on (job_card_rows with its job_card_row_batches): the sheet's row as it was when the card was made, with the order's figures then */
 export interface JobCardRow {
   artworkId: string;
   artworkNumber: string;
@@ -132,8 +132,8 @@ export interface JobCardProcess {
 /**
  * Job Cards (SAP: production order released to the floor): made from a complete Job Sheet whose artworks are all
  * approved, one open card per sheet. They keep the figures of the moment they were made: the sheet's quantity,
- * wastage, paper cut and paper, the paper sheets to buy, the rows and the SOBs' process. Material is asked by MRs made
- * from the card (their job document).
+ * wastage, paper cut and paper, the paper sheets to buy, the rows (job_card_rows) and the SOBs' process. Material is
+ * asked by MRs made from the card (their job document).
  */
 export const jobCards = pgTable('job_cards', {
   id: uuid('id').primaryKey(),
@@ -154,7 +154,6 @@ export const jobCards = pgTable('job_cards', {
   paperCut: integer('paper_cut').notNull(),
   // ceil((sheet quantity + wastage) ÷ paper cut): what the MR asks
   paperSheets: integer('paper_sheets').notNull(),
-  rows: jsonb('rows').$type<JobCardRow[]>().notNull(),
   process: jsonb('process').$type<JobCardProcess>().notNull(),
   notes: text('notes'),
   completedAt: timestamp('completed_at', { withTimezone: true }),
@@ -171,6 +170,64 @@ export const jobCards = pgTable('job_cards', {
   foreignKey({ name: 'job_cards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'job_cards_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
   foreignKey({ name: 'job_cards_paper_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * A Job Card's rows (SAP: a production order's items): each artwork on the card's sheet, with its SOB and order, its
+ * UPS and production, as the card was made (point in time: the numbers and names then), its quantities grown by an
+ * order increase. Updated in place, so a row keeps its id for what refers to it. In batches: job_card_row_batches
+ */
+export const jobCardRows = pgTable('job_card_rows', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  artworkId: uuid('artwork_id').notNull(),
+  artworkNumber: text('artwork_number').notNull(),
+  sobId: uuid('sob_id').notNull(),
+  sobNumber: text('sob_number').notNull(),
+  orderId: uuid('order_id').notNull(),
+  orderNumber: text('order_number').notNull(),
+  clientName: text('client_name').notNull(),
+  productName: text('product_name').notNull(),
+  // Without batches: the row's own; with batches: their sum (kept with them)
+  ups: integer('ups').notNull(),
+  orderQuantity: integer('order_quantity').notNull(),
+  productionQty: integer('production_qty').notNull(),
+}, (t) => [
+  unique('job_card_rows_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('job_card_rows_line').on(t.tenantId, t.cardId, t.lineNo),
+  index('job_card_rows_order').on(t.tenantId, t.orderId),
+  index('job_card_rows_sob').on(t.tenantId, t.sobId),
+  // Production 0 only on cards moved from the current app (its own sheets plan more than 0)
+  check('job_card_rows_figures', sql`${t.ups} > 0 and ${t.orderQuantity} >= 0 and ${t.productionQty} >= 0`),
+  foreignKey({ name: 'job_card_rows_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'job_card_rows_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'job_card_rows_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
+  foreignKey({ name: 'job_card_rows_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+]);
+
+/**
+ * One of the order's batches on a Job Card row, as the card was made. Its batch id is kept as it was, without a link:
+ * an Update Quantity may replace the order's batches, and the card keeps the batch's name and figures
+ */
+export const jobCardRowBatches = pgTable('job_card_row_batches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rowId: uuid('row_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  batchId: uuid('batch_id'),
+  name: text('name').notNull(),
+  // The batch's order quantity then (none when it was not known)
+  orderQuantity: integer('order_quantity'),
+  ups: integer('ups').notNull(),
+  productionQty: integer('production_qty').notNull(),
+}, (t) => [
+  unique('job_card_row_batches_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('job_card_row_batches_line').on(t.tenantId, t.rowId, t.lineNo),
+  index('job_card_row_batches_batch').on(t.tenantId, t.batchId),
+  check('job_card_row_batches_figures', sql`${t.ups} >= 0 and (${t.orderQuantity} is null or ${t.orderQuantity} >= 0) and ${t.productionQty} >= 0`),
+  foreignKey({ name: 'job_card_row_batches_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [jobCardRows.tenantId, jobCardRows.id] }),
 ]);
 
 /**

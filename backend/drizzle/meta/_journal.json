@@ -484,6 +484,13 @@
       "when": 1793547092941,
       "tag": "0068_job_card_increase_fits",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1793551476618,
+      "tag": "0069_job_card_rows",
+      "breakpoints": true
     }
   ]
 }

@@ -139,6 +139,8 @@ export const orderFlowChecks: Check[] = [
     run: async (c) => {
       const { docs, rows } = await documentsOf(c, 'jobcardgenerates', 'job_cards');
       const produced = await linksTo(c, 'produced_as');
+      // Each card's rows (job_card_rows)
+      const rowCount = new Map((await c.q<{ card_id: string; n: number }>('select card_id, count(*)::int as n from job_card_rows group by card_id')).map((x) => [x.card_id, x.n]));
       for (const card of docs) {
         const id = c.id('jobcardgenerates', card._id);
         const r = rows.get(id);
@@ -150,7 +152,7 @@ export const orderFlowChecks: Check[] = [
         same(c, `${at}: wastage`, n(card.wastage) ?? 0, r.wastage);
         same(c, `${at}: paper cut`, n(card.paperCut) ?? 1, r.paper_cut);
         same(c, `${at}: paper sheets`, n(card.paperSheetQty) ?? n(card.totalSheet), r.paper_sheets);
-        same(c, `${at}: rows`, (card.artWorkDetails ?? []).length, (r.rows as unknown[]).length);
+        same(c, `${at}: rows`, (card.artWorkDetails ?? []).length, rowCount.get(id) ?? 0);
         if (!produced(sheet, id)) c.diff(`${at}: flow`, 'Job Sheet → Job Card (produced_as)', 'missing');
       }
     },

@@ -11,7 +11,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobCardIncreases, jobCards, jobCardStockChecks, ordersReceived, paperTypes } from '../../db/schema';
+import { documents, items, jobCardIncreases, jobCardRowBatches, jobCardRows, jobCards, jobCardStockChecks, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../../common/numbers';
 import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks';
@@ -105,8 +105,9 @@ export class JobCardService {
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, sheetId: sheet.id, sheetRevision: sheet.revision,
       typedNumber: input.number !== undefined && input.number !== null, paperItemId: sheet.paperItemId, paperName: sheet.paperName, jobSize: sheet.jobSize,
       machineName: sheet.machineName, sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet),
-      rows, process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
+      process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
     });
+    await this.insertRows(ctx, id, rows);
     return this.get(ctx, id);
   }
 
@@ -203,9 +204,7 @@ export class JobCardService {
    * cancel are taken one at a time
    */
   async cancel(ctx: Ctx, id: string, reason: string) {
-    const [head] = await ctx.tx.select({ rows: jobCards.rows }).from(jobCards).where(eq(jobCards.id, id)).limit(1);
-    if (!head) throw new DomainError('Job Card not found', 404);
-    const orderIds = [...new Set(head.rows.map((r) => r.orderId))];
+    const orderIds = await this.orderIdsOf(ctx, id);
     for (const o of [...orderIds].sort()) await this.orders.lock(ctx, o);
     const card = await this.locked(ctx, id);
     if (card.status === 'open') await this.assertNotDispatched(ctx, card.number, orderIds);
@@ -365,9 +364,7 @@ export class JobCardService {
 
   /** The order a card's increase is for: the one asked, else the card's only order */
   private async increaseOrderId(ctx: Ctx, id: string, asked?: string) {
-    const [head] = await ctx.tx.select({ rows: jobCards.rows }).from(jobCards).where(eq(jobCards.id, id)).limit(1);
-    if (!head) throw new DomainError('Job Card not found', 404);
-    const orderIds = [...new Set(head.rows.map((r) => r.orderId))];
+    const orderIds = await this.orderIdsOf(ctx, id);
     const orderId = asked ? idOf(asked, 'order') : orderIds.length === 1 ? orderIds[0] : null;
     if (!orderId) throw new DomainError('The card is for several orders: which one grew? (orderId)', 422);
     return orderId;
@@ -413,7 +410,8 @@ export class JobCardService {
     const order = await this.orders.lock(ctx, orderId);
     const card = await this.locked(ctx, id);
     const { row, grown, rows, inc } = this.planIncrease(card, order);
-    await ctx.tx.update(jobCards).set({ rows, sheetQuantity: inc.sheetQuantity, paperSheets: inc.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await ctx.tx.update(jobCards).set({ sheetQuantity: inc.sheetQuantity, paperSheets: inc.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await this.saveRowFigures(ctx, id, rows);
     await this.audit.record(ctx, {
       docType: JC, docId: id, action: 'update',
       // A card that already prints the extra copies keeps its sheets: only what changed
@@ -451,8 +449,8 @@ export class JobCardService {
     if (!ids.length) return new Map();
     const res = await ctx.tx.execute<{ id: string; sob_numbers: string[]; customers: string[] }>(sql`
       select jc.id,
-        array(select distinct x->>'sobNumber' from jsonb_array_elements(jc.rows) x order by 1) as sob_numbers,
-        array(select distinct x->>'clientName' from jsonb_array_elements(jc.rows) x order by 1) as customers
+        array(select distinct r.sob_number from job_card_rows r where r.card_id = jc.id order by 1) as sob_numbers,
+        array(select distinct r.client_name from job_card_rows r where r.card_id = jc.id order by 1) as customers
       from job_cards jc where jc.id in ${ids}`);
     return new Map(res.rows.map((r) => [r.id, { sobNumbers: r.sob_numbers, customers: r.customers }]));
   }
@@ -466,7 +464,8 @@ export class JobCardService {
       .where(and(eq(jobCardIncreases.cardId, inc.cardId), isNull(jobCardIncreases.undoneAt))).orderBy(desc(jobCardIncreases.createdAt), desc(jobCardIncreases.id)).limit(1);
     if (latest.id !== inc.id) throw new DomainError(`${e.mrNumber} can't be cancelled before the later increase of ${card.number} is undone`, 409);
     if (card.status !== 'open') return;
-    await ctx.tx.update(jobCards).set({ rows: inc.before.rows, sheetQuantity: inc.before.sheetQuantity, paperSheets: inc.before.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, card.id));
+    await ctx.tx.update(jobCards).set({ sheetQuantity: inc.before.sheetQuantity, paperSheets: inc.before.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, card.id));
+    await this.saveRowFigures(ctx, card.id, inc.before.rows);
     await ctx.tx.update(jobCardIncreases).set({ undoneAt: new Date(), undoReason: e.reason }).where(eq(jobCardIncreases.id, inc.id));
     await this.audit.record(ctx, {
       docType: JC, docId: card.id, action: 'update',
@@ -483,19 +482,18 @@ export class JobCardService {
   async productionOf(ctx: Ctx, orderIds: string[]) {
     const out = new Map<string, { total: number; batches: Map<string, number>; cards: string[] }>();
     if (!orderIds.length) return out;
-    const res = await ctx.tx.execute<{ id: string; number: string; rows: JobCardRow[] }>(sql`
-      select jc.id, d.number, jc.rows
+    const res = await ctx.tx.execute<{ id: string; number: string }>(sql`
+      select distinct jc.id, d.number, d.created_at
       from sales_order_bookings s
       join document_links l on l.from_id = s.id and l.relation = 'produced_as'
       join job_cards jc on jc.id = l.to_id
       join documents d on d.id = jc.id
-      where s.order_id in ${orderIds} and d.status <> 'cancelled'`);
+      where s.order_id in ${orderIds} and d.status <> 'cancelled'
+      order by d.created_at, jc.id`);
     const wanted = new Set(orderIds);
-    const seen = new Set<string>();
+    const rowsOf = await this.rowsOf(ctx, res.rows.map((c) => c.id));
     for (const card of res.rows) {
-      if (seen.has(card.id)) continue;
-      seen.add(card.id);
-      for (const r of card.rows.filter((x) => wanted.has(x.orderId))) {
+      for (const r of (rowsOf.get(card.id) ?? []).filter((x) => wanted.has(x.orderId))) {
         const o = out.get(r.orderId) ?? { total: 0, batches: new Map<string, number>(), cards: [] };
         o.total += r.productionQty;
         for (const b of r.batches) if (b.batchId) o.batches.set(b.batchId, (o.batches.get(b.batchId) ?? 0) + b.productionQty);
@@ -515,7 +513,73 @@ export class JobCardService {
       paperSheetsAfter: jobCardIncreases.paperSheetsAfter, mrId: jobCardIncreases.mrId, undoneAt: jobCardIncreases.undoneAt, createdAt: jobCardIncreases.createdAt })
       .from(jobCardIncreases).where(eq(jobCardIncreases.cardId, id)).orderBy(jobCardIncreases.createdAt);
     const { tenantId: _t, ...rest } = h;
-    return { ...rest, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases, stockCheck: await this.latestStockCheck(ctx, id) };
+    const rows = (await this.rowsOf(ctx, [id])).get(id) ?? [];
+    return { ...rest, rows, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases, stockCheck: await this.latestStockCheck(ctx, id) };
+  }
+
+  /** The cards' rows (job_card_rows with their job_card_row_batches), by card, in line order, each with its id */
+  private async rowsOf(ctx: Ctx, cardIds: string[]): Promise<Map<string, (JobCardRow & { id: string })[]>> {
+    const out = new Map<string, (JobCardRow & { id: string })[]>();
+    if (!cardIds.length) return out;
+    const rows = await ctx.tx.select().from(jobCardRows).where(inArray(jobCardRows.cardId, cardIds)).orderBy(jobCardRows.cardId, jobCardRows.lineNo);
+    const batches = rows.length
+      ? await ctx.tx.select().from(jobCardRowBatches).where(inArray(jobCardRowBatches.rowId, rows.map((r) => r.id))).orderBy(jobCardRowBatches.rowId, jobCardRowBatches.lineNo)
+      : [];
+    for (const r of rows) {
+      const list = out.get(r.cardId) ?? [];
+      list.push({
+        id: r.id, artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
+        clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+        batches: batches.filter((b) => b.rowId === r.id).map((b) => ({ batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
+      });
+      out.set(r.cardId, list);
+    }
+    return out;
+  }
+
+  /** A new card's rows, as made: one row per artwork, its batches under it, in the sheet's order */
+  private async insertRows(ctx: Ctx, cardId: string, rows: JobCardRow[]) {
+    for (const [i, r] of rows.entries()) {
+      const [row] = await ctx.tx.insert(jobCardRows).values({
+        tenantId: ctx.tenantId, cardId, lineNo: i + 1, artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber,
+        orderId: r.orderId, orderNumber: r.orderNumber, clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+      }).returning({ id: jobCardRows.id });
+      if (r.batches.length) {
+        await ctx.tx.insert(jobCardRowBatches).values(r.batches.map((b, j) => ({
+          tenantId: ctx.tenantId, rowId: row.id, lineNo: j + 1, batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty,
+        })));
+      }
+    }
+  }
+
+  /**
+   * The card's row quantities as given (an order increase, or its undo): each row's and batch's order quantity and
+   * production, by its line, in place (a row keeps its id); rows are never added or taken off a card
+   */
+  private async saveRowFigures(ctx: Ctx, cardId: string, rows: JobCardRow[]) {
+    const current = (await this.rowsOf(ctx, [cardId])).get(cardId) ?? [];
+    if (current.length !== rows.length) throw new Error(`Job Card ${cardId} has ${current.length} rows, not ${rows.length}`);
+    for (const [i, r] of rows.entries()) {
+      const row = current[i];
+      await ctx.tx.update(jobCardRows).set({ orderQuantity: r.orderQuantity, productionQty: r.productionQty }).where(eq(jobCardRows.id, row.id));
+      for (const [j, b] of r.batches.entries()) {
+        await ctx.tx.update(jobCardRowBatches).set({ orderQuantity: b.orderQuantity, productionQty: b.productionQty })
+          .where(and(eq(jobCardRowBatches.rowId, row.id), eq(jobCardRowBatches.lineNo, j + 1)));
+      }
+    }
+  }
+
+  /** A card's rows, in line order (none: not a Job Card) */
+  async rowsOfCard(ctx: Ctx, id: string): Promise<(JobCardRow & { id: string })[]> {
+    return (await this.rowsOf(ctx, [id])).get(id) ?? [];
+  }
+
+  /** The orders on a card, in its row order (Job Card not found: 404) */
+  private async orderIdsOf(ctx: Ctx, cardId: string): Promise<string[]> {
+    const [card] = await ctx.tx.select({ id: jobCards.id }).from(jobCards).where(eq(jobCards.id, cardId)).limit(1);
+    if (!card) throw new DomainError('Job Card not found', 404);
+    const rows = await ctx.tx.select({ orderId: jobCardRows.orderId }).from(jobCardRows).where(eq(jobCardRows.cardId, cardId)).orderBy(jobCardRows.lineNo);
+    return [...new Set(rows.map((r) => r.orderId))];
   }
 
   /**
@@ -561,16 +625,18 @@ export class JobCardService {
     const where = and(common, oneOf(documents.status, statusesOf(query.status, JOB_CARD_STATUS_ALIASES)));
     const rows = await ctx.tx.select({
       id: jobCards.id, number: documents.number, status: documents.status, sheetId: jobCards.sheetId, sheetNumber: sql<string>`${sheetNumber}`, paperName: jobCards.paperName,
-      sheetQuantity: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, rows: jobCards.rows, createdAt: jobCards.createdAt,
+      sheetQuantity: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, createdAt: jobCards.createdAt,
+      orderNumbers: sql<string[]>`array(select r.order_number from job_card_rows r where r.card_id = ${jobCards.id} order by r.line_no)`,
+      clientNames: sql<string[]>`array(select r.client_name from job_card_rows r where r.card_id = ${jobCards.id} order by r.line_no)`,
       createdOn: localDayOf(jobCards.createdAt, jobCards.companyId), plantId: jobCards.plantId,
       // The Job Card report's columns: its SOBs (as the card keeps them), their reference ids, its orders' categories and GSMs
-      sobNumbers: sql<string[]>`array(select distinct x->>'sobNumber' from jsonb_array_elements(${jobCards.rows}) x order by 1)`,
-      referenceIds: sql<string[]>`array(select distinct b.reference_id from jsonb_array_elements(${jobCards.rows}) x join sales_order_bookings b on b.id = (x->>'sobId')::uuid where b.reference_id is not null order by 1)`,
-      categoryNames: sql<string[]>`array(select distinct c.name from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid join categories c on c.id = o.category_id order by 1)`,
-      gsms: sql<number[]>`array(select distinct o.gsm from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid order by 1)`,
+      sobNumbers: sql<string[]>`array(select distinct r.sob_number from job_card_rows r where r.card_id = ${jobCards.id} order by 1)`,
+      referenceIds: sql<string[]>`array(select distinct b.reference_id from job_card_rows r join sales_order_bookings b on b.id = r.sob_id where r.card_id = ${jobCards.id} and b.reference_id is not null order by 1)`,
+      categoryNames: sql<string[]>`array(select distinct c.name from job_card_rows r join orders_received o on o.id = r.order_id join categories c on c.id = o.category_id where r.card_id = ${jobCards.id} order by 1)`,
+      gsms: sql<number[]>`array(select distinct o.gsm from job_card_rows r join orders_received o on o.id = r.order_id where r.card_id = ${jobCards.id} order by 1)`,
     }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
-    return paged(rows.map(({ rows: r, ...x }) => ({ ...x, orders: [...new Set(r.map((y) => y.orderNumber))], clients: [...new Set(r.map((y) => y.clientName))] })), total, paging);
+    return paged(rows.map(({ orderNumbers, clientNames, ...x }) => ({ ...x, orders: [...new Set(orderNumbers)], clients: [...new Set(clientNames)] })), total, paging);
   }
 
   /** The list's counts per status (GET /admin/job-cards/counts): the same query but its status */
@@ -591,10 +657,12 @@ export class JobCardService {
       oneOf(jobCards.paperItemId, idsOf(query.paperItemId, 'paper')),
       oneOf(jobCards.plantId, idsOf(query.plantId, 'plant')),
       oneOf(jobCards.sheetId, idsOf(query.jobSheetId, 'Job Sheet')),
-      categoryIds.length ? sql`exists (select 1 from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid where o.category_id in ${categoryIds})` : undefined,
-      paperTypeIds.length ? sql`exists (select 1 from jsonb_array_elements(${jobCards.rows}) x join orders_received o on o.id = (x->>'orderId')::uuid where o.paper_type_id in ${paperTypeIds})` : undefined,
+      categoryIds.length ? sql`exists (select 1 from job_card_rows r join orders_received o on o.id = r.order_id where r.card_id = ${jobCards.id} and o.category_id in ${categoryIds})` : undefined,
+      paperTypeIds.length ? sql`exists (select 1 from job_card_rows r join orders_received o on o.id = r.order_id where r.card_id = ${jobCards.id} and o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`${jobCards.rows}::text ilike ${`%${q}%`}`) : undefined,
+      q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.artwork_number ilike ${`%${q}%`} or r.sob_number ilike ${`%${q}%`}
+        or r.order_number ilike ${`%${q}%`} or r.client_name ilike ${`%${q}%`} or r.product_name ilike ${`%${q}%`}
+        or exists (select 1 from job_card_row_batches b where b.row_id = r.id and b.name ilike ${`%${q}%`})))`) : undefined,
     );
     return { common, sheetNumber };
   }

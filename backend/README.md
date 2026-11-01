@@ -157,7 +157,8 @@ setting production.max_over_order (5000), checked by the server; completed only 
 (a cancelled one counts as not ready); an order's new quantity reaches its pending sheets where production was not
 planned by hand (hook), never complete sheets or Job Cards. Job Cards (JC-{YYYY}-{####}, or a number typed for an
 import, never used twice) from a complete sheet, one open card per sheet, keeping the figures of that moment (sheet
-quantity, wastage, paper cut, paper sheets = ceil((sheets + wastage) ÷ cut), rows, the SOBs' process); their SOBs and
+quantity, wastage, paper cut, paper sheets = ceil((sheets + wastage) ÷ cut), rows, the SOBs' process; the rows in their own tables,
+job_card_rows and job_card_row_batches, each keeping its id while an order increase changes its quantities); their SOBs and
 orders locked while one is open; complete and cancel only while no MR of it is open, cancel never once an order it
 produces for has gone out on a dispatch (dispatched, not cancelled; found through the flow order → dispatch: cancel the
 dispatch first; owner decision 2026-10-30), revoke only while its sheet is unchanged and has no other card; paper and quantities locked while an MR of it is open. The card's MR: its paper
