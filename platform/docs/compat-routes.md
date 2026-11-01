@@ -16,16 +16,18 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | Status | Routes |
 |---|---|
 | mapped (S1) | 10 |
-| mapped (S2) | 165 |
+| mapped (S2) | 163 |
 | mapped (S5a) | 11 |
 | not needed (S5a) | 3 |
 | mapped (S5b) | 40 (receiving and stock: gate entries, GRN post / reset / amend, debit note disputes, return cancel / switch, stock transfers, material issues, adjustment amend, `POST /upload`) |
 | not needed (S5b) | 5 (skip QC, debit note send / accept: owner rules; two Cancelled Records revokes of documents the platform never deletes) |
 | not on platform (S5b) | 2 (the supplier's return page: its link and its dispute) |
-| not on platform (S2) | 27 (procurement and supplier terms, answered as true empties or a clear 400; see each row) |
+| mapped (S5c) | 12 (procurement: Create PO from the RFQ list (preview, confirm), the review's drop-award / reaward / fallback options, asking a supplier to extend a quote, the earlier RFQ and its quotes, an older PO version's PDF, one RFQ line for several MRs, the user pickers) |
+| not needed (S5c) | 6 (the RFQ's own select / undo / generate PO and its drop-award / reaward / fallback options: the Quotation Review decides, owner rule 2026-10-25) |
+| not on platform (S2) | 13 (supplier terms and the SOB order-increase panel, answered as true empties or a clear 400; see each row) |
 | mapped (S3) | 132 (6 of them answer a refusal in words) |
 | not needed (Job Work: the owner has not decided it) | 14 |
-| mapped (S4) | 47 (src/compat/admin; tests: test/compat-admin.test.ts, browser: e2e-compat/admin-screens.spec.mjs) |
+| mapped (S4) | 45 (src/compat/admin; tests: test/compat-admin.test.ts, browser: e2e-compat/admin-screens.spec.mjs) |
 | not yet (S4) | 1 (`POST /auth/check-password`: left as it is) |
 | **called by the screens** | **458** |
 | not needed (never called) | 202 |
@@ -651,14 +653,14 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S2) | PATCH | `/inventory/rfq/:id/deadline` | `modules/inventory/components/SupplierResponsesPanel.jsx:276` | svc vendorRFQService.changeDeadline; only PATCH call in the app besides notifications; the platform keeps the day of validUntil |
 | not needed (S5c) | POST | `/inventory/rfq/:id/drop-award` | `modules/inventory/components/RfqFallbackPanel.jsx:92` | svc vendorRFQService.dropAward; 400: a cancelled PO's quantity goes back to its MR (owner decision); S5c: owner rule 2026-10-25 (quotation-review-cs): with Quotation Review the reviewer decides on open awards (/quotation-review/:id/drop-award); 400 "On RFQ-… the supplier is selected in Quotation Review: send it for review (CS-…)." as the current app |
 | not needed (S5c) | GET | `/inventory/rfq/:id/fallback-options` | `modules/inventory/components/RfqFallbackPanel.jsx:82` | svc vendorRFQService.fallbackOptions; ?purchaseOrderId= or ?fromQuoteId=; 400, as drop-award; S5c: owner rule 2026-10-25: the review's (/quotation-review/:id/fallback-options); 400 as drop-award |
-| not on platform (S2) | POST | `/inventory/rfq/:id/generate-po` | `modules/inventory/pages/VendorRFQDoc.jsx:271` | svc vendorRFQService.generatePO; 400 "On RFQ-… the supplier is selected in Quotation Review": Send for PO is the review's |
+| not needed (S5c) | POST | `/inventory/rfq/:id/generate-po` | `modules/inventory/pages/VendorRFQDoc.jsx:271` | svc vendorRFQService.generatePO; 400 "On RFQ-… the supplier is selected in Quotation Review": Send for PO is the review's; S5c: owner rule 2026-10-25 (quotation-review-cs): the supplier is selected, undone and sent for PO on the Quotation Review only (the current app with review on refuses these the same way) |
 | mapped (S2) | POST | `/inventory/rfq/:id/quote` | `modules/inventory/pages/VendorRFQDoc.jsx:243` | svc vendorRFQService.recordQuote; lines by rfqItemId / rfqItemIndex; GST 18% when none given (the current model's default); an expired validity is refused by the platform (the current app recorded it with a warning) |
 | mapped (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/extend` | `modules/inventory/pages/VendorRFQDoc.jsx:265` | svc vendorRFQService.extendQuote; accepts the supplier's open extension request (asked on its link); none open: 400 not on platform |
 | mapped (S2) | POST | `/inventory/rfq/:id/quotes/:quoteId/remove` | `modules/inventory/pages/VendorRFQDoc.jsx:258` | svc vendorRFQService.removeQuote |
 | mapped (S5c) | POST | `/inventory/rfq/:id/quotes/:quoteId/request-extension` | `modules/inventory/pages/VendorRFQDoc.jsx:260` | svc vendorRFQService.requestExtension; 400: the supplier asks on its quote link; S5c: QuoteExtensionService.askSupplier (POST /admin/rfqs/:id/quotes/:quoteDocId/ask-extension): the supplier emailed a new quote link (RFQ.extension_asked, quote_extension_ask), where it asks for the date; the buyer accepts or refuses it (extend / extension-requests); in the quote's and RFQ's change documents; email off: "Could not email … record the extension here." 400 |
 | not needed (S5c) | POST | `/inventory/rfq/:id/reaward` | `modules/inventory/components/RfqFallbackPanel.jsx:91` | svc vendorRFQService.reaward; 400, as drop-award; S5c: owner rule 2026-10-25: the review's (/quotation-review/:id/reaward); 400 as drop-award |
 | mapped (S2) | POST | `/inventory/rfq/:id/remind` | `modules/inventory/components/SupplierResponsesPanel.jsx:200` | svc vendorRFQService.remind; RfqReminderService (where each supplier was reached) |
-| not on platform (S2) | POST | `/inventory/rfq/:id/select-quote` | `modules/inventory/pages/VendorRFQDoc.jsx:252`, `modules/inventory/pages/VendorRFQDoc.jsx:253` | svc vendorRFQService.selectQuote; 400 "On RFQ-… the supplier is selected in Quotation Review: send it for review (CS-…)." |
+| not needed (S5c) | POST | `/inventory/rfq/:id/select-quote` | `modules/inventory/pages/VendorRFQDoc.jsx:252`, `modules/inventory/pages/VendorRFQDoc.jsx:253` | svc vendorRFQService.selectQuote; 400 "On RFQ-… the supplier is selected in Quotation Review: send it for review (CS-…)."; S5c: owner rule 2026-10-25 (quotation-review-cs): the supplier is selected, undone and sent for PO on the Quotation Review only (the current app with review on refuses these the same way) |
 | mapped (S2) | POST | `/inventory/rfq/:id/send` | `modules/inventory/pages/VendorRFQDoc.jsx:223` | svc vendorRFQService.send; sendVia is not a platform choice: each quote link goes by email / WhatsApp wherever set up |
 | mapped (S2) | POST | `/inventory/rfq/:id/suppliers` | `modules/inventory/components/AddRfqSupplierDialog.jsx:126` | svc vendorRFQService.addSuppliers |
 | mapped (S2) | GET | `/inventory/rfq/:id/suppliers/:entryId/link` | `modules/inventory/components/SupplierResponsesPanel.jsx:178`, `modules/inventory/components/SupplierResponsesPanel.jsx:186` | svc vendorRFQService.getSupplierLink; the raw link from its RFQ.quote_link event while it still works (the platform keeps its hash); else 400 "create a new one" |
@@ -666,7 +668,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/resend` | `modules/inventory/components/SupplierResponsesPanel.jsx:217` | svc vendorRFQService.resendEmail; RfqService.resendLink: always a new link on the platform |
 | mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/whatsapp` | `modules/inventory/components/SupplierResponsesPanel.jsx:210` | svc vendorRFQService.sendWhatsApp; resendLink while WhatsApp is on; off: 400 with the reason |
 | mapped (S2) | POST | `/inventory/rfq/:id/suppliers/:entryId/withdraw` | `modules/inventory/components/SupplierResponsesPanel.jsx:236` | svc vendorRFQService.withdrawSupplier; the platform requires the reason |
-| not on platform (S2) | POST | `/inventory/rfq/:id/undo-selection` | `modules/inventory/pages/VendorRFQDoc.jsx:230` | svc vendorRFQService.undoSelection; 400, as select-quote (the review undoes) |
+| not needed (S5c) | POST | `/inventory/rfq/:id/undo-selection` | `modules/inventory/pages/VendorRFQDoc.jsx:230` | svc vendorRFQService.undoSelection; 400, as select-quote (the review undoes); S5c: owner rule 2026-10-25 (quotation-review-cs): the supplier is selected, undone and sent for PO on the Quotation Review only (the current app with review on refuses these the same way) |
 | mapped (S2) | GET | `/inventory/rfq/email-status` | `modules/inventory/components/PoSupplierPanel.jsx:102`, `modules/inventory/components/SupplierResponsesPanel.jsx:138` | svc vendorRFQService.getEmailStatus; from the mail / WhatsApp transports and PUBLIC_APP_URL |
 | mapped (S2) | PUT | `/inventory/rfq/quote/:quoteId` | `modules/inventory/pages/VendorRFQDoc.jsx:239` | svc vendorRFQService.updateQuote; recorded as the supplier's next revision (number kept) |
 | mapped (S2) | GET | `/inventory/rfq/ready-for-rfq` | `modules/inventory/pages/VendorRFQForm.jsx:154` | useMultipleDropdowns ?limit=200 (no cache); from Waiting to buy, one per MR |
