@@ -41,7 +41,9 @@ const inOldWords = async <T>(action: 'approve' | 'decide' | 'reject', work: () =
     return await work();
   } catch (e) {
     if (!(e instanceof DomainError)) throw e;
-    throw new CompatError(e.httpStatus === 422 ? 400 : e.httpStatus, oldMrMessage(e.message, action));
+    // The Job Card's paper limit is the current app's 400 (its "already has MR-…" refusal stays 409)
+    const paperLimit = / needs [\d.]+ paper sheets\. /.test(e.message);
+    throw new CompatError(e.httpStatus === 422 || paperLimit ? 400 : e.httpStatus, oldMrMessage(e.message, action));
   }
 };
 

@@ -164,6 +164,12 @@ const paperAttributes = (line: OldItemRef, name: string): Record<string, unknown
  */
 export const oldUnitOf = (unit: string | undefined): string | undefined => (unit && /^(nos|no|unit|units|each|piece|pieces|pc)$/i.test(unit.trim()) ? 'Pcs' : unit);
 
+/** A unit the screens send, as the unit it means here: "Nos" for an item kept in Pcs is Pcs (Nos = Pcs, the current app) */
+export const sameCountUnit = (given: string | undefined | null, kept: string | undefined | null): string | undefined => {
+  if (!given) return undefined;
+  return kept && oldUnitOf(given) === oldUnitOf(kept) ? kept : given;
+};
+
 export const resolveItem = async (
   ctx: Ctx,
   itemsService: { create(ctx: Ctx, input: { itemType?: string; name?: string; stockUom?: string; attributes?: Record<string, unknown>; reason?: string | null }): Promise<{ id: string }> },

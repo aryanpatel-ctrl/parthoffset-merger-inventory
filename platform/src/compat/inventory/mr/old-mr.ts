@@ -333,9 +333,20 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   // A resubmitted item: who resubmitted it and when (its change document), as the current app's review keeps them
   for (const [i, l] of mr.lines.entries()) {
     const review = items[i].review as Row;
-    if (review.decision !== 'pending' || review.sentBack) continue;
-    const at = [...x.history].reverse().find((h) => changesOf(h).some((c) => c.field === `line ${l.lineNo} decision` && c.from === 'rejected' && c.to === 'pending'));
-    if (at) Object.assign(review, { resubmittedBy: x.personOf(at.userId), resubmittedAt: iso(at.at) });
+    if (review.sentBack) continue;
+    const back = [...x.history].reverse();
+    const at = back.find((h) => changesOf(h).some((c) => c.field === `line ${l.lineNo} decision` && c.from === 'rejected' && c.to === 'pending'));
+    if (!at) continue;
+    if (review.decision === 'pending') Object.assign(review, { resubmittedBy: x.personOf(at.userId), resubmittedAt: iso(at.at) });
+    // Its trail as the current app's rejectionLog: rejected (when, who, why) → resubmitted (the quantity from → to)
+    const rejected = back.find((h) => new Date(h.at).getTime() <= new Date(at.at).getTime() && changesOf(h).some((c) => c.field === `line ${l.lineNo}` && c.to === 'rejected'));
+    const qty = changesOf(at).find((c) => c.field === `line ${l.lineNo} quantity`);
+    items[i].rejectionLog = [
+      { event: 'rejected', at: iso(rejected?.at), by: x.personOf(rejected?.userId ?? null), ...(review.previousReason ? { reason: review.previousReason as string } : {}) },
+      { event: 'resubmitted', at: iso(at.at), by: x.personOf(at.userId), quantityFrom: qty ? inLineUnit(l, Number(qty.from)) : l.entryQuantity, quantityTo: l.entryQuantity },
+      // Decided again since: approved / on hold / rejected again (with its reason)
+      ...(l.decision !== 'pending' ? [{ event: l.decision === 'held' ? 'hold' : l.decision, at: iso(l.decidedAt), by: x.personOf(l.decidedBy), ...(l.decisionReason && l.decision !== 'approved' ? { reason: l.decisionReason } : {}) }] : []),
+    ] as never;
   }
   const sentAt = mr.lines.map((l) => l.sentForRfqAt).filter(Boolean).map((d) => iso(d) as string).sort().pop() ?? facts.sentForRfqAt;
   const supplementary = type.mrType === 'supplementary';

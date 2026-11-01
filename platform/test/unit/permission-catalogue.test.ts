@@ -66,6 +66,10 @@ const DERIVED: Record<string, string[]> = {
   'compat/inventory/rfq/compat-quotation-review.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
+  // S5c: the user pickers take the pick right or the read right; a review's fallback options its readers
+  'compat/admin/compat-users.controller.ts: USER_PICKERS': ['user_pick', 'user_read'],
+  'modules/inventory/quotation-review.service.ts: r': QR_READERS,
+  'modules/inventory/quotation-review.service.ts: QR_READERS[0]': [QR_READERS[0]],
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
   'compat/inventory/masters/compat-supplier.controller.ts: PARTY_PICKERS': PARTY_PICKERS,
   'compat/inventory/masters/compat-vendor.controller.ts: PARTY_PICKERS': PARTY_PICKERS,

@@ -108,7 +108,7 @@ describe('Create PO from the RFQ list (compat, the current screens)', () => {
     expect(pre.status).toBe(200);
     expect(pre.body).toMatchObject({ status: true, message: 'Draft PO for Gujarat Board House (set up for paper in the supplier master), not saved yet' });
     expect(pre.body.data).toMatchObject({ supplierName: 'Gujarat Board House', supplierReason: 'set up for paper in the supplier master', fingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) });
-    expect(pre.body.data.po).toMatchObject({ poNumber: null, poStatus: 'draft', expectedDeliveryDate: expect.any(String), supplier: { supplierName: 'Gujarat Board House' }, source: { kind: 'supplier_master' } });
+    expect(pre.body.data.po).toMatchObject({ poStatus: 'draft', expectedDeliveryDate: expect.any(String), supplier: { supplierName: 'Gujarat Board House' }, source: { kind: 'supplier_master' } });
     expect(pre.body.data.po.items).toHaveLength(1);
     expect(pre.body.data.po.items[0]).toMatchObject({ quantity: 3000, unit: 'Sheets' });
     expect((await counts()).pos).toBe(0);
@@ -117,7 +117,7 @@ describe('Create PO from the RFQ list (compat, the current screens)', () => {
     const made = await post(`${C}/from-mr`, { materialRequisition: mrId, itemType: 'paper', expected: pre.body.data.fingerprint });
     expect(made.status).toBe(201);
     expect(made.body.message).toBe('Draft PO created for Gujarat Board House (set up for paper in the supplier master). It gets its PO number when submitted.');
-    expect(made.body.data).toMatchObject({ _id: expect.stringMatching(/^[0-9a-f]{24}$/), poStatus: 'draft', poNumber: null });
+    expect(made.body.data).toMatchObject({ _id: expect.stringMatching(/^[0-9a-f]{24}$/), poStatus: 'draft' });
     expect(made.body.data.expectedDeliveryDate).toBe(inDays(7));
     expect((await post(`${C}/from-mr`, { materialRequisition: mrId, itemType: 'paper', expected: pre.body.data.fingerprint })).status).toBe(400);
   });

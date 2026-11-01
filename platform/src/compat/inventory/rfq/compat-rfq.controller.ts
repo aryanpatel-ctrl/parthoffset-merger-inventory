@@ -4,7 +4,8 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { hashOf } from '../../../core/links/secrets';
 import { Env, ENV } from '../../../config/env';
 import { Ctx, DbService } from '../../../db/db.service';
-import { documents, items, materialRequisitions, mrLines, outboxEvents, quotes, rfqs, rfqSupplierLinks, suppliers } from '../../../db/schema';
+import { localToday } from '../../../modules/inventory/domain/posting-date';
+import { companies, documents, items, materialRequisitions, mrLines, outboxEvents, quotes, rfqs, rfqSupplierLinks, suppliers } from '../../../db/schema';
 import { MAIL_TRANSPORT, MailTransport } from '../../../integration/mail/mail-transport';
 import { OutboundService } from '../../../integration/messaging/outbound.service';
 import { RfqReminderService } from '../../../integration/messaging/rfq-reminders.service';
@@ -17,7 +18,7 @@ import { ItemsService } from '../../../modules/masters/items.service';
 import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
 import { platformId, platformIds } from '../../compat-ids';
-import { dayOf, idIn, L, read, refId, run } from '../shared';
+import { dayOf, idIn, L, read, refId, run, sameCountUnit } from '../shared';
 import { inr, quoteLineMessage, readyMrs, rfqLineMessage, rfqStatusQuery, WaitingLine, waitingRows } from './old-rfq';
 import { CompatRfqReader } from './rfq-reader';
 import { inOldWords, notOnPlatform, num, text } from './util';
@@ -169,7 +170,7 @@ export class CompatRfqController {
       const quantity = num(item.quotedQty ?? item.quantity);
       if (item.isAvailable === false || !(Number(quantity) > 0)) return;
       lines.push({
-        rfqLineId: line.id, quantity, uom: text(item.unit) ?? line.askedUom, rate: Number(item.rate), gstPercent: num(item.gstPercent) ?? DEFAULT_GST,
+        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: num(item.gstPercent) ?? DEFAULT_GST,
         ...(num(item.discountPercent) !== undefined ? { discountPercent: num(item.discountPercent) } : {}), ...(num(item.deliveryDays) !== undefined ? { deliveryDays: num(item.deliveryDays) } : {}),
       });
       named.push({ itemName: line.itemName, quantity: line.askedQuantity, unit: line.askedUom });
@@ -268,7 +269,7 @@ export class CompatRfqController {
           throw new CompatError(400, `"${name}" is not on Material Requisition ${mr.number}. An RFQ for an MR asks only for that MR's approved lines sent for RFQ; for another item, raise an advance purchase MR and send it for RFQ first.`);
         }
         const asked = Number(src ? src.quantity ?? item.quantity : item.quantity) || 0;
-        const unitAsked = text(item.unit) ?? line.stockUom;
+        const unitAsked = sameCountUnit(text(item.unit), line.stockUom) ?? line.stockUom;
         const inStock = same(unitAsked, line.stockUom) ? asked : await this.items.toStockUnits(ctx, line.itemId, asked, unitAsked);
         input.lines.push({ mrLineId: line.id, quantity: inStock, ...(same(unitAsked, line.stockUom) ? {} : { uom: unitAsked }) });
         named.push({ itemName: line.itemName, unit: line.stockUom, askedQuantity: asked, askedUnit: same(unitAsked, line.stockUom) ? line.stockUom : unitAsked });
@@ -563,10 +564,17 @@ export class CompatRfqController {
       };
       await inOldWords(() => this.rfqs.recordQuote(ctx, rfq.id, input, who), this.quoteWords(rfq.number, named));
       const doc = await this.reader.rfqDoc(ctx, rfq.id);
-      return { rfq: doc, quote: (doc.suppliers as Body[]).find((s) => s._id === L(supplierId))?.quoteId };
+      const quote = (doc.suppliers as Body[]).find((s) => s._id === L(supplierId))?.quoteId as { quoteNumber?: string } | undefined;
+      // Already past its validity when entered: recorded (the supplier's real offer) with the current app's warning
+      const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
+      const day = input.validUntil;
+      const warning = day < localToday(c?.timeZone ?? 'Asia/Kolkata')
+        ? `${quote?.quoteNumber ?? 'The quotation'} is already past its validity (valid until ${new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', { timeZone: 'UTC' })}): it cannot be awarded until the supplier extends it.`
+        : undefined;
+      return { rfq: doc, quote, ...(warning ? { warning } : {}) };
     });
     const total = (out.quote as { grandTotal?: number } | undefined)?.grandTotal;
-    return oldOk(`Supplier quote recorded successfully${total !== undefined ? ` (${inr(total)})` : ''}`, out);
+    return oldOk(out.warning ? `Supplier quote recorded. ${out.warning}` : `Supplier quote recorded successfully${total !== undefined ? ` (${inr(total)})` : ''}`, out);
   }
 
   /** A recorded quotation removed (wrong figures), with the reason: the supplier waits for a quote again */

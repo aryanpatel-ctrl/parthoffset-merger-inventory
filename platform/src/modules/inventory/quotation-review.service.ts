@@ -208,7 +208,7 @@ export class QuotationReviewService {
     if (!toOrder.length) {
       throw new DomainError(review.awards.some((a) => a.released)
         ? `What is open on ${review.number} came from a cancelled purchase order: re-award it to another supplier or release it first`
-        : `Everything chosen on ${review.number} is on a purchase order already`, 409);
+        : `Everything chosen on ${review.number} is already on order (sent for PO)`, 409);
     }
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, review.companyId));
     const today = localToday(company.timeZone);

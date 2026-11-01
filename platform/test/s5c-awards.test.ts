@@ -74,7 +74,7 @@ describe('a draft PO deleted, or a line taken off it', () => {
     expect(again.poIds[0]).not.toBe(poId);
     expect(again.review.awards.every((a) => a.open === 0 && a.poId === again.poIds[0])).toBe(true);
     expect(await figures(mr.id)).toEqual([[0, 3000, 0], [0, 5, 0]]);
-    expect(await refusal(s.inT(async (ctx) => reviews().sendForPo(ctx, await kavya(), reviewId), 'kavya'))).toMatch(/is on a purchase order already/);
+    expect(await refusal(s.inT(async (ctx) => reviews().sendForPo(ctx, await kavya(), reviewId), 'kavya'))).toMatch(/is already on order \(sent for PO\)/);
   });
 
   test('a line taken off a draft: its award is open again and Send for PO makes a draft for it only', async () => {

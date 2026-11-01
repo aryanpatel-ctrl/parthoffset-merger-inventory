@@ -1,5 +1,5 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Response } from 'express';
 import { pagingOf } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -142,6 +142,14 @@ export class CompatPoController {
       overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),
       messages,
       versions: await this.pos.versions(ctx, po.id),
+      // The delivery reminders (its change documents), as the current app's communicationLog delivery_reminder_*
+      reminders: (await ctx.tx.select({ at: changeLog.at, userId: changeLog.userId, reason: changeLog.reason, changes: changeLog.changes }).from(changeLog)
+        .where(and(eq(changeLog.docId, po.id), eq(changeLog.action, 'update'))).orderBy(asc(changeLog.at)))
+        .flatMap((r) => ((r.changes as { field: string; to: unknown }[] | null) ?? []).filter((c) => c.field === 'delivery reminder').map((c) => ({
+          type: /^noted:/.test(String(c.to)) ? 'delivery_reminder_noted' : 'delivery_reminder_sent', at: r.at, by: r.userId, detail: [String(c.to), r.reason].filter(Boolean).join(': '),
+        }))),
+      amendedFrom: (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
+        select d.id, d.number from document_links k join documents d on d.id = k.from_id where k.to_id = ${po.id} and k.relation = 'amended_as' limit 1`)).rows[0] ?? null,
     };
     return oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
   }

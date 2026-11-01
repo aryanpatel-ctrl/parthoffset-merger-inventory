@@ -136,7 +136,7 @@ both apps need no entry. The ones that differ:
 | `rfq_send` | `vendorRFQ_update` |  | send, remind, deadline, suppliers (the current app's vendorRFQ_update) |
 | `rfq_quote` | `vendorRFQ_update` |  | recording quotes (the current app's vendorRFQ_update) |
 | `quotationReview_approve_own` | `quotationReview_approveOwn` |  | own-work right |
-| `purchaseOrder_update` | `purchaseOrder_update`, `purchaseOrder_cancel`, `purchaseOrder_delete` | yes | edit, hold and cancel POs |
+| `purchaseOrder_update` | `purchaseOrder_update`, `purchaseOrder_cancel`, `purchaseOrder_delete`, `purchaseOrder_approve` | yes | edit, hold and cancel POs; no PO approval on the platform, so the current app's purchaseOrder_approve (its PO page's Close short and Hold) is this right (S5c) |
 | `grn_create` | `grn_create`, `grn_update` | yes | GRNs and gate entries: make, send to QC, cancel |
 | `grn_qc_own` | `grn_qcOwn` |  | own-work right |
 | `stockAdjustment_update` | `stockAdjustment_update`, `stockAdjustment_delete` | yes | edit, submit, cancel |
@@ -158,7 +158,6 @@ Current keys with no platform right (dropped when read in, never answered):
 | Current key | Why |
 |---|---|
 | `vendorRFQ_approve` | the RFQ's own select / generate PO: the quotation review chooses (quotationReview_approve) |
-| `purchaseOrder_approve` | no PO approval step on the platform |
 | `grn_post` | QC posts the accepted goods at once: no separate Post to stock |
 | `debitNote_create` | no manual debit notes (owner rule) |
 | `debitNote_update` | a debit note is settled (debitNote_settle); no send / accept / dispute |
