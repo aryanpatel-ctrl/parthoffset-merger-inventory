@@ -470,6 +470,13 @@
       "when": 1793508484708,
       "tag": "0066_machine_extra_details",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1793511970704,
+      "tag": "0067_s5c_po_contact_rfq_deletion",
+      "breakpoints": true
     }
   ]
 }

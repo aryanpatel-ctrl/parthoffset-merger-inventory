@@ -37,14 +37,21 @@ export class QuoteLinkService {
    * A new live link for the supplier (its earlier one stopped first by the caller); `replaces`: the links it replaces.
    * Refused when it would not work any more (the deadline passed longer ago than the grace days)
    */
-  async issue(ctx: Ctx, rfq: { id: string; companyId: string; plantId: string; quoteDeadline: string | null }, supplierId: string, replaces: string[] = []): Promise<SentQuoteLink> {
+  async issue(ctx: Ctx, rfq: { id: string; companyId: string; plantId: string; quoteDeadline: string | null }, supplierId: string, replaces: string[] = [],
+    options: { forExtension?: boolean; closed?: boolean } = {}): Promise<SentQuoteLink> {
     const [s] = await ctx.tx.select({ name: suppliers.name, email: suppliers.email, contactEmail: suppliers.contactEmail }).from(suppliers).where(eq(suppliers.id, supplierId));
     const [t] = await ctx.tx.select({ code: tenants.code }).from(tenants).where(eq(tenants.id, ctx.tenantId));
-    const { expiresAt, grace } = await this.expiryOf(ctx, rfq);
+    const normal = await this.expiryOf(ctx, rfq);
+    const { grace } = normal;
+    // Asked to extend its quote (S5c): the link works for the grace days from now at least, whatever the deadline
+    const atLeast = new Date(Date.now() + Math.max(1, grace) * 864e5);
+    const expiresAt = options.forExtension && normal.expiresAt.getTime() < atLeast.getTime() ? atLeast : normal.expiresAt;
     if (expiresAt.getTime() <= Date.now()) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} passed more than ${grace} days ago: a new quote link would not work`, 409);
     const secret = newSecret();
     const email = s.email || s.contactEmail || null;
-    const [made] = await ctx.tx.insert(rfqSupplierLinks).values({ tenantId: ctx.tenantId, rfqId: rfq.id, supplierId, email, tokenHash: secret.hash, expiresAt, sentBy: ctx.userId }).returning({ id: rfqSupplierLinks.id });
+    // A closed RFQ's link opens read-only, only to ask for the quote's validity (linkOpensClosed): made stopped as closed
+    const closed = options.closed ? { revokedAt: new Date(), revokedReason: 'closed' as const } : {};
+    const [made] = await ctx.tx.insert(rfqSupplierLinks).values({ tenantId: ctx.tenantId, rfqId: rfq.id, supplierId, email, tokenHash: secret.hash, expiresAt, sentBy: ctx.userId, ...closed }).returning({ id: rfqSupplierLinks.id });
     if (replaces.length) await ctx.tx.update(rfqSupplierLinks).set({ replacedById: made.id }).where(inArray(rfqSupplierLinks.id, replaces));
     return { supplierId, supplierName: s.name, email, linkPath: quoteLinkPathOf(t.code, secret.raw), expiresAt: expiresAt.toISOString() };
   }

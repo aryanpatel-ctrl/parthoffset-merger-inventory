@@ -20,6 +20,7 @@ import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
 import { QuoteExtensionService } from './quote-extension.service';
 import { DirectPoService } from './direct-po.service';
+import { PoProposalService } from './po-proposal.service';
 import { EarlierQuotePoService } from './earlier-quote-po.service';
 import { GST_INPUT_CREDIT, PO, PoService, VALUE_INCLUDES_CHARGES } from './po.service';
 import { PoController, QuotationReviewController } from './purchasing.controller';
@@ -53,12 +54,12 @@ import { InventoryListsService } from './inventory-lists.service';
   controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, GateEntryController, PurchaseReturnController, DebitNoteController, StockTransferController, MaterialIssueController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, GateEntryService, StockTransferService, MaterialIssueService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, PoProposalService, GateEntryService, StockTransferService, MaterialIssueService,
   ],
   // Every service: the compatibility layer (src/compat/inventory) answers the current screens with them
   exports: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, GateEntryService, StockTransferService, MaterialIssueService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, PoProposalService, GateEntryService, StockTransferService, MaterialIssueService,
   ],
 })
 export class InventoryModule implements OnModuleInit {
@@ -151,6 +152,8 @@ export class InventoryModule implements OnModuleInit {
           hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
           approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
           reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
+          // Every item rejected after the approval, nothing bought or issued (S5c, the current app's rule): back to the requester
+          withdraw_approval: { from: ['approved'], to: 'rejected', label: 'withdraw the approval', requiresReason: true },
           cancel: { from: ['draft', 'rejected', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
           // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again
@@ -179,7 +182,10 @@ export class InventoryModule implements OnModuleInit {
           send_for_review: { from: ['sent'], to: 'sent_for_review', label: 'send for quotation review' },
           reopen: { from: ['sent_for_review'], to: 'sent', label: 'reopen', requiresReason: true },
           close: { from: ['sent_for_review'], to: 'closed', label: 'close' },
-          cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          // Its review's selection undone before any PO was made from it (S5c): back with the reviewer, as before Send for PO
+          reopen_review: { from: ['closed'], to: 'sent_for_review', label: 'reopen for review' },
+          // A closed RFQ whose PO failed and whose review let go of everything (S5c, the current app's cancel of a closed RFQ)
+          cancel: { from: ['draft', 'sent', 'closed'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
     });
@@ -209,6 +215,9 @@ export class InventoryModule implements OnModuleInit {
           // The RFQ's revised quotes sent again: the same review, its next version
           resend: { from: ['sent_back'], to: 'pending', label: 'send again' },
           cancel: { from: ['pending'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          // Nothing chosen any more after its PO failed (S5c: the award released back to the MR, or the selection
+          // undone while no PO was ever made from it): pending again, another supplier may be chosen
+          release: { from: ['sent_for_po'], to: 'pending', label: 'release' },
         },
       }),
     });

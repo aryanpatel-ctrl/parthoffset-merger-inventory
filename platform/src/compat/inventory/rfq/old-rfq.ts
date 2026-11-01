@@ -31,9 +31,11 @@ export interface SupplierState { status: string; response: string }
  * quote yet sent, every one quoted or declined all_received, else partially_received); a supplier chosen on its
  * review (pending, awards made) closed; closed (its review sent for PO) po_generated
  */
-export const rfqStatusOf = (status: string, suppliers: SupplierState[], reviewHasAwards = false): string => {
+export const rfqStatusOf = (status: string, suppliers: SupplierState[], reviewHasAwards = false, allOrdered = true): string => {
   if (status === 'draft' || status === 'cancelled') return status;
-  if (status === 'closed') return 'po_generated';
+  // Closed (sent for PO): po_generated while every award is on a live PO; closed (awarded, not all ordered: a draft
+  // deleted, a PO cancelled and its award released or re-awarded; nothing awarded: Released) otherwise (S5c)
+  if (status === 'closed') return allOrdered ? 'po_generated' : 'closed';
   if (reviewHasAwards) return 'closed';
   const asked = suppliers.filter((s) => s.status === 'invited');
   const quoted = asked.filter((s) => s.response === 'quoted').length;
@@ -43,17 +45,19 @@ export const rfqStatusOf = (status: string, suppliers: SupplierState[], reviewHa
 };
 
 /** The same from a list row's counts (suppliers still asked, quotes, quotes + declines) */
-export const rfqListStatusOf = (status: string, counts: { suppliers: number; quotes: number; responses: number }, reviewHasAwards = false): string => {
+export const rfqListStatusOf = (status: string, counts: { suppliers: number; quotes: number; responses: number }, reviewHasAwards = false, allOrdered = true): string => {
   if (status === 'draft' || status === 'cancelled') return status;
-  if (status === 'closed') return 'po_generated';
+  if (status === 'closed') return allOrdered ? 'po_generated' : 'closed';
   if (reviewHasAwards) return 'closed';
   if (!counts.quotes) return 'sent';
   return counts.responses >= counts.suppliers ? 'all_received' : 'partially_received';
 };
 
 /** A quotation review's status in the current app's codes (QUOTATION_REVIEW_STATUS) */
-export const csStatusOf = (status: string, hasAwards: boolean): string => {
+export const csStatusOf = (status: string, hasAwards: boolean, toOrder = false): string => {
   if (status === 'pending') return hasAwards ? 'selected' : 'pending_review';
+  // Sent for PO with something chosen not on a PO (a draft deleted, a line taken off, re-awarded): selected again (S5c)
+  if (status === 'sent_for_po' && toOrder) return 'selected';
   if (status === 'sent_back') return 'returned';
   return status;
 };
@@ -309,6 +313,15 @@ export const rfqActivity = (
         out.push({ ...base, type: 'declined', text: `recorded that ${answerOf[1]} declined to quote` });
       } else if (linkOf) {
         out.push({ ...base, type: 'link', text: `replaced the quotation link of ${linkOf[1]}` });
+      } else if (c.field === 'released award') {
+        // S5c: its review let go of what a cancelled PO left (the current app's award_dropped)
+        out.push({ ...base, type: 'released', workflow: true, text: 'released an open award', comment: /^Released [\s\S]+? to a new RFQ: ([\s\S]*)$/.exec(r.reason ?? '')?.[1] ?? r.reason ?? undefined });
+      } else if (c.field === 'reawarded') {
+        const m = /^Re-awarded ([\s\S]+?) to (\S+) \(([^)]*)\): ([\s\S]*)$/.exec(r.reason ?? '');
+        out.push({ ...base, type: 'selected', workflow: true, text: `re-awarded ${m?.[1] ?? 'the open award'} to ${m?.[3] ?? 'another supplier'}`, comment: m?.[4] ?? r.reason ?? undefined });
+      } else if (/^validity extension of (.+)$/.test(c.field) && c.to === 'asked') {
+        // S5c: the buyer asked the supplier to extend its quotation (the current app's extension_requested)
+        out.push({ ...base, type: 'extension', text: `asked to extend ${/^validity extension of (.+)$/.exec(c.field)?.[1]}`, comment: /: ([\s\S]*)$/.exec(r.reason ?? '')?.[1] ?? undefined });
       } else if (c.field === 'quoteDeadline' && r.changes.length === 1) {
         out.push({ ...base, type: 'deadline', text: 'changed the response deadline', comment: [`${c.from ?? '—'} → ${c.to ?? '—'}`, r.reason].filter(Boolean).join(': ') });
       } else if (FIELD_LABELS[c.field]) {

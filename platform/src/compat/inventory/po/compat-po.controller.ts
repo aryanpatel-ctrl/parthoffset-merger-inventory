@@ -1,12 +1,12 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Response } from 'express';
 import { pagingOf } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import {
-  changeLog, companies, documents, grns, items, materialRequisitions, mrLines, outboundMessages, poLines, purchaseOrders, quotes, suppliers,
+  changeLog, companies, documents, grns, items, storedFiles, materialRequisitions, mrLines, outboundMessages, poLines, purchaseOrders, quotes, suppliers,
 } from '../../../db/schema';
 import { PO_ORDER } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
@@ -15,6 +15,7 @@ import { DocumentPdfService } from '../../../integration/pdf/document-pdf.servic
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DirectPoLineInput, DirectPoService } from '../../../modules/inventory/direct-po.service';
 import { EarlierQuotePoService } from '../../../modules/inventory/earlier-quote-po.service';
+import { PoProposalService } from '../../../modules/inventory/po-proposal.service';
 import { MrService } from '../../../modules/inventory/mr.service';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
@@ -47,6 +48,16 @@ const inOldWords = async <T>(po: { label: string; holdReason?: string | null } |
   }
 };
 
+/** Create PO's refusals in the current app's codes: a changed draft stays 409 (the screen reloads the preview), the rest 400 */
+const draftInOldWords = async <T>(work: () => Promise<T>): Promise<T> => {
+  try {
+    return await work();
+  } catch (e) {
+    if (!(e instanceof DomainError)) throw e;
+    throw new CompatError(e.httpStatus === 422 ? 400 : e.httpStatus, oldPoMessage(e.message, undefined));
+  }
+};
+
 /**
  * The current PO screens (PurchaseOrderPage, PurchaseOrderDoc, PoSupplierPanel, OldQuotesPoDialog, the GRN form's
  * PO list) on the platform's purchase orders: PoService (draft edits, send, hold / resume, cancel, delivery reminder),
@@ -63,6 +74,7 @@ export class CompatPoController {
     private readonly lists: InventoryListsService,
     private readonly earlier: EarlierQuotePoService,
     private readonly direct: DirectPoService,
+    private readonly proposals: PoProposalService,
     private readonly mrs: MrService,
     private readonly items: ItemsService,
     private readonly resends: PoResendService,
@@ -130,6 +142,18 @@ export class CompatPoController {
       overdue: overdueOf(po, stillDue(po.lines).length, localToday(c?.timeZone ?? 'Asia/Kolkata')),
       messages,
       versions: await this.pos.versions(ctx, po.id),
+      // The delivery reminders (its change documents), as the current app's communicationLog delivery_reminder_*
+      reminders: (await ctx.tx.select({ at: changeLog.at, userId: changeLog.userId, reason: changeLog.reason, changes: changeLog.changes }).from(changeLog)
+        .where(and(eq(changeLog.docId, po.id), eq(changeLog.action, 'update'))).orderBy(asc(changeLog.at)))
+        .flatMap((r) => ((r.changes as { field: string; to: unknown }[] | null) ?? []).filter((c) => c.field === 'delivery reminder').map((c) => ({
+          type: /^noted:/.test(String(c.to)) ? 'delivery_reminder_noted' : 'delivery_reminder_sent', at: r.at, by: r.userId, detail: [String(c.to), r.reason].filter(Boolean).join(': '),
+        }))),
+      // Its files (the reader of the PO reads them: the Attachments panel's own list)
+      attachments: (await ctx.tx.select({ id: storedFiles.id, fileName: storedFiles.fileName, mimeType: storedFiles.mimeType, sizeBytes: storedFiles.sizeBytes, uploadedBy: storedFiles.uploadedBy, createdAt: storedFiles.createdAt })
+        .from(storedFiles).where(and(eq(storedFiles.ownerId, po.id), isNull(storedFiles.deletedAt))).orderBy(desc(storedFiles.createdAt)))
+        .map((f) => ({ _id: f.id, fileName: f.fileName, mimeType: f.mimeType, size: f.sizeBytes, uploadedBy: f.uploadedBy, uploadedAt: f.createdAt })),
+      amendedFrom: (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
+        select d.id, d.number from document_links k join documents d on d.id = k.from_id where k.to_id = ${po.id} and k.relation = 'amended_as' limit 1`)).rows[0] ?? null,
     };
     return oldPo(po as unknown as Parameters<typeof oldPo>[0], extras);
   }
@@ -206,13 +230,44 @@ export class CompatPoController {
     }));
   }
 
+  /**
+   * Create PO on a waiting row of the RFQ list (owner decision 2026-10-25): { materialRequisition, itemType } → the
+   * draft PO unsaved, in the current shape (PoProposalService: made in a savepoint and rolled back), with the supplier
+   * proposed, why, and the fingerprint Confirm sends back
+   */
   @Post('from-mr/preview')
+  @HttpCode(200)
   @RequirePermission('purchaseOrder_create')
-  previewFromMr() { return notOnPlatform('Create PO from the RFQ list (a draft PO without an RFQ) is not on the platform yet: send the MR lines for RFQ, or make the PO from an earlier quote'); }
+  async previewFromMr(@Auth() who: Principal, @Body() body: Body) {
+    const got = await run(this.db, who, async (ctx) => {
+      const input = await this.proposalInput(ctx, body);
+      return draftInOldWords(() => this.proposals.preview(ctx, who, input, (inner, po) => this.full(inner, po)));
+    });
+    return oldOk(`Draft PO for ${got.supplierName} (${got.supplierReason}), not saved yet`, got);
+  }
 
+  /** Confirm: { materialRequisition, itemType, expected } → the draft PO; 409 when it changed since the preview (the screen shows it again) */
   @Post('from-mr')
   @RequirePermission('purchaseOrder_create')
-  createFromMr() { return notOnPlatform('Create PO from the RFQ list (a draft PO without an RFQ) is not on the platform yet: send the MR lines for RFQ, or make the PO from an earlier quote'); }
+  async createFromMr(@Auth() who: Principal, @Body() body: Body) {
+    const got = await run(this.db, who, async (ctx) => {
+      const input = await this.proposalInput(ctx, body);
+      const made = await draftInOldWords(() => this.proposals.create(ctx, who, input));
+      return { ...made, po: await this.full(ctx, made.po) };
+    });
+    return oldOk(`Draft PO created for ${got.supplierName} (${got.supplierReason}). It gets its PO number when submitted.`, got.po);
+  }
+
+  private async proposalInput(ctx: Ctx, body: Body) {
+    const b = body || {};
+    const isId = (v: unknown) => typeof v === 'string' && /^[0-9a-fA-F]{24}$|^[0-9a-f-]{36}$/i.test(v);
+    if (!isId(b.materialRequisition)) throw new CompatError(400, 'Choose the material requisition');
+    return {
+      mrId: await platformId(ctx.tx, materialRequisitions, b.materialRequisition, 'Material Requisition not found'),
+      itemType: typeof b.itemType === 'string' ? b.itemType : null,
+      expected: typeof b.expected === 'string' ? b.expected : null,
+    };
+  }
 
   /** Re-order from an earlier RFQ's quote: { materialRequisition, quoteId } → the platform's PO from an earlier quote ({ mrId, quoteId }) */
   @Post('from-old-quote')
@@ -289,7 +344,8 @@ export class CompatPoController {
       const current = await this.owned(ctx, who, id, 'purchaseOrder_update');
       const { lines, added, removed } = changedLines(body?.items, current.lines, (raw) => current.lines.find((l) => l.id === raw.toLowerCase() || legacyId(l.id) === raw.toLowerCase())?.id);
       if (added) throw new CompatError(400, `Lines can't be added to ${current.label}: it orders what was chosen on the quotation`);
-      if (removed.length) throw new CompatError(400, `"${removed[0].itemName}" can't be removed from ${current.label}: lower its quantity, or cancel the PO`);
+      // A line taken off a draft (Delete row): from a review, its award is open again there (Send for PO again)
+      if (removed.length && current.status !== 'draft') throw new CompatError(400, `"${removed[0].itemName}" can't be removed from ${current.label}: lower its quantity, or cancel the PO`);
       const has = (k: string) => body && Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
       const input: Record<string, unknown> = {};
       if (has('expectedDeliveryDate')) input.deliveryDate = dayOf(body.expectedDeliveryDate);
@@ -299,6 +355,8 @@ export class CompatPoController {
       if (has('paymentTerms') && body.paymentTerms) input.paymentTerms = body.paymentTerms;
       if (has('discountPercent') && body.discountPercent !== null) input.discountPercent = Number(body.discountPercent);
       if (lines) input.lines = lines;
+      if (removed.length) input.removeLineIds = removed.map((l) => l.id);
+      for (const k of ['contactPerson', 'contactPhone']) if (has(k)) input[k] = typeof body[k] === 'string' ? body[k] : null;
       return this.full(ctx, await inOldWords(current, () => this.pos.update(ctx, current.id, input)));
     });
     return oldOk('Purchase order updated successfully', po);
@@ -398,20 +456,26 @@ export class CompatPoController {
     });
   }
 
-  /** The PO's PDF; ?version: the platform keeps no revisions, so only the current version (0) */
+  /** The PO's PDF; ?version=<revision>: an earlier version as it was sent (po_versions, S5c), the current one as it is now */
   @Get(':id/pdf')
   @RequirePermission('purchaseOrder_read')
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Query('version') version: string | undefined, @Res() res: Response) {
     const file = await read(this.db, who, async (ctx) => {
       const po = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      let revision: number | null = null;
       if (version !== undefined && version !== '') {
         if (!Number.isInteger(Number(version))) throw new CompatError(400, 'version must be a revision number');
-        if (Number(version) !== 0) throw new CompatError(404, `${po.number || 'This PO'} has no version ${Number(version)}`);
+        revision = Number(version);
       }
-      return { ...(await this.pdfs.po(ctx, po.id)), number: po.number };
+      try {
+        return await this.pdfs.po(ctx, po.id, revision);
+      } catch (e) {
+        if (e instanceof DomainError) throw new CompatError(e.httpStatus, e.message);
+        throw e;
+      }
     });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${file.number ? `${file.number}.pdf` : file.fileName}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
     res.send(file.content);
   }
 

@@ -65,7 +65,7 @@ export const RIGHT_PAIRS: RightPair[] = [
   { platform: 'rfq_send', current: ['vendorRFQ_update'], note: 'send, remind, deadline, suppliers (the current app\'s vendorRFQ_update)' },
   { platform: 'rfq_quote', current: ['vendorRFQ_update'], note: 'recording quotes (the current app\'s vendorRFQ_update)' },
   { platform: 'quotationReview_approve_own', current: ['quotationReview_approveOwn'], note: 'own-work right' },
-  { platform: 'purchaseOrder_update', current: ['purchaseOrder_update', 'purchaseOrder_cancel', 'purchaseOrder_delete'], broadens: true, note: 'edit, hold and cancel POs' },
+  { platform: 'purchaseOrder_update', current: ['purchaseOrder_update', 'purchaseOrder_cancel', 'purchaseOrder_delete', 'purchaseOrder_approve'], broadens: true, note: 'edit, hold and cancel POs; no PO approval on the platform, so the current app\'s purchaseOrder_approve (its PO page\'s Close short and Hold) is this right (S5c)' },
   { platform: 'grn_create', current: ['grn_create', 'grn_update'], broadens: true, note: 'GRNs and gate entries: make, send to QC, cancel' },
   { platform: 'grn_qc_own', current: ['grn_qcOwn'], note: 'own-work right' },
   { platform: 'stockAdjustment_update', current: ['stockAdjustment_update', 'stockAdjustment_delete'], broadens: true, note: 'edit, submit, cancel' },
@@ -94,7 +94,6 @@ export const SIGNED_IN_KEYS: readonly string[] = ['notification_read'];
  */
 export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
   vendorRFQ_approve: "the RFQ's own select / generate PO: the quotation review chooses (quotationReview_approve)",
-  purchaseOrder_approve: 'no PO approval step on the platform',
   debitNote_create: 'no manual debit notes (owner rule)',
   salesOrderBooking_create: 'an SOB is made when its order is completed',
   materialRequisition_substitute_signoff: 'no substitutes on the platform yet',

@@ -10,6 +10,7 @@ import { companies, documents, quoteExtensionRequests, quotes, suppliers, users 
 import { idOf, optionalText } from '../masters/domain/fields';
 import { localToday } from './domain/posting-date';
 import { checkExtensionAsk, checkNewValidity, ExtensionAsk } from './domain/quote-rules';
+import { QuoteLinkService } from './quote-link.service';
 import { QT, RFQ, RfqService } from './rfq.service';
 
 /**
@@ -18,6 +19,9 @@ import { QT, RFQ, RfqService } from './rfq.service';
  * and the purchase alert list are emailed, whoever made the RFQ sees it in the inbox
  */
 export const RFQ_EXTENSION_REQUESTED = 'RFQ.extension_requested';
+/** The buyer asked a supplier to keep its quote valid longer (S5c): the supplier is emailed its quote link */
+export const RFQ_EXTENSION_ASKED = 'RFQ.extension_asked';
+export interface ExtensionAskedPayload { number: string; quoteDocId: string; quoteNumber: string; supplierId: string; supplierName: string; validUntil: string | null; reason: string | null; linkPath: string; byUserId: string | null }
 /** Who records the buyer's answer: the right to record quotes (the current app's vendorRFQ_update for "extend") */
 export const EXTENSION_RIGHT = 'rfq_quote';
 
@@ -38,7 +42,42 @@ export class QuoteExtensionService {
     private readonly rfqs: RfqService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly links: QuoteLinkService,
   ) {}
+
+  /**
+   * The buyer asks the supplier to keep its quotation valid longer (the current app's "Ask to extend validity
+   * (email)"): the supplier gets an email with its quote link, where it asks for the new date (request) and the buyer
+   * accepts or refuses it. While the RFQ waits for quotes or is closed (sent for PO), never in quotation review (the
+   * review compares the quotes as sent) or cancelled; not while the supplier's own request waits for an answer. The
+   * link: a new one (the supplier's earlier one stopped, as every link sent again), working the grace days from now at
+   * least. In the quote's and the RFQ's change documents; RFQ.extension_asked sends the email
+   */
+  async askSupplier(ctx: Ctx, actor: Principal | undefined, rfqId: string, quoteDocId: string, input: { reason?: unknown } = {}) {
+    const reason = optionalText(input.reason, 'The note', 500);
+    await ctx.tx.execute(sql`select id from documents where id = ${rfqId} for update`);
+    const rfq = await this.rfqs.get(ctx, rfqId);
+    if (actor) assertCan(actor, EXTENSION_RIGHT, { companyId: rfq.companyId, plantId: rfq.plantId }, `ask for quote extensions on ${rfq.number}`);
+    if (rfq.status === 'sent_for_review') throw new DomainError(`${rfq.number} is in quotation review: its quotes stay as they were sent`, 409);
+    if (!['sent', 'closed'].includes(rfq.status)) throw new DomainError(`${rfq.number} is ${rfq.status.replace(/_/g, ' ')}: a quote's validity is asked to be extended only while the RFQ waits for quotes or is sent for PO`, 409);
+    const quote = rfq.quotes.find((q) => q.docId === quoteDocId && q.status === 'current');
+    if (!quote) throw new DomainError('That quote is not on this RFQ', 404);
+    const supplier = rfq.suppliers.find((x) => x.supplierId === quote.supplierId);
+    if (!supplier || supplier.status !== 'invited') throw new DomainError('This supplier is no longer part of the RFQ.', 409);
+    const open = await this.pendingOf(ctx, quoteDocId);
+    if (open) throw new DomainError(`${supplier.name} already asked to extend ${quote.number} to ${open.requestedUntil}: accept or refuse it`, 409);
+    const stopped = await this.links.stop(ctx, rfq.id, 'replaced', quote.supplierId);
+    const link = await this.links.issue(ctx, rfq, quote.supplierId, stopped, { forExtension: true, closed: rfq.status === 'closed' });
+    const why = `Asked ${supplier.name} to extend ${quote.number} (valid until ${quote.validUntil ?? '-'})${reason ? `: ${reason}` : ''}`;
+    await this.audit.record(ctx, { docType: QT, docId: quoteDocId, action: 'update', changes: [{ field: 'validity extension asked of the supplier', from: quote.validUntil, to: null }], reason: why });
+    await this.audit.record(ctx, { docType: RFQ, docId: rfq.id, action: 'update', changes: [{ field: `validity extension of ${quote.number} (${supplier.name})`, from: quote.validUntil, to: 'asked' }], reason: why });
+    const payload: ExtensionAskedPayload = {
+      number: rfq.number, quoteDocId, quoteNumber: quote.number as string, supplierId: quote.supplierId, supplierName: supplier.name,
+      validUntil: quote.validUntil as string | null, reason, linkPath: link.linkPath, byUserId: ctx.userId,
+    };
+    await this.outbox.publish(ctx, { type: RFQ_EXTENSION_ASKED, docType: RFQ, docId: rfq.id, payload: payload as unknown as Record<string, unknown> });
+    return { supplierName: supplier.name, email: link.email, quoteNumber: quote.number as string };
+  }
 
   private async today(ctx: Ctx, companyId: string) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));

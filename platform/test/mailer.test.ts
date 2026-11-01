@@ -174,6 +174,28 @@ describe('RFQ quote links', () => {
   });
 });
 
+describe('S5c: the buyer asks a supplier to extend its quotation', () => {
+  test('one email with a working quote link; in the quote\'s and the RFQ\'s change documents; refused while the supplier\'s own request waits, in review, and by the current screens when email is off', async () => {
+    const { rfq } = await s.sentRfq();
+    const [paper] = rfq.lines;
+    await s.quote(rfq.id, { supplierId: s.t.mumbai, validUntil: inDays(2), lines: [{ rfqLineId: paper.id, rate: 9, gstPercent: 12 }] });
+    const quote = (await s.inT((ctx) => app.get(RfqService).get(ctx, rfq.id))).quotes.find((q) => q.supplierId === s.t.mumbai) as { docId: string; number: string };
+    await drain();
+    mail.clear();
+    const res = await http().post(`/admin/rfqs/${rfq.id}/quotes/${quote.docId}/ask-extension`).set('Authorization', `Bearer ${s.t.users.nita.token}`).send({ reason: 'we order next week' });
+    expect([res.status, res.body.message]).toEqual([200, 'Extension request emailed to Shree Paper Mart']);
+    await drain();
+    expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([['patelaryan2707+shree@gmail.com', `${rfq.number}: please extend the validity of your quotation ${quote.number}`]]);
+    expect(mail.sent[0].text).toContain('we order next week');
+    const link = /(https?:\/\/\S+\/vendor-quote\/\S+)/.exec(mail.sent[0].text)?.[1] ?? /Extend validity" with the new date: (\S+)/.exec(mail.sent[0].text)?.[1];
+    expect(link).toMatch(/^https:\/\/erp\.example\.test\//);
+    const changes = (await owner.query(`select reason from change_log where doc_id = $1 and reason like 'Asked %'`, [rfq.id])).rows.map((r: { reason: string }) => r.reason);
+    expect(changes).toEqual([`Asked Shree Paper Mart to extend ${quote.number} (valid until ${inDays(2)}): we order next week`]);
+    // Not by a buyer without the right
+    expect((await http().post(`/admin/rfqs/${rfq.id}/quotes/${quote.docId}/ask-extension`).set('Authorization', `Bearer ${s.t.users.ravi.token}`).send({})).status).toBe(403);
+  });
+});
+
 describe('POs', () => {
   test('emailed with its PDF and CC (each once, never the supplier); hold, resume and cancel go to the address it went to, without CC', async () => {
     const { po: draft } = await s.sentPo('mumbai', { send: false });

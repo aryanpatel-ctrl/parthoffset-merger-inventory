@@ -13,13 +13,13 @@ import { ITEM_TYPES } from '../masters/domain/item-types';
 import { inScope, ReportScope } from '../reports/report-scope';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
 import { MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
-import { OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
+import { heldByReviewsSql, OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
 import { USABLE_KINDS } from './reservation.service';
 
 /** What every inventory list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
 export type MrListQuery = Base & { deleted?: string; mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
-export type RfqListQuery = Base & { supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
+export type RfqListQuery = Base & { deleted?: string; supplierId?: string; itemId?: string; itemType?: string; mrId?: string };
 export type ReviewListQuery = Base & { rfqId?: string; supplierId?: string; mrId?: string };
 export type PoListQuery = Base & { deleted?: string; supplierId?: string; itemId?: string; mrId?: string; rfqId?: string; reviewId?: string; source?: string; overdue?: string; onHold?: string };
 export type GrnListQuery = Base & { supplierId?: string; poId?: string; itemId?: string; storageLocationId?: string; inQc?: string };
@@ -235,6 +235,8 @@ export class InventoryListsService {
     const views = { awaiting: and(eq(status, 'sent'), waiting), quotes_in: and(eq(status, 'sent'), not(waiting)) };
     const common = and(
       inScope(scope, r.companyId, r.plantId),
+      // deleted=exclude: drafts deleted (their deletion flag) left out, as the current screens' lists (compat, S5c)
+      query.deleted === 'exclude' ? sql`${r.deletedAt} is null` : undefined,
       supplierIds.length ? sql`exists (select 1 from rfq_suppliers s where s.rfq_id = ${r.id} and s.supplier_id in ${supplierIds})` : undefined,
       itemIds.length ? sql`exists (select 1 from rfq_lines l where l.rfq_id = ${r.id} and l.item_id in ${itemIds})` : undefined,
       mrIds.length ? sql`exists (select 1 from rfq_lines l join mr_lines ml on ml.id = l.mr_line_id where l.rfq_id = ${r.id} and ml.mr_id in ${mrIds})` : undefined,
@@ -315,7 +317,10 @@ export class InventoryListsService {
     const rows = await ctx.tx.select({
       id: po.id, number: documents.number, label: sql<string>`coalesce(${documents.number}, 'Draft PO')`, status, onHold: po.onHold,
       stage: sql<string>`case when ${held} then 'on_hold' else ${status} end`, companyId: po.companyId, plantId: po.plantId, plantName: plants.name,
-      supplierId: po.supplierId, supplierName, supplierGstin: sql<string | null>`coalesce(${po.supplierSnapshot}->>'gstin', ${suppliers.gstin})`, mrNumbers, rfqId: po.rfqId, rfqNumber: rfqNo,
+      supplierId: po.supplierId, supplierName, supplierGstin: sql<string | null>`coalesce(${po.supplierSnapshot}->>'gstin', ${suppliers.gstin})`, mrNumbers,
+      // The MRs it orders for, in the order of their numbers (S5c: the current list's materialRequisition with its id)
+      mrIds: sql<string[]>`array(select ml.mr_id from po_lines l join mr_lines ml on ml.id = l.mr_line_id join documents md on md.id = ml.mr_id where l.po_id = ${po.id} group by ml.mr_id, md.number order by md.number)`,
+      rfqId: po.rfqId, rfqNumber: rfqNo,
       source: po.source, items: sql<number>`(select count(*)::int from po_lines l where l.po_id = ${po.id})`, totalAmount: num(sql`${po.totalAmount}`), deliveryDate: po.deliveryDate,
       overdue: sql<boolean>`coalesce(${overdue}, false)`, modeOfTransport: po.modeOfTransport, sentAt: po.sentAt, createdAt: po.createdAt, createdOn: localDayOf(po.createdAt, po.companyId),
     }).from(po).innerJoin(documents, eq(documents.id, po.id)).innerJoin(suppliers, eq(suppliers.id, po.supplierId)).innerJoin(plants, eq(plants.id, po.plantId)).where(where)
@@ -687,7 +692,7 @@ export class InventoryListsService {
         select c.*, coalesce(oh.q, 0) as on_hand,
           case when c.mr_type in ('job', 'supplementary') then least(coalesce(a.q, 0), greatest(0, coalesce(oh.q, 0) - coalesce(a.before, 0))) else 0 end as reserved,
           greatest(0, coalesce(oh.q, 0) - coalesce(t.q, 0)) as free,
-          coalesce((select sum(rl.quantity) from rfq_lines rl join documents rd on rd.id = rl.rfq_id where rl.mr_line_id = c.mr_line_id and rd.status in ${OPEN_RFQ}), 0) as in_rfq,
+          coalesce((select sum(rl.quantity) from rfq_lines rl join documents rd on rd.id = rl.rfq_id where rl.mr_line_id = c.mr_line_id and rd.status in ${OPEN_RFQ}), 0) + ${heldByReviewsSql(sql`c.mr_line_id`)} as in_rfq,
           coalesce((select sum(greatest(0, pl.quantity_stock - pl.received_stock - pl.closed_short_stock)) from po_lines pl join documents pd on pd.id = pl.po_id
             where pl.mr_line_id = c.mr_line_id and pd.status in ${OPEN_PO} and pl.status not in ('cancelled', 'closed_short')), 0) as on_order,
           coalesce((select sum(pl.received_stock) from po_lines pl join documents pd on pd.id = pl.po_id where pl.mr_line_id = c.mr_line_id and pd.status <> 'cancelled' and pl.status <> 'cancelled'), 0) as received

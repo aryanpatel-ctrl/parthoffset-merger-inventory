@@ -20,7 +20,7 @@ import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
 import { oldListQuery } from '../../compat-shapes';
-import { dayOf, defaultOrg, idIn, itemByName, itemRows, pageOf, people, person, read, refId, resolveItem, run } from '../shared';
+import { dayOf, defaultOrg, idIn, itemByName, itemRows, pageOf, people, person, read, refId, resolveItem, oldUnitOf, run } from '../shared';
 import {
   cannotSubmit, changedInMeantime, decisionCounts, JobRef, mrListQuery, mrSteps, oldMr, oldMrActivity, oldMrMessage, oldMrStats, oldReviewHistory, oldReviewStats,
   oldRfqPlan, PersonOf, PersonRef, platformDecision, platformTypeOf, PlatformMr, reviewLinesMessage, SALES_ORDER_MR_REFUSED,
@@ -41,7 +41,9 @@ const inOldWords = async <T>(action: 'approve' | 'decide' | 'reject', work: () =
     return await work();
   } catch (e) {
     if (!(e instanceof DomainError)) throw e;
-    throw new CompatError(e.httpStatus === 422 ? 400 : e.httpStatus, oldMrMessage(e.message, action));
+    // The Job Card's paper limit is the current app's 400 (its "already has MR-…" refusal stays 409)
+    const paperLimit = / needs [\d.]+ paper sheets\. /.test(e.message);
+    throw new CompatError(e.httpStatus === 422 || paperLimit ? 400 : e.httpStatus, oldMrMessage(e.message, action));
   }
 };
 
@@ -125,6 +127,9 @@ export class CompatMrController {
       personOf, history, createdAt: doc?.createdAt ?? null, updatedAt: doc?.updatedAt ?? null, createdBy: doc?.createdBy ?? null,
       job: await this.jobOf(ctx, mr.jobDocId), parent: await this.parentOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr),
       figures: figures ? await this.figuresOf(ctx, mr.id) : undefined,
+      // A paper's details (S5c: the MR page's "300 GSM · 36×23 in (91.44×58.42 cm)")
+      attributes: new Map((mr.lines.length ? await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))])) : [])
+        .map((r) => [r.id, r.attributes as Record<string, unknown>])),
     });
   }
 
@@ -205,6 +210,8 @@ export class CompatMrController {
       // The platform keeps a supplementary MR's reason as its purpose text (no category: wastage / extra requirement)
       const r = body.supplementaryReason as Body;
       if (r.text !== undefined) input.purpose = (r.text as string) ?? null;
+      // Its reason (wastage / other / order increase), kept as the MR's purpose category (S5c)
+      if (type === 'supplementary' && typeof r.category === 'string' && r.category) input.purposeCategory = r.category;
     }
     if (body.requiredDate !== undefined) input.requiredBy = dayOf(body.requiredDate);
     if (body.remarks !== undefined) input.remarks = (body.remarks as string) ?? null;
@@ -218,8 +225,11 @@ export class CompatMrController {
         const at = `Line ${i + 1}`;
         const itemId = await resolveItem(ctx, this.items, line, { create: true, at, madeFor: 'an MR line' });
         const own = mr && line._id ? mr.lines.find((l) => legacyId(l.id) === String(line._id).toLowerCase() || l.id === line._id) : undefined;
+        // Pieces as the current app keeps them (Nos = Pcs), unless the item is kept in Nos on the platform
+        let uom = text(line.unit) || undefined;
+        if (uom && oldUnitOf(uom) !== uom && (await this.items.get(ctx, itemId)).stockUom !== uom) uom = oldUnitOf(uom);
         lines.push({
-          ...(own ? { id: own.id } : {}), itemId, quantity: Number(line.quantity), uom: (text(line.unit) || undefined),
+          ...(own ? { id: own.id } : {}), itemId, quantity: Number(line.quantity), uom,
           specification: text(line.specification) ?? '',
         });
       }
@@ -732,25 +742,6 @@ export class CompatMrController {
   }
 
   /** Re-order / order-increase MRs' earlier quotes: not on this panel yet; any other MR has none ({ applies: false }) */
-  @Get(':id/shortfall-sourcing')
-  @RequirePermission(MR_READERS)
-  async shortfallSourcing(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Shortfall sourcing', await read(this.db, who, async (ctx) => {
-      const mr = await this.mrOf(ctx, id);
-      if (mr.mrType === 'job' || mr.mrType === 'advance') return { applies: false };
-      return notOnPlatform('The earlier quotes of a re-order or order-increase MR are not on this panel yet: use Create PO from the earlier quotes');
-    }));
-  }
-
-  @Get(':id/earlier-rfq')
-  @RequirePermission(MR_READERS)
-  async earlierRfq(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Earlier RFQ', await read(this.db, who, async (ctx) => {
-      const mr = await this.mrOf(ctx, id);
-      if (mr.mrType === 'job' || mr.mrType === 'advance') return null;
-      return notOnPlatform('The earlier RFQ panel of a re-order or order-increase MR is not on the platform yet');
-    }));
-  }
 }
 
 /**

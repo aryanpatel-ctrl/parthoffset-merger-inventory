@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { SQL, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 
 /** RFQ statuses whose lines still count as "in RFQ" for their MR lines */
@@ -8,6 +8,20 @@ export const OPEN_RFQ = ['draft', 'sent', 'sent_for_review'];
 export const OPEN_PO = ['draft', 'sent', 'partially_received'];
 /** Re-order MR statuses that cover nothing of their original line */
 export const CLOSED_REORDER = ['cancelled', 'rejected'];
+
+/**
+ * What a quotation review still holds of its awards once its RFQ is closed (S5c, the current app's open awards): the
+ * part of each award no live PO of the review orders, because its draft PO was deleted, a line was removed from it, or
+ * its PO was cancelled (released: re-awarded to another quote, or released back to the MR, on the review). It stays
+ * "in RFQ" for its MR line until then (the forward-back ladder: a cancelled PO's award is open on the RFQ again). `a`:
+ * the review_awards row; a live PO is one not cancelled (a deleted draft is cancelled), its line not cancelled
+ */
+export const awardOrderedSql = (a: string) => sql.raw(`coalesce((select sum(pl.quantity_stock) from po_lines pl join purchase_orders p on p.id = pl.po_id join documents pd on pd.id = p.id
+  where p.review_id = ${a}.review_id and p.supplier_id = ${a}.supplier_id and pl.rfq_line_id = ${a}.rfq_line_id and pd.status <> 'cancelled' and pl.status <> 'cancelled'), 0)`);
+/** The awards held that way, per the MR line expression given (summed): reviews pending or sent for PO of a closed RFQ */
+export const heldByReviewsSql = (mrLine: SQL) => sql`coalesce((select sum(greatest(0, a.quantity - ${awardOrderedSql('a')}))
+  from review_awards a join rfq_lines hrl on hrl.id = a.rfq_line_id join documents hrd on hrd.id = a.review_id join documents hfd on hfd.id = hrl.rfq_id
+  where hrl.mr_line_id = ${mrLine} and hfd.status = 'closed' and hrd.status in ('pending', 'sent_for_po')), 0)`;
 
 /**
  * How much of each MR line is in buying, read from the buying documents themselves (one owner per figure): in open
@@ -22,7 +36,12 @@ export class ProcurementQuantitiesService {
       select l.mr_line_id, sum(l.quantity) as q from rfq_lines l join documents d on d.id = l.rfq_id
       where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_RFQ} ${exceptRfqId ? sql`and l.rfq_id <> ${exceptRfqId}` : sql``}
       group by l.mr_line_id`);
-    return new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+    const out = new Map(res.rows.map((r) => [r.mr_line_id, Number(r.q)]));
+    // And what quotation reviews still hold of their awards (an RFQ closed, its PO deleted, cut or cancelled)
+    const held = await ctx.tx.execute<{ id: string; q: string }>(sql`
+      select m.id, ${heldByReviewsSql(sql`m.id`)} as q from mr_lines m where m.id in ${mrLineIds}`);
+    for (const r of held.rows) if (Number(r.q) > 0) out.set(r.id, (out.get(r.id) ?? 0) + Number(r.q));
+    return out;
   }
 
   /** MR line → quantity on order (stock units): open PO lines less what they received and what was closed short */
@@ -72,7 +91,10 @@ export class ProcurementQuantitiesService {
       union all
       select l.mr_line_id, coalesce(d.number, 'Draft PO') as label from po_lines l join documents d on d.id = l.po_id
       where l.mr_line_id in ${mrLineIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
-        and l.quantity_stock - l.received_stock - l.closed_short_stock > 0`);
+        and l.quantity_stock - l.received_stock - l.closed_short_stock > 0
+      union all
+      select rl.mr_line_id, rd.number as label from review_awards a join rfq_lines rl on rl.id = a.rfq_line_id join documents rd on rd.id = a.review_id join documents fd on fd.id = rl.rfq_id
+      where rl.mr_line_id in ${mrLineIds} and fd.status = 'closed' and rd.status in ('pending', 'sent_for_po') and a.quantity - ${awardOrderedSql('a')} > 0`);
     for (const r of res.rows) out.set(r.mr_line_id, [...new Set([...(out.get(r.mr_line_id) ?? []), r.label])]);
     return out;
   }
@@ -94,7 +116,13 @@ export class ProcurementQuantitiesService {
       select l.item_id, d.id as doc_id, d.number, sum(l.quantity) as q
       from rfq_lines l join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id
       where r.company_id = ${companyId} and l.item_id in ${itemIds} and d.status in ${OPEN_RFQ}
-      group by l.item_id, d.id, d.number order by d.number, d.id`);
+      group by l.item_id, d.id, d.number
+      union all
+      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, a.quantity - ${awardOrderedSql('a')})) as q
+      from review_awards a join rfq_lines l on l.id = a.rfq_line_id join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id join documents rd on rd.id = a.review_id
+      where r.company_id = ${companyId} and l.item_id in ${itemIds} and d.status = 'closed' and rd.status in ('pending', 'sent_for_po')
+      group by l.item_id, d.id, d.number having sum(greatest(0, a.quantity - ${awardOrderedSql('a')})) > 0
+      order by 3, 2`);
     return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number, q: Number(r.q) }));
   }
 

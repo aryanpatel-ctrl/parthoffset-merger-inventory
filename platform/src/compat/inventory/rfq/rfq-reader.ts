@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../../../core/audit/audit.service';
 import { can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
@@ -11,6 +11,7 @@ import { localToday } from '../../../modules/inventory/domain/posting-date';
 import { QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
 import { RfqService } from '../../../modules/inventory/rfq.service';
 import { ItemsService } from '../../../modules/masters/items.service';
+import { awardOrderedSql } from '../../../modules/inventory/procurement-quantities.service';
 import { L, people, person, supplierRefs } from '../shared';
 import {
   ChangeRow, Comparison, CS_LABELS, csStatusOf, endOfDay, HistoryEntry, itemModelOf, lastSelection, oldPoRef, oldQuote, oldSnapshot, PlatformQuote, reviewHistory, rfqListStatusOf, rfqStatusOf,
@@ -84,7 +85,8 @@ export class CompatRfqReader {
   async posOf(ctx: Ctx, where: { rfqId?: string; reviewId?: string }) {
     return ctx.tx.select({ id: purchaseOrders.id, number: documents.number, status: documents.status, supplierId: purchaseOrders.supplierId, totalAmount: purchaseOrders.totalAmount, reviewId: purchaseOrders.reviewId, createdAt: purchaseOrders.createdAt })
       .from(purchaseOrders).innerJoin(documents, eq(documents.id, purchaseOrders.id))
-      .where(and(eq(purchaseOrders.source, 'rfq'), where.rfqId ? eq(purchaseOrders.rfqId, where.rfqId) : undefined, where.reviewId ? eq(purchaseOrders.reviewId, where.reviewId) : undefined))
+      // A draft deleted is not one of them any more (the current app's delete)
+      .where(and(eq(purchaseOrders.source, 'rfq'), isNull(purchaseOrders.deletedAt), where.rfqId ? eq(purchaseOrders.rfqId, where.rfqId) : undefined, where.reviewId ? eq(purchaseOrders.reviewId, where.reviewId) : undefined))
       .orderBy(asc(purchaseOrders.createdAt));
   }
 
@@ -143,6 +145,14 @@ export class CompatRfqReader {
     const lineRefs = lines.map((l) => ({ id: l.id, index: l.index, itemName: l.itemName, itemType: l.itemType, unit: l.unit }));
     const supplierOf = (id: string, name: string) => refs.get(id) ?? { _id: L(id), id: L(id), supplierName: name };
 
+    // A supplier whose PO from the review was cancelled and whose award is not open any more: its award withdrawn
+    // (the current app's quote.awardWithdrawn: shown, never selected again)
+    const withdrawn = new Map<string, { at: Date | string; reason: string; purchaseOrder: string | null }>();
+    for (const f of review?.failedSuppliers ?? []) {
+      if ((review?.awards ?? []).some((a) => a.supplierId === f.supplierId && a.released)) continue;
+      const cancel = (await this.audit.history(ctx, f.poId) as ChangeRow[]).filter((c) => c.action === 'cancel').pop();
+      withdrawn.set(f.supplierId, { at: cancel?.at ?? doc.updatedAt, reason: `its purchase order ${f.poLabel} was cancelled${cancel?.reason ? `: ${cancel.reason}` : ''}`, purchaseOrder: L(f.poId) });
+    }
     const entries = rfq.suppliers.map((s) => {
       const current = rfq.quotes.find((q) => q.supplierId === s.supplierId && q.status === 'current');
       const at = invited.get(s.supplierId);
@@ -155,7 +165,7 @@ export class CompatRfqReader {
       return {
         _id: L(s.supplierId), id: L(s.supplierId), supplier: supplierOf(s.supplierId, s.name), supplierName: s.name, supplierSnapshot: { name: s.name },
         sentAt: rfq.sentAt ? (added ? at : rfq.sentAt) : null, sentVia: 'manual', quoteReceived: s.response === 'quoted' && !!current,
-        quoteId: current ? oldQuote(current as PlatformQuote, rfq.id, lineRefs, supplierOf(s.supplierId, s.name), today) : null,
+        quoteId: current ? { ...oldQuote(current as PlatformQuote, rfq.id, lineRefs, supplierOf(s.supplierId, s.name), today), ...(withdrawn.get(s.supplierId) ? { awardWithdrawn: withdrawn.get(s.supplierId) } : {}) } : null,
         responseStatus: s.status === 'withdrawn' ? 'withdrawn' : s.response, respondedAt: current?.createdAt ?? null, respondedVia: current ? (current.source === 'supplier_link' ? 'vendor_link' : 'manual') : null,
         declineReason: s.declineReason ?? undefined, addedAfterSend: added, addedAt: added ? at : undefined, withdrawReason: s.withdrawnReason ?? undefined,
         email: s.link?.email ?? refs.get(s.supplierId)?.email ?? undefined, emailStatus, emailError: email?.status === 'failed' || email?.status === 'skipped' ? email.lastError ?? undefined : undefined, emailSentAt: email?.sentAt ?? undefined,
@@ -165,19 +175,26 @@ export class CompatRfqReader {
       };
     });
 
-    const poOf = (supplierId: string) => pos.find((p) => p.reviewId === review?.id && p.supplierId === supplierId);
-    const awards = (review?.awards ?? []).map((a) => {
+    // Each award as the current app keeps it (S5c): its part on a live PO (purchaseOrder), and its part no PO orders
+    // (a draft deleted or a line taken off; releasedFrom: what a cancelled PO left, for the review to re-award or release)
+    const poRef = (id: string | null) => { const po = id ? pos.find((p) => p.id === id) : undefined; return po ? { _id: L(po.id), poNumber: po.number, poStatus: oldPoRef(po).poStatus } : undefined; };
+    const awards = (review?.awards ?? []).flatMap((a) => {
       const line = lines.find((l) => l.id === a.rfqLineId);
       const q = rfq.quotes.find((x) => x.id === a.quoteId);
       const ql = q?.lines.find((x) => x.rfqLineId === a.rfqLineId);
-      const po = poOf(a.supplierId);
       const name = rfq.suppliers.find((s) => s.supplierId === a.supplierId)?.name ?? '';
-      const quantity = Math.round((a.quantity / (line?.factor || 1)) * 1e6) / 1e6;
-      return {
+      const inLine = (v: number) => Math.round((v / (line?.factor || 1)) * 1e6) / 1e6;
+      const base = {
         rfqItemIndex: line?.index ?? 0, supplier: { _id: L(a.supplierId), supplierName: name }, supplierName: name, supplierSnapshot: { name },
-        quote: { _id: L(docOf.get(a.quoteId) ?? a.quoteId), quoteNumber: q?.number ?? null, validUntil: endOfDay(q?.validUntil) }, quantity, awardedQty: quantity, rate: ql?.rate,
-        purchaseOrder: po ? { _id: L(po.id), poNumber: po.number, poStatus: oldPoRef(po).poStatus } : undefined, awardedAt: selection?.at,
+        quote: { _id: L(docOf.get(a.quoteId) ?? a.quoteId), quoteNumber: q?.number ?? null, validUntil: endOfDay(q?.validUntil) }, rate: ql?.rate, awardedAt: selection?.at,
       };
+      const parts = [];
+      if (a.ordered > 1e-9 && a.poId) parts.push({ ...base, quantity: inLine(Math.min(a.ordered, a.quantity)), awardedQty: inLine(a.quantity), purchaseOrder: poRef(a.poId) });
+      if (a.open > 1e-9 || !parts.length) {
+        const from = a.releasedFromPoId ? pos.find((p) => p.id === a.releasedFromPoId) : undefined;
+        parts.push({ ...base, quantity: inLine(a.open || a.quantity), awardedQty: inLine(a.quantity), purchaseOrder: undefined, ...(from ? { releasedFrom: { _id: L(from.id), poNumber: from.number, poStatus: 'cancelled', status: 1 } } : {}) });
+      }
+      return parts;
     });
     const first = awards[0];
     const firstQuote = first ? rfq.quotes.find((q) => L(q.docId) === first.quote._id && q.status === 'current') : undefined;
@@ -185,6 +202,10 @@ export class CompatRfqReader {
     const mrRefs = mrIds.map((id) => { const l = lines.find((x) => x.mrId === id) as LineInfo; return { _id: L(id), requisitionNo: l.mrNumber, requiredDate: endOfDay(l.requiredBy), isReorder: l.mrType === 'reorder' }; });
     const poRefs = pos.map(oldPoRef);
     const hasAwards = (review?.awards.length ?? 0) > 0 && review?.status === 'pending';
+    const live = pos.filter((p) => p.status !== 'cancelled');
+    // Every award on a live PO (none open): the current app's purchaseOrderGenerated / po_generated
+    const allOrdered = !!review && review.awards.length > 0 && review.awards.every((a) => a.open <= 1e-9) && live.length > 0;
+    const toOrder = !!review && review.awards.some((a) => a.open > 1e-9 && !a.released);
 
     return {
       _id: L(rfq.id), id: L(rfq.id), rfqNumber: rfq.number, rfqDate: doc.createdAt, validUntil: endOfDay(rfq.quoteDeadline), quoteDeadline: rfq.quoteDeadline, expectedDeliveryDate: null,
@@ -196,15 +217,15 @@ export class CompatRfqReader {
         stockQuantity: l.stockQuantity,
       })),
       paymentTerms: rfq.paymentTerms, deliveryTerms: rfq.deliveryTerms, specialInstructions: null, quotationValidity: rfq.validityDays, remarks: rfq.remarks,
-      rfqStatus: rfqStatusOf(rfq.status, rfq.suppliers, hasAwards),
+      rfqStatus: rfqStatusOf(rfq.status, rfq.suppliers, hasAwards, allOrdered),
       selectedSupplier: first ? first.supplier : null, selectedQuote: first ? { _id: first.quote._id, quoteNumber: first.quote.quoteNumber, grandTotal: firstQuote?.totalAmount, subtotal: firstQuote?.taxableAmount, validUntil: first.quote.validUntil } : null,
       selectionReason: first ? selection?.comment ?? null : null, selectedAt: first ? selection?.at ?? null : null, selectedBy: first ? person(who, selection?.by) : null,
       awards, carriedQuotes: [],
-      purchaseOrderGenerated: pos.length > 0, purchaseOrder: poRefs[0] ?? null, purchaseOrders: poRefs,
+      purchaseOrderGenerated: allOrdered, purchaseOrder: poRefs[0] ?? null, purchaseOrders: poRefs,
       cancelReason: cancelled?.reason ?? undefined, cancelledAt: cancelled?.at ?? undefined, cancelledBy: cancelled ? person(who, cancelled.userId) : undefined,
       deadlineHistory: [], status: 1, attachments: [],
       createdBy: person(who, doc.createdBy), createdAt: doc.createdAt, updatedAt: doc.updatedAt, sentAt: rfq.sentAt,
-      quotationReview: review ? { _id: L(review.id), csNumber: review.number, status: csStatusOf(review.status, review.awards.length > 0), sentAt: review.sentAt, sentBy: person(await people(ctx, [review.sentBy]), review.sentBy), version: review.version } : null,
+      quotationReview: review ? { _id: L(review.id), csNumber: review.number, status: csStatusOf(review.status, review.awards.length > 0, toOrder), sentAt: review.sentAt, sentBy: person(await people(ctx, [review.sentBy]), review.sentBy), version: review.version } : null,
       reviewRequired: true,
       extensionRequests: [],
     };
@@ -222,7 +243,7 @@ export class CompatRfqReader {
     const by = await people(ctx, [review.sentBy, ...history.map((h) => h.by), ...review.earlierVersions.map((v) => v.sentBackBy)]);
     const docOf = (id: string) => rfq.quotes.find((q) => q.id === id)?.docId ?? id;
     const snapLines = lines.map((l) => ({ id: l.id, index: l.index, itemName: l.itemName, itemType: l.itemType, unit: l.unit, quantity: l.quantity }));
-    const status = csStatusOf(review.status, review.awards.length > 0);
+    const status = csStatusOf(review.status, review.awards.length > 0, review.awards.some((a) => a.open > 1e-9 && !a.released));
     const selection = lastSelection(history);
     const lastOf = (type: string) => [...history].reverse().find((h) => h.type === type);
     const sentBack = lastOf('sent_back');
@@ -268,10 +289,15 @@ export class CompatRfqReader {
     const reviewRows = await ctx.tx.select({
       rfqId: quotationReviews.rfqId, id: quotationReviews.id, number: documents.number, status: documents.status, sentAt: quotationReviews.createdAt, sentBy: quotationReviews.sentBy,
       awards: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${quotationReviews.id})`,
+      // S5c: awards no live PO orders (open), and of those the ones no cancelled PO released (to send for PO again)
+      open: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${quotationReviews.id} and a.quantity - ${awardOrderedSql('a')} > 0)`,
+      toOrder: sql<number>`(select count(*)::int from ${reviewAwards} a where a.review_id = ${quotationReviews.id} and a.quantity - ${awardOrderedSql('a')} > 0
+        and not exists (select 1 from purchase_orders fp join documents fpd on fpd.id = fp.id join po_lines fpl on fpl.po_id = fp.id
+          where fp.review_id = a.review_id and fp.supplier_id = a.supplier_id and fpl.rfq_line_id = a.rfq_line_id and fpd.status = 'cancelled' and fp.deleted_at is null))`,
     }).from(quotationReviews).innerJoin(documents, eq(documents.id, quotationReviews.id))
       .where(and(inArray(quotationReviews.rfqId, ids), ne(documents.status, 'cancelled'))).orderBy(desc(quotationReviews.createdAt));
     const pos = await ctx.tx.select({ rfqId: purchaseOrders.rfqId, id: purchaseOrders.id, number: documents.number, status: documents.status, supplierId: purchaseOrders.supplierId, totalAmount: purchaseOrders.totalAmount, createdAt: purchaseOrders.createdAt })
-      .from(purchaseOrders).innerJoin(documents, eq(documents.id, purchaseOrders.id)).where(and(inArray(purchaseOrders.rfqId, ids), eq(purchaseOrders.source, 'rfq'))).orderBy(asc(purchaseOrders.createdAt));
+      .from(purchaseOrders).innerJoin(documents, eq(documents.id, purchaseOrders.id)).where(and(inArray(purchaseOrders.rfqId, ids), eq(purchaseOrders.source, 'rfq'), isNull(purchaseOrders.deletedAt))).orderBy(asc(purchaseOrders.createdAt));
     const docRows = await ctx.tx.select({ id: documents.id, createdBy: documents.createdBy, updatedAt: documents.updatedAt }).from(documents).where(inArray(documents.id, ids));
     const who = await people(ctx, [...docRows.map((d) => d.createdBy), ...reviewRows.map((r) => r.sentBy)]);
     return rows.map((r) => {
@@ -280,17 +306,18 @@ export class CompatRfqReader {
       const mrIds = [...new Set(ls.map((l) => l.mrId))];
       const mrs = mrIds.map((id) => ({ _id: L(id), requisitionNo: ls.find((l) => l.mrId === id)?.mrNumber ?? null }));
       const poRefs = pos.filter((p) => p.rfqId === r.id).map((p) => oldPoRef({ ...p, supplierId: p.supplierId }));
+      const allOrdered = !!review && review.awards > 0 && review.open === 0 && pos.some((p) => p.rfqId === r.id && p.status !== 'cancelled');
       const d = docRows.find((x) => x.id === r.id);
       return {
         _id: L(r.id), id: L(r.id), rowType: 'rfq', rfqNumber: r.number, rfqDate: r.createdAt, date: r.createdAt, validUntil: endOfDay(r.quoteDeadline), paymentTerms: r.paymentTerms,
-        rfqStatus: rfqListStatusOf(r.status, r, !!review && review.status === 'pending' && review.awards > 0),
+        rfqStatus: rfqListStatusOf(r.status, r, !!review && review.status === 'pending' && review.awards > 0, allOrdered),
         materialRequisition: mrs[0] ?? null, materialRequisitions: mrs,
         items: ls.map((l) => ({ _id: L(l.id), itemType: l.itemType, itemName: l.itemName, quantity: Number(l.quantity), unit: l.uom })),
         suppliers: asked.filter((s) => s.rfqId === r.id).map((s) => ({
           _id: L(s.supplierId), supplier: { _id: L(s.supplierId), supplierName: s.name, supplierCode: s.code }, responseStatus: s.status === 'withdrawn' ? 'withdrawn' : s.response, quoteReceived: s.response === 'quoted',
         })),
-        purchaseOrder: poRefs[0] ?? null, purchaseOrders: poRefs, purchaseOrderGenerated: poRefs.length > 0,
-        quotationReview: review ? { _id: L(review.id), csNumber: review.number, status: csStatusOf(review.status, review.awards > 0), sentAt: review.sentAt, sentBy: person(who, review.sentBy) } : null,
+        purchaseOrder: poRefs[0] ?? null, purchaseOrders: poRefs, purchaseOrderGenerated: allOrdered,
+        quotationReview: review ? { _id: L(review.id), csNumber: review.number, status: csStatusOf(review.status, review.awards > 0, review.toOrder > 0), sentAt: review.sentAt, sentBy: person(who, review.sentBy) } : null,
         createdBy: person(who, d?.createdBy), createdAt: r.createdAt, updatedAt: d?.updatedAt ?? r.createdAt, sentAt: r.sentAt, status: 1,
       };
     });

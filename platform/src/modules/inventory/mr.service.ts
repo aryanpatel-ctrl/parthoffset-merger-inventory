@@ -174,7 +174,7 @@ export class MrService {
    * A new MR (a draft). `inherited`: the department of the MR it is made from (a re-order, an order increase), kept
    * even when that department was made inactive since
    */
-  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null } = {}) {
+  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null; number?: string | null } = {}) {
     const type = mrTypeOf(String(input.mrType || ''));
     const plant = await this.plant(ctx, input.plantId);
     if (actor) assertCan(actor, 'materialRequisition_create', { companyId: plant.companyId, plantId: plant.id }, 'raise an MR');
@@ -186,7 +186,7 @@ export class MrService {
     const departmentId = (await this.departmentOf(ctx, input, inherited.departmentId ?? null)) ?? null;
     const urgency = this.urgencyGiven(input) ?? 'normal';
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined });
+    await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined, number: inherited.number ?? null });
     await ctx.tx.insert(materialRequisitions).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeCategory,
       purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId, departmentId, urgency,
@@ -330,6 +330,14 @@ export class MrService {
     if (requestId && outcome === 'approved') await this.workflow.decide(ctx, actor, { requestId, decision: 'approve', comment: text ?? undefined });
     else if (requestId && outcome === 'rejected') await this.workflow.decide(ctx, actor, { requestId, decision: 'reject', comment: note || 'All lines rejected' });
     else if (requestId && outcome === 'under_review' && mr.status === 'pending_approval') await this.docs.transition(ctx, { id: mrId, action: 'hold' });
+    else if (!requestId && mr.status === 'approved' && outcome === 'rejected') {
+      // An approved MR whose every item is now rejected (the only item sent back by the buyer, then rejected) while
+      // nothing was bought or issued for it: the approval is withdrawn and it goes back to the requester as a first
+      // review's rejection does (Rejected; edited and submitted again), the current app's rule (forward-back ladder)
+      const now = await this.figures(ctx, mrId);
+      const bought = mr.lines.some((l) => l.issuedQty > 0) || now.some((x) => x.figures.inRfq + x.figures.onOrder + x.figures.received > 0);
+      if (!bought) await this.docs.transition(ctx, { id: mrId, action: 'withdraw_approval', reason: note || 'Every item rejected' });
+    }
     return this.get(ctx, mrId);
   }
 
@@ -459,6 +467,8 @@ export class MrService {
         decisionReason: `Resubmitted (rejected: ${line.decisionReason ?? 'no reason'})`,
       }).where(eq(mrLines.id, line.id));
       changes.push({ field: `line ${line.lineNo} decision`, from: 'rejected', to: 'pending' });
+      // The rejection's reason, kept with the resubmit (the current app's rejectionLog: rejected (why) → resubmitted)
+      changes.push({ field: `line ${line.lineNo} rejection reason`, from: line.decisionReason ?? null, to: null });
       if (quantity !== line.quantity) changes.push({ field: `line ${line.lineNo} quantity`, from: line.quantity, to: quantity });
     }
     await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes, reason: 'Rejected items resubmitted for review' });
@@ -508,7 +518,17 @@ export class MrService {
         docType: MR, docId: mrId, action: 'update', reason: 'Decisions changed', changes: reopened.map((l) => ({ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' })),
       });
     }
-    return this.review(ctx, actor, mrId, decisions);
+    const after = await this.review(ctx, actor, mrId, decisions);
+    // One change document per line changed, with its own reason (the current app's "changed <item> from Approved to
+    // On hold: <reason>"): what it was before this edit and what it is now
+    const code = (l: { decision: string; approvedQty: number | null; quantity: number }) => (l.decision === 'approved' && l.approvedQty !== null && l.approvedQty !== l.quantity ? `approved ${l.approvedQty} of ${l.quantity}` : l.decision);
+    for (const d of decisions || []) {
+      const was = mr.lines.find((l) => l.id === d.lineId);
+      const now = after.lines.find((l) => l.id === d.lineId);
+      if (!was || !now || code(was) === code(now)) continue;
+      await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', reason: d.reason?.trim() || null, changes: [{ field: `line ${was.lineNo} decision changed`, from: code(was), to: code(now) }] });
+    }
+    return after;
   }
 
   /**
@@ -660,7 +680,8 @@ export class MrService {
       mrType: mr.mrType, plantId: mr.plantId, jobDocId: mr.jobDocId, purposeCategory: mr.purposeCategory, purpose: mr.purpose, requiredBy: ahead,
       remarks: mr.remarks && !/^Cancelled:/.test(mr.remarks) ? mr.remarks : null, departmentId: mr.departmentId, urgency: mr.urgency,
       lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined, parentLineId: l.parentLineId })),
-    }, actor);
+      // Numbered <number>-1 (the next free), as the current app's amendment
+    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, MR, mr.number as string) : null });
     await this.docs.link(ctx, { fromId: mrId, toId: made.id, relation: 'amended_as' });
     await this.audit.record(ctx, { docType: MR, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
     return this.get(ctx, made.id);

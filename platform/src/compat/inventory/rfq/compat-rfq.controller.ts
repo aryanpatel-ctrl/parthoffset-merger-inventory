@@ -4,7 +4,8 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { hashOf } from '../../../core/links/secrets';
 import { Env, ENV } from '../../../config/env';
 import { Ctx, DbService } from '../../../db/db.service';
-import { documents, items, materialRequisitions, mrLines, outboxEvents, quotes, rfqs, rfqSupplierLinks, suppliers } from '../../../db/schema';
+import { localToday } from '../../../modules/inventory/domain/posting-date';
+import { companies, documents, items, materialRequisitions, mrLines, outboxEvents, quotes, rfqs, rfqSupplierLinks, suppliers } from '../../../db/schema';
 import { MAIL_TRANSPORT, MailTransport } from '../../../integration/mail/mail-transport';
 import { OutboundService } from '../../../integration/messaging/outbound.service';
 import { RfqReminderService } from '../../../integration/messaging/rfq-reminders.service';
@@ -17,7 +18,7 @@ import { ItemsService } from '../../../modules/masters/items.service';
 import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
 import { platformId, platformIds } from '../../compat-ids';
-import { dayOf, idIn, L, read, refId, run } from '../shared';
+import { dayOf, idIn, L, read, refId, run, sameCountUnit } from '../shared';
 import { inr, quoteLineMessage, readyMrs, rfqLineMessage, rfqStatusQuery, WaitingLine, waitingRows } from './old-rfq';
 import { CompatRfqReader } from './rfq-reader';
 import { inOldWords, notOnPlatform, num, text } from './util';
@@ -56,6 +57,8 @@ export class CompatRfqController {
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
     const rfqId = await idIn(ctx.tx, rfqs, id, 'Vendor RFQ not found');
     const rfq = await this.rfqs.get(ctx, rfqId);
+    // A draft deleted (its deletion flag) is not found, as in the current app
+    if (rfq.deletedAt) throw new CompatError(404, 'Vendor RFQ not found');
     assertCan(who, permission, { companyId: rfq.companyId, plantId: rfq.plantId }, `work on ${rfq.number}`);
     return rfq;
   }
@@ -115,7 +118,7 @@ export class CompatRfqController {
   @RequirePermission('rfq_read')
   async stats(@Auth() who: Principal) {
     return oldOk('RFQ statistics retrieved successfully', await read(this.db, who, async (ctx) => {
-      const { total, byStatus } = await this.lists.rfqCounts(ctx, {}, scopeOfAny(who, ['rfq_read']));
+      const { total, byStatus } = await this.lists.rfqCounts(ctx, { deleted: 'exclude' }, scopeOfAny(who, ['rfq_read']));
       const n = (k: string) => byStatus[k] ?? 0;
       const awaiting = n('awaiting');
       return {
@@ -169,7 +172,7 @@ export class CompatRfqController {
       const quantity = num(item.quotedQty ?? item.quantity);
       if (item.isAvailable === false || !(Number(quantity) > 0)) return;
       lines.push({
-        rfqLineId: line.id, quantity, uom: text(item.unit) ?? line.askedUom, rate: Number(item.rate), gstPercent: num(item.gstPercent) ?? DEFAULT_GST,
+        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: num(item.gstPercent) ?? DEFAULT_GST,
         ...(num(item.discountPercent) !== undefined ? { discountPercent: num(item.discountPercent) } : {}), ...(num(item.deliveryDays) !== undefined ? { deliveryDays: num(item.deliveryDays) } : {}),
       });
       named.push({ itemName: line.itemName, quantity: line.askedQuantity, unit: line.askedUom });
@@ -250,10 +253,11 @@ export class CompatRfqController {
       input.plantId = header.plantId;
       input.lines = [];
       for (const item of (Array.isArray(body.items) ? (body.items as Body[]) : [])) {
-        // One RFQ line for several MRs' lines (the current form's "Combine with…"): the platform asks each MR line on its own line
+        // One RFQ line for several MRs' lines (the current form's "Combine with…", S5c): asked as one RFQ line per MR
+        // line, each with its own quantity (SAP: an RFQ item references one requisition item), so every quote, award
+        // and PO line counts against the MR line it is for
         const sources = Array.isArray(item.sources) ? (item.sources as Body[]) : [];
-        if (sources.length > 1) notOnPlatform('One RFQ line for several MRs', 'ask each MR\'s line on its own RFQ line');
-        const src = sources[0];
+        for (const src of (sources.length ? sources : [undefined]) as (Body | undefined)[]) {
         const mr = src ? await mrOf(src.materialRequisition) : header;
         const name = String(item.itemName ?? '');
         const givenItem = refId(item.item);
@@ -268,10 +272,11 @@ export class CompatRfqController {
           throw new CompatError(400, `"${name}" is not on Material Requisition ${mr.number}. An RFQ for an MR asks only for that MR's approved lines sent for RFQ; for another item, raise an advance purchase MR and send it for RFQ first.`);
         }
         const asked = Number(src ? src.quantity ?? item.quantity : item.quantity) || 0;
-        const unitAsked = text(item.unit) ?? line.stockUom;
+        const unitAsked = sameCountUnit(text(item.unit), line.stockUom) ?? line.stockUom;
         const inStock = same(unitAsked, line.stockUom) ? asked : await this.items.toStockUnits(ctx, line.itemId, asked, unitAsked);
         input.lines.push({ mrLineId: line.id, quantity: inStock, ...(same(unitAsked, line.stockUom) ? {} : { uom: unitAsked }) });
         named.push({ itemName: line.itemName, unit: line.stockUom, askedQuantity: asked, askedUnit: same(unitAsked, line.stockUom) ? line.stockUom : unitAsked });
+        }
       }
     }
     if (creating || body.suppliers !== undefined) {
@@ -305,6 +310,8 @@ export class CompatRfqController {
       const lines = waiting && !filtered ? await this.waitingLines(ctx, who, query) : [];
       const wRows = waitingRows(lines, await this.lineTotals(ctx, [...new Set(lines.map((l) => l.mrId))]));
       const rfqQuery = {
+        // Drafts deleted (their deletion flag) are not in the current app's lists
+        deleted: 'exclude',
         ...(text(query.search) ? { q: text(query.search) } : {}),
         ...(query.supplierId ? { supplierId: await idIn(ctx.tx, suppliers, query.supplierId, 'Supplier not found') } : {}),
         ...(query.fromDate ? { fromDate: dayOf(query.fromDate) } : {}), ...(query.toDate ? { toDate: dayOf(query.toDate) } : {}),
@@ -368,6 +375,11 @@ export class CompatRfqController {
     const why = text(reason) ?? text(body?.reason) ?? 'Deleted by the buyer';
     const out = await run(this.db, who, async (ctx) => {
       const rfq = await this.owned(ctx, who, id, 'rfq_create');
+      // A draft: deleted (kept with its deletion flag, S5c); a sent RFQ: cancelled with the reason, as before
+      if (rfq.status === 'draft') {
+        await this.rfqs.deleteDraft(ctx, rfq.id, why);
+        return { _id: L(rfq.id), rfqNumber: rfq.number, status: 2 };
+      }
       await this.rfqs.cancel(ctx, rfq.id, why.length >= 5 ? why : `Deleted: ${why}`);
       return this.reader.rfqDoc(ctx, rfq.id);
     });
@@ -563,10 +575,17 @@ export class CompatRfqController {
       };
       await inOldWords(() => this.rfqs.recordQuote(ctx, rfq.id, input, who), this.quoteWords(rfq.number, named));
       const doc = await this.reader.rfqDoc(ctx, rfq.id);
-      return { rfq: doc, quote: (doc.suppliers as Body[]).find((s) => s._id === L(supplierId))?.quoteId };
+      const quote = (doc.suppliers as Body[]).find((s) => s._id === L(supplierId))?.quoteId as { quoteNumber?: string } | undefined;
+      // Already past its validity when entered: recorded (the supplier's real offer) with the current app's warning
+      const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, rfq.companyId));
+      const day = input.validUntil;
+      const warning = day < localToday(c?.timeZone ?? 'Asia/Kolkata')
+        ? `${quote?.quoteNumber ?? 'The quotation'} is already past its validity (valid until ${new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', { timeZone: 'UTC' })}): it cannot be awarded until the supplier extends it.`
+        : undefined;
+      return { rfq: doc, quote, ...(warning ? { warning } : {}) };
     });
     const total = (out.quote as { grandTotal?: number } | undefined)?.grandTotal;
-    return oldOk(`Supplier quote recorded successfully${total !== undefined ? ` (${inr(total)})` : ''}`, out);
+    return oldOk(out.warning ? `Supplier quote recorded. ${out.warning}` : `Supplier quote recorded successfully${total !== undefined ? ` (${inr(total)})` : ''}`, out);
   }
 
   /** A recorded quotation removed (wrong figures), with the reason: the supplier waits for a quote again */
@@ -611,12 +630,28 @@ export class CompatRfqController {
     return oldOk('Quotation validity extended', out);
   }
 
-  /** The buyer asking the supplier to extend (an email): not on the platform (the supplier asks on its link) */
+  /**
+   * The buyer asking the supplier to extend its quotation (S5c, the current app's "Ask to extend validity (email)"):
+   * an email with its quote link, where the supplier asks for the new date; { reason }. Email off: the current app's
+   * "Could not email …" refusal (confirm another way and record the extension here)
+   */
   @Post(':id/quotes/:quoteId/request-extension')
   @HttpCode(200)
   @RequirePermission('rfq_quote')
-  async requestExtension() {
-    return notOnPlatform('Asking the supplier to extend a quotation', 'the supplier asks on its quotation link, and the buyer accepts or refuses it');
+  @OldStatus({ 409: 400, 404: 400, 422: 400 })
+  async requestExtension(@Auth() who: Principal, @Param('id') id: string, @Param('quoteId') quoteId: string, @Body() body: Body) {
+    const out = await run(this.db, who, async (ctx) => {
+      const rfq = await this.owned(ctx, who, id, 'rfq_quote');
+      const q = await this.quoteOf(ctx, who, quoteId, 'rfq_quote');
+      const off = this.outbound.emailOff();
+      if (off) {
+        const name = rfq.suppliers.find((x) => x.supplierId === q.supplierId)?.name ?? 'the supplier';
+        throw new CompatError(400, `Could not email ${name}: ${off}. Confirm with the supplier another way and record the extension here.`);
+      }
+      const asked = await inOldWords(() => this.extensions.askSupplier(ctx, who, rfq.id, q.docId, { reason: body?.reason }), () => null);
+      return { emailed: asked.email, supplierName: asked.supplierName };
+    });
+    return oldOk(`Extension request emailed to ${out.supplierName}`, out);
   }
 
   /** The RFQ's last step: its quotes to the quotation review, where the reviewer chooses ({ remarks }) */
@@ -665,18 +700,21 @@ export class CompatRfqController {
   @RequirePermission('rfq_read')
   async generatePo(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 
-  /** Releasing / re-awarding an open award (after its PO failed): the platform sends a cancelled PO's need straight back to the MR */
+  /**
+   * Releasing / re-awarding an open award after its PO failed: on the RFQ page only without a quotation review; with
+   * one (always on the platform) the reviewer decides on the review (S5c: /quotation-review/:id/reaward, drop-award)
+   */
   @Get(':id/fallback-options')
   @RequirePermission('rfq_read')
-  async fallbackOptions() { return notOnPlatform('Re-awarding a released quantity', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async fallbackOptions(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 
   @Post(':id/reaward')
   @HttpCode(200)
   @RequirePermission('rfq_read')
-  async reaward() { return notOnPlatform('Re-awarding a released quantity', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async reaward(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 
   @Post(':id/drop-award')
   @HttpCode(200)
   @RequirePermission('rfq_read')
-  async dropAward() { return notOnPlatform('Releasing an award', 'a cancelled PO\'s quantity goes back to its MR, to be bought again (Waiting to buy)'); }
+  async dropAward(@Auth() who: Principal, @Param('id') id: string) { return this.reviewOnly(who, id); }
 }

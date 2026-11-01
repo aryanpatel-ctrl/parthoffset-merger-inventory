@@ -174,6 +174,35 @@ export const rfqReopened = (x: Ctx, { rfq, supplier, url, buyer, quoted = true }
   return { subject, html, text };
 };
 
+/**
+ * The buyer asks the supplier to keep its quotation valid longer (S5c, the current app's rfqExtensionRequest): the
+ * supplier opens its quotation page and asks for the new date there (Extend validity); the buyer accepts or refuses it
+ */
+export const quoteExtensionAsk = (x: Ctx, { number, quoteNumber, validUntil, supplier, url, buyer, note }: { number: string; quoteNumber: string; validUntil: string | null; supplier: SupplierParty; url: string; buyer: L.Signer | null; note: string | null }): EmailContent => {
+  const c = x.company;
+  const subject = `${number}: please extend the validity of your quotation ${quoteNumber}`.trim();
+  const until = validUntil ? day(validUntil, x.timeZone) : '';
+  const html = L.page({
+    title: subject,
+    preheader: `Please extend the validity of your quotation for ${number}`,
+    company: c,
+    heading: 'Validity Extension',
+    meta: [['RFQ No.', number], ['Date', day(new Date(), x.timeZone)]],
+    footerNote: PERSONAL,
+    body: [
+      rfqParties(c, supplier),
+      L.facts([{ label: 'RFQ No.', value: number }, { label: 'Your quotation', value: quoteNumber }, { label: 'Valid until', value: until, alert: true }]),
+      L.intro(supplier.name, `We would like to order against your quotation ${L.b(quoteNumber)} for ${L.b(number)}. Could you keep the same rates and terms for a little longer?`),
+      note ? L.note('Note', esc(note)) : '',
+      L.note('What to do', `Open your quotation page and press ${L.b('Extend validity')} with the new date. If your rates have changed, please tell us and we will reopen the quotation for revision.`),
+      L.button(url, 'Open My Quotation'),
+      L.signOff({ buyer, company: c }),
+    ].join(''),
+  });
+  const text = `Dear ${supplier.name},\n\nYour quotation ${quoteNumber} for ${number}${until ? ` was valid until ${until}` : ''}. We would like to order against it. Could you keep the same rates and terms for a little longer?${note ? `\n\n${note}` : ''}\n\nOpen your quotation page and press "Extend validity" with the new date: ${url}\nIf your rates have changed, please tell us and we will reopen the quotation for revision.\n\n${c.name}`;
+  return { subject, html, text };
+};
+
 /** The buyer no longer needs a quotation from this supplier (the reason stays internal) */
 export const rfqWithdrawn = (x: Ctx, { number, supplier, buyer }: { number: string; supplier: SupplierParty; buyer: L.Signer | null }): EmailContent => {
   const c = x.company;

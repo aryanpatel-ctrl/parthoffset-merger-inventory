@@ -62,11 +62,18 @@ const DERIVED: Record<string, string[]> = {
   'modules/inventory/purchasing.controller.ts: QR_READERS': QR_READERS,
   // Phase S2 (src/compat/inventory): the same rights as the platform routes they answer through
   'compat/inventory/mr/compat-mr.controller.ts: MR_READERS': MR_READERS,
+  // S5c: the earlier-RFQ panel of a re-order / order-increase MR: the MR's readers
+  'compat/inventory/rfq/compat-earlier-rfq.controller.ts: MR_READERS': MR_READERS,
+  'compat/inventory/rfq/compat-earlier-rfq.controller.ts: r': MR_READERS,
   'compat/inventory/mr/compat-mr.controller.ts: BUYERS': BUYERS,
   'modules/inventory/mr.controller.ts: BUYERS': BUYERS,
   'compat/inventory/rfq/compat-quotation-review.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
+  // S5c: the user pickers take the pick right or the read right; a review's fallback options its readers
+  'compat/admin/compat-users.controller.ts: USER_PICKERS': ['user_pick', 'user_read'],
+  'modules/inventory/quotation-review.service.ts: r': QR_READERS,
+  'modules/inventory/quotation-review.service.ts: QR_READERS[0]': [QR_READERS[0]],
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
   // S5b: the QC route reached by the inspector or the receiver (told why his own receipt is refused)
   'compat/inventory/receiving/compat-grn.controller.ts: QC_OR_RECEIVER': QC_OR_RECEIVER,

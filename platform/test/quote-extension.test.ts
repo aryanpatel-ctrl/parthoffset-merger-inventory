@@ -182,6 +182,8 @@ describe('an earlier quote, once the RFQ is closed', () => {
     const { poIds } = await s.inT(async (ctx) => reviews.sendForPo(ctx, await s.who('kavya'), review.id), 'kavya');
     // The PO cancelled; meanwhile the quote expired: not offered for buying again
     await s.inT((ctx) => app.get(PoService).cancel(ctx, poIds[0], 'supplier could not deliver'));
+    // S5c: the review holds what the cancelled PO left until the reviewer releases it back to the MR
+    await s.inT(async (ctx) => reviews.dropAward(ctx, await s.who('kavya'), review.id, { purchaseOrderId: poIds[0], reason: 'buy it again' }), 'kavya');
     await owner.query(`update quotes set valid_until = $1 where supplier_id = $2`, [inDays(-2), s.t.mumbai]);
     const mrLineId = rfq.lines[0].mrLineId;
     expect((await http().get(`/admin/rfqs/earlier-quotes/${mrLineId}`).set(as('pooja'))).body.data).toEqual([]);
