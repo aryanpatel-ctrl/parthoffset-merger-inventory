@@ -671,6 +671,34 @@ export class PurchaseReturnService {
     return { debitNote: dn, purchaseReturn: await this.get(ctx, pr.id), withdrawn: reorders.map((r) => r.label) };
   }
 
+  /**
+   * May the GRN's posted receipt be cancelled? Its return (if any) must be a draft nothing was done with (no review,
+   * retest or decision); no other return of the PO may still be waiting for a replacement this delivery could be
+   * (replacement counts last). Refusals in the current app's words
+   */
+  async assertGrnCancellable(ctx: Ctx, grn: { id: string; number: string; poId: string }) {
+    const own = await this.ofGrn(ctx, grn.id);
+    if (own) {
+      if (own.lines.some((l) => l.kept > 0 || l.scrapped > 0 || l.retestOpen > 0 || l.retestPassed > 0)) {
+        throw new DomainError(`${grn.number} cannot be cancelled: its rejected goods were already reviewed on ${own.number} (kept, scrapped or sent to retest).`, 409);
+      }
+      if (own.status === 'closed') throw new DomainError(`${grn.number} cannot be cancelled: its purchase return ${own.number} is already settled (closed), so this receipt is final. Correct stock with a stock adjustment if needed.`, 409);
+      if (own.status !== 'draft' || own.decision) throw new DomainError(`${grn.number} cannot be cancelled: its purchase return ${own.number} was already ${own.decision ? 'decided by the supplier' : 'sent to the supplier'}. Settle the return first.`, 409);
+    }
+    const waiting = await ctx.tx.execute<{ number: string }>(sql`
+      select d.number from purchase_returns pr join documents d on d.id = pr.id
+      where pr.po_id = ${grn.poId} and pr.grn_id <> ${grn.id} and pr.decision in ('replacement', 'mixed') and d.status in ('replacement_pending', 'closed')
+        and pr.raised_seq < coalesce((select max(gi.seq) from grn_inspections gi where gi.grn_id = ${grn.id}), 0) limit 1`);
+    if (waiting.rows[0]) throw new DomainError(`${grn.number} cannot be cancelled: its goods were counted as the replacement for purchase return ${waiting.rows[0].number}.`, 409);
+    return own;
+  }
+
+  /** The GRN's draft return cancelled with it (its goods went back with the receipt's reversal) */
+  async cancelWithGrn(ctx: Ctx, prId: string, reason: string) {
+    await this.docs.transition(ctx, { id: prId, action: 'cancel', reason });
+    await ctx.tx.update(purchaseReturns).set({ closedAt: new Date(), closeReason: reason, updatedAt: new Date() }).where(eq(purchaseReturns.id, prId));
+  }
+
   /** The debit note recorded settled; its return closes when it is finished (its goods back with the supplier too) */
   async settleDebitNote(ctx: Ctx, actor: Principal | undefined, dnId: string, input: { reference?: string | null; remarks?: string | null } = {}) {
     const dn0 = await this.debitNotes.get(ctx, dnId);

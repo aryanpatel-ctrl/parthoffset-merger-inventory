@@ -1,6 +1,6 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parsePaging } from '../../../common/paging';
-import { assertCan, Principal } from '../../../core/authz/authz';
+import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { gateEntries, grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
@@ -11,7 +11,7 @@ import { InventoryListsService } from '../../../modules/inventory/inventory-list
 import { PoService } from '../../../modules/inventory/po.service';
 import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../modules/reports/report-scope';
-import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
+import { CompatController, CompatError, NO_PERMISSION, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { dayOf, idIn, pageOf, read, refId, run } from '../shared';
 import { emptyPage, Grn, GRN_STATUS_IN, GRN_STATUS_OLD, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
@@ -99,7 +99,8 @@ export class CompatGrnController {
       const scope = scopeOfAny(who, [READ]);
       const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.lists.grns(ctx, platformQuery, scope, parsePaging({ page: p, limit })));
       const lines = await this.reader.grnRowItems(ctx, page.data.map((r) => r.id));
-      return mongoIds(oldPage(page, (r) => oldGrnRow(r as Record<string, unknown>, lines.get(r.id) ?? [])));
+      const gates = await this.reader.gateEntriesOf(ctx, page.data.map((r) => r.id));
+      return mongoIds(oldPage(page, (r) => ({ ...oldGrnRow(r as Record<string, unknown>, lines.get(r.id) ?? []), gateEntry: gates.get(r.id) ?? null })));
     }));
   }
 
@@ -297,7 +298,10 @@ export class CompatGrnController {
     }));
   }
 
-  /** Before its QC only (the platform reverses its posting into quality inspection) */
+  /**
+   * Before its QC is posted (its posting into quality inspection reversed), or posted (S5b: its receipt reversed; the
+   * post right too, else the current app's plain refusal)
+   */
   @Post(':id/cancel')
   @HttpCode(200)
   @RequirePermission(CREATE)
@@ -305,6 +309,8 @@ export class CompatGrnController {
   async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return oldOk('GRN cancelled', await run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const before = await this.grns.get(ctx, grnId);
+      if (before.status === 'qc_done' && !can(who, 'grn_post', { companyId: before.companyId, plantId: before.plantId })) throw new CompatError(403, NO_PERMISSION);
       const done = await this.grns.cancel(ctx, grnId, typeof body?.reason === 'string' ? body.reason : '', who);
       return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
     }));

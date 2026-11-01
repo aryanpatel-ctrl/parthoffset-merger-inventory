@@ -3,14 +3,14 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { AuditService } from '../../../core/audit/audit.service';
 import { DocumentService } from '../../../core/documents/documents.service';
 import type { Ctx } from '../../../db/db.service';
-import { grnInspectionLines, grnInspections, grnLines, grns, items, purchaseReturnLines, storageLocations } from '../../../db/schema';
+import { documents, grnInspectionLines, grnInspections, grnLines, grns, items, purchaseReturnLines, storageLocations } from '../../../db/schema';
 import { DebitNoteService } from '../../../modules/inventory/debit-note.service';
 import { toReturn } from '../../../modules/inventory/domain/return-rules';
 import { GrnService } from '../../../modules/inventory/grn.service';
 import { GateEntryService } from '../../../modules/inventory/gate-entry.service';
 import { PoService } from '../../../modules/inventory/po.service';
 import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
-import { itemRows, people, supplierRefs } from '../shared';
+import { itemRows, L, people, supplierRefs } from '../shared';
 import { factorOf, Grn, HistoryRow, oldDebitNote, oldGrn, oldReturn, Pr, round6 } from './old-receiving';
 
 /**
@@ -52,6 +52,15 @@ export class ReceivingReader {
       createdAt: times?.createdAt ?? null, updatedAt: times?.updatedAt ?? null, qcAt: qc?.at ?? null, cancelReason, gate,
     });
     return { grn, po, pr, old };
+  }
+
+  /** The gate entries the GRN list's rows came in by: { _id, gateEntryNumber } per GRN (none: not in the map) */
+  async gateEntriesOf(ctx: Ctx, grnIds: string[]) {
+    const out = new Map<string, { _id: string; gateEntryNumber: string | null }>();
+    if (!grnIds.length) return out;
+    const rows = await ctx.tx.select({ id: grns.id, gateId: grns.gateEntryId, number: documents.number }).from(grns).innerJoin(documents, eq(documents.id, grns.gateEntryId)).where(inArray(grns.id, grnIds));
+    for (const r of rows) if (r.gateId) out.set(r.id, { _id: L(r.gateId) as string, gateEntryNumber: r.number });
+    return out;
   }
 
   /** The lines of the GRN list's rows (count, quantities in the PO's unit, the QC result): one query for the page */

@@ -256,6 +256,8 @@ export class InventoryModule implements OnModuleInit {
           post: { from: ['qc_passed', 'qc_failed'], to: 'qc_done', label: 'post' },
           reset_qc: { from: ['qc_passed', 'qc_failed'], to: 'sent_to_qc', label: 'reset the QC of' },
           cancel: { from: ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          // A posted GRN cancelled (SAP 102: its receipt reversed while its stock is still there; grn_post)
+          cancel_posted: { from: ['qc_done'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });
@@ -321,9 +323,11 @@ export class InventoryModule implements OnModuleInit {
       numberPattern: 'PR-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'draft',
-        closed: ['closed'],
+        closed: ['closed', 'cancelled'],
         actions: {
           send: { from: ['draft'], to: 'sent', label: 'send' },
+          // Cancelled with its GRN (a posted GRN cancelled before anything was done with its rejected goods)
+          cancel: { from: ['draft'], to: 'cancelled', label: 'cancel', requiresReason: true },
           choose_replacement: { from: ['sent'], to: 'replacement_pending', label: 'record a replacement on' },
           choose_debit_note: { from: ['sent'], to: 'debit_note_raised', label: 'record a debit note on' },
           // The supplier's decision taken back (S5b): its debit note cancelled after a dispute, or a late replacement

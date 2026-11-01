@@ -47,10 +47,15 @@ export const editParty = async (ctx: Ctx, svc: SuppliersService, id: string, bod
 export class CompatSupplierController {
   constructor(private readonly db: DbService, private readonly suppliers: SuppliersService) {}
 
+  /**
+   * The list (open to anyone signed in in the current app: the gate entry and other forms pick a supplier from it): the
+   * full rows with supplier_read, names and codes only with the pick right every role holds (S5b, as the dropdown)
+   */
   @Get()
-  @RequirePermission('supplier_read')
+  @RequirePermission(PARTY_PICKERS)
   async list(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Suppliers fetched successfully', await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, query, 'material', oldSupplier)));
+    const page = await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, query, 'material', oldSupplier));
+    return oldOk('Suppliers fetched successfully', { ...page, data: pickedParties(who, page.data) });
   }
 
   @Get('dropdown')

@@ -12,6 +12,7 @@ import { SettingsService } from '../src/core/settings/settings.service';
 import { GateEntryService } from '../src/modules/inventory/gate-entry.service';
 import { BATCH_REQUIRED, GrnInput, GrnService, OVER_RECEIPT_PERCENT, QcInput } from '../src/modules/inventory/grn.service';
 import { PoService } from '../src/modules/inventory/po.service';
+import { PurchaseReturnService } from '../src/modules/inventory/purchase-return.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
 import { buyingSetup, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
@@ -105,6 +106,38 @@ describe('QC, then Post to stock (grn_post)', () => {
     expect(amended.body.data.lines[0]).toMatchObject({ quantity: 6, uom: 'Ream' });
     const flow = (await owner.query("select relation from document_links where from_id = $1 and to_id = $2", [grn.id, amended.body.data.id])).rows;
     expect(flow).toEqual([{ relation: 'amended_as' }]);
+  });
+});
+
+describe('a posted GRN cancelled (SAP 102)', () => {
+  test('needs the post right too; its receipt reversed, the PO due again, its draft return cancelled with it; refused once the rejected goods were reviewed', async () => {
+    const { grn } = await received();
+    const done = await qc(grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 2500, rejected: 500, reason: 'physical_damage' }] }, 'qadir');
+    const prId = done.purchaseReturnId as string;
+    // Isha has no grn_create
+    const cancel = (by: string) => http().post(`/admin/grns/${grn.id}/cancel`).set(as(by)).send({ reason: 'booked against the wrong PO line' });
+    expect((await cancel('isha')).status).toBe(403);
+    // Reviewed rejected goods: refused
+    const returns = app.get(PurchaseReturnService);
+    const pr = await s.inT((ctx) => returns.get(ctx, prId));
+    await s.inT(async (ctx) => returns.review(ctx, await s.who('mohan'), prId, { lines: [{ lineId: pr.lines[0].id, retest: 100 }], note: 'check the gsm again' }), 'mohan');
+    expect((await cancel('sunil')).body.message).toBe(`${grn.number} cannot be cancelled: its rejected goods were already reviewed on ${pr.number} (kept, scrapped or sent to retest).`);
+  });
+
+  test('cancelled: stock, PO and return as before the receipt; the gate entry open again', async () => {
+    const { po: p } = await s.sentPo('mumbai');
+    const gate = await http().post('/admin/gate-entries').set(as('sunil')).send({ poId: p.id, lines: [{ poLineId: p.lines[0].id, challanQuantity: 6 }] });
+    const grn = await create({ poId: p.id, gateEntryId: gate.body.data.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 6 }] });
+    await sendToQc(grn.id);
+    const done = await qc(grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 2500, rejected: 500, reason: 'physical_damage' }] }, 'qadir');
+    const res = await http().post(`/admin/grns/${grn.id}/cancel`).set(as('sunil')).send({ reason: 'booked against the wrong PO line' });
+    expect(res.status).toBe(201);
+    expect(res.body.data.status).toBe('cancelled');
+    expect(await balances(s.t.paper)).toEqual([]);
+    expect((await po(p.id))).toMatchObject({ status: 'sent' });
+    expect((await po(p.id)).lines[0].receivedStock).toBe(0);
+    expect((await owner.query('select status from documents where id = $1', [done.purchaseReturnId])).rows[0].status).toBe('cancelled');
+    expect((await http().get(`/admin/gate-entries/${gate.body.data.id}`).set(as('sunil'))).body.data).toMatchObject({ status: 'open', grnId: null });
   });
 });
 

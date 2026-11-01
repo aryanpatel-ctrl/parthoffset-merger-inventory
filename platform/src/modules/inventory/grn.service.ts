@@ -431,12 +431,43 @@ export class GrnService {
   async cancel(ctx: Ctx, grnId: string, reason: string, actor?: Principal) {
     const { grn } = await this.locked(ctx, grnId);
     if (actor) assertCan(actor, CREATE, { companyId: grn.companyId, plantId: grn.plantId }, `cancel ${grn.number}`);
-    if (grn.status === 'qc_done') throw new DomainError(`${grn.number} was checked: it can't be cancelled (its goods are in stock or in its purchase return)`, 409);
     if (!reason?.trim()) throw new DomainError(`A reason is required to cancel ${grn.number}`, 422);
+    if (grn.status === 'qc_done') return this.cancelPosted(ctx, grnId, reason.trim(), actor);
     let reversalDocId: string | null = null;
     if (grn.status !== 'draft' && grn.receiptDocId) reversalDocId = (await this.ledger.reverse(ctx, grn.receiptDocId, `${grn.number} cancelled: ${reason.trim()}`)).id;
     await this.docs.transition(ctx, { id: grnId, action: 'cancel', reason });
     if (reversalDocId) await ctx.tx.update(grns).set({ reversalDocId, updatedAt: new Date() }).where(eq(grns.id, grnId));
+    if (grn.gateEntryId) await this.gates.releaseFromGrn(ctx, grn.gateEntryId, grnId);
+    return this.get(ctx, grnId);
+  }
+
+  /**
+   * A posted GRN cancelled (the current app's; SAP 102, the receipt reversed): needs the post right as well; its QC
+   * posting and its receipt are reversed (refused when its goods were issued, used or are reserved for other jobs since:
+   * bring them back first), what it received is due again on the PO, its draft return is cancelled with it, its gate
+   * entry is open again. Refused once its rejected goods were dealt with, or when it replaced another return's goods
+   */
+  private async cancelPosted(ctx: Ctx, grnId: string, reason: string, actor?: Principal) {
+    const { po, grn } = await this.locked(ctx, grnId);
+    if (actor && !can(actor, POST, { companyId: grn.companyId, plantId: grn.plantId })) {
+      throw new DomainError(`${grn.number} is posted: cancelling it takes its goods back out of stock, which needs the "post to stock" right.`, 403);
+    }
+    const pr = await this.returns.assertGrnCancellable(ctx, grn);
+    const why = `${grn.number} cancelled: ${reason}`;
+    const own = [...new Set(po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v))];
+    const reverse = async (docId: string | null | undefined) => {
+      if (!docId) return;
+      await this.ledger.reverse(ctx, docId, why, { forMrLineIds: own }).catch((e) => {
+        if (e instanceof DomainError) throw new DomainError(`${grn.number} cannot be cancelled: ${e.message}. Part of its goods was already issued, used or reserved; bring it back to stock first.`, 409);
+        throw e;
+      });
+    };
+    await reverse(grn.postedDocId ?? grn.inspection?.materialDocId);
+    await reverse(grn.receiptDocId);
+    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: l.qc?.accepted ?? 0 })).filter((x) => x.quantity > 0);
+    if (accepted.length) await this.pos.unreceive(ctx, po.id, accepted, why);
+    if (pr) await this.returns.cancelWithGrn(ctx, pr.id, why);
+    await this.docs.transition(ctx, { id: grnId, action: 'cancel_posted', reason });
     if (grn.gateEntryId) await this.gates.releaseFromGrn(ctx, grn.gateEntryId, grnId);
     return this.get(ctx, grnId);
   }
