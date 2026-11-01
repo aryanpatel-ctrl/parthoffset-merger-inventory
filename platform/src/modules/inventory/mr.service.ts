@@ -330,6 +330,14 @@ export class MrService {
     if (requestId && outcome === 'approved') await this.workflow.decide(ctx, actor, { requestId, decision: 'approve', comment: text ?? undefined });
     else if (requestId && outcome === 'rejected') await this.workflow.decide(ctx, actor, { requestId, decision: 'reject', comment: note || 'All lines rejected' });
     else if (requestId && outcome === 'under_review' && mr.status === 'pending_approval') await this.docs.transition(ctx, { id: mrId, action: 'hold' });
+    else if (!requestId && mr.status === 'approved' && outcome === 'rejected') {
+      // An approved MR whose every item is now rejected (the only item sent back by the buyer, then rejected) while
+      // nothing was bought or issued for it: the approval is withdrawn and it goes back to the requester as a first
+      // review's rejection does (Rejected; edited and submitted again), the current app's rule (forward-back ladder)
+      const now = await this.figures(ctx, mrId);
+      const bought = mr.lines.some((l) => l.issuedQty > 0) || now.some((x) => x.figures.inRfq + x.figures.onOrder + x.figures.received > 0);
+      if (!bought) await this.docs.transition(ctx, { id: mrId, action: 'withdraw_approval', reason: note || 'Every item rejected' });
+    }
     return this.get(ctx, mrId);
   }
 
@@ -508,7 +516,17 @@ export class MrService {
         docType: MR, docId: mrId, action: 'update', reason: 'Decisions changed', changes: reopened.map((l) => ({ field: `line ${l.lineNo} decision`, from: l.decision, to: 'pending' })),
       });
     }
-    return this.review(ctx, actor, mrId, decisions);
+    const after = await this.review(ctx, actor, mrId, decisions);
+    // One change document per line changed, with its own reason (the current app's "changed <item> from Approved to
+    // On hold: <reason>"): what it was before this edit and what it is now
+    const code = (l: { decision: string; approvedQty: number | null; quantity: number }) => (l.decision === 'approved' && l.approvedQty !== null && l.approvedQty !== l.quantity ? `approved ${l.approvedQty} of ${l.quantity}` : l.decision);
+    for (const d of decisions || []) {
+      const was = mr.lines.find((l) => l.id === d.lineId);
+      const now = after.lines.find((l) => l.id === d.lineId);
+      if (!was || !now || code(was) === code(now)) continue;
+      await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', reason: d.reason?.trim() || null, changes: [{ field: `line ${was.lineNo} decision changed`, from: code(was), to: code(now) }] });
+    }
+    return after;
   }
 
   /**

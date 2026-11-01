@@ -20,7 +20,7 @@ import { scopeOfAny } from '../../../modules/reports/report-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
 import { oldListQuery } from '../../compat-shapes';
-import { dayOf, defaultOrg, idIn, itemByName, itemRows, pageOf, people, person, read, refId, resolveItem, run } from '../shared';
+import { dayOf, defaultOrg, idIn, itemByName, itemRows, pageOf, people, person, read, refId, resolveItem, oldUnitOf, run } from '../shared';
 import {
   cannotSubmit, changedInMeantime, decisionCounts, JobRef, mrListQuery, mrSteps, oldMr, oldMrActivity, oldMrMessage, oldMrStats, oldReviewHistory, oldReviewStats,
   oldRfqPlan, PersonOf, PersonRef, platformDecision, platformTypeOf, PlatformMr, reviewLinesMessage, SALES_ORDER_MR_REFUSED,
@@ -218,8 +218,11 @@ export class CompatMrController {
         const at = `Line ${i + 1}`;
         const itemId = await resolveItem(ctx, this.items, line, { create: true, at, madeFor: 'an MR line' });
         const own = mr && line._id ? mr.lines.find((l) => legacyId(l.id) === String(line._id).toLowerCase() || l.id === line._id) : undefined;
+        // Pieces as the current app keeps them (Nos = Pcs), unless the item is kept in Nos on the platform
+        let uom = text(line.unit) || undefined;
+        if (uom && oldUnitOf(uom) !== uom && (await this.items.get(ctx, itemId)).stockUom !== uom) uom = oldUnitOf(uom);
         lines.push({
-          ...(own ? { id: own.id } : {}), itemId, quantity: Number(line.quantity), uom: (text(line.unit) || undefined),
+          ...(own ? { id: own.id } : {}), itemId, quantity: Number(line.quantity), uom,
           specification: text(line.specification) ?? '',
         });
       }

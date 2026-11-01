@@ -72,7 +72,15 @@ export const oldProjection = (p: StockProjection, unit: string) => ({
 
 /** A line's decision as the current app's review subdocument ({} before any decision) */
 export const oldReview = (l: PlatformMrLine, personOf: PersonOf): Row => {
-  if (l.decision === 'pending') return {};
+  if (l.decision === 'pending') {
+    // Waiting for the approver again (the current app's review.previousReason): sent back by the buyer, or a rejected
+    // item the requester resubmitted (its rejection's reason)
+    const back = /^Sent back by the buyer: ([\s\S]*)$/.exec(l.decisionReason ?? '');
+    if (back) return { decision: 'pending', sentBack: true, previousReason: back[1] };
+    const again = /^Resubmitted \(rejected: ([\s\S]*)\)$/.exec(l.decisionReason ?? '');
+    if (again) return { decision: 'pending', previousReason: again[1] === 'no reason' ? null : again[1] };
+    return {};
+  }
   const cut = l.decision === 'approved' && l.approvedQty !== null && l.approvedQty < l.quantity - EPS;
   return {
     decision: l.decision === 'held' ? 'hold' : l.decision,
@@ -149,6 +157,8 @@ export interface MrStep {
   userId: string | null;
   text: string;
   comment?: string;
+  /** The reviewHistory entry's comment when it is not the activity's (a decision changed: "<item> from Approved to On hold: <reason>") */
+  historyComment?: string;
   extra?: boolean;
   workflow: boolean;
   kind: 'major' | 'minor';
@@ -171,6 +181,16 @@ const textOf = (field: string, v: unknown): string | null => {
 };
 
 /** "approved 30 of 50" (the platform's change) → "approved for 30 of 50 Kg" (the current app's words) */
+const DECISION_REOPENED = /^line (\d+) decision$/;
+const DECISION_CHANGED = /^line (\d+) decision changed$/;
+/** A line's decision in the current app's words (wordOf): Approved, Approved 30 of 50 Kg, On hold, Rejected */
+const decisionWord = (code: unknown, unit: string) => {
+  const t = String(code ?? '');
+  const less = /^approved (\S+) of (\S+)$/.exec(t);
+  if (less) return `Approved ${Number(less[1]).toLocaleString('en-IN')} of ${Number(less[2]).toLocaleString('en-IN')}${unit ? ` ${unit}` : ''}`;
+  return ({ approved: 'Approved', held: 'On hold', rejected: 'Rejected', pending: 'Resubmitted' } as Record<string, string>)[t] ?? t;
+};
+
 const decisionWords = (to: unknown, unit: string) => {
   const t = String(to ?? '');
   const less = /^approved (\S+) of (\S+)$/.exec(t);
@@ -210,7 +230,22 @@ export const mrSteps = (history: ChangeEntry[], lineOf: (lineNo: number) => { it
     }
     if (h.action !== 'update') return;
     const changes = changesOf(h);
+    // Decisions edited on an approved MR (S5c): the lines opened again are a step of the edit, not shown; each line
+    // changed is its own entry, as the current app's: "changed <item> from Approved to On hold: <reason>"
+    if (changes.length && changes.every((c) => DECISION_REOPENED.test(c.field))) return;
+    if (changes.length && changes.every((c) => DECISION_CHANGED.test(c.field))) {
+      for (const c of changes) {
+        const line = lineOf(Number(DECISION_CHANGED.exec(c.field)?.[1]));
+        const what = `${line?.itemName ?? c.field} from ${decisionWord(c.from, line?.uom ?? '')} to ${decisionWord(c.to, line?.uom ?? '')}${h.reason ? `: ${h.reason}` : ''}`;
+        out.push({ ...base, type: 'decision_changed', text: `changed ${what}`, historyComment: what, extra: true });
+      }
+      return;
+    }
     const lines = changes.filter((c) => LINE.test(c.field));
+    // The review an edit of decisions ran (followed by its per-line entries, the same user at the same moment): shown by them
+    const later = history.slice(i + 1, i + 4).find((n) => !statusTo(n));
+    if (lines.length && later && later.userId === h.userId && Math.abs(new Date(later.at).getTime() - new Date(h.at).getTime()) < 5000
+      && changesOf(later).length && changesOf(later).every((c) => DECISION_CHANGED.test(c.field))) return;
     if (lines.length) {
       if (lines.every((c) => c.to === 'sent for RFQ')) { out.push({ ...base, type: 'sent_for_rfq', text: 'sent it for RFQ', extra: true }); return; }
       if (lines.every((c) => c.to === 'rejection accepted')) { out.push({ ...base, type: 'rejection_accepted', text: 'accepted the rejection', comment: h.reason || undefined, extra: true }); return; }
@@ -241,7 +276,7 @@ export const mrSteps = (history: ChangeEntry[], lineOf: (lineNo: number) => { it
 /** The current app's reviewHistory (its length is the review page's version): the steps after the MR was made */
 export const oldReviewHistory = (steps: MrStep[], personOf: PersonOf) => steps
   .filter((s) => s.kind === 'major' && s.type !== 'created')
-  .map((s) => ({ action: s.type, comment: s.comment, by: personOf(s.userId), at: s.at }));
+  .map((s) => ({ action: s.type, comment: s.historyComment ?? s.comment, by: personOf(s.userId), at: s.at }));
 
 /** A review step as the current app words "MR-… was just <words> by <name>" (materialRequisition.service REVIEW_STEP_WORDS) */
 const STEP_WORDS: Record<string, string> = {
@@ -295,6 +330,13 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const steps = mrSteps(x.history, (lineNo) => mr.lines.find((l) => l.lineNo === lineNo));
   const facts = stepFacts(steps, x.personOf);
   const items = mr.lines.map((l, i) => oldMrLine(l, i, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: x.figures?.get(l.id), mrStatus: mr.status }));
+  // A resubmitted item: who resubmitted it and when (its change document), as the current app's review keeps them
+  for (const [i, l] of mr.lines.entries()) {
+    const review = items[i].review as Row;
+    if (review.decision !== 'pending' || review.sentBack) continue;
+    const at = [...x.history].reverse().find((h) => changesOf(h).some((c) => c.field === `line ${l.lineNo} decision` && c.from === 'rejected' && c.to === 'pending'));
+    if (at) Object.assign(review, { resubmittedBy: x.personOf(at.userId), resubmittedAt: iso(at.at) });
+  }
   const sentAt = mr.lines.map((l) => l.sentForRfqAt).filter(Boolean).map((d) => iso(d) as string).sort().pop() ?? facts.sentForRfqAt;
   const supplementary = type.mrType === 'supplementary';
   return {
@@ -318,7 +360,8 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
     sentForRfqAt: sentAt,
     awaitingRfqSend: items.some((l) => l.rfqSendPending),
     rejectedOpen: mr.rejectedOpen,
-    linesInReview: 0,
+    // Items waiting for the approver again on an approved MR (resubmitted, sent back by the buyer)
+    linesInReview: mr.status === 'approved' ? mr.lines.filter((l) => l.decision === 'pending').length : 0,
     reviewHistory: oldReviewHistory(steps, x.personOf),
     createdAt: iso(x.createdAt), updatedAt: iso(x.updatedAt),
   };

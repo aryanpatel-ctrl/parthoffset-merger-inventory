@@ -145,6 +145,8 @@ export class InventoryModule implements OnModuleInit {
           hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
           approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
           reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
+          // Every item rejected after the approval, nothing bought or issued (S5c, the current app's rule): back to the requester
+          withdraw_approval: { from: ['approved'], to: 'rejected', label: 'withdraw the approval', requiresReason: true },
           cancel: { from: ['draft', 'rejected', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
           // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again

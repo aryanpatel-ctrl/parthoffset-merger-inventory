@@ -79,6 +79,45 @@ describe('MR one stage back', () => {
     expect(await refusal(s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('ravi'), mr.id, [{ lineId: paper.id, decision: 'approve' }]), 'ravi'))).toMatch(/materialRequisition_approve/);
   });
 
+  test('S5c: every item rejected after the approval, nothing bought: the approval is withdrawn (Rejected, edited and submitted again); the current screens see who waits for the approver and the decision edited', async () => {
+    const mr = await s.approvedMr();
+    const [paper, ink] = mr.lines;
+    await http().post(`/admin/material-requisitions/${mr.id}/send-back`).set(as('nita')).send({ lineIds: [paper.id, ink.id], reason: 'rates went up, check the quantity' });
+    const L = (await import('../src/compat/compat-ids')).legacyId;
+    const old = async () => (await http().get(`/compat/admin/inventory/material-requisition/${L(mr.id)}`).set(as('meena'))).body.data;
+    const before = await old();
+    expect(before.linesInReview).toBe(2);
+    expect(before.items[0].review).toMatchObject({ decision: 'pending', sentBack: true, previousReason: 'rates went up, check the quantity' });
+    // The approver approves the ink again and rejects the paper: approved still
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, [{ lineId: ink.id, decision: 'approve' }, { lineId: paper.id, decision: 'reject', reason: 'not needed now' }]), 'meena');
+    expect((await s.inT((ctx) => mrs().get(ctx, mr.id))).status).toBe('approved');
+    // Then the ink's approval changed to rejected too: every item rejected, nothing bought → Rejected
+    const after = await s.inT(async (ctx) => mrs().changeDecisions(ctx, await s.who('meena'), mr.id, [{ lineId: ink.id, decision: 'reject', reason: 'job dropped' }]), 'meena');
+    expect(after.status).toBe('rejected');
+    const doc = await old();
+    expect(doc.mrStatus).toBe('rejected');
+    expect(doc.reviewHistory.filter((h: { action: string }) => h.action === 'decision_changed').map((h: { comment: string }) => h.comment)).toEqual([`${ink.itemName} from Approved to Rejected: job dropped`]);
+    expect(doc.reviewHistory.filter((h: { action: string }) => h.action === 'hold_released')).toHaveLength(1);
+    const activity = (await http().get(`/compat/admin/inventory/activity/mr/${L(mr.id)}`).set(as('meena'))).body.data;
+    expect(JSON.stringify(activity)).toContain(`changed ${ink.itemName} from Approved to Rejected: job dropped`);
+    // Edited and submitted again
+    await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+    expect((await s.inT((ctx) => mrs().get(ctx, mr.id))).status).toBe('pending_approval');
+  });
+
+  test('S5c: a resubmitted item in the current shape: waits for the approver (linesInReview), its rejection\'s reason, who resubmitted it', async () => {
+    const mr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', purposeCategory: 'safety_stock', purpose: 'buffer', plantId: s.t.ahd, lines: [{ itemId: s.t.paper, quantity: 1000 }, { itemId: s.t.ink, quantity: 9 }] }), 'ravi');
+    const [paper, ink] = mr.lines;
+    await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+    await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, [{ lineId: paper.id, decision: 'approve' }, { lineId: ink.id, decision: 'reject', reason: 'too much, ask 4' }]), 'meena');
+    await s.inT(async (ctx) => mrs().resubmitRejected(ctx, await s.who('ravi'), mr.id, [{ lineId: ink.id, quantity: 4 }]), 'ravi');
+    const L = (await import('../src/compat/compat-ids')).legacyId;
+    const doc = (await http().get(`/compat/admin/inventory/material-requisition/${L(mr.id)}`).set(as('meena'))).body.data;
+    expect(doc.linesInReview).toBe(1);
+    expect(doc.items[1].review).toMatchObject({ decision: 'pending', previousReason: 'too much, ask 4', resubmittedBy: { name: 'ravi' } });
+    expect(doc.items[1].review.sentBack).toBeUndefined();
+  });
+
   test('a closed MR re-opened (approved again); a cancelled MR amended into a new draft linked from it, the original staying cancelled', async () => {
     const mr = await s.approvedMr();
     await s.inT((ctx) => mrs().close(ctx, mr.id, 'job stopped'), 'ravi');
