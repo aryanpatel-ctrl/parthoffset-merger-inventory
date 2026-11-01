@@ -58,6 +58,16 @@ describe('direct PO', () => {
     expect(sent.number).toMatch(/^PO-\d{4}-\d{4}$/);
   });
 
+  test('a supplier that charges no GST (unregistered, composition, overseas): 0% on every line, never the 18% default (the current app\'s applyTaxProfile)', async () => {
+    for (const type of ['unregistered', 'composition', 'overseas']) {
+      await owner.query(`update suppliers set gst_registration_type = $1, gstin = null where id = $2`, [type, s.t.local]);
+      const res = await make({ supplierId: s.t.local, plantId: s.t.ahd, deliveryDate: inDays(5), lines: [{ itemId: s.t.ink, quantity: 1, rate: 100 }, { itemId: s.t.paper, quantity: 10, rate: 9, gstPercent: 12 }] });
+      expect(res.status).toBe(201);
+      expect(res.body.data.lines.map((l: { gstPercent: number }) => l.gstPercent)).toEqual([0, 0]);
+      expect(res.body.data).toMatchObject({ taxableAmount: 190, totalAmount: 190 });
+    }
+  });
+
   test("the current app's checks, in its words: supplier, lines, quantity, rate, GST, discount, delivery date", async () => {
     const base = { supplierId: s.t.local, plantId: s.t.ahd, deliveryDate: inDays(3) };
     const line = { itemId: s.t.ink, quantity: 5, rate: 400 };

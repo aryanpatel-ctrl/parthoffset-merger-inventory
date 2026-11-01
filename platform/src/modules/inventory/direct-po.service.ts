@@ -8,6 +8,7 @@ import { idOf, optionalText } from '../masters/domain/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { directLineValues, mrLineBlock, mrOrderableRefusal, overPlanRefusal } from './domain/direct-po-rules';
+import { chargesGst } from './domain/landed-cost';
 import { reservesStock } from './domain/mr-rules';
 import { roundTo } from './domain/movement-types';
 import { paymentTermsOf } from './domain/payment-terms';
@@ -60,7 +61,7 @@ export class DirectPoService {
    */
   async create(ctx: Ctx, actor: Principal | undefined, input: DirectPoInput, options: { source?: { kind: 'last_purchase' | 'supplier_master'; ref: string | null } | null } = {}) {
     const supplierId = idOf(input.supplierId, 'supplier');
-    const [supplier] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, country: suppliers.country, stateCode: suppliers.stateCode }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+    const [supplier] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, country: suppliers.country, stateCode: suppliers.stateCode, gstRegistrationType: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
     if (!supplier) throw new DomainError('Supplier not found', 404);
     if (supplier.status !== 1) throw new DomainError(`${supplier.name} is inactive: a PO can't be made for them`, 422);
     const lines = Array.isArray(input.lines) ? input.lines : [];
@@ -121,7 +122,9 @@ export class DirectPoService {
         mrLineId = mrLine.id;
         ordered.set(mrLine.id, (ordered.get(mrLine.id) ?? 0) + quantityStock);
       }
-      out.push({ itemId: item.id, mrLineId, quantity: roundTo(v.quantity, 3), uom, quantityStock, rate: v.rate, discountPercent: v.discountPercent, gstPercent: v.gstPercent });
+      // A supplier that charges no GST (composition, unregistered, overseas) bills 0% on every line (the current app's
+      // applyTaxProfile): never the 18% default
+      out.push({ itemId: item.id, mrLineId, quantity: roundTo(v.quantity, 3), uom, quantityStock, rate: v.rate, discountPercent: v.discountPercent, gstPercent: chargesGst(supplier.gstRegistrationType) ? v.gstPercent : 0 });
     }
     // No more than the RFQ plan leaves to buy, per MR line (several PO lines for one MR line add up)
     if (mr) {

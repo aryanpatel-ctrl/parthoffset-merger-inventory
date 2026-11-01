@@ -9,6 +9,7 @@ import { idOf } from '../masters/domain/fields';
 import { ItemsService } from '../masters/items.service';
 import { DirectPoInput, DirectPoService } from './direct-po.service';
 import { DEFAULT_GST_PERCENT, mrOrderableRefusal } from './domain/direct-po-rules';
+import { chargesGst } from './domain/landed-cost';
 import { roundTo } from './domain/movement-types';
 import { PAYMENT_TERMS } from './domain/payment-terms';
 import { localToday } from './domain/posting-date';
@@ -133,7 +134,7 @@ export class PoProposalService {
     const required = mr.requiredBy ? String(mr.requiredBy).slice(0, 10) : null;
     const deliveryDate = required && required >= today ? required : addDays(today, 7);
     // The supplier master as it is now: what the draft is taxed on, and (no RFQ here) the terms agreed with them
-    const [full] = await ctx.tx.select({ gstin: suppliers.gstin, stateCode: suppliers.stateCode, country: suppliers.country, paymentTerms: suppliers.paymentTerms }).from(suppliers).where(eq(suppliers.id, supplier.id));
+    const [full] = await ctx.tx.select({ gstin: suppliers.gstin, stateCode: suppliers.stateCode, country: suppliers.country, paymentTerms: suppliers.paymentTerms, gstRegistrationType: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, supplier.id));
     const ownTerms = String(full?.paymentTerms ?? '').trim();
     const paymentTerms = PAYMENT_TERMS.some((t) => t.value === ownTerms) ? ownTerms : 'net_30';
     const lines = [];
@@ -144,7 +145,8 @@ export class PoProposalService {
         const perRateUnit = x.m.rateUom ? await this.items.toStockUnits(ctx, x.l.itemId, 1, x.m.rateUom).catch(() => 1) : 1;
         rate = roundTo(Number(x.m.rate) / (perRateUnit || 1), 4);
       }
-      const gstPercent = p ? p.gstPercent : x.m?.gstRate !== null && x.m?.gstRate !== undefined ? Number(x.m.gstRate) : DEFAULT_GST_PERCENT;
+      // A supplier that charges no GST bills 0% (the current app's applyTaxProfile)
+      const gstPercent = !chargesGst(full?.gstRegistrationType) ? 0 : p ? p.gstPercent : x.m?.gstRate !== null && x.m?.gstRate !== undefined ? Number(x.m.gstRate) : DEFAULT_GST_PERCENT;
       lines.push({ itemId: x.l.itemId, mrLineId: x.l.id, quantity: roundTo(x.toRfq, 3), uom: x.l.uom as string, rate, gstPercent });
     }
     const draft: DirectPoInput = {
@@ -152,7 +154,7 @@ export class PoProposalService {
       remarks: `Draft from ${mr.number} (Create PO on the RFQ list). Supplier: ${reason}.`, lines,
     };
     const fingerprint = createHash('sha1').update(JSON.stringify([
-      supplier.id, [full?.gstin ?? '', full?.stateCode ?? '', full?.country ?? '', paymentTerms],
+      supplier.id, [full?.gstin ?? '', full?.stateCode ?? '', full?.country ?? '', full?.gstRegistrationType ?? '', paymentTerms],
       lines.map((l) => [l.mrLineId, l.itemId, l.quantity, l.uom, l.rate, l.gstPercent]),
     ])).digest('hex').slice(0, 16);
     return { mr: { id: mr.id, number: mr.number as string }, label, supplier, reason, source, draft, fingerprint };
