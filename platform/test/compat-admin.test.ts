@@ -80,7 +80,22 @@ describe('users, as the current Users screen reads and writes them', () => {
     expect((await as('root').get('/user?search=lara')).body.data.data.map((r: { userName: string }) => r.userName)).toEqual(['lara']);
     expect((await as('root').get('/user?status=deleted')).body.data.data).toEqual([]);
     expect((await as('root').get('/user?status=2')).body.data.pagination.total).toBe(0);
-    expect((await as('bina').get('/user')).body).toMatchObject({ status: false, message: NO_PERMISSION, errorCode: 'ERR_1004' });
+    expect((await as('lara').get('/user')).body).toMatchObject({ status: false, message: NO_PERMISSION, errorCode: 'ERR_1004' });
+  });
+
+  test('S5c: the list with user_pick only (the app shell\'s preload): the active users\' names, paged; the inactive ones need user_read', async () => {
+    const res = await as('bina').get('/user?status=1&limit=2');
+    expect(res.status).toBe(200);
+    expect(res.body.data.pagination).toMatchObject({ total: 4, page: 1, limit: 2, totalPages: 2, hasNextPage: true });
+    expect(res.body.data.data).toEqual([
+      { _id: L(ids.bina), id: L(ids.bina), name: 'Bina Buyer', userName: 'bina', status: 1, roles: [] },
+      { _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, roles: [{ roleName: 'Designer' }] },
+    ]);
+    expect((await as('bina').get('/user?status=1&search=lara')).body.data.data.map((r: { userName: string }) => r.userName)).toEqual(['lara']);
+    expect((await as('bina').get('/user?status=deleted')).status).toBe(403);
+    expect((await as('bina').get('/user?status=0')).status).toBe(403);
+    // The user record and its edits still need user_read / user_update
+    expect((await as('bina').get(`/user/${L(ids.dev)}`)).status).toBe(403);
   });
 
   test('the pickers: active users, the designers (artWork_update) marked with the role name the screens look for', async () => {
@@ -90,6 +105,11 @@ describe('users, as the current Users screen reads and writes them', () => {
     expect(dev).toEqual({ _id: L(ids.dev), id: L(ids.dev), name: 'Dev Designer', userName: 'dev', status: 1, roles: [{ roleName: 'Designer' }] });
     expect(res.body.data.find((r: { userName: string }) => r.userName === 'bina').roles).toEqual([]);
     expect((await as('lara').get('/user/dropdown')).status).toBe(403);
+    // The read right serves the pickers too, as in the current app
+    await owner.query(`update roles set permissions = '{deletelogs_read,user_read}' where id = $1`, [role['Log Reader']]);
+    const relog = await http().post('/compat/admin/auth/login').send({ userName: 'lara', password: PW });
+    tokens.lara = relog.body.accessToken;
+    expect((await as('lara').get('/user/dropdown')).status).toBe(200);
   });
 
   test('create, edit, the list\'s Cancel and Cancelled Records\' revoke; one user by its legacy id', async () => {
