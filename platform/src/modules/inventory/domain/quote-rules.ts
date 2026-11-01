@@ -1,4 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
+import { assertGstRate } from '../../../core/tax/gst-rates';
 import { landedLines } from './landed-cost';
 import { roundTo } from './movement-types';
 import { endOfLocalDay } from './posting-date';
@@ -121,6 +122,7 @@ export const checkLinkQuote = (input: LinkQuoteInput, rfqLineIds: string[], toda
     if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`${at}: give the quantity you offer (more than 0)`, 422);
     if (!(typeof l.rate === 'number' && Number.isFinite(l.rate) && l.rate > 0 && l.rate <= MAX_AMOUNT)) throw new DomainError(`${at}: give your rate (more than 0)`, 422);
     if (!(typeof l.gstPercent === 'number' && l.gstPercent >= 0 && l.gstPercent <= 100)) throw new DomainError(`${at}: give the GST % (0 to 100)`, 422);
+    assertGstRate(l.gstPercent, at);
     if (!(Number.isInteger(l.deliveryDays) && (l.deliveryDays as number) >= 0 && (l.deliveryDays as number) <= 365)) throw new DomainError(`${at}: give the delivery days (0 to 365)`, 422);
     if (l.discountPercent !== undefined && !(typeof l.discountPercent === 'number' && l.discountPercent >= 0 && l.discountPercent <= 100)) throw new DomainError(`${at}: the discount % is 0 to 100`, 422);
     lines.push({ rfqLineId: id, quantity: l.quantity, rate: l.rate, gstPercent: l.gstPercent, deliveryDays: l.deliveryDays as number, ...(l.discountPercent !== undefined ? { discountPercent: l.discountPercent as number } : {}) });

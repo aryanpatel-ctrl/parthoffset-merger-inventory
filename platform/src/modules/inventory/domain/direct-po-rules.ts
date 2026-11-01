@@ -1,4 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
+import { assertGstRate } from '../../../core/tax/gst-rates';
 import { LineDecision } from './mr-rules';
 
 /**
@@ -33,6 +34,7 @@ export const directLineValues = (line: { quantity?: unknown; rate?: unknown; gst
   const gstPercent = line.gstPercent === undefined || line.gstPercent === null || line.gstPercent === '' ? DEFAULT_GST_PERCENT : num(line.gstPercent);
   if (gstPercent === null || gstPercent < 0) throw new DomainError(`${at}: GST percent cannot be negative`, 422);
   if (gstPercent > 100) throw new DomainError(`${at}: GST percent cannot exceed 100`, 422);
+  assertGstRate(gstPercent, at);
   const discountPercent = line.discountPercent === undefined || line.discountPercent === null || line.discountPercent === '' ? 0 : num(line.discountPercent);
   if (discountPercent === null || discountPercent < 0) throw new DomainError(`${at}: Discount cannot be negative`, 422);
   if (discountPercent > 100) throw new DomainError(`${at}: Discount cannot exceed 100%`, 422);

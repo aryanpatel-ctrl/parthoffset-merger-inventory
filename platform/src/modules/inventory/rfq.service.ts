@@ -6,6 +6,7 @@ import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
+import { assertGstRate } from '../../core/tax/gst-rates';
 import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -409,6 +410,7 @@ export class RfqService {
       seen.add(line.id);
       if (!(typeof l.rate === 'number' && Number.isFinite(l.rate) && l.rate >= 0)) throw new DomainError(`${at}: the rate must be 0 or more`, 422);
       if (!(typeof l.gstPercent === 'number' && l.gstPercent >= 0 && l.gstPercent <= 100)) throw new DomainError(`${at}: the GST % is required (0 to 100)`, 422);
+      assertGstRate(l.gstPercent, at);
       // In the unit the RFQ asks in, as every other supplier (the current app; SAP: the RFQ item's order unit)
       const uom = unitOf(l.uom || line.askedUom);
       if (uom !== line.askedUom) throw new DomainError(`${at}: ${rfq.number} asks in ${line.askedUom}: quote in ${line.askedUom} too (given ${uom})`, 422);

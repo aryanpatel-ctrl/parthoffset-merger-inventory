@@ -4,6 +4,7 @@ import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
+import { assertGstRate } from '../../core/tax/gst-rates';
 import { Ctx } from '../../db/db.service';
 import { items, itemUoms } from '../../db/schema';
 import { shelfLifeOf } from './domain/fields';
@@ -63,6 +64,7 @@ export class ItemsService {
     if (hsnCode && !HSN.test(hsnCode)) throw new DomainError(`HSN code is 4, 6 or 8 digits ("${hsnCode}")`, 422);
     const gstRate = nonNegative(input.gstRate, 'GST rate');
     if (gstRate !== null && gstRate > 100) throw new DomainError('GST rate is a percentage up to 100', 422);
+    if (gstRate !== null) assertGstRate(gstRate, 'The item');
     const uoms = (input.purchaseUoms ?? defaultPurchaseUoms(type, stockUom, attributes)).map((u) => ({ uom: unitOf(u.uom), factor: Number(u.factor) }));
     uoms.forEach((u) => {
       if (u.uom === stockUom) throw new DomainError(`${u.uom} is the stock unit: it needs no conversion`, 422);
