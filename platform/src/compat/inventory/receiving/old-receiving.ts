@@ -43,7 +43,11 @@ export const DN_STATUS_IN: Record<string, string | null> = {
   draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'disputed', unsettled: 'raised', raised: 'raised', settled: 'settled', partially_settled: null, cancelled: 'cancelled',
 };
 export const oldGrnStatus = (s: string) => GRN_STATUS_OLD[s] ?? s;
-export const oldPrStatus = (s: string, decision: string | null) => (s === 'sent' ? 'sent_to_vendor' : s === 'closed' && decision === 'replacement' ? 'replacement_received' : s);
+/** A return not sent cancelled from the screens (kept / scrapped) closes on the platform with this reason: "cancelled" to them */
+export const CANCELLED_UNSENT = /^Cancelled \((kept|scrapped)\): /;
+export const oldPrStatus = (s: string, decision: string | null, closeReason?: string | null) => (s === 'sent' ? 'sent_to_vendor'
+  : s === 'closed' && closeReason && CANCELLED_UNSENT.test(closeReason) ? 'cancelled'
+  : s === 'closed' && decision === 'replacement' ? 'replacement_received' : s);
 export const oldDnStatus = (s: string) => (s === 'raised' ? 'accepted' : s);
 
 /**
@@ -151,7 +155,7 @@ const stockValueOf = (grn: Grn, x: GrnExtras) => {
 export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnItems>) => {
   if (!items.some((l) => l.rejectedQty > 0) || !x.pr) return null;
   const pr = x.pr;
-  const prStatus = oldPrStatus(pr.status, pr.decision);
+  const prStatus = oldPrStatus(pr.status, pr.decision, pr.closeReason);
   const lines = items.map((line, index) => {
     if (!(line.rejectedQty > 0)) return null;
     const gl = grn.lines[index];
@@ -253,7 +257,7 @@ export const oldGrn = (grn: Grn, x: GrnExtras): Row => {
     qualityCheckedBy: who(grn.inspection?.inspectedBy), postedToInventory: posted, postedAt: posted ? iso(grn.postedAt ?? x.qcAt) : null, postedBy: posted ? who(grn.postedBy ?? grn.inspection?.inspectedBy) : null,
     inventoryTransactions: posted ? [grn.receiptDocId, grn.postedDocId ?? grn.inspection?.materialDocId].filter(Boolean).map((v) => L(v as string)) : [],
     retestPending: !!pr && pr.lines.some((l) => l.retestOpen > 0),
-    purchaseReturn: pr ? { _id: L(pr.id), returnNumber: pr.number, returnStatus: oldPrStatus(pr.status, pr.decision), totalAmount: pr.totalAmount, decision: pr.decision ? { type: pr.decision } : null } : null,
+    purchaseReturn: pr ? { _id: L(pr.id), returnNumber: pr.number, returnStatus: oldPrStatus(pr.status, pr.decision, pr.closeReason), totalAmount: pr.totalAmount, decision: pr.decision ? { type: pr.decision } : null } : null,
     items, subtotal: round2(items.reduce((t, l) => t + l.amount, 0)), totalGstAmount: 0, totalAmount: round2(items.reduce((t, l) => t + l.amount, 0)),
     remarks, attachments: [], status: 1, __v: 0, createdAt: iso(x.createdAt), updatedAt: iso(x.updatedAt),
     stockValue: stockValueOf(grn, x), afterQc: afterQcOf(grn, x, items),
@@ -383,7 +387,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
       rejectionReasonCode: l.rejectionReason, rejectionReason: null, quarantineBatch: l.blockedBatch, locationName: l.blockedLocation, remarks: null,
     };
   });
-  const status = oldPrStatus(pr.status, pr.decision);
+  const status = oldPrStatus(pr.status, pr.decision, pr.closeReason);
   const replacing = pr.decision === 'replacement' || pr.decision === 'mixed';
   const dn = x.dn;
   return {
@@ -407,7 +411,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
 };
 
 export const oldReturnRow = (r: Row): Row => ({
-  _id: L(r.id as string), id: L(r.id as string), returnNumber: r.number, returnStatus: oldPrStatus(r.status as string, r.decision as string | null),
+  _id: L(r.id as string), id: L(r.id as string), returnNumber: r.number, returnStatus: oldPrStatus(r.status as string, r.decision as string | null, r.closeReason as string | null),
   grn: { _id: L(r.grnId as string), grnNumber: r.grnNumber }, purchaseOrder: { _id: L(r.poId as string), poNumber: r.poNumber }, supplier: { _id: L(r.supplierId as string), supplierName: r.supplierName },
   supplierSnapshot: { name: r.supplierName }, totalAmount: r.totalAmount, decision: r.decision ? { type: r.decision, promisedDate: r.promisedDate } : null,
   debitNote: r.debitNoteId ? { _id: L(r.debitNoteId as string), debitNoteNumber: r.debitNoteNumber } : null, returnDate: iso(r.sentAt), createdAt: iso(r.createdAt), items: [], status: 1,
@@ -415,7 +419,10 @@ export const oldReturnRow = (r: Row): Row => ({
 
 // ------------------------------------------------------------------------------------------------ debit note
 /** A debit note as the current app's GET /debit-note/:id answers it; goods lines in the GRN line's unit */
-export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people: Map<string, PersonRef> }): Row => {
+/** A debit note's re-order chain (the side panel's Re-order MR / RFQ / PO / GRN), in the current app's shape */
+export interface DnReplacement { requisition: Row; rfqs: Row[]; purchaseOrders: Row[]; grns: Row[] }
+
+export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people: Map<string, PersonRef>; replacement?: DnReplacement | null }): Row => {
   const factors = x.pr ? returnFactors(x.pr, x.grn) : new Map();
   const who = (id: string | null | undefined) => (id ? x.people.get(id) ?? { _id: L(id), id: L(id), name: null, userName: null } : null);
   const s = (dn.supplierSnapshot || {}) as Record<string, string | null>;
@@ -432,7 +439,7 @@ export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people
   const settled = dn.status === 'settled';
   return {
     _id: L(dn.id), id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: status, docstatus: 1, debitNoteType: 'rejection', debitNoteDate: null,
-    purchaseReturn: x.pr ? { _id: L(x.pr.id), returnNumber: x.pr.number, returnStatus: oldPrStatus(x.pr.status, x.pr.decision) } : { _id: L(dn.returnId) },
+    purchaseReturn: x.pr ? { _id: L(x.pr.id), returnNumber: x.pr.number, returnStatus: oldPrStatus(x.pr.status, x.pr.decision, (x.pr as { closeReason?: string | null }).closeReason) } : { _id: L(dn.returnId) },
     purchaseOrder: { _id: L(dn.poId), poNumber: x.pr?.poNumber ?? null }, grn: x.grn ? { _id: L(x.grn.id), grnNumber: x.grn.number } : null,
     supplier: { _id: L(dn.supplierId), supplierName: s.name ?? null, email: s.email ?? null, gstNo: s.gstin ?? null, phoneNo: s.phone ?? null },
     supplierSnapshot: { name: s.name ?? null, gstNo: s.gstin ?? null, email: s.email ?? null, phoneNo: s.phone ?? null, city: s.city ?? null, address: s.address ?? null },
@@ -441,7 +448,7 @@ export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people
     settledAmount: settled ? dn.totalAmount : 0, pendingAmount: settled ? 0 : dn.totalAmount, settledDate: iso(dn.settledAt), settledBy: who(dn.settledBy), settledAgainst: dn.settlementReference,
     settlementRemarks: dn.settlementRemarks,
     settlementHistory: settled ? [{ amount: dn.totalAmount, settledAgainst: dn.settlementReference, remarks: dn.settlementRemarks, at: iso(dn.settledAt), by: who(dn.settledBy) }] : [],
-    replacement: null, bankDetails: null, dueDate: null, remarks: null, sentToVendorAt: null, sentToVendorBy: null, vendorAcknowledgedAt: null,
+    replacement: x.replacement ?? null, bankDetails: null, dueDate: null, remarks: null, sentToVendorAt: null, sentToVendorBy: null, vendorAcknowledgedAt: null,
     createdBy: who(dn.createdBy), cancellationReason: null, cancelledAt: null, cancelledBy: null, status: 1,
   };
 };
@@ -456,6 +463,19 @@ export const oldDebitNoteRow = (r: Row): Row => ({
 // ------------------------------------------------------------------------------------------------ activity
 export interface HistoryRow { action: string; changes: unknown; reason: string | null; userId: string | null; at: Date | string }
 type Change = { field?: string; from?: unknown; to?: unknown };
+
+/**
+ * The fields whose change the current app lists as its own small entry ("changed the value of vehicle", with from and
+ * to: activity.service fieldChanges), by the platform's field names, in its words
+ */
+const FIELD_LABELS: Partial<Record<'grn' | 'pr' | 'debitNote' | 'gateEntry' | 'issue', Record<string, string>>> = {
+  gateEntry: {
+    gateInAt: 'gate-in time', vehicleNo: 'vehicle', driverName: 'driver', driverPhone: 'driver phone', transporterName: 'transporter',
+    lrNo: 'LR number', challanNo: 'challan number', challanDate: 'challan date', supplierInvoiceNo: 'supplier invoice',
+    supplierInvoiceDate: 'supplier invoice date', packages: 'packages', lines: 'challan lines', remarks: 'remarks',
+  },
+};
+const shown = (v: unknown) => (v === null || v === undefined || v === '' ? null : typeof v === 'object' ? null : String(v));
 
 /** The words of one change-history row of a receiving document, as the current app's activity timeline says it */
 const sayRow = (docType: 'grn' | 'pr' | 'debitNote' | 'gateEntry' | 'issue', h: HistoryRow, doc: { grn?: Row | null; pr?: Pr | null }): { type: string; text: string; comment?: string } | null => {
@@ -534,6 +554,20 @@ export const oldActivity = (docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNot
     const p = h.userId ? people.get(h.userId) : null;
     return { kind: 'major', workflow: said.type !== 'edited', ...said, at: iso(h.at), actor: h.userId ? { _id: L(h.userId), id: L(h.userId), name: p?.name ?? null } : null, actorName: p?.name ?? (h.userId ? null : 'System') };
   }).filter((e): e is NonNullable<typeof e> => !!e);
+  // Each labelled field an edit changed, as its own small entry with its old and new value (the current app's)
+  const labels = FIELD_LABELS[kind] ?? {};
+  for (const h of history.filter((x) => x.action === 'update')) {
+    const p = h.userId ? people.get(h.userId) : null;
+    for (const c of (Array.isArray(h.changes) ? h.changes : []) as Change[]) {
+      const label = labels[String(c.field ?? '')];
+      if (!label || JSON.stringify(c.from ?? null) === JSON.stringify(c.to ?? null)) continue;
+      entries.push({
+        kind: 'minor', workflow: false, type: 'field_change', text: `changed the value of ${label}`,
+        change: { field: c.field, label, from: shown(c.from), to: shown(c.to) },
+        at: iso(h.at), actor: h.userId ? { _id: L(h.userId), id: L(h.userId), name: p?.name ?? null } : null, actorName: p?.name ?? null,
+      } as unknown as (typeof entries)[number]);
+    }
+  }
   entries.sort((a, b) => new Date(String(b.at)).getTime() - new Date(String(a.at)).getTime());
   return { docType, docId: L(docId), entries: entries.map((e, i) => ({ id: `${docType}-${i}`, ...e })) };
 };

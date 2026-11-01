@@ -65,10 +65,18 @@ export const inLineUnit = (l: { quantity: number; entryQuantity: number }, v: nu
 export const inStockUnit = (l: { quantity: number; entryQuantity: number }, v: number) => r6(v / factorOf(l));
 
 /** A projection's figures as the current app keeps them (projection.unit: the item's stock unit) */
-export const oldProjection = (p: StockProjection, unit: string) => ({
+export const oldProjection = (p: StockProjection & { docs?: ItemProjection['docs'] }, unit: string) => ({
   unit, onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, inRfq: p.inRfq, requested: p.requested,
   wantedByApproved: p.wanted, waitingApproval: p.waiting, projected: p.projected,
+  // The documents behind each figure (the breakdown's "PO-… (40)"); a document not numbered yet by what it is
+  ...(p.docs ? { docs: projectionDocs(p.docs) } : {}),
 });
+
+const UNNUMBERED: Record<string, string> = { onOrder: 'Draft PO', inRfq: 'Draft RFQ' };
+const projectionDocs = (docs: ItemProjection['docs']) => Object.fromEntries(Object.entries(docs).map(([figure, list]) => [
+  figure,
+  (list as { docId: string; number: string | null; qty: number; kind?: string }[]).map((d) => ({ _id: legacyId(d.docId), number: d.number ?? UNNUMBERED[figure] ?? 'Draft', qty: d.qty, ...(d.kind ? { kind: d.kind } : {}) })),
+]));
 
 /** A line's decision as the current app's review subdocument ({} before any decision) */
 export const oldReview = (l: PlatformMrLine, personOf: PersonOf): Row => {

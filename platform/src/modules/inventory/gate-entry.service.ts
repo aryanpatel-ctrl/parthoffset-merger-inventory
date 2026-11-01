@@ -76,7 +76,8 @@ export class GateEntryService {
   /** A PO goods may come in on (the GRN's own rule): sent or partly received, not on hold */
   private assertOpenForReceipt(po: Po) {
     if (po.status === 'cancelled') throw new DomainError(`${po.number} is cancelled: nothing can be received against it`, 409);
-    if (po.onHold) throw new DomainError(`${po.number} is on hold: resume it first`, 409);
+    // The current app's words: why it is held, and that nothing is received until it is resumed
+    if (po.onHold) throw new DomainError(`${po.number} is on hold${po.holdReason ? ` (${po.holdReason})` : ''}; goods cannot be received against it until it is resumed.`, 409);
     if (!WITH_SUPPLIER.includes(po.status)) throw new DomainError(`${po.label} is ${po.status.replace(/_/g, ' ')}: nothing more is expected on it`, 409);
   }
 

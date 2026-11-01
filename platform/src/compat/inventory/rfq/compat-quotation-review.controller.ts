@@ -145,8 +145,9 @@ export class CompatQuotationReviewController {
         const q = await quoteOf(body.quoteId);
         for (const l of q.lines) choices.set(l.rfqLineId, [{ supplierId: q.supplierId }]);
       } else throw new CompatError(400, 'Choose a quotation, or give the award per line');
-      // A new selection replaces the earlier one (the current app selects only while nothing is chosen)
-      for (const a of review.awards) if (!choices.has(a.rfqLineId)) await this.reviews.undo(ctx, who, review.id, a.rfqLineId);
+      // As the current app: a supplier is selected only while nothing is chosen (undo the selection to choose again), so
+      // a stale tab never overwrites a selection made in another one
+      if (review.awards.some((a) => Number(a.quantity) > 0)) throw new CompatError(400, `A supplier is already selected on ${review.number}.`);
       for (const [lineId, list] of choices) await this.reviews.award(ctx, who, review.id, lineId, list, reason);
     });
     const names = (out.cs as { selectedSuppliers: string[] }).selectedSuppliers;

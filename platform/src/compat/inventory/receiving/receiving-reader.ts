@@ -1,3 +1,4 @@
+import type { DnReplacement } from './old-receiving';
 import { Injectable } from '@nestjs/common';
 import { and, eq, inArray } from 'drizzle-orm';
 import { AuditService } from '../../../core/audit/audit.service';
@@ -133,6 +134,23 @@ export class ReceivingReader {
     const dn = await this.debitNotes.get(ctx, dnId);
     const pr = await this.returns.get(ctx, dn.returnId);
     const grn = await this.grns.get(ctx, pr.grnId);
-    return { dn, old: oldDebitNote(dn, { pr, grn, people: await people(ctx, [dn.createdBy, dn.settledBy]) }) };
+    return { dn, old: oldDebitNote(dn, { pr, grn, people: await people(ctx, [dn.createdBy, dn.settledBy]), replacement: await this.replacementOf(ctx, pr.id) }) };
+  }
+
+  /**
+   * The re-order MR a debit note's return was bought again by (debit-note global flow) and what came of it: its RFQs,
+   * POs and GRNs (the documents made from it, never the original's), for the debit note's side panel
+   */
+  private async replacementOf(ctx: Ctx, prId: string): Promise<DnReplacement | null> {
+    const mr = await this.reorderOf(ctx, prId);
+    if (!mr) return null;
+    const after = (await this.docs.flow(ctx, mr.id)).filter((f) => f.depth > 0);
+    const of = (type: string) => after.filter((f) => f.docType === type);
+    return {
+      requisition: { _id: L(mr.id), requisitionNo: mr.number, mrStatus: mr.status },
+      rfqs: of('RFQ').map((f) => ({ _id: L(f.id), rfqNumber: f.label, rfqStatus: f.status })),
+      purchaseOrders: of('PO').map((f) => ({ _id: L(f.id), poNumber: f.label, poStatus: f.status, supplierName: null })),
+      grns: of('GRN').map((f) => ({ _id: L(f.id), grnNumber: f.label, grnStatus: f.status })),
+    };
   }
 }

@@ -19,6 +19,19 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** The platform's PO source as the current app's source.kind (poSource.js): a direct PO is its 'manual' */
 export const oldSourceKind = (source: unknown): unknown => (source === 'direct' ? 'manual' : source);
+/** A sent version of a PO as the current app's revisions[].snapshot: its lines and totals as they were sent */
+const versionSnapshot = (head: Record<string, unknown>, lines: Row[], po: Row) => {
+  const supplier = (head.supplierSnapshot ?? {}) as Record<string, unknown>;
+  const charges = ['freightCharges', 'packingCharges', 'otherCharges'].reduce((t, k) => t + (Number(head[k]) || 0), 0);
+  return {
+    items: lines.map((l) => ({ itemName: l.itemName, quantity: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, hsnCode: l.hsnCode ?? null, amount: l.amount, taxableAmount: l.taxableAmount })),
+    subtotal: head.taxableAmount ?? null, taxableAmount: head.taxableAmount ?? null, cgstAmount: head.cgstAmount ?? 0, sgstAmount: head.sgstAmount ?? 0, igstAmount: head.igstAmount ?? 0,
+    totalAmount: head.totalAmount ?? null, chargesAmount: charges, discountAmount: 0, isInterState: !!po.isInterState,
+    expectedDeliveryDate: head.deliveryDate ?? null, supplierGstNo: (supplier.gstin as string) ?? null,
+    supplierSnapshot: { name: supplier.name ?? null, gstNo: supplier.gstin ?? null, address: supplier.address ?? null, email: supplier.email ?? null, phoneNo: supplier.phone ?? null },
+  };
+};
+
 export const oldPoStatus = (status: string): string => oldCode('po', status);
 
 /** The current app's "Draft PO" for a PO with no number yet (services/poLabel.js) */
@@ -151,6 +164,8 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
         replacedReason: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.reason ?? (v.revision + 1 === Number(po.revision ?? 0) ? po.revisionReason ?? null : null),
         replacedAt: (x.versions ?? []).find((n) => n.revision === v.revision + 1)?.sentAt ?? null, sentAt: v.sentAt, sentVia: v.sentVia, expectedDeliveryDate: head.deliveryDate ?? null, totalAmount: head.totalAmount ?? null,
         subtotal: head.taxableAmount ?? null, items: (v.lines as Row[]).map((l) => ({ itemName: l.itemName, quantity: l.quantity, unit: l.uom, rate: l.rate, gstPercent: l.gstPercent, totalAmount: l.amount })),
+        // The version as it was sent (its "View" and PDF read only this, never today's figures)
+        snapshot: versionSnapshot(head, v.lines as Row[], po),
       };
     }),
     holdHistory: [], communicationLog: (x.reminders ?? []).map((r) => ({ type: r.type, at: r.at, createdAt: r.at, detail: r.detail, by: r.by })),

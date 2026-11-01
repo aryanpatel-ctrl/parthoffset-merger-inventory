@@ -343,9 +343,11 @@ describe('Job Cards', () => {
     const edit = (quantity: number) => inT((ctx) => mrs().update(ctx, made.mr.id, { lines: made.mr.lines.map((l) => ({ id: l.id, itemId: l.itemId, quantity: l.id === paperLine.id ? quantity : l.quantity })) }));
     expect(await refusal(edit(1301))).toBe(`${card.number} needs 1300 paper sheets. this MR asks 1301. Reduce it to 1300 sheets, or raise a supplementary MR for wastage.`);
     await edit(1200);
-    // Extra on purpose (wastage): a supplementary MR, outside the limit
-    const extra = await mr({ mrType: 'supplementary', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 500 }] });
+    // Extra on purpose (wastage): a supplementary MR, outside the limit; any other reason counts towards it (the current app)
+    const extra = await mr({ mrType: 'supplementary', purposeCategory: 'wastage', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 500 }] });
     expect(extra.status).toBe('draft');
+    expect(await refusal(mr({ mrType: 'supplementary', purposeCategory: 'other', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 500 }] })))
+      .toBe(`${card.number} needs 1300 paper sheets. ${made.mr.number} already asks 1200; this MR asks 500. Reduce it to 100 sheets, or raise a supplementary MR for wastage.`);
     // An advance purchase is not for a card; an MR is at the card's plant
     expect(await refusal(mr({ mrType: 'advance', purposeCategory: 'bulk_discount', purpose: 'bulk', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 1 }] }))).toBe(`An advance purchase is not for a Job Card: raise it without ${card.number}`);
     expect(await refusal(mr({ mrType: 'supplementary', plantId: t.vapi, jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 1 }] }))).toBe(`${card.number} is made at another plant: its MR is for that plant`);

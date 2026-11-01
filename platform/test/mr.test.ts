@@ -303,8 +303,8 @@ describe('send for RFQ and cancel', () => {
     expect((await inT((ctx) => mrs.cancel(ctx, short.id, 'job dropped by the client'))).status).toBe('cancelled');
     expect(await refusal(inT((ctx) => mrs.cancel(ctx, short.id, 'again')))).toMatch(/needs at least 5 characters|is cancelled/);
     const draft = await raise({ jobDocId: await job(), lines: [paperLine(5)] });
-    expect(await refusal(inT((ctx) => mrs.cancel(ctx, draft.id, '')))).toBe(`A reason is required to cancel ${draft.number}`);
-    expect((await inT((ctx) => mrs.cancel(ctx, draft.id, 'raised twice'))).status).toBe('cancelled');
+    // A draft is cancelled without a reason, as in the current app
+    expect((await inT((ctx) => mrs.cancel(ctx, draft.id, ''))).status).toBe('cancelled');
   });
 });
 

@@ -13,6 +13,8 @@ export interface MrJobCheck {
   jobDocId: string;
   /** The MR's lines as they will be, in stock units */
   lines: { itemId: string; quantity: number }[];
+  /** Its purpose category: a supplementary MR's reason (wastage / other / order_increase) */
+  purposeCategory?: string | null;
 }
 
 /** An MR for a job was cancelled: the job's module may follow (an order increase's MR cancelled shrinks its Job Card back) */

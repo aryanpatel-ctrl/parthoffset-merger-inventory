@@ -59,7 +59,7 @@ describe('GRN', () => {
     const line = sent.lines[0];
     const base = { poId: sent.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 6 }] };
     await s.inT((ctx) => pos().hold(ctx, sent.id, 'client payment pending'));
-    expect(await refusal(create(base))).toBe(`${sent.number} is on hold: resume it first`);
+    expect(await refusal(create(base))).toBe(`${sent.number} is on hold (client payment pending); goods cannot be received against it until it is resumed.`);
     await s.inT((ctx) => pos().resume(ctx, sent.id));
     expect(await refusal(create({ ...base, storageLocationId: s.t.qc }))).toBe('QC area is a quarantine location: goods are received into a store location');
     expect(await refusal(create({ ...base, lines: [{ poLineId: line.id, quantity: 6 }, { poLineId: line.id, quantity: 1 }] }))).toBe('Line 2 repeats line 1 (the same PO line): change the quantity there instead');
@@ -149,7 +149,7 @@ describe('GRN', () => {
     await sendToQc(inQc.id);
     const waiting = await create(half);
     await s.inT((ctx) => pos().hold(ctx, p.id, 'client payment pending'));
-    expect(await refusal(sendToQc(waiting.id))).toBe(`${p.number} is on hold: resume it first`);
+    expect(await refusal(sendToQc(waiting.id))).toBe(`${p.number} is on hold (client payment pending); goods cannot be received against it until it is resumed.`);
     const done = await qc(inQc.id, { lines: [{ lineId: inQc.lines[0].id, accepted: 1500 }] });
     expect(done.grn.status).toBe('qc_done');
     expect((await po(p.id)).lines[0].receivedStock).toBe(1500);

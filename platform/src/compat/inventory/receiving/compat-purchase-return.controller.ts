@@ -1,3 +1,4 @@
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -271,8 +272,11 @@ export class CompatPurchaseReturnController {
       if (disposition !== 'kept' && disposition !== 'scrapped') throw new CompatError(400, 'Say what happens to the rejected goods: "kept" (taken into stock after all) or "scrapped" (thrown away).');
       if (pr.lines.some((l) => l.retestOpen > 0)) throw new CompatError(400, `Part of ${pr.number} is being re-tested in Quality Check. Record the retest result first.`);
       const lines = pr.lines.filter((l) => l.inBlocked > 0).map((l) => (disposition === 'kept' ? { lineId: l.id, keep: l.inBlocked } : { lineId: l.id, scrap: l.inBlocked }));
-      const out = await this.returns.review(ctx, who, prId, { lines, note: `Cancelled (${disposition}): ${reason}` });
-      return oldOk('Purchase return cancelled', mongoIds((await this.reader.pr(ctx, prId, out.purchaseReturn)).old));
+      const note = `Cancelled (${disposition}): ${reason}`;
+      await this.returns.review(ctx, who, prId, { lines, note });
+      // Closed by that review (nothing is left to return): its reason says it was cancelled, so the screens show "Cancelled"
+      await ctx.tx.update(purchaseReturns).set({ closeReason: note }).where(and(eq(purchaseReturns.id, prId), isNotNull(purchaseReturns.closedAt)));
+      return oldOk('Purchase return cancelled', mongoIds((await this.reader.pr(ctx, prId, await this.returns.get(ctx, prId))).old));
     });
   }
 

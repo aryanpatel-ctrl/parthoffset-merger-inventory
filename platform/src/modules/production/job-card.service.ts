@@ -266,8 +266,9 @@ export class JobCardService {
   /**
    * An MR for this card being made, edited or submitted (inventory's hook): only on an open card at its plant; one
    * main (job) MR per card; the paper its job MRs (and order increase MRs) ask together never more than the card's
-   * paper sheets. Re-order MRs (goods a supplier settled by debit note) replace what was bought and pass; other
-   * supplementary MRs are extra on purpose (wastage) and outside the limit.
+   * paper sheets. Re-order MRs (goods a supplier settled by debit note) replace what was bought and pass; supplementary
+   * MRs for wastage are extra on purpose and outside the limit; any other supplementary MR (an extra requirement, an
+   * order increase, one with no reason) counts towards it, as in the current app
    */
   async checkMr(ctx: Ctx, e: MrJobCheck) {
     const card = await this.locked(ctx, e.jobDocId);
@@ -281,9 +282,11 @@ export class JobCardService {
     const main = e.mrType === 'job' ? others.find((m) => m.mrType === 'job') : undefined;
     const second = main ? `${card.number} already has ${main.number}. For extra material, raise a supplementary MR (with the reason) instead of a second MR.` : null;
     const increases = await this.increaseMrs(ctx, card.id);
-    if (!(e.mrType === 'job' || (e.mrId && increases.has(e.mrId)))) return;
+    const counts = (m: { id: string | null; mrType: string; purposeCategory?: string | null }) => m.mrType === 'job' || (!!m.id && increases.has(m.id))
+      || (m.mrType === 'supplementary' && m.purposeCategory !== 'wastage');
+    if (!counts({ id: e.mrId, mrType: e.mrType, purposeCategory: e.purposeCategory })) return;
     const counted = [];
-    for (const m of others.filter((x) => x.mrType === 'job' || increases.has(x.id))) {
+    for (const m of others.filter((x) => counts(x))) {
       counted.push({ number: m.number, sheets: await this.paperSheetsAsked(ctx, m.lines.map((l) => ({ itemId: l.itemId, sheets: askedOf(l, ['closed', 'fulfilled'].includes(m.status)) }))) });
     }
     const mine = await this.paperSheetsAsked(ctx, e.lines.map((l) => ({ itemId: l.itemId, sheets: l.quantity })));

@@ -84,7 +84,7 @@ export class MrService {
   ) {}
 
   /** The module owning the MR's job document checks the MR (an open Job Card, its paper limit …) */
-  private async checkJob(ctx: Ctx, e: { stage: 'create' | 'update' | 'submit'; mrId: string | null; mrType: MrType; plantId: string; jobDocId: string | null; lines: { itemId: string; quantity: number }[] }) {
+  private async checkJob(ctx: Ctx, e: { stage: 'create' | 'update' | 'submit'; mrId: string | null; mrType: MrType; plantId: string; jobDocId: string | null; lines: { itemId: string; quantity: number }[]; purposeCategory?: string | null }) {
     if (!e.jobDocId) return;
     const job = await this.docs.get(ctx, e.jobDocId);
     await this.jobHooks.check(ctx, job.docType, { ...e, jobDocId: e.jobDocId });
@@ -182,7 +182,7 @@ export class MrService {
     if (input.jobDocId) await this.docs.get(ctx, input.jobDocId);
     const lines = await this.lineValues(ctx, input.lines);
     await this.checkParents(ctx, type, lines);
-    await this.checkJob(ctx, { stage: 'create', mrId: null, mrType: type, plantId: plant.id, jobDocId: input.jobDocId ?? null, lines });
+    await this.checkJob(ctx, { stage: 'create', mrId: null, mrType: type, plantId: plant.id, jobDocId: input.jobDocId ?? null, lines, purposeCategory });
     const departmentId = (await this.departmentOf(ctx, input, inherited.departmentId ?? null)) ?? null;
     const urgency = this.urgencyGiven(input) ?? 'normal';
     const id = randomUUID();
@@ -233,7 +233,7 @@ export class MrService {
       const parents = new Map(mr.lines.map((l) => [l.id, l.parentLineId]));
       for (const l of lines) if (l.id && !l.parentLineId) l.parentLineId = parents.get(l.id) ?? null;
       await this.checkParents(ctx, mr.mrType as MrType, lines);
-      await this.checkJob(ctx, { stage: 'update', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines });
+      await this.checkJob(ctx, { stage: 'update', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines, purposeCategory });
       await ctx.tx.delete(mrLines).where(eq(mrLines.mrId, mrId));
       await ctx.tx.insert(mrLines).values(lines.map(({ id: given, ...l }) => ({ ...(given ? { id: given } : {}), tenantId: ctx.tenantId, mrId, ...l, quantity: String(l.quantity), entryQuantity: String(l.entryQuantity) })));
     }
@@ -254,7 +254,7 @@ export class MrService {
     await ctx.tx.update(materialRequisitions).set({ submittedAt: new Date(), updatedAt: new Date() }).where(eq(materialRequisitions.id, mrId));
     await this.workflow.submit(ctx, { docId: mrId, amount: null });
     // After the lifecycle's own refusal (it may not be submitted now), in the same transaction
-    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })) });
+    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })), purposeCategory: mr.purposeCategory });
     return this.get(ctx, mr.id);
   }
 
@@ -546,8 +546,10 @@ export class MrService {
     return this.get(ctx, mrId);
   }
 
-  async cancel(ctx: Ctx, mrId: string, reason: string) {
+  async cancel(ctx: Ctx, mrId: string, given: string) {
     const before = await this.get(ctx, mrId);
+    // A draft is cancelled without a reason, as in the current app (only a submitted MR needs one)
+    const reason = before.status === 'draft' && !given?.trim() ? 'Cancelled while a draft' : given;
     if (before.status === 'rejected') throw new DomainError(`${before.number} is rejected, so there is nothing to cancel: edit it and submit it again, or leave it rejected.`, 409);
     if (before.status === 'approved' && before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: close it instead (what was issued stays issued)`, 409);
     await this.docs.transition(ctx, { id: mrId, action: 'cancel', reason });
@@ -590,7 +592,7 @@ export class MrService {
       const mr = await this.get(ctx, h.id);
       const types = await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))]));
       out.push({
-        id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType,
+        id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType, purposeCategory: mr.purposeCategory ?? null,
         lines: mr.lines.map((l) => ({
           id: l.id, itemId: l.itemId, itemType: types.find((x) => x.id === l.itemId)?.itemType ?? null, uom: l.uom, quantity: l.quantity,
           decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty,
@@ -665,7 +667,7 @@ export class MrService {
   async reopen(ctx: Ctx, mrId: string, reason?: string) {
     const mr = await this.get(ctx, mrId);
     if (mr.status !== 'closed') throw new DomainError(`${mr.number} is not closed.`, 422);
-    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })) });
+    await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })), purposeCategory: mr.purposeCategory });
     await this.docs.transition(ctx, { id: mrId, action: 'reopen', reason: reason?.trim() || undefined });
     return this.get(ctx, mrId);
   }

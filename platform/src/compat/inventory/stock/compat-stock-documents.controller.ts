@@ -6,7 +6,7 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { departments, materialIssues, materialRequisitions, stockTransfers, storageLocations, users } from '../../../db/schema';
+import { departments, documents, materialIssues, materialRequisitions, stockTransfers, storageLocations, users } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { IssueLineInput, MaterialIssueService } from '../../../modules/inventory/material-issue.service';
 import { MrService } from '../../../modules/inventory/mr.service';
@@ -178,6 +178,8 @@ export class CompatMaterialIssueController {
   private async old(ctx: Ctx, mi: Issue) {
     const who = await people(ctx, [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)]);
     const mr = await this.mrs.get(ctx, mi.mrId);
+    const [job] = mr.jobDocId ? await ctx.tx.select({ number: documents.number }).from(documents).where(idEq(documents.id, mr.jobDocId)).limit(1) : [];
+    const jobNo = job?.number;
     const [dept] = mi.departmentId ? await ctx.tx.select({ id: departments.id, name: departments.name }).from(departments).where(idEq(departments.id, mi.departmentId)) : [];
     const draft = mi.status === 'draft';
     const items = mi.lines.map((l) => {
@@ -197,7 +199,8 @@ export class CompatMaterialIssueController {
     return {
       _id: L(mi.id), id: L(mi.id), issueNumber: mi.number, issueStatus: mi.status, docstatus: mi.status === 'cancelled' ? 2 : draft ? 0 : 1,
       materialRequisition: { _id: L(mr.id), requisitionNo: mr.number, mrStatus: mr.status, jobCard: mr.jobDocId ? L(mr.jobDocId) : null },
-      jobCard: mr.jobDocId ? L(mr.jobDocId) : null, issueDate: mi.issueDate, issueType: items.every((l) => l.issuedQty >= l.requestedQty) ? 'full' : 'partial',
+      // The MR's Job Card with its number (the page's link and side panel read jobCard.jobCardNo)
+      jobCard: mr.jobDocId ? { _id: L(mr.jobDocId), jobCardNo: jobNo ?? null } : null, issueDate: mi.issueDate, issueType: items.every((l) => l.issuedQty >= l.requestedQty) ? 'full' : 'partial',
       issuedTo: person(who, mi.issuedTo), operator: person(who, mi.operatorId), department: dept ? { _id: L(dept.id), name: dept.name } : null,
       items, totalAmount: round2(items.reduce((t, l) => t + (l.amount || 0), 0)), remarks: mi.remarks,
       issuedAt: mi.issuedAt, issuedBy: person(who, mi.issuedBy),
