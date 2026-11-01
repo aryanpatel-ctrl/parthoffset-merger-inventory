@@ -251,10 +251,11 @@ export class CompatRfqController {
       input.plantId = header.plantId;
       input.lines = [];
       for (const item of (Array.isArray(body.items) ? (body.items as Body[]) : [])) {
-        // One RFQ line for several MRs' lines (the current form's "Combine with…"): the platform asks each MR line on its own line
+        // One RFQ line for several MRs' lines (the current form's "Combine with…", S5c): asked as one RFQ line per MR
+        // line, each with its own quantity (SAP: an RFQ item references one requisition item), so every quote, award
+        // and PO line counts against the MR line it is for
         const sources = Array.isArray(item.sources) ? (item.sources as Body[]) : [];
-        if (sources.length > 1) notOnPlatform('One RFQ line for several MRs', 'ask each MR\'s line on its own RFQ line');
-        const src = sources[0];
+        for (const src of (sources.length ? sources : [undefined]) as (Body | undefined)[]) {
         const mr = src ? await mrOf(src.materialRequisition) : header;
         const name = String(item.itemName ?? '');
         const givenItem = refId(item.item);
@@ -273,6 +274,7 @@ export class CompatRfqController {
         const inStock = same(unitAsked, line.stockUom) ? asked : await this.items.toStockUnits(ctx, line.itemId, asked, unitAsked);
         input.lines.push({ mrLineId: line.id, quantity: inStock, ...(same(unitAsked, line.stockUom) ? {} : { uom: unitAsked }) });
         named.push({ itemName: line.itemName, unit: line.stockUom, askedQuantity: asked, askedUnit: same(unitAsked, line.stockUom) ? line.stockUom : unitAsked });
+        }
       }
     }
     if (creating || body.suppliers !== undefined) {

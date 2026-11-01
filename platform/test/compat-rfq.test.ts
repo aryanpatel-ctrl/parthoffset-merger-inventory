@@ -14,6 +14,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { DbService } from '../src/db/db.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { buyingSetup, gstin, inDays, registerTestJob } from './fixtures/purchasing';
+import { MrService } from '../src/modules/inventory/mr.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -120,6 +121,25 @@ describe('the RFQ list and making an RFQ', () => {
     const edited = await as('nita').put(`/inventory/rfq/${rfq._id}`, { paymentTerms: 'net_45', validUntil: inDays(6) });
     expect([edited.status, edited.body.data.paymentTerms, edited.body.data.quoteDeadline]).toEqual([200, 'net_45', inDays(6)]);
     expect((await as('kavya').post('/inventory/rfq', { ...base, items: [] })).status).toBe(403);
+  });
+});
+
+describe('S5c: one RFQ line for several MRs (the form\'s Combine with…)', () => {
+  test('asked as one RFQ line per MR line, each with its own quantity; each MR counts its own in RFQ', async () => {
+    const a = await s.approvedMr();
+    const b = await s.approvedMr();
+    const paper = a.lines[0].itemName;
+    const made = await as('nita').post('/inventory/rfq', {
+      materialRequisition: L(a.id), validUntil: inDays(5), suppliers: [{ supplier: L(s.t.local) }],
+      items: [{ itemType: 'paper', itemName: paper, quantity: 5000, unit: 'Sheets', sources: [
+        { materialRequisition: L(a.id), mrItemIndex: 0, quantity: 3000 }, { materialRequisition: L(b.id), mrItemIndex: 0, quantity: 2000 },
+      ] }],
+    });
+    expect(made.status).toBe(201);
+    expect(made.body.data.items.map((l: { quantity: number; mrItemId: string }) => [l.quantity, l.mrItemId])).toEqual([[3000, L(a.lines[0].id)], [2000, L(b.lines[0].id)]]);
+    expect(made.body.data.materialRequisitions.map((m: { requisitionNo: string }) => m.requisitionNo).sort()).toEqual([a.number, b.number].sort());
+    const inRfq = async (mrId: string) => (await s.inT((ctx) => app.get(MrService).figures(ctx, mrId)))[0].figures.inRfq;
+    expect([await inRfq(a.id), await inRfq(b.id)]).toEqual([3000, 2000]);
   });
 });
 
