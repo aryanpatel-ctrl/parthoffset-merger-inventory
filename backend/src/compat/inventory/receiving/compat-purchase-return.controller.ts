@@ -1,4 +1,3 @@
-import { and, eq, isNotNull } from 'drizzle-orm';
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -275,7 +274,7 @@ export class CompatPurchaseReturnController {
       const note = `Cancelled (${disposition}): ${reason}`;
       await this.returns.review(ctx, who, prId, { lines, note });
       // Closed by that review (nothing is left to return): its reason says it was cancelled, so the screens show "Cancelled"
-      await ctx.tx.update(purchaseReturns).set({ closeReason: note }).where(and(eq(purchaseReturns.id, prId), isNotNull(purchaseReturns.closedAt)));
+      await this.returns.noteCancelled(ctx, prId, note);
       return oldOk('Purchase return cancelled', mongoIds((await this.reader.pr(ctx, prId, await this.returns.get(ctx, prId))).old));
     });
   }

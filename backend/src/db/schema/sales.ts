@@ -2,28 +2,8 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
-import { categories, clientAddresses, clients, orderModes, paperTypes, products } from './order-masters';
+import { categories, clientAddresses, clients, orderModes, paperTypes, processOptions, products } from './order-masters';
 import { plants } from './org';
-
-/**
- * Production options an order's process is chosen from (the current app's Coating, Lamination, Binding and Pesting
- * masters; SAP: customizing values). A coating may need its own coating plate (the current app: "Drip Off").
- */
-export const processOptions = pgTable('process_options', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  // coating / lamination / binding / pesting
-  kind: text('kind').notNull(),
-  name: text('name').notNull(),
-  needsPlate: boolean('needs_plate').notNull().default(false),
-  status: integer('status').notNull().default(1),
-  createdBy: uuid('created_by'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  unique('process_options_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('process_options_tenant_kind_name').on(t.tenantId, t.kind, sql`lower(${t.name})`),
-]);
 
 /**
  * Orders received (the client's purchase order, taken in): who ordered what, how many (in batches for pharma

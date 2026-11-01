@@ -12,6 +12,8 @@
  *    (each schema file is its owner module's); inside another module's JSON (a Job Card's rows, an SOB's print sides)
  *    only through what the owner offers (MrJobHooks.describe, sales/sob-views.ts). The compatibility layer and the data
  *    move, both temporary, are left out
+ *  - each module writes only its own tables (each db/schema file is one owner's); rules files are plain code; controllers
+ *    hand the work to a service (ARCHITECTURE.md: layers)
  * A new import across that line fails here, so moving a helper is a decision, not an accident.
  */
 import fs from 'node:fs';
@@ -88,6 +90,39 @@ describe('module boundaries', () => {
       return OWN_JSON.filter((j) => areaOf(file) !== j.owner && j.what.test(src)).map((j) => `${path.relative(SRC, file)} reads inside ${j.owner}'s JSON`);
     });
     expect(found).toEqual([]);
+  });
+
+  test('each module writes only its own tables (each schema file is one owner\'s; core and the data move write theirs)', () => {
+    const SCHEMA = path.join(SRC, 'db', 'schema');
+    const WRITERS: Record<string, string[]> = {
+      'core.ts': ['core', 'modules/users', 'modules/auth', 'modules/test-mode'], 'org.ts': ['core'], 'access.ts': ['core', 'modules/test-mode'],
+      'identity.ts': ['modules/auth'], 'documents.ts': ['core'], 'integration.ts': ['core', 'integration'], 'communication.ts': ['integration'],
+      'notifications.ts': ['modules/notifications'], 'data-move.ts': [],
+      'masters.ts': ['modules/masters'], 'order-masters.ts': ['modules/masters'], 'production-masters.ts': ['modules/masters'],
+      'sales.ts': ['modules/sales'], 'artwork.ts': ['modules/artwork'], 'process-steps.ts': ['modules/process-steps'], 'production.ts': ['modules/production'],
+      'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
+      'purchasing.ts': ['modules/purchasing'], 'receiving.ts': ['modules/receiving'], 'dispatch.ts': ['modules/dispatch'],
+    };
+    const files = fs.readdirSync(SCHEMA).filter((f) => f.endsWith('.ts') && f !== 'index.ts');
+    expect(files.filter((f) => !(f in WRITERS))).toEqual([]);
+    const ownerOf = new Map(files.flatMap((f) => [...fs.readFileSync(path.join(SCHEMA, f), 'utf8').matchAll(/export const (\w+) = pgTable\(/g)].map((m) => [m[1], f] as const)));
+    const found = walk(SRC).filter((file) => areaOf(file) !== 'data-move').flatMap((file) => [...fs.readFileSync(file, 'utf8').matchAll(/\btx\.(insert|update|delete)\(\s*(\w+)\s*\)/g)]
+      .filter((m) => ownerOf.has(m[2]) && !WRITERS[ownerOf.get(m[2]) as string].includes(areaOf(file)))
+      .map((m) => `${path.relative(SRC, file)} ${m[1]}s ${m[2]} (${ownerOf.get(m[2])})`));
+    expect(found).toEqual([]);
+  });
+
+  test('rules files (domain/) are plain code: no Nest, no database, no HTTP (types of the schema only)', () => {
+    const impure = walk(SRC).filter((f) => f.includes(`${path.sep}domain${path.sep}`)).flatMap((file) => [...fs.readFileSync(file, 'utf8').matchAll(/^import (?!type )[^;]*from '([^']+)';/gm)]
+      .filter((m) => /^(@nestjs|drizzle-orm|pg|express)/.test(m[1]) || /db\/(db\.service|schema)/.test(m[1]))
+      .map((m) => `${path.relative(SRC, file)} imports ${m[1]}`));
+    expect(impure).toEqual([]);
+  });
+
+  test('controllers write no tables: they hand the work to a service (test mode\'s seed excepted)', () => {
+    const writing = walk(SRC).filter((f) => f.endsWith('.controller.ts') && areaOf(f) !== 'modules/test-mode')
+      .filter((file) => /\btx\.(insert|update|delete)\(/.test(fs.readFileSync(file, 'utf8'))).map((f) => path.relative(SRC, f));
+    expect(writing).toEqual([]);
   });
 
   test('the shared helpers are in common and core: no business module offers them any more', () => {

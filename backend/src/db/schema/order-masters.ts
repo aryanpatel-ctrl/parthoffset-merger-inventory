@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 
 /**
@@ -162,4 +162,24 @@ export const products = pgTable('products', {
   index('products_tenant_category').on(t.tenantId, t.categoryId),
   // One active product per name, category and client
   uniqueIndex('products_tenant_active_name').on(t.tenantId, sql`lower(${t.name})`, t.categoryId, t.clientId).where(sql`status = 1`),
+]);
+
+/**
+ * Production options an order's process is chosen from (the current app's Coating, Lamination, Binding and Pesting
+ * masters; SAP: customizing values). A coating may need its own coating plate (the current app: "Drip Off").
+ */
+export const processOptions = pgTable('process_options', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  // coating / lamination / binding / pesting
+  kind: text('kind').notNull(),
+  name: text('name').notNull(),
+  needsPlate: boolean('needs_plate').notNull().default(false),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('process_options_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('process_options_tenant_kind_name').on(t.tenantId, t.kind, sql`lower(${t.name})`),
 ]);

@@ -36,11 +36,21 @@ modules' queries. Reports, the dashboard and notifications are read models on to
 
 ## Orchestration between modules
 
-- **Business events through the outbox.** A document that changes state saves an event in the same transaction:
-  for example `order.completed`, `jobCard.released`, `mr.approved` or `grn.posted`. Handlers in the owning modules
-  react to them: `order.completed` → Sales creates the SOB, Production creates the ArtWork. Saving and announcing
-  can't drift apart, failed handlers are retried, and each handler runs only once per event (idempotency key).
-  SAP: business events / Event Mesh. Dynamics 365: business events.
+- **The business flow moves in one transaction, through hooks.** When a step of one module's document must change
+  another module's document, or check it, both happen together or not at all: an order completed makes its SOB and
+  ArtWork, an order's new quantity reaches its pending Job Sheets, an MR for a job is checked by its Job Card, a
+  cancelled increase MR shrinks the card back, a GRN's QC posts stock. A module calls the services of the modules
+  below it (the QC posts through the stock ledger); where a module above must take part, the module whose step it is
+  offers a hook (a typed registry in it: `OrderFlowHooks`, `JobSheetHooks`, `MrJobHooks`), the other module registers
+  its handler when it starts, and the call runs in the caller's transaction. A lower module asks a higher one the same way
+  (`ProcurementHooks`, `ReturnHoldHooks`, `ReceiptHooks`), so the dependencies run one way. Quantities, statuses
+  and stock never wait for a retry. SAP: BAdIs / enhancement points. Dynamics 365: event handlers in the same
+  transaction (chain of command).
+- **Business events through the outbox, for what may follow later.** A step that others are told about saves an
+  event in the same transaction (`PO.send`, `AW.send_link`, `MR.submit` …); after the commit, handlers send the
+  emails and WhatsApp messages, fill the inboxes and serve integrations. Saving and announcing can't drift apart,
+  failed handlers are retried, and each runs once per event (idempotency key). An event never changes another
+  module's document: that is a hook's job. SAP: business events / Event Mesh. Dynamics 365: business events.
 - **Document flow.** Every document records which document it came from and which came from it, for example
   Order → SOB → ArtWork → Job Sheet → Job Card → MR → RFQ → PO → GRN → stock. This gives the "where did this come
   from / what happened next" view on every page, and the checks such as "can't cancel while a later document is

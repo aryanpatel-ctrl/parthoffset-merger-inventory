@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -753,6 +753,14 @@ export class PurchaseReturnService {
       group by d.number order by d.number`);
     const rows = res.rows.filter((r) => Number(r.held) > 0);
     return { quantity: q3(rows.reduce((t, r) => t + Number(r.held), 0)), numbers: rows.map((r) => r.number) };
+  }
+
+  /**
+   * A return its review closed, given the words of the current screens' Cancel (kept or scrapped, and why): its close
+   * reason says it was cancelled, so it reads as Cancelled. A return still open is left as it is
+   */
+  async noteCancelled(ctx: Ctx, prId: string, note: string) {
+    await ctx.tx.update(purchaseReturns).set({ closeReason: note }).where(and(eq(purchaseReturns.id, prId), isNotNull(purchaseReturns.closedAt)));
   }
 
   /** The return a GRN's QC made (null: nothing was rejected) */
