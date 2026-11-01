@@ -1,7 +1,7 @@
 import { companies, departments, designations, plants, roles, storageLocations, tenants, userRoles, users } from '../../db/schema';
 import { Doc, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
-import { ADMIN_ROLE_NAMES, mapRights, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH } from '../rights';
+import { ADMIN_ROLE_NAMES, mapRights, PICK_RIGHTS, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH } from '../rights';
 
 /** The current app's location types → the platform's storage location kinds (rule org.locations) */
 export const LOCATION_KIND: Record<string, string | null> = {
@@ -100,12 +100,10 @@ export const peopleStep: Step = {
       // Every role can open the Dispatch and Shipping Label screens today (their menu entries and routes check no right)
       SCREEN_RIGHTS_DISPATCH.forEach((x) => added.add(x));
       why.push('dispatch_* and shippingLabel_* (every role opens those screens today)');
-      added.add('user_pick');
-      why.push('user_pick (every role)');
-      // The item and supplier pickers on forms: open to anyone signed in today (lead decision 2026-10-31)
-      added.add('item_pick');
-      added.add('supplier_pick');
-      why.push('item_pick, supplier_pick (every role)');
+      // The pickers: users, items and suppliers on forms (lead decision 2026-10-31) and the masters the app shell loads
+      // (lead decision 2026-11-01): open to anyone signed in today
+      PICK_RIGHTS.forEach((x) => added.add(x));
+      why.push(`${PICK_RIGHTS.join(', ')} (every role)`);
       if (ADMIN_ROLE_NAMES.includes(name.trim().toLowerCase())) {
         RIGHTS_BY_ROLE_NAME.forEach((x) => added.add(x));
         why.push(`${RIGHTS_BY_ROLE_NAME.join(', ')} (the current app lets ${name} in by its name)`);

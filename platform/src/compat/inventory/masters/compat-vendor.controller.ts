@@ -1,4 +1,4 @@
-import { PARTY_PICKERS, pickedParties } from './pick';
+import { PARTY_PICKERS, pickedParties, pickerList } from './pick';
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
@@ -26,10 +26,13 @@ type Body = Record<string, unknown>;
 export class CompatVendorController {
   constructor(private readonly db: DbService, private readonly suppliers: SuppliersService) {}
 
+  /** The list; the app shell's preload with supplier_pick only: the active vendors' names and codes (pickerList) */
   @Get()
-  @RequirePermission('supplier_read')
+  @RequirePermission(PARTY_PICKERS)
   async list(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Vendors fetched successfully', await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, query, 'tooling', oldVendor)));
+    const ask = pickerList(who, 'supplier_read', query);
+    const page = await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, ask.query, 'tooling', oldVendor));
+    return oldOk('Vendors fetched successfully', ask.full ? page : { ...page, data: pickedParties(who, page.data) });
   }
 
   @Get('dropdown')

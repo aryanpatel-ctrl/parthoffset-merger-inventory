@@ -267,8 +267,13 @@ describe('rights: the platform route\'s (the current app let any signed-in user 
     const sup = (await as(picker).get('/supplier/dropdown?search=pick')).body.data;
     expect(sup.map((r: { supplierName: string }) => r.supplierName)).toEqual(['Pick Traders']);
     expect(sup[0]).not.toHaveProperty('email');
-    // The full records still need the read right
-    expect((await as(picker).get('/ink-and-chemical?status=1')).status).toBe(403);
+    // The app shell's preload list (lead decision 2026-11-01): with the pick right only, active rows' names and codes;
+    // the Deleted tab and the full records still need the read right
+    const preload = (await as(picker).get('/ink-and-chemical?status=1&limit=20000')).body.data.data;
+    expect(preload.map((r: { materialName: string }) => r.materialName)).toContain('Pick Varnish');
+    expect(preload[0]).not.toHaveProperty('materialQuality');
+    expect((await as(picker).get('/ink-and-chemical?status=deleted')).status).toBe(403);
+    expect((await as(picker).get(`/ink-and-chemical/${ink[0]._id}`)).status).toBe(403);
     // The platform's own pickers
     const items = await http().get('/admin/items/pick?q=pick').set('Authorization', `Bearer ${picker}`);
     expect(items.body.data).toEqual([expect.objectContaining({ name: 'Pick Varnish', itemType: 'ink' })]);

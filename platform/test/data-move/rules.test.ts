@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compatId, movedUuid, Source } from '../../src/data-move/core';
 import { Move } from '../../src/data-move/context';
 import { checkConfirm } from '../../src/data-move/run';
-import { mapRights, NOT_CARRIED, RENAMED, SCREEN_RIGHTS_DISPATCH, RIGHTS_BY_ROLE_NAME } from '../../src/data-move/rights';
+import { mapRights, NOT_CARRIED, PICK_RIGHTS, RENAMED, SCREEN_RIGHTS_DISPATCH, RIGHTS_BY_ROLE_NAME } from '../../src/data-move/rights';
 import { isKnownRight } from '../../src/modules/users/domain/permission-catalogue';
 import { TEST_CONFIG } from './config';
 
@@ -41,7 +41,9 @@ describe('data move: the source is named twice', () => {
 
 describe('data move: rights', () => {
   it('every right a rule gives is one the platform checks', () => {
-    const given = [...Object.values(RENAMED).flat(), ...SCREEN_RIGHTS_DISPATCH, ...RIGHTS_BY_ROLE_NAME, 'user_pick', 'item_pick', 'supplier_pick', 'settings_read'];
+    const given = [...Object.values(RENAMED).flat(), ...SCREEN_RIGHTS_DISPATCH, ...RIGHTS_BY_ROLE_NAME, ...PICK_RIGHTS, 'settings_read'];
+    // The masters the app shell loads: a pick right each (lead decision 2026-11-01)
+    expect(PICK_RIGHTS).toEqual(expect.arrayContaining(['user_pick', 'item_pick', 'supplier_pick', 'client_pick', 'product_pick', 'category_pick', 'paperType_pick', 'orderMode_pick', 'machine_pick', 'coating_pick', 'lamination_pick', 'binding_pick', 'pesting_pick', 'offsetDie_pick', 'embossBlock_pick', 'foilsBlock_pick']));
     expect(given.filter((r) => !isKnownRight(r))).toEqual([]);
   });
 

@@ -1,4 +1,10 @@
-import { RIGHT_PAIRS, UNMAPPED_CURRENT_KEYS } from '../compat/rights-map';
+import { EVERY_ROLE_RIGHTS, RIGHT_PAIRS, UNMAPPED_CURRENT_KEYS } from '../compat/rights-map';
+
+/**
+ * The pickers every role holds (the compatibility layer's EVERY_ROLE_RIGHTS): users, items, suppliers and the masters
+ * the screens' app shell loads for everyone signed in (lead decisions 2026-10-31 and 2026-11-01)
+ */
+export const PICK_RIGHTS: readonly string[] = EVERY_ROLE_RIGHTS;
 import { isKnownRight } from '../modules/users/domain/permission-catalogue';
 
 /** The compatibility layer's pairs, read in: a current key → the platform rights that allow what it allowed */

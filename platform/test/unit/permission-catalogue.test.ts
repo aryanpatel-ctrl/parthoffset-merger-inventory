@@ -15,7 +15,7 @@ import { OPTION_READ_RIGHTS, PROCESS_OPTION_KINDS } from '../../src/modules/mast
 import { PENDING_READ } from '../../src/modules/reports/pending-qty.service';
 import { DOC_RIGHTS } from '../../src/integration/document-rights';
 import { STEP_KINDS, STEP_READ_RIGHTS } from '../../src/modules/process-steps/domain/process-step-rules';
-import { catalogueByModule, isKnownRight, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
+import { catalogueByModule, isKnownRight, MASTER_PICK_RIGHTS, RIGHTS } from '../../src/modules/users/domain/permission-catalogue';
 import { roleRightsOf } from '../../src/modules/users/domain/user-rules';
 import { scanPermissions } from '../permission-scan';
 import { PICKER_READERS } from '../../src/compat/orders/artwork/compat-artwork.controller';
@@ -84,6 +84,10 @@ const DERIVED: Record<string, string[]> = {
   'modules/inventory/mr.controller.ts: MR_READERS': MR_READERS,
   // An MR line's earlier quotes: any one of the buyers' rights, as the current app
   'modules/inventory/rfq.controller.ts: EARLIER_QUOTE_READERS': EARLIER_QUOTE_READERS,
+  // The app shell's master preload (lead decision 2026-11-01): each master's read right, or its pick right (every role)
+  'compat/orders/masters/compat-masters.controller.ts: [`${spec.right}_read`, `${spec.right}_pick`]': MASTER_PICK_RIGHTS.flatMap(([r]) => [`${r}_read`, `${r}_pick`]),
+  // A preload list with only the pick right: the master's read right decides whether the whole list is answered
+  'compat/inventory/masters/pick.ts: readRight': ['item_read', 'supplier_read', ...MASTER_PICK_RIGHTS.map(([r]) => `${r}_read`)],
   // The current screens' masters (src/compat/orders): each master's own create / read / update right (paper types,
   // categories, order modes, clients, products, machines, a production option kind's, a tool kind's)
   'compat/orders/masters/compat-masters.controller.ts: `${spec.right}_read`': [...kindRights(['paperType', 'category', 'orderMode', 'client', 'product', 'machine'], ['read']), ...optionRights, ...toolRights],

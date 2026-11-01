@@ -1,4 +1,4 @@
-import { RIGHTS } from '../modules/users/domain/permission-catalogue';
+import { MASTER_PICK_RIGHTS, RIGHTS } from '../modules/users/domain/permission-catalogue';
 
 /**
  * The platform's rights and the current app's permission keys (pure: no database). The screens build their menus,
@@ -109,7 +109,7 @@ export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
  * the pickers on forms, open to anyone signed in in the current app. The browser-test server gives them to the roles it
  * makes from current keys too, as a moved role has them
  */
-export const EVERY_ROLE_RIGHTS = ['user_pick', 'item_pick', 'supplier_pick'];
+export const EVERY_ROLE_RIGHTS = ['user_pick', 'item_pick', 'supplier_pick', ...MASTER_PICK_RIGHTS.map(([right]) => `${right}_pick`)];
 
 const BY_PLATFORM = new Map<string, string[]>();
 for (const p of RIGHT_PAIRS) BY_PLATFORM.set(p.platform, [...new Set([...(BY_PLATFORM.get(p.platform) ?? []), ...p.current])]);

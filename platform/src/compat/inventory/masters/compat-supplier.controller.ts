@@ -1,4 +1,4 @@
-import { PARTY_PICKERS, pickedParties } from './pick';
+import { PARTY_PICKERS, pickedParties, pickerList } from './pick';
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
@@ -47,10 +47,13 @@ export const editParty = async (ctx: Ctx, svc: SuppliersService, id: string, bod
 export class CompatSupplierController {
   constructor(private readonly db: DbService, private readonly suppliers: SuppliersService) {}
 
+  /** The list; the app shell's preload with supplier_pick only: the active suppliers' names and codes (pickerList) */
   @Get()
-  @RequirePermission('supplier_read')
+  @RequirePermission(PARTY_PICKERS)
   async list(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Suppliers fetched successfully', await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, query, 'material', oldSupplier)));
+    const ask = pickerList(who, 'supplier_read', query);
+    const page = await read(this.db, who, (ctx) => partyPage(ctx, this.suppliers, ask.query, 'material', oldSupplier));
+    return oldOk('Suppliers fetched successfully', ask.full ? page : { ...page, data: pickedParties(who, page.data) });
   }
 
   @Get('dropdown')
