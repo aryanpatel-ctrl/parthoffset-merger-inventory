@@ -10,7 +10,8 @@ import { Ctx } from '../../db/db.service';
 import { categories, changeLog, clients, products } from '../../db/schema';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
-import { handCode, idOf, masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { handCode } from './domain/fields';
+import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
 import { MasterCodesService } from './master-codes.service';
 

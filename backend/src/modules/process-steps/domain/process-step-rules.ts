@@ -2,7 +2,8 @@ import { displayWord } from '../../../common/display-words';
 import { DomainError } from '../../../core/domain-error';
 import type { PrintSide } from '../../../db/schema/sales';
 import type { DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails, StepMode } from '../../../db/schema/process-steps';
-import { checkRevisions, emailOf, urlOf } from '../../artwork/domain/artwork-rules';
+import { checkRevisions } from '../../artwork/domain/artwork-rules';
+import { emailOf, urlOf } from '../../../common/fields';
 import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
 
 /**
@@ -445,3 +446,6 @@ export const designersIn = (d: StepDetails): (string | null)[] => {
   if (d.kind === 'die_drawing') return d.revisions.map((r) => r.designerId);
   return [];
 };
+
+/** Each kind's report download in the current app (reports/domain/export-columns.ts) */
+export const EXPORT_SHEET_OF_KIND = { printing_plate: 'printingPlate', coating_plate: 'coatingPlate', die_drawing: 'dieDrawing', foils: 'foils', emboss: 'emboss' } as const satisfies Record<StepKind, string>;

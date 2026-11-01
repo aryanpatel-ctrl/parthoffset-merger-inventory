@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DomainError } from '../../../core/domain-error';
 import type { ArtworkPage, CorrectionRevision } from '../../../db/schema/artwork';
+import { urlOf } from '../../../common/fields';
 
 /**
  * ArtWork rules (domain: no database), as the current app's ArtWork form, send-link, reminder and client approval
@@ -18,7 +19,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 // The current app's check for a design link: a Google Drive file or folder, or a Google Docs / Sheets / Slides file
 const DRIVE = /^https?:\/\/((drive\.google\.com\/(file\/d\/|drive\/folders\/|drive\/u\/\d+\/folders\/|open))|(docs\.google\.com\/(document\/d\/|spreadsheets\/d\/|presentation\/d\/)))/i;
-const email = z.string().email();
 
 const text = (value: unknown, what: string, max: number): string | null => {
   if (value === null || value === undefined) return null;
@@ -26,27 +26,6 @@ const text = (value: unknown, what: string, max: number): string | null => {
   const t = value.trim();
   if (t.length > max) throw new DomainError(`${what} is at most ${max} characters`, 422);
   return t || null;
-};
-
-/** A web address (http or https), at most 2000 characters */
-export const urlOf = (value: unknown, what: string): string | null => {
-  const t = text(value, what, 2000);
-  if (!t) return null;
-  let u: URL;
-  try {
-    u = new URL(t);
-  } catch {
-    throw new DomainError(`${what} is not a web address: ${t}`, 422);
-  }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new DomainError(`${what} is not a web address: ${t}`, 422);
-  return t;
-};
-
-/** An email, lower case */
-export const emailOf = (value: unknown, what: string): string | null => {
-  const t = text(value, what, 200);
-  if (t && !email.safeParse(t).success) throw new DomainError(`Not a valid ${what}: ${t}`, 422);
-  return t?.toLowerCase() ?? null;
 };
 
 /** The NVZ: at least one choice, each once; "No" stands alone; "Other" needs its text, and only then is there one */

@@ -6,7 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { processOptions } from '../../db/schema';
-import { masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 
 export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting' } as const;
 export type ProcessOptionKind = keyof typeof PROCESS_OPTION_KINDS;

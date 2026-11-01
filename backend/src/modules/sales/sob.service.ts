@@ -11,9 +11,9 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { clients, documents, items, ordersReceived, products, salesOrderBookings } from '../../db/schema';
 import type { PrintSide } from '../../db/schema/sales';
-import { optionalText } from '../masters/domain/fields';
+import { optionalText } from '../../common/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
@@ -223,7 +223,7 @@ export class SobService {
    * status: pending / complete / cancelled, the report's completed and deleted too), by client, product, category,
    * order or plant
    */
-  async list(ctx: Ctx, query: SobListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: SobListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(query)) {
     const { common, orderDocs } = this.listConditions(query, scope);
     const where = and(common, oneOf(documents.status, statusesOf(query.status)));
     const from = () => ctx.tx.select({
@@ -241,7 +241,7 @@ export class SobService {
   }
 
   /** The list's counts per status (GET /admin/sales-order-bookings/counts): the same query but its status */
-  async counts(ctx: Ctx, query: SobListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+  async counts(ctx: Ctx, query: SobListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
       .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(this.listConditions(query, scope).common).groupBy(documents.status);
@@ -249,7 +249,7 @@ export class SobService {
   }
 
   /** The list's conditions but its status */
-  private listConditions(query: SobListQuery, scope: ReportScope) {
+  private listConditions(query: SobListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const orderDocs = sql`(select number from documents od where od.id = ${salesOrderBookings.orderId})`;
     const common = and(

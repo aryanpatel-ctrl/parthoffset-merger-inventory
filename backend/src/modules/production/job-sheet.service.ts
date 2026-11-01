@@ -12,9 +12,9 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
-import { idOf, optionalText } from '../masters/domain/fields';
+import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
@@ -505,7 +505,7 @@ export class JobSheetService {
    * The Job Sheets: searched, and filtered as the current app's Job Sheet report (the days they were made on, status:
    * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
    */
-  async list(ctx: Ctx, query: JobSheetListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: JobSheetListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(query)) {
     const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const rows = await ctx.tx.select({
       id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
@@ -524,14 +524,14 @@ export class JobSheetService {
   }
 
   /** The list's counts per status (GET /admin/job-sheets/counts): the same query but its status */
-  async counts(ctx: Ctx, query: JobSheetListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+  async counts(ctx: Ctx, query: JobSheetListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
       .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(this.listWhere(query, scope)).groupBy(documents.status);
     return statusCountsOf(rows, JOB_SHEET_TABS);
   }
 
   /** The list's conditions but its status */
-  private listWhere(query: JobSheetListQuery, scope: ReportScope) {
+  private listWhere(query: JobSheetListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const orderIds = idsOf(query.orderId, 'order');
     const artworkIds = idsOf(query.artworkId, 'ArtWork');

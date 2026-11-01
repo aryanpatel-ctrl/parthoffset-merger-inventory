@@ -7,7 +7,7 @@ import { Ctx } from '../../../db/db.service';
 import {
   companies, documents, items, materialRequisitions, mrLines, outboundMessages, outboxEvents, purchaseOrders, quotationReviews, reviewAwards, rfqLines, rfqSuppliers, suppliers,
 } from '../../../db/schema';
-import { localToday } from '../../../modules/inventory/domain/posting-date';
+import { localToday } from '../../../common/local-dates';
 import { QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
 import { RfqService } from '../../../modules/inventory/rfq.service';
 import { ItemsService } from '../../../modules/masters/items.service';

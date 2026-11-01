@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
-import { localToday } from '../inventory/domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { companiesWith, ReorderService, STOCK_READ } from '../inventory/reorder.service';
 import { addDays, anyScope, CHART_DAYS, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
 

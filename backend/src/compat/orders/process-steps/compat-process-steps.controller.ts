@@ -8,7 +8,7 @@ import { Auth, Public, RequirePermission } from '../../../modules/auth/auth.guar
 import { STEP_KINDS, StepKind, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { JS } from '../../../modules/production/production-types';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { platformId } from '../../compat-ids';
 import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInterceptor, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';

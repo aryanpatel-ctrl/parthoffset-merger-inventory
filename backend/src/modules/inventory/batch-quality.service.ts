@@ -8,7 +8,7 @@ import { batchInspections, companies, items, plants, stockBatches } from '../../
 import { ItemsService } from '../masters/items.service';
 import { BatchRecord, BatchService } from './batch.service';
 import { BatchStatus, checkExtension, checkRetest, ExtensionInput, isExpired, RetestInput } from './domain/batch-rules';
-import { localToday } from './domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { StockLedgerService } from './stock-ledger.service';
 
 const QC = 'grn_qc';

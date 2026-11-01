@@ -1,5 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
-import { roundTo } from './movement-types';
+import { roundTo } from '../../../common/numbers';
 
 /**
  * Purchase-return rules (domain: no database), as agreed for the current app:

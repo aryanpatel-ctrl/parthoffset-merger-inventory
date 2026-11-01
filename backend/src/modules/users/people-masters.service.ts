@@ -5,7 +5,7 @@ import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { departments, designations, users } from '../../db/schema';
-import { idOf, masterName, optionalText, statusOf, textOf } from '../masters/domain/fields';
+import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 
 export interface NamedMasterInput {
   name?: unknown;

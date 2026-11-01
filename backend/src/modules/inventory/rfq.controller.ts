@@ -7,7 +7,7 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, Public, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { InventoryListsService, RfqListQuery, WaitingListQuery } from './inventory-lists.service';
 import { ExtensionAsk, LinkQuoteInput } from './domain/quote-rules';
 import { EXTENSION_RIGHT, QuoteExtensionService } from './quote-extension.service';

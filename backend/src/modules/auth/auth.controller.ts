@@ -4,12 +4,10 @@ import { ok } from '../../common/http';
 import { DomainError } from '../../core/domain-error';
 import { DbService } from '../../db/db.service';
 import { Auth, Public, RequirePermission, SignedIn } from './auth.guard';
-import { AuthService, ClientMeta, IMPERSONATE, Principal } from './auth.service';
+import { AuthService, IMPERSONATE, Principal } from './auth.service';
 import { ImpersonationService } from './impersonation.service';
 import { PasswordsService } from './passwords.service';
-
-/** Where the request comes from (kept on the session) */
-export const metaOf = (req: Request): ClientMeta => ({ ip: req.ip ?? null, userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null });
+import { metaOf } from './request-meta';
 
 /**
  * Signing in and out. The answers of login, first-login change, refresh and impersonation carry their tokens at the

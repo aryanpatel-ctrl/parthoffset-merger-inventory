@@ -3,16 +3,11 @@ import { ok } from '../../common/http';
 import { can, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission, RightInService } from '../auth/auth.guard';
-import { TOOL_KINDS, ToolKind, toolKindOf } from './domain/production-masters';
+import { TOOL_KINDS, ToolAction, ToolKind, toolKindOf, toolRight } from './domain/production-masters';
 import { MachineInput, MachinesService } from './machines.service';
 import { ToolInput, ToolsService } from './tools.service';
 
-type Action = 'create' | 'read' | 'update';
-
-/** The right for one kind of tool: the current app's own (offsetDie_create, embossBlock_read, foilsBlock_update …) */
-export const toolRight = (kind: ToolKind, action: Action) => `${TOOL_KINDS[kind].right}_${action}`;
-
-const allow = (who: Principal, kind: ToolKind, action: Action) => {
+const allow = (who: Principal, kind: ToolKind, action: ToolAction) => {
   const permission = toolRight(kind, action);
   if (!can(who, permission)) throw new ForbiddenException(`You do not have the right to do this (${permission})`);
 };

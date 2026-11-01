@@ -6,7 +6,7 @@ import { documents, grns, items, stockMovements } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { companiesWith, ReorderService } from '../../../modules/inventory/reorder.service';
-import { inScope, scopeOfAny } from '../../../modules/reports/report-scope';
+import { inScope, scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { read } from '../shared';

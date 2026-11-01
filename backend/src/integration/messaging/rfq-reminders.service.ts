@@ -6,7 +6,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { hashOf } from '../../core/links/secrets';
 import { Ctx } from '../../db/db.service';
 import { companies, outboundMessages, outboxEvents, rfqSupplierLinks, scheduledReminders } from '../../db/schema';
-import { endOfLocalDay } from '../../modules/inventory/domain/posting-date';
+import { endOfLocalDay } from '../../common/local-dates';
 import { RFQ, RFQ_QUOTE_LINK, RfqService } from '../../modules/inventory/rfq.service';
 import { OutboundService, RFQ_INVITATION } from './outbound.service';
 

@@ -10,9 +10,9 @@ import { Ctx } from '../../db/db.service';
 import { companies, documents, items, plants, stockBalances, stockTransferLines, stockTransfers, storageLocations } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { inScope, ReportScope } from '../reports/report-scope';
-import { roundTo } from './domain/movement-types';
-import { localToday } from './domain/posting-date';
+import { inScope, DataScope } from '../../core/authz/data-scope';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { PurchaseReturnService } from './purchase-return.service';
 import { USABLE_KINDS } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
@@ -259,7 +259,7 @@ export class StockTransferService {
     };
   }
 
-  private where(query: TransferListQuery, scope: ReportScope): SQL | undefined {
+  private where(query: TransferListQuery, scope: DataScope): SQL | undefined {
     const parts: (SQL | undefined)[] = [inScope(scope, stockTransfers.companyId, stockTransfers.plantId), sql`${stockTransfers.deletedAt} is null`];
     const statuses = (query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (statuses.length) parts.push(inArray(documents.status, statuses));
@@ -272,7 +272,7 @@ export class StockTransferService {
   }
 
   /** The list (a deleted draft is not on it): the newest first */
-  async list(ctx: Ctx, query: TransferListQuery, scope: ReportScope, paging: Paging) {
+  async list(ctx: Ctx, query: TransferListQuery, scope: DataScope, paging: Paging) {
     const where = this.where(query, scope);
     const rows = await ctx.tx.select({ id: stockTransfers.id }).from(stockTransfers).innerJoin(documents, eq(documents.id, stockTransfers.id)).where(where)
       .orderBy(desc(stockTransfers.createdAt)).limit(paging.limit).offset(paging.offset);
@@ -282,7 +282,7 @@ export class StockTransferService {
     return paged(data, n, paging);
   }
 
-  async counts(ctx: Ctx, scope: ReportScope) {
+  async counts(ctx: Ctx, scope: DataScope) {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(stockTransfers).innerJoin(documents, eq(documents.id, stockTransfers.id))
       .where(and(inScope(scope, stockTransfers.companyId, stockTransfers.plantId), sql`${stockTransfers.deletedAt} is null`)).groupBy(documents.status);
     const byStatus: Record<string, number> = { draft: 0, submitted: 0, cancelled: 0 };

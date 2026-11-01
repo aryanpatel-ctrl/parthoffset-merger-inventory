@@ -8,8 +8,8 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, Public, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
-import { idOf } from '../masters/domain/fields';
+import { scopeOfAny } from '../../core/authz/data-scope';
+import { idOf } from '../../common/fields';
 import { ArtworkApprovalService, FeedbackInput } from './artwork-approval.service';
 import { ArtworkInput, ArtworkListQuery, ArtworkService, InternalApprovalInput, SendInput } from './artwork.service';
 

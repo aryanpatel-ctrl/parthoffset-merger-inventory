@@ -4,7 +4,7 @@ import { AccessService } from '../../core/authz/access.service';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { optionalText } from '../masters/domain/fields';
+import { optionalText } from '../../common/fields';
 import { UserInput, UserRightsInput, UsersService } from './users.service';
 
 type ListQuery = { q?: string; status?: string; departmentId?: string; designationId?: string; roleId?: string; page?: string; limit?: string };

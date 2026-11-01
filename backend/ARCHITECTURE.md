@@ -16,6 +16,13 @@ Each request passes down these layers; a layer only calls the one below it.
 | **Data** (`db/`) | Tables, migrations, `DbService.forTenant`; row-level security per company | Business decisions |
 | **Integration** (`integration/`) | Outbox, event handlers, email / WhatsApp / file adapters, public APIs | Writes to another module's tables |
 
+**Shared helpers below the modules.** What every module needs lives in `common/` (field checks `fields.ts`, local
+dates `local-dates.ts`, rounding `numbers.ts`, paging, list filters) or `core/` (the data scope by company and plant,
+`core/authz/data-scope.ts`), never inside one business module; `common/`, `db/` and `core/` import nothing from the
+modules. A module is reached from outside only through its services, its Nest module, its guard, its hooks, its types
+file and its `domain/` rules, never its controllers. `test/unit/module-boundaries.test.ts` reads the imports and fails
+on a new one across that line.
+
 **One owner per record.** A module writes only its own tables. Another module that needs a change asks the owner
 (its service) or reacts to its event. This is the rule the current app breaks most often: the SOB writes into Job
 Sheets and Job Cards directly, which caused order-flow problems 1 and 2.

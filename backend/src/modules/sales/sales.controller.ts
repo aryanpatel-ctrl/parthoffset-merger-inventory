@@ -8,7 +8,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { BatchInput } from './domain/order-rules';
 import { OrderFlowService } from './order-flow.service';
 import { OrderInput, OrderListQuery, OrdersService } from './orders.service';

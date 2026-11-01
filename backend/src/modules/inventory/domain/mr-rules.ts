@@ -275,3 +275,11 @@ export const checkAcceptRejection = (
   }
   return chosen;
 };
+
+/**
+ * Who reads MRs, and so their list: the MR type's readers (DocumentType.readRights, inventory.module.ts: its readers,
+ * its approvers and the buyers, as the current app's MR page), any one of them, each for its companies and plants
+ */
+export const MR_READERS = ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'];
+/** Who sends an MR's lines back to Review: the buyers (they make or send RFQs) */
+export const BUYERS = ['rfq_create', 'rfq_send'];

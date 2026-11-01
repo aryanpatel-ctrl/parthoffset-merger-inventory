@@ -6,8 +6,10 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { clientAddresses, clients } from '../../db/schema';
-import { handCode, masterName, optionalText, statusOf, textOf } from './domain/fields';
-import { Address, AddressInput, checkAddresses, checkEmail, checkPhone, clientStateCode, gstDetails } from './domain/parties';
+import { handCode } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
+import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails } from './domain/parties';
+import { checkEmail, checkPhone } from '../../common/fields';
 import { MasterCodesService } from './master-codes.service';
 
 export interface ClientInput {

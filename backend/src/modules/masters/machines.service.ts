@@ -6,7 +6,8 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { machines } from '../../db/schema';
-import { handCode, masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { handCode } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { mmOf, plateSizeOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 

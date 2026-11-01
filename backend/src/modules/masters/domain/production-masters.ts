@@ -65,3 +65,8 @@ export const upsOf = (value: unknown, what = 'The UPS'): number | null => {
   if (n > 99999) throw new DomainError(`${what} is at most 99999`, 422);
   return n;
 };
+
+export type ToolAction = 'create' | 'read' | 'update';
+
+/** The right for one kind of tool: the current app's own (offsetDie_create, embossBlock_read, foilsBlock_update …) */
+export const toolRight = (kind: ToolKind, action: ToolAction) => `${TOOL_KINDS[kind].right}_${action}`;

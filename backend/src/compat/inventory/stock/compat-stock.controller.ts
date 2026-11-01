@@ -7,7 +7,7 @@ import { items, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission, SignedIn } from '../../../modules/auth/auth.guard';
 import { ProjectedStockService } from '../../../modules/inventory/projected-stock.service';
 import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { LEDGER_CHECK_READ, StockReportsService } from '../../../modules/reports/stock-reports.service';
 import { pushTo } from '../../../common/collections';
 import { CompatController, CompatError, oldOk } from '../../compat-http';

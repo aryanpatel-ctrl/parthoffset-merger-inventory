@@ -15,7 +15,7 @@ import { DbService } from '../src/db/db.service';
 import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/mail-transport';
 import { RfqReminderService } from '../src/integration/messaging/rfq-reminders.service';
 import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
-import { endOfLocalDay } from '../src/modules/inventory/domain/posting-date';
+import { endOfLocalDay } from '../src/common/local-dates';
 import { PoService } from '../src/modules/inventory/po.service';
 import { RfqService } from '../src/modules/inventory/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';

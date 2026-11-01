@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { allocate, stillToIssue } from './domain/mr-rules';
-import { roundTo } from './domain/movement-types';
+import { roundTo } from '../../common/numbers';
 import { CLOSED_REORDER } from './procurement-quantities.service';
 
 /** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */

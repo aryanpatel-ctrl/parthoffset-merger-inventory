@@ -14,8 +14,8 @@ import { companies, documents, grns, items, mrLines, outboxEvents, plants, purch
 import { UNITS } from '../masters/domain/units';
 import { CHARGES_GST, CHARGES_LINE, DebitNoteService, HANDLING_LINE } from './debit-note.service';
 import { chargesOn } from './domain/landed-cost';
-import { roundTo } from './domain/movement-types';
-import { localToday } from './domain/posting-date';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { openOnLine } from './domain/receiving-rules';
 import { allocateReplacements, checkRetest, checkReview, checkSettlement, inBlocked, owed, ReturnLineState, ReviewLineInput, SettlementLineInput, SettlementPart, toReturn } from './domain/return-rules';
 import { MrService } from './mr.service';

@@ -8,7 +8,7 @@ import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { AdjustmentListQuery, InventoryListsService } from './inventory-lists.service';
 import { AdjustmentInput, StockAdjustmentService } from './stock-adjustment.service';
 

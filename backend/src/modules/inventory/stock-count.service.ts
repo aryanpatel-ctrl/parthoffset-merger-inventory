@@ -12,8 +12,8 @@ import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { checkDate } from './domain/batch-rules';
 import { bookAtCount, CountedLine, countDifference, countTypeOf, finalCount, otherCorrections } from './domain/adjustment-rules';
-import { roundTo } from './domain/movement-types';
-import { localToday } from './domain/posting-date';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { CountAdjustmentLine, StockAdjustmentService } from './stock-adjustment.service';
 
 export const AUD = 'AUD';

@@ -1,6 +1,6 @@
 import { DomainError } from '../../../core/domain-error';
 import { LineState } from './mr-rules';
-import { roundTo } from './movement-types';
+import { roundTo } from '../../../common/numbers';
 
 /**
  * Reorder levels and projected stock (domain: no database), as agreed for the current app on 2026-10-26 (ERPNext's

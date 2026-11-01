@@ -7,13 +7,13 @@ import { Principal } from '../../core/authz/authz';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendXlsx } from '../../integration/excel/xlsx';
-import { localToday } from '../inventory/domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { stageOfInput } from './domain/progress-rules';
 import { LEDGER_CHECK_SHEET, pendingExportRows, PendingReportRow, pendingSheet, progressSheet, ReportSheet, STOCK_AGING_SHEET, stockBalanceSheet } from './domain/report-exports';
 import { PENDING_READ, PENDING_SET_ZERO, PendingQtyQuery, PendingQtyService, SetToZeroInput } from './pending-qty.service';
 import { PROGRESS_READ, ProductProgressService, ProgressQuery } from './product-progress.service';
-import { scopeOfAny } from './report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { INVENTORY_REPORT_READ, LEDGER_CHECK_READ, StockReportQuery, StockReportsService } from './stock-reports.service';
 
 const send = (res: Response, sheet: ReportSheet, rows: object[]) => sendXlsx(res, sheet.fileName, sheet.columns, rows as Record<string, unknown>[], { sheetName: sheet.sheetName });

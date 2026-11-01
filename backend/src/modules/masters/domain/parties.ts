@@ -1,8 +1,7 @@
-import { z } from 'zod';
 import { DomainError } from '../../../core/domain-error';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../../core/tax/gstin';
 import { stateCodeOfName } from '../../../core/tax/indian-states';
-import { optionalText } from './fields';
+import { checkEmail, checkPhone, optionalText } from '../../../common/fields';
 
 /**
  * Business partners' tax and contact details (domain): clients here, checked the way suppliers are. A registered
@@ -13,22 +12,7 @@ export const GST_REGISTRATION = ['registered', 'composition', 'unregistered', 's
 export type GstRegistration = (typeof GST_REGISTRATION)[number];
 const NEEDS_GSTIN: readonly string[] = ['registered', 'composition', 'sez'];
 
-const email = z.string().email();
-const PHONE = /^\+?[0-9][0-9 -]{5,19}$/;
-
 export const isIndia = (country: string | null | undefined): boolean => ['india', 'in'].includes(String(country ?? 'India').trim().toLowerCase());
-
-export const checkEmail = (value: unknown, field: string): string | null => {
-  const text = optionalText(value, field, 200);
-  if (text && !email.safeParse(text).success) throw new DomainError(`Not a valid ${field}: ${text}`, 422);
-  return text?.toLowerCase() ?? null;
-};
-
-export const checkPhone = (value: unknown, field: string): string | null => {
-  const text = optionalText(value, field, 25);
-  if (text && !PHONE.test(text)) throw new DomainError(`Not a valid ${field}: ${text}`, 422);
-  return text;
-};
 
 /** An Indian PIN code is 6 digits, not starting with 0; elsewhere letters, digits, spaces and - up to 15 */
 export const checkPincode = (value: unknown, country: string, field = 'PIN code'): string | null => {

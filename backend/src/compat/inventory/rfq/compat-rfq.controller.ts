@@ -4,7 +4,7 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { hashOf } from '../../../core/links/secrets';
 import { Env, ENV } from '../../../config/env';
 import { Ctx, DbService } from '../../../db/db.service';
-import { localToday } from '../../../modules/inventory/domain/posting-date';
+import { localToday } from '../../../common/local-dates';
 import { companies, documents, items, materialRequisitions, mrLines, outboxEvents, quotes, rfqs, rfqSupplierLinks, suppliers } from '../../../db/schema';
 import { MAIL_TRANSPORT, MailTransport } from '../../../integration/mail/mail-transport';
 import { OutboundService } from '../../../integration/messaging/outbound.service';
@@ -15,7 +15,7 @@ import { QuotationReviewService } from '../../../modules/inventory/quotation-rev
 import { QuoteExtensionService } from '../../../modules/inventory/quote-extension.service';
 import { QuoteInput, RfqInput, RfqService } from '../../../modules/inventory/rfq.service';
 import { ItemsService } from '../../../modules/masters/items.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
 import { platformId, platformIds } from '../../compat-ids';
 import { dayOf, idIn, L, read, refId, run, sameCountUnit } from '../shared';

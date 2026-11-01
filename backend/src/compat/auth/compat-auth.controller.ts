@@ -1,7 +1,7 @@
 import { Body, HttpCode, Get, Param, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { DbService } from '../../db/db.service';
-import { metaOf } from '../../modules/auth/auth.controller';
+import { metaOf } from '../../modules/auth/request-meta';
 import { Auth, Public, RequirePermission, SignedIn } from '../../modules/auth/auth.guard';
 import { AuthService, IMPERSONATE, Principal } from '../../modules/auth/auth.service';
 import { ImpersonationService } from '../../modules/auth/impersonation.service';

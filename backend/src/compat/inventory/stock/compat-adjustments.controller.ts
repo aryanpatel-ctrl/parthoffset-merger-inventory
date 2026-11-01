@@ -12,7 +12,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../../../modules/inventory/stock-adjustment.service';
 import { ItemsService } from '../../../modules/masters/items.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
 import { LEGACY_ID, platformId } from '../../compat-ids';
 import { dayOf, defaultOrg, idIn, itemRows, L, pageOf, people, person, read, refId, resolveItem, run } from '../shared';

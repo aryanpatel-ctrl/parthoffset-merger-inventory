@@ -8,7 +8,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { JobCardInput, JobCardListQuery, JobCardService } from './job-card.service';
 import { JobSheetInput, JobSheetListQuery, JobSheetService } from './job-sheet.service';
 

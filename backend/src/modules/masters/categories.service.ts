@@ -7,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { categories, categoryPaperTypes, paperTypes } from '../../db/schema';
 import { categoryCode, categoryCodeFromName, defaultSizeDimensions, paperTypeIdsOf, sizeDimensionsOf } from './domain/categories';
-import { idOf, masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { PaperTypesService } from './paper-types.service';
 
 export interface CategoryInput {

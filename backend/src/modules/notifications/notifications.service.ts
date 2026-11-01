@@ -7,7 +7,7 @@ import { EventDispatcher, StoredEvent } from '../../core/events/event-dispatcher
 import { Ctx } from '../../db/db.service';
 import { artworks, artworkVersions, documents, notifications, processSteps, processStepRounds, users } from '../../db/schema';
 import { poBuyerOf } from '../inventory/po.service';
-import { idOf } from '../masters/domain/fields';
+import { idOf } from '../../common/fields';
 import { KINDS, NotificationRule, Recipient, RULES } from './domain/notification-rules';
 
 const ACTIVE = 1;

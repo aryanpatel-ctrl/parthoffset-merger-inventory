@@ -9,7 +9,7 @@ import { gateEntries, purchaseOrders, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { GateEntryInput, GateEntryService, GateLineInput } from '../../../modules/inventory/gate-entry.service';
 import { PoService } from '../../../modules/inventory/po.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { dayOf, defaultOrg, idIn, L, pageOf, people, person, read, refId, run, supplierRefs } from '../shared';

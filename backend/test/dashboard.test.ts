@@ -19,7 +19,7 @@ import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { DashboardService } from '../src/modules/dashboard/dashboard.service';
-import { localToday } from '../src/modules/inventory/domain/posting-date';
+import { localToday } from '../src/common/local-dates';
 import { ReorderService } from '../src/modules/inventory/reorder.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';

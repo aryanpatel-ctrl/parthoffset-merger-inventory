@@ -8,7 +8,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { documents, gateEntries, gateEntryLines, plants, suppliers } from '../../db/schema';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { WITH_SUPPLIER } from './domain/receiving-rules';
 import { PoService } from './po.service';
 
@@ -311,7 +311,7 @@ export class GateEntryService {
     };
   }
 
-  private where(query: GateListQuery, scope: ReportScope): SQL | undefined {
+  private where(query: GateListQuery, scope: DataScope): SQL | undefined {
     const parts: (SQL | undefined)[] = [inScope(scope, gateEntries.companyId, gateEntries.plantId)];
     const statuses = (query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (statuses.length) parts.push(inArray(documents.status, statuses));
@@ -326,7 +326,7 @@ export class GateEntryService {
   }
 
   /** The list: the latest gate-in first */
-  async list(ctx: Ctx, query: GateListQuery, scope: ReportScope, paging: Paging) {
+  async list(ctx: Ctx, query: GateListQuery, scope: DataScope, paging: Paging) {
     const where = this.where(query, scope);
     const rows = await ctx.tx.select({ id: gateEntries.id }).from(gateEntries).innerJoin(documents, eq(documents.id, gateEntries.id)).where(where)
       .orderBy(desc(gateEntries.gateInAt), desc(gateEntries.createdAt)).limit(paging.limit).offset(paging.offset);
@@ -337,7 +337,7 @@ export class GateEntryService {
   }
 
   /** Per status, for the list's buttons */
-  async counts(ctx: Ctx, scope: ReportScope) {
+  async counts(ctx: Ctx, scope: DataScope) {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(gateEntries).innerJoin(documents, eq(documents.id, gateEntries.id))
       .where(inScope(scope, gateEntries.companyId, gateEntries.plantId)).groupBy(documents.status);
     const byStatus: Record<string, number> = { open: 0, received: 0, returned: 0, cancelled: 0 };

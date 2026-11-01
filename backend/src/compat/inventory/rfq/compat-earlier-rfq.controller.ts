@@ -5,7 +5,7 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { debitNotes, documents, materialRequisitions, poLines, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PAYMENT_TERMS } from '../../../modules/inventory/domain/payment-terms';
-import { MR_READERS } from '../../../modules/inventory/mr.controller';
+import { MR_READERS } from '../../../modules/inventory/domain/mr-rules';
 import { MrService } from '../../../modules/inventory/mr.service';
 import { QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
 import { RfqService } from '../../../modules/inventory/rfq.service';

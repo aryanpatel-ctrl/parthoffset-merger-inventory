@@ -14,8 +14,8 @@ import { departments, designations, roles, userRoles, users, userSessions } from
 import { AuthService } from '../auth/auth.service';
 import { generatePassword } from '../auth/domain/passwords';
 import { PasswordsService } from '../auth/passwords.service';
-import { idOf, optionalText, statusOf, textOf } from '../masters/domain/fields';
-import { checkPhone } from '../masters/domain/parties';
+import { idOf, optionalText, statusOf, textOf } from '../../common/fields';
+import { checkPhone } from '../../common/fields';
 import { personName, pickRightOf, roleGrantsOf, roleRightsOf, suggestUserName, userEmailOf, userNameOf } from './domain/user-rules';
 import { DepartmentsService, DesignationsService } from './people-masters.service';
 

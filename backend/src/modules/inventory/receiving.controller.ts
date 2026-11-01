@@ -8,7 +8,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { DebitNoteListQuery, GrnListQuery, InventoryListsService, ReturnListQuery } from './inventory-lists.service';
 import { DebitNoteService } from './debit-note.service';
 import { ReviewLineInput } from './domain/return-rules';

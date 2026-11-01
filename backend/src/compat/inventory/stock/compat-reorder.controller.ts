@@ -7,7 +7,7 @@ import { departments, itemReorderRules, items, materialRequisitions } from '../.
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { unitOf } from '../../../modules/masters/domain/units';
 import { ItemsService } from '../../../modules/masters/items.service';
-import { PROJECTED_READERS } from '../../../modules/inventory/reorder.controller';
+import { PROJECTED_READERS } from '../../../modules/inventory/reorder.service';
 import { companiesWith, ReorderService, STOCK_READ, STOCK_UPDATE } from '../../../modules/inventory/reorder.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { LEGACY_ID, platformId } from '../../compat-ids';

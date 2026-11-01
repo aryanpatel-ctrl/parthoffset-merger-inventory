@@ -1,6 +1,6 @@
 import { Principal, scopesFor } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
-import { textOf } from '../../masters/domain/fields';
+import { textOf } from '../../../common/fields';
 
 /**
  * Who may read the change log, and the checks of its filters (domain: no database).

@@ -3,7 +3,7 @@ import { can, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
 import { items, plants, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission, SignedIn } from '../../../modules/auth/auth.guard';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { INVENTORY_REPORT_READ, StockReportQuery, StockReportsService } from '../../../modules/reports/stock-reports.service';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';

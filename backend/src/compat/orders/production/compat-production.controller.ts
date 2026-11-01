@@ -11,7 +11,7 @@ import { ProcessStepsService } from '../../../modules/process-steps/process-step
 import { JobCardService } from '../../../modules/production/job-card.service';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
 import { JS } from '../../../modules/production/production-types';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { SobService } from '../../../modules/sales/sob.service';
 import { LEGACY_ID, platformId, UUID } from '../../compat-ids';

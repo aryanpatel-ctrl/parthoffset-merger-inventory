@@ -15,9 +15,9 @@ import { companies, documentLinks, documents, items, materialRequisitions, mrLin
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { chargesGst, itcEligible } from './domain/landed-cost';
-import { roundTo } from './domain/movement-types';
+import { roundTo } from '../../common/numbers';
 import { PAYMENT_TERMS, paymentTermsOf } from './domain/payment-terms';
-import { localToday } from './domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { isComplete, lowestQuotes, quoteLanded, rankOffers } from './domain/quote-rules';
 import { MrService } from './mr.service';
 import { GST_INPUT_CREDIT } from './po.service';

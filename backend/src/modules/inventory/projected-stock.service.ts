@@ -3,7 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { plants } from '../../db/schema';
 import { LineDecision, lineFigures, LineState, MrType, reservesStock, stillToIssue } from './domain/mr-rules';
-import { roundTo } from './domain/movement-types';
+import { roundTo } from '../../common/numbers';
 import { projectedOf, StockProjection, stillToBuy } from './domain/reorder-rules';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { ReservationService } from './reservation.service';

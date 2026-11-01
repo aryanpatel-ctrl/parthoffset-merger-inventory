@@ -15,7 +15,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { OrgService } from '../src/core/org/org.service';
 import { GrnService } from '../src/modules/inventory/grn.service';
-import { MR_READERS } from '../src/modules/inventory/mr.controller';
+import { MR_READERS } from '../src/modules/inventory/domain/mr-rules';
 import { MrInput, MrService } from '../src/modules/inventory/mr.service';
 import { PoService } from '../src/modules/inventory/po.service';
 import { QR_READERS } from '../src/modules/inventory/quotation-review.service';

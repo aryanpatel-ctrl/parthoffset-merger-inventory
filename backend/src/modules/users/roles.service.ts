@@ -8,7 +8,7 @@ import { holdsAt, isSuperAdminName, Scope, shortList, SUPER_ADMIN_ROLE } from '.
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, plants, roles, userRoles, users } from '../../db/schema';
-import { masterName, optionalText, statusOf, textOf } from '../masters/domain/fields';
+import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { roleRightsOf } from './domain/user-rules';
 
 export interface RoleInput {

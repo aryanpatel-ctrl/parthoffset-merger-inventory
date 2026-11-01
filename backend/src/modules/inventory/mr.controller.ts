@@ -7,19 +7,11 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
-import { ReviewDecision } from './domain/mr-rules';
+import { scopeOfAny } from '../../core/authz/data-scope';
+import { BUYERS, MR_READERS, ReviewDecision } from './domain/mr-rules';
 import { InventoryListsService, MrListQuery } from './inventory-lists.service';
 import { MrInput, MrService } from './mr.service';
 import { ProjectedStockService } from './projected-stock.service';
-
-/**
- * Who reads MRs, and so their list: the MR type's readers (DocumentType.readRights, inventory.module.ts: its readers,
- * its approvers and the buyers, as the current app's MR page), any one of them, each for its companies and plants
- */
-export const MR_READERS = ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'];
-/** Who sends an MR's lines back to Review: the buyers (they make or send RFQs) */
-export const BUYERS = ['rfq_create', 'rfq_send'];
 
 /**
  * Material requisitions: raise, edit, submit, review line by line, send for RFQ, accept a rejection, cancel, issue

@@ -1,6 +1,6 @@
 import { AnyColumn, eq, inArray, or, SQL, sql } from 'drizzle-orm';
 import { DomainError } from '../core/domain-error';
-import { idOf } from '../modules/masters/domain/fields';
+import { idOf } from './fields';
 
 /**
  * Document list filters (owner decision 2026-10-30): the current app's report pages (Order Received, Sales Order

@@ -15,7 +15,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { WorkflowService } from '../src/core/workflow/workflow.service';
-import { localToday, openPeriodFrom } from '../src/modules/inventory/domain/posting-date';
+import { openPeriodFrom } from '../src/modules/inventory/domain/posting-date';
+import { localToday } from '../src/common/local-dates';
 import { GrnService } from '../src/modules/inventory/grn.service';
 import { MrService } from '../src/modules/inventory/mr.service';
 import { AdjustmentInput, AdjustmentLineInput, StockAdjustmentService } from '../src/modules/inventory/stock-adjustment.service';

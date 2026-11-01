@@ -18,14 +18,14 @@ import {
 } from '../../db/schema';
 import type { DrawingType, RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
 import { TOOL_KINDS } from '../masters/domain/production-masters';
-import { idOf, optionalText } from '../masters/domain/fields';
+import { idOf, optionalText } from '../../common/fields';
 import { MachinesService } from '../masters/machines.service';
 import { ProcessOptionsService } from '../masters/process-options.service';
 import { SuppliersService } from '../masters/suppliers.service';
 import { ToolsService } from '../masters/tools.service';
 import { SheetArtworksRemoved } from '../production/job-sheet-hooks';
 import { JobSheetService } from '../production/job-sheet.service';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import {
   assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails,
@@ -739,7 +739,7 @@ export class ProcessStepsService {
    * vendor, ArtWork, order or plant, the days they were made on (a die drawing's report: the days it was first sent),
    * or a number / vendor / sheet number searched (the current app's five process approval reports)
    */
-  async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }, paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }, paging: Paging = parsePaging(query)) {
     const where = and(this.listWhere(query), oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)));
     const rows = await this.rowsList(ctx, where, [desc(documents.createdAt), desc(documents.number)], paging);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
@@ -748,14 +748,14 @@ export class ProcessStepsService {
   }
 
   /** The list's counts per status (GET /admin/process-steps/counts): the same kinds and query but its status */
-  async counts(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }): Promise<TabCounts> {
+  async counts(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
       .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(this.listWhere(query)).groupBy(documents.status);
     return statusCountsOf(rows, STEP_TABS);
   }
 
   /** The list's conditions but its status: the kinds asked, each within its plants */
-  private listWhere(query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, ReportScope>> }) {
+  private listWhere(query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNo = sql`(select number from documents sd where sd.id = ${processSteps.sheetId})`;
     const range = dateRangeOf(query);

@@ -13,8 +13,8 @@ import { companies, items, outboxEvents, poLines, poVersions, purchaseOrders, rf
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
-import { roundTo } from './domain/movement-types';
-import { localToday } from './domain/posting-date';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { overdueOf, poLineStatus, poReceiptAction, stillDue, WITH_SUPPLIER } from './domain/receiving-rules';
 
 export const PO = 'PO';

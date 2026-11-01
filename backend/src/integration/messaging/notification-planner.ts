@@ -9,7 +9,7 @@ import { artworks, companies, documents, grnInspectionLines, grnInspections, grn
 import { USER_PASSWORD_RESET, USER_WELCOME } from '../../modules/auth/passwords.service';
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
-import { localToday } from '../../modules/inventory/domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { REJECTION_REASONS } from '../../modules/inventory/domain/receiving-rules';
 import { PO_DELIVERY_REMINDER, poBuyerOf, PoService } from '../../modules/inventory/po.service';
 import { PR_REPLACEMENT_REMINDER, PR_RESEND, PR_REVIEWED, PurchaseReturnService } from '../../modules/inventory/purchase-return.service';

@@ -10,11 +10,11 @@ import { Ctx } from '../../db/db.service';
 import { companies, documents, items, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, storageLocations, users } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { BatchService } from './batch.service';
 import { unusableWhy } from './domain/batch-rules';
-import { roundTo } from './domain/movement-types';
-import { localToday } from './domain/posting-date';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { MrService } from './mr.service';
 import { USABLE_KINDS } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
@@ -350,7 +350,7 @@ export class MaterialIssueService {
     };
   }
 
-  private where(query: IssueListQuery, scope: ReportScope): SQL | undefined {
+  private where(query: IssueListQuery, scope: DataScope): SQL | undefined {
     const parts: (SQL | undefined)[] = [inScope(scope, materialIssues.companyId, materialIssues.plantId), isNull(materialIssues.deletedAt)];
     const statuses = (query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (statuses.length) parts.push(inArray(documents.status, statuses));
@@ -363,7 +363,7 @@ export class MaterialIssueService {
     return and(...parts.filter((p): p is SQL => !!p));
   }
 
-  async list(ctx: Ctx, query: IssueListQuery, scope: ReportScope, paging: Paging) {
+  async list(ctx: Ctx, query: IssueListQuery, scope: DataScope, paging: Paging) {
     const where = this.where(query, scope);
     const rows = await ctx.tx.select({ id: materialIssues.id }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id)).where(where)
       .orderBy(desc(materialIssues.createdAt)).limit(paging.limit).offset(paging.offset);
@@ -373,7 +373,7 @@ export class MaterialIssueService {
     return paged(data, n, paging);
   }
 
-  async counts(ctx: Ctx, scope: ReportScope) {
+  async counts(ctx: Ctx, scope: DataScope) {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id))
       .where(and(inScope(scope, materialIssues.companyId, materialIssues.plantId), isNull(materialIssues.deletedAt))).groupBy(documents.status);
     const byStatus: Record<string, number> = { draft: 0, issued: 0, partially_returned: 0, returned: 0, cancelled: 0 };
@@ -382,7 +382,7 @@ export class MaterialIssueService {
   }
 
   /** What the issue list's tiles count (the current app's stats): today's slips in the company's own day */
-  async stats(ctx: Ctx, scope: ReportScope) {
+  async stats(ctx: Ctx, scope: DataScope) {
     const c = await this.counts(ctx, scope);
     const res = await ctx.tx.execute<{ today: number }>(sql`
       select count(*)::int as today from material_issues mi join companies co on co.id = mi.company_id

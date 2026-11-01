@@ -6,13 +6,13 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { idOf } from '../masters/domain/fields';
+import { idOf } from '../../common/fields';
 import { pendingOf } from '../production/domain/production-rules';
 import { JobSheetService } from '../production/job-sheet.service';
 import {
   activeGroupsOf, ClosureEntry, matchesSearch, OrderQuantities, orderPendingOf, PendingGroup, pendingDisplayOf, pendingGroupsOf, PendingLine, PlannedEntry,
 } from './domain/pending-rules';
-import { inScope, ReportScope } from './report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 
 /** The current app's rights for the report (any one) and for Set to 0 (the current app: Super Admin only) */
 export const PENDING_READ = ['artWork_read', 'pendingQty_read', 'pendingQtyReportUpdated_read'];
@@ -67,7 +67,7 @@ export class PendingQtyService {
   ) {}
 
   /** The orders the report looks at: not cancelled, with a live SOB (the document flow's booked_as), filtered */
-  private async orders(ctx: Ctx, filter: { scope: ReportScope; query: PendingQtyQuery; orderIds?: string[] }): Promise<OrderHead[]> {
+  private async orders(ctx: Ctx, filter: { scope: DataScope; query: PendingQtyQuery; orderIds?: string[] }): Promise<OrderHead[]> {
     const q = filter.query;
     const categoryIds = [...idsOf(q.categoryIds, 'category'), ...idsOf(q.categoryId, 'category')];
     const paperTypeIds = [...idsOf(q.paperTypeIds, 'paper type'), ...idsOf(q.paperTypeId, 'paper type')];
@@ -212,7 +212,7 @@ export class PendingQtyService {
    * first). Filters: order dates, category, paper type, client, plant, a search over the current page's fields.
    * `paging`: the page asked, or every row (the download, EXPORT_PAGING)
    */
-  async list(ctx: Ctx, query: PendingQtyQuery, scope: ReportScope, paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: PendingQtyQuery, scope: DataScope, paging: Paging = parsePaging(query)) {
     const search = String(query.q ?? query.search ?? '');
     const orders = await this.orders(ctx, { scope, query });
     const f = await this.figures(ctx, orders);

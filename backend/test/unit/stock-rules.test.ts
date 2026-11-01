@@ -2,8 +2,10 @@
  * Stock rules (no database): posting dates in the company's time zone, movement and stock types, rounding.
  */
 import { describe, expect, test } from 'vitest';
-import { movementTypeOf, roundTo, stockTypeOf } from '../../src/modules/inventory/domain/movement-types';
-import { endOfLocalDay, localToday, openPeriodFrom, postingMoment } from '../../src/modules/inventory/domain/posting-date';
+import { movementTypeOf, stockTypeOf } from '../../src/modules/inventory/domain/movement-types';
+import { roundTo } from '../../src/common/numbers';
+import { openPeriodFrom, postingMoment } from '../../src/modules/inventory/domain/posting-date';
+import { endOfLocalDay, localToday } from '../../src/common/local-dates';
 
 describe('posting dates', () => {
   const now = new Date('2026-10-30T20:00:00Z'); // 31 Oct 01:30 in India, still 30 Oct in UTC

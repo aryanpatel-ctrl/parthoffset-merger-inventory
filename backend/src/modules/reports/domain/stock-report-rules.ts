@@ -1,4 +1,4 @@
-import { roundTo } from '../../inventory/domain/movement-types';
+import { roundTo } from '../../../common/numbers';
 
 /**
  * Stock report rules (domain: no database), as the current app's Stock Aging (the agreed inbound standard's "Stock

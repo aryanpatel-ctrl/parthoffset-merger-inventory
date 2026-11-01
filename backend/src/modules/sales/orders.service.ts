@@ -13,11 +13,12 @@ import { normaliseGstin } from '../../core/tax/gstin';
 import { placeOfSupplyView } from '../../core/tax/place-of-supply';
 import { Ctx } from '../../db/db.service';
 import { categoryPaperTypes, clientAddresses, clients, companies, documents, orderBatches, orderModes, ordersReceived, plants, products } from '../../db/schema';
-import { localToday } from '../inventory/domain/posting-date';
-import { optionalText } from '../masters/domain/fields';
+import { localToday } from '../../common/local-dates';
+import { optionalText } from '../../common/fields';
 import { ProductsService } from '../masters/products.service';
-import { inScope, ReportScope } from '../reports/report-scope';
-import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, dateOf, quantityOf } from './domain/order-rules';
+import { inScope, DataScope } from '../../core/authz/data-scope';
+import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, quantityOf } from './domain/order-rules';
+import { dateOf } from '../../common/fields';
 import { JOB_CARD, OR, QuantityChange } from './order-flow-hooks';
 
 export const ORDER_MAX_DAYS_BACK = 'orders.max_days_back';
@@ -407,7 +408,7 @@ export class OrdersService {
    * type), by client, product or plant; within the companies and plants of `scope` (the caller's read right). The same
    * query with every row (`paging`) is its Excel export
    */
-  async list(ctx: Ctx, query: OrderListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: OrderListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(query)) {
     const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const base = () => ctx.tx.select({
       id: ordersReceived.id, number: documents.number, status: documents.status, orderDate: ordersReceived.orderDate, poNo: ordersReceived.poNo, clientName: clients.name,
@@ -422,7 +423,7 @@ export class OrdersService {
   }
 
   /** The list's counts per status (GET /admin/orders-received/counts): the same query but its status, each tab as the list gives it */
-  async counts(ctx: Ctx, query: OrderListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+  async counts(ctx: Ctx, query: OrderListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
       .where(this.listWhere(query, scope)).groupBy(documents.status);
@@ -430,7 +431,7 @@ export class OrdersService {
   }
 
   /** The list's conditions but its status */
-  private listWhere(query: OrderListQuery, scope: ReportScope) {
+  private listWhere(query: OrderListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     return and(
       inScope(scope, ordersReceived.companyId, ordersReceived.plantId),

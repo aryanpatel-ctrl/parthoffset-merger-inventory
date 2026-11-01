@@ -5,11 +5,11 @@ import { Ctx } from '../../../db/db.service';
 import { items, plants, storageLocations } from '../../../db/schema';
 import { ReservationService } from '../../../modules/inventory/reservation.service';
 import { StockLedgerService } from '../../../modules/inventory/stock-ledger.service';
-import { inScope, ReportScope } from '../../../modules/reports/report-scope';
+import { inScope, DataScope } from '../../../core/authz/data-scope';
 import { LotKey, lotIdOf, lotIdSql } from './lot-id';
 import { Holder, ItemFacts, lotStateOf, round3, shareReservations, ViewLot } from './old-stock';
 
-type Scope = ReportScope;
+type Scope = DataScope;
 const uniq = <T>(list: T[]) => [...new Set(list)];
 const d = (v: unknown) => (v ? new Date(String(v)) : null);
 

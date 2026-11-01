@@ -6,7 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { orderModes } from '../../db/schema';
-import { masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { STANDARD_ORDER_MODES } from './domain/order-modes';
 
 /** How an order reaches the factory (Courier, EMail, Physical, Whatsapp …): one per name */

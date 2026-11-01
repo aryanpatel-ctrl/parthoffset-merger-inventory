@@ -2,8 +2,10 @@ import { categories, categoryPaperTypes, clientAddresses, clients, machines, mas
 import { DomainError } from '../../core/domain-error';
 import { normaliseGstin, normalisePan } from '../../core/tax/gstin';
 import { CATEGORY_CODE, categoryCodeFromName, defaultSizeDimensions, paperTypeCode } from '../../modules/masters/domain/categories';
-import { handCode, masterName, optionalText } from '../../modules/masters/domain/fields';
-import { Address, AddressInput, checkAddresses, checkEmail, checkPhone, clientStateCode, gstDetails, isIndia } from '../../modules/masters/domain/parties';
+import { handCode } from '../../modules/masters/domain/fields';
+import { masterName, optionalText } from '../../common/fields';
+import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails, isIndia } from '../../modules/masters/domain/parties';
+import { checkEmail, checkPhone } from '../../common/fields';
 import { mmOf, plateSizeOf, TOOL_KINDS, ToolKind, upsOf } from '../../modules/masters/domain/production-masters';
 import { checkGsm, checkRate, parseSize } from '../../modules/masters/domain/products';
 import { Doc, localDay, refId, text } from '../core';

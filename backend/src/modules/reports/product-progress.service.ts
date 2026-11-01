@@ -5,8 +5,8 @@ import { parsePaging } from '../../common/paging';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { localToday } from '../inventory/domain/posting-date';
-import { idOf } from '../masters/domain/fields';
+import { localToday } from '../../common/local-dates';
+import { idOf } from '../../common/fields';
 import { JobSheetService } from '../production/job-sheet.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PendingQtyService } from './pending-qty.service';
@@ -14,7 +14,7 @@ import { matchesSearch } from './domain/pending-rules';
 import {
   daysCounted, DISPATCH_TYPE, paperSpecOf, ProgressStatus, STAGES, stageOf, stageOfInput, stagesOf, StageStep, stepTrackOf, timingOf, Trail, TrailDoc,
 } from './domain/progress-rules';
-import { covers, inScope, ReportScope } from './report-scope';
+import { covers, inScope, DataScope } from '../../core/authz/data-scope';
 
 /** The current app shows the report to Admins and Super Admins (a role check); here it is a right of its own */
 export const PROGRESS_READ = 'productWiseProgress_read';
@@ -54,7 +54,7 @@ export class ProductProgressService {
     private readonly steps: ProcessStepsService,
   ) {}
 
-  private async orders(ctx: Ctx, scope: ReportScope, query: ProgressQuery, orderIds?: string[]): Promise<OrderRow[]> {
+  private async orders(ctx: Ctx, scope: DataScope, query: ProgressQuery, orderIds?: string[]): Promise<OrderRow[]> {
     const clientIds = idsOf(query.clientId, 'client');
     const plantIds = idsOf(query.plantId, 'plant');
     const where: (SQL | undefined)[] = [
@@ -188,7 +188,7 @@ export class ProductProgressService {
    * newest stage entry first; the summary counts every order the user may see. Filters: stage (name, key or step),
    * client (name or clientId), status (On Track / At Risk / Overdue / Done), overdueOnly, order dates, plant, search
    */
-  async list(ctx: Ctx, query: ProgressQuery, scope: ReportScope) {
+  async list(ctx: Ctx, query: ProgressQuery, scope: DataScope) {
     const orders = await this.orders(ctx, scope, query);
     const trails = await this.trails(ctx, orders);
     const rows = orders.map((o) => {
@@ -228,7 +228,7 @@ export class ProductProgressService {
   }
 
   /** The product detail page: the order's row and its six stages (status, start and end, days, target, documents) */
-  async detail(ctx: Ctx, orderId: string, scope: ReportScope) {
+  async detail(ctx: Ctx, orderId: string, scope: DataScope) {
     const [o] = await this.orders(ctx, 'all', {}, [idOf(orderId, 'order')]);
     if (!o || !covers(scope, o.company_id, o.plant_id)) throw new DomainError('Order not found', 404);
     const t = (await this.trails(ctx, [o])).get(o.id) as { trail: Trail; designer: string | null };
@@ -239,7 +239,7 @@ export class ProductProgressService {
    * The Job Card track (the current app's): the five process steps of a Job Card's sheet on their workflows (step n of
    * its total, its words, the vendor), from the card, the sheet, or the order's latest live Job Card (else its sheet)
    */
-  async jobCardTrack(ctx: Ctx, query: { jobCardId?: string; jobSheetId?: string; orderId?: string }, scope: ReportScope) {
+  async jobCardTrack(ctx: Ctx, query: { jobCardId?: string; jobSheetId?: string; orderId?: string }, scope: DataScope) {
     let sheetId: string | null = null;
     let cardId: string | null = null;
     if (query.jobCardId) {

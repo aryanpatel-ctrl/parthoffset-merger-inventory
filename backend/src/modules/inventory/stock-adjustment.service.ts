@@ -13,8 +13,10 @@ import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from './batch.service';
 import { ADJUSTMENT_REASONS, adjustmentReasonOf, adjustmentTypeOf, checkSigns, lineValue, otherCorrections } from './domain/adjustment-rules';
-import { roundTo, stockTypeOf } from './domain/movement-types';
-import { localToday, postingMoment } from './domain/posting-date';
+import { stockTypeOf } from './domain/movement-types';
+import { roundTo } from '../../common/numbers';
+import { postingMoment } from './domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { PurchaseReturnService } from './purchase-return.service';
 import { StockLedgerService } from './stock-ledger.service';
 

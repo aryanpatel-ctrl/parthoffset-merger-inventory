@@ -20,10 +20,10 @@ import { PoProposalService } from '../../../modules/inventory/po-proposal.servic
 import { MrService } from '../../../modules/inventory/mr.service';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
-import { localToday } from '../../../modules/inventory/domain/posting-date';
+import { localToday } from '../../../common/local-dates';
 import { overdueOf, stillDue } from '../../../modules/inventory/domain/receiving-rules';
 import { PoService } from '../../../modules/inventory/po.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
 import { oldListQuery } from '../../compat-shapes';

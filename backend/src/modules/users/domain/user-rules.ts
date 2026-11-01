@@ -1,6 +1,6 @@
 import { DomainError } from '../../../core/domain-error';
-import { idOf, masterName } from '../../masters/domain/fields';
-import { checkEmail } from '../../masters/domain/parties';
+import { idOf, masterName } from '../../../common/fields';
+import { checkEmail } from '../../../common/fields';
 import { isKnownRight } from './permission-catalogue';
 
 /** Users and roles: field checks (domain: no database) */

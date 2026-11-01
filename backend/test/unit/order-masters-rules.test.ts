@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'vitest';
 import { abbreviation, categoryCode, categoryCodeFromName, defaultSizeDimensions, paperTypeCode, paperTypeIdsOf } from '../../src/modules/masters/domain/categories';
 import { checkCodePattern, renderCode, sameNumberRegex } from '../../src/modules/masters/domain/code-patterns';
-import { idOf, masterName } from '../../src/modules/masters/domain/fields';
+import { idOf, masterName } from '../../src/common/fields';
 import { STANDARD_ORDER_MODES } from '../../src/modules/masters/domain/order-modes';
 import { INDIAN_STATES, sameState, stateCodeOfName, stateNameOfCode } from '../../src/core/tax/indian-states';
 import { placeOfSupply, placeOfSupplyView } from '../../src/core/tax/place-of-supply';

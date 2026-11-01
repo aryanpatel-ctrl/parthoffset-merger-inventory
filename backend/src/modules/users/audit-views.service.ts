@@ -5,7 +5,7 @@ import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { idOf, textOf } from '../masters/domain/fields';
+import { idOf, textOf } from '../../common/fields';
 import { actionFilter, AuditScope, dayRange, docTypeFilter, RECORD_NAMES } from './domain/audit-views';
 
 export interface ChangeQuery {

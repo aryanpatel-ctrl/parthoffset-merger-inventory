@@ -1,5 +1,6 @@
 import { DomainError } from '../../../core/domain-error';
 import type { PrintSide } from '../../../db/schema/sales';
+import { isDate } from '../../../common/fields';
 
 /**
  * Order rules (domain: no database), as the current app's Order Received and SOB forms and services have them, with
@@ -10,17 +11,7 @@ export const PROCESS_SIDES = ['front', 'back', 'both'] as const;
 export const ARTWORK_KINDS = ['new', 'repeat'] as const;
 export const BATCH_MODES = ['auto', 'manual'] as const;
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_YEAR = /^(\d{1,2})\/(\d{4})$/;
-
-const isDate = (v: string) => DATE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
-
-/** A date 'YYYY-MM-DD' (or none), checked */
-export const dateOf = (value: unknown, what: string): string | null => {
-  if (value === undefined || value === null || value === '') return null;
-  if (typeof value !== 'string' || !isDate(value)) throw new DomainError(`${what} is a date like 2026-10-30`, 422);
-  return value;
-};
 
 /** A batch's manufacturing / expiry month: 'MM/YYYY' (as the current form) or a date; kept as the month's first day */
 export const monthOf = (value: unknown, what: string): string | null => {

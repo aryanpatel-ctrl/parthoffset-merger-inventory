@@ -9,16 +9,16 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
 import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
-import { idOf, optionalText } from '../masters/domain/fields';
+import { idOf, optionalText } from '../../common/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { roundTo } from './domain/movement-types';
+import { roundTo } from '../../common/numbers';
 import {
   assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
   ReviewDecision, reviewNote, stillToIssue, urgencyOf,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
-import { localToday } from './domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { MrJobHooks } from './mr-job-hooks';
 import { ProcurementQuantitiesService } from './procurement-quantities.service';
 import { figuresOf, ProjectedStockService } from './projected-stock.service';

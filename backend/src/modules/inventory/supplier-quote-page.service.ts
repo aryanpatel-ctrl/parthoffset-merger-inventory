@@ -7,7 +7,7 @@ import { Ctx, DbService } from '../../db/db.service';
 import { companies, rfqSupplierLinks, suppliers, tenants } from '../../db/schema';
 import { chargesGst } from './domain/landed-cost';
 import { PAYMENT_TERMS } from './domain/payment-terms';
-import { localToday } from './domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { checkLinkDecline, checkLinkQuote, ExtensionAsk, LinkQuoteInput, linkOpensClosed, linkUsable, pageState } from './domain/quote-rules';
 import { QuoteExtensionService } from './quote-extension.service';
 import { QuoteLinkService } from './quote-link.service';

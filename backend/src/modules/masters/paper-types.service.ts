@@ -7,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { paperTypes } from '../../db/schema';
 import { paperTypeCode } from './domain/categories';
-import { masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 
 export interface PaperTypeInput {
   code?: string | null;

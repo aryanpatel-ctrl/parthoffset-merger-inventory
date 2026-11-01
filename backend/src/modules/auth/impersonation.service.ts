@@ -5,7 +5,7 @@ import { AccessService } from '../../core/authz/access.service';
 import { ALL, Principal } from '../../core/authz/authz';
 import { shortList, uncoveredGrants } from '../../core/authz/grants';
 import { DomainError } from '../../core/domain-error';
-import { optionalText } from '../masters/domain/fields';
+import { optionalText } from '../../common/fields';
 import { SettingsService } from '../../core/settings/settings.service';
 import { DbService } from '../../db/db.service';
 import { users } from '../../db/schema';

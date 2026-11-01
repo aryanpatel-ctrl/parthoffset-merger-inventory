@@ -8,8 +8,8 @@ import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashb
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
 import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS, ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
 import { QC_OR_RECEIVER } from '../../src/compat/inventory/receiving/compat-grn.controller';
-import { BUYERS, MR_READERS } from '../../src/modules/inventory/mr.controller';
-import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
+import { BUYERS, MR_READERS } from '../../src/modules/inventory/domain/mr-rules';
+import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.service';
 import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from '../../src/modules/masters/domain/production-masters';
 import { OPTION_READ_RIGHTS, PROCESS_OPTION_KINDS } from '../../src/modules/masters/process-options.service';
@@ -121,7 +121,7 @@ const DERIVED: Record<string, string[]> = {
   // Not checks of their own: the right a route's @RequirePermission names (read above; several: any one of them), the
   // rights a report passes for its plant scope (the ones its route names), and comparing two people's grants
   'modules/auth/auth.guard.ts: p': [],
-  'modules/reports/report-scope.ts: r': [],
+  'core/authz/data-scope.ts: r': [],
   'core/authz/grants.ts: t.permission': [],
   // Whether an editor holds the rights they put on a role (the rights given, not a check of a right)
   'modules/users/roles.service.ts: p': [],

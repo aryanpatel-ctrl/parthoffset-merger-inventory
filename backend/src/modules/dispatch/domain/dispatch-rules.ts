@@ -1,5 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
-import { optionalText } from '../../masters/domain/fields';
+import { optionalText } from '../../../common/fields';
 
 /**
  * Dispatch rules (domain: no database), as the current app's Dispatch form and service have them, with the

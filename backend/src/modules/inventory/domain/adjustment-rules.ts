@@ -1,5 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
-import { roundTo } from './movement-types';
+import { roundTo } from '../../../common/numbers';
 
 /**
  * Stock adjustments and stock counts (domain: no database), as the current app (stockAdjustment.service.js,

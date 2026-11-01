@@ -7,11 +7,12 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { ITEM_TYPES } from '../masters/domain/item-types';
-import { roundTo, STOCK_TYPES, stockTypeOf } from '../inventory/domain/movement-types';
-import { localToday } from '../inventory/domain/posting-date';
+import { STOCK_TYPES, stockTypeOf } from '../inventory/domain/movement-types';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { USABLE_KINDS } from '../inventory/reservation.service';
 import { AGING_BUCKETS, AgingBucket, isBucket, ledgerDifferenceOf } from './domain/stock-report-rules';
-import { inScope, ReportScope } from './report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 
 /** The current app's right for its inventory reports (stock aging, stock summary) */
 export const INVENTORY_REPORT_READ = 'inventoryReport_read';
@@ -51,7 +52,7 @@ export class StockReportsService {
   }
 
   /** The movements (alias m) a report counts: the user's plants and the filters asked for */
-  private lotFilters(scope: ReportScope, query: StockReportQuery, alias = 'm'): SQL[] {
+  private lotFilters(scope: DataScope, query: StockReportQuery, alias = 'm'): SQL[] {
     const a = sql.raw(alias);
     const itemIds = idsOf(query.itemId, 'item');
     const locationIds = idsOf(query.storageLocationId ?? query.location, 'storage location');
@@ -95,7 +96,7 @@ export class StockReportsService {
    * a batch a retest blocked) is listed and flagged, kept out of the buckets and totals. Oldest first, then the most
    * valuable. `paging`: the page asked (50 a page), or every lot (the download)
    */
-  async aging(ctx: Ctx, query: StockReportQuery, scope: ReportScope, paging: Paging = parsePaging({ page: query.page, limit: query.limit ?? 50 })) {
+  async aging(ctx: Ctx, query: StockReportQuery, scope: DataScope, paging: Paging = parsePaging({ page: query.page, limit: query.limit ?? 50 })) {
     const asOf = await this.asOfOf(ctx, query.asOf);
     if (query.bucket && !isBucket(query.bucket)) throw new DomainError(`Bucket is one of: ${AGING_BUCKETS.join(', ')}`, 422);
     const bucket = (query.bucket || null) as AgingBucket | null;
@@ -208,7 +209,7 @@ export class StockReportsService {
    * up to then, each movement at the value it was posted at), grouped by item type, storage location, item or lot,
    * the most valuable first
    */
-  async balance(ctx: Ctx, query: StockReportQuery, scope: ReportScope) {
+  async balance(ctx: Ctx, query: StockReportQuery, scope: DataScope) {
     const asOf = await this.asOfOf(ctx, query.asOf);
     const groupBy = (query.groupBy || 'itemType') as GroupBy;
     if (!GROUP_BY.includes(groupBy)) throw new DomainError(`Group by one of: ${GROUP_BY.join(', ')}`, 422);
@@ -279,7 +280,7 @@ export class StockReportsService {
    * The ledger check (the current app's reconcile): every lot whose balance is not what its movements add up to,
    * quantity or value, and a lot with movements but no balance; should always be none
    */
-  async ledgerCheck(ctx: Ctx, scope: ReportScope) {
+  async ledgerCheck(ctx: Ctx, scope: DataScope) {
     const bScope = inScope(scope, sql`company_id`, sql`plant_id`);
     const res = await ctx.tx.execute<{ storage_location_id: string; item_id: string; batch: string; stock_type: string; balance_qty: string | null; ledger_qty: string; balance_value: string | null; ledger_value: string; item_name: string; location_name: string }>(sql`
       with b as (select storage_location_id, item_id, batch, stock_type, quantity, value from stock_balances ${bScope ? sql`where ${bScope}` : sql``}),

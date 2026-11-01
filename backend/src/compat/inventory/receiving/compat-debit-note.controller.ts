@@ -8,7 +8,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DebitNoteService } from '../../../modules/inventory/debit-note.service';
 import { InventoryListsService } from '../../../modules/inventory/inventory-lists.service';
 import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { idIn, pageOf, read, refId, run } from '../shared';

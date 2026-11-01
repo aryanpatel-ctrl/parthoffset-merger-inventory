@@ -6,7 +6,8 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { clients, products, suppliers, tools } from '../../db/schema';
-import { handCode, idOf, masterName, optionalText, statusOf, textOf } from './domain/fields';
+import { handCode } from './domain/fields';
+import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { TOOL_KINDS, ToolKind, toolKindOf, upsOf } from './domain/production-masters';
 import { SuppliersService } from './suppliers.service';
 

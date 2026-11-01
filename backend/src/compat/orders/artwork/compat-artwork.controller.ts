@@ -16,7 +16,7 @@ import { OrderModesService } from '../../../modules/masters/order-modes.service'
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
 import { ProcessOptionsService } from '../../../modules/masters/process-options.service';
 import { ProductsService } from '../../../modules/masters/products.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { SOB } from '../../../modules/sales/order-flow-hooks';
 import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';

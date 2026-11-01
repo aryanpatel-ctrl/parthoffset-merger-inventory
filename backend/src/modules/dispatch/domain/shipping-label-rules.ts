@@ -1,5 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
-import { optionalText } from '../../masters/domain/fields';
+import { optionalText } from '../../../common/fields';
 
 /**
  * Shipping label rules (domain: no database), as the current app's Shipping Label form, controller and PDF have

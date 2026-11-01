@@ -12,8 +12,10 @@ import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { BatchRecord, BatchService } from './batch.service';
 import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
-import { movementTypeOf, roundTo, StockType, stockTypeOf } from './domain/movement-types';
-import { localToday, openPeriodFrom, postingMoment } from './domain/posting-date';
+import { movementTypeOf, StockType, stockTypeOf } from './domain/movement-types';
+import { roundTo } from '../../common/numbers';
+import { openPeriodFrom, postingMoment } from './domain/posting-date';
+import { localToday } from '../../common/local-dates';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
 
 export const MATDOC = 'MATDOC';

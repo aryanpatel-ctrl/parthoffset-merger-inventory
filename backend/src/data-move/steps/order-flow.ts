@@ -3,8 +3,9 @@ import { artworks, jobCards, jobSheetBatches, jobSheetPendingClosures, jobSheetR
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import type { PrintSide } from '../../db/schema/sales';
 import { normaliseGstin } from '../../core/tax/gstin';
-import { checkNvz, checkRevisions, emailOf } from '../../modules/artwork/domain/artwork-rules';
-import { optionalText } from '../../modules/masters/domain/fields';
+import { checkNvz, checkRevisions } from '../../modules/artwork/domain/artwork-rules';
+import { emailOf } from '../../common/fields';
+import { optionalText } from '../../common/fields';
 import { checkRate } from '../../modules/masters/domain/products';
 import { coloursOf, paperSheetsOf, positionsOf, sheetQuantityOf } from '../../modules/production/domain/production-rules';
 import { BOX_STYLES, checkBatches, PROCESS_SIDES, printSideOf } from '../../modules/sales/domain/order-rules';

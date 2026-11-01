@@ -6,7 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, plants, shippingLabels } from '../../db/schema';
-import { idOf, optionalText } from '../masters/domain/fields';
+import { idOf, optionalText } from '../../common/fields';
 import { DispatchService, Scope } from './dispatch.service';
 import { addressLine, checkLabel, LABEL_LAYOUT, labelBoxes, LabelInput, shipperSizeText, weightText } from './domain/shipping-label-rules';
 import { renderShippingLabels } from './shipping-label-pdf';

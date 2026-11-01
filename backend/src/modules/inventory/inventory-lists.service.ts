@@ -10,7 +10,7 @@ import {
   debitNotes, documents, grns, materialRequisitions, plants, purchaseOrders, purchaseReturns, quotationReviews, rfqs, stockAdjustments, stockCounts, storageLocations, suppliers,
 } from '../../db/schema';
 import { ITEM_TYPES } from '../masters/domain/item-types';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
 import { MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
 import { heldByReviewsSql, OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
@@ -100,7 +100,7 @@ export class InventoryListsService {
    * queue's tabs), type, item, job, the requesting department, the urgency (one or several: normal, high, critical),
    * plant
    */
-  async mrs(ctx: Ctx, query: MrListQuery, scope: ReportScope, paging: Paging) {
+  async mrs(ctx: Ctx, query: MrListQuery, scope: DataScope, paging: Paging) {
     const mr = materialRequisitions;
     const { common, statusOf, tabOf, jobNo, rejectedOpen, status } = this.mrConditions(query, scope);
     const where = and(common, tabOf(query.reviewStatus), statusOf(query.status));
@@ -123,7 +123,7 @@ export class InventoryListsService {
    * The MR list's counts: its buttons (the query's review tab kept), and the Review queue's tabs (the query's status
    * kept), each as the list gives it
    */
-  async mrCounts(ctx: Ctx, query: MrListQuery, scope: ReportScope): Promise<MrCounts> {
+  async mrCounts(ctx: Ctx, query: MrListQuery, scope: DataScope): Promise<MrCounts> {
     const mr = materialRequisitions;
     const { common, statusOf, tabOf } = this.mrConditions(query, scope);
     const count = async (where: SQL | undefined, conditions: (SQL | undefined)[]) => (await ctx.tx.select(tabCountColumns(conditions)).from(mr)
@@ -136,7 +136,7 @@ export class InventoryListsService {
   }
 
   /** The MR list's conditions but its status and review tab, and how each status word and review tab reads */
-  private mrConditions(query: MrListQuery, scope: ReportScope) {
+  private mrConditions(query: MrListQuery, scope: DataScope) {
     const mr = materialRequisitions;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
@@ -191,7 +191,7 @@ export class InventoryListsService {
   }
 
   /** RFQs: made on, status (the RFQ list's buttons: awaiting quotes, quotes in …), supplier asked, item, item type, MR, plant */
-  async rfqs(ctx: Ctx, query: RfqListQuery, scope: ReportScope, paging: Paging) {
+  async rfqs(ctx: Ctx, query: RfqListQuery, scope: DataScope, paging: Paging) {
     const r = rfqs;
     const { common, statusOf, status, mrNumbers } = this.rfqConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -213,7 +213,7 @@ export class InventoryListsService {
   }
 
   /** The RFQ list's counts per button, as the list gives each */
-  async rfqCounts(ctx: Ctx, query: RfqListQuery, scope: ReportScope): Promise<TabCounts> {
+  async rfqCounts(ctx: Ctx, query: RfqListQuery, scope: DataScope): Promise<TabCounts> {
     const { common, statusOf } = this.rfqConditions(query, scope);
     const { tabs, views } = LIST_TABS.rfq;
     const [row] = await ctx.tx.select(tabCountColumns([...tabs, ...views].map((t) => statusOf(t)))).from(rfqs).innerJoin(documents, eq(documents.id, rfqs.id)).where(common);
@@ -221,7 +221,7 @@ export class InventoryListsService {
   }
 
   /** The RFQ list's conditions but its status, and how each status word reads */
-  private rfqConditions(query: RfqListQuery, scope: ReportScope) {
+  private rfqConditions(query: RfqListQuery, scope: DataScope) {
     const r = rfqs;
     const q = searchOf(query.q);
     const supplierIds = idsOf(query.supplierId, 'supplier');
@@ -252,7 +252,7 @@ export class InventoryListsService {
   }
 
   /** Quotation reviews (CS): sent on, status (pending review, supplier selected, sent for PO, sent back, cancelled), RFQ, supplier chosen, MR, plant */
-  async reviews(ctx: Ctx, query: ReviewListQuery, scope: ReportScope, paging: Paging) {
+  async reviews(ctx: Ctx, query: ReviewListQuery, scope: DataScope, paging: Paging) {
     const qr = quotationReviews;
     const { common, statusOf, status, chosen, rfqNo, mrNumbers } = this.reviewConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -274,7 +274,7 @@ export class InventoryListsService {
   }
 
   /** The quotation review list's counts per button, as the list gives each */
-  async reviewCounts(ctx: Ctx, query: ReviewListQuery, scope: ReportScope): Promise<TabCounts> {
+  async reviewCounts(ctx: Ctx, query: ReviewListQuery, scope: DataScope): Promise<TabCounts> {
     const { common, statusOf } = this.reviewConditions(query, scope);
     const { tabs, views } = LIST_TABS.quotationReview;
     const [row] = await ctx.tx.select(tabCountColumns([...tabs, ...views].map((t) => statusOf(t)))).from(quotationReviews)
@@ -283,7 +283,7 @@ export class InventoryListsService {
   }
 
   /** The quotation review list's conditions but its status, and how each status word reads */
-  private reviewConditions(query: ReviewListQuery, scope: ReportScope) {
+  private reviewConditions(query: ReviewListQuery, scope: DataScope) {
     const qr = quotationReviews;
     const q = searchOf(query.q);
     const supplierIds = idsOf(query.supplierId, 'supplier');
@@ -310,7 +310,7 @@ export class InventoryListsService {
    * Purchase orders: made on, status (the PO list's buttons: draft, sent, partly received, on hold, overdue, received,
    * cancelled; on hold only under On hold), supplier, item, MR, RFQ, review, how it was made, overdue, on hold, plant
    */
-  async pos(ctx: Ctx, query: PoListQuery, scope: ReportScope, paging: Paging) {
+  async pos(ctx: Ctx, query: PoListQuery, scope: DataScope, paging: Paging) {
     const po = purchaseOrders;
     const { common, statusOf, status, overdue, held, rfqNo, mrNumbers, supplierName } = this.poConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -330,7 +330,7 @@ export class InventoryListsService {
   }
 
   /** The PO list's counts per button (on hold apart, as the list), and overdue across them */
-  async poCounts(ctx: Ctx, query: PoListQuery, scope: ReportScope): Promise<TabCounts> {
+  async poCounts(ctx: Ctx, query: PoListQuery, scope: DataScope): Promise<TabCounts> {
     const po = purchaseOrders;
     const { common, statusOf } = this.poConditions(query, scope);
     const { tabs, views } = LIST_TABS.po;
@@ -340,7 +340,7 @@ export class InventoryListsService {
   }
 
   /** The PO list's conditions but its status, and how each status word reads */
-  private poConditions(query: PoListQuery, scope: ReportScope) {
+  private poConditions(query: PoListQuery, scope: DataScope) {
     const po = purchaseOrders;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
@@ -385,7 +385,7 @@ export class InventoryListsService {
    * QC done / posted, retest, cancelled), inQc (only GRNs sent to QC: the Quality Check list), supplier, PO, item,
    * store location, plant
    */
-  async grns(ctx: Ctx, query: GrnListQuery, scope: ReportScope, paging: Paging) {
+  async grns(ctx: Ctx, query: GrnListQuery, scope: DataScope, paging: Paging) {
     const g = grns;
     const { common, statusOf, status, poNo, retest } = this.grnConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -403,7 +403,7 @@ export class InventoryListsService {
   }
 
   /** The GRN (and Quality Check: inQc=true) list's counts per button, and the retests across them */
-  async grnCounts(ctx: Ctx, query: GrnListQuery, scope: ReportScope): Promise<TabCounts> {
+  async grnCounts(ctx: Ctx, query: GrnListQuery, scope: DataScope): Promise<TabCounts> {
     const g = grns;
     const { common, statusOf } = this.grnConditions(query, scope);
     const { tabs, views } = LIST_TABS.grn;
@@ -413,7 +413,7 @@ export class InventoryListsService {
   }
 
   /** The GRN list's conditions but its status, and how each status word reads */
-  private grnConditions(query: GrnListQuery, scope: ReportScope) {
+  private grnConditions(query: GrnListQuery, scope: DataScope) {
     const g = grns;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
@@ -440,7 +440,7 @@ export class InventoryListsService {
   }
 
   /** Purchase returns: made on, status (not sent, sent, replacement expected, debit note raised, closed), supplier, GRN, PO, item, decision, plant */
-  async returns(ctx: Ctx, query: ReturnListQuery, scope: ReportScope, paging: Paging) {
+  async returns(ctx: Ctx, query: ReturnListQuery, scope: DataScope, paging: Paging) {
     const pr = purchaseReturns;
     const { common, statusOf, grnNo, poNo, dnNo } = this.returnConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -456,7 +456,7 @@ export class InventoryListsService {
   }
 
   /** The purchase return list's counts per button, as the list gives each */
-  async returnCounts(ctx: Ctx, query: ReturnListQuery, scope: ReportScope): Promise<TabCounts> {
+  async returnCounts(ctx: Ctx, query: ReturnListQuery, scope: DataScope): Promise<TabCounts> {
     const pr = purchaseReturns;
     const { common, statusOf } = this.returnConditions(query, scope);
     const { tabs, views } = LIST_TABS.purchaseReturn;
@@ -466,7 +466,7 @@ export class InventoryListsService {
   }
 
   /** The purchase return list's conditions but its status, and how each status word reads */
-  private returnConditions(query: ReturnListQuery, scope: ReportScope) {
+  private returnConditions(query: ReturnListQuery, scope: DataScope) {
     const pr = purchaseReturns;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
@@ -489,7 +489,7 @@ export class InventoryListsService {
   }
 
   /** Debit notes: raised on, status (unsettled, settled), supplier, purchase return, PO, plant */
-  async debitNotes(ctx: Ctx, query: DebitNoteListQuery, scope: ReportScope, paging: Paging) {
+  async debitNotes(ctx: Ctx, query: DebitNoteListQuery, scope: DataScope, paging: Paging) {
     const dn = debitNotes;
     const { common, statusOf, returnNo, poNo, supplierName } = this.debitNoteConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -504,7 +504,7 @@ export class InventoryListsService {
   }
 
   /** The debit note list's counts per button, as the list gives each */
-  async debitNoteCounts(ctx: Ctx, query: DebitNoteListQuery, scope: ReportScope): Promise<TabCounts> {
+  async debitNoteCounts(ctx: Ctx, query: DebitNoteListQuery, scope: DataScope): Promise<TabCounts> {
     const dn = debitNotes;
     const { common, statusOf } = this.debitNoteConditions(query, scope);
     const { tabs, views } = LIST_TABS.debitNote;
@@ -514,7 +514,7 @@ export class InventoryListsService {
   }
 
   /** The debit note list's conditions but its status, and how each status word reads */
-  private debitNoteConditions(query: DebitNoteListQuery, scope: ReportScope) {
+  private debitNoteConditions(query: DebitNoteListQuery, scope: DataScope) {
     const dn = debitNotes;
     const q = searchOf(query.q);
     const returnNo = sql<string>`(select rd.number from documents rd where rd.id = ${dn.returnId})`;
@@ -534,7 +534,7 @@ export class InventoryListsService {
   }
 
   /** Stock adjustments: posting date (the list's Adjustment Date), status, type, reason, item, location, stock count, plant */
-  async adjustments(ctx: Ctx, query: AdjustmentListQuery, scope: ReportScope, paging: Paging) {
+  async adjustments(ctx: Ctx, query: AdjustmentListQuery, scope: DataScope, paging: Paging) {
     const a = stockAdjustments;
     const { common, statusOf, countNo } = this.adjustmentConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -549,7 +549,7 @@ export class InventoryListsService {
   }
 
   /** The stock adjustment list's counts per status, as the list gives each */
-  async adjustmentCounts(ctx: Ctx, query: AdjustmentListQuery, scope: ReportScope): Promise<TabCounts> {
+  async adjustmentCounts(ctx: Ctx, query: AdjustmentListQuery, scope: DataScope): Promise<TabCounts> {
     const a = stockAdjustments;
     const { common, statusOf } = this.adjustmentConditions(query, scope);
     const { tabs, views } = LIST_TABS.stockAdjustment;
@@ -558,7 +558,7 @@ export class InventoryListsService {
   }
 
   /** The stock adjustment list's conditions but its status, and how each status word reads */
-  private adjustmentConditions(query: AdjustmentListQuery, scope: ReportScope) {
+  private adjustmentConditions(query: AdjustmentListQuery, scope: DataScope) {
     const a = stockAdjustments;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
@@ -581,7 +581,7 @@ export class InventoryListsService {
   }
 
   /** Stock counts (the current app's inventory audits): count date, status, type, plant */
-  async counts(ctx: Ctx, query: CountListQuery, scope: ReportScope, paging: Paging) {
+  async counts(ctx: Ctx, query: CountListQuery, scope: DataScope, paging: Paging) {
     const sc = stockCounts;
     const { common, statusOf } = this.countConditions(query, scope);
     const where = and(common, statusOf(query.status));
@@ -597,7 +597,7 @@ export class InventoryListsService {
   }
 
   /** The stock count list's counts per status, as the list gives each */
-  async countCounts(ctx: Ctx, query: CountListQuery, scope: ReportScope): Promise<TabCounts> {
+  async countCounts(ctx: Ctx, query: CountListQuery, scope: DataScope): Promise<TabCounts> {
     const sc = stockCounts;
     const { common, statusOf } = this.countConditions(query, scope);
     const { tabs, views } = LIST_TABS.stockCount;
@@ -606,7 +606,7 @@ export class InventoryListsService {
   }
 
   /** The stock count list's conditions but its status, and how each status word reads */
-  private countConditions(query: CountListQuery, scope: ReportScope) {
+  private countConditions(query: CountListQuery, scope: DataScope) {
     const sc = stockCounts;
     const q = searchOf(query.q);
     const common = and(
@@ -629,7 +629,7 @@ export class InventoryListsService {
    * the job lines in their order. `filters`: the list's own and the common ones (dates: the day the line was sent for
    * RFQ, in the company's time zone)
    */
-  private waiting(query: WaitingListQuery, scope: ReportScope): SQL {
+  private waiting(query: WaitingListQuery, scope: DataScope): SQL {
     const q = searchOf(query.q);
     const supplierIds = idsOf(query.supplierId, 'supplier');
     const jobNo = sql`(select jd.number from documents jd where jd.id = m.job_doc_id)`;
@@ -715,7 +715,7 @@ export class InventoryListsService {
    * history (supplierId: the item bought from or quoted by that supplier before), MR, MR type, job, urgency,
    * department, plant, company, dates (sent for RFQ on), q (MR number, item name or code, specification, job number)
    */
-  async waitingToBuy(ctx: Ctx, query: WaitingListQuery, scope: ReportScope, paging: Paging) {
+  async waitingToBuy(ctx: Ctx, query: WaitingListQuery, scope: DataScope, paging: Paging) {
     const base = this.waiting(query, scope);
     const res = await ctx.tx.execute<Record<string, unknown>>(sql`${base}
       select w.*, p.name as plant_name, dp.name as department_name, (select u.name from users u where u.id = w.requested_by) as requested_by_name,
@@ -754,7 +754,7 @@ export class InventoryListsService {
    * The "Waiting to buy" counts for the same filters (the RFQ page's button and badge): the lines, their MRs and items,
    * those needed before today (overdue), per urgency and per item type
    */
-  async waitingToBuyCounts(ctx: Ctx, query: WaitingListQuery, scope: ReportScope) {
+  async waitingToBuyCounts(ctx: Ctx, query: WaitingListQuery, scope: DataScope) {
     const base = this.waiting(query, scope);
     const [row] = (await ctx.tx.execute<{ lines: number; mrs: number; items: number; overdue: number; critical: number; high: number; normal: number; types: Record<string, number> | null }>(sql`${base}
       select count(*)::int as lines, count(distinct mr_id)::int as mrs, count(distinct item_id)::int as items,

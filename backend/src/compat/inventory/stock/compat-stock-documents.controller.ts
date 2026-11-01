@@ -11,7 +11,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { IssueLineInput, MaterialIssueService } from '../../../modules/inventory/material-issue.service';
 import { MrService } from '../../../modules/inventory/mr.service';
 import { StockTransferService, TransferLineInput } from '../../../modules/inventory/stock-transfer.service';
-import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { dayOf, idIn, L, optionalIdIn, pageOf, people, person, read, refId, run } from '../shared';

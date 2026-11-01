@@ -5,7 +5,7 @@ import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { scopeOfAny } from '../reports/report-scope';
+import { scopeOfAny } from '../../core/authz/data-scope';
 import { IssueInput, IssueListQuery, IssueReturnInput, MaterialIssueService } from './material-issue.service';
 import { StockTransferService, TransferInput, TransferListQuery } from './stock-transfer.service';
 

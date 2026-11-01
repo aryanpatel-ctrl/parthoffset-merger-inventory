@@ -13,13 +13,13 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { documents, items, jobCardIncreases, jobCards, jobCardStockChecks, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
-import { roundTo } from '../inventory/domain/movement-types';
+import { roundTo } from '../../common/numbers';
 import { MrJobCancelled, MrJobCheck } from '../inventory/mr-job-hooks';
 import { MrService } from '../inventory/mr.service';
 import { ReservationService } from '../inventory/reservation.service';
-import { idOf, optionalText } from '../masters/domain/fields';
+import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
@@ -545,7 +545,7 @@ export class JobCardService {
    * The Job Cards: searched, and filtered as the current app's Job Card Scheduling report (the days they were made on,
    * status: open / complete / cancelled, the report's pending, completed and deleted too), by paper, plant or Job Sheet
    */
-  async list(ctx: Ctx, query: JobCardListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: JobCardListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(query)) {
     const { common, sheetNumber } = this.listConditions(query, scope);
     const where = and(common, oneOf(documents.status, statusesOf(query.status, JOB_CARD_STATUS_ALIASES)));
     const rows = await ctx.tx.select({
@@ -563,14 +563,14 @@ export class JobCardService {
   }
 
   /** The list's counts per status (GET /admin/job-cards/counts): the same query but its status */
-  async counts(ctx: Ctx, query: JobCardListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+  async counts(ctx: Ctx, query: JobCardListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
       .where(this.listConditions(query, scope).common).groupBy(documents.status);
     return statusCountsOf(rows, JOB_CARD_TABS);
   }
 
   /** The list's conditions but its status */
-  private listConditions(query: JobCardListQuery, scope: ReportScope) {
+  private listConditions(query: JobCardListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sheetNumber = sql`(select number from documents sd where sd.id = ${jobCards.sheetId})`;
     const categoryIds = idsOf(query.categoryId, 'category');

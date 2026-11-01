@@ -1,8 +1,8 @@
 import { DomainError } from '../../../core/domain-error';
 import { assertGstRate } from '../../../core/tax/gst-rates';
 import { landedLines } from './landed-cost';
-import { roundTo } from './movement-types';
-import { endOfLocalDay } from './posting-date';
+import { roundTo } from '../../../common/numbers';
+import { endOfLocalDay } from '../../../common/local-dates';
 
 /**
  * Supplier quotes (domain: no database), as the current app's quotation link and comparison have them: one link per

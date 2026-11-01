@@ -7,8 +7,8 @@ import { Ctx } from '../../db/db.service';
 import { companies, itemReorderRules, items, plants } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { roundTo } from './domain/movement-types';
-import { localToday } from './domain/posting-date';
+import { roundTo } from '../../common/numbers';
+import { localToday } from '../../common/local-dates';
 import { addDays } from './domain/quote-rules';
 import { checkRuleValues, isLow, lowStockOrder, MAX_REORDER_QUANTITY, severityOf, suggestedQty } from './domain/reorder-rules';
 import { MrService } from './mr.service';
@@ -18,6 +18,13 @@ export const REORDER_RULE = 'ITEM_REORDER';
 /** Reading reorder levels and the low-stock list: the stock right; changing a level: its update right (the current app's inventoryStock_*) */
 export const STOCK_READ = 'stock_read';
 export const STOCK_UPDATE = 'stock_update';
+
+/**
+ * Who may see one item's projected stock: the stock readers and whoever raises, reads or reviews MRs (the MR form's
+ * hint), as the current app's GET /inventory/reorder/projected (inventoryStock_read is our stock_read). Any one of
+ * them on the route; for the company asked about in the controller
+ */
+export const PROJECTED_READERS = [STOCK_READ, 'materialRequisition_read', 'materialRequisition_create', 'materialRequisition_approve'];
 
 export interface ReorderRuleInput { companyId?: string; itemId?: string; reorderLevel?: number; reorderQty?: number; leadTimeDays?: number }
 /** departmentId: the requesting department of the MR (the current app raises them for its Store department) */

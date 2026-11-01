@@ -14,11 +14,12 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, products, tenants, users } from '../../db/schema';
-import { idOf, optionalText } from '../masters/domain/fields';
+import { idOf, optionalText } from '../../common/fields';
 import { ClientsService } from '../masters/clients.service';
-import { inScope, ReportScope } from '../reports/report-scope';
+import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
-import { checkDesign, checkNvz, checkReminder, checkRevisions, emailOf, hasDesign, MAX_REMINDERS, nextVersion, recipientsOf, TokenKind } from './domain/artwork-rules';
+import { checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, nextVersion, recipientsOf, TokenKind } from './domain/artwork-rules';
+import { emailOf } from '../../common/fields';
 import { linkPathOf, newSecret } from './domain/tokens';
 
 export const AW = 'AW';
@@ -394,7 +395,7 @@ export class ArtworkService {
    * pending / approval_pending / approved / correction_required / rejected / cancelled, the report's need_correction
    * and deleted too), by client, product, SOB, order or plant
    */
-  async list(ctx: Ctx, query: ArtworkListQuery, scope: ReportScope = 'all', paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, query: ArtworkListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(query)) {
     const { common, sobNo, orderNo } = this.listConditions(query, scope);
     const where = and(common, oneOf(documents.status, statusesOf(query.status, ARTWORK_STATUS_ALIASES)));
     const rows = await ctx.tx.select({
@@ -412,7 +413,7 @@ export class ArtworkService {
   }
 
   /** The list's counts per status (GET /admin/art-work/counts): the same query but its status */
-  async counts(ctx: Ctx, query: ArtworkListQuery, scope: ReportScope = 'all'): Promise<TabCounts> {
+  async counts(ctx: Ctx, query: ArtworkListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
       .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(this.listConditions(query, scope).common).groupBy(documents.status);
@@ -420,7 +421,7 @@ export class ArtworkService {
   }
 
   /** The list's conditions but its status */
-  private listConditions(query: ArtworkListQuery, scope: ReportScope) {
+  private listConditions(query: ArtworkListQuery, scope: DataScope) {
     const q = typeof query.q === 'string' ? query.q.trim() : '';
     const sobNo = sql`(select number from documents sd where sd.id = ${artworks.sobId})`;
     const orderNo = sql`(select number from documents od where od.id = ${artworks.orderId})`;

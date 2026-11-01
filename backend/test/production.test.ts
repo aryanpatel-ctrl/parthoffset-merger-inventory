@@ -25,7 +25,7 @@ import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { MrInput, MrService } from '../src/modules/inventory/mr.service';
 import { StockLedgerService } from '../src/modules/inventory/stock-ledger.service';
-import { localToday } from '../src/modules/inventory/domain/posting-date';
+import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
