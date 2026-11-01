@@ -1,6 +1,6 @@
 import { Doc } from './core';
 import type { Check, CheckCtx } from './reconcile';
-import { mapRights } from './rights';
+import { mapRights, PICK_RIGHTS } from './rights';
 import { itemIndex } from './steps/items-suppliers';
 import { LOCATION_KIND } from './steps/org-people';
 
@@ -57,7 +57,7 @@ export const MASTER_CHECKS: Check[] = [
         const had = mapRights(d.permissions ?? []).rights;
         const missing = had.filter((x) => !(r.permissions as string[]).includes(x));
         if (missing.length) c.diff(`Role ${d.roleName}: rights`, had, r.permissions);
-        for (const x of ['user_pick', 'item_pick', 'supplier_pick', 'dispatch_read', 'shippingLabel_read']) if (!(r.permissions as string[]).includes(x)) c.diff(`Role ${d.roleName}: ${x} (owner's rule)`, 'given', 'missing');
+        for (const x of [...PICK_RIGHTS, 'dispatch_read', 'shippingLabel_read']) if (!(r.permissions as string[]).includes(x)) c.diff(`Role ${d.roleName}: ${x} (owner's rule)`, 'given', 'missing');
       }
     },
   },

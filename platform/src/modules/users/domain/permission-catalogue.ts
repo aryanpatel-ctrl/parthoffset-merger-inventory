@@ -27,6 +27,13 @@ const kindRights = (module: string, right: string, label: string, actions: Actio
   .map((a) => ({ key: `${right}_${a}`, module, label: `${VERB[a]} ${label}` }));
 const own = (module: string, base: string, label: string): RightDef => ({ key: `${base}_own`, module, label, base });
 
+/** The masters with a pick right (their platform right and what they are): MASTER_PICK_RIGHTS */
+export const MASTER_PICK_RIGHTS: readonly [string, string][] = [
+  ['paperType', 'paper types'], ['category', 'categories'], ['orderMode', 'order modes'], ['client', 'clients'], ['product', 'products'], ['machine', 'machines'],
+  ...Object.entries(PROCESS_OPTION_KINDS).map(([kind, label]): [string, string] => [kind, `${label.toLowerCase()}s`]),
+  ...Object.values(TOOL_KINDS).map((k): [string, string] => [k.right, `${k.label.toLowerCase()}s`]),
+];
+
 export const RIGHTS: RightDef[] = [
   ...rights('Administration', [
     ['org_manage', 'Manage companies, plants and storage locations'],
@@ -64,6 +71,9 @@ export const RIGHTS: RightDef[] = [
   ]),
   ...Object.entries(PROCESS_OPTION_KINDS).flatMap(([kind, label]) => kindRights('Masters', kind, `${label.toLowerCase()}s`, ['read', 'create', 'update'])),
   ...Object.values(TOOL_KINDS).flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),
+  // The masters the screens' app shell loads for everyone signed in (lead decision 2026-11-01, as item_pick and
+  // supplier_pick): every role holds them; they give the active rows' names and codes only, the records still need _read
+  ...MASTER_PICK_RIGHTS.map(([right, label]): RightDef => ({ key: `${right}_pick`, module: 'Masters', label: `Pick ${label} in forms: the names of active ones` })),
   ...rights('Sales', [
     ['orderreceivedreport_read', 'See orders received'], ['orderreceivedreport_create', 'Take orders'],
     // Edit and complete orders, and reopen one fully dispatched ("Reopen for dispatch", owner decision 2026-10-31)
