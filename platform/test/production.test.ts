@@ -12,6 +12,7 @@ import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { legacyId } from '../src/compat/compat-ids';
 import { AccessService } from '../src/core/authz/access.service';
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
@@ -453,6 +454,33 @@ describe('Job Cards', () => {
     await inT((ctx) => mrs().cancel(ctx, increaseMr.id, 'client went back to 10000'));
     const back = await inT((ctx) => cards().get(ctx, card.id));
     expect([back.sheetQuantity, back.paperSheets, back.rows[0].orderQuantity, back.increases.map((i) => [i.fromQty, i.toQty, i.undoneAt !== null])]).toEqual([2500, 1300, 10000, [[10000, 16000, true]]]);
+  });
+
+  test('the SOB page\'s Order Increase panel (the current screens): where the SOB stands, Create supplementary MR, Undo the increase', async () => {
+    const a = await order();
+    const { card } = await cardFor(a);
+    const { mr: main } = await inT(async (ctx) => cards().raiseMr(ctx, await who('admin'), card.id, {}));
+    const P = `/compat/admin/inventory/material-requisition/order-increase/${legacyId(a.sob.id)}`;
+    const as = { Authorization: `Bearer ${t.users.admin.token}` };
+    // The main MR still a draft, the order unchanged: nothing to do
+    expect((await http().get(P).set(as)).body.data).toMatchObject({ applies: false, canCreate: false, reason: 'The Job Card already has this quantity.' });
+    await inT((ctx) => mrs().submit(ctx, main.id));
+    await inT((ctx) => flow().updateQuantity(ctx, a.sob.id, { quantity: 16000, reason: 'client increased the order' }));
+    const st = (await http().get(P).set(as)).body.data;
+    // 6,000 more at 4 UPS → +1,500 sheets; (4,000 + 100) ÷ 2 − (2,500 + 100) ÷ 2 = 750 paper sheets more
+    expect(st).toMatchObject({ applies: true, mode: 'increase', canCreate: true, from: 10000, to: 16000, extra: 6000, ups: 4, extraJobSheets: 1500, extraSheets: 750, jobCard: { jobCardNo: card.number }, mainMr: { requisitionNo: main.number } });
+    // A page out of date is refused; the one shown is applied
+    expect((await http().post(P).set(as).send({ expected: { mode: 'increase', to: 12000, extraSheets: 750 } })).body.message).toMatch(/changed while this page was open/);
+    const made = await http().post(P).set(as).send({ expected: { mode: 'increase', to: 16000, extraSheets: 750 } });
+    expect([made.status, made.body.message]).toEqual([201, expect.stringMatching(new RegExp(`^${card.number} now has 16,000 \\(was 10,000\\); MR-\\d{4}-\\d{4} asks for 750 more sheets\\. Check it and submit it for approval\\.$`))]);
+    expect((await http().get(P).set(as)).body.data).toMatchObject({ applies: false, reason: 'The Job Card already has this quantity.' });
+    // The order back down: undo the increase (its MR not bought yet), the card back to 10,000
+    await inT((ctx) => flow().updateQuantity(ctx, a.sob.id, { quantity: 10000, reason: 'client reduced it again' }));
+    expect((await http().get(P).set(as)).body.data).toMatchObject({ applies: true, mode: 'undo', canUndo: true, from: 16000, to: 10000, undoMr: { sheets: 750 } });
+    const undone = await http().post(`${P}/undo`).set(as).send({});
+    expect([undone.status, undone.body.message]).toEqual([200, expect.stringMatching(new RegExp(`^MR-\\d{4}-\\d{4} is cancelled; ${card.number} is back to 10,000 \\(was 16,000\\)\\.$`))]);
+    const back = await inT((ctx) => cards().get(ctx, card.id));
+    expect([back.sheetQuantity, back.paperSheets, back.rows[0].orderQuantity]).toEqual([2500, 1300, 10000]);
   });
 });
 
