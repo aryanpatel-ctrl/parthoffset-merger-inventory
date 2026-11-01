@@ -1,0 +1,284 @@
+/**
+ * The compatibility layer's masters (src/compat/inventory/masters), over HTTP under /compat/admin: the current app's
+ * /supplier, /vendor, /paper and /ink-and-chemical routes (main:backend/modules/master) on the platform's supplier master
+ * and item master, in the current app's shapes, words and codes, as the journey specs and inventory forms call them
+ * (POST /supplier, PUT /supplier/:id, the dropdowns, by-item-types, the lists MasterDataContext preloads).
+ */
+import type { INestApplication } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { NO_PERMISSION } from '../src/compat/compat-http';
+import { legacyId } from '../src/compat/compat-ids';
+import { DbService } from '../src/db/db.service';
+import { users as usersTable } from '../src/db/schema';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { RolesService } from '../src/modules/users/roles.service';
+import { UsersService } from '../src/modules/users/users.service';
+import { startApp } from './helpers';
+
+let app: INestApplication;
+let http: Awaited<ReturnType<typeof startApp>>['http'];
+let admin: string;
+let adminUser: { id: string; name: string };
+const L = (uuid: string) => legacyId(uuid) as string;
+const HEX24 = /^[0-9a-f]{24}$/;
+
+const as = (token: string) => ({
+  get: (path: string) => http().get(`/compat/admin${path}`).set('Authorization', `Bearer ${token}`),
+  post: (path: string, body: object = {}) => http().post(`/compat/admin${path}`).set('Authorization', `Bearer ${token}`).send(body),
+  put: (path: string, body: object = {}) => http().put(`/compat/admin${path}`).set('Authorization', `Bearer ${token}`).send(body),
+});
+
+/** A user holding only these platform rights, in a role of its own (as the browser-test server's /create-user) */
+const userWith = async (name: string, permissions: string[]) => {
+  const db = app.get(DbService);
+  const auth = app.get(AuthService);
+  const who = await auth.principal(admin);
+  const made = await db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
+    const role = await app.get(RolesService).create(ctx, who, { name: `Role of ${name}`, permissions });
+    const slug = name.toLowerCase().replace(/[^a-z]+/g, '');
+    return app.get(UsersService).create(ctx, who, { name, userName: slug, email: `patelaryan2707+s2-masters-${slug}@gmail.com`, roles: [{ roleId: role.id }] });
+  });
+  return db.forTenant(who.tenantId, async (tx) => {
+    const [u] = await tx.select({ id: usersTable.id, tokenVersion: usersTable.tokenVersion }).from(usersTable).where(eq(usersTable.id, made.id)).limit(1);
+    return (await auth.openSession(tx, who.tenantId, u)).accessToken;
+  });
+};
+
+beforeAll(async () => {
+  ({ app, http } = await startApp());
+  const reset = (await http().post('/__test/reset')).body;
+  admin = reset.token;
+  adminUser = reset.user;
+});
+
+afterAll(async () => {
+  await app.close();
+});
+
+describe('suppliers', () => {
+  const ids: Record<string, string> = {};
+
+  test('POST /supplier as the journey specs send it: 201, the current Supplier document', async () => {
+    const res = await as(admin).post('/supplier', { supplierName: 'Undo Traders', itemTypes: ['other'], state: { name: 'Gujarat' }, gstRegistrationType: 'unregistered', status: 1 });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ status: true, message: 'Supplier created successfully' });
+    expect(res.body.data).toMatchObject({
+      supplierCode: 'SUP0001', supplierName: 'Undo Traders', itemTypes: ['other'], gstRegistrationType: 'unregistered', gstNo: null, status: 1,
+      country: { name: 'India', iso2: 'IN' }, state: { name: 'Gujarat', iso2: 'GJ' }, createdBy: { _id: L(adminUser.id), name: adminUser.name },
+    });
+    expect(res.body.data._id).toMatch(HEX24);
+    ids.undo = res.body.data._id;
+  });
+
+  test('a GSTIN with a wrong check character is refused (400, the platform\'s words); a valid one gives PAN and state code', async () => {
+    // The journey specs' 24AAACA1234A1Z5 / 27AAACB1234B1Z5 / 24AAACO1234O1Z5 end with a wrong check character (Q / H / J)
+    const bad = await as(admin).post('/supplier', { supplierName: 'Alpha Paper House', itemTypes: ['paper'], state: { name: 'Gujarat' }, gstRegistrationType: 'registered', gstNo: '24AAACA1234A1Z5', status: 1 });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ status: false, message: 'GSTIN 24AAACA1234A1Z5 has a wrong check character: check it for a typing mistake', errorCode: 'ERR_2001' });
+    const good = await as(admin).post('/supplier', { supplierName: 'Alpha Paper House', itemTypes: ['paper'], state: { name: 'Gujarat' }, gstRegistrationType: 'registered', gstNo: '24AAACA1234A1ZQ', status: 1 });
+    expect(good.status).toBe(201);
+    expect(good.body.data).toMatchObject({ supplierCode: 'SUP0002', gstNo: '24AAACA1234A1ZQ', pan: 'AAACA1234A', stateCode: '24' });
+    ids.alpha = good.body.data._id;
+    const twice = await as(admin).post('/supplier', { supplierName: 'Alpha Again', gstRegistrationType: 'registered', gstNo: '24AAACA1234A1ZQ' });
+    expect(twice.status).toBe(409);
+    expect(twice.body.message).toBe('GSTIN 24AAACA1234A1ZQ is already supplier SUP0002 (Alpha Paper House): edit that one instead');
+  });
+
+  test('PUT /supplier/:id with one field (the rename of the point-in-time specs) changes that field only', async () => {
+    const res = await as(admin).put(`/supplier/${ids.alpha}`, { supplierName: 'Alpha Paper House Pvt Ltd' });
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe('Supplier updated successfully');
+    expect(res.body.data).toMatchObject({ _id: ids.alpha, supplierName: 'Alpha Paper House Pvt Ltd', gstNo: '24AAACA1234A1ZQ', state: { name: 'Gujarat', iso2: 'GJ' }, itemTypes: ['paper'] });
+  });
+
+  test('the form\'s whole body back (location objects, contact fields, WhatsApp consent) saves; GET /:id answers it', async () => {
+    const loaded = (await as(admin).get(`/supplier/${ids.undo}`)).body;
+    expect(loaded.message).toBe('Supplier fetched successfully');
+    const res = await as(admin).put(`/supplier/${ids.undo}`, {
+      ...loaded.data, mailingName: 'Undo Traders LLP', phoneNo: '9876543210', officeAddress: 'GIDC, Vatva', city: { id: 'Ahmedabad', name: 'Ahmedabad' }, pincode: '382445',
+      concernPersonName: 'Ravi', concernPersonPhoneNo: '9876500000', email: 'patelaryan2707+s2-undo@gmail.com', whatsappNumber: '+91 98765 43210', whatsappConsent: { given: true },
+      editReasons: 'details from the supplier',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({
+      mailingName: 'Undo Traders LLP', phoneNo: '9876543210', officeAddress: 'GIDC, Vatva', address: 'GIDC, Vatva', city: { id: 'Ahmedabad', name: 'Ahmedabad' }, pincode: '382445',
+      concernPersonName: 'Ravi', concernPersonPhoneNo: '9876500000', email: 'patelaryan2707+s2-undo@gmail.com', whatsappConsent: { given: true }, status: 1,
+    });
+    expect((await as(admin).get('/supplier/ffffffffffffffffffffffff')).body).toEqual({ status: false, message: 'Supplier not found', errorCode: 'ERR_3001' });
+  });
+
+  test('dropdown: active rows as a plain array by name; ?search word by word, ?ids, ?status=all; Cancel and Revoke from the lists', async () => {
+    ids.beta = (await as(admin).post('/supplier', { supplierName: 'Beta Inks', itemTypes: ['ink'], gstRegistrationType: 'unregistered' })).body.data._id;
+    const names = (res: { body: { data: { supplierName: string }[] } }) => res.body.data.map((s) => s.supplierName);
+    const all = await as(admin).get('/supplier/dropdown');
+    expect(all.body.message).toBe('Suppliers fetched for dropdown');
+    expect(names(all)).toEqual(['Alpha Paper House Pvt Ltd', 'Beta Inks', 'Undo Traders']);
+    expect(names(await as(admin).get('/supplier/dropdown?search=house%20alpha&limit=20'))).toEqual(['Alpha Paper House Pvt Ltd']);
+    expect(names(await as(admin).get('/supplier/dropdown?search=s2-undo&limit=20'))).toEqual(['Undo Traders']);
+    expect(names(await as(admin).get(`/supplier/dropdown?ids=${ids.undo},${ids.beta}&limit=2`))).toEqual(['Undo Traders', 'Beta Inks']);
+
+    const cancel = await as(admin).put(`/supplier/${ids.beta}`, { status: 3, editReasons: 'duplicate', cancelReason: 'duplicate' });
+    expect(cancel.body.data.status).toBe(0);
+    expect(names(await as(admin).get('/supplier/dropdown'))).toEqual(['Alpha Paper House Pvt Ltd', 'Undo Traders']);
+    expect(names(await as(admin).get('/supplier/dropdown?status=all'))).toEqual(['Alpha Paper House Pvt Ltd', 'Beta Inks', 'Undo Traders']);
+    const deleted = (await as(admin).get('/supplier/?page=1&limit=10&status=deleted&sort=-updatedAt')).body.data;
+    expect(deleted.data.map((s: { supplierName: string }) => s.supplierName)).toEqual(['Beta Inks']);
+    expect((await as(admin).put(`/supplier/${ids.beta}`, { status: 1, isRevoked: true })).body.data.status).toBe(1);
+  });
+
+  test('by-item-types: the suppliers of any of the types, by name, as a plain array', async () => {
+    const res = await as(admin).get('/supplier/by-item-types?itemTypes=paper,ink&status=1');
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe('Suppliers fetched by item types');
+    expect(res.body.data.map((s: { supplierName: string; itemTypes: string[] }) => [s.supplierName, s.itemTypes])).toEqual([['Alpha Paper House Pvt Ltd', ['paper']], ['Beta Inks', ['ink']]]);
+    expect(res.body.data[0]).toMatchObject({ _id: ids.alpha, gstNo: '24AAACA1234A1ZQ', gstRegistrationType: 'registered', state: { name: 'Gujarat' } });
+  });
+
+  test('the list MasterDataContext preloads (?status=1&limit=1000) and the list page\'s query', async () => {
+    const res = await as(admin).get('/supplier?status=1&limit=1000');
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe('Suppliers fetched successfully');
+    expect(res.body.data.pagination).toEqual({ total: 3, page: 1, limit: 1000, totalPages: 1, hasNextPage: false, hasPrevPage: false });
+    const page = (await as(admin).get('/supplier/?page=1&limit=10&search=alpha&searchFields=supplierName,email&sort=-updatedAt&status=all')).body.data;
+    expect(page.data.map((s: { _id: string }) => s._id)).toEqual([ids.alpha]);
+  });
+
+  test('next-code and check-duplicates (same GSTIN blocks, unless it is the supplier being edited; a similar name warns)', async () => {
+    expect((await as(admin).get('/supplier/next-code')).body).toEqual({ status: true, message: 'Next supplier ID generated successfully', data: { supplierCode: 'SUP0004' } });
+    const dup = await as(admin).post('/supplier/check-duplicates', { gstNo: '24aaaca1234a1zq', supplierName: 'Alpha Paper House Ltd.' });
+    expect(dup.status).toBe(200);
+    expect(dup.body.message).toBe('Duplicate check');
+    expect(dup.body.data.blocking).toEqual([{ field: 'gstNo', reason: 'Same GST No (24AAACA1234A1ZQ)', supplier: { _id: ids.alpha, supplierName: 'Alpha Paper House Pvt Ltd', supplierCode: 'SUP0002' } }]);
+    const own = (await as(admin).post('/supplier/check-duplicates', { excludeId: ids.alpha, gstNo: '24AAACA1234A1ZQ' })).body.data;
+    expect(own).toEqual({ blocking: [], warnings: [] });
+    const similar = (await as(admin).post('/supplier/check-duplicates', { supplierName: 'Undo Traders Pvt. Ltd.' })).body.data;
+    expect(similar.warnings.map((w: { reason: string; supplier: { _id: string } }) => [w.reason, w.supplier._id])).toEqual([['very similar name', ids.undo]]);
+  });
+});
+
+describe('vendors (suppliers with the role tooling)', () => {
+  test('POST /vendor makes a tooling supplier; /vendor lists only those, /supplier lists leave them out; PUT and next-code', async () => {
+    const res = await as(admin).post('/vendor', { vendorName: 'Ajanta Plates', phoneNo: '9876543211', email: 'patelaryan2707+s2-ajanta@gmail.com', officeAddress: 'Naroda', status: 1 });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ status: true, message: 'Vendor created successfully' });
+    expect(res.body.data).toMatchObject({ vendorCode: 'SUP0004', vendorName: 'Ajanta Plates', roles: ['tooling'], gstRegistrationType: 'unregistered', machineId: null, officeAddress: 'Naroda' });
+    const vendor = res.body.data._id;
+    const list = (await as(admin).get('/vendor?status=1&limit=1000')).body;
+    expect(list.message).toBe('Vendors fetched successfully');
+    expect(list.data.data.map((v: { vendorName: string }) => v.vendorName)).toEqual(['Ajanta Plates']);
+    expect((await as(admin).get('/vendor/dropdown')).body.data.map((v: { _id: string }) => v._id)).toEqual([vendor]);
+    expect((await as(admin).get('/supplier/dropdown?status=all')).body.data.map((s: { _id: string }) => s._id)).not.toContain(vendor);
+    const edit = await as(admin).put(`/vendor/${vendor}`, { vendorName: 'Ajanta Plates Pvt Ltd', gstNo: '27AAACB1234B1ZH', state: { name: 'Maharashtra', iso2: 'MH' } });
+    expect(edit.body.data).toMatchObject({ vendorName: 'Ajanta Plates Pvt Ltd', gstNo: '27AAACB1234B1ZH', gstRegistrationType: 'registered', state: { name: 'Maharashtra', iso2: 'MH' } });
+    expect((await as(admin).get(`/vendor/${vendor}`)).body.message).toBe('Vendor fetched successfully');
+    expect((await as(admin).get('/vendor/next-code')).body.data).toEqual({ vendorCode: 'SUP0005' });
+  });
+});
+
+describe('paper and ink & chemical (the item master)', () => {
+  let paper: string;
+  let ink: string;
+
+  test('POST /paper as the paper form sends it: an item of type paper named from its details, with its purchase units', async () => {
+    const res = await as(admin).post('/paper', {
+      quality: 'Art Card', gsm: 300, mill: 'ITC', finish: 'Gloss', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36.00 (914.40 mm)', isStandardPaper: 'Yes', hsnCode: '4810',
+      purchaseRate: '8', purchaseRateUom: 'Sheets', reOrderQty: '1000', minimumStockLevel: '500', productGroupName: 'Board', purchaseUoms: [], status: '1',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.message).toBe('Paper created successfully');
+    expect(res.body.data).toMatchObject({
+      code: 'PAP00001', name: 'Art Card - 300 GSM - ITC', quality: 'Art Card', gsm: 300, mill: 'ITC', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36.00 (914.40 mm)',
+      isStandardPaper: 'Yes', stockUom: 'Sheets', purchaseRate: 8, purchaseRateUom: 'Sheets', reOrderQty: 1000, minimumStockLevel: 500, productGroupName: null, status: 1,
+    });
+    expect(res.body.data.purchaseUoms.map((u: { uom: string }) => u.uom)).toEqual(['Kg', 'Ream']);
+    paper = res.body.data._id;
+    const missing = await as(admin).post('/paper', { quality: 'Maplitho' });
+    expect(missing.status).toBe(400);
+    expect(missing.body.message).toMatch(/^Paper details: gsm/);
+  });
+
+  test('paper dropdown: all, word by word (quality, GSM, size), ?ids; the list and :id; PUT keeps the details not sent', async () => {
+    const dropdown = (q: string) => as(admin).get(`/paper/dropdown${q}`).then((r) => r.body.data.map((p: { _id: string }) => p._id));
+    expect((await as(admin).get('/paper/dropdown')).body.message).toBe('Papers fetched for dropdown');
+    expect(await dropdown('')).toEqual([paper]);
+    expect(await dropdown('?search=art%20300%20gsm&limit=20')).toEqual([paper]);
+    expect(await dropdown('?search=23x36&limit=20')).toEqual([paper]);
+    expect(await dropdown('?search=maplitho&limit=20')).toEqual([]);
+    expect(await dropdown(`?ids=${paper}&limit=1`)).toEqual([paper]);
+    const list = (await as(admin).get('/paper?status=1&limit=1000')).body;
+    expect(list.message).toBe('Papers fetched successfully');
+    expect(list.data.data.map((p: { _id: string }) => p._id)).toEqual([paper]);
+    expect((await as(admin).get(`/paper/${paper}`)).body.data).toMatchObject({ _id: paper, mill: 'ITC' });
+
+    const edit = await as(admin).put(`/paper/${paper}`, { mill: 'JK', editReasons: 'mill changed' });
+    expect(edit.body.message).toBe('Paper updated successfully');
+    expect(edit.body.data).toMatchObject({ name: 'Art Card - 300 GSM - JK', quality: 'Art Card', gsm: 300, finish: 'Gloss', mill: 'JK', isStandardPaper: 'Yes' });
+    expect((await as(admin).put(`/paper/${paper}`, { status: 3, cancelReason: 'mill stopped it' })).body.data.status).toBe(0);
+    expect(await dropdown('')).toEqual([]);
+    expect(await dropdown('?status=all')).toEqual([paper]);
+    expect((await as(admin).get(`/ink-and-chemical/${paper}`)).body).toEqual({ status: false, message: 'InkAndChemical not found', errorCode: 'ERR_3001' });
+  });
+
+  test('ink & chemical: create with its item code, the list MasterDataContext preloads (limit 20000), the dropdown search', async () => {
+    const res = await as(admin).post('/ink-and-chemical', {
+      materialName: 'Process Cyan', itemCode: 'INK001', materialQuality: 'Premium', packing: '1 Kg tin', unitSymbol: 'Kg', supplierName: ids0(), purchaseRate: '450',
+      purchaseUnit: 'Kg', estimatedRate: '440', reOrderQuantity: '5', minimumStockLevel: '2', productGroupName: 'Inks', status: '1',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.message).toBe('Ink and chemical created successfully');
+    expect(res.body.data).toMatchObject({ materialName: 'Process Cyan', itemCode: 'INK001', materialQuality: 'Premium', unitSymbol: 'Kg', stockUom: 'Kg', purchaseRate: 450, reOrderQuantity: 5, supplierName: null });
+    ink = res.body.data._id;
+    const list = (await as(admin).get('/ink-and-chemical?status=1&limit=20000')).body.data;
+    expect(list.pagination).toMatchObject({ total: 1, limit: 20000 });
+    expect((await as(admin).get('/ink-and-chemical/dropdown?search=cyan%20premium&limit=20')).body.data.map((i: { _id: string }) => i._id)).toEqual([ink]);
+    expect((await as(admin).get('/ink-and-chemical/?filter=' + encodeURIComponent(JSON.stringify({ _id: { $in: [ink] } })) + '&status=all')).body.data.data.map((i: { _id: string }) => i._id)).toEqual([ink]);
+    const edit = await as(admin).put(`/ink-and-chemical/${ink}`, { density: '1.2', itemCode: 'INK001' });
+    expect(edit.body.data).toMatchObject({ density: '1.2', materialQuality: 'Premium', itemCode: 'INK001' });
+    expect((await as(admin).put(`/ink-and-chemical/${ink}`, { itemCode: 'INK002' })).body).toEqual({ status: false, message: 'An item\'s code can\'t change', errorCode: 'ERR_2001' });
+  });
+});
+
+/** A supplier id the ink form sends (not kept on the platform's item) */
+const ids0 = () => 'ffffffffffffffffffffffff';
+
+describe('rights: the platform route\'s (the current app let any signed-in user read the lists and dropdowns)', () => {
+  test('without supplier_read / item_read the lists and dropdowns are refused (403); with them they answer', async () => {
+    const requester = await userWith('Ravi Requester', ['materialRequisition_read']);
+    for (const path of ['/supplier?status=1&limit=1000', '/supplier/dropdown', '/vendor?status=1&limit=1000', '/paper/dropdown', '/ink-and-chemical?status=1&limit=20000']) {
+      const res = await as(requester).get(path);
+      expect([path, res.status, res.body.message]).toEqual([path, 403, NO_PERMISSION]);
+    }
+    const buyer = await userWith('Bina Buyer', ['supplier_read', 'item_read']);
+    expect((await as(buyer).get('/supplier/by-item-types?itemTypes=paper&status=1')).status).toBe(200);
+    expect((await as(buyer).get('/paper/dropdown?search=art')).status).toBe(200);
+    expect((await as(buyer).post('/supplier', { supplierName: 'Not Allowed', gstRegistrationType: 'unregistered' })).status).toBe(403);
+    expect((await as(buyer).get('/supplier/next-code')).status).toBe(403);
+  });
+
+  test('the pickers with item_pick / supplier_pick (every role, lead decision 2026-10-31): names and codes only; the full rows with the read right', async () => {
+    await as(admin).post('/ink-and-chemical', { materialName: 'Pick Varnish', unitSymbol: 'Kg', materialQuality: 'Gloss' });
+    await as(admin).post('/supplier', { supplierName: 'Pick Traders', itemTypes: ['ink'], state: { name: 'Gujarat' }, gstRegistrationType: 'unregistered', status: 1 });
+    const picker = await userWith('Pia Picker', ['materialRequisition_create', 'item_pick', 'supplier_pick']);
+    const ink = (await as(picker).get('/ink-and-chemical/dropdown?search=pick')).body.data;
+    expect(ink.length).toBe(1);
+    expect(Object.keys(ink[0]).sort()).toEqual(expect.arrayContaining(['_id', 'materialName']));
+    expect(ink[0]).not.toHaveProperty('materialQuality');
+    const sup = (await as(picker).get('/supplier/dropdown?search=pick')).body.data;
+    expect(sup.map((r: { supplierName: string }) => r.supplierName)).toEqual(['Pick Traders']);
+    expect(sup[0]).not.toHaveProperty('email');
+    // The app shell's preload list (lead decision 2026-11-01): with the pick right only, active rows' names and codes;
+    // the Deleted tab and the full records still need the read right
+    const preload = (await as(picker).get('/ink-and-chemical?status=1&limit=20000')).body.data.data;
+    expect(preload.map((r: { materialName: string }) => r.materialName)).toContain('Pick Varnish');
+    expect(preload[0]).not.toHaveProperty('materialQuality');
+    expect((await as(picker).get('/ink-and-chemical?status=deleted')).status).toBe(403);
+    expect((await as(picker).get(`/ink-and-chemical/${ink[0]._id}`)).status).toBe(403);
+    // The platform's own pickers
+    const items = await http().get('/admin/items/pick?q=pick').set('Authorization', `Bearer ${picker}`);
+    expect(items.body.data).toEqual([expect.objectContaining({ name: 'Pick Varnish', itemType: 'ink' })]);
+    expect(Object.keys(items.body.data[0]).sort()).toEqual(['code', 'id', 'itemType', 'name', 'stockUom']);
+    const suppliers = await http().get('/admin/suppliers/pick?q=pick').set('Authorization', `Bearer ${picker}`);
+    expect(Object.keys(suppliers.body.data[0]).sort()).toEqual(['code', 'id', 'name']);
+  });
+});

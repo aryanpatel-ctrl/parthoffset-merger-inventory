@@ -106,7 +106,7 @@ test("Hold a sent PO: reason required, only Resume on the page, sending a revisi
 });
 
 test("fixed: holding a draft PO (no number yet) says 'undefined is on hold'", async ({ team, admin }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/controllers/purchaseOrder.controller.js:189 and :198 build the message from po.poNumber, which a draft PO does not have; the PO page shows that message in its toast." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/controllers/purchaseOrder.controller.js:189 and :198 build the message from po.poNumber, which a draft PO does not have; the PO page shows that message in its toast." });
   const buyerApi = await team.api("buyer");
   const supplier = await supplierOf(admin, "Draft Hold Co");
   const poId = await draftPo(buyerApi, supplier, [line("Draft hold board")]);
@@ -303,7 +303,7 @@ test("Paper PO line in Ream: 2 Ream at ₹4,750 = ₹9,500 on the PO; received 2
 });
 
 test("fixed: the PO page's Connections list its GRN as 'GRN' instead of its number", async ({ team, admin, seed }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/services/purchaseOrder.service.js:249-269 (defaultPopulate) does not populate `grns`, so frontend/src/modules/inventory/pages/PurchaseOrderDoc.jsx (Connections: label g.grnNumber || \"GRN\") has only ids and shows \"GRN\"." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/services/purchaseOrder.service.js:249-269 (defaultPopulate) does not populate `grns`, so frontend/src/modules/inventory/pages/PurchaseOrderDoc.jsx (Connections: label g.grnNumber || \"GRN\") has only ids and shows \"GRN\"." });
   const buyerApi = await team.api("buyer");
   const supplier = await supplierOf(admin, "Link Name Co");
   const poId = await draftPo(buyerApi, supplier, [line("Link board", 20, 10)], { modeOfTransport: "road" });

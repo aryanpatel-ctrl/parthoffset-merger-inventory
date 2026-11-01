@@ -348,7 +348,7 @@ test("RFQ in Ream for an MR in Sheets (the RFQ form has no unit choice: made thr
 });
 
 test("fixed: an RFQ line in Ream for the MR's paper is not converted to Sheets when itemModel is left out (2 Ream counted as 2 Sheets; 3 Ream accepted against 1,000 Sheets)", async ({ team, admin, seed }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/services/uom.js resolveLineFactors (lines 85, 101-103): a line without itemModel is treated as having no master, so its own unit (Ream) becomes the stock unit with factor 1, although `item` and `mrItemIndex` point at the MR's Paper line." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/services/uom.js resolveLineFactors (lines 85, 101-103): a line without itemModel is treated as having no master, so its own unit (Ream) becomes the stock unit with factor 1, although `item` and `mrItemIndex` point at the MR's Paper line." });
   const p = await people(team);
   const jc = await seed.seedJobCard({ sheets: 1000 });
   const { mrId, line } = await approvedJobCardMr(p, jc.id);

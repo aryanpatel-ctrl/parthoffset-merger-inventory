@@ -83,7 +83,7 @@ export default function MaterialIssueDoc() {
   // Option labels (item types, return destinations) come from the server, never typed here
   const { labelOf } = useInventoryEnums();
 
-  // Keys exactly as backend/modules/inventory/routes/materialIssue.routes.js checks them
+  // Keys exactly as main:backend/modules/inventory/routes/materialIssue.routes.js checks them
   const can = {
     create: hasPermission("materialIssue_create"),
     update: hasPermission("materialIssue_update"),

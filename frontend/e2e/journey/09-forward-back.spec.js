@@ -1254,7 +1254,7 @@ test("fixed: Review offers no way to take back Send for RFQ once the page is ope
 });
 
 test("fixed: an item the buyer sent back and the approver then rejects leaves the MR 'Fulfilled' (page: 'Partly rejected', no Edit): the requester cannot correct and resubmit it", async ({ seed, team, admin, control }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/models/materialRequisition.model.js:530-532 refreshFulfillmentStatus — on an MR approved before (approvedAt set) every line's need is 0 once its only line is rejected, so allIssued is true and mrStatus becomes 'fulfilled'. The first-review rejection of the same MR gives 'rejected' (pill 'Rejected', Edit → Submit for approval); here the MR page shows 'Partly rejected' with no button at all, and the API says fulfilled." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/models/materialRequisition.model.js:530-532 refreshFulfillmentStatus — on an MR approved before (approvedAt set) every line's need is 0 once its only line is rejected, so allIssued is true and mrStatus becomes 'fulfilled'. The first-review rejection of the same MR gives 'rejected' (pill 'Rejected', Edit → Submit for approval); here the MR page shows 'Partly rejected' with no button at all, and the API says fulfilled." });
   const w = await setUp({ seed, team, admin, control });
   await apiTo(w, "sent");
   await back.sendBack(w, "Please confirm the sheets, the job may change");
@@ -1272,7 +1272,7 @@ test("fixed: an item the buyer sent back and the approver then rejects leaves th
 });
 
 test("fixed: Reset QC is written in the GRN's history as '<inspector> submitted this for quality check' instead of 'reset the quality check'", async ({ seed, team, admin, control }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/services/activity.service.js:798 maps every change to pending_qc to 'submitted this for quality check'; Reset QC (grn.service resetQC) moves qc_passed → pending_qc, and the 'reset the quality check' wording at :803 only matches a change to 'draft', which Reset QC never makes." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/services/activity.service.js:798 maps every change to pending_qc to 'submitted this for quality check'; Reset QC (grn.service resetQC) moves qc_passed → pending_qc, and the 'reset the quality check' wording at :803 only matches a change to 'draft', which Reset QC never makes." });
   const w = await setUp({ seed, team, admin, control });
   await apiTo(w, "qc");
   await back.resetQc(w);
@@ -1286,7 +1286,7 @@ test("fixed: Reset QC is written in the GRN's history as '<inspector> submitted 
 });
 
 test("fixed: cancelling a posted GRN writes '<store in-charge> sent this to <supplier>' in the PO's history", async ({ seed, team, admin, control }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/services/activity.service.js:631 turns every PO status change to sent_to_vendor (except from supplier_rejected) into 'sent <rev> to <supplier>'. Cancelling a posted GRN moves the PO partially_received → sent_to_vendor (grn.service cancelPosted → updateReceivedQty), so the person who cancelled the receipt is shown as having sent the PO to the supplier." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/services/activity.service.js:631 turns every PO status change to sent_to_vendor (except from supplier_rejected) into 'sent <rev> to <supplier>'. Cancelling a posted GRN moves the PO partially_received → sent_to_vendor (grn.service cancelPosted → updateReceivedQty), so the person who cancelled the receipt is shown as having sent the PO to the supplier." });
   const w = await setUp({ seed, team, admin, control });
   await apiTo(w, "posted");
   await back.cancelGrn(w, "storeHead", "Wrong consignment booked against this PO");
@@ -1302,7 +1302,7 @@ test("fixed: cancelling a posted GRN writes '<store in-charge> sent this to <sup
 });
 
 test("fixed: cancelling the PO writes '<buyer> selected <supplier>' a second time in the RFQ's history (nobody selected anything)", async ({ seed, team, admin, control }) => {
-  test.info().annotations.push({ type: "bug", description: "backend/modules/inventory/services/activity.service.js:448 turns every RFQ status change to 'closed' into 'selected <supplier>'. Cancelling the PO moves its RFQ po_generated → closed (vendorRFQ.service releaseAwardsOfPo), so the RFQ timeline shows a second 'Bharat selected Alpha Paper House' and nothing about the cancelled PO or the award being open again; after Release to new RFQ that entry even carries the release text as its reason (it reads rfq.selectionReason now)." });
+  test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/services/activity.service.js:448 turns every RFQ status change to 'closed' into 'selected <supplier>'. Cancelling the PO moves its RFQ po_generated → closed (vendorRFQ.service releaseAwardsOfPo), so the RFQ timeline shows a second 'Bharat selected Alpha Paper House' and nothing about the cancelled PO or the award being open again; after Release to new RFQ that entry even carries the release text as its reason (it reads rfq.selectionReason now)." });
   const w = await setUp({ seed, team, admin, control });
   await apiTo(w, "poSent");
   // The selection is the review's (user decision 2026-10-25): it is in the CS's history once, never in the RFQ's

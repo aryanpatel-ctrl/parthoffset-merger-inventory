@@ -307,7 +307,7 @@ export const GST_RATE_VALUES = GST_RATES.map((r) => r.value);
 /**
  * Payment terms options for PO/Invoice
  */
-// Same list and labels as the server (backend/modules/inventory/services/enums.js PAYMENT_TERMS)
+// Same list and labels as the server (main:backend/modules/inventory/services/enums.js PAYMENT_TERMS)
 export const PAYMENT_TERMS = [
   { value: "advance", label: "Advance" },
   { value: "cod", label: "Cash on delivery" },

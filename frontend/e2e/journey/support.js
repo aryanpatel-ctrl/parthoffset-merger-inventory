@@ -30,7 +30,7 @@ export const round2 = (n) => Math.round(Number(n) * 100) / 100;
 
 // ------------------------------------------------------------------ the factory's people
 /**
- * The rights of each job (permission names of backend/modules/inventory/routes/*.routes.js). Nobody here is a
+ * The rights of each job (permission names of main:backend/modules/inventory/routes/*.routes.js). Nobody here is a
  * Super Admin, so every rule (requester ≠ approver, receiver ≠ inspector, the right per action) applies.
  */
 export const JOBS = {

@@ -1,6 +1,6 @@
 /**
  * Purchase Order money on the screen: the server's own GST engine (gstEngine.js is generated from
- * backend/modules/inventory/services/gstEngine.js), so the form shows exactly what will be saved.
+ * main:backend/modules/inventory/services/gstEngine.js), so the form shows exactly what will be saved.
  * Line: taxable = qty x rate - discount; GST at the line's own % (0% stays 0%): CGST + SGST (half the rate
  *       each) for a supplier in our state, IGST for another state; each tax rounded once on the PO total.
  * PO:   total = taxable + GST + freight + packing + other charges. Rounded to paise.

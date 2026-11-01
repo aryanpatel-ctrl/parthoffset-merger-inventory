@@ -1,0 +1,421 @@
+import { legacyId } from '../../compat-ids';
+import { titleWords } from '../../compat-shapes';
+
+/**
+ * The current app's master documents (main:backend/modules/master/models), from the platform's master rows and back
+ * (pure: no database). Field map: docs/masters-compat.md. Ids stay the platform's here; the controllers send every
+ * answer through mongoIds (legacy 24-hex ids) and read every id sent through platformId.
+ */
+
+type Row = Record<string, unknown>;
+const isObject = (v: unknown): v is Row => typeof v === 'object' && v !== null && !Array.isArray(v);
+const has = (body: Row, key: string) => Object.prototype.hasOwnProperty.call(body, key);
+const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+
+// ─── Status and reasons ──────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A list's `status` as the platform's (1 active, 0 inactive, all): the current app lists active and inactive by
+ * default ('all' too); its Deleted / Cancelled Records tabs (2, 3, 'deleted') are the platform's inactive records
+ * (a master is deactivated, never deleted: its DELETE and list Cancel deactivate it)
+ */
+export const listStatus = (status: string | undefined): 'all' | '1' | '0' => {
+  const s = (status ?? '').trim().toLowerCase();
+  if (!s || s === 'all') return 'all';
+  if (s === '1') return '1';
+  return '0';
+};
+
+/** A dropdown's `status` (the current getDropdown): active by default, 'all' both, 0 inactive */
+export const dropdownStatus = (status: string | undefined): 'all' | '1' | '0' => {
+  const s = (status ?? '').trim().toLowerCase();
+  if (s === 'all') return 'all';
+  if (s === '0') return '0';
+  return '1';
+};
+
+/** A status sent in an edit body (1 active; 0 inactive; 2 deleted and 3 cancelled are inactive here), or none */
+export const statusSent = (body: Row): 0 | 1 | undefined => {
+  if (!has(body, 'status') || body.status === null || body.status === '') return undefined;
+  const n = Number(body.status);
+  if (n === 1) return 1;
+  if ([0, 2, 3].includes(n)) return 0;
+  return undefined;
+};
+
+/** The reason the screens send with an edit or a cancel (cancelReason, editReasons, reasonForEdit, editReason, _editReasons, reason) */
+export const reasonOf = (body: Row, query: Row = {}): string | undefined => {
+  const words = (v: unknown): string => {
+    if (typeof v === 'string') return v.trim();
+    if (Array.isArray(v)) return v.map(words).filter(Boolean).join('; ');
+    if (isObject(v)) return Object.values(v).map(words).filter(Boolean).join('; ');
+    return '';
+  };
+  for (const v of [body.cancelReason, body.editReasons, body.reasonForEdit, body.editReason, body._editReasons, body.reason, query.reason]) {
+    const w = words(v);
+    if (w) return w.slice(0, 500);
+  }
+  return undefined;
+};
+
+const dates = (r: Row) => ({ createdAt: r.createdAt, updatedAt: r.updatedAt });
+
+// ─── Paper types, categories, order modes ────────────────────────────────────────────────────────────────────────
+
+/** Paper type codes carry the current app's PARPT- prefix on its screens (stored without it) */
+export const withPrefix = (prefix: string, code: unknown) => (str(code) ? `${prefix}${str(code)}` : '');
+export const withoutPrefix = (prefix: string, code: unknown) => str(code).trim().replace(new RegExp(`^${prefix.replace('-', '')}[\\s-]*`, 'i'), '');
+
+export const oldPaperType = (p: Row) => ({ id: p.id, name: p.name, code: withPrefix('PARPT-', p.code), status: p.status, ...dates(p) });
+
+export const paperTypeInput = (body: Row) => ({
+  ...(has(body, 'name') ? { name: body.name ?? body.paperTypeName } : has(body, 'paperTypeName') ? { name: body.paperTypeName } : {}),
+  ...(has(body, 'code') ? { code: withoutPrefix('PARPT-', body.code) || null } : {}),
+});
+
+/** A category: its paper types populated (list and page) or as ids (the dropdown, as the current getDropdown) */
+export const oldCategory = (c: Row, { populated = true } = {}) => {
+  const types = (Array.isArray(c.paperTypes) ? c.paperTypes : []) as Row[];
+  return {
+    id: c.id, name: c.name, code: withPrefix('PARC-', c.code), sizeDimensions: c.sizeDimensions,
+    allowedPaperTypes: populated ? types.map(oldPaperType) : types.map((p) => p.id),
+    status: c.status, ...dates(c),
+  };
+};
+
+/** allowedPaperTypes: ids or populated objects, as the forms send them */
+export const idsIn = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null || v === '' ? [] : [v]).map((x) => (isObject(x) ? x._id ?? x.id : x));
+
+export const oldOrderMode = (m: Row) => ({ id: m.id, name: m.name, status: m.status, ...dates(m) });
+
+// ─── Production options ──────────────────────────────────────────────────────────────────────────────────────────
+
+/** A coating / lamination / binding / pesting: { _id, name, status } (a coating also says whether it needs its own plate) */
+export const oldOption = (o: Row) => ({ id: o.id, name: o.name, ...(o.kind === 'coating' ? { needsPlate: o.needsPlate } : {}), status: o.status, ...dates(o) });
+
+// ─── Clients ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The location objects of the current client form (country-state-city lists: { name, iso2 }, a city { id, name }):
+ * the platform keeps the names; these are rebuilt from them. ISO 3166-2 state codes as the location lists give them.
+ */
+const STATE_ISO2: Readonly<Record<string, string>> = {
+  'andaman and nicobar islands': 'AN', 'andhra pradesh': 'AP', 'arunachal pradesh': 'AR', assam: 'AS', bihar: 'BR', chandigarh: 'CH',
+  chhattisgarh: 'CT', 'dadra and nagar haveli and daman and diu': 'DH', delhi: 'DL', goa: 'GA', gujarat: 'GJ', haryana: 'HR',
+  'himachal pradesh': 'HP', 'jammu and kashmir': 'JK', jharkhand: 'JH', karnataka: 'KA', kerala: 'KL', ladakh: 'LA', lakshadweep: 'LD',
+  'madhya pradesh': 'MP', maharashtra: 'MH', manipur: 'MN', meghalaya: 'ML', mizoram: 'MZ', nagaland: 'NL', odisha: 'OR', puducherry: 'PY',
+  punjab: 'PB', rajasthan: 'RJ', sikkim: 'SK', 'tamil nadu': 'TN', telangana: 'TG', tripura: 'TR', 'uttar pradesh': 'UP', uttarakhand: 'UT',
+  'west bengal': 'WB',
+};
+const isIndia = (country: unknown) => ['india', 'in', ''].includes(str(country).trim().toLowerCase());
+export const countryObject = (name: unknown) => (str(name) ? { name: str(name), iso2: isIndia(name) ? 'IN' : undefined } : null);
+export const stateObject = (name: unknown, country: unknown) => {
+  if (!str(name)) return null;
+  const iso2 = isIndia(country) ? STATE_ISO2[str(name).trim().toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ')] : undefined;
+  return iso2 ? { name: str(name), iso2 } : { name: str(name) };
+};
+export const cityObject = (name: unknown) => (str(name) ? { name: str(name) } : null);
+/** A location sent as the form's object ({ name, iso2 }) or as text: its name */
+export const placeName = (v: unknown): string | null => {
+  const name = isObject(v) ? str(v.name) : str(v);
+  return name.trim() || null;
+};
+
+interface PlatformAddress {
+  id: string | null; kind: 'office' | 'factory'; name: string | null; address: string; country: string; state: string | null; city: string | null;
+  district: string | null; pincode: string | null; contactName: string | null; contactPhone: string | null; contactEmail: string | null;
+}
+
+/**
+ * A client as the current app's document: the office and the first factory flattened (office…, factory…), the other
+ * factories as factoryUnits; GST number, phone and contact under the current names
+ */
+export const oldClient = (c: Row) => {
+  const addresses = (Array.isArray(c.addresses) ? c.addresses : []) as PlatformAddress[];
+  const office = addresses.find((a) => a.kind === 'office');
+  const factories = addresses.filter((a) => a.kind === 'factory');
+  const [main, ...units] = factories;
+  const flat = (prefix: 'office' | 'factory', a: PlatformAddress | undefined) => ({
+    [`${prefix}Address`]: a?.address ?? '',
+    [`${prefix}Country`]: a ? countryObject(a.country) : null,
+    [`${prefix}State`]: a ? stateObject(a.state, a.country) : null,
+    [`${prefix}City`]: a ? cityObject(a.city) : null,
+    [`${prefix}Dist`]: a?.district ?? '',
+    [`${prefix}Pincode`]: a?.pincode ?? '',
+    [`${prefix}ConcernPersonName`]: a?.contactName ?? '',
+    [`${prefix}ConcernPersonPhoneNo`]: a?.contactPhone ?? '',
+    [`${prefix}ConcernPersonEmail`]: a?.contactEmail ?? '',
+  });
+  return {
+    id: c.id,
+    clientCode: c.code,
+    clientName: c.name,
+    mailingName: c.mailingName ?? '',
+    companyNumber: c.phone ?? '',
+    email: c.email ?? '',
+    website: c.website ?? '',
+    // An overseas client's own tax number in the GST number field, as the current app keeps it
+    gstNo: c.gstin ?? c.taxId ?? '',
+    pan: c.pan ?? '',
+    gstRegistrationType: c.gstRegistrationType,
+    stateCode: c.stateCode ?? null,
+    concernPersonName: c.contactName ?? '',
+    concernPersonPhoneNo: c.contactPhone ?? '',
+    concernPersonEmail: c.contactEmail ?? '',
+    ...flat('office', office),
+    isFactory: main ? 'true' : 'false',
+    ...flat('factory', main),
+    isSameAddress: false,
+    addMoreFactories: units.length ? 'true' : 'false',
+    factoryUnits: units.map((u) => ({
+      id: u.id, unitName: u.name ?? '', address: u.address, country: countryObject(u.country), state: stateObject(u.state, u.country), city: cityObject(u.city),
+      dist: u.district ?? '', pincode: u.pincode ?? '', concernPersonName: u.contactName ?? '', concernPersonPhoneNo: u.contactPhone ?? '', concernPersonEmail: u.contactEmail ?? '',
+    })),
+    status: c.status,
+    ...(Array.isArray(c.warnings) && c.warnings.length ? { warnings: c.warnings } : {}),
+    ...dates(c),
+  };
+};
+
+/** A list row of clients (the platform's light row) with its addresses, as the current list and dropdown carry them */
+export const oldClientRow = (row: Row, addresses: PlatformAddress[]) => oldClient({ ...row, addresses });
+
+const yes = (v: unknown) => v === true || v === 'true' || v === 'yes' || v === 1 || v === '1';
+const no = (v: unknown) => v === false || v === 'false' || v === 'no' || v === 0 || v === '0';
+const ADDRESS_KEYS = ['officeAddress', 'officeCountry', 'officeState', 'officeCity', 'officeDist', 'officePincode', 'officeConcernPersonName', 'officeConcernPersonPhoneNo',
+  'officeConcernPersonEmail', 'factoryAddress', 'factoryCountry', 'factoryState', 'factoryCity', 'factoryDist', 'factoryPincode', 'factoryConcernPersonName',
+  'factoryConcernPersonPhoneNo', 'factoryConcernPersonEmail', 'isFactory', 'isSameAddress', 'addMoreFactories', 'factoryUnits'];
+export const sendsAddresses = (body: Row) => ADDRESS_KEYS.some((k) => has(body, k));
+
+/**
+ * The platform's addresses from the current client document (`doc`: the body over the client as it was, so a partial
+ * edit keeps the rest). Each keeps the id of the address it was (the office's, the main factory's, a unit's own
+ * `_id` already read as the platform's), so an address sent back unchanged stays as it is.
+ */
+export const addressesIn = (doc: Row, ids: { office?: string | null; factory?: string | null; units?: (string | null)[] }) => {
+  const out: Row[] = [];
+  const one = (prefix: 'office' | 'factory', id: string | null | undefined, from: Row = doc) => ({
+    id: id ?? null, kind: prefix, address: str(from[`${prefix}Address`]) || null, country: placeName(from[`${prefix}Country`]) || 'India',
+    state: placeName(from[`${prefix}State`]), city: placeName(from[`${prefix}City`]), district: str(from[`${prefix}Dist`]) || null,
+    pincode: str(from[`${prefix}Pincode`]) || null, contactName: str(from[`${prefix}ConcernPersonName`]) || null,
+    contactPhone: str(from[`${prefix}ConcernPersonPhoneNo`]) || null, contactEmail: str(from[`${prefix}ConcernPersonEmail`]) || null,
+  });
+  if (str(doc.officeAddress).trim()) out.push(one('office', ids.office));
+  const factory = no(doc.isFactory) ? false : yes(doc.isFactory) || !!str(doc.factoryAddress).trim() || yes(doc.isSameAddress);
+  if (factory) {
+    // The factory "same as the office": the office's address as the factory's (where the form left it empty)
+    const same = yes(doc.isSameAddress) && !str(doc.factoryAddress).trim();
+    const from = same ? Object.fromEntries(Object.entries(doc).filter(([k]) => k.startsWith('office')).map(([k, v]) => [k.replace(/^office/, 'factory'), v])) : doc;
+    out.push(one('factory', ids.factory, from));
+  }
+  if (!no(doc.addMoreFactories) && Array.isArray(doc.factoryUnits)) {
+    (doc.factoryUnits as Row[]).forEach((u, i) => {
+      if (!isObject(u) || !str(u.address).trim()) return;
+      out.push({
+        id: ids.units?.[i] ?? null, kind: 'factory', name: str(u.unitName) || null, address: str(u.address), country: placeName(u.country) || 'India',
+        state: placeName(u.state), city: placeName(u.city), district: str(u.dist) || null, pincode: str(u.pincode) || null,
+        contactName: str(u.concernPersonName) || null, contactPhone: str(u.concernPersonPhoneNo) || null, contactEmail: str(u.concernPersonEmail) || null,
+      });
+    });
+  }
+  return out;
+};
+
+/** The platform's client fields from the current body (only the fields sent: a partial edit changes only them) */
+export const clientInput = (body: Row) => {
+  const out: Row = {};
+  const map: [string, string][] = [['clientName', 'name'], ['mailingName', 'mailingName'], ['companyNumber', 'phone'], ['email', 'email'], ['website', 'website'],
+    ['concernPersonName', 'contactName'], ['concernPersonPhoneNo', 'contactPhone'], ['concernPersonEmail', 'contactEmail']];
+  for (const [from, to] of map) if (has(body, from)) out[to] = body[from] === '' ? null : body[from];
+  if (has(body, 'clientCode') && str(body.clientCode).trim()) out.code = str(body.clientCode).trim();
+  if (has(body, 'gstRegistrationType')) out.gstRegistrationType = body.gstRegistrationType;
+  if (has(body, 'gstNo') || has(body, 'pan')) {
+    // A client abroad keeps its own tax number (the current app's gstNo / pan for one outside India)
+    const abroad = has(body, 'officeCountry') && !isIndia(placeName(body.officeCountry));
+    if (abroad) {
+      out.gstRegistrationType = out.gstRegistrationType ?? 'overseas';
+      out.gstin = null;
+      out.pan = null;
+      out.taxId = str(body.gstNo).trim() || str(body.pan).trim() || null;
+    } else {
+      if (has(body, 'gstNo')) out.gstin = str(body.gstNo).trim() || null;
+      if (has(body, 'pan')) out.pan = str(body.pan).trim() || null;
+    }
+  }
+  return out;
+};
+
+// ─── Products ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** "Product Master", "Order Received", "Sales Order Booking": where a rate or GSM change was made, as the current app writes it */
+const sourceWords = (v: unknown) => (str(v) ? titleWords(str(v)) : null);
+
+/**
+ * A product as the current app's document; its category and client populated (lists and the page) or as ids (the
+ * dropdown, whose rows the order forms read: code, name, category, client, GSM, size, rate)
+ */
+export const oldProduct = (p: Row, { populated = true } = {}) => {
+  const category = isObject(p.category) ? p.category : { id: p.categoryId, name: p.categoryName };
+  const client = isObject(p.client) ? p.client : { id: p.clientId, name: p.clientName };
+  return {
+    id: p.id,
+    productCode: p.code,
+    productName: p.name,
+    category: populated ? { id: category.id, name: category.name, ...(category.code ? { code: withPrefix('PARC-', category.code) } : {}), ...(category.status !== undefined ? { status: category.status } : {}) } : category.id,
+    client: populated ? { id: client.id, clientName: client.name, ...(client.code ? { clientCode: client.code } : {}), ...(client.status !== undefined ? { status: client.status } : {}) } : client.id,
+    gsm: p.gsm,
+    size: p.size ?? '',
+    artWork: p.artwork ?? '',
+    rate: p.rate ?? null,
+    ...(has(p, 'rateChangeReason') ? {
+      rateChangeReason: p.rateChangeReason ?? null, rateEffectiveDate: p.rateEffectiveDate ?? null, rateChangeSource: sourceWords(p.rateChangeSource), rateChangeRef: p.rateChangeRef ?? null,
+      gsmChangeReason: p.gsmChangeReason ?? null, gsmEffectiveDate: p.gsmEffectiveDate ?? null, gsmChangeSource: sourceWords(p.gsmChangeSource), gsmChangeRef: p.gsmChangeRef ?? null,
+    } : {}),
+    status: p.status,
+    ...dates(p),
+  };
+};
+
+/**
+ * The platform's product fields from the current body (sent fields only). The effective dates are not passed: in the
+ * product master a change takes effect today, which the platform sets itself (the form sends the moment as a UTC
+ * instant, another day before 05:30 IST). Screen-only fields (categoryLabel, clientLabel, categoryName) are dropped.
+ */
+export const productInput = (body: Row) => {
+  const out: Row = {};
+  if (has(body, 'productName')) out.name = body.productName;
+  if (has(body, 'productCode') && str(body.productCode).trim()) out.code = str(body.productCode).trim();
+  if (has(body, 'gsm')) out.gsm = body.gsm === '' ? null : body.gsm;
+  if (has(body, 'size')) out.size = body.size === '' ? null : body.size;
+  if (has(body, 'artWork')) out.artwork = body.artWork === '' ? null : body.artWork;
+  if (has(body, 'rate')) out.rate = body.rate === '' ? null : body.rate;
+  if (has(body, 'rateChangeReason') && str(body.rateChangeReason).trim()) out.rateChangeReason = body.rateChangeReason;
+  if (has(body, 'gsmChangeReason') && str(body.gsmChangeReason).trim()) out.gsmChangeReason = body.gsmChangeReason;
+  return out;
+};
+
+/** One rate / GSM history row as the current app's (product.service.js getProductRateGsmHistory) */
+export const oldHistoryRow = (h: Row, userName: string | null) => {
+  type Figure = { from: number; to: number; reason: string | null; effectiveDate: string | null; source: string | null; ref: string | null } | null;
+  const rate = h.rate as Figure;
+  const gsm = h.gsm as Figure;
+  const code = str(h.code);
+  return {
+    _id: `${legacyId(str(h.productId))}-${h.at instanceof Date ? h.at.getTime() : str(h.at)}`,
+    productId: h.productId,
+    createdAt: h.at,
+    productCode: code,
+    productName: `${code ? `${code} - ` : ''}${str(h.name)}`.trim() || 'N/A',
+    oldRate: rate?.from ?? null,
+    newRate: rate?.to ?? null,
+    oldGsm: gsm?.from ?? null,
+    newGsm: gsm?.to ?? null,
+    rate: rate?.to ?? null,
+    gsm: gsm?.to ?? null,
+    rateChanged: !!rate,
+    gsmChanged: !!gsm,
+    rateReason: rate?.reason ?? null,
+    gsmReason: gsm?.reason ?? null,
+    rateEffectiveDate: rate?.effectiveDate ?? null,
+    gsmEffectiveDate: gsm?.effectiveDate ?? null,
+    rateSource: rate ? sourceWords(rate.source) ?? 'Product Master' : null,
+    rateRef: rate?.ref ?? null,
+    gsmSource: gsm ? sourceWords(gsm.source) ?? 'Product Master' : null,
+    gsmRef: gsm?.ref ?? null,
+    oldQuantity: null,
+    quantity: null,
+    qtyChanged: false,
+    userName: userName ?? 'Developer',
+    source: rate ? sourceWords(rate.source) ?? 'Product Master' : gsm ? sourceWords(gsm.source) ?? 'Product Master' : 'Product Master',
+  };
+};
+
+// ─── Machines ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The current app keeps a machine's plate size and gripper in inches (its form shows the mm next to them); the platform in mm */
+const MM_PER_INCH = 25.4;
+export const inchesOf = (mm: unknown): string => (typeof mm === 'number' && Number.isFinite(mm) ? String(Math.round((mm / MM_PER_INCH) * 100) / 100) : '');
+/** "28", "28.00 (711.20 mm)", 28 → mm (two decimals); empty → null */
+export const mmOfInches = (inches: unknown): number | null => {
+  const text = str(inches).split('(')[0].trim();
+  if (!text) return null;
+  const n = Number(text);
+  if (!Number.isFinite(n)) return Number.NaN;
+  return Math.round(n * MM_PER_INCH * 100) / 100;
+};
+
+export const oldMachine = (m: Row) => ({
+  id: m.id,
+  machineIdentifier: m.code,
+  machineName: m.name,
+  machineType: m.machineType ?? '',
+  plateType: m.plateType ?? '',
+  underDepartment: m.department ?? '',
+  plateSizeLength: inchesOf(m.plateLengthMm),
+  plateSizeWidth: inchesOf(m.plateWidthMm),
+  gripper: inchesOf(m.gripperMm),
+  status: m.status,
+  ...dates(m),
+});
+
+/**
+ * The platform's machine fields from the current body (sent fields only). The current form's other fields (speed,
+ * operators, user list, make-ready and change-over times, cost per hour, sheet sizes) have no place on the platform
+ * and are not kept (docs/compat-routes.md: a question for the owner)
+ */
+export const machineInput = (body: Row) => {
+  const out: Row = {};
+  if (has(body, 'machineIdentifier') && str(body.machineIdentifier).trim()) out.code = str(body.machineIdentifier).trim();
+  if (has(body, 'machineName')) out.name = body.machineName;
+  if (has(body, 'machineType')) out.machineType = body.machineType === '' ? null : body.machineType;
+  if (has(body, 'plateType')) out.plateType = body.plateType === '' ? null : body.plateType;
+  if (has(body, 'underDepartment')) out.department = str(body.underDepartment) || null;
+  if (has(body, 'plateSizeLength')) out.plateLengthMm = mmOfInches(body.plateSizeLength);
+  if (has(body, 'plateSizeWidth')) out.plateWidthMm = mmOfInches(body.plateSizeWidth);
+  if (has(body, 'gripper')) out.gripperMm = mmOfInches(body.gripper);
+  return out;
+};
+
+// ─── Tools: offset dies, emboss blocks, foils blocks ─────────────────────────────────────────────────────────────
+
+export type ToolPath = 'offset-die' | 'emboss-block' | 'foils-block';
+export const TOOL_OF_PATH: Readonly<Record<ToolPath, 'offset_die' | 'emboss_block' | 'foils_block'>> = { 'offset-die': 'offset_die', 'emboss-block': 'emboss_block', 'foils-block': 'foils_block' };
+
+/**
+ * A tool as the current app's document: its client and vendor populated ({ _id, clientName } / { _id, vendorName }) as
+ * its lists and pages read them. An offset die's job card number is the platform's reference; an emboss or foils
+ * block's "Ref." is (its job card number has no place on the platform)
+ */
+export const oldTool = (t: Row) => ({
+  id: t.id,
+  clientName: t.clientId ? { id: t.clientId, clientName: t.clientName ?? '' } : null,
+  toolCode: t.code,
+  toolName: t.name,
+  vendorName: t.supplierId ? { id: t.supplierId, vendorName: t.supplierName ?? '' } : null,
+  totalUps: t.ups === null || t.ups === undefined ? '' : String(t.ups),
+  ...(t.kind === 'offset_die' ? { jobCardNo: t.reference ?? '', dieType: t.dieType ?? '' } : { jobCardNo: '', ref: t.reference ?? '' }),
+  remark: t.remark ?? '',
+  productId: t.productId ?? null,
+  productName: t.productName ?? null,
+  artWorkNumber: t.artworkNumber ?? null,
+  status: t.status,
+  ...dates(t),
+});
+
+/** The platform's tool fields from the current body (sent fields only; client, vendor and product ids still to read) */
+export const toolInput = (kind: 'offset_die' | 'emboss_block' | 'foils_block', body: Row) => {
+  const out: Row = {};
+  if (has(body, 'toolCode') && str(body.toolCode).trim()) out.code = str(body.toolCode).trim();
+  if (has(body, 'toolName')) out.name = body.toolName;
+  if (has(body, 'totalUps')) out.ups = str(body.totalUps).trim() === '' ? null : str(body.totalUps).trim();
+  if (has(body, 'remark')) out.remark = body.remark === '' ? null : body.remark;
+  if (kind === 'offset_die') {
+    if (has(body, 'jobCardNo')) out.reference = str(body.jobCardNo) || null;
+    if (has(body, 'dieType')) out.dieType = str(body.dieType) || null;
+  } else if (has(body, 'ref')) out.reference = str(body.ref) || null;
+  for (const k of ['artWorkNumber', 'artworkNumber']) if (has(body, k)) out.artworkNumber = str(body[k]) || null;
+  return out;
+};
+
+/** A linked id the screens send: the id itself, or the populated object's _id */
+export const linkedId = (v: unknown): unknown => (isObject(v) ? v._id ?? v.id : v);

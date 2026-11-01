@@ -1,0 +1,477 @@
+import { Body, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { inArray } from 'drizzle-orm';
+import { assertCan, Principal } from '../../../core/authz/authz';
+import { DocumentService } from '../../../core/documents/documents.service';
+import { Ctx, DbService } from '../../../db/db.service';
+import { artworks, categories, items, orderBatches, paperTypes } from '../../../db/schema';
+import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
+import { MrService } from '../../../modules/inventory/mr.service';
+import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
+import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
+import { JobCardService } from '../../../modules/production/job-card.service';
+import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
+import { JS } from '../../../modules/production/production-types';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
+import { SobService } from '../../../modules/sales/sob.service';
+import { LEGACY_ID, platformId, UUID } from '../../compat-ids';
+import { CompatController, CompatError, oldOk } from '../../compat-http';
+import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
+import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, textOf } from '../orders-shared';
+import { reasonOf } from '../sales/sales-input';
+import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
+import { oldJobCard, oldJobSheet, oldJobSheetRow, oldStockCheck, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
+
+const SHEET = 'jobSheetPreparation';
+const CARD = 'jobcardgenerate';
+const SHEET_NOT_FOUND = 'Job Sheet not found';
+const CARD_NOT_FOUND = 'Job Card not found';
+/** A list page this long or shorter is answered with whole documents (the screens' pages of 10 … 100); longer ones (the dashboard's counts) with list rows */
+const DETAILED = 100;
+/** send-to-process-approval: the step kind's create right for the sheet's plant, as the platform's POST /admin/process-steps */
+const STEP_CREATE_RIGHT = "the step kind's own create right for the sheet's company and plant: printingPlate_create, dieDrawing_create … (as POST /admin/process-steps)";
+
+type Body = Record<string, unknown>;
+const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
+const numberOf = (v: unknown, what: string): number | undefined => {
+  if (blank(v)) return undefined;
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));
+  if (!Number.isFinite(n)) throw new CompatError(400, `${what} must be a number`);
+  return n;
+};
+const refOf = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v) ? ((v as Body)._id ?? (v as Body).id) : v);
+const isId = (v: unknown) => typeof v === 'string' && (LEGACY_ID.test(v) || UUID.test(v));
+const recordAsk = (body: Body): 'cancel' | 'revoke' | null => {
+  if (Number(body.status) === 3 || Number(body.status) === 2) return 'cancel';
+  if (body.isRevoked === true || body.isRevoked === 'true') return 'revoke';
+  return null;
+};
+const emptyPage = (p: { page: number; limit: number }) => ({ data: [], pagination: { total: 0, page: p.page, limit: p.limit, totalPages: 0, hasNextPage: false, hasPrevPage: p.page > 1 } });
+
+/** The record status and the document's own status words of a list query as the platform's statuses (null: every one) */
+const statusesAsked = (raw: Body, filter: unknown, field: string, words: Record<string, string[]>, all: string[]): string[] | null => {
+  const top = textOf(raw.status).trim().toLowerCase();
+  const rec = conditionsOn(filter, 'status');
+  let record: 'live' | 'cancelled' | null = null;
+  if (rec.eq !== undefined) record = Number(rec.eq) === 1 ? 'live' : 'cancelled';
+  else if (rec.ne !== undefined) record = Number(rec.ne) === 1 ? 'cancelled' : 'live';
+  else if (rec.in) record = rec.in.map(Number).includes(1) ? (rec.in.length === 1 ? 'live' : null) : 'cancelled';
+  else if (['deleted', '2', '3', '0'].includes(top)) record = 'cancelled';
+  else if (top === '1') record = 'live';
+  const c = conditionsOn(filter, field);
+  const read = (vs: unknown[]) => [...new Set(vs.flatMap((v) => words[String(v).trim().toLowerCase()] ?? []))];
+  let docs: string[] | null = c.eq !== undefined ? read([c.eq]) : c.in ? read(c.in) : null;
+  if (c.nin) { const not = read(c.nin); docs = (docs ?? all).filter((s) => !not.includes(s)); }
+  if (c.ne !== undefined) { const not = read([c.ne]); docs = (docs ?? all).filter((s) => !not.includes(s)); }
+  let out = docs ?? (record ? [...all] : null);
+  if (out && record === 'live') out = out.filter((s) => s !== 'cancelled');
+  if (record === 'cancelled') out = ['cancelled'];
+  return out;
+};
+
+/** Reference filters both lists take: category, paperType (their orders'), artWorkDetails.sobNo (their SOBs' orders) */
+const refsAsked = async (ctx: Ctx, filter: unknown, out: Body, withOrders: boolean): Promise<boolean> => {
+  const idsOf = async (field: string) => {
+    const c = conditionsOn(filter, field);
+    const vals = (c.eq !== undefined ? [c.eq] : c.in ?? []).map((v) => String(refOf(v))).filter(isId);
+    return vals;
+  };
+  for (const [field, table, key] of [['category', categories, 'categoryId'], ['paperType', paperTypes, 'paperTypeId']] as const) {
+    const vals = await idsOf(field);
+    if (!vals.length) continue;
+    const ids: string[] = [];
+    for (const v of vals) { const id = await platformId(ctx.tx, table, v).catch(() => null); if (id) ids.push(id); }
+    if (!ids.length) return false;
+    out[key] = ids.join(',');
+  }
+  if (withOrders) {
+    const sob = conditionsOn(filter, 'artWorkDetails.sobNo');
+    const numbers = sob.eq !== undefined ? [sob.eq] : sob.in ?? [];
+    if (numbers.length) {
+      const orders = await orderIdsOfSobNumbers(ctx, numbers);
+      if (!orders.length) return false;
+      out.orderId = orders.join(',');
+    }
+  }
+  return true;
+};
+
+const SHEET_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
+const CARD_WORDS: Record<string, string[]> = {
+  pending: ['open'], open: ['open'], stock_available: ['open'], stock_shortfall: ['open'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'],
+};
+
+class ProductionBase {
+  constructor(
+    protected readonly db: DbService,
+    protected readonly docs: DocumentService,
+    protected readonly sheets: JobSheetService,
+    protected readonly cards: JobCardService,
+    protected readonly sobs: SobService,
+    protected readonly steps: ProcessStepsService,
+    protected readonly mrs: MrService,
+  ) {}
+
+  /** The SOBs' process (what the current documents copy from them), each SOB once */
+  protected async sobProcesses(ctx: Ctx, sobIds: string[]) {
+    const out = new Map<string, SobProcess>();
+    for (const id of [...new Set(sobIds)]) {
+      try { out.set(id, await this.sobs.get(ctx, id) as unknown as SobProcess); } catch { /* gone */ }
+    }
+    return out;
+  }
+
+  protected async sheetDoc(ctx: Ctx, sheetId: string) {
+    const s = await this.sheets.get(ctx, sheetId) as unknown as PlatformSheet;
+    const sobs = await this.sobProcesses(ctx, s.rows.map((r) => r.sobId));
+    const flow = await this.docs.flow(ctx, sheetId);
+    const card = flow.find((f) => f.depth === 1 && f.docType === JOB_CARD && f.status !== 'cancelled');
+    const steps = await this.steps.ofSheet(ctx, sheetId).catch(() => null);
+    return oldJobSheet(s, {
+      paper: (await paperFacts(ctx, [s.paperItemId])).get(s.paperItemId) ?? null,
+      orders: await orderNames(ctx, s.rows.map((r) => r.orderId)),
+      sobs,
+      options: await optionNames(ctx, [...sobs.values()].flatMap((p) => [...p.front.laminationIds, ...p.back.laminationIds, ...p.front.coatingIds, ...p.back.coatingIds, p.bindingId, p.pestingId])),
+      liveCard: card ? { id: card.id, number: card.label } : null,
+      stepKinds: steps ? [...new Set(steps.steps.filter((x) => x.status !== 'cancelled').map((x) => x.kind as string))] : [],
+    });
+  }
+
+  protected async cardDoc(ctx: Ctx, cardId: string) {
+    const c = await this.cards.get(ctx, cardId) as unknown as PlatformCard;
+    const options = await optionNames(ctx, c.process.sobs.flatMap((s) => [...s.front.laminationIds, ...s.back.laminationIds, ...s.front.coatingIds, ...s.back.coatingIds,
+      (s.finishing.bindingId as string | null) ?? null, (s.finishing.pestingId as string | null) ?? null]));
+    const mrs = await this.mrs.ofJob(ctx, cardId);
+    return oldJobCard(c, {
+      paper: (await paperFacts(ctx, [c.paperItemId])).get(c.paperItemId) ?? null,
+      orders: await orderNames(ctx, c.rows.map((r) => r.orderId)),
+      options,
+      mrs: mrs.map((m) => ({ id: m.id, number: m.number ?? '', status: m.status, mrType: m.mrType })),
+    });
+  }
+}
+
+/**
+ * Job Sheet (the current app's /admin/job-sheet-preparation: main:backend/modules/production): the list, plan a sheet, the
+ * sheet, its edit (PUT and PATCH: fields, complete, back to pending, the list's Cancel), the Job Card from it, and
+ * "Send to process approval" (a process step of one kind). On the platform's JobSheetService / JobCardService /
+ * ProcessStepsService, their rights (jobSheetPreparation_*, jobcardgenerate_create, the step kind's) and plant checks.
+ */
+@CompatController('job-sheet-preparation')
+export class CompatJobSheetController extends ProductionBase {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService) {
+    super(db, docs, sheets, cards, sobs, steps, mrs);
+  }
+
+  /**
+   * The current form's body as the platform's: the paper by id (paperItemId) or by its words (quality, GSM, mill,
+   * jobPaperSize), the rows from artWorkDetails (each row's ArtWork: artWorkId, else the artWork list's at its place),
+   * production and UPS per row or batch, the images, the paper cut (1 when not sent: a paper sheet is a printing sheet)
+   */
+  private async inputOf(ctx: Ctx, body: Body, before?: PlatformSheet): Promise<JobSheetInput> {
+    const input: JobSheetInput = {};
+    const details = Array.isArray(body.artWorkDetails) ? (body.artWorkDetails as Body[]) : null;
+    if (!blank(refOf(body.paperItemId))) input.paperItemId = await platformId(ctx.tx, items, refOf(body.paperItemId), 'Paper not found');
+    else if (['quality', 'mill', 'jobPaperSize', 'gsm'].some((k) => !blank(body[k]))) {
+      input.paperItemId = await paperByWords(ctx, { quality: body.quality, gsm: body.gsm ?? details?.[0]?.gsm, mill: body.mill, size: body.jobPaperSize });
+    }
+    if (body.jobSize !== undefined) input.jobSize = blank(body.jobSize) ? null : String(body.jobSize);
+    const cut = numberOf(body.paperCut, 'Paper cut');
+    if (cut !== undefined) input.paperCut = cut;
+    else if (!before) input.paperCut = 1;
+    const wastage = numberOf(body.wastage, 'Wastage');
+    if (wastage !== undefined) input.wastage = wastage;
+    if (body.machineName !== undefined) input.machineName = blank(body.machineName) ? null : String(body.machineName);
+    if (body.frontImage !== undefined) input.frontImageUrl = blank(body.frontImage) ? '' : String(body.frontImage);
+    if (body.backImage !== undefined) input.backImageUrl = blank(body.backImage) ? null : String(body.backImage);
+    if (body.extraNotes !== undefined) input.notes = blank(body.extraNotes) ? null : String(body.extraNotes);
+    const awList = Array.isArray(body.artWork) ? body.artWork.map(refOf) : [];
+    if (details || awList.length) {
+      const rows: JobSheetRowInput[] = [];
+      const list: Body[] = details ?? awList.map((id) => ({ artWorkId: id }));
+      for (const [i, d] of list.entries()) {
+        const ref = [d.artWorkId, d.artWork, d._artWorkId].map(refOf).find(isId) ?? awList[i];
+        if (!isId(ref)) throw new CompatError(400, `Which ArtWork is row ${i + 1} (${String(d.artWorkNo ?? '')})? Choose it again`);
+        const row: JobSheetRowInput = { artworkId: await platformId(ctx.tx, artworks, ref, 'ArtWork not found') };
+        const ups = numberOf(d.ups, 'UPS');
+        if (ups !== undefined) row.ups = ups;
+        const qty = numberOf(d.productionQty, 'Production quantity');
+        if (qty !== undefined) row.productionQty = qty;
+        if (Array.isArray(d.artWorkBatches) && d.artWorkBatches.length) {
+          row.batches = [];
+          for (const b of d.artWorkBatches as Body[]) {
+            const batchId = isId(refOf(b.batchId)) ? await platformId(ctx.tx, orderBatches, refOf(b.batchId), 'Batch not found') : undefined;
+            row.batches.push({ batchId, ups: numberOf(b.ups, 'UPS'), productionQty: numberOf(b.productionQty, 'Production quantity') });
+          }
+        }
+        rows.push(row);
+      }
+      input.rows = rows;
+    }
+    const reason = reasonOf(body);
+    if (reason) input.reason = reason;
+    return input;
+  }
+
+  @Get()
+  @RequirePermission(`${SHEET}_read`)
+  async list(@Auth() who: Principal, @Query() query: Body) {
+    const paging = oldPaging(query);
+    const page = await readAs(this.db, who, async (ctx) => {
+      const q = oldListQuery(query);
+      const ask: Body = {};
+      if (q.search) ask.q = q.search;
+      if (!(await refsAsked(ctx, q.filter, ask, true))) return emptyPage(paging);
+      const statuses = statusesAsked(query, q.filter, 'jobSheetStatus', SHEET_WORDS, ['pending', 'complete', 'cancelled']);
+      if (statuses && !statuses.length) return emptyPage(paging);
+      if (statuses) ask.status = statuses.join(',');
+      for (const k of ['fromDate', 'toDate']) if (textOf(query[k])) ask[k] = textOf(query[k]);
+      const got = await this.sheets.list(ctx, ask, scopeOfAny(who, [`${SHEET}_read`]), paging);
+      const data = got.data.length <= DETAILED
+        ? await Promise.all(got.data.map((r) => this.sheetDoc(ctx, r.id)))
+        : got.data.map((r) => oldJobSheetRow(r as Parameters<typeof oldJobSheetRow>[0]));
+      return { data, pagination: got.pagination };
+    });
+    return oldOk('JobSheetPreparations fetched successfully', mongoIds(page));
+  }
+
+  @Post()
+  @RequirePermission(`${SHEET}_create`)
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const plantId = await plantFor(ctx, who, `${SHEET}_create`, body?.plantId);
+      const sheet = await this.sheets.create(ctx, { ...(await this.inputOf(ctx, body || {})), plantId });
+      assertCan(who, `${SHEET}_create`, { companyId: sheet.companyId, plantId: sheet.plantId }, 'plan Job Sheets here');
+      return this.sheetDoc(ctx, sheet.id);
+    });
+    return oldOk('JobSheetPreparation created successfully', mongoIds(doc));
+  }
+
+  @Get(':id')
+  @RequirePermission(`${SHEET}_read`)
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    const doc = await readAs(this.db, who, async (ctx) => this.sheetDoc(ctx, await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_read`, SHEET_NOT_FOUND)));
+    return oldOk('JobSheetPreparation fetched successfully', mongoIds(doc));
+  }
+
+  @Put(':id')
+  @RequirePermission(`${SHEET}_update`)
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return this.edit(who, id, body || {});
+  }
+
+  @Patch(':id')
+  @RequirePermission(`${SHEET}_update`)
+  async patch(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return this.edit(who, id, body || {});
+  }
+
+  /** The list's Cancel (status 3: jobSheetPreparation_delete), the fields, then jobSheetStatus (complete / back to pending) */
+  private async edit(who: Principal, id: string, body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const ask = recordAsk(body);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
+      if (ask === 'cancel') await this.sheets.cancel(ctx, uuid, reasonOf(body) ?? '');
+      else if (ask === 'revoke') await this.sheets.restore(ctx, uuid, reasonOf(body));
+      else {
+        const fields = Object.keys(body).filter((k) => !['jobSheetStatus', 'status', 'isRevoked', 'editReasons', '_editReasons', 'reason', '_id', 'id'].includes(k));
+        if (fields.length) {
+          const input = await this.inputOf(ctx, body, await this.sheets.get(ctx, uuid) as unknown as PlatformSheet);
+          if (Object.keys(input).some((k) => k !== 'reason')) await this.sheets.update(ctx, uuid, input);
+        }
+        const wanted = textOf(body.jobSheetStatus).trim().toLowerCase();
+        const now = (await this.sheets.get(ctx, uuid)).status;
+        if (['complete', 'completed'].includes(wanted) && now === 'pending') await this.sheets.complete(ctx, uuid);
+        else if (wanted === 'pending' && now === 'complete') await this.sheets.reopen(ctx, uuid, reasonOf(body));
+      }
+      return this.sheetDoc(ctx, uuid);
+    });
+    return oldOk(recordAsk(body) === 'cancel' ? 'JobSheetPreparation deleted successfully' : 'JobSheetPreparation updated successfully', mongoIds(doc));
+  }
+
+  /** The Job Card from a complete sheet: { jobCard, jobSheetId, jobCardNo } as the current app */
+  @Post('create-job-card/:id')
+  @RequirePermission(`${CARD}_create`)
+  @HttpCode(200)
+  async createJobCard(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const sheetId = await ownedDoc(this.docs, ctx, who, id, JS, `${CARD}_create`, SHEET_NOT_FOUND);
+      const card = await this.cards.generate(ctx, { jobSheetId: sheetId });
+      return { jobCard: await this.cardDoc(ctx, card.id), jobSheetId: sheetId, jobCardNo: sheetId };
+    });
+    return oldOk('Job Card created successfully', mongoIds(out));
+  }
+
+  /** "Send to process approval" { processType: printing-plate | coating-plate | die-drawing | foils | emboss, drawingType? } */
+  @Post('send-to-process-approval/:id')
+  @RightInService(STEP_CREATE_RIGHT)
+  @HttpCode(200)
+  async sendToProcessApproval(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const processType = textOf(body?.processType);
+    let kind;
+    try { kind = stepKindOf(processType); } catch { throw new CompatError(400, 'Invalid process type'); }
+    const made = await runAs(this.db, who, async (ctx) => {
+      const sheetId = await docOfType(ctx, id, JS, SHEET_NOT_FOUND);
+      const doc = await this.docs.get(ctx, sheetId);
+      assertCan(who, stepRight(kind, 'create'), { companyId: doc.companyId, plantId: doc.plantId }, `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);
+      return this.steps.makeFromSheet(ctx, { jobSheetId: sheetId, kind, drawingType: body?.drawingType });
+    });
+    return oldOk(`${processType} sent for process approval successfully.`, mongoIds(made));
+  }
+}
+
+/**
+ * Job Card (the current app's /admin/job-card-generate: main:backend/modules/process_approval): the list, a card from its
+ * sheet, the card, its edit (PUT: fields, complete, the list's Cancel, the Cancelled Records' revoke), complete, the
+ * stock check (the platform's live material: no stock status is stored) and the full details. On the platform's
+ * JobCardService, its rights (jobcardgenerate_*) and plant checks.
+ */
+@CompatController('job-card-generate')
+export class CompatJobCardController extends ProductionBase {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService) {
+    super(db, docs, sheets, cards, sobs, steps, mrs);
+  }
+
+  @Get()
+  @RequirePermission(`${CARD}_read`)
+  async list(@Auth() who: Principal, @Query() query: Body) {
+    const paging = oldPaging(query);
+    const page = await readAs(this.db, who, async (ctx) => {
+      const q = oldListQuery(query);
+      const ask: Body = {};
+      if (q.search) ask.q = q.search;
+      if (!(await refsAsked(ctx, q.filter, ask, false))) return emptyPage(paging);
+      const statuses = statusesAsked(query, q.filter, 'jobCardStatus', CARD_WORDS, ['open', 'complete', 'cancelled']);
+      if (statuses && !statuses.length) return emptyPage(paging);
+      if (statuses) ask.status = statuses.join(',');
+      for (const k of ['fromDate', 'toDate']) if (textOf(query[k])) ask[k] = textOf(query[k]);
+      const got = await this.cards.list(ctx, ask, scopeOfAny(who, [`${CARD}_read`]), paging);
+      const data = got.data.length <= DETAILED
+        ? await Promise.all(got.data.map((r) => this.cardDoc(ctx, r.id)))
+        : got.data.map((r) => ({
+          id: r.id, jobCardNo: { _id: r.sheetId, id: r.sheetId, jobCardNo: r.number, jobSheetNo: r.sheetNumber }, jobCardNumber: r.number, number: r.number,
+          paperName: r.paperName, totalSheet: r.paperSheets, sheetQuantity: r.sheetQuantity, jobCardStatus: r.status === 'complete' ? 'complete' : 'pending',
+          status: r.status === 'cancelled' ? 3 : 1, createdAt: r.createdAt,
+        }));
+      return { data, pagination: got.pagination };
+    });
+    return oldOk('JobCardGenerates fetched successfully', mongoIds(page));
+  }
+
+  /** A card from its sheet: jobCardNo (the current app's ref to the sheet) or jobSheetId; a typed number (jobCardNumber) for an import */
+  @Post()
+  @RequirePermission(`${CARD}_create`)
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const ref = refOf(body?.jobSheetId ?? body?.jobCardNo);
+      const sheetId = await ownedDoc(this.docs, ctx, who, ref, JS, `${CARD}_create`, SHEET_NOT_FOUND);
+      const card = await this.cards.generate(ctx, { jobSheetId: sheetId, number: blank(body?.jobCardNumber) ? null : String(body.jobCardNumber), notes: blank(body?.extraNotes) ? null : String(body.extraNotes) });
+      return this.cardDoc(ctx, card.id);
+    });
+    return oldOk('JobCardGenerate created successfully', mongoIds(doc));
+  }
+
+  @Get(':id')
+  @RequirePermission(`${CARD}_read`)
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    const doc = await readAs(this.db, who, async (ctx) => this.cardDoc(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    return oldOk('JobCardGenerate fetched successfully', mongoIds(doc));
+  }
+
+  /** The list's Cancel (status 3), the Cancelled Records' revoke (isRevoked: the platform's revoke), complete, the fields */
+  @Put(':id')
+  @RequirePermission(`${CARD}_update`)
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const b = body || {};
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const ask = recordAsk(b);
+      const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_delete`, CARD_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      if (ask === 'cancel') await this.cards.cancel(ctx, uuid, reasonOf(b) ?? '');
+      else if (ask === 'revoke') await this.cards.revoke(ctx, uuid, reasonOf(b));
+      else {
+        const input: Record<string, unknown> = {};
+        if (!blank(refOf(b.paperItemId))) input.paperItemId = await platformId(ctx.tx, items, refOf(b.paperItemId), 'Paper not found');
+        for (const [from, to] of [['wastage', 'wastage'], ['paperCut', 'paperCut']] as const) { const n = numberOf(b[from], from); if (n !== undefined) input[to] = n; }
+        for (const [from, to] of [['jobSize', 'jobSize'], ['machineName', 'machineName'], ['extraNotes', 'notes']] as const) if (b[from] !== undefined) input[to] = blank(b[from]) ? null : String(b[from]);
+        const reason = reasonOf(b);
+        if (reason) input.reason = reason;
+        if (Object.keys(input).some((k) => k !== 'reason')) await this.cards.update(ctx, uuid, input);
+        if (['complete', 'completed'].includes(textOf(b.jobCardStatus).trim().toLowerCase()) && (await this.cards.get(ctx, uuid)).status === 'open') await this.cards.complete(ctx, uuid);
+      }
+      return this.cardDoc(ctx, uuid);
+    });
+    return oldOk(recordAsk(b) === 'cancel' ? 'JobCardGenerate deleted successfully' : 'JobCardGenerate updated successfully', mongoIds(doc));
+  }
+
+  @Put(':id/complete')
+  @RequirePermission(`${CARD}_update`)
+  async complete(@Auth() who: Principal, @Param('id') id: string) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      await this.cards.complete(ctx, uuid);
+      return this.cardDoc(ctx, uuid);
+    });
+    return oldOk('Job Card marked complete', mongoIds(doc));
+  }
+
+  /**
+   * The stock check, kept (the current app stores its Verify Stock result): auto works it out from the material now,
+   * verify-stock takes the user's status (jobCardStatus: stock_available / stock_shortfall) and remarks; both keep the
+   * figures of that moment, who and when (JobCardService.checkStock). The card answers with the stored status.
+   */
+  private async stockCheck(who: Principal, id: string, input: { method: 'auto' | 'manual'; result?: unknown; remarks?: unknown }) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      const check = await this.cards.checkStock(ctx, uuid, input);
+      const lines = (check?.figures.materials ?? []) as unknown as Parameters<typeof oldStockCheck>[0]['materials'];
+      const ids = lines.map((x) => x.itemId);
+      const types = ids.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, ids)) : [];
+      const words = oldStockCheck({ materials: lines, skipped: check?.figures.skipped ?? [] }, new Map(types.map((t) => [t.id, t.itemType])));
+      return { ...(await this.cardDoc(ctx, uuid)), ...words, jobCardStatus: check?.result ?? words.jobCardStatus };
+    });
+    return out;
+  }
+
+  @Put(':id/verify-stock')
+  @RequirePermission(`${CARD}_update`)
+  async verifyStock(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await this.stockCheck(who, id, { method: 'manual', result: body?.jobCardStatus, remarks: body?.stockRemarks });
+    return oldOk('Stock verification updated successfully', mongoIds(out));
+  }
+
+  @Put(':id/auto-verify-stock')
+  @RequirePermission(`${CARD}_update`)
+  async autoVerifyStock(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await this.stockCheck(who, id, { method: 'auto' });
+    return oldOk(out.message, mongoIds(out));
+  }
+
+  /** The card with its MRs and live material (the current popup's MRs, POs, GRNs and issues are on the inventory screens) */
+  @Get(':id/full-details')
+  @RequirePermission(`${CARD}_read`)
+  async fullDetails(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
+      const jobCard = await this.cardDoc(ctx, uuid);
+      const mrs = await this.mrs.ofJob(ctx, uuid);
+      const materials = await this.cards.materials(ctx, uuid);
+      const check = (await this.cards.get(ctx, uuid)).stockCheck;
+      const day = (d: Date) => d.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' });
+      return {
+        jobCard,
+        // Point-in-time (owner rule): the material at the stock check, as it was decided, beside the material now
+        stock: {
+          atCheck: check ? { label: `At the stock check (${day(check.checkedAt)})`, result: check.result, method: check.method, remarks: check.remarks, checkedAt: check.checkedAt, checkedBy: check.checkedBy, materials: check.figures.materials, skipped: check.figures.skipped } : null,
+          now: { label: 'Now', ...materials },
+        },
+        materialRequisitions: mrs.map((m) => ({ _id: m.id, id: m.id, requisitionNo: m.number, mrStatus: m.status, mrType: m.mrType, items: m.lines, purchaseOrders: [] })),
+        materialIssues: [],
+        materials,
+        financials: {},
+        progress: { steps: [{ name: 'Job Card Created', status: 'complete', date: jobCard.createdAt }], percentage: jobCard.jobCardStatus === 'complete' ? 100 : 0 },
+        summary: { totalMRs: mrs.length },
+      };
+    });
+    return oldOk('Job Card full details fetched successfully', mongoIds(out));
+  }
+}
