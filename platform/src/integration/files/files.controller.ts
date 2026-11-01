@@ -4,7 +4,7 @@ import type { Response } from 'express';
 import { ok } from '../../common/http';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
-import { Auth, RequirePermission, RightInService } from '../../modules/auth/auth.guard';
+import { Auth, RequirePermission, RightInService, SignedIn } from '../../modules/auth/auth.guard';
 import { COMPANY_FILES_RIGHT, FilesService, Upload } from './files.service';
 
 /** The largest upload read at all (FILE_MAX_MB, checked by the service, is at most this) */
@@ -40,6 +40,24 @@ export class FilesController {
   @UseInterceptors(FileInterceptor('file', READ_LIMIT))
   async attach(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Upload | undefined) {
     return ok('File attached', await this.run(who, (ctx) => this.files.attach(ctx, who, id, file)));
+  }
+
+  /**
+   * A file uploaded before its record is saved (multipart "file"): kept for its uploader for 24 hours; the record takes
+   * it by its id when saved (POST documents/:id/files/staged/:fileId), else it is removed (the scheduler)
+   */
+  @Post('files/staged')
+  @SignedIn()
+  @UseInterceptors(FileInterceptor('file', READ_LIMIT))
+  async stage(@Auth() who: Principal, @UploadedFile() file: Upload | undefined) {
+    return ok('File uploaded', await this.run(who, (ctx) => this.files.stage(ctx, file)));
+  }
+
+  /** A file this user uploaded before the document was saved, attached to it now */
+  @Post('documents/:id/files/staged/:fileId')
+  @RightInService(WRITE)
+  async attachStaged(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('fileId', ParseUUIDPipe) fileId: string) {
+    return ok('File attached', await this.run(who, (ctx) => this.files.attachStaged(ctx, who, id, fileId)));
   }
 
   /** The company's logo (PNG / JPEG); its id goes in the letterhead setting (logoFileId) */

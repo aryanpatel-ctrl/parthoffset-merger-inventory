@@ -1,69 +1,183 @@
-import { Get, HttpCode, Post, Put, Query } from '@nestjs/common';
-import { RequirePermission } from '../../../modules/auth/auth.guard';
-import { CompatController, CompatError, oldOk } from '../../compat-http';
-import { oldListQuery } from '../../compat-shapes';
-import { emptyPage, GATE_ENTRY_CODES } from './old-receiving';
+import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { parsePaging } from '../../../common/paging';
+import { assertCan, Principal } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import type { Ctx } from '../../../db/db.service';
+import { DbService } from '../../../db/db.service';
+import { gateEntries, purchaseOrders, suppliers } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { GateEntryInput, GateEntryService, GateLineInput } from '../../../modules/inventory/gate-entry.service';
+import { PoService } from '../../../modules/inventory/po.service';
+import { scopeOfAny } from '../../../modules/reports/report-scope';
+import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
+import { mongoIds } from '../../compat-shapes';
+import { dayOf, defaultOrg, idIn, L, pageOf, people, person, read, refId, run, supplierRefs } from '../shared';
 
 const READ = 'grn_read';
 const WRITE = 'grn_create';
-const NOT_ON_PLATFORM = 'Gate entries are not on the platform yet';
+type Body = Record<string, unknown>;
+type Entry = Awaited<ReturnType<GateEntryService['get']>>;
+type Po = Awaited<ReturnType<PoService['get']>>;
+type OldLine = { poItemId?: unknown; itemName?: unknown; unit?: unknown; challanQty?: unknown };
+
+const text = (v: unknown) => (typeof v === 'string' ? v : v === null ? null : undefined);
+const has = (b: Body, k: string) => Object.prototype.hasOwnProperty.call(b, k);
+/** A PO line by the id the screens keep (24-hex legacy id, or the full UUID) */
+const poLineOf = (po: Po | null, id: unknown) => {
+  const given = refId(id);
+  if (!po || !given) return null;
+  return po.lines.find((x) => x.id === given || x.id.replace(/-/g, '').startsWith(given.toLowerCase())) ?? null;
+};
 
 /**
- * Gate entries (the current app's /admin/inventory/gate-entries) are not on the platform: the lists and counts the
- * screens load answer what is true there, none (an empty list, zero counts); an entry is not found; every write is
- * refused (400). A GRN is made directly against its PO
+ * Gate entries (the current app's /admin/inventory/gate-entries, GateEntry.jsx / GateEntryForm.jsx) on the platform's
+ * GateEntryService: the lorry at the gate before any stock moves, linked to a PO or unordered, sent back or received
+ * by one GRN. Shapes and words as the current app (gateEntryNumber, entryStatus open / received / returned / cancelled,
+ * items [{ poItemId, itemName, unit, challanQty }], purchaseOrder / supplier / grn populated). The current form's
+ * clientRequestId (a double click returns the same entry) is not kept: the form is disabled while it saves.
  */
 @CompatController('inventory/gate-entries')
 export class CompatGateEntryController {
-  @Get('counts')
-  @RequirePermission(READ)
-  counts() {
-    return oldOk('Gate entry counts', { total: 0, byStatus: Object.fromEntries(GATE_ENTRY_CODES.map((c) => [c, 0])) });
+  constructor(
+    private readonly db: DbService,
+    private readonly gates: GateEntryService,
+    private readonly pos: PoService,
+  ) {}
+
+  private async old(ctx: Ctx, e: Entry) {
+    const [who, refs] = await Promise.all([people(ctx, [e.createdBy, e.returnedBy]), supplierRefs(ctx, [e.supplierId])]);
+    const s = e.supplierId ? refs.get(e.supplierId) : null;
+    return {
+      _id: L(e.id), id: L(e.id), gateEntryNumber: e.number, entryStatus: e.status, unordered: e.unordered,
+      supplier: s ? { _id: s._id, supplierName: s.supplierName } : null, supplierName: e.supplierName, supplierSnapshot: e.supplierSnapshot,
+      purchaseOrder: e.poId ? { _id: L(e.poId), poNumber: e.poNumber, poStatus: e.poStatus } : null,
+      gateInAt: e.gateInAt, vehicleNumber: e.vehicleNo, driverName: e.driverName, driverPhone: e.driverPhone, transporterName: e.transporterName, lrNumber: e.lrNo,
+      challanNumber: e.challanNo, challanDate: e.challanDate, supplierInvoiceNo: e.supplierInvoiceNo, supplierInvoiceDate: e.supplierInvoiceDate, numberOfPackages: e.packages,
+      items: e.lines.map((l) => ({ _id: L(l.id), poItemId: l.poLineId ? L(l.poLineId) : null, itemName: l.itemName, unit: l.uom, challanQty: l.challanQuantity })),
+      grn: e.grnId ? { _id: L(e.grnId), grnNumber: e.grnNumber, grnStatus: e.grnStatus } : null,
+      returnReason: e.returnReason, returnedAt: e.returnedAt, returnedBy: person(who, e.returnedBy), remarks: e.remarks, status: 1,
+      createdBy: person(who, e.createdBy), createdAt: e.createdAt, updatedAt: e.updatedAt,
+    };
   }
 
+  /** The current form's body as the platform's input (only the fields it sent: an edit changes what it names) */
+  private async input(ctx: Ctx, b: Body, current?: Entry): Promise<GateEntryInput> {
+    const out: GateEntryInput = {};
+    if (has(b, 'purchaseOrder')) out.poId = refId(b.purchaseOrder) ? await idIn(ctx.tx, purchaseOrders, b.purchaseOrder, 'Purchase order not found') : null;
+    if (refId(b.supplier)) out.supplierId = await idIn(ctx.tx, suppliers, b.supplier, 'Supplier not found');
+    if (has(b, 'supplierName')) out.supplierName = text(b.supplierName);
+    if (has(b, 'gateInAt') && b.gateInAt) out.gateInAt = String(b.gateInAt);
+    const map: [string, keyof GateEntryInput][] = [['vehicleNumber', 'vehicleNo'], ['driverName', 'driverName'], ['driverPhone', 'driverPhone'], ['transporterName', 'transporterName'],
+      ['lrNumber', 'lrNo'], ['challanNumber', 'challanNo'], ['supplierInvoiceNo', 'supplierInvoiceNo'], ['remarks', 'remarks']];
+    for (const [from, to] of map) if (has(b, from)) (out as Record<string, unknown>)[to] = text(b[from]);
+    if (has(b, 'challanDate')) out.challanDate = dayOf(b.challanDate);
+    if (has(b, 'supplierInvoiceDate')) out.supplierInvoiceDate = dayOf(b.supplierInvoiceDate);
+    if (has(b, 'numberOfPackages')) out.packages = b.numberOfPackages === '' || b.numberOfPackages === null || b.numberOfPackages === undefined ? null : Number(b.numberOfPackages);
+    if (Array.isArray(b.items)) {
+      const poId = out.poId !== undefined ? out.poId : current?.poId ?? null;
+      out.lines = this.lines(poId ? await this.pos.get(ctx, poId) : null, b.items as OldLine[]);
+    }
+    return out;
+  }
+
+  private lines(po: Po | null, items: OldLine[]): GateLineInput[] {
+    return items.map((l, i) => {
+      const pl = poLineOf(po, l?.poItemId);
+      if (refId(l?.poItemId) && po && !pl) throw new CompatError(400, `Line ${i + 1} is not a line of ${po.label}`);
+      return { poLineId: pl?.id ?? null, itemName: text(l?.itemName) ?? null, uom: text(l?.unit) ?? null, challanQuantity: Number(l?.challanQty) || 0 };
+    });
+  }
+
+  /** A platform refusal as the current app answers it (400; not found 404, a missing right 403) */
+  private wrap = <T>(p: Promise<T>) => p.catch((e) => {
+    if (e instanceof DomainError) throw new CompatError(e.httpStatus === 404 ? 404 : e.httpStatus === 403 ? 403 : 400, e.message);
+    throw e;
+  });
+
+  @Get('counts')
+  @RequirePermission(READ)
+  async counts(@Auth() who: Principal) {
+    return oldOk('Gate entry counts', await read(this.db, who, (ctx) => this.gates.counts(ctx, scopeOfAny(who, [READ]))));
+  }
+
+  /** ?entryStatus=<one or a list>, ?unordered, ?search (number, vehicle, challan, supplier), page, limit; the latest first */
   @Get()
   @RequirePermission(READ)
-  list(@Query() query: Record<string, unknown>) {
-    const q = oldListQuery(query);
-    return oldOk('Gate entries', emptyPage(q.page, q.limit));
+  async list(@Auth() who: Principal, @Query() query: Record<string, string>) {
+    return oldOk('Gate entries', await read(this.db, who, async (ctx) => {
+      const q = { q: query.search || undefined, status: query.entryStatus || undefined, unordered: query.unordered || undefined };
+      const page = await pageOf({ page: query.page, limit: query.limit }, (p, limit) => this.gates.list(ctx, q, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
+      const data = [];
+      for (const e of page.data) data.push(await this.old(ctx, e));
+      return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
+    }));
   }
 
   @Get(':id')
   @RequirePermission(READ)
-  get() {
-    throw new CompatError(404, 'Gate entry not found');
+  async get(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Gate entry', await run(this.db, who, async (ctx) => {
+      const e = await this.gates.get(ctx, await idIn(ctx.tx, gateEntries, id, 'Gate entry not found'));
+      assertCan(who, READ, { companyId: e.companyId, plantId: e.plantId }, 'see this gate entry');
+      return mongoIds(await this.old(ctx, e));
+    }));
   }
 
+  /** A delivery with no PO is at the tenant's first plant (the current app has no plants) */
   @Post()
   @RequirePermission(WRITE)
-  create() {
-    throw new CompatError(400, NOT_ON_PLATFORM);
+  @OldStatus({ 409: 400, 422: 400 })
+  async create(@Auth() who: Principal, @Body() body: Body) {
+    return oldOk('Gate entry recorded', await run(this.db, who, async (ctx) => {
+      const input = await this.input(ctx, body || {});
+      if (!input.poId) input.plantId = (await defaultOrg(ctx)).plantId;
+      return mongoIds(await this.old(ctx, await this.wrap(this.gates.create(ctx, input, who))));
+    }));
   }
 
   @Put(':id')
   @RequirePermission(WRITE)
-  update() {
-    throw new CompatError(400, NOT_ON_PLATFORM);
+  @OldStatus({ 409: 400, 422: 400 })
+  async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Gate entry updated', await run(this.db, who, async (ctx) => {
+      const gateId = await idIn(ctx.tx, gateEntries, id, 'Gate entry not found');
+      const input = await this.input(ctx, body || {}, await this.gates.get(ctx, gateId));
+      return mongoIds(await this.old(ctx, await this.wrap(this.gates.update(ctx, gateId, input, who))));
+    }));
   }
 
   @Post(':id/link-po')
   @HttpCode(200)
   @RequirePermission(WRITE)
-  linkPo() {
-    throw new CompatError(400, NOT_ON_PLATFORM);
+  @OldStatus({ 409: 400, 422: 400 })
+  async linkPo(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Linked to the purchase order', await run(this.db, who, async (ctx) => {
+      const gateId = await idIn(ctx.tx, gateEntries, id, 'Gate entry not found');
+      const poId = await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase order not found');
+      const lines = Array.isArray(body?.items) ? this.lines(await this.pos.get(ctx, poId), body.items as OldLine[]) : undefined;
+      return mongoIds(await this.old(ctx, await this.wrap(this.gates.linkPo(ctx, gateId, { poId, lines }, who))));
+    }));
   }
 
   @Post(':id/return')
   @HttpCode(200)
   @RequirePermission(WRITE)
-  returnAtGate() {
-    throw new CompatError(400, NOT_ON_PLATFORM);
+  @OldStatus({ 409: 400, 422: 400 })
+  async returnAtGate(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Delivery sent back at the gate', await run(this.db, who, async (ctx) => {
+      const gateId = await idIn(ctx.tx, gateEntries, id, 'Gate entry not found');
+      return mongoIds(await this.old(ctx, await this.wrap(this.gates.returnAtGate(ctx, gateId, String(body?.reason ?? ''), who))));
+    }));
   }
 
   @Post(':id/cancel')
   @HttpCode(200)
   @RequirePermission(WRITE)
-  cancel() {
-    throw new CompatError(400, NOT_ON_PLATFORM);
+  @OldStatus({ 409: 400, 422: 400 })
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Gate entry cancelled', await run(this.db, who, async (ctx) => {
+      const gateId = await idIn(ctx.tx, gateEntries, id, 'Gate entry not found');
+      return mongoIds(await this.old(ctx, await this.wrap(this.gates.cancel(ctx, gateId, String(body?.reason ?? ''), who))));
+    }));
   }
 }

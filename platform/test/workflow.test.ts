@@ -193,7 +193,7 @@ test('the inbox shows each user only what they may decide now; decisions are app
 });
 
 test('rules: only for document types with approval, plant belongs to its company, managed with the right', async () => {
-  expect(await refusal(inT((ctx) => workflow.createRule(ctx, { docType: 'WMR', name: 'x', steps: [] })))).toBe('An approval rule needs 1 to 10 steps');
+  expect(await refusal(inT((ctx) => workflow.createRule(ctx, { docType: 'WMR', name: 'x', steps: [] })))).toBe('An approval rule needs 1 to 10 steps (no steps only for an amount band with an upper amount)');
   const res = await http().post('/admin/approval-rules').set('Authorization', `Bearer ${t.users.meena.token}`).send({ docType: 'WMR', name: 'x', steps: [{ label: 'A', permission: 'a' }] });
   expect([res.status, res.body.message]).toEqual([403, 'You do not have the right to do this (workflow_manage)']);
 });

@@ -21,8 +21,13 @@ export interface RuleCandidate {
   createdAt: Date;
 }
 
-export const validateSteps = (steps: unknown): ApprovalStep[] => {
-  if (!Array.isArray(steps) || steps.length === 0 || steps.length > 10) throw new DomainError('An approval rule needs 1 to 10 steps', 422);
+/**
+ * A rule's steps: 1 to 10; none only for a band with an upper amount (`bounded`): documents below it need no approval
+ * (SAP: a release strategy that releases at once below a value; the current app's adjustment_approval_threshold)
+ */
+export const validateSteps = (steps: unknown, { bounded = false }: { bounded?: boolean } = {}): ApprovalStep[] => {
+  if (bounded && Array.isArray(steps) && steps.length === 0) return [];
+  if (!Array.isArray(steps) || steps.length === 0 || steps.length > 10) throw new DomainError(bounded ? 'An approval rule needs 0 to 10 steps' : 'An approval rule needs 1 to 10 steps (no steps only for an amount band with an upper amount)', 422);
   return steps.map((s, i) => {
     const step = s as Partial<ApprovalStep>;
     if (!step?.label?.trim() || !step?.permission?.trim()) throw new DomainError(`Step ${i + 1} needs a label and a permission`, 422);

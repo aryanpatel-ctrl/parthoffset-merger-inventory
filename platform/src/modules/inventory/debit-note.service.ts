@@ -103,6 +103,46 @@ export class DebitNoteService {
     return this.get(ctx, dnId);
   }
 
+  /** The supplier disputes it (recorded by staff, with its reason): nothing is settled while it is disputed */
+  async dispute(ctx: Ctx, dnId: string, reason: string) {
+    const dn = await this.get(ctx, dnId);
+    const why = String(reason ?? '').trim();
+    if (why.length < 5) throw new DomainError('Give the reason the supplier disputes it (at least 5 characters)', 422);
+    if (dn.status !== 'raised') throw new DomainError(`Cannot mark debit note as disputed in '${dn.status}' status`, 409);
+    await this.docs.transition(ctx, { id: dnId, action: 'dispute', reason: why });
+    await ctx.tx.update(debitNotes).set({ disputeReason: why, disputedAt: new Date(), disputedBy: ctx.userId }).where(eq(debitNotes.id, dnId));
+    return this.get(ctx, dnId);
+  }
+
+  /** The supplier agreed after all: raised again (to be settled) */
+  async agree(ctx: Ctx, dnId: string, note?: string | null) {
+    const dn = await this.get(ctx, dnId);
+    if (dn.status !== 'disputed') throw new DomainError(`${dn.number} is ${dn.status}; only a disputed debit note can be resolved this way.`, 409);
+    await this.docs.transition(ctx, { id: dnId, action: 'agree', reason: note?.trim() || undefined });
+    return this.get(ctx, dnId);
+  }
+
+  /** Cancelled after a dispute (the caller reopens its return: PurchaseReturnService.cancelDebitNote) */
+  async cancel(ctx: Ctx, dnId: string, reason: string) {
+    const dn = await this.get(ctx, dnId);
+    if (dn.status !== 'disputed') throw new DomainError(`Cannot cancel debit note in '${dn.status}' status. Only a disputed debit note can be cancelled (its return then waits for the supplier's decision again).`, 409);
+    await this.docs.transition(ctx, { id: dnId, action: 'cancel', reason });
+    await ctx.tx.update(debitNotes).set({ cancelledAt: new Date() }).where(eq(debitNotes.id, dnId));
+    return this.get(ctx, dnId);
+  }
+
+  /** Its remarks (the current app's allow-on-submit field): kept while it is not cancelled */
+  async setRemarks(ctx: Ctx, dnId: string, remarks: string | null | undefined) {
+    const dn = await this.get(ctx, dnId);
+    if (dn.status === 'cancelled') throw new DomainError(`${dn.number} is cancelled: it does not change`, 409);
+    const to = String(remarks ?? '').trim() || null;
+    if (to && to.length > 1000) throw new DomainError('Remarks are at most 1000 characters', 422);
+    if (to === dn.remarks) return dn;
+    await ctx.tx.update(debitNotes).set({ remarks: to }).where(eq(debitNotes.id, dnId));
+    await this.audit.record(ctx, { docType: DN, docId: dnId, action: 'update', changes: [{ field: 'remarks', from: dn.remarks, to }] });
+    return this.get(ctx, dnId);
+  }
+
   async get(ctx: Ctx, dnId: string) {
     const doc = await this.docs.get(ctx, dnId);
     const [h] = await ctx.tx.select().from(debitNotes).where(eq(debitNotes.id, dnId)).limit(1);
@@ -132,7 +172,8 @@ export class DebitNoteService {
         reason: h.chargesReason,
       },
       supplierSnapshot: h.supplierSnapshot as Record<string, unknown>, settledAt: h.settledAt, settledBy: h.settledBy,
-      settlementReference: h.settlementReference, settlementRemarks: h.settlementRemarks, createdBy: h.createdBy,
+      settlementReference: h.settlementReference, settlementRemarks: h.settlementRemarks, createdBy: h.createdBy, createdAt: h.createdAt,
+      remarks: h.remarks, disputeReason: h.disputeReason, disputedAt: h.disputedAt, disputedBy: h.disputedBy, cancelledAt: h.cancelledAt,
       lines,
     };
   }

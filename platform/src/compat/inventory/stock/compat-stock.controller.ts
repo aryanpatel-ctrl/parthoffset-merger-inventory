@@ -151,7 +151,9 @@ export class CompatStockController {
         }),
         rfqs: (p?.docs.inRfq ?? []).map((d) => ({ id: L(d.docId), number: d.number, status: null, validUntil: null, quantity: d.qty })),
       };
-      const moves = await this.view.movements(ctx, itemId);
+      // The current app has no quality-inspection stock (a receipt goes to stock at its posting): a receipt's own legs
+      // into and out of quality inspection are not its movements (the goods still in QC are under comingIn.grns)
+      const moves = (await this.view.movements(ctx, itemId)).filter((m) => m.stock_type !== 'quality');
       const names = await people(ctx, moves.map((m) => m.user_id));
       const movements = moves.map((m) => {
         const quantity = Number(m.quantity);

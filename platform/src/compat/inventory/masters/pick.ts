@@ -36,3 +36,7 @@ export const pickerList = (who: Principal, readRight: string, query: Record<stri
   if (platformListStatus(query.status) !== '1') throw new CompatError(403, NO_PERMISSION, { detail: `You do not have the right to do this (${readRight})` });
   return { query: { ...query, status: '1' }, full: false };
 };
+
+/** The department and designation pickers (names only either way): their pick right (every role), or their read right */
+export const DEPARTMENT_PICKERS = ['department_pick', 'department_read'];
+export const DESIGNATION_PICKERS = ['designation_pick', 'designation_read'];

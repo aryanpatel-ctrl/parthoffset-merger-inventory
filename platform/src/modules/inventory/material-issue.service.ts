@@ -1,0 +1,395 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, SQL } from 'drizzle-orm';
+import { paged, Paging } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { assertCan, Principal } from '../../core/authz/authz';
+import { DocumentService } from '../../core/documents/documents.service';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { companies, documents, items, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, storageLocations, users } from '../../db/schema';
+import { UNITS } from '../masters/domain/units';
+import { ItemsService } from '../masters/items.service';
+import { inScope, ReportScope } from '../reports/report-scope';
+import { BatchService } from './batch.service';
+import { unusableWhy } from './domain/batch-rules';
+import { roundTo } from './domain/movement-types';
+import { localToday } from './domain/posting-date';
+import { MrService } from './mr.service';
+import { USABLE_KINDS } from './reservation.service';
+import { StockLedgerService } from './stock-ledger.service';
+
+export const MI = 'MI';
+const READ = 'stock_read';
+const POST = 'stock_post';
+const MIN_REASON = 5;
+const q3 = (n: number) => roundTo(n, 3);
+
+export interface IssueLineInput { mrLineId?: string; quantity?: number; uom?: string; storageLocationId?: string | null; batch?: string | null; remarks?: string | null }
+export interface IssueInput { mrId?: string; issueDate?: string | null; issuedTo?: string; operatorId?: string | null; departmentId?: string | null; remarks?: string | null; lines?: IssueLineInput[] }
+export interface IssueReturnInput { returnDate?: string | null; lines?: { lineId: string; quantity: number; uom?: string; returnTo?: 'stock' | 'quarantine'; reason?: string }[] }
+export interface IssueListQuery { q?: string; status?: string; mrId?: string }
+
+/**
+ * Material issue slips, as the current app (materialIssue.service.js; SAP: goods issue 261 to the order's reservation
+ * and its 262 returns; Dynamics 365: picking list journal): a slip of an approved MR's lines for the person who takes
+ * the goods. A draft is edited; Issue posts it through MrService.issue (from the line's own reservation and free stock,
+ * never more than the line still needs), lot by lot: the one asked for, else the earliest expiry first, then the oldest
+ * (expired or blocked batches never). Stock back from the floor is a return, into the lot it left (usable) or the
+ * plant's quarantine (blocked: damaged at the machine), with the reason; the MR line's issued quantity goes down. An
+ * issue with nothing back is cancelled by reversing its postings; a return is cancelled the same way. Rights: stock_read
+ * to see, stock_post to make, issue, return and cancel (the current keys read in by rights-map.ts).
+ */
+@Injectable()
+export class MaterialIssueService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly mrs: MrService,
+    private readonly ledger: StockLedgerService,
+    private readonly items: ItemsService,
+    private readonly batches: BatchService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private async today(ctx: Ctx, companyId: string) {
+    const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
+    return localToday(c.timeZone);
+  }
+
+  private async day(ctx: Ctx, companyId: string, value: string | null | undefined, what: string) {
+    const today = await this.today(ctx, companyId);
+    if (!value) return today;
+    const d = String(value).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new DomainError(`${what} is a date like ${today}`, 422);
+    if (d > today) throw new DomainError(`${what} cannot be in the future`, 422);
+    return d;
+  }
+
+  /** The MR (approved, its plant) and the slip's lines: its approved lines, never more than each still needs */
+  private async check(ctx: Ctx, input: IssueInput) {
+    if (!input.mrId) throw new DomainError('Which MR is issued? (materialRequisition)', 422);
+    const mr = await this.mrs.get(ctx, input.mrId);
+    if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
+    if (!input.issuedTo) throw new DomainError('Who takes the goods? (issued to)', 422);
+    const [person] = await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, input.issuedTo)).limit(1);
+    if (!person) throw new DomainError('The person the goods are issued to was not found', 404);
+    if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Add at least one item to issue', 422);
+    const seen = new Set<string>();
+    const lines = [];
+    for (const [i, l] of input.lines.entries()) {
+      const line = mr.lines.find((x) => x.id === l?.mrLineId);
+      if (!line) throw new DomainError(`Line ${i + 1} is not a line of ${mr.number}`, 422);
+      if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is on the slip twice: change the quantity there instead`, 422);
+      seen.add(line.id);
+      if (line.decision !== 'approved') throw new DomainError(`"${line.itemName}" is ${line.decision} on ${mr.number}: only approved lines are issued`, 409);
+      if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to issue must be more than 0`, 422);
+      const quantity = q3(roundTo(await this.items.toStockUnits(ctx, line.itemId, l.quantity, l.uom || line.uom), UNITS[line.uom].decimals));
+      if (q3(quantity - line.stillToIssue) > 0) throw new DomainError(`"${line.itemName}": only ${line.stillToIssue} ${line.uom} requested (still to issue on ${mr.number}); ${quantity} asked`, 422);
+      if (l.storageLocationId) {
+        const [loc] = await ctx.tx.select({ plantId: storageLocations.plantId }).from(storageLocations).where(eq(storageLocations.id, l.storageLocationId)).limit(1);
+        if (!loc || loc.plantId !== mr.plantId) throw new DomainError(`"${line.itemName}": issue from ${mr.number}'s own plant's store`, 422);
+      }
+      lines.push({ lineNo: i + 1, mrLineId: line.id, itemId: line.itemId, quantity, storageLocationId: l.storageLocationId ?? null, batch: l.storageLocationId ? (l.batch ?? '').trim() : null, remarks: l.remarks?.trim() || null });
+    }
+    return { mr, lines };
+  }
+
+  async create(ctx: Ctx, input: IssueInput, actor?: Principal) {
+    const { mr, lines } = await this.check(ctx, input);
+    if (actor) assertCan(actor, POST, { companyId: mr.companyId, plantId: mr.plantId }, `issue stock to ${mr.number}`);
+    const id = randomUUID();
+    await this.docs.register(ctx, { id, docType: MI, companyId: mr.companyId, plantId: mr.plantId, from: { id: mr.id, relation: 'issued_as' } });
+    await ctx.tx.insert(materialIssues).values({
+      id, tenantId: ctx.tenantId, companyId: mr.companyId, plantId: mr.plantId, mrId: mr.id, issueDate: await this.day(ctx, mr.companyId, input.issueDate, 'The issue date'),
+      issuedTo: input.issuedTo as string, operatorId: input.operatorId ?? null, departmentId: input.departmentId ?? mr.departmentId ?? null, remarks: input.remarks?.trim() || null, createdBy: ctx.userId,
+    });
+    await ctx.tx.insert(materialIssueLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, issueId: id, ...l, quantity: String(l.quantity) })));
+    return this.get(ctx, id);
+  }
+
+  private async locked(ctx: Ctx, id: string) {
+    await ctx.tx.execute(sql`select id from material_issues where id = ${id} for update`);
+    return this.get(ctx, id);
+  }
+
+  /** A draft only: who takes it, the date, remarks and lines as given (checked again against the MR) */
+  async update(ctx: Ctx, id: string, input: IssueInput, actor?: Principal) {
+    const mi = await this.locked(ctx, id);
+    if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `edit ${mi.number}`);
+    if (mi.status !== 'draft') throw new DomainError(`${mi.number} is ${mi.status.replace(/_/g, ' ')}; only a draft issue can be edited.`, 409);
+    const merged: IssueInput = {
+      mrId: mi.mrId, issuedTo: input.issuedTo ?? mi.issuedTo, operatorId: input.operatorId !== undefined ? input.operatorId : mi.operatorId,
+      departmentId: input.departmentId !== undefined ? input.departmentId : mi.departmentId, remarks: input.remarks !== undefined ? input.remarks : mi.remarks,
+      lines: input.lines ?? mi.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity, uom: l.stockUom, storageLocationId: l.storageLocationId, batch: l.batch, remarks: l.remarks })),
+    };
+    const { lines } = await this.check(ctx, merged);
+    const issueDate = input.issueDate !== undefined ? await this.day(ctx, mi.companyId, input.issueDate, 'The issue date') : mi.issueDate;
+    await ctx.tx.update(materialIssues).set({ issuedTo: merged.issuedTo as string, operatorId: merged.operatorId ?? null, departmentId: merged.departmentId ?? null, remarks: merged.remarks?.trim() || null, issueDate, updatedAt: new Date() }).where(eq(materialIssues.id, id));
+    await ctx.tx.delete(materialIssueLines).where(eq(materialIssueLines.issueId, id));
+    await ctx.tx.insert(materialIssueLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, issueId: id, ...l, quantity: String(l.quantity) })));
+    const before = mi.lines.map((l) => [l.mrLineId, l.quantity]);
+    const after = lines.map((l) => [l.mrLineId, l.quantity]);
+    const changes = [];
+    if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field: 'lines', from: before, to: after });
+    if (merged.issuedTo !== mi.issuedTo) changes.push({ field: 'issued to', from: mi.issuedTo, to: merged.issuedTo });
+    if (issueDate !== mi.issueDate) changes.push({ field: 'issue date', from: mi.issueDate, to: issueDate });
+    if (changes.length) await this.audit.record(ctx, { docType: MI, docId: id, action: 'update', changes });
+    return this.get(ctx, id);
+  }
+
+  /** The lots a line may be issued from, in order: the one asked for, else usable lots with stock, earliest expiry first, then the oldest */
+  private async lotsFor(ctx: Ctx, companyId: string, plantId: string, line: { itemId: string; itemName: string; storageLocationId: string | null; batch: string | null }, onDate: string) {
+    if (line.storageLocationId) return [{ storageLocationId: line.storageLocationId, batch: line.batch ?? '' }];
+    const res = await ctx.tx.execute<{ storage_location_id: string; batch: string; quantity: string; expiry: string | null }>(sql`
+      select b.storage_location_id, b.batch, b.quantity, sb.expiry_date as expiry
+      from stock_balances b join storage_locations l on l.id = b.storage_location_id
+      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
+      where b.item_id = ${line.itemId} and b.plant_id = ${plantId} and b.stock_type = 'unrestricted' and b.quantity > 0 and l.kind in ${USABLE_KINDS} and l.status = 1
+      order by sb.expiry_date asc nulls last,
+        (select min(m.moment) from stock_movements m where m.storage_location_id = b.storage_location_id and m.item_id = b.item_id and m.batch = b.batch and m.stock_type = b.stock_type and m.quantity > 0) asc nulls last,
+        b.batch, b.storage_location_id`);
+    const out = [];
+    for (const r of res.rows) {
+      const state = r.batch ? (await this.batches.record(ctx, companyId, line.itemId, r.batch))?.state ?? null : null;
+      if (unusableWhy(line.itemName, state, onDate)) continue;
+      out.push({ storageLocationId: r.storage_location_id, batch: r.batch, quantity: Number(r.quantity) });
+    }
+    return out;
+  }
+
+  /** Issued: every line through MrService.issue, lot by lot, on the issue date; what each lot gave is kept */
+  async issue(ctx: Ctx, id: string, actor?: Principal) {
+    const mi = await this.locked(ctx, id);
+    if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `issue ${mi.number}`);
+    if (mi.status !== 'draft') throw new DomainError(`${mi.number} is already ${mi.status.replace(/_/g, ' ')}.`, 409);
+    await this.check(ctx, { mrId: mi.mrId, issuedTo: mi.issuedTo, lines: mi.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity, uom: l.stockUom, storageLocationId: l.storageLocationId, batch: l.batch })) });
+    for (const line of mi.lines) {
+      let left = line.quantity;
+      const lots = await this.lotsFor(ctx, mi.companyId, mi.plantId, line, mi.issueDate);
+      for (const [n, lot] of lots.entries()) {
+        if (left <= 0) break;
+        const take = 'quantity' in lot ? Math.min(left, lot.quantity as number) : left;
+        const { materialDocument } = await this.mrs.issue(ctx, {
+          mrId: mi.mrId, lineId: line.mrLineId, storageLocationId: lot.storageLocationId, batch: lot.batch, quantity: q3(take), uom: line.stockUom, postingDate: mi.issueDate,
+          referenceDocId: id, idempotencyKey: `MI:${id}:line-${line.lineNo}:lot-${n}`, reason: `${mi.number}: issued to ${mi.issuedToName ?? 'the floor'} for ${mi.mrNumber}`,
+        }, actor);
+        const value = -materialDocument.movements.reduce((t, m) => t + m.value, 0);
+        await ctx.tx.insert(materialIssueLots).values({ tenantId: ctx.tenantId, lineId: line.id, storageLocationId: lot.storageLocationId, batch: lot.batch, quantity: String(q3(take)), value: String(roundTo(value, 4)), materialDocId: materialDocument.id });
+        left = q3(left - take);
+      }
+      if (left > 0) {
+        const got = q3(line.quantity - left);
+        throw new DomainError(`Not enough stock of ${line.itemName}: ${got} ${line.stockUom} available to issue (${line.quantity} asked)`, 409);
+      }
+    }
+    await this.docs.transition(ctx, { id, action: 'issue' });
+    await ctx.tx.update(materialIssues).set({ issuedAt: new Date(), issuedBy: ctx.userId, updatedAt: new Date() }).where(eq(materialIssues.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** The plant's quarantine location (damaged goods back from the floor go there as blocked stock) */
+  private async quarantineOf(ctx: Ctx, plantId: string) {
+    const [q] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
+      .where(and(eq(storageLocations.plantId, plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+    if (!q) throw new DomainError('The plant has no quarantine location for goods damaged at the machine: set one up first, or return them to stock', 409);
+    return q.id;
+  }
+
+  /**
+   * Stock back from the floor (SAP 262): per line, never more than is out on it; into the lots it left (the last one
+   * first) at the value it left with, or into the plant's quarantine as blocked stock; the MR line needs it again
+   */
+  async recordReturn(ctx: Ctx, id: string, input: IssueReturnInput, actor?: Principal) {
+    const mi = await this.locked(ctx, id);
+    if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `record a return on ${mi.number}`);
+    if (mi.status !== 'issued' && mi.status !== 'partially_returned') throw new DomainError(`${mi.number} is ${mi.status.replace(/_/g, ' ')}: only an issued slip takes returns`, 409);
+    if (!Array.isArray(input.lines) || !input.lines.filter((l) => Number(l?.quantity) > 0).length) throw new DomainError('Enter what came back', 422);
+    const returnDate = await this.day(ctx, mi.companyId, input.returnDate, 'The return date');
+    if (returnDate < mi.issueDate) throw new DomainError(`The return date ${returnDate} is before the issue (${mi.issueDate})`, 422);
+    let no = mi.returns.length;
+    for (const r of input.lines.filter((x) => Number(x?.quantity) > 0)) {
+      const line = mi.lines.find((l) => l.id === r.lineId);
+      if (!line) throw new DomainError('That line is not on this issue', 422);
+      const reason = String(r.reason ?? '').trim();
+      if (reason.length < MIN_REASON) throw new DomainError(`"${line.itemName}": give the reason for the return (at least ${MIN_REASON} characters)`, 422);
+      const to = r.returnTo === 'quarantine' ? 'quarantine' : 'stock';
+      const quantity = q3(roundTo(await this.items.toStockUnits(ctx, line.itemId, Number(r.quantity), r.uom || line.stockUom), UNITS[line.stockUom].decimals));
+      if (q3(quantity - line.outQty) > 0) throw new DomainError(`"${line.itemName}": only ${line.outQty} ${line.stockUom} ${line.outQty === 1 ? 'is' : 'are'} out on ${mi.number} (${quantity} back)`, 422);
+      // Back into the lots it left, the last one first, at the value per unit each gave
+      let left = quantity;
+      const legs = [];
+      const quarantine = to === 'quarantine' ? await this.quarantineOf(ctx, mi.plantId) : null;
+      for (const lot of [...line.lots].reverse()) {
+        if (left <= 0) break;
+        const room = q3(lot.quantity - lot.returned);
+        if (room <= 0) continue;
+        const take = Math.min(left, room);
+        legs.push({
+          movementType: 'issue_return', itemId: line.itemId, storageLocationId: quarantine ?? lot.storageLocationId, batch: lot.batch, stockType: quarantine ? 'blocked' : 'unrestricted',
+          quantity: q3(take), uom: line.stockUom, rate: lot.quantity > 0 ? lot.value / lot.quantity : 0,
+        });
+        left = q3(left - take);
+      }
+      no += 1;
+      const posted = await this.ledger.post(ctx, {
+        postingDate: returnDate, reference: { docId: id }, idempotencyKey: `MI:${id}:return-${no}`, reason: `${mi.number}: back from the floor (${to === 'quarantine' ? 'to quarantine' : 'to stock'}): ${reason}`, lines: legs,
+      }, actor ? { actor } : {});
+      await ctx.tx.insert(materialIssueReturns).values({ tenantId: ctx.tenantId, issueId: id, lineId: line.id, returnNo: no, returnDate, quantity: String(quantity), returnTo: to, reason, materialDocId: posted.id, returnedBy: ctx.userId });
+      await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, quantity);
+    }
+    await this.followReturns(ctx, id);
+    return this.get(ctx, id);
+  }
+
+  /** The slip's status from what is out on it: issued (nothing back), partly returned, returned (everything back) */
+  private async followReturns(ctx: Ctx, id: string) {
+    const mi = await this.get(ctx, id);
+    const back = mi.lines.reduce((t, l) => t + l.returnedQty, 0);
+    const out = mi.lines.reduce((t, l) => t + l.outQty, 0);
+    const want = back <= 0 ? 'issued' : out <= 0 ? 'returned' : 'partially_returned';
+    if (want === mi.status) return;
+    const action = { issued: 'unreturn_all', partially_returned: mi.status === 'issued' ? 'return_part' : 'unreturn_part', returned: 'return_all' }[want] as string;
+    await this.docs.transition(ctx, { id, action });
+  }
+
+  /** A return cancelled (its posting reversed: refused when that stock was used since); the MR line has it issued again */
+  async cancelReturn(ctx: Ctx, id: string, returnNo: number, reason: string, actor?: Principal) {
+    const why = String(reason ?? '').trim() || 'Return cancelled';
+    const mi = await this.locked(ctx, id);
+    if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `cancel a return on ${mi.number}`);
+    const r = mi.returns.find((x) => x.returnNo === returnNo);
+    if (!r) throw new DomainError(`${mi.number} has no return ${returnNo}`, 404);
+    if (r.cancelledAt) throw new DomainError(`That return on ${mi.number} is already cancelled`, 409);
+    const line = mi.lines.find((l) => l.id === r.lineId) as (typeof mi.lines)[number];
+    await this.ledger.reverse(ctx, r.materialDocId, `${mi.number}: return cancelled: ${why}`, { ...(actor ? { actor } : {}), forMrLineId: line.mrLineId });
+    await ctx.tx.update(materialIssueReturns).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: why }).where(and(eq(materialIssueReturns.issueId, id), eq(materialIssueReturns.returnNo, returnNo)));
+    await this.mrs.takeIssueAgain(ctx, mi.mrId, line.mrLineId, r.quantity);
+    await this.followReturns(ctx, id);
+    return this.get(ctx, id);
+  }
+
+  /** A draft cancelled as it is; an issued slip with nothing back by reversing its postings (the MR needs the stock again) */
+  async cancel(ctx: Ctx, id: string, reason: string, actor?: Principal) {
+    const why = String(reason ?? '').trim();
+    if (why.length < MIN_REASON) throw new DomainError(`Give the reason for cancelling (at least ${MIN_REASON} characters)`, 422);
+    const mi = await this.locked(ctx, id);
+    if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `cancel ${mi.number}`);
+    if (mi.status === 'cancelled') throw new DomainError(`${mi.number} is already cancelled`, 409);
+    if (mi.status !== 'draft' && mi.status !== 'issued') throw new DomainError(`${mi.number} has stock back from the floor: it can no longer be cancelled`, 409);
+    if (mi.status === 'issued') {
+      for (const line of mi.lines) {
+        for (const lot of line.lots) await this.ledger.reverse(ctx, lot.materialDocId, `${mi.number} cancelled: ${why}`, actor ? { actor } : {});
+        await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, line.issuedQty);
+      }
+    }
+    await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+    return this.get(ctx, id);
+  }
+
+  /** The list's Delete: a draft only, kept cancelled with its deletion flag */
+  async remove(ctx: Ctx, id: string, reason: string | null | undefined, actor?: Principal) {
+    const mi = await this.locked(ctx, id);
+    if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `delete ${mi.number}`);
+    if (mi.status !== 'draft') throw new DomainError(`${mi.number} is ${mi.status.replace(/_/g, ' ')}; only a draft issue can be deleted (cancel it instead).`, 409);
+    await this.docs.transition(ctx, { id, action: 'cancel', reason: 'Deleted while a draft' });
+    await ctx.tx.update(materialIssues).set({ deletedAt: new Date(), updatedAt: new Date() }).where(eq(materialIssues.id, id));
+    await this.audit.record(ctx, { docType: MI, docId: id, action: 'delete', changes: [], reason: reason?.trim() || 'No reason provided' });
+    return this.get(ctx, id);
+  }
+
+  /** A cancelled slip amended: a new draft of the same MR lines and quantities (those the MR still needs), linked from it */
+  async amend(ctx: Ctx, id: string, actor?: Principal) {
+    const mi = await this.get(ctx, id);
+    if (mi.status !== 'cancelled') throw new DomainError(`Only a cancelled issue is amended: ${mi.number} is ${mi.status.replace(/_/g, ' ')}`, 409);
+    const made = await this.create(ctx, {
+      mrId: mi.mrId, issuedTo: mi.issuedTo, operatorId: mi.operatorId, departmentId: mi.departmentId, remarks: mi.remarks,
+      lines: mi.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: l.quantity, uom: l.stockUom, storageLocationId: l.storageLocationId, batch: l.batch, remarks: l.remarks })),
+    }, actor);
+    await this.docs.link(ctx, { fromId: id, toId: made.id, relation: 'amended_as' });
+    return made;
+  }
+
+  async get(ctx: Ctx, id: string) {
+    const [h] = await ctx.tx.select().from(materialIssues).where(eq(materialIssues.id, id)).limit(1);
+    if (!h) throw new DomainError('Material Issue not found', 404);
+    const [doc, mrDoc] = await Promise.all([this.docs.get(ctx, id), this.docs.get(ctx, h.mrId)]);
+    const people = await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [h.issuedTo, h.operatorId, h.issuedBy, h.createdBy].filter((v): v is string => !!v)));
+    const nameOf = (uid: string | null) => people.find((p) => p.id === uid)?.name ?? null;
+    const lines = await ctx.tx.select({ l: materialIssueLines, itemName: items.name, itemCode: items.code, itemType: items.itemType, stockUom: items.stockUom })
+      .from(materialIssueLines).innerJoin(items, eq(items.id, materialIssueLines.itemId)).where(eq(materialIssueLines.issueId, id)).orderBy(asc(materialIssueLines.lineNo));
+    const lineIds = lines.map((x) => x.l.id);
+    const lots = lineIds.length ? await ctx.tx.select({ lot: materialIssueLots, locationName: storageLocations.name }).from(materialIssueLots)
+      .innerJoin(storageLocations, eq(storageLocations.id, materialIssueLots.storageLocationId)).innerJoin(documents, eq(documents.id, materialIssueLots.materialDocId))
+      // In the order they were issued (the material documents' numbers)
+      .where(inArray(materialIssueLots.lineId, lineIds)).orderBy(asc(documents.number)) : [];
+    const returns = await ctx.tx.select().from(materialIssueReturns).where(eq(materialIssueReturns.issueId, id)).orderBy(asc(materialIssueReturns.returnNo));
+    const live = returns.filter((r) => !r.cancelledAt);
+    return {
+      id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, mrId: h.mrId, mrNumber: mrDoc.label, issueDate: h.issueDate,
+      issuedTo: h.issuedTo, issuedToName: nameOf(h.issuedTo), operatorId: h.operatorId, departmentId: h.departmentId, remarks: h.remarks,
+      issuedAt: h.issuedAt, issuedBy: h.issuedBy, deletedAt: h.deletedAt, createdBy: h.createdBy, createdAt: h.createdAt, updatedAt: h.updatedAt,
+      lines: lines.map(({ l, itemName, itemCode, itemType, stockUom }) => {
+        const mine = lots.filter((x) => x.lot.lineId === l.id);
+        const issuedQty = q3(mine.reduce((t, x) => t + Number(x.lot.quantity), 0));
+        const returnedQty = q3(live.filter((r) => r.lineId === l.id).reduce((t, r) => t + Number(r.quantity), 0));
+        // What came back into each lot (the last one first), for the next return's room
+        let back = returnedQty;
+        const lotRows = mine.map((x) => ({ storageLocationId: x.lot.storageLocationId, locationName: x.locationName, batch: x.lot.batch, quantity: Number(x.lot.quantity), value: Number(x.lot.value), materialDocId: x.lot.materialDocId, returned: 0 }));
+        for (const lot of [...lotRows].reverse()) { const r = Math.min(back, lot.quantity); lot.returned = q3(r); back = q3(back - r); }
+        const value = mine.reduce((t, x) => t + Number(x.lot.value), 0);
+        return {
+          id: l.id, lineNo: l.lineNo, mrLineId: l.mrLineId, itemId: l.itemId, itemName, itemCode, itemType, stockUom, quantity: Number(l.quantity), storageLocationId: l.storageLocationId,
+          batch: l.batch, remarks: l.remarks, issuedQty, returnedQty, outQty: q3(issuedQty - returnedQty), rate: issuedQty > 0 ? roundTo(value / issuedQty, 4) : 0, value: roundTo(value, 2), lots: lotRows,
+        };
+      }),
+      returns: returns.map((r) => ({
+        returnNo: r.returnNo, lineId: r.lineId, returnDate: r.returnDate, quantity: Number(r.quantity), returnTo: r.returnTo as 'stock' | 'quarantine', reason: r.reason, materialDocId: r.materialDocId,
+        returnedBy: r.returnedBy, cancelledAt: r.cancelledAt, cancelledBy: r.cancelledBy, cancelReason: r.cancelReason, createdAt: r.createdAt,
+      })),
+    };
+  }
+
+  private where(query: IssueListQuery, scope: ReportScope): SQL | undefined {
+    const parts: (SQL | undefined)[] = [inScope(scope, materialIssues.companyId, materialIssues.plantId), isNull(materialIssues.deletedAt)];
+    const statuses = (query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (statuses.length) parts.push(inArray(documents.status, statuses));
+    if (query.mrId) parts.push(eq(materialIssues.mrId, query.mrId));
+    if (query.q?.trim()) {
+      const like = `%${query.q.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      parts.push(or(ilike(documents.number, like), sql`exists (select 1 from material_issue_lines il join items i on i.id = il.item_id where il.issue_id = ${materialIssues.id} and i.name ilike ${like})`,
+        sql`exists (select 1 from documents md where md.id = ${materialIssues.mrId} and md.number ilike ${like})`));
+    }
+    return and(...parts.filter((p): p is SQL => !!p));
+  }
+
+  async list(ctx: Ctx, query: IssueListQuery, scope: ReportScope, paging: Paging) {
+    const where = this.where(query, scope);
+    const rows = await ctx.tx.select({ id: materialIssues.id }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id)).where(where)
+      .orderBy(desc(materialIssues.createdAt)).limit(paging.limit).offset(paging.offset);
+    const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id)).where(where);
+    const data = [];
+    for (const r of rows) data.push(await this.get(ctx, r.id));
+    return paged(data, n, paging);
+  }
+
+  async counts(ctx: Ctx, scope: ReportScope) {
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(materialIssues).innerJoin(documents, eq(documents.id, materialIssues.id))
+      .where(and(inScope(scope, materialIssues.companyId, materialIssues.plantId), isNull(materialIssues.deletedAt))).groupBy(documents.status);
+    const byStatus: Record<string, number> = { draft: 0, issued: 0, partially_returned: 0, returned: 0, cancelled: 0 };
+    for (const r of rows) byStatus[r.status] = r.n;
+    return { total: rows.reduce((t, r) => t + r.n, 0), byStatus };
+  }
+
+  /** What the issue list's tiles count (the current app's stats): today's slips in the company's own day */
+  async stats(ctx: Ctx, scope: ReportScope) {
+    const c = await this.counts(ctx, scope);
+    const res = await ctx.tx.execute<{ today: number }>(sql`
+      select count(*)::int as today from material_issues mi join companies co on co.id = mi.company_id
+      where mi.deleted_at is null and mi.issue_date = (now() at time zone co.time_zone)::date ${inScope(scope, sql`mi.company_id`, sql`mi.plant_id`) ? sql`and ${inScope(scope, sql`mi.company_id`, sql`mi.plant_id`)}` : sql``}`);
+    return { counts: c, today: res.rows[0]?.today ?? 0 };
+  }
+
+  static readonly READ = READ;
+  static readonly POST = POST;
+}

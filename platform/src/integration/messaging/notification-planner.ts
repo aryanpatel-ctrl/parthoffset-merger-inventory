@@ -1,11 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { ENV, Env } from '../../config/env';
 import { StoredEvent } from '../../core/events/event-dispatcher';
 import { round2 } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { artworks, companies, documents, grnInspectionLines, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
+import { artworks, companies, documents, grnInspectionLines, grnInspections, grns, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
 import { USER_PASSWORD_RESET, USER_WELCOME } from '../../modules/auth/passwords.service';
 import { DebitNoteService } from '../../modules/inventory/debit-note.service';
 import { PAYMENT_TERMS } from '../../modules/inventory/domain/payment-terms';
@@ -519,6 +519,7 @@ export class NotificationPlanner {
     const [doc] = await ctx.tx.select({ createdAt: documents.createdAt }).from(documents).where(eq(documents.id, pr.id));
     const notes = new Map(pr.lines.length
       ? (await ctx.tx.select({ grnLineId: grnInspectionLines.grnLineId, note: grnInspectionLines.rejectionNote }).from(grnInspectionLines)
+        .innerJoin(grnInspections, eq(grnInspections.id, grnInspectionLines.inspectionId)).innerJoin(grns, and(eq(grns.id, grnInspections.grnId), eq(grns.qcRound, grnInspections.round)))
         .where(inArray(grnInspectionLines.grnLineId, pr.lines.map((l) => l.grnLineId)))).map((r) => [r.grnLineId, r.note])
       : []);
     const copy = (po.supplierSnapshot ?? {}) as Record<string, unknown>;

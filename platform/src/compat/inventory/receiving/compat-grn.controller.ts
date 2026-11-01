@@ -1,9 +1,9 @@
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parsePaging } from '../../../common/paging';
-import { assertCan, Principal } from '../../../core/authz/authz';
+import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
+import { gateEntries, grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { roundTo } from '../../../modules/inventory/domain/movement-types';
 import { GrnInput, GrnService } from '../../../modules/inventory/grn.service';
@@ -11,15 +11,22 @@ import { InventoryListsService } from '../../../modules/inventory/inventory-list
 import { PoService } from '../../../modules/inventory/po.service';
 import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../modules/reports/report-scope';
-import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
+import { CompatController, CompatError, NO_PERMISSION, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { dayOf, idIn, pageOf, read, refId, run } from '../shared';
 import { emptyPage, Grn, GRN_STATUS_IN, GRN_STATUS_OLD, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
 import { ReceivingReader } from './receiving-reader';
+import { FilesService } from '../../../integration/files/files.service';
+import { attachUploads } from '../../admin/compat-upload.controller';
 
 const READ = 'grn_read';
 const CREATE = 'grn_create';
 const QC = 'grn_qc';
+/**
+ * Who reaches the QC route: the inspector (grn_qc), and the receiver (grn_create), who is told why his own receipt is
+ * refused (the current app's QC route also takes the receiver's grn_update, then refuses his own receipt in words)
+ */
+export const QC_OR_RECEIVER = [QC, CREATE];
 type Body = Record<string, unknown>;
 type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown };
 type OldQcLine = { itemIndex?: unknown; acceptedQty?: unknown; rejectedQty?: unknown; rejectionReasonCode?: unknown; rejectionReason?: unknown; qcRemarks?: unknown };
@@ -59,6 +66,7 @@ export class CompatGrnController {
     private readonly pos: PoService,
     private readonly lists: InventoryListsService,
     private readonly reader: ReceivingReader,
+    private readonly files: FilesService,
   ) {}
 
   /** The GRN and Quality Check lists' button counts: { total, byStatus, retestPending, sentToQc } */
@@ -96,7 +104,8 @@ export class CompatGrnController {
       const scope = scopeOfAny(who, [READ]);
       const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.lists.grns(ctx, platformQuery, scope, parsePaging({ page: p, limit })));
       const lines = await this.reader.grnRowItems(ctx, page.data.map((r) => r.id));
-      return mongoIds(oldPage(page, (r) => oldGrnRow(r as Record<string, unknown>, lines.get(r.id) ?? [])));
+      const gates = await this.reader.gateEntriesOf(ctx, page.data.map((r) => r.id));
+      return mongoIds(oldPage(page, (r) => ({ ...oldGrnRow(r as Record<string, unknown>, lines.get(r.id) ?? []), gateEntry: gates.get(r.id) ?? null })));
     }));
   }
 
@@ -112,8 +121,8 @@ export class CompatGrnController {
 
   /** The current form's body as the platform's GrnInput (only the fields it sent: an edit changes what it names) */
   private async input(ctx: Ctx, body: Body, po: Po): Promise<GrnInput> {
-    if (refId(body.gateEntry)) throw new CompatError(400, 'Gate entries are not on the platform yet');
     const out: GrnInput = { poId: po.id };
+    if (refId(body.gateEntry)) out.gateEntryId = await idIn(ctx.tx, gateEntries, body.gateEntry, 'Gate entry not found');
     if (has(body, 'receiptDate')) out.receiptDate = dayOf(body.receiptDate);
     if (has(body, 'challanNumber')) out.challanNo = text(body.challanNumber);
     if (has(body, 'challanDate')) out.challanDate = dayOf(body.challanDate);
@@ -148,6 +157,8 @@ export class CompatGrnController {
       const po = await this.pos.get(ctx, await idIn(ctx.tx, purchaseOrders, body?.purchaseOrder, 'Purchase Order not found'));
       const input = await this.input(ctx, body || {}, po);
       const made = await this.grns.create(ctx, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? []).map((l) => l.poLineId))); });
+      // The challan and papers uploaded before the GRN was saved (POST /upload)
+      await attachUploads(this.files, ctx, who, made.id, body?.attachments, body?.dcChallan);
       return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
     }));
   }
@@ -164,6 +175,7 @@ export class CompatGrnController {
       const po = await this.pos.get(ctx, current.poId);
       const input = await this.input(ctx, body || {}, po);
       const done = await this.grns.update(ctx, grnId, input, who).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? current.lines).map((l) => l.poLineId))); });
+      await attachUploads(this.files, ctx, who, grnId, body?.attachments, body?.dcChallan);
       return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
     }));
   }
@@ -203,12 +215,17 @@ export class CompatGrnController {
    */
   @Post(':id/complete-qc')
   @HttpCode(200)
-  @RequirePermission(QC)
+  @RequirePermission(QC_OR_RECEIVER)
   @OldStatus({ 409: 400 })
   async completeQc(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
       const grn = await this.grns.get(ctx, grnId);
+      if (!can(who, QC, { companyId: grn.companyId, plantId: grn.plantId })) {
+        // The receiver without the QC right: his own receipt is refused in the current words; anyone else plainly
+        if ([grn.createdBy, grn.sentToQcBy].includes(who.userId)) throw new CompatError(403, oldGrnMessage(`You received ${grn.number}: recording its QC needs the right grn_qc_own`, { lines: [] }));
+        throw new CompatError(403, NO_PERMISSION);
+      }
       const given = Array.isArray(body?.items) ? (body.items as OldQcLine[]) : [];
       const toStock = (q: number | undefined, l: Grn['lines'][number]) => (q === undefined || Number.isNaN(q) ? undefined : roundTo(q * (l.quantity > 0 ? l.receivedStock / l.quantity : 1), UNITS[l.stockUom]?.decimals ?? 3));
       const byLine = new Map<number, OldQcLine>(given.map((g, i) => [Number(g?.itemIndex ?? i), g]));
@@ -226,46 +243,75 @@ export class CompatGrnController {
       };
       const done = await this.grns.recordQc(ctx, who, grnId, { inspectedOn: dayOf(body?.qualityCheckDate), notes: text(body?.qualityCheckNotes) ?? null, lines })
         .catch((e) => { throw reworded(e, context); });
+      // The inspection photos and reports uploaded with the result (the inspector's grn_qc may add a GRN's files)
+      await attachUploads(this.files, ctx, who, grnId, body?.attachments);
       const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
+      if (!done.posted) return oldOk(`Quality check completed. Not posted to stock yet: ${done.postError}`, mongoIds({ ...old, posted: false, postError: done.postError }));
       return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [], posted: true }));
     });
   }
 
-  /** Posting is part of the QC on the platform: a GRN whose QC is done is in stock already (answered as it stands) */
+  /** Post to stock (grn_post): a GRN whose QC is recorded and not posted (qc_passed / qc_failed) */
   @Post(':id/post')
   @HttpCode(200)
-  @RequirePermission(READ)
+  @RequirePermission('grn_post')
+  @OldStatus({ 409: 400 })
   async post(@Auth() who: Principal, @Param('id') id: string) {
     return run(this.db, who, async (ctx) => {
-      const { grn, old, pr } = await this.reader.grn(ctx, await idIn(ctx.tx, grns, id, 'GRN not found'));
-      assertCan(who, READ, { companyId: grn.companyId, plantId: grn.plantId }, 'see this GRN');
-      if (grn.status === 'cancelled') throw new CompatError(400, `${grn.number} is cancelled`);
-      if (grn.status !== 'qc_done') throw new CompatError(400, `Finish the quality check of ${grn.number} first.`);
-      return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [] }));
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const done = await this.grns.post(ctx, who, grnId);
+      const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
+      return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, purchaseReturn: old.purchaseReturn, replaced: [] }));
     });
   }
 
+  /**
+   * Skip QC: the current app's GRNs that need no quality check (qualityCheckRequired false, set with grn_skip_qc). The
+   * platform inspects every receipt (grn_skip_qc is read in as grn_qc): refused in the current app's words
+   */
   @Post(':id/skip-qc')
   @HttpCode(200)
   @RequirePermission(QC)
-  skipQc() {
-    throw new CompatError(400, 'Skipping QC is not on the platform yet: every receipt is inspected (Complete QC)');
+  async skipQc(@Auth() who: Principal, @Param('id') id: string) {
+    return run(this.db, who, async (ctx) => {
+      const grn = await this.grns.get(ctx, await idIn(ctx.tx, grns, id, 'GRN not found'));
+      throw new CompatError(400, `${grn.number} needs a quality check; it cannot be skipped. Complete the quality check instead.`);
+    });
   }
 
+  /** A QC recorded and not posted, set aside: the GRN waits for its QC again (the current app's words) */
   @Post(':id/reset-qc')
   @HttpCode(200)
   @RequirePermission(QC)
-  resetQc() {
-    throw new CompatError(400, 'Reset QC is not on the platform: the QC posts the accepted goods to stock at once, so it is final');
+  @OldStatus({ 409: 400 })
+  async resetQc(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('GRN QC reset successfully', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const before = await this.grns.get(ctx, grnId);
+      if (!['qc_passed', 'qc_failed', 'qc_done'].includes(before.status)) throw new CompatError(400, `Cannot reset QC for GRN in '${statusWords(before.status).replace(/ /g, '_')}' status. Only QC passed/failed GRNs can be reset.`);
+      const done = await this.grns.resetQc(ctx, who, grnId);
+      return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
+    }));
   }
 
+  /** Amend a cancelled GRN: a new draft for the same delivery (the platform numbers it from its range) */
   @Post(':id/amend')
   @RequirePermission(CREATE)
-  amend() {
-    throw new CompatError(400, 'Amending a cancelled GRN is not on the platform yet: make a new GRN on the PO');
+  @OldStatus({ 409: 400 })
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('GRN amended', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const original = await this.grns.get(ctx, grnId);
+      const po = await this.pos.get(ctx, original.poId);
+      const made = await this.grns.amend(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, original.lines.map((l) => l.poLineId))); });
+      return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
+    }));
   }
 
-  /** Before its QC only (the platform reverses its posting into quality inspection) */
+  /**
+   * Before its QC is posted (its posting into quality inspection reversed), or posted (S5b: its receipt reversed; the
+   * post right too, else the current app's plain refusal)
+   */
   @Post(':id/cancel')
   @HttpCode(200)
   @RequirePermission(CREATE)
@@ -273,6 +319,8 @@ export class CompatGrnController {
   async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     return oldOk('GRN cancelled', await run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const before = await this.grns.get(ctx, grnId);
+      if (before.status === 'qc_done' && !can(who, 'grn_post', { companyId: before.companyId, plantId: before.plantId })) throw new CompatError(403, NO_PERMISSION);
       const done = await this.grns.cancel(ctx, grnId, typeof body?.reason === 'string' ? body.reason : '', who);
       return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
     }));

@@ -20,6 +20,7 @@ import { UsersService } from '../src/modules/users/users.service';
 import * as schema from '../src/db/schema';
 import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
+import { WorkflowService } from '../src/core/workflow/workflow.service';
 import * as shared from '../src/compat/inventory/shared';
 import * as lotId from '../src/compat/inventory/stock/lot-id';
 import * as oldStock from '../src/compat/inventory/stock/old-stock';
@@ -177,7 +178,12 @@ describe('stock adjustments', () => {
     const list = (await admin().get('/inventory/adjustments', { adjustmentStatus: 'cancelled' })).body.data;
     expect(list.data.map((a: { _id: string }) => a._id)).toEqual([adj._id]);
     expect((await admin().get('/inventory/adjustments/counts')).body.data).toMatchObject({ total: 1, byStatus: { cancelled: 1, draft: 0 } });
-    expect((await admin().post(`/inventory/adjustments/${adj._id}/amend`)).status).toBe(400);
+    // S5b: the cancelled adjustment amended into a new draft of the same lines
+    const amended = await admin().post(`/inventory/adjustments/${adj._id}/amend`);
+    expect(amended.status).toBe(201);
+    expect(amended.body.data).toMatchObject({ adjustmentStatus: 'draft' });
+    expect(amended.body.data.adjustmentNumber).not.toBe(adj.adjustmentNumber);
+    expect((await admin().post(`/inventory/adjustments/${amended.body.data._id}/amend`)).body.message).toMatch(/^Only a cancelled adjustment is amended/);
   });
 
   test('a draft deleted from the list is cancelled with the reason; a typed line names its item, bin and batch; refusals are 400', async () => {
@@ -241,13 +247,14 @@ describe('locations, settings, reports, the documents not on the platform, right
     expect(summary.data[0]).toMatchObject({ itemId: L(gum), itemName: 'Gum', totalQuantity: 20, totalValue: 100 });
   });
 
-  test('stock transfers and material issues: none on the platform, changes refused; rights as the platform\'s', async () => {
+  test('stock transfers and material issues (S5b): their lists, counts, refusals in the current words; rights as the platform\'s', async () => {
     expect((await admin().get('/inventory/stock-transfers')).body.data).toMatchObject({ data: [], pagination: { total: 0 } });
     expect((await admin().get('/inventory/stock-transfers/counts')).body.data).toEqual({ total: 0, byStatus: { draft: 0, submitted: 0, cancelled: 0 } });
-    expect((await admin().post('/inventory/stock-transfers', { items: [] })).body).toMatchObject({ status: false, message: expect.stringMatching(/^Stock transfers are not on the platform yet/) });
-    expect((await admin().get('/inventory/material-issue/stats')).body.data).toMatchObject({ total: 0, pendingReturn: 0 });
+    expect((await admin().post('/inventory/stock-transfers', { toLocation: L(s.org.storeId), items: [] })).body).toMatchObject({ status: false, message: 'Add at least one line to move' });
+    expect((await admin().post('/inventory/stock-transfers', { toLocation: L(s.org.storeId), items: [{ inventoryStock: '0123456789abcdef01234567', quantity: 1 }] })).body.message).toBe('A chosen stock row no longer exists. Reload and choose again.');
+    expect((await admin().get('/inventory/material-issue/stats')).body.data).toMatchObject({ total: 0, pendingReturn: 0, todayCount: 0 });
     expect((await admin().get('/inventory/material-issue/0123456789abcdef01234567')).body).toMatchObject({ status: false, message: 'Material Issue not found' });
-    expect((await admin().post('/inventory/material-issue/0123456789abcdef01234567/issue')).status).toBe(400);
+    expect((await admin().post('/inventory/material-issue/0123456789abcdef01234567/issue')).status).toBe(404);
     expect((await admin().get('/inventory/activity/issue/0123456789abcdef01234567')).status).toBe(404);
     const nobody = await userWith('Nobody', []);
     expect((await as(nobody).get('/inventory/stock')).body).toMatchObject({ status: false, message: 'You do not have permission for this action' });
@@ -264,7 +271,7 @@ describe('the browser tests\' control endpoints (scripts/e2e-s2/stock.mjs)', () 
     // The kit of scripts/e2e-s2-control.mjs, its dist modules read from src
     const dist: Record<string, unknown> = {
       './dist/modules/inventory/stock-ledger.service.js': { StockLedgerService }, './dist/modules/masters/items.service.js': { ItemsService },
-      './dist/core/org/org.service.js': { OrgService }, './dist/core/settings/settings.service.js': { SettingsService },
+      './dist/core/org/org.service.js': { OrgService }, './dist/core/settings/settings.service.js': { SettingsService }, './dist/core/workflow/workflow.service.js': { WorkflowService },
       './dist/compat/inventory/shared.js': shared, './dist/compat/inventory/stock/lot-id.js': lotId, './dist/compat/inventory/stock/old-stock.js': oldStock,
     };
     const session = { bin: { id: L(s.org.storeId) }, org: { plantId: L(s.org.plantId) } };
@@ -281,7 +288,14 @@ describe('the browser tests\' control endpoints (scripts/e2e-s2/stock.mjs)', () 
     const q = await h['POST /seed-bin']({ locationType: 'quarantine' });
     expect(binB.name).toMatch(/^Test Store - A - \d+$/);
     expect((await admin().get('/inventory/locations')).body.data.find((l: { _id: string }) => l._id === q.id)).toMatchObject({ locationType: 'quarantine' });
-    expect(await h['POST /set-setting']({ key: 'over_receipt_tolerance_percent', value: 10, category: 'procurement' })).toEqual({ ignored: true, key: 'over_receipt_tolerance_percent', category: 'procurement' });
+    expect(await h['POST /set-setting']({ key: 'over_receipt_tolerance_percent', value: 10, category: 'procurement' })).toEqual({ key: 'over_receipt_tolerance_percent', value: 10, platformKey: 'receiving.over_receipt_percent' });
+    expect(await h['POST /set-setting']({ key: 'require_batch_number', value: true })).toMatchObject({ value: true, platformKey: 'receiving.batch_required' });
+    expect(await h['POST /set-setting']({ key: 'qc_allow_receiver', value: true })).toMatchObject({ ignored: true, why: expect.stringMatching(/role right \(grn_qc_own\)/) });
+    // The adjustment threshold: an approval rule with no steps up to it (one at a time)
+    expect((await h['POST /set-setting']({ key: 'adjustment_approval_threshold', value: 500 })).approvalRule).toMatchObject({ maxAmount: 500.01 });
+    expect((await h['POST /set-setting']({ key: 'adjustment_approval_threshold', value: 100 })).approvalRule).toMatchObject({ maxAmount: 100.01 });
+    const rules = await app.get(DbService).inContext({ tenantId, userId: null }, (ctx) => ctx.tx.execute<{ name: string; status: number }>("select name, status from approval_rules where doc_type = 'ADJ' order by created_at"));
+    expect(rules.rows).toEqual([{ name: 'No approval up to 500', status: 0 }, { name: 'No approval up to 100', status: 1 }]);
     expect(await h['POST /set-setting']({ key: 'stock_aging_retest_days', value: 90 })).toMatchObject({ value: 90, platformKey: 'reports.stock_aging_retest_days' });
   });
 });

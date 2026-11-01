@@ -10,16 +10,18 @@ import { CompatAuthModule } from '../auth/compat-auth.module';
 import { CompatAuditController } from './compat-audit.controller';
 import { CompatDashboardController } from './compat-dashboard.controller';
 import { CompatOtherController } from './compat-other.controller';
+import { CompatUploadController } from './compat-upload.controller';
+import { IntegrationModule } from '../../integration/integration.module';
 import { CompatDepartmentsController, CompatDesignationsController, CompatPermissionsController } from './compat-people.controller';
 import { CompatReportsController } from './compat-reports.controller';
 import { CompatRolesController, CompatUsersController } from './compat-users.controller';
 
 /** Phase S4: users and roles, the rights list, departments, designations, audit logs, the dashboard, reports and their downloads */
 @Module({
-  imports: [CompatAuthModule, UsersModule, DashboardModule, ReportsModule, SalesModule, ArtworkModule, ProductionModule, ProcessStepsModule],
+  imports: [CompatAuthModule, IntegrationModule, UsersModule, DashboardModule, ReportsModule, SalesModule, ArtworkModule, ProductionModule, ProcessStepsModule],
   controllers: [
     CompatUsersController, CompatRolesController, CompatPermissionsController, CompatDepartmentsController, CompatDesignationsController,
-    CompatAuditController, CompatDashboardController, CompatReportsController, CompatOtherController,
+    CompatAuditController, CompatDashboardController, CompatReportsController, CompatOtherController, CompatUploadController,
   ],
 })
 export class CompatAdminModule {}

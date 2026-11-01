@@ -9,9 +9,9 @@
  *   POST /seed-bin        { locationType = 'warehouse' } → { id, name }: another storage location at the session's
  *                         plant (warehouse / receiving → store, quarantine, production, scrap, in_transit → transit)
  *   POST /set-setting     { key, value, category } → the platform setting of the same meaning, where there is one
- *                         ({ key, value, platformKey }); every other key → { ignored: true, key } (SETTINGS below)
- * /seed-list-docs is not built (501): its documents are stored as they are, in any status and without lines, which
- * no platform service makes (an adjustment, GRN … is made through its steps, with its lines).
+ *                         ({ key, value, platformKey }); adjustment_approval_threshold → an approval rule for stock
+ *                         adjustments with no steps up to that value; the own-work switches → { ignored, why } (owner
+ *                         rule: role rights); every other key → { ignored: true, key } (SETTINGS below)
  */
 export const handlers = (kit) => {
   const { requirePlatform, schema } = kit;
@@ -19,6 +19,7 @@ export const handlers = (kit) => {
   const { ItemsService } = requirePlatform('./dist/modules/masters/items.service.js');
   const { OrgService } = requirePlatform('./dist/core/org/org.service.js');
   const { SettingsService } = requirePlatform('./dist/core/settings/settings.service.js');
+  const { WorkflowService } = requirePlatform('./dist/core/workflow/workflow.service.js');
   const { itemByName } = requirePlatform('./dist/compat/inventory/shared.js');
   const { lotIdOf } = requirePlatform('./dist/compat/inventory/stock/lot-id.js');
   const { KIND_OF_LOCATION_TYPE } = requirePlatform('./dist/compat/inventory/stock/old-stock.js');
@@ -26,11 +27,25 @@ export const handlers = (kit) => {
   const itemsSvc = () => kit.get(ItemsService);
   const org = () => kit.get(OrgService);
   const settings = () => kit.get(SettingsService);
+  const workflow = () => kit.get(WorkflowService);
 
-  /** The current keys the specs set and the platform setting with the same meaning (none: ignored) */
+  /** The current keys the specs set and the platform setting with the same meaning (none: ignored, with why) */
   const SETTINGS = {
     stock_aging_retest_days: 'reports.stock_aging_retest_days',
+    // S5b: the receiving settings
+    over_receipt_tolerance_percent: 'receiving.over_receipt_percent',
+    require_batch_number: 'receiving.batch_required',
   };
+  const BOOLEAN = ['receiving.batch_required'];
+  /** Keys the platform answers another way (owner rules): no setting to set */
+  const NOT_A_SETTING = {
+    qc_allow_receiver: "owner rule 2026-10-25: the receiver's own QC is a role right (grn_qc_own), not a global switch",
+    qr_allow_self_review: 'owner rule 2026-10-25: reviewing your own quotation is a role right (quotationReview_approve_own), not a global switch',
+    mr_allow_self_approval: 'owner rule 2026-10-25: approving your own MR is a role right (materialRequisition_approve_own), not a global switch',
+    adjustment_allow_self_approval: 'owner rule 2026-10-25: approving your own adjustment is a role right (stockAdjustment_approve_own), not a global switch',
+  };
+  /** The prefix of the approval rule the adjustment threshold becomes (one at a time: the one before is switched off) */
+  const ADJ_RULE = 'No approval up to ';
 
   const opening = (ctx, who, { itemId, storageLocationId, quantity, rate, unit, batchNumber }) => ledger().post(ctx, {
     lines: [{ movementType: 'opening', itemId, storageLocationId, batch: String(batchNumber || ''), quantity: Number(quantity), rate: Number(rate), uom: unit }],
@@ -68,10 +83,21 @@ export const handlers = (kit) => {
       }
     }),
     'POST /set-setting': async ({ key, value, category = 'stock' } = {}) => {
+      if (NOT_A_SETTING[key]) return { ignored: true, key, category, why: NOT_A_SETTING[key] };
+      // The adjustment value at or below which no approval is needed (the current app's): an approval rule for stock
+      // adjustments with no steps for amounts up to it (SAP: a release strategy that releases at once below a value)
+      if (key === 'adjustment_approval_threshold') {
+        return kit.asAdmin(async (ctx) => {
+          await ctx.tx.execute(`update approval_rules set status = 0 where doc_type = 'ADJ' and name like '${ADJ_RULE}%'`);
+          const rule = await workflow().createRule(ctx, { docType: 'ADJ', name: `${ADJ_RULE}${Number(value)}`, maxAmount: Math.round((Number(value) + 0.01) * 100) / 100, steps: [] });
+          return { key, value: Number(value), approvalRule: { id: kit.legacyId(rule.id), maxAmount: Number(rule.maxAmount) } };
+        });
+      }
       const platformKey = SETTINGS[key];
       if (!platformKey) return { ignored: true, key, category };
+      const v = BOOLEAN.includes(platformKey) ? value === true || value === 'true' : Number(value);
       return kit.asAdmin(async (ctx) => {
-        await settings().set(ctx, platformKey, value);
+        await settings().set(ctx, platformKey, v);
         return { key, value: (await settings().get(ctx, platformKey)).value, platformKey };
       });
     },

@@ -78,6 +78,8 @@ describe('approval rule choice', () => {
 
   test('rules are checked when made', () => {
     expect(() => validateSteps([])).toThrow('1 to 10 steps');
+    // S5b: no steps for a band with an upper amount (no approval below it)
+    expect(validateSteps([], { bounded: true })).toEqual([]);
     expect(() => validateSteps([{ label: 'Head', permission: '' }])).toThrow('Step 1 needs a label and a permission');
     expect(() => validateBand(100, 100)).toThrow('upper amount must be above');
     expect(() => validateBand(-1, null)).toThrow('below 0');

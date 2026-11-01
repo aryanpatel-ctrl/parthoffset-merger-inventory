@@ -41,12 +41,12 @@ export const REVIEW_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, returned:
 export const PO_STATUS_WORDS: StatusAliases = {
   ...STATUS_ALIASES, pending_approval: 'draft', approved: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', supplier_rejected: 'sent', partially_received: 'partly_received',
 };
-export const GRN_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, pending: 'sent_to_qc', pending_qc: 'sent_to_qc', qc_passed: 'qc_done', qc_failed: 'qc_done', posted: 'qc_done' };
+export const GRN_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, pending: 'sent_to_qc', pending_qc: 'sent_to_qc', posted: 'qc_done' };
 export const RETURN_STATUS_WORDS: StatusAliases = {
   ...STATUS_ALIASES, not_sent: 'draft', submitted: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', disputed: 'sent', replacement: 'replacement_pending',
   debit_note: 'debit_note_raised', replacement_received: 'closed', credit_received: 'closed',
 };
-export const DEBIT_NOTE_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, unsettled: 'raised', draft: 'raised', sent: 'raised', accepted: 'raised', disputed: 'raised' };
+export const DEBIT_NOTE_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, unsettled: 'raised', draft: 'raised', sent: 'raised', accepted: 'raised' };
 /** A stock count is completed (not the report tabs' complete) */
 export const COUNT_STATUS_WORDS: StatusAliases = { ...STATUS_ALIASES, complete: 'completed', completed: 'completed', done: 'completed' };
 /** The current app's Review queue tabs (Inventory › Review, ?reviewStatus=), each MR in one of them; drafts never in it */
@@ -62,9 +62,9 @@ export const LIST_TABS = {
   rfq: { tabs: ['draft', 'awaiting', 'quotes_in', 'sent_for_review', 'closed', 'cancelled'], views: [] },
   quotationReview: { tabs: ['pending_review', 'selected', 'sent_for_po', 'returned', 'cancelled'], views: [] },
   po: { tabs: ['draft', 'sent', 'partly_received', 'on_hold', 'received', 'cancelled'], views: ['overdue'] },
-  grn: { tabs: ['draft', 'sent_to_qc', 'qc_done', 'cancelled'], views: ['retest'] },
-  purchaseReturn: { tabs: ['not_sent', 'sent', 'replacement', 'debit_note', 'closed'], views: [] },
-  debitNote: { tabs: ['unsettled', 'settled'], views: [] },
+  grn: { tabs: ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed', 'qc_done', 'cancelled'], views: ['retest', 'ready'] },
+  purchaseReturn: { tabs: ['not_sent', 'sent', 'replacement', 'debit_note', 'closed', 'cancelled'], views: [] },
+  debitNote: { tabs: ['unsettled', 'disputed', 'settled', 'cancelled'], views: [] },
   stockAdjustment: { tabs: ['draft', 'pending_approval', 'approved', 'rejected', 'posted', 'cancelled'], views: [] },
   stockCount: { tabs: ['draft', 'in_progress', 'pending_review', 'completed', 'cancelled'], views: [] },
 } as const satisfies Record<string, { tabs: readonly string[]; views: readonly string[] }>;
@@ -417,8 +417,8 @@ export class InventoryListsService {
     // Rejected goods the manager sent back for a retest (Material Review), not yet retested
     const retest = sql`exists (select 1 from purchase_returns pr join purchase_return_lines prl on prl.return_id = pr.id where pr.grn_id = ${g.id} and prl.retest_stock > 0)`;
     const inQc = flagOf(query.inQc, 'In QC');
-    // QC posts at once on the platform: nothing is "QC done, not posted" (the Quality Check list's Not posted)
-    const views = { retest: and(eq(status, 'qc_done'), retest), ready: sql`false` };
+    // Ready to post (the Quality Check list's Not posted): the QC recorded, its stock posting waiting for grn_post
+    const views = { retest: and(eq(status, 'qc_done'), retest), ready: sql`${status} in ('qc_passed', 'qc_failed')` };
     const common = and(
       inScope(scope, g.companyId, g.plantId),
       inQc === undefined ? undefined : inQc ? sql`${g.sentToQcAt} is not null` : sql`${g.sentToQcAt} is null`,

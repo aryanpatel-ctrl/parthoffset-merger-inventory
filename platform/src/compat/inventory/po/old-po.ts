@@ -271,6 +271,11 @@ export const oldPoActivity = (
     }
     if (h.action === 'cancel') { entries.push({ ...base, type: 'cancelled', text: 'Cancelled', comment: h.reason || undefined }); continue; }
     if (h.action === 'transition' && status) {
+      // Opened again (S5b: a posted GRN cancelled, a debit note cancelled after a dispute): never "sent this"
+      if (['received', 'closed'].includes(String(status.from)) || (String(status.from) === 'partially_received' && String(status.to) === 'sent')) {
+        entries.push({ ...base, type: 'reopened', text: 'opened this again: the goods are due again', ...(h.reason ? { comment: h.reason } : {}) });
+        continue;
+      }
       const text = { sent: `sent this to ${supplier}`, partially_received: 'received part of the goods', received: 'received all the goods', closed: 'closed the order: the rest will not come' }[String(status.to)];
       if (text) entries.push({ ...base, type: status.to === 'sent' ? 'sent' : 'received', text, ...(h.reason ? { comment: h.reason } : {}) });
       continue;

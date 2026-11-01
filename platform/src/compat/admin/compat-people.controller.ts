@@ -1,4 +1,5 @@
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS } from '../inventory/masters/pick';
 import { readOnly } from '../../common/read-only';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
@@ -159,8 +160,9 @@ export class CompatDepartmentsController {
     this.routes = new NamedMasterRoutes(db, service, departments, { one: 'Department', many: 'Departments' });
   }
 
+  /** The pickers on forms (names only): the pick right every role holds, or the read right (lead decision 2026-10-31) */
   @Get('dropdown')
-  @RequirePermission('department_read')
+  @RequirePermission(DEPARTMENT_PICKERS)
   dropdown(@Auth() who: Principal, @Query() query: { status?: string; limit?: string }) { return this.routes.dropdown(who, query); }
 
   @Get()
@@ -189,8 +191,9 @@ export class CompatDesignationsController {
     this.routes = new NamedMasterRoutes(db, service, designations, { one: 'Designation', many: 'Designations' });
   }
 
+  /** The pickers on forms (names only): the pick right every role holds, or the read right (lead decision 2026-10-31) */
   @Get('dropdown')
-  @RequirePermission('designation_read')
+  @RequirePermission(DESIGNATION_PICKERS)
   dropdown(@Auth() who: Principal, @Query() query: { status?: string; limit?: string }) { return this.routes.dropdown(who, query); }
 
   @Get()
