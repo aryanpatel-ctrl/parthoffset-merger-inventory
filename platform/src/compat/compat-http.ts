@@ -1,3 +1,4 @@
+import { inputRefusal } from '../common/input-refusal';
 import {
   ArgumentsHost, CallHandler, Catch, Controller, ExceptionFilter, ExecutionContext, HttpException, HttpStatus, Injectable, Logger, NestInterceptor,
   SetMetadata, UseFilters, UseInterceptors, applyDecorators,
@@ -88,7 +89,9 @@ export class CompatStatusInterceptor implements NestInterceptor {
 }
 
 /** The body of an error as the current app writes it */
-export const oldErrorBody = (error: unknown): { httpStatus: number; body: Record<string, unknown> } => {
+export const oldErrorBody = (thrown: unknown): { httpStatus: number; body: Record<string, unknown> } => {
+  // A value the database could not read is the caller's mistake: a 400, not a 500 (common/input-refusal.ts)
+  const error = inputRefusal(thrown) ?? thrown;
   const raw = statusOf(error);
   if (raw === null) return { httpStatus: HttpStatus.INTERNAL_SERVER_ERROR, body: { status: false, message: 'Internal Server Error', errorCode: OLD_ERROR_CODES[500] } };
   const httpStatus = error instanceof CompatError ? raw : (DEFAULT_STATUS_MAP[raw] ?? raw);

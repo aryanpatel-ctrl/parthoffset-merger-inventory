@@ -90,9 +90,11 @@ export interface ReviewDecision {
  * reject needs a reason
  */
 export const checkReview = (lines: { id: string; lineNo: number; quantity: number; decision: LineDecision }[], decisions: ReviewDecision[]): Map<string, ReviewDecision> => {
+  if (!Array.isArray(decisions)) throw new DomainError('The decisions are a list: one for each line decided', 422);
   const byId = new Map(lines.map((l) => [l.id, l]));
   const chosen = new Map<string, ReviewDecision>();
   for (const d of decisions) {
+    if (!d || typeof d !== 'object' || typeof d.lineId !== 'string') throw new DomainError('Each decision names its line (lineId) and the decision', 422);
     const line = byId.get(d.lineId);
     if (!line) throw new DomainError('A decision is for a line that is not on this MR', 422);
     const at = `Line ${line.lineNo}`;

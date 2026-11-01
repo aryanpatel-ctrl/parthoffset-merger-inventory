@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Response } from 'express';
 import { DomainError } from '../core/domain-error';
+import { inputRefusal } from './input-refusal';
 
 /**
  * The answer envelope, the same as the current app's, which the frontend reads:
@@ -19,8 +20,10 @@ export const ok = <T>(message: string, data?: T): Envelope<T> => (data === undef
 export class EnvelopeExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger('Errors');
 
-  catch(error: unknown, host: ArgumentsHost): void {
+  catch(thrown: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
+    // A value the database could not read is the caller's mistake: a 422, not a 500 (input-refusal.ts)
+    const error = inputRefusal(thrown) ?? thrown;
     if (error instanceof DomainError) {
       res.status(error.httpStatus).json({ status: false, message: error.message });
       return;
