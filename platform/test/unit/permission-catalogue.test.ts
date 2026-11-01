@@ -62,6 +62,9 @@ const DERIVED: Record<string, string[]> = {
   'modules/inventory/purchasing.controller.ts: QR_READERS': QR_READERS,
   // Phase S2 (src/compat/inventory): the same rights as the platform routes they answer through
   'compat/inventory/mr/compat-mr.controller.ts: MR_READERS': MR_READERS,
+  // S5c: the earlier-RFQ panel of a re-order / order-increase MR: the MR's readers
+  'compat/inventory/rfq/compat-earlier-rfq.controller.ts: MR_READERS': MR_READERS,
+  'compat/inventory/rfq/compat-earlier-rfq.controller.ts: r': MR_READERS,
   'compat/inventory/mr/compat-mr.controller.ts: BUYERS': BUYERS,
   'modules/inventory/mr.controller.ts: BUYERS': BUYERS,
   'compat/inventory/rfq/compat-quotation-review.controller.ts: QR_READERS': QR_READERS,

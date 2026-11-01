@@ -5,6 +5,7 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { debitNotes, documents, materialRequisitions, poLines, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PAYMENT_TERMS } from '../../../modules/inventory/domain/payment-terms';
+import { MR_READERS } from '../../../modules/inventory/mr.controller';
 import { MrService } from '../../../modules/inventory/mr.service';
 import { QuotationReviewService } from '../../../modules/inventory/quotation-review.service';
 import { RfqService } from '../../../modules/inventory/rfq.service';
@@ -15,7 +16,6 @@ import { CompatRfqReader } from './rfq-reader';
 
 type Row = Record<string, unknown>;
 type Mr = Awaited<ReturnType<MrService['get']>>;
-const MR_READERS = ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'];
 const termsLabel = (v: string | null | undefined) => PAYMENT_TERMS.find((t) => t.value === v)?.label ?? v ?? null;
 
 /**
