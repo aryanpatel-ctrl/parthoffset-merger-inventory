@@ -10,8 +10,8 @@ import { L, type PersonRef, type SupplierRef } from '../shared';
  * status codes (pure: no database). How the platform's answers are put in the current shapes (names and units only):
  *  - quantities: the platform keeps the QC, the return and the debit note in stock units (Sheets); the current
  *    screens show a GRN's lines in the PO line's unit (Ream). A line's factor is its received stock ÷ its quantity
- *  - GRN status: sent_to_qc → pending_qc, qc_done → posted (the platform posts the accepted goods at the QC, so a GRN
- *    is never "QC done, not posted": qc_passed / qc_failed never occur)
+ *  - GRN status: sent_to_qc → pending_qc, qc_passed / qc_failed (the QC recorded, its stock posting waiting for
+ *    someone with grn_post: the current app's Post to stock), qc_done → posted
  *  - return status: sent → sent_to_vendor; closed with a replacement → replacement_received
  *  - debit note status: raised → accepted (the platform raises it from the supplier's decision, so it is agreed)
  */
@@ -30,10 +30,10 @@ export const fmtQty = (q: number, unit: string | null | undefined) => `${round6(
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : (v ?? null));
 
 // ------------------------------------------------------------------------------------------------ statuses
-export const GRN_STATUS_OLD: Record<string, string> = { draft: 'draft', sent_to_qc: 'pending_qc', qc_done: 'posted', cancelled: 'cancelled' };
-/** The current app's GRN codes (and the platform's) as the platform's statuses; qc_passed / qc_failed have none */
+export const GRN_STATUS_OLD: Record<string, string> = { draft: 'draft', sent_to_qc: 'pending_qc', qc_passed: 'qc_passed', qc_failed: 'qc_failed', qc_done: 'posted', cancelled: 'cancelled' };
+/** The current app's GRN codes (and the platform's) as the platform's statuses */
 export const GRN_STATUS_IN: Record<string, string | null> = {
-  draft: 'draft', pending_qc: 'sent_to_qc', pending: 'sent_to_qc', sent_to_qc: 'sent_to_qc', posted: 'qc_done', qc_done: 'qc_done', cancelled: 'cancelled', qc_passed: null, qc_failed: null,
+  draft: 'draft', pending_qc: 'sent_to_qc', pending: 'sent_to_qc', sent_to_qc: 'sent_to_qc', posted: 'qc_done', qc_done: 'qc_done', cancelled: 'cancelled', qc_passed: 'qc_passed', qc_failed: 'qc_failed',
 };
 export const PR_STATUS_IN: Record<string, string | null> = {
   draft: 'draft', submitted: 'draft', not_sent: 'draft', sent_to_vendor: 'sent', acknowledged: 'sent', disputed: 'sent', sent: 'sent',
@@ -70,9 +70,9 @@ export const oldGrnCounts = (all: TabCounts, inQc: TabCounts) => {
   const q = inQc.byStatus;
   return {
     total: all.total,
-    byStatus: { ...zeros(GRN_CODES), draft: b.draft ?? 0, pending_qc: b.sent_to_qc ?? 0, posted: b.qc_done ?? 0, cancelled: b.cancelled ?? 0 },
+    byStatus: { ...zeros(GRN_CODES), draft: b.draft ?? 0, pending_qc: b.sent_to_qc ?? 0, qc_passed: b.qc_passed ?? 0, qc_failed: b.qc_failed ?? 0, posted: b.qc_done ?? 0, cancelled: b.cancelled ?? 0 },
     retestPending: { ...zeros(GRN_CODES), posted: all.views?.retest ?? 0 },
-    sentToQc: { ...zeros(GRN_CODES), pending_qc: q.sent_to_qc ?? 0, posted: q.qc_done ?? 0, cancelled: q.cancelled ?? 0 },
+    sentToQc: { ...zeros(GRN_CODES), pending_qc: q.sent_to_qc ?? 0, qc_passed: q.qc_passed ?? 0, qc_failed: q.qc_failed ?? 0, posted: q.qc_done ?? 0, cancelled: q.cancelled ?? 0 },
   };
 };
 /** Every closed return under 'closed' (the list's Closed button sums closed, replacement received and credit received) */
@@ -93,6 +93,8 @@ export interface GrnExtras {
   people: Map<string, PersonRef>;
   supplier: SupplierRef | null;
   location: { code: string | null };
+  /** The gate entry the goods came in by (its driver, transporter, supplier invoice, packages), null: none */
+  gate?: { id: string; number: string; status: string; transporterName: string | null; driverName: string | null; supplierInvoiceNo: string | null; supplierInvoiceDate: string | null; packages: number | null } | null;
   /** The return its QC made (null: nothing rejected) */
   pr: Pr | null;
   /** The PO lines' value per stock unit in stock (landed), for the stock value */
@@ -227,12 +229,13 @@ export const oldGrn = (grn: Grn, x: GrnExtras): Row => {
     supplier: x.supplier, supplierSnapshot: { name: grn.supplierName },
     receiptDate: grn.receiptDate, challanNumber: grn.challanNo, challanDate: grn.challanDate, vehicleNumber: grn.vehicleNo, lrNumber: grn.lrNo,
     // Not kept on the platform's GRN
-    transporterName: null, driverName: null, supplierInvoiceNo: null, supplierInvoiceDate: null, lotNumber: null, numberOfPackages: 0, gateEntry: null,
+    transporterName: x.gate?.transporterName ?? null, driverName: x.gate?.driverName ?? null, supplierInvoiceNo: x.gate?.supplierInvoiceNo ?? null, supplierInvoiceDate: x.gate?.supplierInvoiceDate ?? null,
+    lotNumber: null, numberOfPackages: x.gate?.packages ?? 0, gateEntry: x.gate ? { _id: L(x.gate.id), gateEntryNumber: x.gate.number, entryStatus: x.gate.status } : null,
     receivingWarehouse: { _id: L(grn.storageLocationId), fullName: grn.storageLocation, locationCode: x.location.code },
     receivedBy: who(grn.createdBy), createdBy: who(grn.createdBy), qcSubmittedAt: iso(grn.sentToQcAt), qcSubmittedBy: who(grn.sentToQcBy),
     qualityCheckRequired: true, qualityCheckDone: !!grn.inspection, qualityCheckDate: grn.inspection ? iso(x.qcAt) : null, qualityCheckNotes: grn.inspection?.notes ?? null,
-    qualityCheckedBy: who(grn.inspection?.inspectedBy), postedToInventory: posted, postedAt: posted ? iso(x.qcAt) : null, postedBy: posted ? who(grn.inspection?.inspectedBy) : null,
-    inventoryTransactions: posted ? [grn.receiptDocId, grn.inspection?.materialDocId].filter(Boolean).map((v) => L(v as string)) : [],
+    qualityCheckedBy: who(grn.inspection?.inspectedBy), postedToInventory: posted, postedAt: posted ? iso(grn.postedAt ?? x.qcAt) : null, postedBy: posted ? who(grn.postedBy ?? grn.inspection?.inspectedBy) : null,
+    inventoryTransactions: posted ? [grn.receiptDocId, grn.postedDocId ?? grn.inspection?.materialDocId].filter(Boolean).map((v) => L(v as string)) : [],
     retestPending: !!pr && pr.lines.some((l) => l.retestOpen > 0),
     purchaseReturn: pr ? { _id: L(pr.id), returnNumber: pr.number, returnStatus: oldPrStatus(pr.status, pr.decision), totalAmount: pr.totalAmount, decision: pr.decision ? { type: pr.decision } : null } : null,
     items, subtotal: round2(items.reduce((t, l) => t + l.amount, 0)), totalGstAmount: 0, totalAmount: round2(items.reduce((t, l) => t + l.amount, 0)),
@@ -272,15 +275,17 @@ export const oldGrnMessage = (message: string, ctx: {
   qc?: { accepted: number | null; rejected: number | null; received: number }[];
 }): string => {
   const lineOf = (n: string) => ctx.lines[Number(n) - 1];
-  let m = /^Line (\d+): only (\S+) \S+ (?:is|are) still open on \S+(?: \((\S+) \S+ in (.+), not checked yet\))?$/.exec(message);
+  let m = /^Line (\d+): only (\S+) \S+ (?:is|are) still open on \S+(?: \(with (\S+)% over-receipt allowed\))?(?: \((\S+) \S+ in (.+), not checked yet\))?$/.exec(message);
   if (m && lineOf(m[1])) {
     const l = lineOf(m[1]);
     const inPo = (q: number) => round6(q / l.factor);
-    const parts = [`ordered ${l.ordered ?? ''}`.trim(), `accepted so far ${inPo(l.receivedStock ?? 0)}`];
+    const parts = [`ordered ${l.ordered ?? ''}${m[3] ? ` (+${m[3]}% allowed)` : ''}`.trim(), `accepted so far ${inPo(l.receivedStock ?? 0)}`];
     if ((l.closedShortStock ?? 0) > 0) parts.push(`closed short ${inPo(l.closedShortStock ?? 0)}`);
-    if (m[3]) parts.push(`in other open GRNs ${inPo(Number(m[3]))} (${m[4]})`);
+    if (m[4]) parts.push(`in other open GRNs ${inPo(Number(m[4]))} (${m[5]})`);
     return `"${l.itemName}": only ${inPo(Number(m[2]))} ${l.uom} can still be received (${parts.join(', ')}).`;
   }
+  m = /^Line (\d+): a batch \/ lot number is required on every receipt/.exec(message);
+  if (m && lineOf(m[1])) return `"${lineOf(m[1]).itemName}": a batch / lot number is required on every receipt (setting require_batch_number).`;
   m = /^(.+) is a (quarantine|scrap|\S+) location: goods are received into a store location$/.exec(message);
   if (m && ctx.lines[0]) return `"${ctx.lines[0].itemName}": ${m[1]} is a ${m[2]} bin, not a store bin. Choose a store bin for the receipt (rejected goods go to quarantine on their own when the GRN is posted).`;
   m = /^Line (\d+): accepted \(.+\) \+ rejected \(.+\) must be the .+ received$/.exec(message);
@@ -412,7 +417,7 @@ export interface HistoryRow { action: string; changes: unknown; reason: string |
 type Change = { field?: string; from?: unknown; to?: unknown };
 
 /** The words of one change-history row of a receiving document, as the current app's activity timeline says it */
-const sayRow = (docType: 'grn' | 'pr' | 'debitNote', h: HistoryRow, doc: { grn?: Row | null; pr?: Pr | null }): { type: string; text: string; comment?: string } | null => {
+const sayRow = (docType: 'grn' | 'pr' | 'debitNote' | 'gateEntry', h: HistoryRow, doc: { grn?: Row | null; pr?: Pr | null }): { type: string; text: string; comment?: string } | null => {
   const changes = (Array.isArray(h.changes) ? h.changes : []) as Change[];
   const status = changes.find((c) => c.field === 'status');
   if (h.action === 'create') {
@@ -423,11 +428,18 @@ const sayRow = (docType: 'grn' | 'pr' | 'debitNote', h: HistoryRow, doc: { grn?:
     const to = String(status.to);
     if (to === 'cancelled') return { type: 'cancelled', text: 'Cancelled', comment };
     if (docType === 'grn') {
-      if (to === 'sent_to_qc') return { type: 'submitted', text: 'submitted this for quality check' };
+      if (to === 'sent_to_qc' && !String(status.from ?? '').startsWith('qc_')) return { type: 'submitted', text: 'submitted this for quality check' };
+      const items = ((doc.grn?.items as { acceptedQty: number; rejectedQty: number }[]) || []);
+      const accepted = items.reduce((t, l) => t + l.acceptedQty, 0);
+      const rejected = items.reduce((t, l) => t + l.rejectedQty, 0);
+      if (to === 'qc_passed' || to === 'qc_failed') {
+        return { type: to === 'qc_passed' ? 'approved' : 'rejected', text: `completed the quality check: ${accepted} accepted, ${rejected} rejected`, comment: (doc.grn?.qualityCheckNotes as string) || undefined };
+      }
+      if (to === 'sent_to_qc' && status.from && String(status.from).startsWith('qc_')) return { type: 'updated', text: 'reset the quality check', comment };
+      if (to === 'qc_done' && String(status.from) !== 'sent_to_qc') {
+        return { type: 'approved', text: rejected > 0 ? 'posted this: accepted goods to stock, rejected goods to quarantine' : 'posted this to stock' };
+      }
       if (to === 'qc_done') {
-        const items = ((doc.grn?.items as { acceptedQty: number; rejectedQty: number }[]) || []);
-        const accepted = items.reduce((t, l) => t + l.acceptedQty, 0);
-        const rejected = items.reduce((t, l) => t + l.rejectedQty, 0);
         // The platform posts at the QC: one step says both
         return rejected > 0
           ? { type: 'approved', text: `completed the quality check: ${accepted} accepted, ${rejected} rejected; posted this: accepted goods to stock, rejected goods to quarantine`, comment: (doc.grn?.qualityCheckNotes as string) || undefined }
@@ -441,6 +453,13 @@ const sayRow = (docType: 'grn' | 'pr' | 'debitNote', h: HistoryRow, doc: { grn?:
       if (to === 'closed') return { type: 'closed', text: 'closed this', comment };
     }
     if (docType === 'debitNote' && to === 'settled') return { type: 'settled', text: 'recorded this as settled', comment };
+    if (docType === 'debitNote' && to === 'disputed') return { type: 'disputed', text: 'recorded the supplier\'s dispute', comment };
+    if (docType === 'debitNote' && to === 'raised' && String(status.from) === 'disputed') return { type: 'accepted', text: 'recorded that the supplier agreed after all', comment };
+    if (docType === 'gateEntry') {
+      if (to === 'returned') return { type: 'returned', text: 'sent the delivery back at the gate', comment };
+      if (to === 'received') return { type: 'received', text: 'received this (GRN)', comment };
+      if (to === 'open') return { type: 'reopened', text: 'opened this again (its GRN was cancelled)', comment };
+    }
     return { type: 'status', text: `moved this to ${to.replace(/_/g, ' ')}`, comment };
   }
   if (h.action === 'update') {
@@ -457,7 +476,7 @@ const sayRow = (docType: 'grn' | 'pr' | 'debitNote', h: HistoryRow, doc: { grn?:
 };
 
 /** The activity timeline (newest first) in the current app's shape: { docType, docId, entries: [{ id, type, text, at, actor, comment }] } */
-export const oldActivity = (docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNote', docId: string, history: HistoryRow[], people: Map<string, PersonRef>, doc: { grn?: Row | null; pr?: Pr | null } = {}) => {
+export const oldActivity = (docType: 'grn' | 'pr' | 'purchaseReturn' | 'debitNote' | 'gateEntry', docId: string, history: HistoryRow[], people: Map<string, PersonRef>, doc: { grn?: Row | null; pr?: Pr | null } = {}) => {
   const kind = docType === 'purchaseReturn' ? 'pr' : docType;
   const entries = history.map((h) => {
     const said = sayRow(kind, h, doc);

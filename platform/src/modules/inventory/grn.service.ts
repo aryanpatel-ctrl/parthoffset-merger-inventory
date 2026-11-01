@@ -13,16 +13,26 @@ import { BatchService } from './batch.service';
 import { receivedExpiry, unusableWhy } from './domain/batch-rules';
 import { roundTo } from './domain/movement-types';
 import { localToday } from './domain/posting-date';
-import { checkQc, checkVariance, openOnLine, QcLineInput } from './domain/receiving-rules';
+import { checkQc, checkVariance, openWithTolerance, QcLineInput } from './domain/receiving-rules';
 import { PoService } from './po.service';
-import { OPEN_GRN, PurchaseReturnService } from './purchase-return.service';
+import { PurchaseReturnService } from './purchase-return.service';
 import { StockLedgerService } from './stock-ledger.service';
+import { SettingsService } from '../../core/settings/settings.service';
+import { GateEntryService } from './gate-entry.service';
 
 export const GRN = 'GRN';
 const CREATE = 'grn_create';
 const QC = 'grn_qc';
+/** Posting a GRN's QC to stock (the current app's grn_post): with the QC itself, or later by someone who holds it */
+export const POST = 'grn_post';
+/** Settings (the current app's over_receipt_tolerance_percent and require_batch_number) */
+export const OVER_RECEIPT_PERCENT = 'receiving.over_receipt_percent';
+export const BATCH_REQUIRED = 'receiving.batch_required';
+/** A GRN whose QC is not posted yet: its goods are still in quality inspection (not received on the PO) */
+export const NOT_POSTED = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const label = (s: string) => s.replace(/_/g, ' ');
+const NO_ID = '00000000-0000-0000-0000-000000000000';
 
 /** `expiryDate`: the supplier batch's expiry (else the receipt date + the item's shelf life, when it has one) */
 export interface GrnLineInput { poLineId: string; quantity: number; challanQuantity?: number | null; varianceReason?: string | null; varianceNote?: string | null; batch?: string | null; expiryDate?: string | null }
@@ -35,6 +45,8 @@ export interface GrnInput {
   vehicleNo?: string | null;
   lrNo?: string | null;
   remarks?: string | null;
+  /** The gate entry the goods came in by: the GRN takes it (one GRN at a time), its challan fills what is not given */
+  gateEntryId?: string | null;
   lines?: GrnLineInput[];
 }
 export interface QcInput { inspectedOn?: string | null; notes?: string | null; rejectLocationId?: string | null; lines?: QcLineInput[] }
@@ -62,6 +74,8 @@ export class GrnService {
     private readonly returns: PurchaseReturnService,
     private readonly audit: AuditService,
     private readonly batches: BatchService,
+    private readonly settings: SettingsService,
+    private readonly gates: GateEntryService,
   ) {}
 
   /** Goods are received against a sent PO: not a draft, cancelled, on hold or complete one */
@@ -100,7 +114,7 @@ export class GrnService {
     const res = await ctx.tx.execute<{ po_line_id: string; q: string; numbers: string }>(sql`
       select gl.po_line_id, sum(gl.received_stock) as q, string_agg(distinct d.number, ', ') as numbers
       from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-      where g.po_id = ${poId} and d.status in ${OPEN_GRN} ${exceptGrnId ? sql`and g.id <> ${exceptGrnId}` : sql``}
+      where g.po_id = ${poId} and d.status in ${NOT_POSTED} ${exceptGrnId ? sql`and g.id <> ${exceptGrnId}` : sql``}
       group by gl.po_line_id`);
     return new Map(res.rows.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers }]));
   }
@@ -113,6 +127,8 @@ export class GrnService {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A GRN needs at least one line', 422);
     if (input.length > 200) throw new DomainError('A GRN has at most 200 lines', 422);
     const claimed = await this.inOpenGrns(ctx, po.id, exceptGrnId);
+    const over = await this.overReceiptPercent(ctx, po);
+    const batchRequired = (await this.settings.get<boolean>(ctx, BATCH_REQUIRED, { companyId: po.companyId, plantId: po.plantId })).value;
     const seen = new Map<string, number>();
     const out = [];
     for (const [i, l] of input.entries()) {
@@ -127,12 +143,13 @@ export class GrnService {
       const receivedStock = roundTo(await this.items.toStockUnits(ctx, pl.itemId, l.quantity, pl.uom), decimals);
       if (receivedStock <= 0) throw new DomainError(`${at}: ${l.quantity} ${pl.uom} is less than one ${pl.stockUom}`, 422);
       const other = claimed.get(pl.id);
-      const open = openOnLine(pl, other?.quantity ?? 0);
+      const open = openWithTolerance(pl, other?.quantity ?? 0, over);
       if (roundTo(receivedStock - open, 3) > 0) {
-        throw new DomainError(`${at}: only ${open} ${pl.stockUom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${other ? ` (${other.quantity} ${pl.stockUom} in ${other.numbers}, not checked yet)` : ''}`, 409);
+        throw new DomainError(`${at}: only ${open} ${pl.stockUom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.quantity} ${pl.stockUom} in ${other.numbers}, not checked yet)` : ''}`, 409);
       }
       const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason });
       const supplierBatch = (l.batch || '').trim();
+      if (batchRequired && !supplierBatch) throw new DomainError(`${at}: a batch / lot number is required on every receipt (setting ${BATCH_REQUIRED})`, 422);
       if (supplierBatch.length > 60) throw new DomainError(`${at}: the batch is at most 60 characters`, 422);
       // A supplier batch already in stock has its expiry date; a batch named after this GRN is new
       const known = supplierBatch ? await this.batches.record(ctx, po.companyId, pl.itemId, supplierBatch) : null;
@@ -176,11 +193,19 @@ export class GrnService {
     const po = await this.pos.lock(ctx, input.poId);
     if (actor) assertCan(actor, CREATE, { companyId: po.companyId, plantId: po.plantId }, `receive goods on ${po.number}`);
     this.assertReceivable(po);
-    const head = await this.header(ctx, po, input);
-    const lines = await this.lineValues(ctx, po, input.lines, head.receiptDate);
     const id = randomUUID();
+    // The gate entry is taken first (locked: two GRNs from one entry at once, one wins); its challan fills the rest
+    const gate = input.gateEntryId ? await this.gates.claimForGrn(ctx, input.gateEntryId, po.id, id) : null;
+    const filled: GrnInput = gate ? {
+      ...input,
+      challanNo: input.challanNo ?? gate.challanNo, challanDate: input.challanDate ?? gate.challanDate, vehicleNo: input.vehicleNo ?? gate.vehicleNo, lrNo: input.lrNo ?? gate.lrNo,
+      lines: input.lines?.map((l) => ({ ...l, challanQuantity: l.challanQuantity ?? gate.challanByLine.get(l.poLineId) ?? null })),
+    } : input;
+    const head = await this.header(ctx, po, filled);
+    const lines = await this.lineValues(ctx, po, filled.lines, head.receiptDate);
     const { label: number } = await this.docs.register(ctx, { id, docType: GRN, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'received_as' } });
-    await ctx.tx.insert(grns).values({ id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, poId: po.id, supplierId: po.supplierId, ...head, createdBy: ctx.userId });
+    await ctx.tx.insert(grns).values({ id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, poId: po.id, supplierId: po.supplierId, ...head, gateEntryId: gate?.id ?? null, createdBy: ctx.userId });
+    if (gate) await this.gates.linkGrn(ctx, gate.id, id);
     await this.insertLines(ctx, id, number, lines);
     return this.get(ctx, id);
   }
@@ -273,15 +298,17 @@ export class GrnService {
 
   /**
    * The quality check, by an inspector (grn_qc; the person who received or sent the GRN needs grn_qc_own): every
-   * line's accepted + rejected = received. Accepted goods move quality → usable and count as received on the PO;
-   * rejected goods move quality → blocked (batch QC-<GRN>) and into a purchase return made now. Frozen once recorded
+   * line's accepted + rejected = received, recorded as the inspector found it (frozen). When the inspector may also
+   * post to stock (grn_post) the QC is posted at once (the current app's postAfterQc); otherwise, or when the posting
+   * is refused (a closed period …), the GRN waits as QC passed / QC failed for someone who may post it (post), and the
+   * answer says why (postError)
    */
   async recordQc(ctx: Ctx, actor: Principal, grnId: string, input: QcInput) {
-    const { po, grn } = await this.locked(ctx, grnId);
+    const { grn } = await this.locked(ctx, grnId);
     const org = { companyId: grn.companyId, plantId: grn.plantId };
     assertCan(actor, QC, org, `record the QC of ${grn.number}`);
     if (grn.status === 'draft') throw new DomainError(`${grn.number} is still a draft: send it to QC first`, 409);
-    if (grn.status === 'qc_done') throw new DomainError(`${grn.number} was already checked${grn.inspection ? ` on ${grn.inspection.inspectedOn}` : ''}`, 409);
+    if (['qc_done', 'qc_passed', 'qc_failed'].includes(grn.status)) throw new DomainError(`${grn.number} was already checked${grn.inspection ? ` on ${grn.inspection.inspectedOn}` : ''}`, 409);
     if (grn.status !== 'sent_to_qc') throw new DomainError(`${grn.number} is ${label(grn.status)}`, 409);
     if ([grn.createdBy, grn.sentToQcBy].includes(actor.userId) && !can(actor, `${QC}_own`, org)) {
       throw new DomainError(`You received ${grn.number}: recording its QC needs the right ${QC}_own (the receiver is not the inspector)`, 403);
@@ -299,36 +326,75 @@ export class GrnService {
     }
     const anyRejected = [...results.values()].some((r) => r.rejected > 0);
     const rejectLocationId = anyRejected ? await this.rejectLocation(ctx, grn, input.rejectLocationId) : null;
-    const blockedBatch = `QC-${grn.number}`;
-
-    const postings = [];
-    for (const l of grn.lines) {
-      const r = results.get(l.id) as NonNullable<ReturnType<typeof results.get>>;
-      const from = { itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality' };
-      if (r.accepted > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.accepted, uom: l.stockUom, toStockType: 'unrestricted' });
-      if (r.rejected > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.rejected, uom: l.stockUom, toStorageLocationId: rejectLocationId as string, toBatch: blockedBatch, toStockType: 'blocked' });
-    }
-    const posted = await this.ledger.post(ctx, {
-      postingDate: inspectedOn, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:qc`, reason: `${grn.number}: quality check`, lines: postings,
-    }, { fromDocument: true });
     const [inspection] = await ctx.tx.insert(grnInspections).values({
-      tenantId: ctx.tenantId, grnId, inspectedBy: actor.userId, inspectedOn, notes: input.notes?.trim() || null, rejectLocationId, materialDocId: posted.id,
+      tenantId: ctx.tenantId, grnId, inspectedBy: actor.userId, inspectedOn, notes: input.notes?.trim() || null, rejectLocationId, materialDocId: null, round: grn.qcRound,
     }).returning({ id: grnInspections.id, seq: grnInspections.seq });
     await ctx.tx.insert(grnInspectionLines).values(grn.lines.map((l) => {
       const r = results.get(l.id) as NonNullable<ReturnType<typeof results.get>>;
       return { tenantId: ctx.tenantId, inspectionId: inspection.id, grnLineId: l.id, acceptedStock: String(r.accepted), rejectedStock: String(r.rejected), rejectionReason: r.reason, rejectionNote: r.note, remarks: r.remarks };
     }));
-    await this.docs.transition(ctx, { id: grnId, action: 'record_qc' });
+    const passed = [...results.values()].some((r) => r.accepted > 0);
+    const waits = async (postError: string) => {
+      await this.docs.transition(ctx, { id: grnId, action: passed ? 'record_qc_passed' : 'record_qc_failed' });
+      return { grn: await this.get(ctx, grnId), materialDocument: null, purchaseReturnId: null, replacementsClosed: [] as string[], posted: false, postError };
+    };
+    if (!can(actor, POST, org)) return waits('QC is saved; someone with the "post to stock" right posts it to stock.');
+    try {
+      // A savepoint: a posting refused (a closed period …) leaves the QC as recorded, waiting to be posted
+      return { ...(await ctx.tx.transaction((tx) => this.postQc({ ...ctx, tx }, grnId, 'record_qc')) ), posted: true, postError: null };
+    } catch (e) {
+      if (e instanceof DomainError) return waits(e.message);
+      throw e;
+    }
+  }
 
-    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: (results.get(l.id) as { accepted: number }).accepted })).filter((a) => a.quantity > 0);
-    if (accepted.length) await this.pos.receive(ctx, po.id, accepted, `${grn.number}: accepted at QC`);
+  /**
+   * Post to stock (the current app's Post; SAP: the usage decision's stock posting): a GRN whose QC is recorded but
+   * not posted (QC passed / QC failed), by someone with grn_post: its accepted goods become usable and count as
+   * received on the PO, its rejected goods go to blocked stock and a purchase return
+   */
+  async post(ctx: Ctx, actor: Principal, grnId: string) {
+    const { grn } = await this.locked(ctx, grnId);
+    assertCan(actor, POST, { companyId: grn.companyId, plantId: grn.plantId }, `post ${grn.number} to stock`);
+    if (grn.status === 'qc_done') throw new DomainError(`${grn.number} is already completed and its goods are in stock`, 409);
+    if (grn.status === 'cancelled') throw new DomainError(`${grn.number} is cancelled`, 409);
+    if (grn.status !== 'qc_passed' && grn.status !== 'qc_failed') throw new DomainError(`Finish the quality check of ${grn.number} first.`, 409);
+    return this.postQc(ctx, grnId, 'post');
+  }
+
+  /**
+   * The QC's stock posting: accepted goods move quality → usable and count as received on the PO; rejected goods move
+   * quality → blocked (batch QC-<GRN>) and into a purchase return made now; deliveries may replace an earlier return's
+   * goods (replacement counts last). Posted on the QC's date
+   */
+  private async postQc(ctx: Ctx, grnId: string, action: 'record_qc' | 'post') {
+    const { po, grn } = await this.locked(ctx, grnId);
+    const [inspection] = await ctx.tx.select().from(grnInspections).where(and(eq(grnInspections.grnId, grnId), eq(grnInspections.round, grn.qcRound))).limit(1);
+    if (!inspection) throw new DomainError(`${grn.number} has no QC recorded`, 409);
+    const result = (l: (typeof grn.lines)[number]) => l.qc as NonNullable<(typeof grn.lines)[number]['qc']>;
+    const blockedBatch = `QC-${grn.number}`;
+    const rejectLocationId = inspection.rejectLocationId;
+    const postings = [];
+    for (const l of grn.lines) {
+      const r = result(l);
+      const from = { itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality' };
+      if (r.accepted > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.accepted, uom: l.stockUom, toStockType: 'unrestricted' });
+      if (r.rejected > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.rejected, uom: l.stockUom, toStorageLocationId: rejectLocationId as string, toBatch: blockedBatch, toStockType: 'blocked' });
+    }
+    const posted = await this.ledger.post(ctx, {
+      postingDate: inspection.inspectedOn, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:qc`, reason: `${grn.number}: quality check`, lines: postings,
+    }, { fromDocument: true });
+    await ctx.tx.update(grns).set({ postedDocId: posted.id, postedAt: new Date(), postedBy: ctx.userId, updatedAt: new Date() }).where(eq(grns.id, grnId));
+    await this.docs.transition(ctx, { id: grnId, action });
+    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: result(l).accepted })).filter((a) => a.quantity > 0);
+    if (accepted.length) await this.pos.receive(ctx, po.id, accepted, `${grn.number}: accepted at QC`, await this.overReceiptPercent(ctx, po));
     let purchaseReturnId: string | null = null;
-    if (anyRejected) {
+    if (grn.lines.some((l) => result(l).rejected > 0)) {
       purchaseReturnId = await this.returns.createFromQc(ctx, {
         grn: { id: grn.id, number: grn.number, companyId: grn.companyId, plantId: grn.plantId, poId: po.id, supplierId: grn.supplierId, storageLocationId: grn.storageLocationId },
         seq: inspection.seq, rejectLocationId: rejectLocationId as string, blockedBatch,
-        lines: grn.lines.filter((l) => (results.get(l.id) as { rejected: number }).rejected > 0).map((l) => {
-          const r = results.get(l.id) as NonNullable<ReturnType<typeof results.get>>;
+        lines: grn.lines.filter((l) => result(l).rejected > 0).map((l) => {
+          const r = result(l);
           return { grnLineId: l.id, poLineId: l.poLineId, itemId: l.itemId, rejected: r.rejected, reason: r.reason as string, keepBatch: l.batch };
         }),
       });
@@ -338,17 +404,63 @@ export class GrnService {
     return { grn: await this.get(ctx, grnId), materialDocument: posted, purchaseReturnId, replacementsClosed };
   }
 
-  /** Before its QC only: a GRN sent to QC has its posting into quality inspection reversed */
+  /**
+   * Reset QC (the current app's; SAP: the usage decision changed before its stock posting): a QC recorded and not
+   * posted yet is set aside (kept as it was recorded, its round closed) and the GRN waits for its QC again
+   */
+  async resetQc(ctx: Ctx, actor: Principal, grnId: string, reason?: string | null) {
+    const { grn } = await this.locked(ctx, grnId);
+    assertCan(actor, QC, { companyId: grn.companyId, plantId: grn.plantId }, `reset the QC of ${grn.number}`);
+    if (grn.status === 'qc_done') throw new DomainError('Cannot reset QC for GRN that is already posted to inventory', 409);
+    if (grn.status !== 'qc_passed' && grn.status !== 'qc_failed') throw new DomainError(`Cannot reset QC of ${grn.number}: it is ${label(grn.status)}. Only QC passed/failed GRNs can be reset.`, 409);
+    await ctx.tx.update(grns).set({ qcRound: grn.qcRound + 1, updatedAt: new Date() }).where(eq(grns.id, grnId));
+    await this.docs.transition(ctx, { id: grnId, action: 'reset_qc', reason: reason?.trim() || undefined });
+    await this.audit.record(ctx, { docType: GRN, docId: grnId, action: 'update', changes: [{ field: 'qc round', from: grn.qcRound, to: grn.qcRound + 1 }], reason: reason?.trim() || 'QC reset' });
+    return this.get(ctx, grnId);
+  }
+
+  /** The over-receipt allowed on the PO's lines (setting receiving.over_receipt_percent, the current app's tolerance) */
+  async overReceiptPercent(ctx: Ctx, po: { companyId: string; plantId: string }): Promise<number> {
+    return (await this.settings.get<number>(ctx, OVER_RECEIPT_PERCENT, { companyId: po.companyId, plantId: po.plantId })).value;
+  }
+
+  /**
+   * Before its QC is posted only: a GRN in quality inspection (sent to QC, or its QC recorded and not posted) has its
+   * posting into quality inspection reversed; its gate entry is open again
+   */
   async cancel(ctx: Ctx, grnId: string, reason: string, actor?: Principal) {
     const { grn } = await this.locked(ctx, grnId);
     if (actor) assertCan(actor, CREATE, { companyId: grn.companyId, plantId: grn.plantId }, `cancel ${grn.number}`);
     if (grn.status === 'qc_done') throw new DomainError(`${grn.number} was checked: it can't be cancelled (its goods are in stock or in its purchase return)`, 409);
     if (!reason?.trim()) throw new DomainError(`A reason is required to cancel ${grn.number}`, 422);
     let reversalDocId: string | null = null;
-    if (grn.status === 'sent_to_qc' && grn.receiptDocId) reversalDocId = (await this.ledger.reverse(ctx, grn.receiptDocId, `${grn.number} cancelled: ${reason.trim()}`)).id;
+    if (grn.status !== 'draft' && grn.receiptDocId) reversalDocId = (await this.ledger.reverse(ctx, grn.receiptDocId, `${grn.number} cancelled: ${reason.trim()}`)).id;
     await this.docs.transition(ctx, { id: grnId, action: 'cancel', reason });
     if (reversalDocId) await ctx.tx.update(grns).set({ reversalDocId, updatedAt: new Date() }).where(eq(grns.id, grnId));
+    if (grn.gateEntryId) await this.gates.releaseFromGrn(ctx, grn.gateEntryId, grnId);
     return this.get(ctx, grnId);
+  }
+
+  /**
+   * A cancelled GRN amended (the current app's Amend; SAP: a new receipt for the same delivery): a new draft with the
+   * same delivery (header, PO lines, quantities, batches, the supplier's expiry dates), linked from the cancelled one in
+   * the document flow, checked against the PO as any new receipt; it takes the same gate entry again (refused when the
+   * entry was used by another GRN, sent back or cancelled meanwhile)
+   */
+  async amend(ctx: Ctx, grnId: string, actor?: Principal) {
+    const original = await this.get(ctx, grnId);
+    if (actor) assertCan(actor, CREATE, { companyId: original.companyId, plantId: original.plantId }, `amend ${original.number}`);
+    if (original.status !== 'cancelled') throw new DomainError(`Only a cancelled GRN is amended: ${original.number} is ${label(original.status)}`, 409);
+    const made = await this.create(ctx, {
+      poId: original.poId, storageLocationId: original.storageLocationId, receiptDate: original.receiptDate, challanNo: original.challanNo, challanDate: original.challanDate,
+      vehicleNo: original.vehicleNo, lrNo: original.lrNo, remarks: original.remarks, gateEntryId: original.gateEntryId,
+      lines: original.lines.map((l) => ({
+        poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch,
+        expiryDate: l.expiryFrom === 'supplier' ? l.expiryDate : null,
+      })),
+    }, actor);
+    await this.docs.link(ctx, { fromId: grnId, toId: made.id, relation: 'amended_as' });
+    return made;
   }
 
   async get(ctx: Ctx, grnId: string) {
@@ -360,16 +472,18 @@ export class GrnService {
       ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, h.supplierId)),
       ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, h.storageLocationId)),
     ]);
+    // The GRN's own QC: its current round (a reset set the earlier ones aside, kept as recorded)
+    const [inspection] = await ctx.tx.select().from(grnInspections).where(and(eq(grnInspections.grnId, grnId), eq(grnInspections.round, h.qcRound))).limit(1);
     const lines = await ctx.tx.select({ l: grnLines, itemName: items.name, stockUom: items.stockUom, qc: grnInspectionLines }).from(grnLines)
-      .innerJoin(items, eq(items.id, grnLines.itemId)).leftJoin(grnInspectionLines, eq(grnInspectionLines.grnLineId, grnLines.id))
+      .innerJoin(items, eq(items.id, grnLines.itemId))
+      .leftJoin(grnInspectionLines, and(eq(grnInspectionLines.grnLineId, grnLines.id), eq(grnInspectionLines.inspectionId, inspection?.id ?? NO_ID)))
       .where(eq(grnLines.grnId, grnId)).orderBy(asc(grnLines.lineNo));
-    const [inspection] = await ctx.tx.select().from(grnInspections).where(eq(grnInspections.grnId, grnId)).limit(1);
     return {
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poNumber: poDoc.label, supplierId: h.supplierId,
       supplierName: s.name, storageLocationId: h.storageLocationId, storageLocation: loc.name, receiptDate: h.receiptDate, challanNo: h.challanNo, challanDate: h.challanDate,
       vehicleNo: h.vehicleNo, lrNo: h.lrNo, remarks: h.remarks, createdBy: h.createdBy, sentToQcAt: h.sentToQcAt, sentToQcBy: h.sentToQcBy, receiptDocId: h.receiptDocId,
-      reversalDocId: h.reversalDocId,
-      inspection: inspection ? { inspectedBy: inspection.inspectedBy, inspectedOn: inspection.inspectedOn, notes: inspection.notes, rejectLocationId: inspection.rejectLocationId, materialDocId: inspection.materialDocId } : null,
+      reversalDocId: h.reversalDocId, gateEntryId: h.gateEntryId, postedDocId: h.postedDocId, postedAt: h.postedAt, postedBy: h.postedBy, qcRound: h.qcRound,
+      inspection: inspection ? { inspectedBy: inspection.inspectedBy, inspectedOn: inspection.inspectedOn, notes: inspection.notes, rejectLocationId: inspection.rejectLocationId, materialDocId: inspection.materialDocId ?? h.postedDocId, recordedAt: inspection.createdAt } : null,
       lines: lines.map(({ l, itemName, stockUom, qc }) => ({
         id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, itemName, stockUom, quantity: Number(l.quantity), uom: l.uom, receivedStock: Number(l.receivedStock),
         challanQuantity: l.challanQuantity === null ? null : Number(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,

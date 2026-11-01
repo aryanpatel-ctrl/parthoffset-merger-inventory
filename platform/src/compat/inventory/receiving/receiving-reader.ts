@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { AuditService } from '../../../core/audit/audit.service';
 import { DocumentService } from '../../../core/documents/documents.service';
 import type { Ctx } from '../../../db/db.service';
@@ -7,6 +7,7 @@ import { grnInspectionLines, grnInspections, grnLines, grns, items, purchaseRetu
 import { DebitNoteService } from '../../../modules/inventory/debit-note.service';
 import { toReturn } from '../../../modules/inventory/domain/return-rules';
 import { GrnService } from '../../../modules/inventory/grn.service';
+import { GateEntryService } from '../../../modules/inventory/gate-entry.service';
 import { PoService } from '../../../modules/inventory/po.service';
 import { PurchaseReturnService } from '../../../modules/inventory/purchase-return.service';
 import { itemRows, people, supplierRefs } from '../shared';
@@ -26,6 +27,7 @@ export class ReceivingReader {
     private readonly debitNotes: DebitNoteService,
     private readonly docs: DocumentService,
     private readonly audit: AuditService,
+    private readonly gates: GateEntryService,
   ) {}
 
   history(ctx: Ctx, docId: string): Promise<HistoryRow[]> {
@@ -37,16 +39,17 @@ export class ReceivingReader {
     const grn = got ?? await this.grns.get(ctx, grnId);
     const po = await this.pos.get(ctx, grn.poId);
     const [times] = await ctx.tx.select({ createdAt: grns.createdAt, updatedAt: grns.updatedAt }).from(grns).where(eq(grns.id, grnId));
-    const [qc] = await ctx.tx.select({ at: grnInspections.createdAt }).from(grnInspections).where(eq(grnInspections.grnId, grnId)).limit(1);
+    const qc = grn.inspection ? { at: grn.inspection.recordedAt } : null;
     const [loc] = await ctx.tx.select({ code: storageLocations.code }).from(storageLocations).where(eq(storageLocations.id, grn.storageLocationId));
     const pr = grn.status === 'qc_done' ? await this.returns.ofGrn(ctx, grnId) : null;
     const landed = grn.status === 'qc_done' ? await this.pos.landedRates(ctx, po) : null;
     const cancelReason = grn.status === 'cancelled' ? ([...await this.history(ctx, grnId)].reverse().find((h) => h.action === 'cancel')?.reason ?? null) : null;
     const types = await itemRows(ctx, grn.lines.map((l) => l.itemId));
+    const gate = grn.gateEntryId ? await this.gates.get(ctx, grn.gateEntryId) : null;
     const old = oldGrn(grn, {
       po, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])), people: await people(ctx, [grn.createdBy, grn.sentToQcBy, grn.inspection?.inspectedBy]),
       supplier: (await supplierRefs(ctx, [grn.supplierId])).get(grn.supplierId) ?? null, location: { code: loc?.code ?? null }, pr, landed,
-      createdAt: times?.createdAt ?? null, updatedAt: times?.updatedAt ?? null, qcAt: qc?.at ?? null, cancelReason,
+      createdAt: times?.createdAt ?? null, updatedAt: times?.updatedAt ?? null, qcAt: qc?.at ?? null, cancelReason, gate,
     });
     return { grn, po, pr, old };
   }
@@ -56,7 +59,10 @@ export class ReceivingReader {
     const out = new Map<string, Record<string, unknown>[]>();
     if (!grnIds.length) return out;
     const rows = await ctx.tx.select({ l: grnLines, itemName: items.name, itemType: items.itemType, qc: grnInspectionLines }).from(grnLines)
-      .innerJoin(items, eq(items.id, grnLines.itemId)).leftJoin(grnInspectionLines, eq(grnInspectionLines.grnLineId, grnLines.id))
+      .innerJoin(items, eq(items.id, grnLines.itemId)).innerJoin(grns, eq(grns.id, grnLines.grnId))
+      // The GRN's own QC: its current round (a reset QC is kept, not shown)
+      .leftJoin(grnInspections, and(eq(grnInspections.grnId, grnLines.grnId), eq(grnInspections.round, grns.qcRound)))
+      .leftJoin(grnInspectionLines, and(eq(grnInspectionLines.grnLineId, grnLines.id), eq(grnInspectionLines.inspectionId, grnInspections.id)))
       .where(inArray(grnLines.grnId, grnIds)).orderBy(grnLines.grnId, grnLines.lineNo);
     for (const { l, itemName, itemType, qc } of rows) {
       const f = factorOf({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock) });

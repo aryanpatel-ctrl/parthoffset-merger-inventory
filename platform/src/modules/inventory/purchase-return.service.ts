@@ -49,7 +49,7 @@ export const sendViaOf = (input: { via?: unknown; sendVia?: unknown }): unknown 
   return given(input.via) ? input.via : given(input.sendVia) ? input.sendVia : 'email';
 };
 /** GRN statuses whose lines still claim their PO line's open quantity (received, not yet checked) */
-export const OPEN_GRN = ['draft', 'sent_to_qc'];
+export const OPEN_GRN = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
 const label = (s: string) => s.replace(/_/g, ' ');
 const q3 = (v: number) => roundTo(v, 3);
 
@@ -216,8 +216,9 @@ export class PurchaseReturnService {
       from grn_inspection_lines gil
       join grn_inspections gi on gi.id = gil.inspection_id
       join grn_lines gl on gl.id = gil.grn_line_id
-      join grns g on g.id = gl.grn_id
-      where g.po_id = ${poId}`);
+      join grns g on g.id = gl.grn_id and g.qc_round = gi.round
+      join documents d on d.id = g.id
+      where g.po_id = ${poId} and d.status = 'qc_done'`);
     const claims = await ctx.tx.select({ l: purchaseReturnLines, raisedSeq: purchaseReturns.raisedSeq }).from(purchaseReturnLines)
       .innerJoin(purchaseReturns, eq(purchaseReturns.id, purchaseReturnLines.returnId)).where(eq(purchaseReturns.poId, poId));
     const out = new Map<string, number>();

@@ -391,7 +391,8 @@ describe('GRNs, purchase returns and debit notes', () => {
 
     expect(await numbers(G, 'sunil')).toEqual(all);
     expect(await numbers(`${G}?status=posted`, 'sunil')).toEqual([made.number]);
-    expect(await numbers(`${G}?status=qc_passed,qc_failed`, 'sunil')).toEqual([made.number]);
+    // QC passed / failed: a QC recorded and not posted yet (S5b); this one was posted at its QC
+    expect(await numbers(`${G}?status=qc_passed,qc_failed`, 'sunil')).toEqual([]);
     expect(await numbers(`${G}?status=sent_to_qc`, 'sunil')).toEqual([]);
     expect(await numbers(`${G}?status=draft`, 'sunil')).toEqual([draft.number]);
     expect(await numbers(`${G}?status=deleted`, 'sunil')).toEqual([gone.number]);
@@ -412,9 +413,9 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(G, 'vapiAll')).toEqual([]);
     expect(await numbers(G, 'mohan')).toEqual(all);
     await expectExportMatchesList(http, G, as('sunil'), 'grn');
-    expect(await expectCountsMatchList(http, G, as('sunil'), LIST_TABS.grn)).toEqual({ total: 3, byStatus: { draft: 1, sent_to_qc: 0, qc_done: 1, cancelled: 1 }, views: { retest: 0 } });
+    expect(await expectCountsMatchList(http, G, as('sunil'), LIST_TABS.grn)).toEqual({ total: 3, byStatus: { draft: 1, sent_to_qc: 0, qc_passed: 0, qc_failed: 0, qc_done: 1, cancelled: 1 }, views: { retest: 0, ready: 0 } });
     // The Quality Check list's (inQc=true): only GRNs that reached QC
-    expect(await expectCountsMatchList(http, `${G}?inQc=true`, as('sunil'), LIST_TABS.grn)).toEqual({ total: 1, byStatus: { draft: 0, sent_to_qc: 0, qc_done: 1, cancelled: 0 }, views: { retest: 0 } });
+    expect(await expectCountsMatchList(http, `${G}?inQc=true`, as('sunil'), LIST_TABS.grn)).toEqual({ total: 1, byStatus: { draft: 0, sent_to_qc: 0, qc_passed: 0, qc_failed: 0, qc_done: 1, cancelled: 0 }, views: { retest: 0, ready: 0 } });
 
     // The purchase return the QC made: not sent → sent → the supplier's debit note; retest while one is waiting
     const R = '/admin/purchase-returns';
@@ -423,7 +424,7 @@ describe('GRNs, purchase returns and debit notes', () => {
     expect(await numbers(`${R}?status=not_sent`, 'mohan')).toEqual([pr.number]);
     await s.inT(async (ctx) => returns.review(ctx, await s.who('mohan'), prId, { note: 'ask the lab', lines: [{ lineId: pr.lines[0].id, retest: 100 }] }), 'mohan');
     expect(await numbers(`${G}?status=retest`, 'sunil')).toEqual([made.number]);
-    expect((await expectCountsMatchList(http, `${G}?inQc=true`, as('sunil'), LIST_TABS.grn)).views).toEqual({ retest: 1 });
+    expect((await expectCountsMatchList(http, `${G}?inQc=true`, as('sunil'), LIST_TABS.grn)).views).toEqual({ retest: 1, ready: 0 });
     await s.inT(async (ctx) => returns.retestResult(ctx, await s.who('qadir'), prId, { lines: [{ lineId: pr.lines[0].id, failed: 100 }], note: 'gsm low' }), 'qadir');
     expect(await numbers(`${G}?status=retest`, 'sunil')).toEqual([]);
     await s.inT(async (ctx) => returns.send(ctx, await s.who('mohan'), prId, { via: 'manual' }), 'mohan');

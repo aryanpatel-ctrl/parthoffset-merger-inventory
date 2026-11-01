@@ -471,7 +471,7 @@ export class PoService {
     // What open GRNs (a draft or at QC) of this PO are receiving, per line, in stock units
     const inGrns = await ctx.tx.execute<{ po_line_id: string; qty: string }>(sql`
       select gl.po_line_id, sum(gl.received_stock) as qty from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
-      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc') group by gl.po_line_id`);
+      where g.po_id = ${poId} and d.status in ('draft', 'sent_to_qc', 'qc_passed', 'qc_failed') group by gl.po_line_id`);
     const open = new Map(inGrns.rows.map((r) => [r.po_line_id, Number(r.qty)]));
     const seen = new Set<string>();
     const stock = [];
@@ -520,8 +520,9 @@ export class PoService {
   }
 
   /** Goods that count as received (accepted at QC, kept, passed a retest), in stock units; statuses follow */
-  async receive(ctx: Ctx, poId: string, lines: { lineId: string; quantity: number }[], why: string) {
-    return this.changeLines(ctx, poId, lines, 'receivedStock', why);
+  /** Received on the PO (stock units); `overPercent`: the over-receipt the receiving setting allows on each line */
+  async receive(ctx: Ctx, poId: string, lines: { lineId: string; quantity: number }[], why: string, overPercent = 0) {
+    return this.changeLines(ctx, poId, lines, 'receivedStock', why, overPercent);
   }
 
   /**
@@ -532,7 +533,7 @@ export class PoService {
     return this.changeLines(ctx, poId, lines, 'closedShortStock', why);
   }
 
-  private async changeLines(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], field: 'receivedStock' | 'closedShortStock', why: string) {
+  private async changeLines(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], field: 'receivedStock' | 'closedShortStock', why: string, overPercent = 0) {
     const po = await this.get(ctx, poId);
     const audit = [];
     for (const change of changes.filter((c) => c.quantity > 0)) {
@@ -540,7 +541,8 @@ export class PoService {
       if (!line) throw new DomainError(`That line is not on ${po.number}`, 422);
       const before = line[field];
       line[field] = roundTo(before + change.quantity, 3);
-      if (roundTo(line.receivedStock + line.closedShortStock - line.quantityStock, 3) > 0) {
+      const room = overPercent > 0 && field === 'receivedStock' ? roundTo((line.quantityStock - line.closedShortStock) * (1 + overPercent / 100) + line.closedShortStock, 3) : line.quantityStock;
+      if (roundTo(line.receivedStock + line.closedShortStock - room, 3) > 0) {
         throw new DomainError(`Line ${line.lineNo} of ${po.number} would get more than its ${line.quantityStock} ${line.stockUom} (received ${line.receivedStock}, closed short ${line.closedShortStock})`, 409);
       }
       const status = poLineStatus(line);

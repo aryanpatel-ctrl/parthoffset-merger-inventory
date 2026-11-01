@@ -19,3 +19,4 @@ export * from './communication';
 export * from './dispatch';
 export * from './notifications';
 export * from './data-move';
+export * from './stock-documents';

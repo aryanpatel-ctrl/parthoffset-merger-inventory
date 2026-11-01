@@ -23,3 +23,6 @@ export const pickedParties = <T>(who: Principal, rows: T[]): T[] => (can(who, 's
 /** Who may use a picker: its pick right (every role), or the master's read right */
 export const ITEM_PICKERS = ['item_pick', 'item_read'];
 export const PARTY_PICKERS = ['supplier_pick', 'supplier_read'];
+/** The department and designation pickers (names only either way): their pick right (every role), or their read right */
+export const DEPARTMENT_PICKERS = ['department_pick', 'department_read'];
+export const DESIGNATION_PICKERS = ['designation_pick', 'designation_read'];

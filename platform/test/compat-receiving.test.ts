@@ -98,11 +98,12 @@ describe('GRN and Quality Check', () => {
     expect(done.body.data.afterQc.summary).toContain(`100 Sheets to be returned (${pr.returnNumber} not sent yet)`);
     expect(done.body.data.afterQc.lines[0]).toMatchObject({ index: 0, inStockQty: 2900, open: true });
 
-    // Post: the QC posted it already (answered as it stands, never twice); counts; the activity
-    const post = await call('post', `/grn/${grn._id}/post`, 'mohan');
-    expect(post.status).toBe(200);
-    expect(post.body.data).toMatchObject({ grnStatus: 'posted', postedToInventory: true });
-    expect((await call('post', `/grn/${grn._id}/reset-qc`, 'qadir')).body.message).toMatch(/^Reset QC is not on the platform/);
+    // Post: the QC posted it already (the inspector holds grn_post): never twice; no reset once posted; counts; the activity
+    expect((await call('post', `/grn/${grn._id}/post`, 'mohan')).status).toBe(403);
+    const post = await call('post', `/grn/${grn._id}/post`, 'sunil');
+    expect(post.status).toBe(400);
+    expect(post.body.message).toBe(`${grn.grnNumber} is already completed and its goods are in stock`);
+    expect((await call('post', `/grn/${grn._id}/reset-qc`, 'qadir')).body.message).toBe('Cannot reset QC for GRN that is already posted to inventory');
     const counts = (await call('get', '/grn/counts', 'sunil')).body.data;
     expect(counts.byStatus).toEqual({ draft: 0, pending_qc: 0, qc_passed: 0, qc_failed: 0, posted: 1, cancelled: 0 });
     expect(counts.sentToQc.posted).toBe(1);
@@ -194,13 +195,29 @@ describe('Purchase return and debit note', () => {
   });
 });
 
-describe('Gate entries (not on the platform)', () => {
-  test('the list and counts are empty, an entry is not found, writes are refused', async () => {
-    expect((await call('get', '/gate-entries?entryStatus=open&limit=100', 'sunil')).body.data).toEqual({ data: [], pagination: { total: 0, page: 1, limit: 100, totalPages: 0, hasNextPage: false, hasPrevPage: false } });
+describe('Gate entries (S5b)', () => {
+  test('recorded with a PO as the current form sends it; listed, counted, read; its GRN takes it (gateEntry on the GRN); a second GRN refused in the current words', async () => {
     expect((await call('get', '/gate-entries/counts', 'sunil')).body.data).toEqual({ total: 0, byStatus: { open: 0, received: 0, returned: 0, cancelled: 0 } });
     expect((await call('get', '/gate-entries/aaaaaaaaaaaaaaaaaaaaaaaa', 'sunil')).status).toBe(404);
-    const made = await call('post', '/gate-entries', 'sunil', { vehicleNumber: 'GJ01', items: [{ challanQty: 1 }] });
-    expect(made.body).toMatchObject({ status: false, message: 'Gate entries are not on the platform yet' });
-    expect(made.status).toBe(400);
+    expect((await call('post', '/gate-entries', 'sunil', { vehicleNumber: 'GJ01', items: [{ itemName: 'Glue', challanQty: 1 }] })).body.message).toBe('Say who the delivery is from (supplier, or the name on the challan)');
+    const { po } = await s.sentPo('mumbai');
+    const poId = L(po.id);
+    const lineId = L(po.lines[0].id);
+    const made = await call('post', '/gate-entries', 'sunil', { purchaseOrder: poId, vehicleNumber: 'GJ01ONE01', challanNumber: 'OO-1', items: [{ poItemId: lineId, challanQty: 6 }] });
+    expect(made.status).toBe(201);
+    expect(made.body.data).toMatchObject({ entryStatus: 'open', unordered: false, vehicleNumber: 'GJ01ONE01', purchaseOrder: { _id: poId }, supplier: { supplierName: 'Shree Paper Mart' } });
+    expect(made.body.data.items[0]).toMatchObject({ poItemId: lineId, challanQty: 6, unit: 'Ream' });
+    const list = (await call('get', '/gate-entries?entryStatus=open&limit=100', 'sunil')).body.data;
+    expect(list.data.map((e: { gateEntryNumber: string }) => e.gateEntryNumber)).toEqual([made.body.data.gateEntryNumber]);
+    expect(list.pagination).toMatchObject({ total: 1, pages: 1 });
+    const body = { purchaseOrder: poId, gateEntry: made.body.data._id, receiptDate: inDays(0), items: [{ poItemIndex: 0, receivedQty: 6, storageLocation: L(s.t.store) }] };
+    const grn = await call('post', '/grn', 'sunil', body);
+    expect(grn.status).toBe(201);
+    expect(grn.body.data).toMatchObject({ challanNumber: 'OO-1', gateEntry: { gateEntryNumber: made.body.data.gateEntryNumber, entryStatus: 'received' } });
+    const again = await call('post', '/grn', 'sunil', body);
+    expect(again.status).toBe(400);
+    expect(again.body.message).toBe(`${made.body.data.gateEntryNumber} is received; a GRN cannot be made from it.`);
+    const activity = (await call('get', `/activity/gateEntry/${made.body.data._id}`, 'sunil')).body.data;
+    expect(activity.entries.map((e: { text: string }) => e.text)).toEqual(expect.arrayContaining(['created this', 'received this (GRN)']));
   });
 });

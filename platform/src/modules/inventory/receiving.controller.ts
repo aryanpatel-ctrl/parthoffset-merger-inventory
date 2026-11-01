@@ -12,6 +12,7 @@ import { DebitNoteListQuery, GrnListQuery, InventoryListsService, ReturnListQuer
 import { DebitNoteService } from './debit-note.service';
 import { ReviewLineInput } from './domain/return-rules';
 import { GrnInput, GrnService, QcInput } from './grn.service';
+import { GateEntryInput, GateEntryService, GateLineInput, GateListQuery } from './gate-entry.service';
 import { DecisionInput, PurchaseReturnService } from './purchase-return.service';
 
 const run = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
@@ -85,10 +86,90 @@ export class GrnController {
     return ok('QC recorded', await run(this.db, who, (ctx) => this.grns.recordQc(ctx, who, id, body || {})));
   }
 
+  /** A cancelled GRN amended: a new draft for the same delivery */
+  @Post(':id/amend')
+  @RequirePermission('grn_create')
+  async amend(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('GRN amended', await run(this.db, who, (ctx) => this.grns.amend(ctx, id, who)));
+  }
+
+  /** Post to stock a QC recorded and not posted (QC passed / QC failed) */
+  @Post(':id/post')
+  @RequirePermission('grn_post')
+  async post(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Posted to stock', await run(this.db, who, (ctx) => this.grns.post(ctx, who, id)));
+  }
+
+  /** A QC recorded and not posted, set aside: the GRN waits for its QC again */
+  @Post(':id/reset-qc')
+  @RequirePermission('grn_qc')
+  async resetQc(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('QC reset', await run(this.db, who, (ctx) => this.grns.resetQc(ctx, who, id, body?.reason)));
+  }
+
   @Post(':id/cancel')
   @RequirePermission('grn_create')
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('GRN cancelled', await run(this.db, who, (ctx) => this.grns.cancel(ctx, id, body?.reason || '', who)));
+  }
+}
+
+/** Gate entries: record the lorry, edit while open, link an unordered delivery to a PO, send back, cancel */
+@Controller('admin/gate-entries')
+export class GateEntryController {
+  constructor(private readonly db: DbService, private readonly gates: GateEntryService) {}
+
+  @Post()
+  @RequirePermission('grn_create')
+  async create(@Auth() who: Principal, @Body() body: GateEntryInput) {
+    return ok('Gate entry recorded', await run(this.db, who, (ctx) => this.gates.create(ctx, body || {}, who)));
+  }
+
+  /** ?q (number, vehicle, challan, supplier), status (open, received, returned, cancelled; a list), unordered, poId */
+  @Get()
+  @RequirePermission('grn_read')
+  async list(@Auth() who: Principal, @Query() query: GateListQuery & { page?: string; limit?: string }) {
+    return ok('Gate entries', await readFor(this.db, who, (ctx) => this.gates.list(ctx, query || {}, scopeOfAny(who, ['grn_read']), pagingOf(query || {}))));
+  }
+
+  @Get('counts')
+  @RequirePermission('grn_read')
+  async counts(@Auth() who: Principal) {
+    return ok('Gate entry counts', await readFor(this.db, who, (ctx) => this.gates.counts(ctx, scopeOfAny(who, ['grn_read']))));
+  }
+
+  @Get(':id')
+  @RequirePermission('grn_read')
+  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Gate entry', await run(this.db, who, async (ctx) => {
+      const entry = await this.gates.get(ctx, id);
+      assertCan(who, 'grn_read', { companyId: entry.companyId, plantId: entry.plantId }, 'see this gate entry');
+      return entry;
+    }));
+  }
+
+  @Patch(':id')
+  @RequirePermission('grn_create')
+  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: GateEntryInput) {
+    return ok('Gate entry updated', await run(this.db, who, (ctx) => this.gates.update(ctx, id, body || {}, who)));
+  }
+
+  @Post(':id/link-po')
+  @RequirePermission('grn_create')
+  async linkPo(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { poId?: string; lines?: GateLineInput[] }) {
+    return ok('Linked to the purchase order', await run(this.db, who, (ctx) => this.gates.linkPo(ctx, id, body || {}, who)));
+  }
+
+  @Post(':id/return')
+  @RequirePermission('grn_create')
+  async returnAtGate(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Delivery sent back at the gate', await run(this.db, who, (ctx) => this.gates.returnAtGate(ctx, id, body?.reason || '', who)));
+  }
+
+  @Post(':id/cancel')
+  @RequirePermission('grn_create')
+  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Gate entry cancelled', await run(this.db, who, (ctx) => this.gates.cancel(ctx, id, body?.reason || '', who)));
   }
 }
 

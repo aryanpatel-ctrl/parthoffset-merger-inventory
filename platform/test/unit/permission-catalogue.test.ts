@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'vitest';
 import { PIPELINE, PROCESS_KINDS, STATUS_FIGURES } from '../../src/modules/dashboard/domain/dashboard-rules';
 import { QR_READERS } from '../../src/modules/inventory/quotation-review.service';
-import { ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
+import { DEPARTMENT_PICKERS, DESIGNATION_PICKERS, ITEM_PICKERS, PARTY_PICKERS } from '../../src/compat/inventory/masters/pick';
 import { BUYERS, MR_READERS } from '../../src/modules/inventory/mr.controller';
 import { PROJECTED_READERS } from '../../src/modules/inventory/reorder.controller';
 import { EARLIER_QUOTE_READERS } from '../../src/modules/inventory/rfq.controller';
@@ -66,6 +66,9 @@ const DERIVED: Record<string, string[]> = {
   'compat/inventory/rfq/compat-rfq-activity.controller.ts: QR_READERS': QR_READERS,
   'compat/inventory/stock/compat-reorder.controller.ts: PROJECTED_READERS': PROJECTED_READERS,
   'compat/inventory/masters/compat-items.controller.ts: ITEM_PICKERS': ITEM_PICKERS,
+  // S5b: the department and designation pickers (lead decision 2026-10-31)
+  'compat/admin/compat-people.controller.ts: DEPARTMENT_PICKERS': DEPARTMENT_PICKERS,
+  'compat/admin/compat-people.controller.ts: DESIGNATION_PICKERS': DESIGNATION_PICKERS,
   'compat/inventory/masters/compat-supplier.controller.ts: PARTY_PICKERS': PARTY_PICKERS,
   'compat/inventory/masters/compat-vendor.controller.ts: PARTY_PICKERS': PARTY_PICKERS,
   // A document's files: the rights of its own type (write; own: on one's own)

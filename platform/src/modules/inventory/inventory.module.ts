@@ -33,9 +33,10 @@ import { StockBatchController } from './batch.controller';
 import { StockAdjustmentController } from './stock-adjustment.controller';
 import { StockCountController } from './stock-count.controller';
 import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
-import { DebitNoteController, GrnController, PurchaseReturnController } from './receiving.controller';
+import { DebitNoteController, GateEntryController, GrnController, PurchaseReturnController } from './receiving.controller';
 import { CHARGES_GST, DebitNoteService, DN } from './debit-note.service';
-import { GRN, GrnService } from './grn.service';
+import { BATCH_REQUIRED, GRN, GrnService, OVER_RECEIPT_PERCENT } from './grn.service';
+import { GATE, GateEntryService } from './gate-entry.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 import { InventoryListsService } from './inventory-lists.service';
 
@@ -46,15 +47,15 @@ import { InventoryListsService } from './inventory-lists.service';
  */
 @Module({
   imports: [MastersModule],
-  controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, PurchaseReturnController, DebitNoteController],
+  controllers: [InventoryController, StockBatchController, StockAdjustmentController, StockCountController, ReorderController, MrController, RfqController, PublicSupplierQuoteController, QuotationReviewController, PoController, GrnController, GateEntryController, PurchaseReturnController, DebitNoteController],
   providers: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, GateEntryService,
   ],
   // Every service: the compatibility layer (src/compat/inventory) answers the current screens with them
   exports: [
     StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, ProjectedStockService, ReorderService, MrService, MrJobHooks, ProcurementQuantitiesService, QuoteLinkService, RfqService, SupplierQuotePageService, PoService, QuotationReviewService, GrnService,
-    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService,
+    PurchaseReturnService, DebitNoteService, InventoryListsService, EarlierQuotePoService, QuoteExtensionService, DirectPoService, GateEntryService,
   ],
 })
 export class InventoryModule implements OnModuleInit {
@@ -69,6 +70,9 @@ export class InventoryModule implements OnModuleInit {
     this.settings.define({
       key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
     });
+    // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
+    this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: BATCH_REQUIRED, label: "Every receipt names the supplier's batch / lot number", schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     // The current app's debit_note_recovered_charges_gst_percent (category general, default 0)
     this.settings.define({
       key: CHARGES_GST, label: 'GST % on the freight and charges of rejected goods recovered from the supplier on a debit note (0 = not creditable, the usual case)',
@@ -222,7 +226,10 @@ export class InventoryModule implements OnModuleInit {
         },
       }),
     });
-    // GRNs: draft (editable) → sent to QC (stock in quality inspection) → QC done; cancelled before the QC only
+    // GRNs: draft (editable) → sent to QC (stock in quality inspection) → QC done (posted to stock); the QC is posted
+    // with the QC itself when the inspector may post (grn_post), else it waits as QC passed / QC failed for someone who
+    // may (post; the current app's Post to stock), and may be reset before it is posted (SAP: usage decision changed
+    // before its stock posting); cancelled before the QC is posted only
     this.types.register({
       type: GRN,
       label: 'GRN',
@@ -234,7 +241,29 @@ export class InventoryModule implements OnModuleInit {
         actions: {
           send_to_qc: { from: ['draft'], to: 'sent_to_qc', label: 'send to QC' },
           record_qc: { from: ['sent_to_qc'], to: 'qc_done', label: 'record the QC of' },
-          cancel: { from: ['draft', 'sent_to_qc'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          record_qc_passed: { from: ['sent_to_qc'], to: 'qc_passed', label: 'record the QC of' },
+          record_qc_failed: { from: ['sent_to_qc'], to: 'qc_failed', label: 'record the QC of' },
+          post: { from: ['qc_passed', 'qc_failed'], to: 'qc_done', label: 'post' },
+          reset_qc: { from: ['qc_passed', 'qc_failed'], to: 'sent_to_qc', label: 'reset the QC of' },
+          cancel: { from: ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Gate entries: open (the lorry at the gate) → received (a GRN took it; open again when that GRN is cancelled) /
+    // sent back at the gate / cancelled
+    this.types.register({
+      type: GATE,
+      label: 'Gate entry',
+      readRights: ['grn_read'],
+      numberPattern: 'GE-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'open',
+        closed: ['received', 'returned', 'cancelled'],
+        actions: {
+          receive: { from: ['open'], to: 'received', label: 'receive' },
+          release: { from: ['received'], to: 'open', label: 'open again' },
+          return: { from: ['open'], to: 'returned', label: 'send back', requiresReason: true },
+          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });

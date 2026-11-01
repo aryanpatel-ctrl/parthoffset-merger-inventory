@@ -76,8 +76,8 @@ export const DISPLAY_WORDS = {
   po: {
     draft: 'Draft', sent: 'Sent to Vendor', partially_received: 'Partially Received', received: 'Received', closed: 'Closed', cancelled: 'Cancelled', on_hold: 'On Hold',
   },
-  // GRNs (grnStatus: pending_qc; QC posts at once here, so a GRN with its QC done is posted)
-  grn: { draft: 'Draft', sent_to_qc: 'Pending QC', qc_done: 'Posted', cancelled: 'Cancelled' },
+  // GRNs (grnStatus: pending_qc; a QC posted is Posted, one waiting for its stock posting QC Passed / QC Failed)
+  grn: { draft: 'Draft', sent_to_qc: 'Pending QC', qc_passed: 'QC Passed', qc_failed: 'QC Failed', qc_done: 'Posted', cancelled: 'Cancelled' },
   // Purchase returns (returnStatus)
   purchaseReturn: { draft: 'Draft', sent: 'Sent to Vendor', replacement_pending: 'Replacement Pending', debit_note_raised: 'Debit Note Raised', closed: 'Closed' },
   // The supplier's decision on a return (decision.type); mixed: some lines each way (the platform's)

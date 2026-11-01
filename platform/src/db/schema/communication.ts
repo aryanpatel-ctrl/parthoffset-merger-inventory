@@ -78,7 +78,8 @@ export const storedFiles = pgTable('stored_files', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   companyId: uuid('company_id').notNull(),
-  // document (any registered business document) / company
+  // document (any registered business document) / company / staged (uploaded before its record is saved: kept for its
+  // uploader until staged_until, attached when the record is saved with the file's id; S5b)
   ownerType: text('owner_type').notNull(),
   ownerId: uuid('owner_id').notNull(),
   fileName: text('file_name').notNull(),
@@ -93,13 +94,17 @@ export const storedFiles = pgTable('stored_files', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   deletedBy: uuid('deleted_by'),
+  // A staged file is removed after this moment when no record took it
+  stagedUntil: timestamp('staged_until', { withTimezone: true }),
 }, (t) => [
   unique('stored_files_tenant_id').on(t.tenantId, t.id),
+  index('stored_files_staged').on(t.stagedUntil).where(sql`${t.ownerType} = 'staged' and ${t.deletedAt} is null`),
   uniqueIndex('stored_files_key').on(t.storage, t.storageKey),
   index('stored_files_owner').on(t.tenantId, t.ownerId),
   foreignKey({ name: 'stored_files_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
   foreignKey({ name: 'stored_files_uploaded_by_fk', columns: [t.tenantId, t.uploadedBy], foreignColumns: [users.tenantId, users.id] }),
-  check('stored_files_owner_type', sql`${t.ownerType} in ('document', 'company')`),
+  check('stored_files_owner_type', sql`${t.ownerType} in ('document', 'company', 'staged')`),
+  check('stored_files_staged_until', sql`(${t.ownerType} = 'staged') = (${t.stagedUntil} is not null)`),
   check('stored_files_size', sql`${t.sizeBytes} > 0`),
 ]);
 

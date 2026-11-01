@@ -3,7 +3,7 @@ import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
+import { gateEntries, grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { roundTo } from '../../../modules/inventory/domain/movement-types';
 import { GrnInput, GrnService } from '../../../modules/inventory/grn.service';
@@ -112,8 +112,8 @@ export class CompatGrnController {
 
   /** The current form's body as the platform's GrnInput (only the fields it sent: an edit changes what it names) */
   private async input(ctx: Ctx, body: Body, po: Po): Promise<GrnInput> {
-    if (refId(body.gateEntry)) throw new CompatError(400, 'Gate entries are not on the platform yet');
     const out: GrnInput = { poId: po.id };
+    if (refId(body.gateEntry)) out.gateEntryId = await idIn(ctx.tx, gateEntries, body.gateEntry, 'Gate entry not found');
     if (has(body, 'receiptDate')) out.receiptDate = dayOf(body.receiptDate);
     if (has(body, 'challanNumber')) out.challanNo = text(body.challanNumber);
     if (has(body, 'challanDate')) out.challanDate = dayOf(body.challanDate);
@@ -227,42 +227,66 @@ export class CompatGrnController {
       const done = await this.grns.recordQc(ctx, who, grnId, { inspectedOn: dayOf(body?.qualityCheckDate), notes: text(body?.qualityCheckNotes) ?? null, lines })
         .catch((e) => { throw reworded(e, context); });
       const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
+      if (!done.posted) return oldOk(`Quality check completed. Not posted to stock yet: ${done.postError}`, mongoIds({ ...old, posted: false, postError: done.postError }));
       return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [], posted: true }));
     });
   }
 
-  /** Posting is part of the QC on the platform: a GRN whose QC is done is in stock already (answered as it stands) */
+  /** Post to stock (grn_post): a GRN whose QC is recorded and not posted (qc_passed / qc_failed) */
   @Post(':id/post')
   @HttpCode(200)
-  @RequirePermission(READ)
+  @RequirePermission('grn_post')
+  @OldStatus({ 409: 400 })
   async post(@Auth() who: Principal, @Param('id') id: string) {
     return run(this.db, who, async (ctx) => {
-      const { grn, old, pr } = await this.reader.grn(ctx, await idIn(ctx.tx, grns, id, 'GRN not found'));
-      assertCan(who, READ, { companyId: grn.companyId, plantId: grn.plantId }, 'see this GRN');
-      if (grn.status === 'cancelled') throw new CompatError(400, `${grn.number} is cancelled`);
-      if (grn.status !== 'qc_done') throw new CompatError(400, `Finish the quality check of ${grn.number} first.`);
-      return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, replaced: [] }));
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const done = await this.grns.post(ctx, who, grnId);
+      const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
+      return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, purchaseReturn: old.purchaseReturn, replaced: [] }));
     });
   }
 
+  /**
+   * Skip QC: the current app's GRNs that need no quality check (qualityCheckRequired false, set with grn_skip_qc). The
+   * platform inspects every receipt (grn_skip_qc is read in as grn_qc): refused in the current app's words
+   */
   @Post(':id/skip-qc')
   @HttpCode(200)
   @RequirePermission(QC)
-  skipQc() {
-    throw new CompatError(400, 'Skipping QC is not on the platform yet: every receipt is inspected (Complete QC)');
+  async skipQc(@Auth() who: Principal, @Param('id') id: string) {
+    return run(this.db, who, async (ctx) => {
+      const grn = await this.grns.get(ctx, await idIn(ctx.tx, grns, id, 'GRN not found'));
+      throw new CompatError(400, `${grn.number} needs a quality check; it cannot be skipped. Complete the quality check instead.`);
+    });
   }
 
+  /** A QC recorded and not posted, set aside: the GRN waits for its QC again (the current app's words) */
   @Post(':id/reset-qc')
   @HttpCode(200)
   @RequirePermission(QC)
-  resetQc() {
-    throw new CompatError(400, 'Reset QC is not on the platform: the QC posts the accepted goods to stock at once, so it is final');
+  @OldStatus({ 409: 400 })
+  async resetQc(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('GRN QC reset successfully', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const before = await this.grns.get(ctx, grnId);
+      if (!['qc_passed', 'qc_failed', 'qc_done'].includes(before.status)) throw new CompatError(400, `Cannot reset QC for GRN in '${statusWords(before.status).replace(/ /g, '_')}' status. Only QC passed/failed GRNs can be reset.`);
+      const done = await this.grns.resetQc(ctx, who, grnId);
+      return mongoIds((await this.reader.grn(ctx, grnId, done)).old);
+    }));
   }
 
+  /** Amend a cancelled GRN: a new draft for the same delivery (the platform numbers it from its range) */
   @Post(':id/amend')
   @RequirePermission(CREATE)
-  amend() {
-    throw new CompatError(400, 'Amending a cancelled GRN is not on the platform yet: make a new GRN on the PO');
+  @OldStatus({ 409: 400 })
+  async amend(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('GRN amended', await run(this.db, who, async (ctx) => {
+      const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
+      const original = await this.grns.get(ctx, grnId);
+      const po = await this.pos.get(ctx, original.poId);
+      const made = await this.grns.amend(ctx, grnId, who).catch((e) => { throw reworded(e, poLinesContext(po, original.lines.map((l) => l.poLineId))); });
+      return mongoIds((await this.reader.grn(ctx, made.id, made)).old);
+    }));
   }
 
   /** Before its QC only (the platform reverses its posting into quality inspection) */
