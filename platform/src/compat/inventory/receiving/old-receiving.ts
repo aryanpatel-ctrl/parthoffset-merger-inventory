@@ -93,6 +93,8 @@ export interface GrnExtras {
   people: Map<string, PersonRef>;
   supplier: SupplierRef | null;
   location: { code: string | null };
+  /** The history of the return its QC made (the retest results for the after-QC story) */
+  prHistory?: HistoryRow[];
   /** The gate entry the goods came in by (its driver, transporter, supplier invoice, packages), null: none */
   gate?: { id: string; number: string; status: string; transporterName: string | null; driverName: string | null; supplierInvoiceNo: string | null; supplierInvoiceDate: string | null; packages: number | null } | null;
   /** The return its QC made (null: nothing rejected) */
@@ -197,6 +199,20 @@ export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnIt
     { at: iso(x.qcAt), by: inspector, text: `QC: ${qcText}`, doc: null },
     { at: iso(x.qcAt), by: inspector, text: `${pr.number} opened for the rejected goods (${rejectedText}), held in quarantine`, doc: { id: L(pr.id), number: pr.number } },
   ];
+  // The retest results recorded on its return (its history, S5b), in the GRN line's unit
+  for (const h of x.prHistory ?? []) {
+    for (const c of (Array.isArray(h.changes) ? h.changes : []) as { field?: string; to?: { passed?: number; failed?: number } }[]) {
+      const m = /^line (\d+) retest$/.exec(String(c.field ?? ''));
+      const pl = m ? pr.lines.find((l) => l.lineNo === Number(m[1])) : null;
+      if (!pl) continue;
+      const gl = grn.lines.find((g) => g.id === pl.grnLineId);
+      const f = gl ? factorOf(gl) : 1;
+      const unit = gl?.uom ?? pl.uom;
+      const by = x.people.get(String(h.userId ?? ''))?.name ?? '';
+      if (Number(c.to?.passed) > 0) events.push({ at: iso(h.at), by, text: `Retest passed: ${fmtQty(round6(Number(c.to?.passed) / f), unit)} ${pl.itemName} moved from quarantine into stock`, doc: { id: L(pr.id), number: pr.number } });
+      if (Number(c.to?.failed) > 0) events.push({ at: iso(h.at), by, text: `Retest failed: ${fmtQty(round6(Number(c.to?.failed) / f), unit)} ${pl.itemName} to be returned to the supplier`, doc: { id: L(pr.id), number: pr.number } });
+    }
+  }
   if (prStatus === 'closed' || prStatus === 'replacement_received') events.push({ at: iso(pr.closedAt), by: '', text: `${pr.number} closed${pr.closeReason ? `: ${pr.closeReason}` : ''}`, doc: { id: L(pr.id), number: pr.number } });
   const units = [...new Set(items.map((l) => l.unit))];
   const received = items.reduce((t, l) => t + l.receivedQty, 0);
