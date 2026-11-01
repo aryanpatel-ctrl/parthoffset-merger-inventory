@@ -319,6 +319,20 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
     expect(conn.counts).toMatchObject({ rfq: 0, po: 0, jobCard: 0 });
   });
 
+  test('S5c: a supplementary MR keeps its reason (wastage); a typed paper line keeps its quality, GSM and size in inches', async () => {
+    const job = await testJob();
+    const main = await as(ravi.token).post(MR, { origin: 'job_card', jobCard: L(job.id), requestingDepartment: 'production', requiredDate: day(10), items: [other('Main glue', 1)] });
+    expect(main.status).toBe(201);
+    const supp = await as(ravi.token).post(MR, {
+      origin: 'job_card', jobCard: L(job.id), mrType: 'supplementary', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' }, requestingDepartment: 'production', requiredDate: day(10), items: [other('Main glue', 1)],
+    });
+    expect(supp.status).toBe(201);
+    expect(supp.body.data).toMatchObject({ mrType: 'supplementary', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' }, purpose: { category: null } });
+    const paper = await as(ravi.token).post(MR, advance([{ itemType: 'paper', itemName: 'Size Art Card', paperType: 'Art Card', gsm: 300, length: 36, width: 23, quantity: 100, unit: 'Sheets' }]));
+    expect(paper.status).toBe(201);
+    expect(paper.body.data.items[0]).toMatchObject({ itemType: 'paper', paperType: 'Art Card', gsm: 300, length: 36, width: 23 });
+  });
+
   test('the routes the platform does not have answer 400 with what to do; a re-order / increase panel read stays harmless for others', async () => {
     const id = (await as(ravi.token).post(MR, advance([other('Panel glue', 1)]))).body.data._id;
     // Undo send / send back need the lines (and a reason): a draft has nothing sent

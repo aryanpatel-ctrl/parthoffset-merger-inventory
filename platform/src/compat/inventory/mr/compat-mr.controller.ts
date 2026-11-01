@@ -127,6 +127,9 @@ export class CompatMrController {
       personOf, history, createdAt: doc?.createdAt ?? null, updatedAt: doc?.updatedAt ?? null, createdBy: doc?.createdBy ?? null,
       job: await this.jobOf(ctx, mr.jobDocId), parent: await this.parentOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr),
       figures: figures ? await this.figuresOf(ctx, mr.id) : undefined,
+      // A paper's details (S5c: the MR page's "300 GSM · 36×23 in (91.44×58.42 cm)")
+      attributes: new Map((mr.lines.length ? await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))])) : [])
+        .map((r) => [r.id, r.attributes as Record<string, unknown>])),
     });
   }
 
@@ -207,6 +210,8 @@ export class CompatMrController {
       // The platform keeps a supplementary MR's reason as its purpose text (no category: wastage / extra requirement)
       const r = body.supplementaryReason as Body;
       if (r.text !== undefined) input.purpose = (r.text as string) ?? null;
+      // Its reason (wastage / other / order increase), kept as the MR's purpose category (S5c)
+      if (type === 'supplementary' && typeof r.category === 'string' && r.category) input.purposeCategory = r.category;
     }
     if (body.requiredDate !== undefined) input.requiredBy = dayOf(body.requiredDate);
     if (body.remarks !== undefined) input.remarks = (body.remarks as string) ?? null;

@@ -318,6 +318,8 @@ export interface MrExtras {
   parent: { id: string; number: string; status: string } | null;
   itemTypes: Map<string, string>;
   figures?: Map<string, LineFigures>;
+  /** Each item's attributes (a paper's quality, GSM, size in inches) */
+  attributes?: Map<string, Record<string, unknown>>;
 }
 
 /** The current app's mrStatus: an approved MR with stock issued to it is partially_fulfilled */
@@ -329,7 +331,12 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const type = oldTypeOf(mr.mrType, !!mr.jobDocId);
   const steps = mrSteps(x.history, (lineNo) => mr.lines.find((l) => l.lineNo === lineNo));
   const facts = stepFacts(steps, x.personOf);
-  const items = mr.lines.map((l, i) => oldMrLine(l, i, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: x.figures?.get(l.id), mrStatus: mr.status }));
+  const items = mr.lines.map((l, i) => {
+    const line = oldMrLine(l, i, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: x.figures?.get(l.id), mrStatus: mr.status });
+    const a = x.attributes?.get(l.itemId);
+    // A paper's quality, GSM and size (inches) as the current app keeps them on the line
+    return a && line.itemType === 'paper' ? { ...line, paperType: a.quality ?? undefined, gsm: a.gsm ?? undefined, length: a.lengthIn ?? undefined, width: a.widthIn ?? undefined } : line;
+  });
   // A resubmitted item: who resubmitted it and when (its change document), as the current app's review keeps them
   for (const [i, l] of mr.lines.entries()) {
     const review = items[i].review as Row;
@@ -357,8 +364,8 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
     sobNo: null,
     customerName: x.job?.rows.map((r) => r.clientName).filter(Boolean)[0] ?? null,
     parentRequisition: x.parent ? { _id: L(x.parent.id), id: L(x.parent.id), requisitionNo: x.parent.number, mrStatus: x.parent.status } : null,
-    supplementaryReason: supplementary ? { category: type.isReorder ? 'reorder' : /^Order increase:/.test(mr.purpose ?? '') ? 'order_increase' : null, text: mr.purpose } : null,
-    purpose: { category: mr.purposeCategory, text: supplementary ? null : mr.purpose },
+    supplementaryReason: supplementary ? { category: type.isReorder ? 'reorder' : /^Order increase:/.test(mr.purpose ?? '') ? 'order_increase' : mr.purposeCategory ?? null, text: mr.purpose } : null,
+    purpose: { category: supplementary ? null : mr.purposeCategory, text: supplementary ? null : mr.purpose },
     requestedBy: x.personOf(mr.requestedBy), createdBy: x.personOf(x.createdBy ?? mr.requestedBy),
     department: mr.departmentId ? { _id: L(mr.departmentId), id: L(mr.departmentId), name: mr.departmentName } : null,
     requestingDepartment: mr.departmentName ? mr.departmentName.trim().toLowerCase().replace(/\s+/g, '-') : null,
