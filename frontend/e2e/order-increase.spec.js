@@ -35,7 +35,11 @@ test("order increase: SOB panel → Create supplementary MR → Review → RFQ l
   });
   const awRes = await api.get(`/art-work/by-sob/${idOf(sob)}`);
   const artWork = rowsOf(awRes)[0] || awRes;
-  await api.patch(`/art-work/${idOf(artWork)}`, { artWorkStatus: "complete", sendForApproval: { status: "no" }, correctionInformation: { correctionRequire: "no", markAsFinalRevision: false } });
+  // The platform approves an ArtWork without the client only with its NVZ and its final design
+  await api.patch(`/art-work/${idOf(artWork)}`, {
+    nvz: ["No"], artworkImage: "https://res.cloudinary.com/demo/image/upload/final-artwork.jpg",
+    artWorkStatus: "complete", sendForApproval: { status: "no" }, correctionInformation: { correctionRequire: "no", markAsFinalRevision: true },
+  });
   const sheet = await api.post("/job-sheet-preparation", {
     jobCardNo: `JC-${tag}`, category: m.box, paperType: m.artCard, artWork: [idOf(artWork)],
     jobPaperSize: "23x36", jobSheetQuantity: "1667", quality: "Art Card", mill: "ITC", totalSheet: 1750, wastage: 83,

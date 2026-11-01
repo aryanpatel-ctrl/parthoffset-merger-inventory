@@ -1,5 +1,6 @@
 import { MIN_REASON } from '../../../core/documents/lifecycle';
 import { DomainError } from '../../../core/domain-error';
+import type { JobCardRow } from '../../../db/schema/production';
 
 /**
  * Production rules (domain: no database), as the current app's Job Sheet form and Job Card service have them, with
@@ -141,15 +142,37 @@ export const coloursOf = (sides: { colors: { c: boolean; m: boolean; y: boolean;
 });
 
 /**
- * An order increase on a Job Card (the current app's order increase): the card's printing sheets grow by
- * ceil(extra ÷ UPS), the wastage stays, the paper sheets follow; the supplementary MR asks the difference
+ * A Job Card's row grown to its order's new quantity (the order increase): its production grows by what the order
+ * grew, in batches by what each batch grew; a batch the order no longer has stays as it was
  */
-export const increaseOf = (f: { sheetQuantity: number; wastage: number; paperCut: number; extra: number; ups: number }) => {
-  const extraSheets = Math.ceil(f.extra / f.ups);
-  const before = paperSheetsOf(f);
-  const after = paperSheetsOf({ ...f, sheetQuantity: f.sheetQuantity + extraSheets });
-  return { extraSheets, sheetQuantity: f.sheetQuantity + extraSheets, paperSheets: after, extraPaper: after - before };
+export const grownRowOf = (row: JobCardRow, order: { quantity: number; batches: { id: string; quantity: number }[] }): JobCardRow => {
+  if (!row.batches.length) return { ...row, orderQuantity: order.quantity, productionQty: row.productionQty + Math.max(0, order.quantity - row.orderQuantity) };
+  const batches = row.batches.map((b) => {
+    const now = order.batches.find((x) => x.id === b.batchId);
+    const extra = now && b.orderQuantity !== null ? Math.max(0, now.quantity - b.orderQuantity) : 0;
+    return { ...b, orderQuantity: now ? now.quantity : b.orderQuantity, productionQty: b.productionQty + extra };
+  });
+  return { ...row, batches, orderQuantity: order.quantity, productionQty: batches.reduce((t, b) => t + b.productionQty, 0) };
 };
+
+/**
+ * An order increase on a Job Card, by the printing sheets' rule (owner decision 2026-10-30): the card prints the most
+ * sheets any position needs, so it grows only when a grown position now needs more than the card prints (the current
+ * app's ceil(extra ÷ UPS) asked paper for copies the card already prints: a small row of a ganged sheet, or a
+ * rounding); the wastage stays, the paper sheets follow and the supplementary MR asks the difference.
+ * `positions`: the card's positions with the increase in them
+ */
+export const increaseOf = (f: { sheetQuantity: number; wastage: number; paperCut: number; positions: Position[] }) => {
+  const sheetQuantity = Math.max(f.sheetQuantity, sheetQuantityOf(f.positions));
+  const before = paperSheetsOf(f);
+  const after = paperSheetsOf({ ...f, sheetQuantity });
+  return { extraSheets: sheetQuantity - f.sheetQuantity, sheetQuantity, paperSheets: after, extraPaper: after - before };
+};
+
+/** An increase that asks no more paper: the card already prints the extra copies, or its paper sheets cover the few sheets more */
+export const fitsNote = (cardNumber: string, sheetQuantity: number, extraSheets: number): string => (extraSheets === 0
+  ? `The extra fits in the ${sheetQuantity} sheets ${cardNumber} already prints: no more paper is needed`
+  : 'The extra fits in the paper sheets already asked');
 
 /** The reason a pending quantity is closed by hand: at least 5 characters (as every reason), at most 500 */
 export const closeReasonOf = (value: unknown): string => {

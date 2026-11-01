@@ -430,7 +430,7 @@ describe('Job Cards', () => {
     expect(made.mr).toMatchObject({ departmentId: null, urgency: 'normal' });
   });
 
-  test('the order increase: the card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper (inside the limit), cancelling it takes the increase back', async () => {
+  test('the order increase: one order\'s card grows by its new sheets, a supplementary MR asks the extra paper (inside the limit), cancelling it takes the increase back', async () => {
     const a = await order();
     const { card } = await cardFor(a);
     const [{ id: printing }] = (await owner.query(`insert into departments (tenant_id, name) values ($1, 'Printing') returning id`, [t.tenantId])).rows;
@@ -481,6 +481,43 @@ describe('Job Cards', () => {
     expect([undone.status, undone.body.message]).toEqual([200, expect.stringMatching(new RegExp(`^MR-\\d{4}-\\d{4} is cancelled; ${card.number} is back to 10,000 \\(was 16,000\\)\\.$`))]);
     const back = await inT((ctx) => cards().get(ctx, card.id));
     expect([back.sheetQuantity, back.paperSheets, back.rows[0].orderQuantity]).toEqual([2500, 1300, 10000]);
+  });
+
+  test('the order increase on a ganged card, by the printing sheets\' rule: a row the sheet already prints grows without paper; one that overtakes asks only the sheets beyond the card', async () => {
+    const a = await order();
+    const b = await order({ productId: t.product2, quantity: 2000 });
+    // A 10,000 at 4 UPS runs the sheet (2,500), B 2,000 at 4 UPS needs 500; (2,500 + 100) ÷ 2 = 1,300 paper sheets
+    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }, { artworkId: b.aw, ups: 4, productionQty: 2000 }]);
+    await setStatus(a.aw, 'approved');
+    await setStatus(b.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    const { mr: main } = await inT(async (ctx) => cards().raiseMr(ctx, await who('admin'), card.id, {}));
+    const P = `/compat/admin/inventory/material-requisition/order-increase/${legacyId(b.sob.id)}`;
+    const as = { Authorization: `Bearer ${t.users.admin.token}` };
+
+    // B 2,000 → 3,000 (750 sheets): the card's 2,500 already print it; no paper, so its draft MR doesn't stop it
+    await inT((ctx) => flow().updateQuantity(ctx, b.sob.id, { quantity: 3000, reason: 'client increased the order' }));
+    expect((await http().get(P).set(as)).body.data).toMatchObject({ applies: true, mode: 'increase', canCreate: true, from: 2000, to: 3000, extra: 1000, extraJobSheets: 0, extraSheets: 0 });
+    const fits = await http().post(P).set(as).send({ expected: { mode: 'increase', to: 3000, extraSheets: 0 } });
+    expect([fits.status, fits.body.message, fits.body.data]).toEqual([201, `${card.number} now has 3,000 (was 2,000). The extra fits in the 2500 sheets ${card.number} already prints: no more paper is needed.`, null]);
+    let now = await inT((ctx) => cards().get(ctx, card.id));
+    expect([now.sheetQuantity, now.paperSheets, now.rows.map((r) => [r.orderQuantity, r.productionQty]), now.increases.map((i) => [i.fromQty, i.toQty, i.extraSheets, i.mrId])])
+      .toEqual([2500, 1300, [[10000, 10000], [3000, 3000]], [[2000, 3000, 0, null]]]);
+    expect((await inT((ctx) => mrs().ofJob(ctx, card.id))).map((m) => m.id)).toEqual([main.id]);
+    // Its history names only what changed: B's production
+    const [logged] = (await owner.query(`select changes from change_log where doc_id = $1 and reason like 'Order increase:%'`, [card.id])).rows;
+    expect(logged.changes.map((c: { field: string; from: unknown; to: unknown }) => [c.field, c.from, c.to])).toEqual([[`${b.order.number} production`, 2000, 3000]]);
+    expect((await http().get(P).set(as)).body.data).toMatchObject({ applies: false, reason: 'The Job Card already has this quantity.' });
+
+    // B 3,000 → 12,000 (3,000 sheets) overtakes A: 500 sheets more, (3,000 + 100) ÷ 2 = 1,550 paper sheets (+250);
+    // the current app's ceil(9,000 ÷ 4) would have asked 2,250 sheets more
+    await inT((ctx) => mrs().submit(ctx, main.id));
+    await inT((ctx) => flow().updateQuantity(ctx, b.sob.id, { quantity: 12000, reason: 'client increased the order again' }));
+    const grown = await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), card.id, { orderId: b.order.id }));
+    expect([grown.card.sheetQuantity, grown.card.paperSheets, grown.extraSheets, grown.extraPaper, grown.mr?.lines.map((l) => l.quantity)]).toEqual([3000, 1550, 500, 250, [250]]);
+    now = await inT((ctx) => cards().get(ctx, card.id));
+    expect(now.increases.map((i) => [i.fromQty, i.toQty, i.extraSheets, i.mrId])).toEqual([[2000, 3000, 0, null], [3000, 12000, 500, grown.mr?.id]]);
   });
 });
 

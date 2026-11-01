@@ -12,7 +12,9 @@ const n = (v) => Number(v || 0).toLocaleString("en-IN");
 /**
  * Bottom of the SOB page (user decision 2026-10-23), by the server's mode:
  *   - increase: the sales order grew (e.g. 10,000 → 16,000) after its Job Card and MR were made. "Create supplementary
- *     MR" grows the Job Card (+ sheets by its UPS) and makes a supplementary MR (draft) for the extra paper, then opens it.
+ *     MR" grows the Job Card (its sheets as far as the grown row needs more than the card prints) and makes a
+ *     supplementary MR (draft) for the extra paper, then opens it. When the card already prints the extra copies (a
+ *     small row of a ganged sheet), no paper is asked: "Update the Job Card" grows it alone.
  *   - missing: the Job Card needs more paper than its MRs ask (e.g. the increase's MR was cancelled): the same button
  *     asks for the missing sheets.
  *   - undo: the order went back down to before an increase whose MR is not bought yet: "Undo the increase" cancels that
@@ -92,17 +94,19 @@ export default function OrderIncreasePanel({ sobId }) {
   }
 
   const missing = st.mode === "missing";
+  // The card already prints the extra copies: it grows, no paper is asked
+  const noPaper = !missing && Number(st.extraSheets) === 0;
 
   const create = async () => {
     setBusy(true);
     try {
       const res = await materialRequisitionService.applyOrderIncrease(sobId, { mode: st.mode, to: st.to, extraSheets: st.extraSheets });
-      showSuccess("Supplementary MR created", res?.message || "Check it and submit it for approval");
+      showSuccess(noPaper ? "Job Card updated" : "Supplementary MR created", res?.message || "Check it and submit it for approval");
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       const mrId = res?.data?._id || res?.data?.data?._id;
       if (mrId) navigate(`/admin/inventory/material-requisition/${mrId}`);
     } catch (error) {
-      showError("Could not create the supplementary MR", getErrorMessage(error, "Something went wrong"));
+      showError(noPaper ? "Could not update the Job Card" : "Could not create the supplementary MR", getErrorMessage(error, "Something went wrong"));
       query.refetch();
     } finally {
       setBusy(false);
@@ -119,6 +123,7 @@ export default function OrderIncreasePanel({ sobId }) {
         {missing ? ` (${n(st.to)}) needs ${n(st.extraSheets)} more sheets than its MRs ask` : ""}
         {!missing && st.ups ? ` (UPS ${st.ups})` : ""}
         {!missing && st.extraSheets ? ` needs ${n(st.extraSheets)} more sheets` : ""}
+        {noPaper ? " already prints the extra copies" : ""}
         {!missing && st.paperCut > 1 && st.extraJobSheets ? ` of paper (${n(st.extraJobSheets)} job sheets ÷ paper cut ${st.paperCut})` : ""}
         {st.mainMr ? `; its MR is ${st.mainMr.requisitionNo}.` : "."}
       </Text>
@@ -127,10 +132,12 @@ export default function OrderIncreasePanel({ sobId }) {
           <Text fontSize="xs" color="gray.600" mt={1}>
             {missing
               ? `A supplementary MR asks for the ${n(st.extraSheets)} sheets (the Job Card stays as it is; a draft: check it and submit it for approval).`
-              : `The Job Card is updated to ${n(st.to)} and a supplementary MR asks for the ${n(st.extraSheets)} sheets of paper (a draft: check it and submit it for approval).`}
+              : noPaper
+                ? `The Job Card is updated to ${n(st.to)}; no more paper is needed, so no MR is made.`
+                : `The Job Card is updated to ${n(st.to)} and a supplementary MR asks for the ${n(st.extraSheets)} sheets of paper (a draft: check it and submit it for approval).`}
           </Text>
           {canAct && (
-            <Button size="sm" colorScheme="blue" mt={3} onClick={create} isLoading={busy}>Create supplementary MR</Button>
+            <Button size="sm" colorScheme="blue" mt={3} onClick={create} isLoading={busy}>{noPaper ? "Update the Job Card" : "Create supplementary MR"}</Button>
           )}
         </>
       ) : (

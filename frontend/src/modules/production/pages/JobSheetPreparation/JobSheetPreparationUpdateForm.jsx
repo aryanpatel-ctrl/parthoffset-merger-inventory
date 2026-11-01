@@ -90,6 +90,21 @@ const isApprovedArtworkStatus = (value) => {
 };
 
 const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(val.trim());
+
+/**
+ * Job Sheet Quantity (printing sheets), as the server works it out (owner decision 2026-10-30): the most any position
+ * needs, ceil(its production ÷ its UPS), a position being a row or each batch of a row in batches. Total production ÷
+ * total UPS under-plans a sheet whose artworks need different counts (10,000 at 4 UPS with 6,000 at 1 UPS needs 6,000).
+ */
+const printingSheetsOf = (rows) =>
+  (rows || [])
+    .flatMap((row) => (Array.isArray(row?.artWorkBatches) && row.artWorkBatches.length > 0 ? row.artWorkBatches : [row]))
+    .reduce((most, p) => {
+      const ups = Number(p?.ups) || 0;
+      const qty = Number(p?.productionQty) || 0;
+      return ups > 0 && qty > 0 ? Math.max(most, Math.ceil(qty / ups)) : most;
+    }, 0);
+
 const getCleanPaperName = (p) => {
   if (!p) return null;
   if (typeof p === "object") {
@@ -839,21 +854,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     },
     setFormData: (data) => {
       // Pre-calculate jobSheetQuantity to avoid triggering isDirty on load
-      let totalUpsVal = 0;
-      let totalProdQtyVal = 0;
-      if (Array.isArray(data.artWorkDetails)) {
-        data.artWorkDetails.forEach((row) => {
-          totalUpsVal += Number(row.ups || 0);
-          if (Array.isArray(row.artWorkBatches) && row.artWorkBatches.length > 0) {
-            row.artWorkBatches.forEach((batch) => {
-              totalProdQtyVal += Number(batch.productionQty || 0);
-            });
-          } else {
-            totalProdQtyVal += Number(row.productionQty || 0);
-          }
-        });
-      }
-      const calculatedQty = totalUpsVal > 0 ? Math.ceil(totalProdQtyVal / totalUpsVal) : 0;
+      const calculatedQty = printingSheetsOf(data.artWorkDetails);
 
       const artworkIdsFromArtWork = (data.artWork || []).map(normalizeId).filter(Boolean);
       const artworkIdsFromDetails = (data.artWorkDetails || [])
@@ -1162,7 +1163,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           return [artWorkId, artWorkNo, sobNo, productId || productName].join("::");
         };
 
-        const newDetails = currentArtworkIds.map((awId) => {
+        const newDetails = currentArtworkIds.map((awId, index) => {
           const targetId = normalizeId(awId);
           const batchesForTarget = (selectedArtWorkBatches || []).filter(
             (s) => normalizeId(s.artWorkId) === targetId
@@ -1704,7 +1705,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       jobSheetPreparation.jobSheetQuantity === null ||
       jobSheetPreparation.jobSheetQuantity === ""
     ) {
-      newErrors.jobSheetQuantity = "Job Sheet Quantity is required";
+      newErrors.jobSheetQuantity = "Job Sheet Quantity comes from the rows: enter each row's UPS and production";
     } else if (!/^\d+$/.test(String(jobSheetPreparation.jobSheetQuantity))) {
       newErrors.jobSheetQuantity = "Only numbers allowed";
     } else if (String(jobSheetPreparation.jobSheetQuantity).length > 9) {
@@ -2492,35 +2493,31 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     );
   }, [artWorkDetails]);
 
-  // Track the last calculated value to avoid overwriting manual edits on load
+  // The last worked-out value: the saved one stays on load, a change of UPS or production works it out again
   const lastCalculatedRef = useRef(null);
-  // Flag: true when the user has manually typed a Job Sheet Quantity
-  const isManualQtyRef = useRef(false);
 
   /**
-   * Auto-calculate Job Sheet Quantity based on TOTALS
-   * Formula: Math.ceil(TotalProductionQuantity / TotalUps)
+   * Job Sheet Quantity, worked out as the server does (printingSheetsOf): never typed, the server saves its own
    */
   useEffect(() => {
-    // Only calculate when both UPS and production qty have real values
-    const calculatedQuantity =
-      totalUps > 0 && totalProductionQty > 0
-        ? Math.ceil(totalProductionQty / totalUps)
-        : ""; // Use empty string — never default to 0
-
-    // Skip auto-update if the user has manually set the quantity
-    if (!isManualQtyRef.current) {
-      if (lastCalculatedRef.current !== null && lastCalculatedRef.current !== calculatedQuantity) {
-        setJobSheetPreparation((prev) => ({
-          ...prev,
-          jobSheetQuantity: calculatedQuantity,
-        }));
+    const sheets = printingSheetsOf(artWorkDetails);
+    const calculatedQuantity = sheets > 0 ? sheets : ""; // Use empty string — never default to 0
+    if (lastCalculatedRef.current !== null && lastCalculatedRef.current !== calculatedQuantity) {
+      setJobSheetPreparation((prev) => ({
+        ...prev,
+        jobSheetQuantity: calculatedQuantity,
+      }));
+      // A quantity again: the "comes from the rows" message has done its job
+      if (calculatedQuantity !== "") {
+        setErrors((prevErr) => {
+          if (!prevErr.jobSheetQuantity) return prevErr;
+          const { jobSheetQuantity: _done, ...rest } = prevErr;
+          return rest;
+        });
       }
     }
-
-    // Always update the ref so we know what the 'current' auto-calculated value should be
     lastCalculatedRef.current = calculatedQuantity;
-  }, [totalUps, totalProductionQty]);
+  }, [artWorkDetails, setErrors]);
 
   const { isAllArtworkReady, isApprovalPending, pendingArtworks } = useMemo(() => {
     const pending = [];
@@ -2899,36 +2896,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
             </FormControl>
             <FormControl isRequired isInvalid={errors.jobSheetQuantity}>
               <CustomFormLabel>Job Sheet Quantity</CustomFormLabel>
+              {/* Worked out from each row's UPS and production (the most sheets any row or batch needs): not typed */}
               <CustomInput
-                placeholder="Enter job sheet quantity"
+                placeholder="From UPS and production"
                 value={jobSheetPreparation.jobSheetQuantity || ""}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9]/g, "");
-                  if (val && errors.jobSheetQuantity) {
-                    setErrors((prevErr) => {
-                      const newErrs = { ...prevErr };
-                      delete newErrs.jobSheetQuantity;
-                      return newErrs;
-                    });
-                  }
-                  // Mark as manual so auto-calc doesn't overwrite this value
-                  isManualQtyRef.current = true;
-                  // Clear all UPS fields so user can re-enter manually
-                  setArtWorkDetails((prev) =>
-                    prev.map((row) => ({
-                      ...row,
-                      ups: "",
-                      artWorkBatches: Array.isArray(row.artWorkBatches)
-                        ? row.artWorkBatches.map(b => ({ ...b, ups: "" }))
-                        : row.artWorkBatches
-                    }))
-                  );
-                  setJobSheetPreparation((prev) => ({
-                    ...prev,
-                    jobSheetQuantity: val,
-                  }));
-                }}
-                isReadOnly={isReadOnly}
+                isReadOnly
+                title="The most sheets any row (or batch) needs: its production ÷ its UPS, rounded up"
                 type="number"
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                 collection={"jobSheetPreparation"}
@@ -3435,7 +3408,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                                 const val = e.target.value.replace(/[^0-9]/g, "");
                                 if (val.length <= 5) {
                                   const updatedValue = val === "" ? "" : Number(val);
-                                  isManualQtyRef.current = false;
                                   const newDetails = [...artWorkDetails];
                                   newDetails[index].artWorkBatches[bIndex].ups = updatedValue;
                                   setArtWorkDetails(newDetails);
@@ -3473,8 +3445,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                             const val = e.target.value.replace(/[^0-9]/g, "");
                             if (val.length <= 5) {
                               const updatedValue = val === "" ? "" : Number(val);
-                              // Editing UPS re-enables auto-calc for Job Sheet Quantity
-                              isManualQtyRef.current = false;
                               const newDetails = [...artWorkDetails];
                               newDetails[index].ups = updatedValue;
                               setArtWorkDetails(newDetails);

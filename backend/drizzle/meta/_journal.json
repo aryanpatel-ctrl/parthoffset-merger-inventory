@@ -477,6 +477,13 @@
       "when": 1793511970704,
       "tag": "0067_s5c_po_contact_rfq_deletion",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1793547092941,
+      "tag": "0068_job_card_increase_fits",
+      "breakpoints": true
     }
   ]
 }

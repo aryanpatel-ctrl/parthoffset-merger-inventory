@@ -166,9 +166,13 @@ per Pantone ink, its remarks unless typed the current app's "Auto-generated from
 type>, Colors: <its ink lines>)"; one main MR per card; its job MRs never ask more paper than the card's paper sheets (create, edit,
 submit; checked by production through an inventory hook); no MR on a cancelled or complete card. The material a card
 needs is shown live (needed, asked, issued, on hand, reserved for it and for others, free, short), no stock statuses.
-The order increase: an open card grows by ceil(extra ÷ UPS) sheets, a supplementary MR asks the extra paper,
-cancelling it takes the increase back; before the card has an MR it says so in the current app's words ("<card> has no
-MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.").
+The order increase: the card's row takes the order's new quantity and its sheets grow by the printing sheets' rule
+(owner decision 2026-10-30; the current app's ceil(extra ÷ UPS) asked paper for copies the card already prints): only
+as far as a grown position needs more than the card prints. A supplementary MR asks the extra paper, cancelling it takes
+the increase back; within the paper already asked the card grows alone, no MR (the SOB page's "Update the Job Card");
+before the card has an MR it says so in the current app's words ("<card> has no MR yet: raise its MR from the Job Card;
+it will ask for the Job Card's quantity."). The Job Sheet page shows the Job Sheet Quantity worked out by the same rule,
+read-only (the server never read a typed one).
 Process steps built (owner decisions of 2026-10-30): the current app's five Process Approval screens as one document
 (PS-{YYYY}-{####}): printing plate (the sheet's colours, its plates, extra plates with their reasons, the machine's
 plate size), coating plate (only with a coating that needs one), die drawing (reference, revisions), one per sheet;

@@ -28,7 +28,8 @@ export const jobSheets = pgTable('job_sheets', {
   frontImageUrl: text('front_image_url').notNull(),
   backImageUrl: text('back_image_url'),
   notes: text('notes'),
-  // Printing sheets: ceil(Σ production ÷ Σ UPS), kept with the rows it comes from
+  // Printing sheets: the most any position (a row, or each batch of a row) needs, ceil(production ÷ UPS), kept with
+  // the rows it comes from (production-rules sheetQuantityOf)
   sheetQuantity: integer('sheet_quantity').notNull().default(0),
   // Goes up with every change of the plan: a Job Card made from an earlier revision is not brought back
   revision: integer('revision').notNull().default(1),
@@ -173,9 +174,10 @@ export const jobCards = pgTable('job_cards', {
 ]);
 
 /**
- * An order increase taken onto an open Job Card (the current app's order increase → supplementary MR): the card grew
- * by ceil(extra ÷ UPS) printing sheets and a supplementary MR asks the extra paper. Undone (the card back as it was)
- * when that MR is cancelled.
+ * An order increase taken onto an open Job Card (the current app's order increase → supplementary MR): the card's row
+ * grew to the order's new quantity and its printing sheets as far as a grown position needs more than the card
+ * printed (0 when the card already prints the extra copies); a supplementary MR asks the extra paper. Undone (the card
+ * back as it was) when that MR is cancelled.
  */
 /**
  * A Job Card's stock checks (the current app's Verify Stock / auto verify): the result decided then (stock available /
@@ -224,7 +226,7 @@ export const jobCardIncreases = pgTable('job_card_increases', {
   unique('job_card_increases_tenant_id').on(t.tenantId, t.id),
   index('job_card_increases_card').on(t.tenantId, t.cardId),
   uniqueIndex('job_card_increases_mr').on(t.tenantId, t.mrId),
-  check('job_card_increases_quantities', sql`${t.toQty} > ${t.fromQty} and ${t.extraSheets} > 0`),
+  check('job_card_increases_quantities', sql`${t.toQty} > ${t.fromQty} and ${t.extraSheets} >= 0`),
   foreignKey({ name: 'job_card_increases_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
   foreignKey({ name: 'job_card_increases_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'job_card_increases_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [documents.tenantId, documents.id] }),

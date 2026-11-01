@@ -2,11 +2,11 @@ import { Body, HttpCode, Get, Param, Post } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
+import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { jobCardIncreases, salesOrderBookings } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/inventory/mr.service';
-import { increaseOf } from '../../../modules/production/domain/production-rules';
 import { JobCardService } from '../../../modules/production/job-card.service';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
@@ -62,6 +62,7 @@ export class CompatOrderIncreaseController {
       const jc = st.card.number;
       if (st.mode === 'increase') {
         const grown = await this.cards.orderIncrease(ctx, who, st.card.id, { orderId: st.orderId });
+        if (!grown.mr && grown.extraPaper === 0) return { mr: null, message: `${jc} now has ${fmt(st.to)} (was ${fmt(st.from as number)}). ${grown.note}.` };
         if (!grown.mr) throw new CompatError(400, grown.note || 'The extra fits in the paper sheets already asked');
         return { mr: grown.mr, message: `${jc} now has ${fmt(st.to)} (was ${fmt(st.from as number)}); ${grown.mr.number} asks for ${fmt(grown.extraPaper)} more sheets. Check it and submit it for approval.` };
       }
@@ -73,7 +74,7 @@ export class CompatOrderIncreaseController {
       }, who, { departmentId: main.departmentId });
       return { mr, message: `${mr.number} asks for the ${fmt(st.extraSheets as number)} sheets ${jc} still needs. Check it and submit it for approval.` };
     });
-    return oldOk(out.message, { _id: legacyId(out.mr.id), requisitionNo: out.mr.number, mrStatus: out.mr.status });
+    return oldOk(out.message, out.mr ? { _id: legacyId(out.mr.id), requisitionNo: out.mr.number, mrStatus: out.mr.status } : null);
   }
 
   /** "Undo the increase": the increase MRs cancelled, newest first; cancelling each takes the Job Card back */
@@ -161,9 +162,16 @@ export class CompatOrderIncreaseController {
 
     if (extra > 0) {
       if (ups <= 0) return { ...out, applies: true, mode: 'increase', mainMr, reason: `${card.number} has no UPS for ${sobNo}: set it on the Job Card first.` };
-      const inc = increaseOf({ sheetQuantity: card.sheetQuantity, wastage: card.wastage, paperCut: card.paperCut, extra, ups });
+      let inc;
+      try {
+        inc = await this.cards.increasePreview(ctx, card.id, sob.orderId);
+      } catch (e) {
+        if (e instanceof DomainError) return { ...out, applies: true, mode: 'increase', mainMr, reason: e.message };
+        throw e;
+      }
       const ready: Status = { ...out, applies: true, mode: 'increase', extraJobSheets: inc.extraSheets, extraSheets: inc.extraPaper, paperCut: card.paperCut, mainMr, mainMrId: main?.id ?? null };
-      return blocker ? { ...ready, reason: blocker } : { ...ready, canCreate: true };
+      // No more paper: the card grows alone, whatever its MRs are (the printing sheets' rule, owner decision 2026-10-30)
+      return blocker && inc.extraPaper > 0 ? { ...ready, reason: blocker } : { ...ready, canCreate: true };
     }
 
     // Same quantity: does the card need more paper than its MRs ask (an increase MR cancelled, a card raised by hand)?

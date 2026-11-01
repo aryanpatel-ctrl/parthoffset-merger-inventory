@@ -23,7 +23,7 @@ import { inScope, ReportScope } from '../reports/report-scope';
 import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
-import { askedOf, checkPaperLimit, coloursOf, increaseOf, inkLinesOf, paperSheetsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
+import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, inkLinesOf, paperSheetsOf, positionsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
 import { JobSheetService } from './job-sheet.service';
 import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
 
@@ -363,51 +363,62 @@ export class JobCardService {
     return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped };
   }
 
-  /**
-   * The order increase (the current app's order increase → supplementary MR), an explicit step on an open card: the
-   * order now asks more than the card was made for. The card's row takes the order's new quantity (in batches: each
-   * batch's), its production grows by the extra, its printing sheets by ceil(extra ÷ UPS) (the wastage stays) and the
-   * paper sheets follow; when the card's MR is already submitted, a supplementary MR (draft) asks the extra paper,
-   * undone (the card back as it was) by cancelling that MR. Without a submitted MR the card's MR asks it all.
-   */
-  async orderIncrease(ctx: Ctx, actor: Principal | undefined, id: string, input: { orderId?: string } = {}) {
+  /** The order a card's increase is for: the one asked, else the card's only order */
+  private async increaseOrderId(ctx: Ctx, id: string, asked?: string) {
     const [head] = await ctx.tx.select({ rows: jobCards.rows }).from(jobCards).where(eq(jobCards.id, id)).limit(1);
     if (!head) throw new DomainError('Job Card not found', 404);
     const orderIds = [...new Set(head.rows.map((r) => r.orderId))];
-    const orderId = input.orderId ? idOf(input.orderId, 'order') : orderIds.length === 1 ? orderIds[0] : null;
+    const orderId = asked ? idOf(asked, 'order') : orderIds.length === 1 ? orderIds[0] : null;
     if (!orderId) throw new DomainError('The card is for several orders: which one grew? (orderId)', 422);
+    return orderId;
+  }
+
+  /**
+   * What an order increase does to the card (no change made): its order's row grown to the order's new quantity and
+   * the card's printing and paper sheets by the printing sheets' rule (production-rules increaseOf)
+   */
+  private planIncrease(card: Awaited<ReturnType<JobCardService['get']>>, order: Awaited<ReturnType<OrdersService['get']>>) {
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: only an open Job Card grows with its order`, 409);
+    const at = card.rows.findIndex((r) => r.orderId === order.id);
+    if (at < 0) throw new DomainError(`${order.number} is not on ${card.number}`, 422);
+    const row = card.rows[at];
+    const fresh = row.batches.length ? order.batches.filter((b) => !row.batches.some((x) => x.batchId === b.id)) : [];
+    if (fresh.length) throw new DomainError(`${order.number}'s batch ${fresh.map((b) => b.name).join(', ')} is not on ${card.number}: plan it on a Job Sheet`, 409);
+    const grown = grownRowOf(row, order);
+    if (grown.productionQty <= row.productionQty) throw new DomainError(`${order.number} has ${order.quantity}; ${card.number} was made for ${row.orderQuantity}: nothing to add`, 409);
+    const rows = card.rows.map((r, i) => (i === at ? grown : r));
+    const inc = increaseOf({ sheetQuantity: card.sheetQuantity, wastage: card.wastage, paperCut: card.paperCut, positions: positionsOf(rows) });
+    return { row, grown, rows, inc };
+  }
+
+  /** The order increase as it would be now (the SOB page's panel): the card's extra printing sheets and paper sheets */
+  async increasePreview(ctx: Ctx, id: string, orderId?: string) {
+    const order = await this.orders.get(ctx, await this.increaseOrderId(ctx, id, orderId));
+    const { inc } = this.planIncrease(await this.get(ctx, id), order);
+    return inc;
+  }
+
+  /**
+   * The order increase (the current app's order increase → supplementary MR), an explicit step on an open card: the
+   * order now asks more than the card was made for. The card's row takes the order's new quantity (in batches: each
+   * batch's) and its production grows by the extra; its printing sheets grow only as far as a grown position needs
+   * more than the card prints (the printing sheets' rule; the wastage stays) and the paper sheets follow. When that
+   * asks more paper and the card's MR is already submitted, a supplementary MR (draft) asks it, undone (the card back
+   * as it was) by cancelling that MR. Without a submitted MR the card's MR asks it all; within the paper already
+   * asked, the card grows alone.
+   */
+  async orderIncrease(ctx: Ctx, actor: Principal | undefined, id: string, input: { orderId?: string } = {}) {
+    const orderId = await this.increaseOrderId(ctx, id, input.orderId);
     // The order first, then the card (as Update Quantity takes them)
     const order = await this.orders.lock(ctx, orderId);
     const card = await this.locked(ctx, id);
-    if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: only an open Job Card grows with its order`, 409);
-    const at = card.rows.findIndex((r) => r.orderId === orderId);
-    if (at < 0) throw new DomainError(`${order.number} is not on ${card.number}`, 422);
-    const row = card.rows[at];
-    let grown: JobCardRow;
-    if (row.batches.length) {
-      const fresh = order.batches.filter((b) => !row.batches.some((x) => x.batchId === b.id));
-      if (fresh.length) throw new DomainError(`${order.number}'s batch ${fresh.map((b) => b.name).join(', ')} is not on ${card.number}: plan it on a Job Sheet`, 409);
-      grown = {
-        ...row,
-        batches: row.batches.map((b) => {
-          const now = order.batches.find((x) => x.id === b.batchId);
-          const extra = now && b.orderQuantity !== null ? Math.max(0, now.quantity - b.orderQuantity) : 0;
-          return { ...b, orderQuantity: now ? now.quantity : b.orderQuantity, productionQty: b.productionQty + extra };
-        }),
-      };
-      grown.productionQty = grown.batches.reduce((t, b) => t + b.productionQty, 0);
-      grown.orderQuantity = order.quantity;
-    } else {
-      grown = { ...row, orderQuantity: order.quantity, productionQty: row.productionQty + Math.max(0, order.quantity - row.orderQuantity) };
-    }
-    const extra = grown.productionQty - row.productionQty;
-    if (extra <= 0) throw new DomainError(`${order.number} has ${order.quantity}; ${card.number} was made for ${row.orderQuantity}: nothing to add`, 409);
-    const inc = increaseOf({ sheetQuantity: card.sheetQuantity, wastage: card.wastage, paperCut: card.paperCut, extra, ups: row.ups });
-    const rows = card.rows.map((r, i) => (i === at ? grown : r));
+    const { row, grown, rows, inc } = this.planIncrease(card, order);
     await ctx.tx.update(jobCards).set({ rows, sheetQuantity: inc.sheetQuantity, paperSheets: inc.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
     await this.audit.record(ctx, {
       docType: JC, docId: id, action: 'update',
-      changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.paperSheets }, { field: `${row.orderNumber} production`, from: row.productionQty, to: grown.productionQty }],
+      // A card that already prints the extra copies keeps its sheets: only what changed
+      changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.paperSheets }, { field: `${row.orderNumber} production`, from: row.productionQty, to: grown.productionQty }]
+        .filter((c) => c.from !== c.to),
       reason: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity}`,
     });
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
@@ -428,10 +439,10 @@ export class JobCardService {
     return {
       card: await this.get(ctx, id), mr, extraSheets: inc.extraSheets, extraPaper: inc.extraPaper,
       note: mr ? null
-        // The current app's words (orderIncrease.service statusForSob)
-        : !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
-          : main.status === 'draft' ? `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)`
-            : 'The extra fits in the paper sheets already asked',
+        : inc.extraPaper === 0 ? fitsNote(card.number, card.sheetQuantity, inc.extraSheets)
+          // The current app's words (orderIncrease.service statusForSob)
+          : !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
+            : `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)`,
     };
   }
 

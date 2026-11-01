@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import {
-  askedOf, checkPaperLimit, checkProduction, closeReasonOf, closingOf, coloursOf, followedProduction, increaseOf, inkLinesOf, paperSheetsOf, pendingOf, positionsOf, producedOf,
+  askedOf, checkPaperLimit, checkProduction, closeReasonOf, closingOf, coloursOf, followedProduction, grownRowOf, increaseOf, inkLinesOf, paperSheetsOf, pendingOf, positionsOf, producedOf,
   remainingOf, sheetQuantityOf,
 } from '../../src/modules/production/domain/production-rules';
 
@@ -115,9 +115,31 @@ describe('MRs from a Job Card', () => {
     expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: [] }, { c: 'x', m: 'x' }).lines).toEqual([{ itemId: 'x', quantity: 2, for: ['Cyan (C)', 'Magenta (M)'] }]);
   });
 
-  test('order increase: printing sheets + ceil(extra ÷ UPS), the wastage stays, the paper sheets follow', () => {
-    // 10,000 at 4 UPS → 2,500 sheets + 100 wastage, cut 2 → 1,300 paper sheets; +6,000 → +1,500 sheets → 2,050
-    expect(increaseOf({ sheetQuantity: 2500, wastage: 100, paperCut: 2, extra: 6000, ups: 4 })).toEqual({ extraSheets: 1500, sheetQuantity: 4000, paperSheets: 2050, extraPaper: 750 });
-    expect(increaseOf({ sheetQuantity: 2500, wastage: 100, paperCut: 2, extra: 1, ups: 4 })).toEqual({ extraSheets: 1, sheetQuantity: 2501, paperSheets: 1301, extraPaper: 1 });
+  test('order increase: the card grows only as far as a grown position needs more sheets than it prints; the wastage stays, the paper sheets follow', () => {
+    const card = { sheetQuantity: 2500, wastage: 100, paperCut: 2 };
+    // 10,000 at 4 UPS → 2,500 sheets + 100 wastage, cut 2 → 1,300 paper sheets; 16,000 → 4,000 sheets → 2,050
+    expect(increaseOf({ ...card, positions: [{ ups: 4, productionQty: 16000 }] })).toEqual({ extraSheets: 1500, sheetQuantity: 4000, paperSheets: 2050, extraPaper: 750 });
+    // 10,001: 2,501 sheets, one paper sheet more
+    expect(increaseOf({ ...card, positions: [{ ups: 4, productionQty: 10001 }] })).toEqual({ extraSheets: 1, sheetQuantity: 2501, paperSheets: 1301, extraPaper: 1 });
+    // A rounding: 10 at 4 UPS prints 3 sheets (12 copies); 11 still fits (the current app's ceil(1 ÷ 4) asked a sheet more)
+    expect(increaseOf({ sheetQuantity: 3, wastage: 0, paperCut: 1, positions: [{ ups: 4, productionQty: 11 }] })).toEqual({ extraSheets: 0, sheetQuantity: 3, paperSheets: 3, extraPaper: 0 });
+    // Ganged: A 10,000 at 4 UPS runs the sheet (2,500); B 2,000 at 4 UPS grows to 3,000 (750 sheets): already printed
+    const ganged = (b: number) => [{ ups: 4, productionQty: 10000 }, { ups: 4, productionQty: b }];
+    expect(increaseOf({ ...card, positions: ganged(3000) })).toEqual({ extraSheets: 0, sheetQuantity: 2500, paperSheets: 1300, extraPaper: 0 });
+    // B grows past A: 12,000 needs 3,000 sheets, 500 more (the current app's ceil(10,000 ÷ 4) asked 2,500 more)
+    expect(increaseOf({ ...card, positions: ganged(12000) })).toEqual({ extraSheets: 500, sheetQuantity: 3000, paperSheets: 1550, extraPaper: 250 });
+    // A card printing more than its rows need (an imported number) keeps it
+    expect(increaseOf({ ...card, sheetQuantity: 2600, positions: ganged(3000) })).toMatchObject({ extraSheets: 0, sheetQuantity: 2600 });
+  });
+
+  test('order increase: the row takes the order\'s new quantity, its production grows by the extra, in batches per batch', () => {
+    const row = { artworkId: 'a', artworkNumber: 'A-1', sobId: 's', sobNumber: 'SOB-1', orderId: 'o', orderNumber: 'OR-1', clientName: 'C', productName: 'P', ups: 4, orderQuantity: 10000, productionQty: 10200, batches: [] };
+    // Production planned above the order (10,200) keeps its margin: +2,000
+    expect(grownRowOf(row, { quantity: 12000, batches: [] })).toMatchObject({ orderQuantity: 12000, productionQty: 12200 });
+    const batched = { ...row, batches: [{ batchId: 'b1', name: 'B1', orderQuantity: 6000, ups: 2, productionQty: 6000 }, { batchId: 'b2', name: 'B2', orderQuantity: 4000, ups: 2, productionQty: 4000 }] };
+    const grown = grownRowOf(batched, { quantity: 11000, batches: [{ id: 'b1', quantity: 6000 }, { id: 'b2', quantity: 5000 }] });
+    expect([grown.orderQuantity, grown.productionQty, grown.batches.map((b) => [b.orderQuantity, b.productionQty])]).toEqual([11000, 11000, [[6000, 6000], [5000, 5000]]]);
+    // 5,000 at 2 UPS: 2,500 sheets, the card's 3,000 already print them
+    expect(increaseOf({ sheetQuantity: 3000, wastage: 0, paperCut: 1, positions: positionsOf([grown]) })).toMatchObject({ extraSheets: 0, extraPaper: 0 });
   });
 });

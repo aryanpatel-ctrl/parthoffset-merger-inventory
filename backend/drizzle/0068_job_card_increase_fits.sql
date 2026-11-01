@@ -1,0 +1,2 @@
+ALTER TABLE "job_card_increases" DROP CONSTRAINT "job_card_increases_quantities";--> statement-breakpoint
+ALTER TABLE "job_card_increases" ADD CONSTRAINT "job_card_increases_quantities" CHECK ("job_card_increases"."to_qty" > "job_card_increases"."from_qty" and "job_card_increases"."extra_sheets" >= 0);
