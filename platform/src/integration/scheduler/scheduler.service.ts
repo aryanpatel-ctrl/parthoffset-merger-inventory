@@ -15,13 +15,15 @@ const DAY_MS = 864e5;
 /** A PO the supplier no longer needs to hear about */
 const FINISHED = ['cancelled', 'received', 'closed'];
 
-export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number }
+export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number }
 
 /**
  * The scheduled reminders (the current app's runAutoReminders and poHoldReminders.js), off unless SCHEDULER=true:
  *  - an RFQ's one automatic reminder in the last 24 hours before its deadline (RfqReminderService.autoRemind);
  *  - a supplier with a PO on hold is reminded every po.hold_reminder_days days (3) after the hold or its last
- *    reminder, the way the PO reached it (event PO.hold_reminder).
+ *    reminder, the way the PO reached it (event PO.hold_reminder);
+ *  - once a day, every stock lot against its ledger (the current app's daily integrity check #67): a lot whose balance is
+ *    not the sum of its movements is logged as a warning (it should never happen: both are written in one transaction)
  * Every SCHEDULER_INTERVAL_MINUTES (the first run a minute after start). Each reminder is claimed in
  * scheduled_reminders in the same transaction as its event, so two servers (or a restart) never send it twice;
  * one document's failure never stops the others.
@@ -32,6 +34,8 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
   private timer: NodeJS.Timeout | null = null;
   private first: NodeJS.Timeout | null = null;
   private busy = false;
+  /** The day (UTC) the stock was last checked against its ledger */
+  private stockCheckedOn: string | null = null;
 
   constructor(
     private readonly db: DbService,
@@ -65,7 +69,9 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
 
   /** Everything due now, for every active tenant (the timer calls it; tests call it with their own clock) */
   async runDue(now = new Date()): Promise<SchedulerRun> {
-    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0 };
+    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0 };
+    const today = now.toISOString().slice(0, 10);
+    const checkStock = this.stockCheckedOn !== today;
     if (this.busy) return totals;
     this.busy = true;
     try {
@@ -77,11 +83,17 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
         }
         // Files uploaded before their record and never attached: removed after their time (S5b)
         totals.stagedFilesRemoved += await this.db.inContext({ tenantId }, (ctx) => this.files.removeExpiredStaged(ctx, now)).catch((e) => { this.logger.error(e); totals.failed += 1; return 0; });
+        if (checkStock) {
+          const differ = await this.db.inContext({ tenantId }, (ctx) => this.stockDrift(ctx)).catch((e) => { this.logger.error(e); totals.failed += 1; return 0; });
+          if (differ) this.logger.warn(`Stock integrity: ${differ} stock row(s) of tenant ${tenantId} differ from the stock ledger`);
+          totals.stockMismatches += differ;
+        }
         const held = await this.db.inContext({ tenantId }, (ctx) => this.heldPos(ctx));
         for (const id of held) {
           await this.each(totals, 'poHoldReminders', `PO ${id}`, () => this.db.inContext({ tenantId }, (ctx) => this.holdReminder(ctx, id, now)));
         }
       }
+      if (checkStock) this.stockCheckedOn = today;
       if (totals.rfqReminders || totals.poHoldReminders || totals.failed) this.logger.log(`Reminders: ${totals.rfqReminders} RFQ, ${totals.poHoldReminders} PO on hold, ${totals.failed} failed`);
       return totals;
     } finally {
@@ -96,6 +108,15 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
       totals.failed += 1;
       this.logger.error(`${what}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** How many stock lots differ from the sum of their movements (quantity, or value to the paisa) */
+  private async stockDrift(ctx: Ctx): Promise<number> {
+    const res = await ctx.tx.execute<{ n: string }>(sql`
+      with m as (select storage_location_id, item_id, batch, stock_type, sum(quantity) q, sum(value) v from stock_movements group by 1, 2, 3, 4)
+      select count(*) as n from stock_balances b full join m using (storage_location_id, item_id, batch, stock_type)
+      where coalesce(b.quantity, 0) <> coalesce(m.q, 0) or abs(coalesce(b.value, 0) - coalesce(m.v, 0)) >= 0.01`);
+    return Number(res.rows[0]?.n ?? 0);
   }
 
   /** The POs on hold that went to their supplier and are not finished */
