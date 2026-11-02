@@ -5,8 +5,8 @@ import { DomainError } from '../../../core/domain-error';
  * reusable tools, each kind under the current app's own rights (offsetDie_*, embossBlock_*, foilsBlock_*).
  */
 
-/** What a supplier is asked for: material (RFQs and POs) and / or tooling (plates, dies and blocks of the process steps) */
-export const SUPPLIER_ROLES = ['material', 'tooling'] as const;
+/** What a supplier is asked for: material (RFQs and POs), tooling (plates, dies and blocks of the process steps), job work (operations done at its works: owner 2026-11-02, lamination, foil stamping, die-cut) */
+export const SUPPLIER_ROLES = ['material', 'tooling', 'job_work'] as const;
 export type SupplierRole = (typeof SUPPLIER_ROLES)[number];
 
 /** A supplier's roles: at least one, each once, in the order of the list (none given: material, as every supplier before) */
@@ -96,12 +96,41 @@ export const minutesOf = (value: unknown, what: string): number | null => {
 };
 
 /** Rupees an hour, 0 or more, two decimals */
-export const costPerHourOf = (value: unknown): number | null => {
+export const rupeesPerHourOf = (value: unknown, what: string): number | null => {
   if (blank(value)) return null;
   const n = figureIn(value, '₹|rs\\.?|inr', PER_HOUR);
-  if (!(Number.isFinite(n) && n >= 0)) throw new DomainError('The cost per hour is a number of rupees, 0 or more', 422);
-  if (n > 999999999) throw new DomainError('The cost per hour is at most ₹99,99,99,999', 422);
-  if (!twoDecimals(n)) throw new DomainError('The cost per hour has at most two decimals', 422);
+  if (!(Number.isFinite(n) && n >= 0)) throw new DomainError(`${what} is a number of rupees, 0 or more`, 422);
+  if (n > 999999999) throw new DomainError(`${what} is at most ₹99,99,99,999`, 422);
+  if (!twoDecimals(n)) throw new DomainError(`${what} has at most two decimals`, 422);
+  return n;
+};
+/** The machine's cost per hour */
+export const costPerHourOf = (value: unknown): number | null => rupeesPerHourOf(value, 'The cost per hour');
+
+/** A whole number from `min` to `max` (a count: colours, sheets, people) */
+export const wholeOf = (value: unknown, what: string, min: number, max: number): number | null => {
+  if (blank(value)) return null;
+  const n = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  if (!(typeof n === 'number' && Number.isInteger(n) && n >= min)) throw new DomainError(`${what} is a whole number, ${min} or more`, 422);
+  if (n > max) throw new DomainError(`${what} is at most ${max.toLocaleString('en-IN')}`, 422);
+  return n;
+};
+
+/** A share in %, 0 to 100, two decimals */
+export const percentOf = (value: unknown, what: string): number | null => {
+  if (blank(value)) return null;
+  const n = figureIn(value, '', '%');
+  if (!(Number.isFinite(n) && n >= 0 && n <= 100)) throw new DomainError(`${what} is a share from 0 to 100 %`, 422);
+  if (!twoDecimals(n)) throw new DomainError(`${what} has at most two decimals`, 422);
+  return n;
+};
+
+/** Hours a day, more than 0 and at most 24, two decimals */
+export const hoursPerDayOf = (value: unknown): number | null => {
+  if (blank(value)) return null;
+  const n = figureIn(value, '', 'h|hr|hrs|hours?');
+  if (!(Number.isFinite(n) && n > 0 && n <= 24)) throw new DomainError('The capacity is a number of hours a day, more than 0 and at most 24', 422);
+  if (!twoDecimals(n)) throw new DomainError('The capacity has at most two decimals', 422);
   return n;
 };
 

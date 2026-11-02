@@ -1,9 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
 import { suppliers } from './masters';
-import { clients, products } from './order-masters';
+import { categories, clients, products } from './order-masters';
 import { plants } from './org';
 
 /**
@@ -12,6 +12,11 @@ import { plants } from './org';
  * Tools are tenant-wide, like items and suppliers; a machine stands in one plant (a work centre). Status 1 active, 0
  * inactive.
  */
+
+/** The operation kinds' codes (modules/masters/domain/operations OPERATION_KINDS; a test keeps the two the same) */
+export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping',
+  'pasting', 'folding', 'binding', 'packing'] as const;
+const codes = sql.raw(`array[${OPERATION_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`);
 
 /**
  * Machines, the work centres (SAP: work centre of a plant; the current app's Machine master: code, name, type, plate
@@ -45,6 +50,19 @@ export const machines = pgTable('machines', {
   minSheetWidthIn: numeric('min_sheet_width_in', { precision: 8, scale: 2 }),
   maxSheetLengthIn: numeric('max_sheet_length_in', { precision: 8, scale: 2 }),
   maxSheetWidthIn: numeric('max_sheet_width_in', { precision: 8, scale: 2 }),
+  // The operations it runs (operation kinds); a job worker's (outside) work centre is that supplier's, its work going out
+  // on a challan (owner 2026-11-02: lamination, foil stamping and die-cut go out)
+  operationKinds: text('operation_kinds').array().notNull().default(sql`'{}'::text[]`),
+  outside: boolean('outside').notNull().default(false),
+  supplierId: uuid('supplier_id'),
+  // Its allowances and resources (spec, work centre): most colours in one pass, sheets spoiled at each plate change,
+  // running waste %, crew, labour rate per hour, hours it runs a day
+  maxColours: integer('max_colours'),
+  makeReadyWasteSheets: integer('make_ready_waste_sheets'),
+  runningWastePct: numeric('running_waste_pct', { precision: 5, scale: 2 }),
+  crewSize: integer('crew_size'),
+  labourRatePerHour: numeric('labour_rate_per_hour', { precision: 12, scale: 2 }),
+  capacityHoursPerDay: numeric('capacity_hours_per_day', { precision: 4, scale: 2 }),
   // The current app's machine fields with no column here (operators, user list) and a figure that was not a number
   // (kept as typed, listed by the data move), shown read-only
   extraDetails: jsonb('extra_details'),
@@ -63,8 +81,59 @@ export const machines = pgTable('machines', {
   check('machines_cost', sql`coalesce(${t.costPerHour}, 0) >= 0`),
   check('machines_sheet_size', sql`coalesce(${t.minSheetLengthIn}, 1) > 0 and coalesce(${t.minSheetWidthIn}, 1) > 0 and coalesce(${t.maxSheetLengthIn}, 1) > 0 and coalesce(${t.maxSheetWidthIn}, 1) > 0
     and coalesce(${t.minSheetLengthIn} <= ${t.maxSheetLengthIn}, true) and coalesce(${t.minSheetWidthIn} <= ${t.maxSheetWidthIn}, true)`),
+  check('machines_operations', sql`${t.operationKinds} <@ ${codes}`),
+  check('machines_outside', sql`${t.outside} = (${t.supplierId} is not null)`),
+  check('machines_resources', sql`coalesce(${t.maxColours}, 1) between 1 and 12 and coalesce(${t.makeReadyWasteSheets}, 0) >= 0 and coalesce(${t.runningWastePct}, 0) between 0 and 100
+    and coalesce(${t.crewSize}, 0) >= 0 and coalesce(${t.labourRatePerHour}, 0) >= 0 and coalesce(${t.capacityHoursPerDay}, 1) > 0 and coalesce(${t.capacityHoursPerDay}, 1) <= 24`),
   index('machines_plant').on(t.tenantId, t.plantId),
   foreignKey({ name: 'machines_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'machines_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/**
+ * Routings (SAP: a plant's routing; spec: the routing rule per category, an optional override per product): the
+ * operations a category's jobs run through at a plant, in order, each required or only when the job asks it, its
+ * default work centre, and whether it may run at a job worker. One active routing per plant and category, and per
+ * product for its override. Status 1 active, 0 inactive
+ */
+export const routings = pgTable('routings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  categoryId: uuid('category_id').notNull(),
+  // A product's own routing (its category's otherwise)
+  productId: uuid('product_id'),
+  notes: text('notes'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('routings_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('routings_one_active').on(t.tenantId, t.plantId, t.categoryId, sql`coalesce(${t.productId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`${t.status} = 1`),
+  foreignKey({ name: 'routings_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'routings_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
+  foreignKey({ name: 'routings_product_fk', columns: [t.tenantId, t.productId], foreignColumns: [products.tenantId, products.id] }),
+]);
+
+/** A routing's steps, in order (1, 2, …): the operation, required or only when asked, its default work centre */
+export const routingSteps = pgTable('routing_steps', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  routingId: uuid('routing_id').notNull(),
+  seq: integer('seq').notNull(),
+  operation: text('operation').notNull(),
+  required: boolean('required').notNull().default(false),
+  workCentreId: uuid('work_centre_id'),
+  mayRunOutside: boolean('may_run_outside').notNull().default(false),
+}, (t) => [
+  unique('routing_steps_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('routing_steps_seq').on(t.routingId, t.seq),
+  uniqueIndex('routing_steps_operation').on(t.routingId, t.operation),
+  check('routing_steps_seq_positive', sql`${t.seq} > 0`),
+  check('routing_steps_operation_known', sql`${t.operation} = any(${codes})`),
+  foreignKey({ name: 'routing_steps_routing_fk', columns: [t.tenantId, t.routingId], foreignColumns: [routings.tenantId, routings.id] }).onDelete('cascade'),
+  foreignKey({ name: 'routing_steps_work_centre_fk', columns: [t.tenantId, t.workCentreId], foreignColumns: [machines.tenantId, machines.id] }),
 ]);
 
 /**

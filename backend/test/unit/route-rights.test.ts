@@ -125,6 +125,8 @@ describe('who may call each route', () => {
       "SignedIn() /admin Get('approvals/inbox')", "SignedIn() /admin Get('org/structure')",
       // The forms' own settings (FORM_SETTINGS, owner decision 2026-10-31), as the current app's GST, approval-rule and option lists
       "SignedIn() /admin Get('form-settings')", "SignedIn() /admin Get('form-settings/:key')",
+      // The fixed list of operations (a code list like the units: the machines' and routings' forms, M0b)
+      "SignedIn() /admin Get('operation-kinds')",
       "SignedIn() /admin/auth Delete('sessions/:id')", "SignedIn() /admin/auth Get('me')", "SignedIn() /admin/auth Get('sessions')",
       "SignedIn() /admin/auth Post('change-password')", "SignedIn() /admin/auth Post('logout')", "SignedIn() /admin/auth Post('logout-everywhere')",
       "SignedIn() /admin/notification Get('unread-count')", "SignedIn() /admin/notification Get()", "SignedIn() /admin/notification Patch(':id/read')",

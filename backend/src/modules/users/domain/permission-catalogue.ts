@@ -70,6 +70,7 @@ export const RIGHTS: RightDef[] = [
     ['client_read', 'See clients'], ['client_create', 'Create clients'], ['client_update', 'Edit clients'],
     ['product_read', 'See products'], ['product_create', 'Create products'], ['product_update', 'Edit products'],
     ['machine_read', 'See machines'], ['machine_create', 'Create machines'], ['machine_update', 'Edit machines'],
+    ['routing_read', 'See routings (the operations a category\'s jobs run through)'], ['routing_create', 'Create routings'], ['routing_update', 'Edit routings'],
   ]),
   ...Object.entries(PROCESS_OPTION_KINDS).flatMap(([kind, label]) => kindRights('Masters', kind, `${label.toLowerCase()}s`, ['read', 'create', 'update'])),
   ...Object.values(TOOL_KINDS).flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),

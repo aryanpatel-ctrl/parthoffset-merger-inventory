@@ -92,7 +92,7 @@ export const suppliers = pgTable('suppliers', {
   uniqueIndex('suppliers_tenant_code').on(t.tenantId, t.code),
   unique('suppliers_tenant_id').on(t.tenantId, t.id),
   index('suppliers_tenant_gstin').on(t.tenantId, t.gstin),
-  check('suppliers_roles', sql`cardinality(${t.roles}) > 0 and ${t.roles} <@ array['material', 'tooling']::text[]`),
+  check('suppliers_roles', sql`cardinality(${t.roles}) > 0 and ${t.roles} <@ array['material', 'tooling', 'job_work']::text[]`),
 ]);
 
 /** Running numbers for master codes (items, suppliers …), per tenant and kind */

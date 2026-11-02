@@ -143,6 +143,8 @@ move, and the list is shown to the owner before it is applied.
   not above the largest. A figure that does not read, and the operators and user list (no column yet), stay as typed
   in the machine's extra details (`machines.extra_details`, shown read-only; nothing is lost); the report lists the
   machines whose figures stayed as text.
+  Their operations are guessed from their type (a printing machine prints, a die cutting machine die-cuts, a pesting
+  machine pastes), for the production head to check before a plant is switched on (the report says so).
 - Job Sheets and their Job Cards are linked to the machine their machine name is (its name or identifier, case and
   spaces aside, one machine only); the name stays as typed. One no machine has (or several) stays unlinked, and the
   report lists those sheets to link on the platform.

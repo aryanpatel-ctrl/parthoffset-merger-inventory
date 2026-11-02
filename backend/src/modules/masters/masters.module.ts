@@ -16,19 +16,22 @@ import { PaperTypesService } from './paper-types.service';
 import { OPTION_READ_RIGHTS, ProcessOptionsService } from './process-options.service';
 import { ProductionMastersController } from './production-masters.controller';
 import { ProductsService } from './products.service';
+import { RoutingsController } from './routings.controller';
+import { RoutingsService } from './routings.service';
 import { SuppliersService } from './suppliers.service';
 import { ToolingMastersController } from './tooling-masters.controller';
 import { ToolsService } from './tools.service';
 
 const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService, ProcessOptionsService];
-const PRODUCTION_MASTERS = [MachinesService, ToolsService];
+const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService];
 
 /**
- * Masters: the item master (every type) and suppliers (with their roles: material, tooling); the order flow's paper
- * types, categories, order modes, clients and products; production options; machines and reusable tools
+ * Masters: the item master (every type) and suppliers (with their roles: material, tooling, job work); the order flow's
+ * paper types, categories, order modes, clients and products; production options; machines (the work centres), their
+ * operations and the routings per category; reusable tools
  */
 @Module({
-  controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController],
+  controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController, RoutingsController],
   providers: [MasterCodesService, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
   exports: [ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
 })

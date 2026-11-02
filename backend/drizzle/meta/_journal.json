@@ -505,6 +505,13 @@
       "when": 1793563815778,
       "tag": "0071_work_centres",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1793592483975,
+      "tag": "0072_operations_routings",
+      "breakpoints": true
     }
   ]
 }

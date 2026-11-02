@@ -19,9 +19,9 @@ describe('supplier roles', () => {
     expect(rolesOf(undefined)).toEqual(['material']);
     expect(rolesOf(['tooling', 'Material', 'tooling'])).toEqual(['material', 'tooling']);
     expect(rolesOf([' TOOLING '])).toEqual(['tooling']);
-    expect(refusal(() => rolesOf([]))).toBe('A supplier needs at least one role: material, tooling');
-    expect(refusal(() => rolesOf(['vendor']))).toBe('A supplier\'s role is one of: material, tooling (not vendor)');
-    expect(refusal(() => rolesOf('tooling'))).toBe('A supplier\'s roles are a list of: material, tooling');
+    expect(refusal(() => rolesOf([]))).toBe('A supplier needs at least one role: material, tooling, job_work');
+    expect(refusal(() => rolesOf(['vendor']))).toBe('A supplier\'s role is one of: material, tooling, job_work (not vendor)');
+    expect(refusal(() => rolesOf('tooling'))).toBe('A supplier\'s roles are a list of: material, tooling, job_work');
   });
 });
 

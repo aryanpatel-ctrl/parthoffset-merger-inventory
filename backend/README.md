@@ -212,7 +212,22 @@ product or design number at its UPS (or a new one is made after all); a finished
 hold the Job Card up and are shown with it; the sheet is cancelled or reopened only once they are dealt with. Rights
 per kind as the current app (printingPlate_*, coatingPlate_*, dieDrawing_*, foils_*, emboss_*) for the sheet's plant.
 Machines (plate size and gripper in mm) and reusable tools (offset dies, emboss blocks, foils blocks, each kind under
-its own rights) are masters; suppliers have roles (material, tooling).
+its own rights) are masters; suppliers have roles (material, tooling, job work).
+
+Manufacturing masters (M0, owner decisions 2026-11-02). Machines are work centres of a plant (the main plant for those
+made without one, never moved): speed per hour (sheets, or pieces for a pasting machine), make-ready and change-over
+minutes, cost and labour rate per hour, smallest and largest sheet in inches, most colours, make-ready waste and
+running waste %, crew, hours a day, and the operations each runs (a new machine: its type's usual ones, to be
+checked); a job worker's work centre belongs to a supplier with the job work role (lamination, foil stamping and
+die-cut go out). Job Sheets and Job Cards are linked to their machine (by id, name or code in their plant; a name no
+machine has is refused). The operations are a fixed list (masters/domain/operations: sheeting, printing, coating,
+lamination, foil, spot UV, emboss, die-cut, die-cut with emboss, guillotine, stripping, pasting, folding, binding,
+packing) with their stage, units, sides and the process steps that make their tools; `operationsAsked` reads what a
+Job Card's SOBs switch on and the clashes of a ganged sheet (one sheet finish, one way of cutting). Routings per plant
+and category, with a product's own override (`/admin/routings`, routing_* rights at the routing's plant): the steps
+in the floor's order, each required or only when the job asks it, its default work centre (the plant's, running that
+operation; a job worker's only where the step may run outside); one active per plant, category and product; a job
+takes its product's routing, else its category's (`/admin/routings/for-job`).
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

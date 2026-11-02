@@ -127,7 +127,11 @@ describe('machines become work centres (owner 2026-11-02)', () => {
     expect(await n(`select 1 from machines where code = 'MCH-PRINT-1' and speed_per_hour = 12000 and speed_unit = 'sheets'`)).toBe(1);
     expect(await n(`select 1 from machines where code = 'MCH-CUT-1' and speed_per_hour is null and extra_details->>'speed' = 'about 40 cuts/min'
       and make_ready_minutes = 20 and max_sheet_length_in = 45 and max_sheet_width_in = 45 and min_sheet_length_in = 10 and min_sheet_width_in = 8`)).toBe(1);
+    // Their operations guessed from their type, for the production head to check (M0b)
+    expect(await n(`select 1 from machines where code = 'MCH-PRINT-1' and operation_kinds = '{printing}'`)).toBe(1);
+    expect(await n(`select 1 from machines where code = 'MCH-CUT-1' and operation_kinds = '{sheeting,guillotine}'`)).toBe(1);
     const summary = moved.plans.flatMap((p) => p.summary);
+    expect(summary.some((l) => l.startsWith('Machines\' operations are guessed from their type'))).toBe(true);
     expect(summary.some((l) => l.startsWith('Machines with a figure that is not a number'))).toBe(true);
     expect(summary.some((l) => l.includes('Polar 115') && l.includes('speed "about 40 cuts/min"'))).toBe(true);
 

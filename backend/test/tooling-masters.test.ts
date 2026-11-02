@@ -88,8 +88,8 @@ describe('supplier roles', () => {
     // Another edit keeps the roles
     expect((await as('buyer').patch(`/suppliers/${paper.id}`, { city: 'Surat' })).body.data.roles).toEqual(['material', 'tooling']);
     expect((await as('buyer').get('/suppliers?role=tooling')).body.data.data.map((s: { name: string; roles: string[] }) => [s.name, s.roles])).toEqual([['Ajanta Plates', ['tooling']], ['Shree Paper Mart', ['material', 'tooling']]]);
-    expect((await as('buyer').post('/suppliers', { name: 'X', ...unregistered, roles: [] })).body.message).toBe('A supplier needs at least one role: material, tooling');
-    expect((await as('buyer').post('/suppliers', { name: 'X', ...unregistered, roles: ['vendor'] })).body.message).toBe('A supplier\'s role is one of: material, tooling (not vendor)');
+    expect((await as('buyer').post('/suppliers', { name: 'X', ...unregistered, roles: [] })).body.message).toBe('A supplier needs at least one role: material, tooling, job_work');
+    expect((await as('buyer').post('/suppliers', { name: 'X', ...unregistered, roles: ['vendor'] })).body.message).toBe('A supplier\'s role is one of: material, tooling, job_work (not vendor)');
     // A row written without roles (as every supplier before them) is material; the database refuses none or others
     await owner.query(`insert into suppliers (tenant_id, code, name) values ($1, 'OLD1', 'Old supplier')`, [tenantId]);
     expect((await owner.query(`select roles from suppliers where code = 'OLD1'`)).rows[0].roles).toEqual(['material']);

@@ -6,10 +6,11 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { mainPlant } from '../../core/org/main-plant';
-import { machines, plants } from '../../db/schema';
+import { machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { costPerHourOf, minutesOf, mmOf, plateSizeOf, sheetSizesOf, speedOf, speedUnitOf } from './domain/production-masters';
+import { kindsForMachineType, operationKindOf, operationKindsOf } from './domain/operations';
+import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, rupeesPerHourOf, sheetSizesOf, speedOf, speedUnitOf, wholeOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 
 export interface MachineInput {
@@ -33,13 +34,24 @@ export interface MachineInput {
   minSheetWidthIn?: number | string | null;
   maxSheetLengthIn?: number | string | null;
   maxSheetWidthIn?: number | string | null;
+  /** The operations it runs (none given on a new machine: its type's usual ones, for the production head to check) */
+  operationKinds?: unknown;
+  /** A job worker's work centre: the supplier (role job work) whose works run it; none for ours */
+  supplierId?: string | null;
+  maxColours?: number | string | null;
+  makeReadyWasteSheets?: number | string | null;
+  runningWastePct?: number | string | null;
+  crewSize?: number | string | null;
+  labourRatePerHour?: number | string | null;
+  capacityHoursPerDay?: number | string | null;
   reason?: string;
 }
 
 const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'speedPerHour', 'speedUnit',
-  'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn'] as const;
+  'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn', 'operationKinds', 'outside',
+  'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'labourRatePerHour', 'capacityHoursPerDay'] as const;
 const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
-  'maxSheetLengthIn', 'maxSheetWidthIn'] as const;
+  'maxSheetLengthIn', 'maxSheetWidthIn', 'runningWastePct', 'labourRatePerHour', 'capacityHoursPerDay'] as const;
 const num = (v: string | null) => (v === null ? null : Number(v));
 /** The numeric columns as numbers (the database gives them as text) */
 const numbers = <T extends Record<(typeof NUMERIC)[number], string | null>>(row: T) =>
@@ -76,7 +88,25 @@ export class MachinesService {
       changeOverMinutes: minutesOf(input.changeOverMinutes, 'The job change-over time'),
       costPerHour: costPerHourOf(input.costPerHour),
       ...sheetSizesOf(input),
+      operationKinds: operationKindsOf(input.operationKinds),
+      maxColours: wholeOf(input.maxColours, 'The most colours in one pass', 1, 12),
+      makeReadyWasteSheets: wholeOf(input.makeReadyWasteSheets, 'The make-ready waste (sheets at each plate change)', 0, 100000),
+      runningWastePct: percentOf(input.runningWastePct, 'The running waste'),
+      crewSize: wholeOf(input.crewSize, 'The crew', 0, 50),
+      labourRatePerHour: rupeesPerHourOf(input.labourRatePerHour, 'The labour rate per hour'),
+      capacityHoursPerDay: hoursPerDayOf(input.capacityHoursPerDay),
     };
+  }
+
+  /** A job worker's work centre: an active supplier with the job work role (none: our own machine) */
+  private async jobWorkerOf(ctx: Ctx, given: unknown): Promise<{ supplierId: string | null; outside: boolean }> {
+    if (given === undefined || given === null || given === '') return { supplierId: null, outside: false };
+    const id = idOf(given, 'supplier');
+    const [s] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, roles: suppliers.roles, status: suppliers.status }).from(suppliers).where(eq(suppliers.id, id)).limit(1);
+    if (!s) throw new DomainError('Supplier not found', 404);
+    if (s.status !== 1) throw new DomainError(`${s.name} is inactive`, 422);
+    if (!s.roles.includes('job_work')) throw new DomainError(`${s.name} is not a job worker: give the supplier the job work role first`, 422);
+    return { supplierId: s.id, outside: true };
   }
 
   /** The plant given (an active plant of the tenant), else the main plant */
@@ -104,6 +134,8 @@ export class MachinesService {
 
   async create(ctx: Ctx, input: MachineInput) {
     const v = this.values(input);
+    if (input.operationKinds === undefined) v.operationKinds = kindsForMachineType(v.machineType);
+    const worker = await this.jobWorkerOf(ctx, input.supplierId);
     const plantId = await this.plantOf(ctx, input.plantId);
     await this.assertNameFree(ctx, v.name);
     let code: string;
@@ -113,7 +145,7 @@ export class MachinesService {
     } else {
       code = await this.codes.next(ctx, 'machine', (c) => this.taken(ctx, c));
     }
-    const [row] = await ctx.tx.insert(machines).values({ tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), createdBy: ctx.userId }).returning({ id: machines.id });
+    const [row] = await ctx.tx.insert(machines).values({ tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, createdBy: ctx.userId }).returning({ id: machines.id });
     await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'plant', from: null, to: plantId }] });
     return this.get(ctx, row.id);
   }
@@ -125,10 +157,11 @@ export class MachinesService {
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A machine\'s plant can\'t change: make the machine in the other plant', 422);
     // The unit follows the type until it is set (sent as it was: kept)
     const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.machineType !== undefined ? null : before.speedUnit });
+    const worker = input.supplierId === undefined ? { supplierId: before.supplierId, outside: before.outside } : await this.jobWorkerOf(ctx, input.supplierId);
     if (v.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, v.name, id);
-    const changes = diff(before, { ...before, ...v }, [...FIELDS]);
+    const changes = diff(before, { ...before, ...v, ...worker }, [...FIELDS]);
     if (!changes.length) return before;
-    await ctx.tx.update(machines).set({ ...v, ...asText(v), updatedAt: new Date() }).where(eq(machines.id, id));
+    await ctx.tx.update(machines).set({ ...v, ...asText(v), ...worker, updatedAt: new Date() }).where(eq(machines.id, id));
     await this.audit.record(ctx, { docType: 'MACHINE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
@@ -181,12 +214,13 @@ export class MachinesService {
     return { machineId: machine.id, machineName: machine.name };
   }
 
-  async list(ctx: Ctx, query: { q?: string; machineType?: string; plantId?: string; status?: string; page?: string; limit?: string }) {
+  async list(ctx: Ctx, query: { q?: string; machineType?: string; plantId?: string; operation?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(machines.status, query.status === '0' ? 0 : 1),
       textOf(query.plantId) ? eq(machines.plantId, idOf(query.plantId, 'plant')) : undefined,
+      textOf(query.operation) ? sql`${operationKindOf(query.operation)} = any(${machines.operationKinds})` : undefined,
       textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
       q ? or(ilike(machines.code, `%${q}%`), ilike(machines.name, `%${q}%`), ilike(machines.department, `%${q}%`)) : undefined,
     );
@@ -195,7 +229,9 @@ export class MachinesService {
       plateLengthMm: machines.plateLengthMm, plateWidthMm: machines.plateWidthMm, gripperMm: machines.gripperMm, department: machines.department,
       speedPerHour: machines.speedPerHour, speedUnit: machines.speedUnit, makeReadyMinutes: machines.makeReadyMinutes, changeOverMinutes: machines.changeOverMinutes,
       costPerHour: machines.costPerHour, minSheetLengthIn: machines.minSheetLengthIn, minSheetWidthIn: machines.minSheetWidthIn, maxSheetLengthIn: machines.maxSheetLengthIn,
-      maxSheetWidthIn: machines.maxSheetWidthIn, status: machines.status,
+      maxSheetWidthIn: machines.maxSheetWidthIn, operationKinds: machines.operationKinds, outside: machines.outside, supplierId: machines.supplierId,
+      maxColours: machines.maxColours, makeReadyWasteSheets: machines.makeReadyWasteSheets, runningWastePct: machines.runningWastePct, crewSize: machines.crewSize,
+      labourRatePerHour: machines.labourRatePerHour, capacityHoursPerDay: machines.capacityHoursPerDay, status: machines.status,
     }).from(machines).where(where).orderBy(asc(machines.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(machines).where(where);
     return paged(rows.map(numbers), total, paging);

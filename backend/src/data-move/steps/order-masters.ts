@@ -3,6 +3,7 @@ import { DomainError } from '../../core/domain-error';
 import { normaliseGstin, normalisePan } from '../../core/tax/gstin';
 import { CATEGORY_CODE, categoryCodeFromName, defaultSizeDimensions, paperTypeCode } from '../../modules/masters/domain/categories';
 import { handCode } from '../../modules/masters/domain/fields';
+import { kindsForMachineType } from '../../modules/masters/domain/operations';
 import { masterName, optionalText } from '../../common/fields';
 import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails, isIndia } from '../../modules/masters/domain/parties';
 import { checkEmail, checkPhone } from '../../common/fields';
@@ -484,6 +485,8 @@ export const productionMastersStep: Step = {
         plateLengthMm: plate.plateLengthMm === null ? null : String(plate.plateLengthMm), plateWidthMm: plate.plateWidthMm === null ? null : String(plate.plateWidthMm),
         gripperMm: gripper === null ? null : String(gripper), department: text(x.underDepartment), status, ...st,
         ...figures, speedUnit: speedUnitOf(undefined, text(x.machineType)),
+        // The operations its type usually runs, a first guess (the production head checks them; listed below)
+        operationKinds: kindsForMachineType(text(x.machineType)),
         extraDetails: Object.keys(extraDetails).length ? extraDetails : null,
       });
       const kept = Object.entries(extraDetails).map(([label, v]) => `${label} ${v}`);
@@ -523,6 +526,7 @@ export const productionMastersStep: Step = {
       }
     }
     b.note(`${machineCount} machines, ${toolCount} tools (product and design number from the Job Card No each was made for)`);
+    b.note(`Machines' operations are guessed from their type (a printing machine prints, a die cutting machine die-cuts): check them on the platform before a plant is switched on`);
     if (notNumbers.length) {
       b.note(`Machines with a figure that is not a number, kept as typed in the extra details (fill in the number on the platform): ${notNumbers.length}${notNumbers.length > 20 ? ' (the first 20 listed)' : ''}`);
       for (const line of notNumbers.slice(0, 20)) b.note(`  ${line}`);
