@@ -129,7 +129,8 @@ export const routingSteps = pgTable('routing_steps', {
 }, (t) => [
   unique('routing_steps_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('routing_steps_seq').on(t.routingId, t.seq),
-  uniqueIndex('routing_steps_operation').on(t.routingId, t.operation),
+  // An operation may come more than once (a second coat): the routing's rules say which (masters/domain/operations)
+  index('routing_steps_operation').on(t.routingId, t.operation),
   check('routing_steps_seq_positive', sql`${t.seq} > 0`),
   check('routing_steps_operation_known', sql`${t.operation} = any(${codes})`),
   foreignKey({ name: 'routing_steps_routing_fk', columns: [t.tenantId, t.routingId], foreignColumns: [routings.tenantId, routings.id] }).onDelete('cascade'),

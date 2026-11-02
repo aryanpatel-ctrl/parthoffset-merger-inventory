@@ -44,6 +44,8 @@ export type OperationKind = keyof typeof OPERATION_KINDS;
 export const OPERATION_KIND_LIST = Object.keys(OPERATION_KINDS) as OperationKind[];
 
 const isKind = (v: unknown): v is OperationKind => typeof v === 'string' && v in OPERATION_KINDS;
+/** The stages whose operations may run more than once on a job */
+const REPEATABLE: readonly Stage[] = ['sheet', 'piece'];
 const stageIndex = (k: OperationKind) => STAGES.indexOf(OPERATION_KINDS[k].stage);
 
 /** An operation kind, in our words (die_cut) or spaced / dashed (die-cut, "Die cut") */
@@ -91,8 +93,9 @@ export interface RoutingStep { seq: number; operation: OperationKind; required: 
 
 /**
  * A routing's steps (spec: ordered operations; required or only when the SOB asks; a default work centre; may run at a
- * job worker): at least one, each operation once, in the floor's stage order (sheeting first, the sheet's operations,
- * the one that makes pieces, the pieces', packing last); stripping only after a die-cut. Numbered 1, 2, …
+ * job worker): at least one, in the floor's stage order (sheeting first, the sheet's operations, the one that makes
+ * pieces, the pieces', packing last); a sheet's or the pieces' operation may come more than once (a second coat or
+ * printing pass), sheeting, the cut into pieces and packing once; stripping only after a die-cut. Numbered 1, 2, …
  */
 export const routingStepsOf = (value: unknown): (Omit<RoutingStep, 'workCentreId'> & { workCentreId: unknown })[] => {
   if (!Array.isArray(value) || !value.length) throw new DomainError('A routing has at least one step', 422);
@@ -105,7 +108,9 @@ export const routingStepsOf = (value: unknown): (Omit<RoutingStep, 'workCentreId
   });
   const seen = new Set<OperationKind>();
   steps.forEach((s, i) => {
-    if (seen.has(s.operation)) throw new DomainError(`${OPERATION_KINDS[s.operation].label} is in the routing twice`, 422);
+    // A sheet's or the pieces' operation may run again (a second coat, a second printing pass, a second pasting); the
+    // paper is cut once, made into pieces once and packed once
+    if (seen.has(s.operation) && !REPEATABLE.includes(OPERATION_KINDS[s.operation].stage)) throw new DomainError(`${OPERATION_KINDS[s.operation].label} runs once on a job: it is in the routing twice`, 422);
     seen.add(s.operation);
     const before = steps[i - 1];
     if (before && stageIndex(s.operation) < stageIndex(before.operation)) {

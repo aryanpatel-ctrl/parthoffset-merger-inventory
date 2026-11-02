@@ -155,12 +155,17 @@ describe('routings', () => {
     expect(await refused([])).toBe('A routing has at least one step');
     expect(await refused([{ operation: 'die_cut' }, { operation: 'printing' }])).toBe('Printing can\'t come after Die-cut: sheeting first, then the sheet\'s operations, the one that makes pieces, the pieces\' operations, packing last');
     expect(await refused([{ operation: 'packing' }, { operation: 'pasting' }])).toBe('Pasting can\'t come after Packing: sheeting first, then the sheet\'s operations, the one that makes pieces, the pieces\' operations, packing last');
-    expect(await refused([{ operation: 'printing' }, { operation: 'Printing' }])).toBe('Printing is in the routing twice');
+    // A sheet's or the pieces' operation may come again (a second pass, a second coat); the cut into pieces only once
+    expect(await refused([{ operation: 'die_cut' }, { operation: 'die_cut' }])).toBe('Die-cut runs once on a job: it is in the routing twice');
+    expect(await refused([{ operation: 'sheeting' }, { operation: 'Sheeting' }])).toBe('Sheeting runs once on a job: it is in the routing twice');
     expect(await refused([{ operation: 'guillotine' }, { operation: 'stripping' }])).toBe('Stripping comes after a die-cut: add the die-cut before it');
     expect(await refused([{ operation: 'printing', workCentreId: t.dieCutter }])).toBe('Printing: Bobst SP 102 does not run printing (add it to the machine\'s operations first)');
     expect(await refused([{ operation: 'printing', workCentreId: t.vapiPress }])).toBe('Printing: Komori LS 40 stands in another plant');
     expect(await refused([{ operation: 'lamination', workCentreId: t.outsideLam }])).toBe('Lamination: Shree Laminators (job work) is a job worker\'s: let the step run outside (mayRunOutside) to make it the default');
     expect(await refused([{ operation: 'printing', required: 'yes' }])).toBe('Step 1: required is true or false');
+    const twice = await post('head', '/routings', { categoryId: t.label, steps: [{ operation: 'printing' }, { operation: 'coating' }, { operation: 'coating', required: true }, { operation: 'pasting' }, { operation: 'pasting' }] });
+    expect(twice.body.data.steps.map((s: { seq: number; operation: string }) => [s.seq, s.operation])).toEqual([[1, 'printing'], [2, 'coating'], [3, 'coating'], [4, 'pasting'], [5, 'pasting']]);
+    await post('head', `/routings/${twice.body.data.id}/status`, { status: 0 });
     // The job worker's as the default where it may run outside
     expect((await post('head', '/routings', { categoryId: t.label, steps: [{ operation: 'printing' }, { operation: 'lamination', workCentreId: t.outsideLam, mayRunOutside: true }] })).status).toBe(201);
     // One active routing per plant and category: the second is refused; Vapi has its own
