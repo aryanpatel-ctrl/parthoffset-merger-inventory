@@ -4,6 +4,8 @@ import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { SettingsService } from '../../core/settings/settings.service';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
+import { FloorMastersController } from './floor-masters.controller';
+import { FloorPeopleService } from './floor-people.service';
 import { ITEM_TYPES, ItemType } from './domain/item-types';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
 import { ItemsService } from './items.service';
@@ -16,22 +18,24 @@ import { PaperTypesService } from './paper-types.service';
 import { OPTION_READ_RIGHTS, ProcessOptionsService } from './process-options.service';
 import { ProductionMastersController } from './production-masters.controller';
 import { ProductsService } from './products.service';
+import { ReasonsService } from './reasons.service';
 import { RoutingsController } from './routings.controller';
 import { RoutingsService } from './routings.service';
+import { ShiftsService } from './shifts.service';
 import { SuppliersService } from './suppliers.service';
 import { ToolingMastersController } from './tooling-masters.controller';
 import { ToolsService } from './tools.service';
 
 const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService, ProcessOptionsService];
-const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService];
+const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, ReasonsService, ShiftsService, FloorPeopleService];
 
 /**
  * Masters: the item master (every type) and suppliers (with their roles: material, tooling, job work); the order flow's
  * paper types, categories, order modes, clients and products; production options; machines (the work centres), their
- * operations and the routings per category; reusable tools
+ * operations and the routings per category; reusable tools; the shop floor's reasons, shifts and people
  */
 @Module({
-  controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController, RoutingsController],
+  controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController, RoutingsController, FloorMastersController],
   providers: [MasterCodesService, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
   exports: [ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
 })
@@ -70,6 +74,7 @@ export class MastersModule implements OnModuleInit {
     this.codes.defineKind('client', 'Client', 'CLI{####}');
     this.codes.defineKind('product', 'Product', 'PRD{#####}', ['CAT']);
     this.codes.defineKind('machine', 'Machine', 'MCH{###}');
+    this.codes.defineKind('floorPerson', 'Shop-floor person', 'OPR{###}');
     this.settings.define({
       key: 'masters.time_zone',
       label: 'Time zone of master-data dates (the day a product rate or GSM change takes effect)',

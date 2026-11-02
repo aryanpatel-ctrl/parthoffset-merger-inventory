@@ -115,7 +115,10 @@ describe('masters, as the current screens keep them', () => {
       machineIdentifier: 'HD-102', machineSpeed: '8000', makeReadyTime: '30', jobChangeOverTime: '15', costPerHour: '1500', maximumSheetSizeLength: '40', maximumSheetSizeWidth: '28',
       minimumSheetSizeLength: '14', minimumSheetSizeWidth: '10',
     });
-    expect(await ok(api().put(`/machine/${made._id}`, { machineSpeed: '9,000 sheets/hr' }))).toMatchObject({ machineSpeed: '9000' });
+    // The operator and assistant it picks (users) come back as given: the form needs them again on every save
+    expect(made).toMatchObject({ machineOperator: 'Ramesh', assistantOperator: 'Suresh', userList: 'Ramesh' });
+    expect(await ok(api().put(`/machine/${made._id}`, { machineSpeed: '9,000 sheets/hr' }))).toMatchObject({ machineSpeed: '9000', assistantOperator: 'Suresh' });
+    expect(await ok(api().put(`/machine/${made._id}`, { assistantOperator: 'Mahesh' }))).toMatchObject({ assistantOperator: 'Mahesh', userList: 'Ramesh' });
     const refused = await api().post('/machine', { machineIdentifier: 'X-1', machineName: 'X', machineSpeed: 'fast' });
     expect(refused.body.message).toBe('The speed is a whole number of sheets (or pieces) an hour, more than 0');
     // Moved from the current app with a figure that was not a number: shown as it was kept

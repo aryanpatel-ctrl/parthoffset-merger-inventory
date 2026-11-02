@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { tenants } from './core';
+import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { suppliers } from './masters';
 import { categories, clients, products } from './order-masters';
@@ -179,4 +179,89 @@ export const tools = pgTable('tools', {
   foreignKey({ name: 'tools_product_fk', columns: [t.tenantId, t.productId], foreignColumns: [products.tenantId, products.id] }),
   foreignKey({ name: 'tools_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'tools_source_step_fk', columns: [t.tenantId, t.sourceStepId], foreignColumns: [documents.tenantId, documents.id] }),
+]);
+
+/** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
+export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint'] as const;
+
+/**
+ * Reasons an entry gives (spec, masters: waste, downtime, QC reject, close short, reprint): a code and its words per
+ * kind, and whether the entry must add a note. Kept by the production head; tenant-wide. Status 1 active, 0 inactive
+ */
+export const reasons = pgTable('reasons', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  kind: text('kind').notNull(),
+  code: text('code').notNull(),
+  label: text('label').notNull(),
+  needsNote: boolean('needs_note').notNull().default(false),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('reasons_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('reasons_kind_code').on(t.tenantId, t.kind, t.code),
+  check('reasons_kind', sql`${t.kind} = any(${sql.raw(`array[${REASON_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`)})`),
+]);
+
+/**
+ * A plant's shifts (spec, masters: plant, name, start and end; one ending at or before its start runs past midnight,
+ * its entries taking the day it started). One active shift of a name per plant. Status 1 active, 0 inactive
+ */
+export const shifts = pgTable('shifts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  name: text('name').notNull(),
+  startsAt: time('starts_at').notNull(),
+  endsAt: time('ends_at').notNull(),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('shifts_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('shifts_plant_name').on(t.tenantId, t.plantId, sql`lower(${t.name})`).where(sql`${t.status} = 1`),
+  check('shifts_times', sql`${t.startsAt} <> ${t.endsAt}`),
+  foreignKey({ name: 'shifts_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+/**
+ * The plant's shop-floor people (spec, masters; decision 11: a people list, no login): code, name, plant, department,
+ * the work centres they may run; a person who also signs in (a supervisor) may be linked to that user. Status 1
+ * active, 0 inactive
+ */
+export const floorPeople = pgTable('floor_people', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  departmentId: uuid('department_id'),
+  userId: uuid('user_id'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('floor_people_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('floor_people_code').on(t.tenantId, t.code),
+  uniqueIndex('floor_people_user').on(t.tenantId, t.userId).where(sql`${t.userId} is not null`),
+  index('floor_people_plant').on(t.tenantId, t.plantId),
+  foreignKey({ name: 'floor_people_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'floor_people_department_fk', columns: [t.tenantId, t.departmentId], foreignColumns: [departments.tenantId, departments.id] }),
+  foreignKey({ name: 'floor_people_user_fk', columns: [t.tenantId, t.userId], foreignColumns: [users.tenantId, users.id] }),
+]);
+
+/** The work centres a shop-floor person may run */
+export const floorPersonWorkCentres = pgTable('floor_person_work_centres', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  personId: uuid('person_id').notNull(),
+  machineId: uuid('machine_id').notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.personId, t.machineId] }),
+  index('floor_person_work_centres_machine').on(t.tenantId, t.machineId),
+  foreignKey({ name: 'floor_person_work_centres_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }).onDelete('cascade'),
+  foreignKey({ name: 'floor_person_work_centres_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
 ]);

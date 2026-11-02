@@ -44,12 +44,32 @@ export interface MachineInput {
   crewSize?: number | string | null;
   labourRatePerHour?: number | string | null;
   capacityHoursPerDay?: number | string | null;
+  /** The current machine form's operator, assistant and user list (its users), kept as given (KEPT_OPERATORS) */
+  keptOperators?: { operator?: unknown; assistantOperator?: unknown; userList?: unknown };
   reason?: string;
 }
 
+/**
+ * The current machine form's operator fields (users it picks), kept as given in the extra details so the form shows
+ * them again; nothing is made from them. The platform's operators are the shop-floor people (decision 11: no login),
+ * who list the work centres they may run
+ */
+const KEPT_OPERATORS = { operator: 'operator', assistantOperator: 'assistant operator', userList: 'user' } as const;
+const keptExtras = (before: unknown, given: MachineInput['keptOperators']): Record<string, string> | null => {
+  const out: Record<string, string> = { ...((before ?? {}) as Record<string, string>) };
+  if (given) {
+    for (const [key, label] of Object.entries(KEPT_OPERATORS)) {
+      if (!(key in given)) continue;
+      const v = textOf((given as Record<string, unknown>)[key]).slice(0, 100);
+      if (v) out[label] = v; else delete out[label];
+    }
+  }
+  return Object.keys(out).length ? out : null;
+};
+
 const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'speedPerHour', 'speedUnit',
   'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn', 'operationKinds', 'outside',
-  'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'labourRatePerHour', 'capacityHoursPerDay'] as const;
+  'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails'] as const;
 const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
   'maxSheetLengthIn', 'maxSheetWidthIn', 'runningWastePct', 'labourRatePerHour', 'capacityHoursPerDay'] as const;
 const num = (v: string | null) => (v === null ? null : Number(v));
@@ -145,7 +165,9 @@ export class MachinesService {
     } else {
       code = await this.codes.next(ctx, 'machine', (c) => this.taken(ctx, c));
     }
-    const [row] = await ctx.tx.insert(machines).values({ tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, createdBy: ctx.userId }).returning({ id: machines.id });
+    const [row] = await ctx.tx.insert(machines).values({
+      tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, extraDetails: keptExtras(null, input.keptOperators), createdBy: ctx.userId,
+    }).returning({ id: machines.id });
     await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'plant', from: null, to: plantId }] });
     return this.get(ctx, row.id);
   }
@@ -159,9 +181,10 @@ export class MachinesService {
     const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.machineType !== undefined ? null : before.speedUnit });
     const worker = input.supplierId === undefined ? { supplierId: before.supplierId, outside: before.outside } : await this.jobWorkerOf(ctx, input.supplierId);
     if (v.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, v.name, id);
-    const changes = diff(before, { ...before, ...v, ...worker }, [...FIELDS]);
+    const extraDetails = keptExtras(before.extraDetails, input.keptOperators);
+    const changes = diff(before, { ...before, ...v, ...worker, extraDetails }, [...FIELDS]);
     if (!changes.length) return before;
-    await ctx.tx.update(machines).set({ ...v, ...asText(v), ...worker, updatedAt: new Date() }).where(eq(machines.id, id));
+    await ctx.tx.update(machines).set({ ...v, ...asText(v), ...worker, extraDetails, updatedAt: new Date() }).where(eq(machines.id, id));
     await this.audit.record(ctx, { docType: 'MACHINE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }

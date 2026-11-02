@@ -385,8 +385,8 @@ const MACHINE_FIGURES: [string, string][] = [['machineSpeed', 'speedPerHour'], [
 
 /**
  * The platform's machine fields from the current body (sent fields only): the speed, times, cost per hour and sheet
- * sizes too (owner 2026-11-02). The operators and user list have no place on the platform yet (the shop-floor people
- * list comes with manufacturing) and are not kept
+ * sizes too (owner 2026-11-02); the operator, assistant and user list it picks kept as given (the platform's own
+ * operators are the shop-floor people, with no login)
  */
 export const machineInput = (body: Row) => {
   const out: Row = {};
@@ -399,6 +399,9 @@ export const machineInput = (body: Row) => {
   if (has(body, 'plateSizeWidth')) out.plateWidthMm = mmOfInches(body.plateSizeWidth);
   if (has(body, 'gripper')) out.gripperMm = mmOfInches(body.gripper);
   for (const [old, now] of MACHINE_FIGURES) if (has(body, old)) out[now] = str(body[old]).trim() || null;
+  // The operator, assistant and user list it picks (users): kept as given, shown again (MachinesService KEPT_OPERATORS)
+  const operators = ['machineOperator', 'assistantOperator', 'userList'].filter((k) => has(body, k));
+  if (operators.length) out.keptOperators = Object.fromEntries(operators.map((k) => [k === 'machineOperator' ? 'operator' : k, str(body[k])]));
   return out;
 };
 

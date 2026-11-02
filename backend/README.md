@@ -228,6 +228,12 @@ and category, with a product's own override (`/admin/routings`, routing_* rights
 in the floor's order, each required or only when the job asks it, its default work centre (the plant's, running that
 operation; a job worker's only where the step may run outside); one active per plant, category and product; a job
 takes its product's routing, else its category's (`/admin/routings/for-job`).
+The shop floor's own masters (M0c): reasons per kind (waste, downtime, QC reject, close short, reprint; a code once
+per kind, its words, whether the entry needs a note; reason_* rights), a plant's shifts (start and end, one ending at
+or before its start runs past midnight; shift_* rights at the plant) and its people (decision 11: no login; a code
+OPR001 or by hand, department, the work centres of their plant they may run, a user only for one who also signs in;
+floorPerson_* rights at the plant). The current Machine form's operator, assistant and user list (it picks users)
+are kept as given in the machine's extra details and shown again; nothing is made from them.
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

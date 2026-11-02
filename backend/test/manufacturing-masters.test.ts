@@ -1,7 +1,9 @@
 /**
- * Manufacturing masters (M0b): the operations a machine runs, a job worker's work centre, and the routings per plant
+ * Manufacturing masters. M0b: the operations a machine runs, a job worker's work centre, and the routings per plant
  * and category (a product's own override): their steps in the floor's order, each default work centre one of the
- * plant's that runs the operation, one active routing per plant, category and product, the plant's rights.
+ * plant's that runs the operation, one active routing per plant, category and product, the plant's rights. M0c: the
+ * shop floor's reasons, a plant's shifts (night shifts past midnight) and its people (no login, the work centres
+ * they may run).
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -69,11 +71,12 @@ beforeEach(async () => {
   });
   const hash = await bcrypt.hash('pw', 4);
   const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
-  const head = ['routing_read', 'routing_create', 'routing_update', 'machine_read', 'machine_create', 'machine_update'];
+  const head = ['routing_read', 'routing_create', 'routing_update', 'machine_read', 'machine_create', 'machine_update', 'reason_read', 'reason_create', 'reason_update',
+    'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update'];
   const assignments: [string, string, string | null][] = [
     ['head', await role('Production head', head), null],
     ['vapiHead', await role('Vapi production head', head), made.vapi],
-    ['viewer', await role('Viewer', ['routing_read']), null],
+    ['viewer', await role('Viewer', ['routing_read', 'reason_read', 'shift_read', 'floorPerson_read']), null],
   ];
   const tokens: Record<string, string> = {};
   for (const [name, roleId, plantId] of assignments) {
@@ -193,5 +196,74 @@ describe('routings', () => {
     const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
     expect(await bad(`insert into routing_steps (tenant_id, routing_id, seq, operation) values ($1, $2, 9, 'gluing')`, [t.tenantId, ahd.id])).toMatch(/routing_steps_operation_known/);
     expect(await bad(`insert into routings (tenant_id, plant_id, category_id) values ($1, $2, $3)`, [t.tenantId, t.ahd, t.box])).toMatch(/routings_one_active/);
+  });
+});
+
+describe('the shop floor: reasons, shifts and people (M0c)', () => {
+  test('reasons: a code once per kind, the words and whether a note is needed; kind and code stay; inactive not listed', async () => {
+    const tear = await post('head', '/reasons', { kind: 'waste', code: 'paper tear', label: 'Paper tear', needsNote: false });
+    expect([tear.status, tear.body.data]).toEqual([201, expect.objectContaining({ kind: 'waste', kindLabel: 'Waste', code: 'PAPER_TEAR', label: 'Paper tear', needsNote: false, status: 1 })]);
+    await post('head', '/reasons', { kind: 'Downtime', code: 'POWER', label: 'Power cut' });
+    await post('head', '/reasons', { kind: 'waste', code: 'OTHER', label: 'Other', needsNote: true });
+    // The same code in another kind is another reason; twice in one kind refused
+    expect((await post('head', '/reasons', { kind: 'qc_reject', code: 'OTHER', label: 'Other' })).status).toBe(201);
+    expect((await post('head', '/reasons', { kind: 'waste', code: 'other', label: 'Again' })).body.message).toBe('Waste reason OTHER already exists');
+    expect((await post('head', '/reasons', { kind: 'breakdown', code: 'X', label: 'X' })).body.message).toBe('A reason is for one of: waste, downtime, qc_reject, close_short, reprint (not breakdown)');
+    expect((await post('head', '/reasons', { kind: 'waste', code: 'tear!', label: 'X' })).body.message).toBe('A reason\'s code: capital letters, digits, - or _, up to 20 characters');
+    expect((await get('viewer', '/reasons?kind=waste')).body.data.map((r: { code: string; needsNote: boolean }) => [r.code, r.needsNote])).toEqual([['OTHER', true], ['PAPER_TEAR', false]]);
+    expect((await patch('head', `/reasons/${tear.body.data.id}`, { label: 'Paper torn at the feeder', needsNote: true })).body.data).toMatchObject({ label: 'Paper torn at the feeder', needsNote: true });
+    expect((await patch('head', `/reasons/${tear.body.data.id}`, { code: 'TEAR' })).body.message).toBe('A reason\'s kind and code stay: make a new reason, and make this one inactive');
+    await post('head', `/reasons/${tear.body.data.id}/status`, { status: 0, reason: 'merged into OTHER' });
+    expect((await get('viewer', '/reasons?kind=waste')).body.data.map((r: { code: string }) => r.code)).toEqual(['OTHER']);
+    expect((await post('viewer', '/reasons', { kind: 'waste', code: 'X', label: 'X' })).status).toBe(403);
+    // The database refuses an unknown kind, a shift ending when it starts
+    const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
+    expect(await bad(`insert into reasons (tenant_id, kind, code, label) values ($1, 'breakdown', 'X', 'X')`, [t.tenantId])).toMatch(/reasons_kind/);
+    expect(await bad(`insert into shifts (tenant_id, plant_id, name, starts_at, ends_at) values ($1, $2, 'Z', '06:00', '06:00')`, [t.tenantId, t.ahd])).toMatch(/shifts_times/);
+  });
+
+  test('shifts: a plant\'s, the main one unless said; a night shift runs past midnight; one active of a name per plant; the plant\'s rights', async () => {
+    const a = (await post('head', '/shifts', { name: 'A', startsAt: '6:00', endsAt: '14:00' })).body.data;
+    expect(a).toMatchObject({ plantId: t.ahd, name: 'A', startsAt: '06:00', endsAt: '14:00', crossesMidnight: false, hours: 8 });
+    const night = (await post('head', '/shifts', { name: 'C (night)', startsAt: '22:00', endsAt: '06:00' })).body.data;
+    expect([night.crossesMidnight, night.hours]).toEqual([true, 8]);
+    await post('head', '/shifts', { name: 'General', startsAt: '09:30', endsAt: '18:00' });
+    expect((await get('viewer', `/shifts?plantId=${t.ahd}`)).body.data.map((s: { name: string; hours: number }) => [s.name, s.hours])).toEqual([['A', 8], ['General', 8.5], ['C (night)', 8]]);
+    expect((await post('head', '/shifts', { name: 'a', startsAt: '07:00', endsAt: '15:00' })).body.message).toBe('The plant already has a shift called a');
+    expect((await post('head', '/shifts', { name: 'B', startsAt: '14:00', endsAt: '14:00' })).body.message).toBe('A shift ends at another time than it starts');
+    expect((await post('head', '/shifts', { name: 'B', startsAt: '25:00', endsAt: '14:00' })).body.message).toBe('The start is a time of day, HH:MM (00:00 to 23:59)');
+    // Vapi may have its own A; Vapi's head can't set up Ahmedabad's shifts
+    expect((await post('vapiHead', '/shifts', { name: 'A', plantId: t.vapi, startsAt: '08:00', endsAt: '16:00' })).status).toBe(201);
+    const refused = await post('vapiHead', '/shifts', { name: 'B', plantId: t.ahd, startsAt: '14:00', endsAt: '22:00' });
+    expect([refused.status, refused.body.message]).toEqual([403, 'You do not have the right to set up shifts here for this company / plant (shift_create)']);
+    expect((await patch('head', `/shifts/${a.id}`, { endsAt: '14:30', reason: 'longer change-over' })).body.data).toMatchObject({ endsAt: '14:30', hours: 8.5 });
+    expect((await patch('head', `/shifts/${a.id}`, { plantId: t.vapi })).body.message).toBe('A shift\'s plant stays: make the shift in the other plant');
+  });
+
+  test('shop-floor people: no login, a code by pattern or by hand, the work centres of their plant they may run, a user only when they also sign in', async () => {
+    const [{ id: printing }] = (await owner.query(`insert into departments (tenant_id, name) values ($1, 'Printing') returning id`, [t.tenantId])).rows;
+    const ramesh = await post('head', '/floor-people', { name: 'Ramesh Patel', departmentId: printing, workCentreIds: [t.press, t.laminator] });
+    expect([ramesh.status, ramesh.body.message]).toEqual([201, 'Shop-floor person added']);
+    expect(ramesh.body.data).toMatchObject({ code: 'OPR001', name: 'Ramesh Patel', plantId: t.ahd, departmentName: 'Printing', userId: null, status: 1 });
+    expect(ramesh.body.data.workCentres.map((w: { name: string }) => w.name)).toEqual(['Heidelberg CD 102', 'Thermal Laminator']);
+    const suresh = (await post('head', '/floor-people', { code: 'emp-17', name: 'Suresh', workCentreIds: [t.press] })).body.data;
+    expect(suresh.code).toBe('EMP-17');
+    // Who may run the press
+    expect((await get('viewer', `/floor-people?workCentreId=${t.press}`)).body.data.data.map((p: { code: string }) => p.code)).toEqual(['OPR001', 'EMP-17']);
+    // Refused: another plant's machine, the same code, a user twice
+    expect((await post('head', '/floor-people', { name: 'X', workCentreIds: [t.vapiPress] })).body.message).toBe('Komori LS 40 stands in another plant');
+    expect((await post('head', '/floor-people', { code: 'EMP-17', name: 'X' })).body.message).toBe('Shop-floor person code EMP-17 is already used');
+    const [{ id: headUser }] = (await owner.query(`select id from users where user_name = 'head'`)).rows;
+    expect((await patch('head', `/floor-people/${suresh.id}`, { userId: headUser })).body.data.userName).toBe('head');
+    expect((await post('head', '/floor-people', { name: 'Y', userId: headUser })).body.message).toBe('head is already shop-floor person EMP-17');
+    // Edited: the work centres replaced, the change document; the code and plant stay
+    const moved = await patch('head', `/floor-people/${ramesh.body.data.id}`, { workCentreIds: [t.dieCutter], reason: 'moved to die-cutting' });
+    expect(moved.body.data.workCentres.map((w: { name: string }) => w.name)).toEqual(['Bobst SP 102']);
+    const [change] = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [ramesh.body.data.id])).rows;
+    expect(change.changes).toEqual([{ field: 'workCentreIds', from: [t.press, t.laminator].sort(), to: [t.dieCutter] }]);
+    expect((await patch('head', `/floor-people/${suresh.id}`, { code: 'X' })).body.message).toBe('A person\'s code can\'t change');
+    // Vapi's head adds Vapi's people only
+    expect((await post('vapiHead', '/floor-people', { name: 'Z', plantId: t.ahd })).status).toBe(403);
+    expect((await post('vapiHead', '/floor-people', { name: 'Z', plantId: t.vapi, workCentreIds: [t.vapiPress] })).body.data.code).toBe('OPR002');
   });
 });
