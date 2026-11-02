@@ -6,6 +6,7 @@ import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { jobCardService, laminationService, inkAndChemicalService, materialRequisitionService, inventoryStockService } from "../../../api/services";
+import { statusActionAfterSave } from "../utils/jobCardStatusAction";
 import apiClient from "../../../api/client";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { Helmet } from "react-helmet";
@@ -2880,26 +2881,27 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         unit: row.unit || null,
       }));
 
-  // Status changes are actions, not part of the edit: after saving, verify stock / complete
-  const applyStatusAction = async (savedId) => {
-    const before = initialJobCard?.jobCardStatus || "pending";
+  // Status changes are actions, not part of the edit: after saving, verify stock / complete, unless the save already
+  // applied the change (statusActionAfterSave: run twice, Complete answered "This Job Card is already complete")
+  const applyStatusAction = async (savedId, savedStatus) => {
     const after = jobCard.jobCardStatus || "pending";
-    if (after === "stock_available" || after === "stock_shortfall") {
-      const changed =
-        after !== before ||
+    const action = statusActionAfterSave({
+      before: initialJobCard?.jobCardStatus || "pending",
+      after,
+      savedStatus,
+      stockDetailsChanged:
         !_.isEqual(jobCard.shortfallItems || [], initialJobCard?.shortfallItems || []) ||
-        (jobCard.stockRemarks || "") !== (initialJobCard?.stockRemarks || "");
-      if (changed && canVerifyStock) {
-        await jobCardService.verifyStock(savedId, {
-          jobCardStatus: after,
-          stockRemarks: jobCard.stockRemarks || "",
-          shortfallItems: after === "stock_shortfall" ? materialRowsForApi(jobCard.shortfallItems) : [],
-        });
-      }
-    } else if (after === "complete" && before !== "complete") {
+        (jobCard.stockRemarks || "") !== (initialJobCard?.stockRemarks || ""),
+      canVerifyStock,
+    });
+    if (action === "verify") {
+      await jobCardService.verifyStock(savedId, {
+        jobCardStatus: after,
+        stockRemarks: jobCard.stockRemarks || "",
+        shortfallItems: after === "stock_shortfall" ? materialRowsForApi(jobCard.shortfallItems) : [],
+      });
+    } else if (action === "complete") {
       await jobCardService.complete(savedId);
-    } else if (after !== before) {
-      throw new Error(`Status cannot change from "${before}" back to "${after}" after stock verification.`);
     }
   };
 
@@ -2959,7 +2961,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         : await jobCardService.create(payload); // create new
 
       if (res.status) {
-        await applyStatusAction(id || res.data?._id);
+        await applyStatusAction(id || res.data?._id, res.data?.jobCardStatus);
         showSuccess("Success", "Job Card saved successfully");
         navigate(-1);
       } else {
@@ -3279,7 +3281,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
       if (res.status) {
         const savedId = id || res.data?._id;
         try {
-          await applyStatusAction(savedId);
+          await applyStatusAction(savedId, res.data?.jobCardStatus);
         } catch (actionErr) {
           showError("Saved, but the status was not changed", actionErr?.data?.message || actionErr?.message || "Status change failed");
           if (!id && savedId) navigate(`/admin/job-card-generate/update/${savedId}`, { replace: true });

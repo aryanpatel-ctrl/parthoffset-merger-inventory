@@ -179,7 +179,10 @@ const stepController = (kind: StepKind): Type => {
       return oldOk(`${k.model} fetched successfully`, mongoIds(doc));
     }
 
-    /** The edit; status 3 (the list's Cancel) cancels, the Cancelled Records' revoke (status 1, isRevoked) reinstates */
+    /**
+     * The edit; status 3 (the list's Cancel) cancels, except a draft: the Draft tab's Cancel throws the draft away (pending
+     * again, as the current app does); the Cancelled Records' revoke (status 1, isRevoked) reinstates
+     */
     @Put(':id')
     @RequirePermission(`${right}_update`)
     async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
@@ -188,7 +191,8 @@ const stepController = (kind: StepKind): Type => {
       const revoke = b.isRevoked === true || b.isRevoked === 'true';
       const doc = await runAs(this.db, who, async (ctx) => {
         const uuid = cancel || revoke ? await this.owned(ctx, who, id, 'delete') : await this.owned(ctx, who, id, 'update');
-        if (cancel) await this.steps.cancel(ctx, uuid, reasonIn(b) ?? '');
+        if (cancel && (await this.steps.head(ctx, uuid)).doc.status === 'draft') await this.steps.discardDraft(ctx, uuid, reasonIn(b) ?? '');
+        else if (cancel) await this.steps.cancel(ctx, uuid, reasonIn(b) ?? '');
         else if (revoke) await this.steps.reinstate(ctx, uuid, reasonIn(b) ?? null);
         else {
           const input = await this.editOf(ctx, uuid, b);

@@ -62,6 +62,7 @@ export class ProcessStepsModule implements OnModuleInit {
           mark_done: { from: ['sent', 'viewed', 'responded'], to: 'done', label: 'mark done' },
           reuse: { from: ['pending', 'draft'], to: 'reused', label: 'reuse a tool for' },
           make_new: { from: ['reused'], to: 'pending', label: 'take back the tool reused for' },
+          discard_draft: { from: ['draft'], to: 'pending', label: 'throw away the draft of', requiresReason: true },
           cancel: { from: [...OPEN_STATUSES], to: 'cancelled', label: 'cancel', requiresReason: true },
           reinstate: { from: ['cancelled'], to: 'pending', label: 'reinstate' },
         },

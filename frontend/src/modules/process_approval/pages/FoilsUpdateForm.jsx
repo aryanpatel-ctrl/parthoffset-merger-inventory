@@ -2,6 +2,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import _ from "lodash";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { Helmet } from "react-helmet";
+import { designerOptionId } from "../utils/designerOption";
 import {
   FormControl,
   FormErrorMessage,
@@ -1217,17 +1218,16 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
 
   useEffect(() => {
     if (users.length > 0) {
-      if (foils.designerName) {
-        if (typeof foils.designerName === 'object') {
-          setFoils((prev) => ({ ...prev, designerName: foils.designerName._id }));
-          return;
-        }
-        if (!isReadOnly) {
-          const designerId = foils.designerName;
-          const isValid = users.some((u) => u._id === designerId);
-          if (!isValid) {
-            setFoils((prev) => ({ ...prev, designerName: "" }));
-          }
+      // A Repeat entry has no designer (its field is locked): never filled in, not even with the signed-in designer
+      if (foils.modeFront === "repeat" || foils.modeBack === "repeat") return;
+      if (foils.designerName || foils.designerId) {
+        // The saved designer as the dropdown's value (a user id): the server keeps its name in designerName
+        // (reported 2026-11-02: the Edit form cleared it, finding no user whose id was a name)
+        const matched = designerOptionId(foils, users);
+        if (matched) {
+          if (foils.designerName !== matched) setFoils((prev) => ({ ...prev, designerName: matched }));
+        } else if (!isReadOnly && !id) {
+          setFoils((prev) => ({ ...prev, designerName: "" }));
         }
       } else if (user && !isReadOnly) {
         const loggedInDesigner = users.find((u) => u._id === user._id || u.name === user.name);
@@ -1236,7 +1236,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
         }
       }
     }
-  }, [users, user, foils.designerName, isReadOnly]);
+  }, [users, user, foils.designerName, foils.designerId, foils.modeFront, foils.modeBack, isReadOnly, id]);
 
   // ΓöÇΓöÇ KEY LOGIC ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // True when the user has chosen "Repeat" mode. All non-status fields are

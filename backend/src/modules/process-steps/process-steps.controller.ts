@@ -212,6 +212,13 @@ export class ProcessStepsController {
     return ok('Process step cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'delete'); return this.steps.cancel(ctx, id, body?.reason || ''); }));
   }
 
+  /** A foils or emboss draft thrown away: pending again (the one who may cancel may do it) */
+  @Post(':id/discard-draft')
+  @RightInService(KIND_RIGHT)
+  async discardDraft(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Draft thrown away', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, 'delete'); return this.steps.discardDraft(ctx, id, body?.reason || ''); }));
+  }
+
   /** A cancelled step back to pending (the one who may cancel may take it back) */
   @Post(':id/reinstate')
   @RightInService(KIND_RIGHT)

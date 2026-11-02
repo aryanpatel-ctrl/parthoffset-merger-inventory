@@ -548,6 +548,23 @@ export class ProcessStepsService {
     return this.get(ctx, id);
   }
 
+  /**
+   * A draft thrown away (the Draft tab's Cancel; the current app reverts a draft to pending, owner decision 2026-11-02):
+   * the work is still to do, so the step is pending again, its vendor taken off and its own details back to what a new
+   * step starts with; the designer stays, as the current app keeps it. The reason is in its history
+   */
+  async discardDraft(ctx: Ctx, id: string, reason: string) {
+    const { sheet, st } = await this.sheetThenStep(ctx, id);
+    const { row } = st;
+    this.allowed(st, 'discard_draft', reason);
+    const rows = this.forStep(row.kind, row.artworkId, await this.rowsOf(ctx, sheet));
+    const after = { ...row, supplierId: null, details: rows.length ? defaultDetails(row.kind, rows) : row.details };
+    await ctx.tx.update(processSteps).set({ supplierId: null, details: after.details, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: diff(row, after, ['supplierId', 'details']), reason: optionalText(reason, 'Reason', 500) });
+    await this.docs.transition(ctx, { id, action: 'discard_draft', reason });
+    return this.get(ctx, id);
+  }
+
   private async cancelLocked(ctx: Ctx, id: string, reason: string) {
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await this.revoke(ctx, eq(processStepTokens.stepId, id), 'cancelled');

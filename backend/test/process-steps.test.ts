@@ -38,6 +38,7 @@ import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sh
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobInput, SobService } from '../src/modules/sales/sob.service';
+import { legacyId } from '../src/compat/compat-ids';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -631,6 +632,30 @@ describe('the foils and emboss team: drafts and modes (owner decision 2026-10-31
     const other = await order({ productId: t.product2 });
     await inT((ctx) => sheets().update(ctx, sheet.id, { rows: [{ artworkId: other.aw, ups: 4, productionQty: 10000 }] }));
     expect(await get(second.id)).toMatchObject({ status: 'cancelled', cancelReason: `Artwork removed from Job Sheet ${sheet.number}` });
+
+    // A draft thrown away (the Draft tab's Cancel, owner decision 2026-11-02: the current app's draft cancel reverts to
+    // pending): pending again, the vendor off, its details as a new step's, the designer kept, the reason in its history
+    const third = await one((await plan([{ artworkId: (await fullOrder()).aw, ups: 6, productionQty: 10000 }])).id, 'foils');
+    const fresh = await get(third.id);
+    await patch(third.id, { supplierId: t.ajanta, designerId: t.users.admin.id, details: { front: { description: 'Gold foil on logo', mode: 'repeat' } }, draft: true });
+    expect(await get(third.id)).toMatchObject({ status: 'draft', supplier: { name: 'Ajanta Plates' }, details: { front: { mode: 'repeat' } } });
+    expect(await refusal(inT((ctx) => steps().discardDraft(ctx, third.id, '')))).toBe(`A reason is required to throw away the draft of ${third.number}`);
+    expect((await get(third.id)).status).toBe('draft');
+    const thrown = await http().post(`/admin/process-steps/${third.id}/discard-draft`).set(as('admin')).send({ reason: 'wrong job card' });
+    expect([thrown.status, thrown.body.message]).toEqual([201, 'Draft thrown away']);
+    expect(thrown.body.data).toMatchObject({ status: 'pending', supplier: null, details: fresh.details });
+    expect((await owner.query('select designer_id from process_steps where id = $1', [third.id])).rows[0].designer_id).toBe(t.users.admin.id);
+    expect(await statusLog(third.id)).toEqual(['pending → draft', 'draft → pending']);
+    expect(await count(`select count(*)::int as n from change_log where doc_id = $1 and action = 'transition' and reason = 'wrong job card'`, [third.id])).toBe(1);
+    // Only a draft is thrown away
+    expect(await refusal(inT((ctx) => steps().discardDraft(ctx, third.id, 'once more')))).toMatch(/^Can't throw away the draft of/);
+    // The current screens' Draft tab Cancel (PUT with status 3) throws the draft away; on a pending step it still cancels
+    const screens = (body: object) => http().put(`/compat/admin/foils/${legacyId(third.id)}`).set(as('admin')).send(body);
+    await patch(third.id, { draft: true });
+    expect((await screens({ status: 3, editReasons: 'redo the block', cancelReason: 'redo the block' })).status).toBe(200);
+    expect((await get(third.id)).status).toBe('pending');
+    expect((await screens({ status: 3, editReasons: 'block not needed', cancelReason: 'block not needed' })).status).toBe(200);
+    expect(await get(third.id)).toMatchObject({ status: 'cancelled', cancelReason: 'block not needed' });
 
     // A step saved before the modes and the die drawing's type: read as new and auto
     const old = await one((await plan([{ artworkId: (await fullOrder({ productId: t.product3 })).aw, ups: 6, productionQty: 10000 }])).id, 'foils');

@@ -11,6 +11,7 @@ import { useUser } from "../../../../Admin/context/UserContext";
 import { useSearchParams } from "react-router-dom";
 import { apiClient } from "../../../../api";
 import UpdateQuantityModal from "./components/UpdateQuantityModal";
+import { savedProcessSide } from "../../utils/processSide";
 import OrderIncreasePanel from "../../../inventory/components/OrderIncreasePanel";
 import { BiRevision, BiPlus, BiChevronDown, BiChevronUp } from "react-icons/bi";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
@@ -643,6 +644,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         },
         processSelectionLogs: Array.isArray(respData.processSelectionLogs) ? respData.processSelectionLogs : [],
       };
+      // Saved without its side: the side its saved processes are on, so Process Selection opens on it (reported
+      // 2026-11-02: a completed SOB's Front / Back / Both was not shown); the next Save stores it
+      if (!fetchedData.processSide) fetchedData.processSide = savedProcessSide(fetchedData);
 
       // Detect if "Other" foils exist and set checkbox states
       const frontOther = (fetchedData.foilsFrontSideDetails || []).find(f => !FOIL_DETAIL_OPTIONS.includes(f));
