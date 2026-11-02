@@ -16,7 +16,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const startOldApp = async ({ port = 4710 } = {}) => {
   const child = spawn(process.execPath, [path.join(here, 'server.cjs')], {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, OLD_APP_PORT: String(port), LOG_LEVEL: 'error' },
+    // Where the current app's code is (test/old-app-dir.cjs) goes through; nothing else of this environment does
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, OLD_APP_PORT: String(port), LOG_LEVEL: 'error', ...(process.env.OLD_APP_DIR ? { OLD_APP_DIR: process.env.OLD_APP_DIR } : {}) },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
