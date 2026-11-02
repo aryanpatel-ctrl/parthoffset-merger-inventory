@@ -3,6 +3,7 @@ import { inArray, sql } from 'drizzle-orm';
 import { pushTo } from '../../../common/collections';
 import { Ctx } from '../../../db/db.service';
 import { items, plants, storageLocations } from '../../../db/schema';
+import { TRANSFERS } from '../../../modules/stock/domain/movement-types';
 import { ReservationService } from '../../../modules/stock/reservation.service';
 import { StockLedgerService } from '../../../modules/stock/stock-ledger.service';
 import { inScope, DataScope } from '../../../core/authz/data-scope';
@@ -154,7 +155,7 @@ export class StockViewService {
       left join documents rd on rd.id = coalesce(om.reference_doc_id, md.reference_doc_id)
       left join lateral (
         select x.stock_type, x.storage_location_id from stock_movements x
-        where m.movement_type = 'transfer' and x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.movement_type = 'transfer' and x.quantity = -m.quantity and x.id <> m.id
+        where m.movement_type in ${TRANSFERS} and x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.movement_type = m.movement_type and x.quantity = -m.quantity and x.id <> m.id
         order by abs(x.line_no - m.line_no) limit 1
       ) p on true
       left join storage_locations pl on pl.id = p.storage_location_id

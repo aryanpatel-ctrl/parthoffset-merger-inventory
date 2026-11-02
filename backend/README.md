@@ -253,6 +253,17 @@ prints on a side, once; a coated side), in one of the item's units; one active p
 A Job Card's MR asks what its job's rules give besides its paper and inks, each line saying what it is for
 (rounded up to its unit); a rule whose material is inactive or that has no sheet size to work with is said, not
 asked. No rules: the MR is as before.
+Manufacturing movements and settings (M0g). Movement types carry attributes the code checks, not their names (review
+M7): `issues` (an issue, an issue to a job: an expired or blocked batch never goes), a transfer by its direction (a
+reversed transfer pairs by its own type), a batch's age starting at any movement bringing new stock in at its rate.
+The manufacturing movements, each posted only by its document (M2 on) and undone only by it (review M8), each in its
+own places with each side's special stock: issue to a job (store → the job's work in process), return from a job,
+job consumption, sent to / back from / consumption at a job worker, production receipt (finished goods, an order's
+stock, in quality), final QC, delivery. The manufacturing settings (production/manufacturing-settings.ts): a plant
+switched on with a start date (rule 9: off, today's flow exactly), short inks at release, waste above the allowance
+(decision 3: warn), step tolerance, finished goods over-receipt (0 until the owner sets it), categories skipping final
+QC (decision 10: none), inks and glue at close (decision 9), the shift's report day (E7). The documents' number
+ranges (MI, MRT, PE, RP, JWO / JWI by financial year, FQC) are registered with their documents.
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

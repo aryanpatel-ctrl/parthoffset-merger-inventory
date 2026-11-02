@@ -38,6 +38,9 @@ describe('what an expired or blocked batch may do', () => {
   test('never issued (expired: retest or scrap it; blocked: never)', () => {
     expect(() => checkBatchMove({ at: 'Line 1', movementType: 'issue', itemName: 'Cyan', from: expired }, on)).toThrow('Line 1: batch B1 of Cyan expired on 2026-10-01: expired stock is never issued (retest it with a new expiry date, or scrap it)');
     expect(() => checkBatchMove({ at: 'Line 1', movementType: 'issue', itemName: 'Cyan', from: batch('2027-01-01', 'blocked') }, on)).toThrow(/failed its retest: it is blocked .*: its stock is never issued$/);
+    // Issued to a job's work in process (M0g: an issue by its attribute, not its name): the same
+    expect(() => checkBatchMove({ at: 'Line 1', movementType: 'issue_to_job', itemName: 'Cyan', from: expired, into: { usable: false, state: expired, batchChange: false, sameRoot: true } }, on))
+      .toThrow(/^Line 1: batch B1 of Cyan expired on 2026-10-01: expired stock is never issued/);
     // Scrapped or adjusted away: allowed (that is how expired stock leaves)
     expect(() => checkBatchMove({ at: 'Line 1', movementType: 'scrap', itemName: 'Cyan', from: expired }, on)).not.toThrow();
     expect(() => checkBatchMove({ at: 'Line 1', movementType: 'adjustment_out', itemName: 'Cyan', from: expired }, on)).not.toThrow();

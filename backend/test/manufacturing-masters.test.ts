@@ -5,7 +5,8 @@
  * shop floor's reasons, a plant's shifts (night shifts past midnight) and its people (no login, the work centres
  * they may run). M0d: the manufacturing places (work in process, finished goods, a job worker's) and the stock ledger
  * refusing every plain movement there. M0e: one finished goods item per product, made by the platform, never bought.
- * M0f: material rules (decision 18), an operation's or one option's material and its quantity.
+ * M0f: material rules (decision 18), an operation's or one option's material and its quantity. M0g: the manufacturing
+ * movements (their places and special stock, posted and undone only by their documents) and settings.
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -20,6 +21,8 @@ import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { MANUFACTURING, ManufacturingSettingsService, manufacturingOn } from '../src/modules/production/manufacturing-settings';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
@@ -412,5 +415,82 @@ describe('material rules (M0f, decision 18)', () => {
     const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
     expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_kg', 1, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_basis/);
     expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_sheet', 0, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_quantity/);
+  });
+});
+
+describe('the manufacturing movements and settings (M0g)', () => {
+  const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
+  const refusal = (work: Promise<unknown>) => work.then(() => null, (e: Error) => e.message);
+  const JOB = '11111111-2222-4333-8444-555555555555';
+  const ORDER = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+
+  test('each posts only in its own places, each side the special stock it is, and only from its document; undone only by it; an issue to a job is an issue', async () => {
+    const org = app.get(OrgService);
+    const store = await inT((ctx) => org.createStorageLocation(ctx, { plantId: t.ahd, code: 'STORE', name: 'Main store' }));
+    const wip = await inT((ctx) => org.wipOf(ctx, t.ahd));
+    const fg = await inT((ctx) => org.createStorageLocation(ctx, { plantId: t.ahd, code: 'FG1', name: 'Finished goods', kind: 'fg' }));
+    const [jw] = (await owner.query(`select id from storage_locations where supplier_id = $1`, [t.worker])).rows;
+    const glue = await inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'other', name: 'Pasting glue', stockUom: 'Kg' }));
+    const fgItem = (await owner.query(`select id from items where item_type = 'finished' and attributes->>'productId' = $1`, [t.carton])).rows[0].id;
+    const ledger = () => app.get(StockLedgerService);
+    const post = (lines: Record<string, unknown>[], fromDocument = true) => inT((ctx) => ledger().post(ctx, { lines: lines as never }, { fromDocument }));
+    await post([{ movementType: 'opening', itemId: glue.id, storageLocationId: store.id, quantity: 50, rate: 100 }], false);
+    const toJob = { movementType: 'issue_to_job', itemId: glue.id, storageLocationId: store.id, toStorageLocationId: wip.id, toSpecialStock: 'job', toSpecialRef: JOB, quantity: 20 };
+
+    // Refused: posted directly, into a store, as free stock, from a job's stock where free is taken
+    expect(await refusal(post([toJob], false))).toBe('Line 1: an issue to a job is posted from its document, not directly');
+    expect(await refusal(post([{ ...toJob, toStorageLocationId: store.id, toBatch: 'X' }]))).toBe('Line 1: this issue to a job goes into work in process, not Main store');
+    expect(await refusal(post([{ ...toJob, toSpecialStock: undefined, toSpecialRef: undefined }]))).toBe('Line 1: this issue to a job makes a Job Card\'s stock, not free stock');
+    // Issued to the job: in its own lot in work in process (never free stock)
+    const issued = await post([toJob]);
+    const lots = await inT((ctx) => ledger().balances(ctx, { itemId: glue.id }));
+    expect(lots.map((l: { location: string; quantity: number; specialStock: string; specialRef: string }) => [l.location, l.quantity, l.specialStock, l.specialRef]).sort())
+      .toEqual([['Main store', 30, '', '00000000-0000-0000-0000-000000000000'], ['Work in process', 20, 'job', JOB]]);
+    // Undone only by its document; by it, back at the value it left with
+    expect(await refusal(inT((ctx) => ledger().reverse(ctx, issued.id, 'wrong job')))).toBe('This posting is an issue to a job: it is undone by its own document');
+    await inT((ctx) => ledger().reverse(ctx, issued.id, 'wrong job', { fromDocument: true }));
+    const back = await inT((ctx) => ledger().balances(ctx, { itemId: glue.id, storageLocationId: store.id }));
+    expect([back[0].quantity, back[0].value]).toEqual([50, 5000]);
+    // The job's stock goes to the job worker and is used there; used in work in process; returned to the store
+    await post([toJob]);
+    await post([{ movementType: 'to_job_worker', itemId: glue.id, storageLocationId: wip.id, specialStock: 'job', specialRef: JOB, toStorageLocationId: jw.id, quantity: 5 }]);
+    await post([{ movementType: 'used_at_job_worker', itemId: glue.id, storageLocationId: jw.id, specialStock: 'job', specialRef: JOB, quantity: 5 }]);
+    await post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: wip.id, specialStock: 'job', specialRef: JOB, quantity: 10 }]);
+    await post([{ movementType: 'return_from_job', itemId: glue.id, storageLocationId: wip.id, specialStock: 'job', specialRef: JOB, toStorageLocationId: store.id, toSpecialStock: '', quantity: 5 }]);
+    expect(await refusal(post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: store.id, quantity: 1 }]))).toBe('Line 1: this job consumption comes from work in process, not Main store');
+    expect(await refusal(post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: wip.id, quantity: 1 }]))).toBe('Line 1: this job consumption takes a Job Card\'s stock, not free stock');
+    // Finished goods: received for their order in quality stock, passed by final QC, delivered
+    await post([{ movementType: 'production_receipt', itemId: fgItem, storageLocationId: fg.id, stockType: 'quality', specialStock: 'order', specialRef: ORDER, batch: 'JC-1', quantity: 1000, rate: 2 }]);
+    await post([{ movementType: 'fg_qc', itemId: fgItem, storageLocationId: fg.id, stockType: 'quality', specialStock: 'order', specialRef: ORDER, batch: 'JC-1', toStockType: 'unrestricted', quantity: 990 }]);
+    await post([{ movementType: 'delivery', itemId: fgItem, storageLocationId: fg.id, specialStock: 'order', specialRef: ORDER, batch: 'JC-1', quantity: 500 }]);
+    expect(await refusal(post([{ movementType: 'production_receipt', itemId: fgItem, storageLocationId: store.id, specialStock: 'order', specialRef: ORDER, quantity: 1, rate: 2 }])))
+      .toBe('Line 1: this production receipt goes into finished goods, not Main store');
+    const fgLots = await inT((ctx) => ledger().balances(ctx, { itemId: fgItem }));
+    expect(fgLots.map((l: { stockType: string; quantity: number; batch: string }) => [l.stockType, l.quantity, l.batch]).sort()).toEqual([['quality', 10, 'JC-1'], ['unrestricted', 490, 'JC-1']]);
+    // The glue: 50 − 20 + 5 back = 35 in the store; the job's 20 all accounted for (5 at the job worker, 10 used, 5 back)
+    const glueLots = await inT((ctx) => ledger().balances(ctx, { itemId: glue.id }));
+    expect(glueLots.map((l: { location: string; quantity: number }) => [l.location, l.quantity]).sort()).toEqual([['Main store', 35]]);
+  });
+
+  test('the settings: off for every plant until switched on with a start date; the spec\'s defaults; a plant\'s own over its company\'s', async () => {
+    const service = () => app.get(ManufacturingSettingsService);
+    const settings = () => app.get(SettingsService);
+    expect(await inT((ctx) => service().of(ctx, t.ahd))).toEqual({
+      enabled: false, startDate: null, inkShort: 'warn', overAllowance: 'warn', stepTolerancePct: 0, fgOverReceiptPct: 0, fgQcSkipCategories: [], consumablesRule: 'at_close', shiftDay: 'shift_start',
+    });
+    expect(await inT((ctx) => service().onFor(ctx, t.ahd, '2026-12-01'))).toBe(false);
+    await inT(async (ctx) => {
+      await settings().set(ctx, MANUFACTURING.enabled, true, { plantId: t.ahd });
+      expect(await service().onFor(ctx, t.ahd, '2026-12-01')).toBe(false);
+      await settings().set(ctx, MANUFACTURING.startDate, '2026-12-01', { plantId: t.ahd });
+      await settings().set(ctx, MANUFACTURING.overAllowance, 'approve', {});
+    });
+    expect(await inT((ctx) => service().onFor(ctx, t.ahd, '2026-11-30'))).toBe(false);
+    expect(await inT((ctx) => service().onFor(ctx, t.ahd, '2026-12-01'))).toBe(true);
+    expect(await inT((ctx) => service().onFor(ctx, t.vapi, '2026-12-01'))).toBe(false);
+    expect((await inT((ctx) => service().of(ctx, t.vapi))).overAllowance).toBe('approve');
+    expect(await refusal(inT((ctx) => settings().set(ctx, MANUFACTURING.enabled, true, {})))).toMatch(/can't be set for a tenant \(only: plant\)/);
+    expect(await refusal(inT((ctx) => settings().set(ctx, MANUFACTURING.overAllowance, 'maybe', {})))).not.toBeNull();
+    expect([manufacturingOn({ enabled: true, startDate: null }, '2026-12-01'), manufacturingOn({ enabled: false, startDate: '2026-01-01' }, '2026-12-01')]).toEqual([false, false]);
   });
 });

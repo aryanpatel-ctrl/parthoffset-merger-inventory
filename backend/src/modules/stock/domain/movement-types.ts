@@ -1,4 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
+import type { LocationKind } from '../../../core/org/location-kinds';
 
 /**
  * Movement types (domain; SAP: movement types, Dynamics 365: inventory transaction types). What each kind of stock
@@ -18,14 +19,20 @@ export interface MovementType {
   fromDocument: boolean;
   /** The nearest SAP movement type, for whoever knows SAP */
   sap: string;
-  /** A manufacturing document's movement: it may post in work in process, finished goods and a job worker's place */
-  manufacturing?: true;
+  /** It gives stock out to be used (an issue; an issue to a job's work in process): an expired or blocked batch never goes */
+  issues?: true;
+  /**
+   * A manufacturing document's movement (review M8): the only movements that post in work in process, finished goods
+   * and a job worker's place. The places it posts from (an in movement: where it lands) and a transfer's to, and the
+   * special stock each side is: free (''), a Job Card's (job), an order's (order)
+   */
+  manufacturing?: { from: readonly LocationKind[]; fromSpecial: SpecialStock; to?: readonly LocationKind[]; toSpecial?: SpecialStock };
 }
 
 export const MOVEMENT_TYPES: Record<string, MovementType> = {
   opening: { label: 'Opening stock', direction: 'in', needsRate: true, fromDocument: false, sap: '561' },
   receipt: { label: 'Goods receipt', direction: 'in', needsRate: true, fromDocument: true, sap: '101' },
-  issue: { label: 'Issue to production', direction: 'out', needsRate: false, fromDocument: false, sap: '261' },
+  issue: { label: 'Issue to production', direction: 'out', needsRate: false, fromDocument: false, sap: '261', issues: true },
   issue_return: { label: 'Return from production', direction: 'in', needsRate: false, fromDocument: false, sap: '262' },
   return_supplier: { label: 'Return to supplier', direction: 'out', needsRate: false, fromDocument: true, sap: '122' },
   scrap: { label: 'Scrap', direction: 'out', needsRate: false, fromDocument: false, sap: '551' },
@@ -33,7 +40,39 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   adjustment_in: { label: 'Count difference (more)', direction: 'in', needsRate: false, fromDocument: true, sap: '701' },
   adjustment_out: { label: 'Count difference (less)', direction: 'out', needsRate: false, fromDocument: true, sap: '702' },
   transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344' },
+  // Manufacturing (M0g; their documents from M2: material issue and return, production entries, job work, final QC,
+  // dispatch), each posted only by its document
+  issue_to_job: {
+    label: 'Issue to a job', direction: 'transfer', needsRate: false, fromDocument: true, sap: '311 (to the order)', issues: true,
+    manufacturing: { from: ['store', 'production'], fromSpecial: '', to: ['wip'], toSpecial: 'job' },
+  },
+  return_from_job: {
+    label: 'Return from a job', direction: 'transfer', needsRate: false, fromDocument: true, sap: '312',
+    manufacturing: { from: ['wip'], fromSpecial: 'job', to: ['store', 'production', 'quarantine'], toSpecial: '' },
+  },
+  used_by_job: { label: 'Job consumption', direction: 'out', needsRate: false, fromDocument: true, sap: '261', manufacturing: { from: ['wip'], fromSpecial: 'job' } },
+  to_job_worker: {
+    label: 'Sent to a job worker', direction: 'transfer', needsRate: false, fromDocument: true, sap: '541',
+    manufacturing: { from: ['wip'], fromSpecial: 'job', to: ['vendor'], toSpecial: 'job' },
+  },
+  back_from_job_worker: {
+    label: 'Back from a job worker', direction: 'transfer', needsRate: false, fromDocument: true, sap: '542',
+    manufacturing: { from: ['vendor'], fromSpecial: 'job', to: ['wip'], toSpecial: 'job' },
+  },
+  used_at_job_worker: { label: 'Consumption at a job worker', direction: 'out', needsRate: false, fromDocument: true, sap: '543', manufacturing: { from: ['vendor'], fromSpecial: 'job' } },
+  // Finished goods: made for their order (its own lots: sales order stock), received at the job's cost
+  production_receipt: { label: 'Production receipt', direction: 'in', needsRate: true, fromDocument: true, sap: '101 (order)', manufacturing: { from: ['fg'], fromSpecial: 'order' } },
+  fg_qc: {
+    label: 'Final QC', direction: 'transfer', needsRate: false, fromDocument: true, sap: '321 / 350',
+    manufacturing: { from: ['fg'], fromSpecial: 'order', to: ['fg', 'quarantine', 'scrap'], toSpecial: 'order' },
+  },
+  delivery: { label: 'Delivery', direction: 'out', needsRate: false, fromDocument: true, sap: '601', manufacturing: { from: ['fg'], fromSpecial: 'order' } },
 };
+
+/** Movements that bring new stock in at their own rate (opening, receipt, production receipt): a batch's age starts with them */
+export const AGE_STARTERS = Object.entries(MOVEMENT_TYPES).filter(([, t]) => t.direction === 'in' && t.needsRate).map(([code]) => code);
+/** Movements that move stock from one lot to another (a transfer, an issue to a job, sent to a job worker …) */
+export const TRANSFERS = Object.entries(MOVEMENT_TYPES).filter(([, t]) => t.direction === 'transfer').map(([code]) => code);
 
 export const movementTypeOf = (code: string): MovementType => {
   const type = MOVEMENT_TYPES[code];

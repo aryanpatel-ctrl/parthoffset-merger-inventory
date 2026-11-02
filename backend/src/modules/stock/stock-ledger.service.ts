@@ -13,7 +13,7 @@ import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { BatchRecord, BatchService } from './batch.service';
 import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
-import { MovementType, movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf } from './domain/movement-types';
+import { AGE_STARTERS, MOVEMENT_TYPES, MovementType, movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf, TRANSFERS } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { openPeriodFrom, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
@@ -69,13 +69,28 @@ interface Leg {
 /** Usable stock: unrestricted, free (no owner's special stock), in a usable kind of location */
 const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && USABLE_KINDS.includes(kind);
 const olderOf = (a: Date | null, b: Date | null) => (a && b ? (a <= b ? a : b) : a ?? b);
+const kindWords = (kinds: readonly string[]) => kinds.map((k) => LOCATION_KINDS[k as LocationKind]?.toLowerCase() ?? k).join(' or ');
+const specialWords = (s: SpecialStock) => (s === 'job' ? 'a Job Card\'s stock' : s === 'order' ? 'an order\'s stock' : s === 'vendor' ? 'stock at a supplier' : 'free stock');
 /**
- * Work in process, finished goods and a job worker's place take only manufacturing documents' movements (review M8:
- * a plain receipt, issue, transfer, count or adjustment never moves a job's or the finished goods' stock)
+ * Where a movement may post (review M8): work in process, finished goods and a job worker's place take only
+ * manufacturing documents' movements (a plain receipt, issue, transfer, count or adjustment never moves a job's or the
+ * finished goods' stock); a manufacturing movement posts only in its own places, each side the special stock it is
  */
-const placeAllowed = (loc: { name: string; kind: string }, mt: MovementType, at: string) => {
-  if (isManufacturingPlace(loc.kind) && !mt.manufacturing) {
-    throw new DomainError(`${at}: ${loc.name} is a manufacturing place (${LOCATION_KINDS[loc.kind as LocationKind].toLowerCase()}): only manufacturing documents post there, not this ${mt.label.toLowerCase()}`, 422);
+const placeAllowed = (loc: { name: string; kind: string }, mt: MovementType, at: string, side: 'from' | 'to', special: SpecialStock) => {
+  const m = mt.manufacturing;
+  if (!m) {
+    if (isManufacturingPlace(loc.kind)) {
+      throw new DomainError(`${at}: ${loc.name} is a manufacturing place (${LOCATION_KINDS[loc.kind as LocationKind].toLowerCase()}): only manufacturing documents post there, not this ${mt.label.toLowerCase()}`, 422);
+    }
+    return;
+  }
+  const kinds = side === 'from' ? m.from : m.to ?? [];
+  if (!kinds.includes(loc.kind as LocationKind)) {
+    throw new DomainError(`${at}: this ${mt.label.toLowerCase()} ${side === 'to' || mt.direction === 'in' ? 'goes into' : 'comes from'} ${kindWords(kinds)}, not ${loc.name}`, 422);
+  }
+  const want = side === 'from' ? m.fromSpecial : m.toSpecial;
+  if (want !== undefined && special !== want) {
+    throw new DomainError(`${at}: this ${mt.label.toLowerCase()} ${side === 'to' || mt.direction === 'in' ? 'makes' : 'takes'} ${specialWords(want)}, not ${specialWords(special)}`, 422);
   }
 };
 /**
@@ -139,7 +154,7 @@ export class StockLedgerService {
     for (const [i, line] of input.lines.entries()) {
       const at = `Line ${i + 1}`;
       const mt = movementTypeOf(line.movementType);
-      if (mt.fromDocument && !options.fromDocument) throw new DomainError(`${at}: a ${mt.label.toLowerCase()} is posted from its document, not directly`, 422);
+      if (mt.fromDocument && !options.fromDocument) throw new DomainError(`${at}: ${/^[aeiou]/i.test(mt.label) ? 'an' : 'a'} ${mt.label.toLowerCase()} is posted from its document, not directly`, 422);
       if (!(typeof line.quantity === 'number' && Number.isFinite(line.quantity) && line.quantity > 0)) throw new DomainError(`${at}: the quantity must be more than 0`, 422);
       const item = await this.items.get(ctx, line.itemId);
       if (mt.direction === 'in' && mt.needsRate && item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive and can't be received`, 422);
@@ -148,10 +163,10 @@ export class StockLedgerService {
       const qty = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), decimals);
       if (qty <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
       const from = await this.location(ctx, line.storageLocationId, at);
-      placeAllowed(from, mt, at);
       companyId = companyId ?? from.companyId;
       if (from.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
       const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType), ...specialOf(line.specialStock, line.specialRef) };
+      placeAllowed(from, mt, at, 'from', lot.specialStock);
       const expiryDate = line.expiryDate ? checkDate(line.expiryDate, `${at}: the expiry date`) : null;
       if (expiryDate && !(mt.direction === 'in' && mt.needsRate)) throw new DomainError(`${at}: an expiry date comes with a receipt or opening stock`, 422);
       if (expiryDate && !lot.batch) throw new DomainError(`${at}: an expiry date belongs to a batch: give the batch`, 422);
@@ -168,13 +183,13 @@ export class StockLedgerService {
         legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: -qty, value: null, entryQuantity: -line.quantity });
       } else {
         const to = line.toStorageLocationId ? await this.location(ctx, line.toStorageLocationId, at) : from;
-        placeAllowed(to, mt, at);
         if (to.companyId !== companyId) throw new DomainError(`${at}: stock moves between companies by a sale and a purchase, not a transfer`, 422);
         const target: Lot = {
           storageLocationId: to.id, itemId: item.id, batch: line.toBatch === undefined ? lot.batch : line.toBatch.trim(), stockType: stockTypeOf(line.toStockType ?? lot.stockType),
           ...(line.toSpecialStock === undefined ? { specialStock: lot.specialStock, specialRef: lot.specialRef } : specialOf(line.toSpecialStock, line.toSpecialRef)),
         };
         if (lotKey(target) === lotKey(lot)) throw new DomainError(`${at}: a transfer needs another storage location, stock type, batch or owner`, 422);
+        placeAllowed(to, mt, at, 'to', target.specialStock);
         if (options.actor) assertCan(options.actor, 'stock_post', { companyId: to.companyId, plantId: to.plantId }, 'post stock');
         plantsUsed.add(to.plantId);
         legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: -qty, value: null, entryQuantity: -line.quantity });
@@ -196,9 +211,12 @@ export class StockLedgerService {
    * moves back exactly the value that leaves the other lot. Refused when the stock it brought in has since been used
    * (a lot would go below zero).
    */
-  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal; forMrLineId?: string; forMrLineIds?: string[] } = {}) {
+  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal; forMrLineId?: string; forMrLineIds?: string[]; fromDocument?: boolean } = {}) {
     if (!reason?.trim()) throw new DomainError('A reason is required to reverse a stock posting', 422);
     const doc = await this.get(ctx, materialDocId);
+    // A manufacturing document's posting is undone only by that document (review M8), never directly
+    const made = doc.movements.find((m) => MOVEMENT_TYPES[m.movementType]?.manufacturing);
+    if (made && !options.fromDocument) throw new DomainError(`This posting is ${/^[aeiou]/i.test(MOVEMENT_TYPES[made.movementType].label) ? 'an' : 'a'} ${MOVEMENT_TYPES[made.movementType].label.toLowerCase()}: it is undone by its own document`, 422);
     if (doc.reversalOf) throw new DomainError(`${doc.number} is itself a reversal: post the movement again instead`, 422);
     if (doc.status === 'reversed') throw new DomainError(`${doc.number} is already reversed`, 409);
     // The data move (src/data-move): a posting the current app made is kept without lines (its stock is in the opening
@@ -219,7 +237,7 @@ export class StockLedgerService {
     for (let i = 0; i < doc.movements.length; i += 1) {
       const m = doc.movements[i];
       const next = doc.movements[i + 1];
-      if (m.movementType === 'transfer' && m.quantity < 0 && next?.movementType === 'transfer' && next.quantity > 0 && next.lineNo === m.lineNo + 1) {
+      if (TRANSFERS.includes(m.movementType) && m.quantity < 0 && next?.movementType === m.movementType && next.quantity > 0 && next.lineNo === m.lineNo + 1) {
         // A transfer reversed: out of where it went first, then back in with exactly that value and the age it left with
         legs.push(legOf(next));
         legs.push({ ...legOf(m), value: null, pairWith: legs.length - 1, agedFrom: next.agedFrom });
@@ -420,7 +438,7 @@ export class StockLedgerService {
                 left join stock_batches rb on rb.company_id = rm.company_id and rb.item_id = rm.item_id and rb.batch = rm.batch
                where ${lot.batch} <> '' and rm.company_id = ${companyId} and rm.item_id = ${lot.itemId}
                  and (case when exists (select 1 from root) then coalesce(rb.parent_id, rb.id) = (select id from root) else rm.batch = ${lot.batch} end)
-                 and rm.movement_type in ('receipt', 'opening') and rm.reversal_of is null and ${upTo('rm')}
+                 and rm.movement_type in ${AGE_STARTERS} and rm.reversal_of is null and ${upTo('rm')}
                  and not exists (select 1 from stock_movements rr where rr.reversal_of = rm.id and ${upTo('rr')})) as batch_since`);
     const row = res.rows[0];
     const at = (v: Date | string | null) => (v ? new Date(v) : null);

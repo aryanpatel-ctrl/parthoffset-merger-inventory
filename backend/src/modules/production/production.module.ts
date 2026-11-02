@@ -12,6 +12,7 @@ import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
+import { MANUFACTURING_SETTINGS, ManufacturingSettingsService } from './manufacturing-settings';
 import { JobCardController, JobSheetController } from './production.controller';
 import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
@@ -23,8 +24,8 @@ import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobSheetService, JobCardService, JobSheetHooks],
-  exports: [JobSheetService, JobCardService, JobSheetHooks],
+  providers: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService],
+  exports: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
@@ -37,6 +38,8 @@ export class ProductionModule implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
+    // The manufacturing settings (M0g): a plant follows the manufacturing flow once switched on, from its start date
+    for (const def of MANUFACTURING_SETTINGS) this.settings.define(def);
     this.settings.define({
       key: MAX_OVER_ORDER, label: 'A Job Sheet row may plan this many pieces above what is pending', schema: z.number().int().min(0).max(1_000_000),
       default: DEFAULT_MAX_OVER_ORDER, scopes: ['tenant', 'company', 'plant'],

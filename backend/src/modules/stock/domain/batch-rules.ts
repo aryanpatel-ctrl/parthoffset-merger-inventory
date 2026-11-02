@@ -1,4 +1,5 @@
 import { DomainError } from '../../../core/domain-error';
+import { MOVEMENT_TYPES } from './movement-types';
 import { MIN_REASON } from '../../../core/documents/lifecycle';
 
 /**
@@ -82,7 +83,7 @@ export interface BatchMove {
  */
 export const checkBatchMove = (m: BatchMove, postingDate: string): void => {
   const why = unusableWhy(m.itemName, m.from, postingDate);
-  if (m.movementType === 'issue' && why) {
+  if (MOVEMENT_TYPES[m.movementType]?.issues && why) {
     throw new DomainError(`${m.at}: ${why}: ${m.from?.status === 'blocked' ? 'its stock is never issued' : 'expired stock is never issued (retest it with a new expiry date, or scrap it)'}`, 409);
   }
   if (!m.into) return;
