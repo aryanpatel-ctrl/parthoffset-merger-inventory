@@ -116,6 +116,35 @@ describe('data move: every scenario of the current app, moved and reconciled', (
   });
 });
 
+describe('machines become work centres (owner 2026-11-02)', () => {
+  it('in the plant of the move, their figures as numbers (else kept as typed and listed); Job Sheets and Job Cards linked to the machine their name is', async () => {
+    const n = async (sql: string) => count(`select count(*) as n from (${sql}) x`);
+    const masters = runs.find((r) => r.id === 'dataMove/order-masters')!;
+    expect(masters, 'the scenario ran').toBeTruthy();
+    await pg.truncate();
+    const moved = await runMove(opts(masters.snapshot, true));
+    expect(await n(`select 1 from machines m join plants p on p.id = m.plant_id`)).toBe(2);
+    expect(await n(`select 1 from machines where code = 'MCH-PRINT-1' and speed_per_hour = 12000 and speed_unit = 'sheets'`)).toBe(1);
+    expect(await n(`select 1 from machines where code = 'MCH-CUT-1' and speed_per_hour is null and extra_details->>'speed' = 'about 40 cuts/min'
+      and make_ready_minutes = 20 and max_sheet_length_in = 45 and max_sheet_width_in = 45 and min_sheet_length_in = 10 and min_sheet_width_in = 8`)).toBe(1);
+    const summary = moved.plans.flatMap((p) => p.summary);
+    expect(summary.some((l) => l.startsWith('Machines with a figure that is not a number'))).toBe(true);
+    expect(summary.some((l) => l.includes('Polar 115') && l.includes('speed "about 40 cuts/min"'))).toBe(true);
+
+    const steps = runs.find((r) => r.id === 'dataMove/process-dispatch')!;
+    await pg.truncate();
+    const flow = await runMove(opts(steps.snapshot, true));
+    // By its code (case aside): linked, the name as typed kept; a press no machine is: kept as typed, unlinked, listed
+    expect(await n(`select 1 from job_sheets s join machines m on m.id = s.machine_id where m.code = 'KOMORI-1' and s.machine_name = 'komori-1'`)).toBe(1);
+    expect(await n(`select 1 from job_sheets where machine_id is null and machine_name = 'Roland 700'`)).toBe(1);
+    expect(await n(`select 1 from job_cards c join machines m on m.id = c.machine_id where m.code = 'KOMORI-1'`)).toBe(1);
+    expect(await n(`select 1 from job_cards where machine_id is null and machine_name = 'Roland 700'`)).toBe(1);
+    const lines = flow.plans.flatMap((p) => p.summary);
+    expect(lines.some((l) => l.startsWith('Job Sheets whose machine name is no machine') && l.endsWith(': 1'))).toBe(true);
+    expect(lines.some((l) => l.includes('"Roland 700" is no machine of the Machine master'))).toBe(true);
+  });
+});
+
 describe('data move round 2: the platform\'s newer documents, carried', () => {
   it('the receiving-stock scenario made each of them in the current app, and each moved', async () => {
     const run = runs.find((r) => r.id === 'dataMove/receiving-stock')!;

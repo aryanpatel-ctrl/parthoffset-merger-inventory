@@ -46,7 +46,7 @@ let owner: Pool;
 let db: DbService;
 let t: {
   tenantId: string; companyId: string; ahd: string; vapi: string; mode: string; client: string; product: string; product2: string; product3: string; paper: string; pantone: string;
-  dripOff: string; varnish: string; ajanta: string; shiv: string; shree: string; machine: string; users: Record<string, { id: string; token: string }>;
+  dripOff: string; varnish: string; ajanta: string; shiv: string; shree: string; machine: string; komori: string; users: Record<string, { id: string; token: string }>;
 };
 
 const PDF = 'https://files.example/plates/JS-front.pdf';
@@ -73,7 +73,9 @@ const order = async (input: Partial<OrderInput> = {}, sob: SobInput = {}) => inT
   return { order: o, sobId: made.sob.id, aw: aw?.id as string, awNumber: aw?.label as string };
 });
 const plan = (rows: JobSheetInput['rows'], extra: Partial<JobSheetInput> = {}) => inT((ctx) => sheets().create(ctx, {
-  plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, jobSize: '20 x 30', machineName: 'heidelberg cd 102', frontImageUrl: 'https://files.example/front.png', rows, ...extra,
+  // Its press named as typed (case aside); a Vapi sheet names none (the presses stand at Ahmedabad, the main plant)
+  plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, jobSize: '20 x 30', machineName: (extra.plantId ?? t.ahd) === t.ahd ? 'heidelberg cd 102' : null,
+  frontImageUrl: 'https://files.example/front.png', rows, ...extra,
 }));
 const make = (sheetId: string, kind: string) => inT((ctx) => steps().makeFromSheet(ctx, { jobSheetId: sheetId, kind }));
 const one = async (sheetId: string, kind: string) => (await make(sheetId, kind)).steps[0];
@@ -123,6 +125,7 @@ beforeEach(async () => {
       shiv: (await sup.create(ctx, { name: 'Shiv Dies', ...unregistered, roles: ['tooling'] })).id,
       shree: (await sup.create(ctx, { name: 'Shree Paper Mart', ...unregistered, email: 'patelaryan2707+sales-shree-in@gmail.com' })).id,
       machine: (await app.get(MachinesService).create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing', plateType: 'CTP', plateLengthMm: 790, plateWidthMm: 1030, gripperMm: 10 })).id,
+      komori: (await app.get(MachinesService).create(ctx, { name: 'Komori LS 40', machineType: 'Printing' })).id,
     };
   });
   const hash = await bcrypt.hash('pw', 4);
@@ -182,7 +185,9 @@ describe('made from a Job Sheet', () => {
       [plate.number, 'processed_as'], [die.number, 'processed_as'], [foils.steps[0].number, 'processed_as'], [`PS-${year()}-0004`, 'processed_as'],
     ]);
     const c = await order({ productId: t.product3 }, { processSide: 'both', front: { colors: cmyk }, back: { colors: { k: true }, coatingIds: [t.dripOff] } });
-    const coated = await plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: 'Komori' });
+    // A sheet can't name a machine the plant has not (owner 2026-11-02: Job Sheets are linked to their machine)
+    expect(await refusal(plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: 'Komori' }))).toBe('No machine is called Komori in this plant: add it to the machine master, or leave the machine empty');
+    const coated = await plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: null });
     expect(await one(coated.id, 'coating-plate')).toMatchObject({ kind: 'coating_plate', machine: null, details: { kind: 'coating_plate', plates: 1, colourCode: null, extras: [] } });
     expect(await refusal(make(coated.id, 'die_drawing'))).toBe(`No artwork on ${coated.number} is die cut: it needs no die drawing`);
     expect(await refusal(make(coated.id, 'foils'))).toBe(`No artwork on ${coated.number} has foils`);

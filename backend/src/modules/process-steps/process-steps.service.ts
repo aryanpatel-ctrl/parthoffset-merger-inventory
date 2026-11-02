@@ -248,7 +248,9 @@ export class ProcessStepsService {
   private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[], drawingType?: DrawingType) {
     const id = randomUUID();
     const plate = kind === 'printing_plate' || kind === 'coating_plate';
-    const machine = plate ? await this.machines.byName(ctx, sheet.machineName) : null;
+    // The sheet's machine, when it is still active (an inactive machine stays on old steps, never on a new one)
+    const linked = plate && sheet.machineId ? await this.machines.get(ctx, sheet.machineId) : null;
+    const machine = linked?.status === 1 ? linked : null;
     const details = defaultDetails(kind, rows, { drawingType });
     await this.docs.register(ctx, { id, docType: PS, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'processed_as' } });
     await ctx.tx.insert(processSteps).values({

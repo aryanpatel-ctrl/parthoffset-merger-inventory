@@ -81,6 +81,7 @@ export const jobSheetOf = async (t, m, orders, opts = {}) => {
     jobCardNo: `JC-PAR-${seq}`, category: idOf(m.category), paperType: idOf(m.paperType), paperTypes: [idOf(m.paperType)], artWork: orders.map((o) => idOf(o.artWork)),
     jobPaperSize: '23x36', jobSheetQuantity: String(Math.ceil(production / ups)), quality: 'Art Card', mill: 'ITC',
     printingFrontSide: front(), printingBackSide: back(), frontImage: IMG, extraNotes: 'first notes', artWorkDetails: rows,
+    ...(opts.machineName ? { machineName: opts.machineName } : {}),
   });
   await api.ok.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: 'complete' });
   return api.ok.get(`/job-sheet-preparation/${idOf(sheet)}`);

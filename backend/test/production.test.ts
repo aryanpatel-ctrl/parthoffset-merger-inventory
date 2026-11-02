@@ -29,6 +29,7 @@ import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
+import { MachinesService } from '../src/modules/masters/machines.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
@@ -45,7 +46,7 @@ let owner: Pool;
 let db: DbService;
 let t: {
   tenantId: string; companyId: string; ahd: string; vapi: string; store: string; mode: string; client: string; product: string; product2: string; product3: string;
-  paperType: string; paper: string; board: string; inks: Record<'c' | 'm' | 'y' | 'k' | 'pantone', string>; users: Record<string, { id: string; token: string }>;
+  paperType: string; paper: string; board: string; machine: string; inks: Record<'c' | 'm' | 'y' | 'k' | 'pantone', string>; users: Record<string, { id: string; token: string }>;
 };
 
 const gstin = (first14: string) => first14 + gstinCheckChar(first14);
@@ -73,8 +74,10 @@ const order = async (input: Partial<OrderInput> = {}, sobProcess: Record<string,
   }
   return { order: await app.get(OrdersService).get(ctx, o.id), sob: await app.get(SobService).get(ctx, sob.id), aw };
 });
+/** A sheet at Ahmedabad on its press (a Vapi sheet names no machine: the press stands at Ahmedabad) */
 const sheetInput = (rows: JobSheetInput['rows'], extra: Partial<JobSheetInput> = {}): JobSheetInput => ({
-  plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, jobSize: '20 x 30', machineName: 'Heidelberg CD 102', frontImageUrl: 'https://files.example/front.png', rows, ...extra,
+  plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, jobSize: '20 x 30', machineName: (extra.plantId ?? t.ahd) === t.ahd ? 'Heidelberg CD 102' : null,
+  frontImageUrl: 'https://files.example/front.png', rows, ...extra,
 });
 const plan = (rows: JobSheetInput['rows'], extra: Partial<JobSheetInput> = {}) => inT((ctx) => sheets().create(ctx, sheetInput(rows, extra)));
 /** A complete sheet of one order (its artwork approved) and its Job Card */
@@ -126,6 +129,8 @@ beforeEach(async () => {
       product3: (await products.create(ctx, { name: 'Pantop 10 carton', categoryId: cat.id, clientId: client.id, gsm: 300, rate: 7 })).id,
       paper: (await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 20, lengthIn: 30 } })).id,
       board: (await items.create(ctx, { itemType: 'other', name: 'Corrugated board' })).id,
+      // A press of the main plant (Ahmedabad: the first plant by code)
+      machine: (await app.get(MachinesService).create(ctx, { name: 'Heidelberg CD 102', machineType: 'Printing' })).id,
       inks: { c: await ink('Process Cyan'), m: await ink('Process Magenta'), y: await ink('Process Yellow'), k: await ink('Process Black'), pantone: await ink('Pantone 186 C') },
     };
   });
@@ -250,6 +255,40 @@ describe('Job Sheets', () => {
     expect((await inT((ctx) => sheets().get(ctx, followed.id))).rows[0].productionQty).toBe(16000);
     const kept = await inT((ctx) => cards().get(ctx, card.id));
     expect([kept.sheetQuantity, kept.rows[0].orderQuantity, kept.rows[0].productionQty]).toEqual([4000, 16000, 16000]);
+  });
+});
+
+describe('the machine a sheet is printed on (owner 2026-11-02: Job Sheets linked to their machine)', () => {
+  test('by its name or code (case aside) or id, a machine of the sheet\'s plant and active; the Job Card takes it and may change it; empty takes it off', async () => {
+    const machines = () => app.get(MachinesService);
+    const offVapi = await inT((ctx) => machines().create(ctx, { name: 'Komori LS 40 Vapi', plantId: t.vapi }));
+    const sold = await inT((ctx) => machines().create(ctx, { code: 'OLD-1', name: 'Old Dominant' }));
+    await inT((ctx) => machines().setStatus(ctx, sold.id, 0, 'sold'));
+    const kom = await inT((ctx) => machines().create(ctx, { code: 'KOM-2', name: 'Komori LS 29' }));
+
+    // By name as typed: linked, the master's name kept
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], { machineName: '  heidelberg cd 102 ' });
+    expect([sheet.machineId, sheet.machineName]).toEqual([t.machine, 'Heidelberg CD 102']);
+    // By code, by id; refused: a name no machine has, another plant's machine, an inactive one
+    expect((await inT((ctx) => sheets().update(ctx, sheet.id, { machineName: 'kom-2' }))).machineId).toBe(kom.id);
+    expect(await refusal(inT((ctx) => sheets().update(ctx, sheet.id, { machineName: 'Roland 700' })))).toBe('No machine is called Roland 700 in this plant: add it to the machine master, or leave the machine empty');
+    expect(await refusal(inT((ctx) => sheets().update(ctx, sheet.id, { machineId: offVapi.id })))).toBe('Komori LS 40 Vapi stands in another plant');
+    expect(await refusal(inT((ctx) => sheets().update(ctx, sheet.id, { machineName: 'OLD-1' })))).toBe('No machine is called OLD-1 in this plant: add it to the machine master, or leave the machine empty');
+    expect(await refusal(inT((ctx) => sheets().update(ctx, sheet.id, { machineId: sold.id })))).toBe('Old Dominant is inactive');
+    const back = await inT((ctx) => sheets().update(ctx, sheet.id, { machineId: t.machine, reason: 'the 102 is free' }));
+    expect([back.machineId, back.machineName]).toEqual([t.machine, 'Heidelberg CD 102']);
+    const changes = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update' order by at desc limit 1`, [sheet.id])).rows[0].changes;
+    expect(changes).toEqual([{ field: 'machineId', from: kom.id, to: t.machine }, { field: 'machineName', from: 'Komori LS 29', to: 'Heidelberg CD 102' }]);
+
+    // Its Job Card takes the sheet's machine; the card's own edit may change it, or take it off
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    expect([card.machineId, card.machineName]).toEqual([t.machine, 'Heidelberg CD 102']);
+    expect((await inT((ctx) => cards().update(ctx, card.id, { machineName: 'Komori LS 29' }))).machineId).toBe(kom.id);
+    const off = await inT((ctx) => cards().update(ctx, card.id, { machineName: '' }));
+    expect([off.machineId, off.machineName]).toEqual([null, null]);
   });
 });
 

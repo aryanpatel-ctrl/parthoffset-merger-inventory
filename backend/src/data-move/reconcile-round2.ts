@@ -1,5 +1,6 @@
 import { Doc, num, round, text } from './core';
 import { isDeleted } from './context';
+import { costPerHourOf, minutesOf, speedOf } from '../modules/masters/domain/production-masters';
 import type { Check, CheckCtx } from './reconcile';
 import { deletedDraft } from './steps/inventory';
 import { adjustmentThreshold, AUDIT_MODELS, GATE_STATUS, ISSUE_STATUS, TRANSFER_STATUS } from './steps/receiving-stock';
@@ -147,16 +148,29 @@ export const round2Checks: Check[] = [
     },
   },
   {
-    name: 'machines: extra details; settings: receiving and the adjustment approval threshold',
+    name: 'machines: plant, figures and extra details; settings: receiving and the adjustment approval threshold',
     run: async (c) => {
-      const machines = new Map((await c.q('select id, extra_details from machines')).map((r) => [r.id, r.extra_details ?? {}]));
+      const rows = await c.q('select id, plant_id, speed_per_hour, make_ready_minutes, cost_per_hour, extra_details from machines');
+      const machines = new Map(rows.map((r) => [r.id, r]));
+      // Every machine in the one plant of the move (owner 2026-11-02: the main plant)
+      const plantsUsed = new Set(rows.map((r) => r.plant_id));
+      c.compared();
+      if (plantsUsed.size > 1) c.diff('Machines: one plant', 1, plantsUsed.size);
+      // A figure that reads as a number is in its column (owner 2026-11-02), else kept as typed in the extra details
+      const FIGURES: [string, string, string, (v: string) => number | null][] = [['machineSpeed', 'speed', 'speed_per_hour', speedOf],
+        ['makeReadyTime', 'make-ready time', 'make_ready_minutes', (v) => minutesOf(v, 'The make-ready time')], ['costPerHour', 'cost per hour', 'cost_per_hour', costPerHourOf]];
+      const read = (fn: (v: string) => number | null, v: string) => { try { return fn(v); } catch { return undefined; } };
       for (const x of c.src.all('machines')) {
         const r = machines.get(c.id('machines', x._id));
         if (!r) continue;
         c.compared();
-        for (const [field, label] of [['machineSpeed', 'speed'], ['makeReadyTime', 'make-ready time'], ['costPerHour', 'cost per hour']]) {
+        const extra = (r.extra_details ?? {}) as Record<string, unknown>;
+        for (const [field, label, column, fn] of FIGURES) {
           const v = text(x[field]);
-          if (v && r[label] !== v) c.diff(`Machine ${x.machineName}: ${label} (extra details)`, v, r[label] ?? null);
+          if (!v) continue;
+          const want = read(fn, v);
+          if (want === undefined) { if (extra[label] !== v) c.diff(`Machine ${x.machineName}: ${label} (kept as typed)`, v, extra[label] ?? null); }
+          else if (Number(r[column]) !== want) c.diff(`Machine ${x.machineName}: ${label}`, want, r[column] === null ? null : Number(r[column]));
         }
       }
       const settings = new Map((await c.q('select key, value from settings where company_id is null and plant_id is null')).map((r) => [r.key, r.value]));

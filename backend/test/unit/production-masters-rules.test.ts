@@ -1,7 +1,9 @@
-/** Production masters' rules (no database): supplier roles, machine measures, tool kinds and UPS */
+/** Production masters' rules (no database): supplier roles, machine measures and work-centre figures, tool kinds and UPS */
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
-import { mmOf, plateSizeOf, rolesOf, toolKindOf, upsOf } from '../../src/modules/masters/domain/production-masters';
+import {
+  costPerHourOf, minutesOf, mmOf, plateSizeOf, rolesOf, sheetInchesOf, sheetSizesOf, speedOf, speedUnitOf, toolKindOf, upsOf,
+} from '../../src/modules/masters/domain/production-masters';
 
 const refusal = (work: () => unknown) => {
   try {
@@ -47,5 +49,35 @@ describe('tools', () => {
     expect([upsOf(4), upsOf('6'), upsOf(null), upsOf('')]).toEqual([4, 6, null, null]);
     expect(refusal(() => upsOf(0))).toBe('The UPS is a whole number, more than 0');
     expect(refusal(() => upsOf(2.5))).toBe('The UPS is a whole number, more than 0');
+  });
+});
+
+describe('work-centre figures (owner 2026-11-02): per hour, minutes, rupees, inches; the current form\'s text with its unit', () => {
+  test('speed: a whole number of sheets or pieces an hour, 1 to 1,00,000', () => {
+    expect(['8000', '8,000', '8000 sheets/hr', '8,000 sheets per hour', '8000 sph', ' 12000 pcs/hr ', 20000].map(speedOf)).toEqual([8000, 8000, 8000, 8000, 8000, 12000, 20000]);
+    expect([speedOf(null), speedOf(''), speedOf('  ')]).toEqual([null, null, null]);
+    for (const bad of ['0', 0, '8000.5', 'fast', '8,,000', '-50', '8000 kg/hr']) expect([bad, refusal(() => speedOf(bad))]).toEqual([bad, 'The speed is a whole number of sheets (or pieces) an hour, more than 0']);
+    expect(refusal(() => speedOf(100001))).toBe('The speed is at most 1,00,000 an hour');
+  });
+  test('minutes 0 to a day, rupees an hour 0 or more, both two decimals', () => {
+    expect(['30', '30 min', '45 mins', '12.5 minutes', 0].map((v) => minutesOf(v, 'The make-ready time'))).toEqual([30, 30, 45, 12.5, 0]);
+    expect(refusal(() => minutesOf(1441, 'The make-ready time'))).toBe('The make-ready time is at most 1,440 minutes (a day)');
+    expect(refusal(() => minutesOf('12.345', 'The make-ready time'))).toBe('The make-ready time has at most two decimals');
+    expect(refusal(() => minutesOf('half an hour', 'The change-over time'))).toBe('The change-over time is a number of minutes, 0 or more');
+    expect(['1500', '₹1,500', 'Rs. 1500', 'INR 1500.50', '1500/hr', 0].map(costPerHourOf)).toEqual([1500, 1500, 1500, 1500.5, 1500, 0]);
+    expect(refusal(() => costPerHourOf(-1))).toBe('The cost per hour is a number of rupees, 0 or more');
+  });
+  test('sheet sizes in inches above 0 to 200 (the mm the form shows beside them ignored); the smallest never above the largest', () => {
+    expect(['28', '28 in', '28"', '28.00 (711.20 mm)', 40.5].map((v) => sheetInchesOf(v, 'The largest sheet width'))).toEqual([28, 28, 28, 28, 40.5]);
+    expect(refusal(() => sheetInchesOf(0, 'The largest sheet width'))).toBe('The largest sheet width is a number of inches, more than 0');
+    expect(refusal(() => sheetInchesOf('711 mm', 'The largest sheet width'))).toBe('The largest sheet width is a number of inches, more than 0');
+    expect(sheetSizesOf({ minSheetLengthIn: '14', maxSheetLengthIn: 40, minSheetWidthIn: null, maxSheetWidthIn: '28' }))
+      .toEqual({ minSheetLengthIn: 14, minSheetWidthIn: null, maxSheetLengthIn: 40, maxSheetWidthIn: 28 });
+    expect(refusal(() => sheetSizesOf({ minSheetWidthIn: 30, maxSheetWidthIn: 20 }))).toBe('The smallest sheet width (30 in) is above the largest (20 in)');
+  });
+  test('speed unit: sheets, or pieces for a pasting / folder-gluer machine, unless said', () => {
+    expect([speedUnitOf(undefined, 'Printing Machine'), speedUnitOf(null, 'Pasting'), speedUnitOf(null, 'Pesting Machine'), speedUnitOf('', 'Folder Gluer'), speedUnitOf('sheets', 'Pasting'), speedUnitOf('Pieces', null)])
+      .toEqual(['sheets', 'pieces', 'pieces', 'pieces', 'sheets', 'pieces']);
+    expect(refusal(() => speedUnitOf('boxes', 'Printing'))).toBe('The speed is counted in sheets or pieces');
   });
 });

@@ -4,6 +4,7 @@ import { tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { plants } from './org';
+import { machines } from './production-masters';
 import { orderBatches, ordersReceived, salesOrderBookings } from './sales';
 import type { PrintSide } from './sales';
 
@@ -24,6 +25,8 @@ export const jobSheets = pgTable('job_sheets', {
   paperCut: integer('paper_cut').notNull(),
   // Extra printing sheets for make-ready and spoilage
   wastage: integer('wastage').notNull().default(0),
+  // The machine it is printed on (a work centre of its plant), and its name as it was then
+  machineId: uuid('machine_id'),
   machineName: text('machine_name'),
   frontImageUrl: text('front_image_url').notNull(),
   backImageUrl: text('back_image_url'),
@@ -46,6 +49,7 @@ export const jobSheets = pgTable('job_sheets', {
   foreignKey({ name: 'job_sheets_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'job_sheets_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'job_sheets_paper_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'job_sheets_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
 ]);
 
 /**
@@ -148,6 +152,8 @@ export const jobCards = pgTable('job_cards', {
   paperItemId: uuid('paper_item_id').notNull(),
   paperName: text('paper_name').notNull(),
   jobSize: text('job_size'),
+  // Its sheet's machine (a work centre of its plant), and the name as it was then
+  machineId: uuid('machine_id'),
   machineName: text('machine_name'),
   sheetQuantity: integer('sheet_quantity').notNull(),
   wastage: integer('wastage').notNull(),
@@ -170,6 +176,7 @@ export const jobCards = pgTable('job_cards', {
   foreignKey({ name: 'job_cards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'job_cards_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
   foreignKey({ name: 'job_cards_paper_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'job_cards_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
 ]);
 
 /**

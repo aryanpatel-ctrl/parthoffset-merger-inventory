@@ -12,6 +12,7 @@ import { BOX_STYLES, checkBatches, PROCESS_SIDES, printSideOf } from '../../modu
 import { Doc, dateOf, localDay, refId, text } from '../core';
 import { Move, Step } from '../context';
 import { itemIndex, itemOf } from './items-suppliers';
+import { machinesNamed } from './process-steps';
 import { checked, clientAddressInputs, nameKey, placeName, processOptionByName } from './order-masters';
 
 /**
@@ -136,6 +137,19 @@ const listed = (b: { note: (line: string) => void }, title: string, items: strin
   if (!items.length) return;
   b.note(`${title}: ${items.length}${items.length > max ? ` (the first ${max} listed)` : ''}`);
   items.slice(0, max).forEach((x) => b.note(`  - ${x}`));
+};
+
+/**
+ * The machine a Job Sheet or Job Card names, linked when exactly one machine has that name or identifier (as the
+ * process steps find theirs); the name stays as text either way, and one that matches none (or several) is said
+ */
+const linkedMachine = (m: Move, v: unknown, what: string, notes: string[]): string | null => {
+  const name = text(v);
+  if (!name) return null;
+  const found = machinesNamed(m, name);
+  if (found.length === 1) return m.id('machines', found[0]._id);
+  notes.push(`${what}: "${name}" is ${found.length ? 'the name of several machines' : 'no machine of the Machine master'}`);
+  return null;
 };
 
 const yes = (v: unknown, what: string): boolean => {
@@ -563,7 +577,7 @@ export const jobSheetsStep: Step = {
     const rowRows: Record<string, unknown>[] = [];
     const batchRows: Record<string, unknown>[] = [];
     const closureRows: Record<string, unknown>[] = [];
-    const formula: string[] = []; const batchNotes: string[] = [];
+    const formula: string[] = []; const batchNotes: string[] = []; const unlinked: string[] = [];
     for (const sheet of m.src.all('jobsheetpreparations')) {
       b.read += 1;
       const at = label(m, 'jobsheetpreparations', sheet);
@@ -585,6 +599,8 @@ export const jobSheetsStep: Step = {
       });
       if (!s || typeof paper === 'string' || problems.length || !head) continue;
       const id = m.id('jobsheetpreparations', sheet._id);
+      // Linked to the machine its name is (owner 2026-11-02); the name stays as typed
+      const machineId = linkedMachine(m, head.machineName, at, unlinked);
       const createdBy = m.user(sheet.createdBy, at);
       b.doc({
         id, docType: 'JS', number: flowNumber(m, 'jobsheetpreparations', sheet), status: s.status, createdBy, createdAt: sheet.createdAt ?? null, updatedAt: sheet.updatedAt ?? null,
@@ -592,7 +608,7 @@ export const jobSheetsStep: Step = {
         from: rows.map((r) => ({ id: r.artworkId, relation: 'planned_in' })),
       });
       b.row(jobSheets, {
-        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, paperItemId: paper.id, ...head, revision: 1,
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, paperItemId: paper.id, ...head, machineId, revision: 1,
         completedAt: s.status === 'complete' ? sheet.completedAt ?? null : null, cancelReason: s.cancelReason, createdBy, createdAt: sheet.createdAt ?? m.cfg.goLive, updatedAt: sheet.updatedAt ?? sheet.createdAt ?? m.cfg.goLive,
       });
       b.map('jobsheetpreparations', sheet._id, 'job_sheets', id);
@@ -610,6 +626,7 @@ export const jobSheetsStep: Step = {
     b.rows(jobSheetPendingClosures, closureRows);
     listed(b, 'Job Sheets whose quantity the platform\'s formula (the most any position needs) would give otherwise (the current app\'s figure kept)', formula);
     listed(b, 'Job Sheet row batches', batchNotes);
+    listed(b, 'Job Sheets whose machine name is no machine (kept as typed, not linked: link them on the platform)', unlinked);
     b.note(`${m.src.count('jobsheetpreparations')} Job Sheets (numbered by their Job Card No, the number the current app knows them by), ${rowRows.length} rows, ${batchRows.length} row batches`);
     return b.build();
   },
@@ -689,7 +706,8 @@ export const jobCardsStep: Step = {
       });
       b.row(jobCards, {
         id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, sheetId, sheetRevision: 1, typedNumber: true, paperItemId: paper.id, paperName: paper.name,
-        jobSize: text(card.jobSize) ?? text(card.sheetSize), machineName: text(sheet.machineName), ...fig, process, notes: text(card.extraNotes),
+        // Its sheet's machine, linked as the sheet's is (the sheet's list says the names that are no machine)
+        jobSize: text(card.jobSize) ?? text(card.sheetSize), machineId: linkedMachine(m, text(sheet.machineName), at, []), machineName: text(sheet.machineName), ...fig, process, notes: text(card.extraNotes),
         completedAt: null, cancelReason: s.cancelReason, createdBy, createdAt: card.createdAt ?? m.cfg.goLive, updatedAt: card.updatedAt ?? card.createdAt ?? m.cfg.goLive,
       });
       b.map('jobcardgenerates', card._id, 'job_cards', id);

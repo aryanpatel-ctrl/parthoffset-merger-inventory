@@ -74,7 +74,11 @@ export const run = async (t) => {
   await api.ok.post('/machine', {
     machineIdentifier: 'MCH-PRINT-1', machineName: 'Heidelberg SM 74', machineType: 'Printing', plateType: 'CTP', plateSizeLength: '745', plateSizeWidth: '605', gripper: '10', underDepartment: 'Printing', machineSpeed: '12000',
   });
-  await api.ok.post('/machine', { machineIdentifier: 'MCH-CUT-1', machineName: 'Polar 115', machineType: 'Cutting', underDepartment: 'Post Press' });
+  // Its figures as the form takes them: a speed that is not a number (kept as typed, listed), make-ready, sheet sizes
+  await api.ok.post('/machine', {
+    machineIdentifier: 'MCH-CUT-1', machineName: 'Polar 115', machineType: 'Cutting', underDepartment: 'Post Press', machineSpeed: 'about 40 cuts/min',
+    makeReadyTime: '20', maximumSheetSizeLength: '45', maximumSheetSizeWidth: '45', minimumSheetSizeLength: '10', minimumSheetSizeWidth: '8',
+  });
 
   // A tooling vendor
   const vendor = await api.ok.post('/vendor', {

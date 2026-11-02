@@ -4,17 +4,24 @@ import { tenants } from './core';
 import { documents } from './documents';
 import { suppliers } from './masters';
 import { clients, products } from './order-masters';
+import { plants } from './org';
 
 /**
  * The production masters the process steps use: machines (a printing machine's plate size and gripper go to the
  * plate maker) and reusable tools (offset dies, emboss blocks, foils blocks; SAP: production resources / tools).
- * Tenant-wide (no company or plant), like items and suppliers. Status 1 active, 0 inactive.
+ * Tools are tenant-wide, like items and suppliers; a machine stands in one plant (a work centre). Status 1 active, 0
+ * inactive.
  */
 
-/** Machines (the current app's Machine master: code, name, type, plate type and size, gripper, department) */
+/**
+ * Machines, the work centres (SAP: work centre of a plant; the current app's Machine master: code, name, type, plate
+ * type and size, gripper, department, speed, times, cost and the sheet it takes). One code and one name per tenant
+ */
 export const machines = pgTable('machines', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  // The plant it stands in; the machines of the current app are all in the main plant (owner 2026-11-02)
+  plantId: uuid('plant_id').notNull(),
   code: text('code').notNull(),
   name: text('name').notNull(),
   // Printing / Cutting / Lamination … as the factory names them
@@ -25,8 +32,21 @@ export const machines = pgTable('machines', {
   plateWidthMm: numeric('plate_width_mm', { precision: 10, scale: 2 }),
   gripperMm: numeric('gripper_mm', { precision: 10, scale: 2 }),
   department: text('department'),
-  // The current app's machine fields the platform's master has no column for (speed, operators, make-ready and
-  // change-over times, cost per hour, sheet sizes), kept as they were and shown read-only (lead decision 2026-11-01)
+  // What it runs in an hour, in sheets (a press, a cutter) or pieces (a pasting machine's boxes); the current app's
+  // speed, make-ready and change-over times and cost per hour, as numbers (owner 2026-11-02: per hour, minutes)
+  speedPerHour: integer('speed_per_hour'),
+  speedUnit: text('speed_unit').notNull().default('sheets'),
+  makeReadyMinutes: numeric('make_ready_minutes', { precision: 8, scale: 2 }),
+  changeOverMinutes: numeric('change_over_minutes', { precision: 8, scale: 2 }),
+  costPerHour: numeric('cost_per_hour', { precision: 12, scale: 2 }),
+  // The sheet it takes, smallest and largest, in inches as the paper master keeps sheet sizes (owner 2026-11-02); a
+  // plate maker's plate, a pasting machine's box
+  minSheetLengthIn: numeric('min_sheet_length_in', { precision: 8, scale: 2 }),
+  minSheetWidthIn: numeric('min_sheet_width_in', { precision: 8, scale: 2 }),
+  maxSheetLengthIn: numeric('max_sheet_length_in', { precision: 8, scale: 2 }),
+  maxSheetWidthIn: numeric('max_sheet_width_in', { precision: 8, scale: 2 }),
+  // The current app's machine fields with no column here (operators, user list) and a figure that was not a number
+  // (kept as typed, listed by the data move), shown read-only
   extraDetails: jsonb('extra_details'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
@@ -38,6 +58,13 @@ export const machines = pgTable('machines', {
   uniqueIndex('machines_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
   check('machines_plate_size', sql`(${t.plateLengthMm} is null) = (${t.plateWidthMm} is null) and coalesce(${t.plateLengthMm}, 1) > 0 and coalesce(${t.plateWidthMm}, 1) > 0`),
   check('machines_gripper', sql`${t.gripperMm} is null or ${t.gripperMm} >= 0`),
+  check('machines_speed', sql`(${t.speedPerHour} is null or ${t.speedPerHour} > 0) and ${t.speedUnit} in ('sheets', 'pieces')`),
+  check('machines_minutes', sql`coalesce(${t.makeReadyMinutes}, 0) >= 0 and coalesce(${t.changeOverMinutes}, 0) >= 0`),
+  check('machines_cost', sql`coalesce(${t.costPerHour}, 0) >= 0`),
+  check('machines_sheet_size', sql`coalesce(${t.minSheetLengthIn}, 1) > 0 and coalesce(${t.minSheetWidthIn}, 1) > 0 and coalesce(${t.maxSheetLengthIn}, 1) > 0 and coalesce(${t.maxSheetWidthIn}, 1) > 0
+    and coalesce(${t.minSheetLengthIn} <= ${t.maxSheetLengthIn}, true) and coalesce(${t.minSheetWidthIn} <= ${t.maxSheetWidthIn}, true)`),
+  index('machines_plant').on(t.tenantId, t.plantId),
+  foreignKey({ name: 'machines_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);
 
 /**

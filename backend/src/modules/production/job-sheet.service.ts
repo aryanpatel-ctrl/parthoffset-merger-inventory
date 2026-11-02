@@ -14,6 +14,7 @@ import { Ctx } from '../../db/db.service';
 import { documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
+import { MachinesService } from '../masters/machines.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
@@ -30,6 +31,8 @@ export interface JobSheetInput {
   jobSize?: string | null;
   paperCut?: number;
   wastage?: number;
+  /** The machine it is printed on, by id or by its name or code (an active machine of the sheet's plant) */
+  machineId?: string | null;
   machineName?: string | null;
   frontImageUrl?: string;
   backImageUrl?: string | null;
@@ -38,7 +41,7 @@ export interface JobSheetInput {
   reason?: string;
 }
 
-const HEAD_FIELDS = ['paperItemId', 'jobSize', 'paperCut', 'wastage', 'machineName', 'frontImageUrl', 'backImageUrl', 'notes'] as const;
+const HEAD_FIELDS = ['paperItemId', 'jobSize', 'paperCut', 'wastage', 'machineId', 'machineName', 'frontImageUrl', 'backImageUrl', 'notes'] as const;
 const URL = /^https?:\/\/\S+$/i;
 const UPS_MAX = 99999;
 
@@ -80,6 +83,7 @@ export class JobSheetService {
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly items: ItemsService,
+    private readonly machines: MachinesService,
     private readonly orders: OrdersService,
     private readonly sobs: SobService,
     private readonly hooks: JobSheetHooks,
@@ -208,7 +212,6 @@ export class JobSheetService {
       jobSize: optionalText(pick('jobSize', before?.jobSize ?? null), 'Job size', 50),
       paperCut: positiveWhole(pick('paperCut', before?.paperCut), 'The paper cut (printing sheets from one paper sheet)', 100),
       wastage: wholeOrZero(pick('wastage', before?.wastage ?? 0), 'The wastage (sheets)', 1_000_000),
-      machineName: optionalText(pick('machineName', before?.machineName ?? null), 'Machine name', 100),
       frontImageUrl: imageUrl(pick('frontImageUrl', before?.frontImageUrl), 'The front image', true) as string,
       backImageUrl: imageUrl(pick('backImageUrl', before?.backImageUrl ?? null), 'The back image', false),
       notes: optionalText(pick('notes', before?.notes ?? null), 'Notes', 2000),
@@ -219,7 +222,7 @@ export class JobSheetService {
   async create(ctx: Ctx, input: JobSheetInput) {
     const plant = await this.plant(ctx, input.plantId);
     const paper = await this.paper(ctx, input.paperItemId, true);
-    const head = this.head(input);
+    const head = { ...this.head(input), ...(await this.machines.forDocument(ctx, plant.id, input)) };
     const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id });
@@ -245,7 +248,7 @@ export class JobSheetService {
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A Job Sheet\'s plant can\'t change: cancel it and make a new one', 422);
     const paperItemId = input.paperItemId === undefined ? before.paperItemId : input.paperItemId;
     await this.paper(ctx, paperItemId, paperItemId !== before.paperItemId);
-    const head = { paperItemId: paperItemId as string, ...this.head(input, before) };
+    const head = { paperItemId: paperItemId as string, ...this.head(input, before), ...(await this.machines.forDocument(ctx, before.plantId, input, before)) };
     const changes = diff(before, { ...before, ...head }, [...HEAD_FIELDS]);
     let rows: RowValue[] | null = null;
     if (input.rows !== undefined) {
@@ -509,7 +512,7 @@ export class JobSheetService {
     const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const rows = await ctx.tx.select({
       id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
-      paperCut: jobSheets.paperCut, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${jobSheets.id})`,
+      paperCut: jobSheets.paperCut, machineId: jobSheets.machineId, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${jobSheets.id})`,
       createdAt: jobSheets.createdAt, createdOn: localDayOf(jobSheets.createdAt, jobSheets.companyId), plantId: jobSheets.plantId,
       // The Job Sheet report's columns: its ArtWorks and SOBs, how many ArtWorks are approved of all, a Job Card made (not cancelled)
       artworkNumbers: sql<string[]>`array(select ad.number from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${jobSheets.id} order by r.line_no)`,

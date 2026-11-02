@@ -94,8 +94,10 @@ export const run = async (t) => {
   // Orders A and B through their Job Cards (one Job Sheet each)
   const a = await orderToArtWork(t, m, { quantity: 10000 });
   const b = await orderToArtWork(t, m, { quantity: 8000 });
-  const sheet1 = await jobSheetOf(t, m, [a], { quantity: 10000 });
-  const sheet2 = await jobSheetOf(t, m, [b], { quantity: 8000 });
+  // Their machines as typed (owner 2026-11-02: linked by name or code): the Komori by its code; a press no machine is
+  // (kept as typed, not linked, and listed)
+  const sheet1 = await jobSheetOf(t, m, [a], { quantity: 10000, machineName: 'komori-1' });
+  const sheet2 = await jobSheetOf(t, m, [b], { quantity: 8000, machineName: 'Roland 700' });
   await jobCardOf(t, sheet1);
   await jobCardOf(t, sheet2);
 

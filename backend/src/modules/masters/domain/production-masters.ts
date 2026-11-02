@@ -57,6 +57,94 @@ export const plateSizeOf = (length: unknown, width: unknown) => {
   return { plateLengthMm: l, plateWidthMm: w };
 };
 
+/**
+ * A machine's work-centre figures (owner 2026-11-02: speed per hour, minutes, rupees per hour, sheet sizes in inches).
+ * The current app's form kept them as text, so a figure is a number or the text people typed with its unit
+ * ("8,000 sheets/hr", "30 min", "₹1,500", '28"', "28.00 (711.20 mm)"); anything else is refused (the data move keeps
+ * it as typed instead)
+ */
+export const SPEED_UNITS = ['sheets', 'pieces'] as const;
+export type SpeedUnit = (typeof SPEED_UNITS)[number];
+
+const figureIn = (value: unknown, prefix: string, suffix: string): number => {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return Number.NaN;
+  const m = new RegExp(`^\\s*(?:${prefix})?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)\\s*(?:${suffix})?\\s*$`, 'i').exec(value);
+  return m && !/,,|,$/.test(m[1]) ? Number(m[1].replace(/,/g, '')) : Number.NaN;
+};
+const blank = (value: unknown) => value === null || value === undefined || (typeof value === 'string' && !value.trim());
+const twoDecimals = (n: number) => Math.round(n * 100) === n * 100;
+const PER_HOUR = '(?:/|per)\\s*(?:hr|hour|h)';
+
+/** Sheets or pieces an hour: a whole number from 1 to 1,00,000 */
+export const speedOf = (value: unknown): number | null => {
+  if (blank(value)) return null;
+  const n = figureIn(value, '', `(?:sheets?|pcs|pieces?|boxes?|nos)?\\s*(?:${PER_HOUR})?|sph|pph`);
+  if (!(Number.isInteger(n) && n > 0)) throw new DomainError('The speed is a whole number of sheets (or pieces) an hour, more than 0', 422);
+  if (n > 100000) throw new DomainError('The speed is at most 1,00,000 an hour', 422);
+  return n;
+};
+
+/** Minutes, 0 to 1,440 (a day), two decimals */
+export const minutesOf = (value: unknown, what: string): number | null => {
+  if (blank(value)) return null;
+  const n = figureIn(value, '', 'm|min|mins|minutes?');
+  if (!(Number.isFinite(n) && n >= 0)) throw new DomainError(`${what} is a number of minutes, 0 or more`, 422);
+  if (n > 1440) throw new DomainError(`${what} is at most 1,440 minutes (a day)`, 422);
+  if (!twoDecimals(n)) throw new DomainError(`${what} has at most two decimals`, 422);
+  return n;
+};
+
+/** Rupees an hour, 0 or more, two decimals */
+export const costPerHourOf = (value: unknown): number | null => {
+  if (blank(value)) return null;
+  const n = figureIn(value, '₹|rs\\.?|inr', PER_HOUR);
+  if (!(Number.isFinite(n) && n >= 0)) throw new DomainError('The cost per hour is a number of rupees, 0 or more', 422);
+  if (n > 999999999) throw new DomainError('The cost per hour is at most ₹99,99,99,999', 422);
+  if (!twoDecimals(n)) throw new DomainError('The cost per hour has at most two decimals', 422);
+  return n;
+};
+
+/** A sheet length or width in inches: more than 0, at most 200 (as the paper master), two decimals */
+export const sheetInchesOf = (value: unknown, what: string): number | null => {
+  if (blank(value)) return null;
+  // The current form shows the mm next to the inches: "28.00 (711.20 mm)"
+  const text = typeof value === 'string' ? value.split('(')[0] : value;
+  const n = figureIn(text, '', '"|in|inch|inches');
+  if (!(Number.isFinite(n) && n > 0)) throw new DomainError(`${what} is a number of inches, more than 0`, 422);
+  if (n > 200) throw new DomainError(`${what} is at most 200 inches`, 422);
+  if (!twoDecimals(n)) throw new DomainError(`${what} has at most two decimals`, 422);
+  return n;
+};
+
+/** The smallest and largest sheet a machine takes; the smallest is never above the largest */
+export const sheetSizesOf = (v: { minSheetLengthIn?: unknown; minSheetWidthIn?: unknown; maxSheetLengthIn?: unknown; maxSheetWidthIn?: unknown }) => {
+  const out = {
+    minSheetLengthIn: sheetInchesOf(v.minSheetLengthIn, 'The smallest sheet length'),
+    minSheetWidthIn: sheetInchesOf(v.minSheetWidthIn, 'The smallest sheet width'),
+    maxSheetLengthIn: sheetInchesOf(v.maxSheetLengthIn, 'The largest sheet length'),
+    maxSheetWidthIn: sheetInchesOf(v.maxSheetWidthIn, 'The largest sheet width'),
+  };
+  if (out.minSheetLengthIn !== null && out.maxSheetLengthIn !== null && out.minSheetLengthIn > out.maxSheetLengthIn) {
+    throw new DomainError(`The smallest sheet length (${out.minSheetLengthIn} in) is above the largest (${out.maxSheetLengthIn} in)`, 422);
+  }
+  if (out.minSheetWidthIn !== null && out.maxSheetWidthIn !== null && out.minSheetWidthIn > out.maxSheetWidthIn) {
+    throw new DomainError(`The smallest sheet width (${out.minSheetWidthIn} in) is above the largest (${out.maxSheetWidthIn} in)`, 422);
+  }
+  return out;
+};
+
+/** Sheets or pieces: as given, else by its type (a pasting / folder-gluer machine runs boxes, so pieces) */
+export const speedUnitOf = (value: unknown, machineType: string | null | undefined): SpeedUnit => {
+  if (!blank(value)) {
+    const v = String(value).trim().toLowerCase();
+    if (!(SPEED_UNITS as readonly string[]).includes(v)) throw new DomainError(`The speed is counted in ${SPEED_UNITS.join(' or ')}`, 422);
+    return v as SpeedUnit;
+  }
+  // The current form's type is "Pesting Machine" (its spelling); "pasting", folder-gluers too
+  return /past|pest|fold|glu/i.test(machineType ?? '') ? 'pieces' : 'sheets';
+};
+
 /** A tool's UPS: a whole number from 1 (the current app: "Total Ups must be a positive whole number"), or none */
 export const upsOf = (value: unknown, what = 'The UPS'): number | null => {
   if (value === null || value === undefined || value === '') return null;

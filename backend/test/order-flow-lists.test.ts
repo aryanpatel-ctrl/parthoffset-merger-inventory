@@ -80,7 +80,9 @@ const order = async (input: Partial<OrderInput> = {}, sob: SobInput = {}, upTo: 
   return { order: await app.get(OrdersService).get(ctx, o.id), sobId: made.sob.id, sobNumber: made.sob.number as string, aw: aw?.id as string, awNumber: aw?.label as string };
 });
 const plan = (rows: JobSheetInput['rows'], extra: Partial<JobSheetInput> = {}) => inT((ctx) => app.get(JobSheetService).create(ctx, {
-  plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, jobSize: '20 x 30', machineName: 'heidelberg cd 102', frontImageUrl: 'https://files.example/front.png', rows, ...extra,
+  // Its press named as typed (case aside); a Vapi sheet names none (the press stands at Ahmedabad, the main plant)
+  plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, jobSize: '20 x 30', machineName: (extra.plantId ?? t.ahd) === t.ahd ? 'heidelberg cd 102' : null,
+  frontImageUrl: 'https://files.example/front.png', rows, ...extra,
 }));
 const stepOf = async (sheetId: string, kind: string) => (await inT((ctx) => steps().makeFromSheet(ctx, { jobSheetId: sheetId, kind }))).steps;
 const numbers = async (path: string, name = 'sales') => {

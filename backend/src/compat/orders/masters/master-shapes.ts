@@ -344,6 +344,13 @@ export const mmOfInches = (inches: unknown): number | null => {
   return Math.round(n * MM_PER_INCH * 100) / 100;
 };
 
+/** A figure as the current form shows it: the number, else the text kept in the extra details (not a number), else empty */
+const figure = (m: Row, value: unknown, kept: string) => {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  const extra = (m.extraDetails ?? {}) as Row;
+  return str(extra[kept]);
+};
+
 export const oldMachine = (m: Row) => ({
   id: m.id,
   machineIdentifier: m.code,
@@ -354,14 +361,32 @@ export const oldMachine = (m: Row) => ({
   plateSizeLength: inchesOf(m.plateLengthMm),
   plateSizeWidth: inchesOf(m.plateWidthMm),
   gripper: inchesOf(m.gripperMm),
+  // The work-centre figures (per hour, minutes, rupees, inches: owner 2026-11-02) in the current form's fields
+  machineSpeed: figure(m, m.speedPerHour, 'speed'),
+  makeReadyTime: figure(m, m.makeReadyMinutes, 'make-ready time'),
+  jobChangeOverTime: figure(m, m.changeOverMinutes, 'job change-over time'),
+  costPerHour: figure(m, m.costPerHour, 'cost per hour'),
+  maximumSheetSizeLength: figure(m, m.maxSheetLengthIn, 'maximum sheet length'),
+  maximumSheetSizeWidth: figure(m, m.maxSheetWidthIn, 'maximum sheet width'),
+  minimumSheetSizeLength: figure(m, m.minSheetLengthIn, 'minimum sheet length'),
+  minimumSheetSizeWidth: figure(m, m.minSheetWidthIn, 'minimum sheet width'),
+  // The operators the platform keeps no column for (read-only, as moved)
+  machineOperator: figure(m, null, 'operator'),
+  assistantOperator: figure(m, null, 'assistant operator'),
+  userList: figure(m, null, 'user'),
   status: m.status,
   ...dates(m),
 });
 
+/** The current form's work-centre fields and the platform's (the platform reads the numbers and the text with a unit) */
+const MACHINE_FIGURES: [string, string][] = [['machineSpeed', 'speedPerHour'], ['makeReadyTime', 'makeReadyMinutes'], ['jobChangeOverTime', 'changeOverMinutes'],
+  ['costPerHour', 'costPerHour'], ['maximumSheetSizeLength', 'maxSheetLengthIn'], ['maximumSheetSizeWidth', 'maxSheetWidthIn'],
+  ['minimumSheetSizeLength', 'minSheetLengthIn'], ['minimumSheetSizeWidth', 'minSheetWidthIn']];
+
 /**
- * The platform's machine fields from the current body (sent fields only). The current form's other fields (speed,
- * operators, user list, make-ready and change-over times, cost per hour, sheet sizes) have no place on the platform
- * and are not kept (docs/compat-routes.md: a question for the owner)
+ * The platform's machine fields from the current body (sent fields only): the speed, times, cost per hour and sheet
+ * sizes too (owner 2026-11-02). The operators and user list have no place on the platform yet (the shop-floor people
+ * list comes with manufacturing) and are not kept
  */
 export const machineInput = (body: Row) => {
   const out: Row = {};
@@ -373,6 +398,7 @@ export const machineInput = (body: Row) => {
   if (has(body, 'plateSizeLength')) out.plateLengthMm = mmOfInches(body.plateSizeLength);
   if (has(body, 'plateSizeWidth')) out.plateWidthMm = mmOfInches(body.plateSizeWidth);
   if (has(body, 'gripper')) out.gripperMm = mmOfInches(body.gripper);
+  for (const [old, now] of MACHINE_FIGURES) if (has(body, old)) out[now] = str(body[old]).trim() || null;
   return out;
 };
 

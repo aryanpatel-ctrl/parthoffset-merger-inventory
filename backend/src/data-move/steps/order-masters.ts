@@ -6,7 +6,7 @@ import { handCode } from '../../modules/masters/domain/fields';
 import { masterName, optionalText } from '../../common/fields';
 import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails, isIndia } from '../../modules/masters/domain/parties';
 import { checkEmail, checkPhone } from '../../common/fields';
-import { mmOf, plateSizeOf, TOOL_KINDS, ToolKind, upsOf } from '../../modules/masters/domain/production-masters';
+import { costPerHourOf, minutesOf, mmOf, plateSizeOf, sheetSizesOf, speedOf, speedUnitOf, TOOL_KINDS, ToolKind, upsOf } from '../../modules/masters/domain/production-masters';
 import { checkGsm, checkRate, parseSize } from '../../modules/masters/domain/products';
 import { Doc, localDay, refId, text } from '../core';
 import { Move, Step } from '../context';
@@ -410,9 +410,47 @@ export const toolTarget = (m: Move, t: Doc): { productId: string | null; artwork
 };
 
 /** The machine fields the platform's machine master has no column for (kept in its extra details, read-only) */
-const MACHINE_NOT_KEPT: [string, string][] = [['machineSpeed', 'speed'], ['machineOperator', 'operator'], ['assistantOperator', 'assistant operator'], ['userList', 'user'],
-  ['makeReadyTime', 'make-ready time'], ['jobChangeOverTime', 'job change-over time'], ['costPerHour', 'cost per hour'], ['maximumSheetSizeLength', 'maximum sheet length'],
-  ['maximumSheetSizeWidth', 'maximum sheet width'], ['minimumSheetSizeLength', 'minimum sheet length'], ['minimumSheetSizeWidth', 'minimum sheet width']];
+const MACHINE_NOT_KEPT: [string, string][] = [['machineOperator', 'operator'], ['assistantOperator', 'assistant operator'], ['userList', 'user']];
+/** The current app's sheet sizes (inches) and their label in the extra details */
+const MACHINE_SIZES: [string, string, 'minSheetLengthIn' | 'minSheetWidthIn' | 'maxSheetLengthIn' | 'maxSheetWidthIn'][] = [
+  ['minimumSheetSizeLength', 'minimum sheet length', 'minSheetLengthIn'], ['minimumSheetSizeWidth', 'minimum sheet width', 'minSheetWidthIn'],
+  ['maximumSheetSizeLength', 'maximum sheet length', 'maxSheetLengthIn'], ['maximumSheetSizeWidth', 'maximum sheet width', 'maxSheetWidthIn']];
+
+/**
+ * A machine's work-centre figures from the current app's text (owner 2026-11-02: speed per hour, minutes, rupees per
+ * hour, inches): each that reads as a number goes to its column; one that does not stays in the extra details as
+ * typed, and is listed. The sheet sizes go together (the smallest never above the largest)
+ */
+const machineFigures = (x: Doc) => {
+  const figures: Record<string, number | null> = {};
+  const kept: Record<string, string> = {};
+  const notNumbers: string[] = [];
+  const one = (field: string, label: string, column: string, read: (v: string) => number | null) => {
+    const v = text(refId(x[field]));
+    if (!v) { figures[column] = null; return; }
+    try { figures[column] = read(v); } catch { figures[column] = null; kept[label] = v; notNumbers.push(`${label} "${v}"`); }
+  };
+  one('machineSpeed', 'speed', 'speedPerHour', speedOf);
+  one('makeReadyTime', 'make-ready time', 'makeReadyMinutes', (v) => minutesOf(v, 'The make-ready time'));
+  one('jobChangeOverTime', 'job change-over time', 'changeOverMinutes', (v) => minutesOf(v, 'The job change-over time'));
+  one('costPerHour', 'cost per hour', 'costPerHour', costPerHourOf);
+  const sizes = Object.fromEntries(MACHINE_SIZES.map(([f, , column]) => [column, text(refId(x[f]))]));
+  try {
+    Object.assign(figures, sheetSizesOf(sizes));
+  } catch {
+    for (const [f, label, column] of MACHINE_SIZES) {
+      figures[column] = null;
+      const v = text(refId(x[f]));
+      if (v) { kept[label] = v; notNumbers.push(`${label} "${v}"`); }
+    }
+  }
+  const asText = (v: number | null | undefined) => (v === null || v === undefined ? null : String(v));
+  return {
+    speedPerHour: figures.speedPerHour ?? null, makeReadyMinutes: asText(figures.makeReadyMinutes), changeOverMinutes: asText(figures.changeOverMinutes),
+    costPerHour: asText(figures.costPerHour), minSheetLengthIn: asText(figures.minSheetLengthIn), minSheetWidthIn: asText(figures.minSheetWidthIn),
+    maxSheetLengthIn: asText(figures.maxSheetLengthIn), maxSheetWidthIn: asText(figures.maxSheetWidthIn), kept, notNumbers,
+  };
+};
 
 /** Machines and tools (offset dies, emboss blocks, foils blocks) */
 export const productionMastersStep: Step = {
@@ -423,6 +461,7 @@ export const productionMastersStep: Step = {
     const codes = unique(m, 'machines.unique', 'the machine code');
     const names = unique(m, 'machines.unique', 'the machine name');
     let machineCount = 0;
+    const notNumbers: string[] = [];
     for (const x of m.src.all('machines')) {
       b.read += 1;
       const at = `Machine ${x.machineIdentifier ?? ''} ${x.machineName ?? ''} (${x._id})`;
@@ -434,14 +473,20 @@ export const productionMastersStep: Step = {
       if (!code || !name || !plate || gripper === undefined || status === null || !codes(code, at) || !names(nameKey(name), at)) continue;
       const id = m.id('machines', x._id);
       const st = stamp(m, x, at);
+      const { kept: keptFigures, notNumbers: wrong, ...figures } = machineFigures(x);
+      if (wrong.length) notNumbers.push(`${at}: ${wrong.join(', ')}`);
+      // The fields the platform's master has no column for, and a figure that was not a number, as they were (lead
+      // decision 2026-11-01: nothing is lost)
+      const extraDetails = { ...Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])), ...keptFigures };
       b.row(machines, {
-        id, tenantId: m.tenantId, code, name, machineType: text(x.machineType), plateType: text(x.plateType),
+        // Every machine of the current app in the main plant, the plant of the move (owner 2026-11-02)
+        id, tenantId: m.tenantId, plantId: m.plantId, code, name, machineType: text(x.machineType), plateType: text(x.plateType),
         plateLengthMm: plate.plateLengthMm === null ? null : String(plate.plateLengthMm), plateWidthMm: plate.plateWidthMm === null ? null : String(plate.plateWidthMm),
         gripperMm: gripper === null ? null : String(gripper), department: text(x.underDepartment), status, ...st,
-        // The fields the platform's master has no column for, as they were (lead decision 2026-11-01: nothing is lost)
-        extraDetails: Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])),
+        ...figures, speedUnit: speedUnitOf(undefined, text(x.machineType)),
+        extraDetails: Object.keys(extraDetails).length ? extraDetails : null,
       });
-      const kept = MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => `${label} ${String(refId(x[f]))}`);
+      const kept = Object.entries(extraDetails).map(([label, v]) => `${label} ${v}`);
       b.map('machines', x._id, 'machines', id);
       b.movedRecord('MACHINE', id, { collection: 'machines', id: String(x._id) }, st.createdBy, x.createdAt ?? null,
         [deletedNote(x), kept.length ? `kept in its extra details: ${kept.join(', ')}` : undefined].filter(Boolean).join('; ') || undefined);
@@ -478,6 +523,10 @@ export const productionMastersStep: Step = {
       }
     }
     b.note(`${machineCount} machines, ${toolCount} tools (product and design number from the Job Card No each was made for)`);
+    if (notNumbers.length) {
+      b.note(`Machines with a figure that is not a number, kept as typed in the extra details (fill in the number on the platform): ${notNumbers.length}${notNumbers.length > 20 ? ' (the first 20 listed)' : ''}`);
+      for (const line of notNumbers.slice(0, 20)) b.note(`  ${line}`);
+    }
     return b.build();
   },
 };

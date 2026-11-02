@@ -105,6 +105,24 @@ describe('masters, as the current screens keep them', () => {
     expect((await ok(api().get('/lamination/dropdown'))).map((l: { name: string }) => l.name)).toEqual(['Gloss Thermal']);
   });
 
+  test('the Machine master keeps the speed, times, cost per hour and sheet sizes (owner 2026-11-02); a figure kept as typed shows as it was', async () => {
+    const made = await ok(api().post('/machine', {
+      machineIdentifier: 'HD-102', machineName: 'Heidelberg CD 102', machineType: 'Printing', plateType: 'CTP', plateSizeLength: '31.10', plateSizeWidth: '40.55', gripper: '0.39',
+      machineSpeed: '8000', makeReadyTime: '30', jobChangeOverTime: '15', costPerHour: '1500', maximumSheetSizeLength: '40', maximumSheetSizeWidth: '28',
+      minimumSheetSizeLength: '14', minimumSheetSizeWidth: '10', machineOperator: 'Ramesh', assistantOperator: 'Suresh', userList: 'Ramesh',
+    }), 201);
+    expect(made).toMatchObject({
+      machineIdentifier: 'HD-102', machineSpeed: '8000', makeReadyTime: '30', jobChangeOverTime: '15', costPerHour: '1500', maximumSheetSizeLength: '40', maximumSheetSizeWidth: '28',
+      minimumSheetSizeLength: '14', minimumSheetSizeWidth: '10',
+    });
+    expect(await ok(api().put(`/machine/${made._id}`, { machineSpeed: '9,000 sheets/hr' }))).toMatchObject({ machineSpeed: '9000' });
+    const refused = await api().post('/machine', { machineIdentifier: 'X-1', machineName: 'X', machineSpeed: 'fast' });
+    expect(refused.body.message).toBe('The speed is a whole number of sheets (or pieces) an hour, more than 0');
+    // Moved from the current app with a figure that was not a number: shown as it was kept
+    await owner.query(`update machines set speed_per_hour = null, extra_details = '{"speed": "8000 approx", "operator": "Ramesh"}' where code = 'HD-102'`);
+    expect(await ok(api().get(`/machine/${made._id}`))).toMatchObject({ machineSpeed: '8000 approx', machineOperator: 'Ramesh' });
+  });
+
   test('the list Cancel deactivates, with its reason or the screens\' default one; the GST portal is refused in words', async () => {
     const mode = await ok(api().post('/order-mode', { name: 'Courier Service' }), 201);
     // No reason sent (the current screens send none): deactivated, the change document saying where

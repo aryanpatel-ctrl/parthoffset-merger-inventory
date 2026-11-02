@@ -2,7 +2,8 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { Principal } from '../../core/authz/authz';
 import type { Ctx, DbService, Tx } from '../../db/db.service';
-import { companies, items, plants, storageLocations, suppliers, users } from '../../db/schema';
+import { mainPlant } from '../../core/org/main-plant';
+import { items, storageLocations, suppliers, users } from '../../db/schema';
 import { readFor } from '../../common/read-only';
 import { CompatError } from '../compat-http';
 import { legacyId, platformId } from '../compat-ids';
@@ -58,10 +59,7 @@ export interface DefaultOrg { companyId: string; plantId: string; storeId: strin
  * that plant's first active storage location of kind store (by code)
  */
 export const defaultOrg = async (ctx: Ctx): Promise<DefaultOrg> => {
-  const [p] = await ctx.tx.select({ plantId: plants.id, companyId: plants.companyId }).from(plants)
-    .innerJoin(companies, eq(companies.id, plants.companyId))
-    .where(and(eq(plants.status, 1), eq(companies.status, 1)))
-    .orderBy(asc(companies.code), asc(plants.code)).limit(1);
+  const p = await mainPlant(ctx);
   if (!p) throw new CompatError(400, 'No plant is set up yet');
   const [s] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
     .where(and(eq(storageLocations.plantId, p.plantId), eq(storageLocations.status, 1), eq(storageLocations.kind, 'store')))

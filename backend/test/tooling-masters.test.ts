@@ -8,6 +8,7 @@ import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { OrgService } from '../src/core/org/org.service';
 import { DbService } from '../src/db/db.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
@@ -23,6 +24,8 @@ let tokens: Record<string, string>;
 let product: string;
 let client: string;
 let otherClient: string;
+let ahd: string;
+let vapi: string;
 
 const as = (name: string) => {
   const auth = { Authorization: `Bearer ${tokens[name]}` };
@@ -57,14 +60,19 @@ beforeEach(async () => {
     await owner.query('insert into user_roles (tenant_id, user_id, role_id) values ($1, $2, $3)', [tenantId, id, roleId]);
     tokens[name] = (await http().post('/admin/auth/login').send({ userName: name, password: 'pw', company: 'acme' })).body.accessToken;
   }
-  ({ product, client, otherClient } = await app.get(DbService).inContext({ tenantId }, async (ctx) => {
+  ({ product, client, otherClient, ahd, vapi } = await app.get(DbService).inContext({ tenantId }, async (ctx) => {
+    // Two plants: Ahmedabad is the main one (the first by code), where a machine goes when none is said
+    const org = app.get(OrgService);
+    const co = await org.createCompany(ctx, { code: 'PO', name: 'Parth Offset' });
+    const plantA = await org.createPlant(ctx, { companyId: co.id, code: 'AHD', name: 'Ahmedabad' });
+    const plantV = await org.createPlant(ctx, { companyId: co.id, code: 'VAPI', name: 'Vapi' });
     const pt = await app.get(PaperTypesService).create(ctx, { name: 'Art Card' });
     const cat = await app.get(CategoriesService).create(ctx, { name: 'Box', paperTypeIds: [pt.id] });
     const office = { kind: 'office', address: '17 B Mahal Industrial Estate', state: 'Maharashtra', city: 'Mumbai', district: 'Mumbai', pincode: '400093' };
     const c = await app.get(ClientsService).create(ctx, { name: 'Sun Pharma Ltd', gstin: '27AAPFU0939F1ZV', addresses: [office] });
     const other = await app.get(ClientsService).create(ctx, { name: 'Cipla Ltd', gstRegistrationType: 'unregistered', addresses: [office] });
     const p = await app.get(ProductsService).create(ctx, { name: 'Pantop 40 carton', categoryId: cat.id, clientId: c.id, gsm: 300, rate: 12.5 });
-    return { product: p.id, client: c.id, otherClient: other.id };
+    return { product: p.id, client: c.id, otherClient: other.id, ahd: plantA.id, vapi: plantV.id };
   }));
 });
 
@@ -108,6 +116,42 @@ describe('machines', () => {
     expect((await as('planner').get('/machines?status=all&q=heidel')).body.data.data.map((m: { code: string }) => m.code)).toEqual(['MCH001']);
     expect((await as('buyer').post('/machines', { name: 'Y' })).status).toBe(403);
     expect((await as('buyer').get('/machines')).status).toBe(403);
+  });
+
+  test('work centres (owner 2026-11-02): in a plant (the main one unless said, never moved), speed per hour, minutes, rupees per hour, sheet sizes in inches', async () => {
+    const press = (await as('planner').post('/machines', {
+      name: 'Heidelberg CD 102', machineType: 'Printing', speedPerHour: '8,000 sheets/hr', makeReadyMinutes: '30 min', changeOverMinutes: 12.5, costPerHour: '₹1,500',
+      minSheetLengthIn: '14"', minSheetWidthIn: 10, maxSheetLengthIn: '40 in', maxSheetWidthIn: '28.00 (711.20 mm)',
+    })).body.data;
+    expect(press).toMatchObject({
+      plantId: ahd, speedPerHour: 8000, speedUnit: 'sheets', makeReadyMinutes: 30, changeOverMinutes: 12.5, costPerHour: 1500,
+      minSheetLengthIn: 14, minSheetWidthIn: 10, maxSheetLengthIn: 40, maxSheetWidthIn: 28,
+    });
+    // A pasting machine runs boxes: pieces an hour, unless said
+    const gluer = (await as('planner').post('/machines', { name: 'Bobst Folder Gluer', machineType: 'Pasting', plantId: vapi, speedPerHour: 20000 })).body.data;
+    expect([gluer.plantId, gluer.speedUnit]).toEqual([vapi, 'pieces']);
+    expect((await as('planner').post('/machines', { name: 'Cutter 1', machineType: 'Pasting', speedUnit: 'sheets' })).body.data.speedUnit).toBe('sheets');
+    // Refused: a speed that is no whole number above 0, more than a day of minutes, the smallest sheet above the largest
+    const refused = async (body: Record<string, unknown>) => (await as('planner').post('/machines', { name: 'Refused', ...body })).body.message;
+    expect(await refused({ speedPerHour: 0 })).toBe('The speed is a whole number of sheets (or pieces) an hour, more than 0');
+    expect(await refused({ speedPerHour: 'fast' })).toBe('The speed is a whole number of sheets (or pieces) an hour, more than 0');
+    expect(await refused({ makeReadyMinutes: 2000 })).toBe('The make-ready time is at most 1,440 minutes (a day)');
+    expect(await refused({ costPerHour: -5 })).toBe('The cost per hour is a number of rupees, 0 or more');
+    expect(await refused({ minSheetLengthIn: 30, maxSheetLengthIn: 28 })).toBe('The smallest sheet length (30 in) is above the largest (28 in)');
+    expect(await refused({ maxSheetWidthIn: 250 })).toBe('The largest sheet width is at most 200 inches');
+    expect(await refused({ speedUnit: 'boxes' })).toBe('The speed is counted in sheets or pieces');
+    expect(await refused({ plantId: '00000000-0000-4000-8000-000000000000' })).toBe('Plant not found (or not active)');
+    // Edited: the figure and its change document; its plant never changes
+    expect((await as('planner').patch(`/machines/${press.id}`, { speedPerHour: 9000, reason: 'after the service' })).body.data.speedPerHour).toBe(9000);
+    expect((await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [press.id])).rows[0].changes).toEqual([{ field: 'speedPerHour', from: 8000, to: 9000 }]);
+    expect((await as('planner').patch(`/machines/${press.id}`, { plantId: vapi })).body.message).toBe('A machine\'s plant can\'t change: make the machine in the other plant');
+    // A plant's machines
+    expect((await as('planner').get(`/machines?plantId=${vapi}`)).body.data.data.map((m: { name: string }) => m.name)).toEqual(['Bobst Folder Gluer']);
+    // The database refuses a machine without a plant, a speed of 0, a smallest sheet above the largest
+    const bad = (sql: string, params = [tenantId, ahd]) => owner.query(sql, params).then(() => null, (e: Error) => e.message);
+    expect(await bad(`insert into machines (tenant_id, code, name) values ($1, 'X1', 'X1')`, [tenantId])).toMatch(/plant_id/);
+    expect(await bad(`insert into machines (tenant_id, plant_id, code, name, speed_per_hour) values ($1, $2, 'X2', 'X2', 0)`)).toMatch(/machines_speed/);
+    expect(await bad(`insert into machines (tenant_id, plant_id, code, name, min_sheet_width_in, max_sheet_width_in) values ($1, $2, 'X3', 'X3', 30, 20)`)).toMatch(/machines_sheet_size/);
   });
 });
 

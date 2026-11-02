@@ -104,11 +104,14 @@ export const designerOf = (m: Move, v: unknown, what: string, notes: string[]): 
   return null;
 };
 
+/** The current app's machines (not deleted) of this name or identifier, case and spaces aside */
+export const machinesNamed = (m: Move, name: string) => m.src.all('machines').filter((x) => x.status !== 2 && (low(x.machineName) === low(name) || low(x.machineIdentifier) === low(name)));
+
 /** A machine kept by its name (rule process_steps.machine): the one machine of that name or identifier; else none, said */
 export const machineOf = (m: Move, v: unknown, what: string, notes: string[]): string | null => {
   const name = text(v);
   if (!name) return null;
-  const found = m.src.all('machines').filter((x) => x.status !== 2 && (low(x.machineName) === low(name) || low(x.machineIdentifier) === low(name)));
+  const found = machinesNamed(m, name);
   if (found.length === 1) return m.id('machines', found[0]._id);
   notes.push(`${what}: machine "${name}" is ${found.length ? 'the name of several machines' : 'not in the Machine master'}: moved without a machine`);
   return null;

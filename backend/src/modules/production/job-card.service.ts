@@ -19,6 +19,7 @@ import { MrService } from '../stock/mr.service';
 import { ReservationService } from '../stock/reservation.service';
 import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
+import { MachinesService } from '../masters/machines.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
@@ -32,13 +33,15 @@ export interface JobCardInput {
   wastage?: number;
   paperCut?: number;
   jobSize?: string | null;
+  /** The machine it is printed on, by id or by its name or code (an active machine of the card's plant) */
+  machineId?: string | null;
   machineName?: string | null;
   notes?: string | null;
   reason?: string;
 }
 
 /** Changed only while no MR of the card is open (the MR asks the paper they give) */
-const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machineName'] as const;
+const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machineId', 'machineName'] as const;
 
 /**
  * The Job Card list's filters (the current app's Job Card Scheduling report's): its orders' category and paper type too
@@ -64,6 +67,7 @@ export class JobCardService {
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly items: ItemsService,
+    private readonly machines: MachinesService,
     private readonly sheets: JobSheetService,
     private readonly sobs: SobService,
     private readonly orders: OrdersService,
@@ -104,7 +108,7 @@ export class JobCardService {
     await ctx.tx.insert(jobCards).values({
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, sheetId: sheet.id, sheetRevision: sheet.revision,
       typedNumber: input.number !== undefined && input.number !== null, paperItemId: sheet.paperItemId, paperName: sheet.paperName, jobSize: sheet.jobSize,
-      machineName: sheet.machineName, sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet),
+      machineId: sheet.machineId, machineName: sheet.machineName, sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet),
       process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
     });
     await this.insertRows(ctx, id, rows);
@@ -169,7 +173,7 @@ export class JobCardService {
       wastage: wholeOrZero(pick('wastage', card.wastage), 'The wastage (sheets)', 1_000_000),
       paperCut: positiveWhole(pick('paperCut', card.paperCut), 'The paper cut (printing sheets from one paper sheet)', 100),
       jobSize: optionalText(pick('jobSize', card.jobSize), 'Job size', 50),
-      machineName: optionalText(pick('machineName', card.machineName), 'Machine name', 100),
+      ...(await this.machines.forDocument(ctx, card.plantId, input, card)),
       notes: optionalText(pick('notes', card.notes), 'Notes', 2000),
     };
     const changes = diff(card, { ...card, ...after }, [...MATERIAL_FIELDS, 'notes']);

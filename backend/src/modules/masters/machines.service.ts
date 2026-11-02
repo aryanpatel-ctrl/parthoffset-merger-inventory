@@ -5,10 +5,11 @@ import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { machines } from '../../db/schema';
+import { mainPlant } from '../../core/org/main-plant';
+import { machines, plants } from '../../db/schema';
 import { handCode } from './domain/fields';
-import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
-import { mmOf, plateSizeOf } from './domain/production-masters';
+import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
+import { costPerHourOf, minutesOf, mmOf, plateSizeOf, sheetSizesOf, speedOf, speedUnitOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 
 export interface MachineInput {
@@ -20,16 +21,38 @@ export interface MachineInput {
   plateWidthMm?: number | string | null;
   gripperMm?: number | string | null;
   department?: string | null;
+  /** The plant it stands in (none given: the main plant); it can't change */
+  plantId?: string;
+  speedPerHour?: number | string | null;
+  /** sheets or pieces (none given: by its type, a pasting machine counts pieces) */
+  speedUnit?: string | null;
+  makeReadyMinutes?: number | string | null;
+  changeOverMinutes?: number | string | null;
+  costPerHour?: number | string | null;
+  minSheetLengthIn?: number | string | null;
+  minSheetWidthIn?: number | string | null;
+  maxSheetLengthIn?: number | string | null;
+  maxSheetWidthIn?: number | string | null;
   reason?: string;
 }
 
-const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department'] as const;
+const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'speedPerHour', 'speedUnit',
+  'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn'] as const;
+const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
+  'maxSheetLengthIn', 'maxSheetWidthIn'] as const;
 const num = (v: string | null) => (v === null ? null : Number(v));
+/** The numeric columns as numbers (the database gives them as text) */
+const numbers = <T extends Record<(typeof NUMERIC)[number], string | null>>(row: T) =>
+  ({ ...row, ...Object.fromEntries(NUMERIC.map((k) => [k, num(row[k])])) }) as Omit<T, (typeof NUMERIC)[number]> & Record<(typeof NUMERIC)[number], number | null>;
+/** The figures as the numeric columns take them */
+const asText = (v: Record<(typeof NUMERIC)[number], number | null>) => Object.fromEntries(NUMERIC.map((k) => [k, v[k] === null ? null : String(v[k])])) as Record<(typeof NUMERIC)[number], string | null>;
 
 /**
- * Machines (the current app's Machine master, the part the process steps use): code, name, type, plate type, the
- * plate size it takes (length × width) and its gripper, both in mm, and its department. One per name and per code;
- * the code by hand or the tenant's pattern (MCH001). A printing plate step takes its plate size from here.
+ * Machines, the work centres of a plant (the current app's Machine master): code, name, type, plate type, the plate
+ * size it takes (length × width) and its gripper, both in mm, its department, and its figures: speed per hour in
+ * sheets or pieces, make-ready and change-over minutes, cost per hour, and the smallest and largest sheet in inches
+ * (owner 2026-11-02). One per name and per code in the tenant; the code by hand or the tenant's pattern (MCH001). A
+ * printing plate step takes its plate size from here, a Job Sheet its machine.
  */
 @Injectable()
 export class MachinesService {
@@ -39,14 +62,34 @@ export class MachinesService {
   ) {}
 
   private values(input: MachineInput) {
+    const machineType = optionalText(input.machineType, 'Machine type', 50);
     return {
       name: masterName(input.name, 'A machine'),
-      machineType: optionalText(input.machineType, 'Machine type', 50),
+      machineType,
       plateType: optionalText(input.plateType, 'Plate type', 50),
       ...plateSizeOf(input.plateLengthMm, input.plateWidthMm),
       gripperMm: mmOf(input.gripperMm, 'The gripper', true),
       department: optionalText(input.department, 'Department', 100),
+      speedPerHour: speedOf(input.speedPerHour),
+      speedUnit: speedUnitOf(input.speedUnit, machineType),
+      makeReadyMinutes: minutesOf(input.makeReadyMinutes, 'The make-ready time'),
+      changeOverMinutes: minutesOf(input.changeOverMinutes, 'The job change-over time'),
+      costPerHour: costPerHourOf(input.costPerHour),
+      ...sheetSizesOf(input),
     };
+  }
+
+  /** The plant given (an active plant of the tenant), else the main plant */
+  private async plantOf(ctx: Ctx, given: unknown): Promise<string> {
+    if (given !== undefined && given !== null && given !== '') {
+      const id = idOf(given, 'plant');
+      const [p] = await ctx.tx.select({ id: plants.id }).from(plants).where(and(eq(plants.id, id), eq(plants.status, 1))).limit(1);
+      if (!p) throw new DomainError('Plant not found (or not active)', 404);
+      return p.id;
+    }
+    const main = await mainPlant(ctx);
+    if (!main) throw new DomainError('No plant is set up yet: a machine stands in a plant', 422);
+    return main.plantId;
   }
 
   private async assertNameFree(ctx: Ctx, name: string, exceptId?: string) {
@@ -61,6 +104,7 @@ export class MachinesService {
 
   async create(ctx: Ctx, input: MachineInput) {
     const v = this.values(input);
+    const plantId = await this.plantOf(ctx, input.plantId);
     await this.assertNameFree(ctx, v.name);
     let code: string;
     if (textOf(input.code)) {
@@ -69,24 +113,22 @@ export class MachinesService {
     } else {
       code = await this.codes.next(ctx, 'machine', (c) => this.taken(ctx, c));
     }
-    const [row] = await ctx.tx.insert(machines).values({
-      tenantId: ctx.tenantId, code, ...v, plateLengthMm: v.plateLengthMm?.toString() ?? null, plateWidthMm: v.plateWidthMm?.toString() ?? null,
-      gripperMm: v.gripperMm?.toString() ?? null, createdBy: ctx.userId,
-    }).returning({ id: machines.id });
-    await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }] });
+    const [row] = await ctx.tx.insert(machines).values({ tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), createdBy: ctx.userId }).returning({ id: machines.id });
+    await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'plant', from: null, to: plantId }] });
     return this.get(ctx, row.id);
   }
 
   async update(ctx: Ctx, id: string, input: MachineInput) {
     const before = await this.get(ctx, id);
     if (input.code !== undefined && textOf(input.code).toUpperCase() !== before.code) throw new DomainError('A machine\'s code can\'t change', 422);
-    const v = this.values({ ...before, ...input });
+    // A plant's Job Sheets and steps name its machines: one standing elsewhere is a new machine
+    if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A machine\'s plant can\'t change: make the machine in the other plant', 422);
+    // The unit follows the type until it is set (sent as it was: kept)
+    const v = this.values({ ...before, ...input, speedUnit: input.speedUnit !== undefined ? input.speedUnit : input.machineType !== undefined ? null : before.speedUnit });
     if (v.name.toLowerCase() !== before.name.toLowerCase()) await this.assertNameFree(ctx, v.name, id);
     const changes = diff(before, { ...before, ...v }, [...FIELDS]);
     if (!changes.length) return before;
-    await ctx.tx.update(machines).set({
-      ...v, plateLengthMm: v.plateLengthMm?.toString() ?? null, plateWidthMm: v.plateWidthMm?.toString() ?? null, gripperMm: v.gripperMm?.toString() ?? null, updatedAt: new Date(),
-    }).where(eq(machines.id, id));
+    await ctx.tx.update(machines).set({ ...v, ...asText(v), updatedAt: new Date() }).where(eq(machines.id, id));
     await this.audit.record(ctx, { docType: 'MACHINE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
@@ -105,31 +147,57 @@ export class MachinesService {
     const [row] = await ctx.tx.select().from(machines).where(eq(machines.id, id)).limit(1);
     if (!row) throw new DomainError('Machine not found', 404);
     const { tenantId: _t, createdBy: _c, ...rest } = row;
-    return { ...rest, plateLengthMm: num(row.plateLengthMm), plateWidthMm: num(row.plateWidthMm), gripperMm: num(row.gripperMm) };
+    return numbers(rest);
   }
 
-  /** The active machine of this name or code (a Job Sheet names its machine as text), or null */
-  async byName(ctx: Ctx, name: string | null) {
+  /**
+   * The active machine of this name or code in the plant (spaces and case aside), for a Job Sheet that names its
+   * machine as text; null when none is called that; refused when two are
+   */
+  async byName(ctx: Ctx, name: string | null | undefined, plantId: string) {
     const n = name?.trim();
     if (!n) return null;
-    const [row] = await ctx.tx.select({ id: machines.id }).from(machines)
-      .where(and(eq(machines.status, 1), or(sql`lower(${machines.name}) = lower(${n})`, sql`lower(${machines.code}) = lower(${n})`))).limit(1);
-    return row ? this.get(ctx, row.id) : null;
+    const rows = await ctx.tx.select({ id: machines.id, code: machines.code }).from(machines)
+      .where(and(eq(machines.status, 1), eq(machines.plantId, plantId), or(sql`lower(trim(${machines.name})) = lower(${n})`, sql`lower(${machines.code}) = lower(${n})`))).limit(2);
+    if (rows.length > 1) throw new DomainError(`Two machines are called ${n} (${rows.map((r) => r.code).join(', ')}): name it by its code`, 422);
+    return rows[0] ? this.get(ctx, rows[0].id) : null;
   }
 
-  async list(ctx: Ctx, query: { q?: string; machineType?: string; status?: string; page?: string; limit?: string }) {
+  /**
+   * The machine a Job Sheet or Job Card is printed on: by id or by its name or code, an active machine of the
+   * document's plant, its name kept as it was then; none sent keeps the document's, empty takes it off. A name no
+   * machine has is refused (the data move keeps such a name as text, unlinked, and lists it)
+   */
+  async forDocument(ctx: Ctx, plantId: string, input: { machineId?: string | null; machineName?: string | null }, before?: { machineId: string | null; machineName: string | null }) {
+    if (input.machineId === undefined && input.machineName === undefined) return { machineId: before?.machineId ?? null, machineName: before?.machineName ?? null };
+    const byId = input.machineId !== undefined && input.machineId !== null && input.machineId !== '';
+    const name = optionalText(input.machineName, 'Machine name', 100);
+    if (!byId && !name) return { machineId: null, machineName: null };
+    if (byId && before && input.machineId === before.machineId) return { machineId: before.machineId, machineName: before.machineName };
+    const machine = byId ? await this.get(ctx, idOf(input.machineId, 'machine')) : await this.byName(ctx, name, plantId);
+    if (!machine) throw new DomainError(`No machine is called ${name} in this plant: add it to the machine master, or leave the machine empty`, 422);
+    if (machine.plantId !== plantId) throw new DomainError(`${machine.name} stands in another plant`, 422);
+    if (machine.status !== 1) throw new DomainError(`${machine.name} is inactive`, 422);
+    return { machineId: machine.id, machineName: machine.name };
+  }
+
+  async list(ctx: Ctx, query: { q?: string; machineType?: string; plantId?: string; status?: string; page?: string; limit?: string }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(machines.status, query.status === '0' ? 0 : 1),
+      textOf(query.plantId) ? eq(machines.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
       q ? or(ilike(machines.code, `%${q}%`), ilike(machines.name, `%${q}%`), ilike(machines.department, `%${q}%`)) : undefined,
     );
     const rows = await ctx.tx.select({
-      id: machines.id, code: machines.code, name: machines.name, machineType: machines.machineType, plateType: machines.plateType, plateLengthMm: machines.plateLengthMm,
-      plateWidthMm: machines.plateWidthMm, gripperMm: machines.gripperMm, department: machines.department, status: machines.status,
+      id: machines.id, plantId: machines.plantId, code: machines.code, name: machines.name, machineType: machines.machineType, plateType: machines.plateType,
+      plateLengthMm: machines.plateLengthMm, plateWidthMm: machines.plateWidthMm, gripperMm: machines.gripperMm, department: machines.department,
+      speedPerHour: machines.speedPerHour, speedUnit: machines.speedUnit, makeReadyMinutes: machines.makeReadyMinutes, changeOverMinutes: machines.changeOverMinutes,
+      costPerHour: machines.costPerHour, minSheetLengthIn: machines.minSheetLengthIn, minSheetWidthIn: machines.minSheetWidthIn, maxSheetLengthIn: machines.maxSheetLengthIn,
+      maxSheetWidthIn: machines.maxSheetWidthIn, status: machines.status,
     }).from(machines).where(where).orderBy(asc(machines.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(machines).where(where);
-    return paged(rows.map((r) => ({ ...r, plateLengthMm: num(r.plateLengthMm), plateWidthMm: num(r.plateWidthMm), gripperMm: num(r.gripperMm) })), total, paging);
+    return paged(rows.map(numbers), total, paging);
   }
 }

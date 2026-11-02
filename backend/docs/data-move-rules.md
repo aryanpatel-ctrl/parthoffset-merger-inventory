@@ -136,9 +136,16 @@ move, and the list is shown to the owner before it is applied.
 - Products keep their code (P#####<CAT>, the counter after the highest P / PO number); category and client required,
   GSM 1–999, rate ≥ 0 with 2 decimals, size L x B (x H) respelled "125 x 60 x 70"; two active products of one name,
   category and client stop (products.unique).
-- Machines: code = the machine identifier; plate size and gripper in mm. The fields the platform's machine master has
-  no column for (speed, operators, make-ready, change-over, cost per hour, sheet sizes) are kept as they were in the
-  machine's extra details (`machines.extra_details`, shown read-only; lead decision 2026-11-01: nothing is lost).
+- Machines become work centres (owner 2026-11-02): all in the plant of the move (the main plant); code = the machine
+  identifier; plate size and gripper in mm. Speed (sheets an hour; pieces for a pasting machine), make-ready and
+  change-over (minutes), cost per hour (rupees) and the smallest and largest sheet (inches) go to their columns when they
+  read as numbers ("8,000 sheets/hr", "30 min", "₹1,500", '28"'); the sheet sizes together, only when the smallest is
+  not above the largest. A figure that does not read, and the operators and user list (no column yet), stay as typed
+  in the machine's extra details (`machines.extra_details`, shown read-only; nothing is lost); the report lists the
+  machines whose figures stayed as text.
+- Job Sheets and their Job Cards are linked to the machine their machine name is (its name or identifier, case and
+  spaces aside, one machine only); the name stays as typed. One no machine has (or several) stays unlinked, and the
+  report lists those sheets to link on the platform.
 - Tools (offset dies, emboss and foils blocks) are for the product and design number of the orders on the Job Sheet of
   their Job Card No, when there is one; otherwise the move stops (tools.for), the owner says what it is for.
 
