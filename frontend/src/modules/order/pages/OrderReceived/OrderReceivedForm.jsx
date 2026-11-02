@@ -2453,7 +2453,8 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                   height: "1.5rem",
                   fontSize: "0.75rem",
                   cursor: (isReadOnlyProp || !isSuperAdmin) ? "not-allowed" : "text",
-                  backgroundColor: (isReadOnlyProp || !isSuperAdmin) ? "#F8FAFC" : "white",
+                  // No background of its own: the theme's filled box (inputs have no border, the fill is the box), as
+                  // every other field; a white background made the box invisible on the white form
                 }}
                 isReadOnly={isReadOnlyProp || !isSuperAdmin}
                 isDisabled={isReadOnlyProp || !isSuperAdmin}

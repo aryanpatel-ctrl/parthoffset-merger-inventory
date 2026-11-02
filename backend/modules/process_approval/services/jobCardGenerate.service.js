@@ -19,12 +19,16 @@ const httpError = (message, statusCode) => {
   error.statusCode = statusCode;
   return error;
 };
-/** Normalise material requirement rows sent by the form */
-const cleanShortfallItems = (items = []) => (Array.isArray(items) ? items : []).map((item) => ({
+/**
+ * Normalise material requirement rows sent by the form, as the form's own materialRowsForApi does (its rows can be
+ * blank or hold the populated item): blank rows dropped, the item's id, its name when the row has none
+ */
+const populatedItem = (item) => (item.item && typeof item.item === 'object' && item.item._id ? item.item : null);
+const cleanShortfallItems = (items = []) => (Array.isArray(items) ? items : []).filter((item) => item && (item.item || item.required)).map((item) => ({
   itemType: item.itemType || '',
-  item: item.item || null,
+  item: populatedItem(item)?._id || item.item || null,
   itemModel: item.itemType === 'paper' ? 'Paper' : item.itemType === 'ink' ? 'InkAndChemical' : null,
-  itemName: item.itemName || '',
+  itemName: item.itemName || populatedItem(item)?.name || populatedItem(item)?.paperName || '',
   required: Number(item.required) || 0,
   available: Number(item.available) || 0,
   shortfall: Number(item.shortfall) || (Number(item.required) - Number(item.available)) || 0,
@@ -240,7 +244,7 @@ class JobCardGenerateService extends BaseService {
   /**
    * Update JobCardGenerate with business logic
    */
-  async update(id, data, userId = null) {
+  async update(id, data, userId = null, { canVerifyStock = true } = {}) {
     const existingJobCard = await this.model.findOne({ _id: id, status: { $ne: 2 } }).lean();
     if (!existingJobCard) {
       const error = new Error('Job Card not found');
@@ -254,8 +258,12 @@ class JobCardGenerateService extends BaseService {
     }
 
     // A Job Card Status picked on the edit form is applied through the controlled actions below
-    // (verify stock / complete), after the edit itself is saved; it is checked first.
+    // (verify stock / complete), after the edit itself is saved; it is checked first. The screen calls neither
+    // action after an edit (it would run twice: "already complete"), only after creating a card.
     const statusChange = this._requestedStatusChange(existingJobCard, data);
+    if (statusChange && statusChange.jobCardStatus !== 'complete' && !canVerifyStock) {
+      throw httpError('You do not have permission to verify stock on a Job Card', 403);
+    }
 
     // Status and stock-verification fields only change through verifyStock / setStockVerification /
     // complete; MR linkage only through "Create MR". A normal edit never touches them.

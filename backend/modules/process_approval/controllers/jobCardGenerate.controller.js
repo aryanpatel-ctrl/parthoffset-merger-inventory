@@ -2,6 +2,7 @@ const jobCardGenerateService = require('../services/jobCardGenerate.service');
 const asyncHandler = require('../../../core/utils/asyncHandler');
 const ApiResponse = require('../../../core/utils/ApiResponse');
 const ApiError = require('../../../core/utils/ApiError');
+const { passesRouteCheck } = require('../../../middlewares/permission.middleware');
 
 exports.create = asyncHandler(async (req, res) => {
   const result = await jobCardGenerateService.create(req.body, req.user);
@@ -43,7 +44,9 @@ exports.getById = asyncHandler(async (req, res) => {
 });
 
 exports.update = asyncHandler(async (req, res) => {
-  const result = await jobCardGenerateService.update(req.params.id, req.body, req.user);
+  // A stock verification picked on the edit form needs the verify-stock route's own right
+  const canVerifyStock = await passesRouteCheck(req, 'jobcardgenerate_stock_update');
+  const result = await jobCardGenerateService.update(req.params.id, req.body, req.user, { canVerifyStock });
   ApiResponse.success('JobCardGenerate updated successfully', result).send(res);
 });
 

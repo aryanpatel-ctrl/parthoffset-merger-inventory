@@ -969,7 +969,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
                     value={coatingPlate.colorCode || ""}
                     onChange={(e) => setCoatingPlate({ ...coatingPlate, colorCode: e.target.value })}
                     isReadOnly={isReadOnly}
-                    style={{ height: "1.5rem", fontSize: "0.75rem", backgroundColor: isReadOnly ? "#E2E8F0" : "white" }}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
                   />
                 </FormControl>
 

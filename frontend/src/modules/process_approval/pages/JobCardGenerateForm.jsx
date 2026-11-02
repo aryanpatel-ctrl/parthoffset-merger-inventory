@@ -2880,7 +2880,9 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         unit: row.unit || null,
       }));
 
-  // Status changes are actions, not part of the edit: after saving, verify stock / complete
+  // Status changes are actions, not part of the edit: after CREATING a card (the server saves a new card as pending),
+  // verify stock / complete. An edit's status change is applied by the server within the save itself; calling the
+  // action again after an edit ran it twice ("This Job Card is already complete", reported 2026-11-02)
   const applyStatusAction = async (savedId) => {
     const before = initialJobCard?.jobCardStatus || "pending";
     const after = jobCard.jobCardStatus || "pending";
@@ -2959,7 +2961,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         : await jobCardService.create(payload); // create new
 
       if (res.status) {
-        await applyStatusAction(id || res.data?._id);
+        if (!id) await applyStatusAction(res.data?._id);
         showSuccess("Success", "Job Card saved successfully");
         navigate(-1);
       } else {
@@ -3279,7 +3281,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
       if (res.status) {
         const savedId = id || res.data?._id;
         try {
-          await applyStatusAction(savedId);
+          if (!id) await applyStatusAction(savedId);
         } catch (actionErr) {
           showError("Saved, but the status was not changed", actionErr?.data?.message || actionErr?.message || "Status change failed");
           if (!id && savedId) navigate(`/admin/job-card-generate/update/${savedId}`, { replace: true });

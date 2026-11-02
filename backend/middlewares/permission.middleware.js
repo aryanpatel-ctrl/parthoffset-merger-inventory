@@ -130,4 +130,14 @@ const checkRole = (roles) => {
   });
 };
 
-module.exports = { checkPermission, checkRole, userHasPermission, userHasPermissionAnySpelling };
+/**
+ * The route check of another route, for one step inside a request (an edit that also does what that route does):
+ * the request's user passes it exactly as checkPermission(requiredPermission) would let them through
+ */
+const passesRouteCheck = async (req, requiredPermission) => {
+  const user = await loadUser(req, req.user?._id || req.user);
+  if (!user || !isActiveUser(user)) return false;
+  return isAdminNamedRole(user) || userHasPermissionAnySpelling(user, requiredPermission);
+};
+
+module.exports = { checkPermission, checkRole, userHasPermission, userHasPermissionAnySpelling, passesRouteCheck };
