@@ -1414,6 +1414,9 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
 
   useEffect(() => {
     if (users.length > 0) {
+      // A Repeat entry has no designer (its field is locked): never filled in again from designerId or the signed-in
+      // designer (it was then saved and listed as the Repeat entry's designer, reported 2026-11-02)
+      if (emboss.mode === "repeat") return;
       const currentVal = emboss.designerName;
       const currentIdVal = typeof emboss.designerId === 'object' ? emboss.designerId?._id : emboss.designerId;
       const targetVal = currentVal || currentIdVal;
@@ -1441,7 +1444,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
         }
       }
     }
-  }, [users, user, emboss.designerName, emboss.designerId, isReadOnly, id]);
+  }, [users, user, emboss.designerName, emboss.designerId, emboss.mode, isReadOnly, id]);
 
   const filteredVendors = vendors.filter((v) =>
     v.vendorName && (v.vendorName || "").toLowerCase().includes(vendorSearch.toLowerCase())
@@ -2344,6 +2347,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                   date: "",
                   upsEmboss: "",
                   designerName: "",
+                  designerId: "",
                   embossType: [],
                   status: "1",
                   embossStatus: id ? prev.embossStatus : "pending",

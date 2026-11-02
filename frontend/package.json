@@ -17,6 +17,7 @@
     "test:issue": "node scripts/material-issue.smoke.mjs",
     "test:process-side": "node scripts/process-side.smoke.mjs",
     "test:job-card-status": "node scripts/job-card-status.smoke.mjs",
+    "test:designer-option": "node scripts/designer-option.smoke.mjs",
     "demo": "VITE_SERVER_URL=http://localhost:4204/admin VITE_PHOTO_URL=http://localhost:4204/uploads vite --port 3204 --strictPort",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
