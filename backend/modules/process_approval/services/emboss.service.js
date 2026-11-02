@@ -6,6 +6,7 @@ const Emboss = require('../models').Emboss;
 const JobSheetPreparation = require('../../production/models').JobSheetPreparation;
 const ApiError = require('../../../core/utils/ApiError');
 const logger = require('../../../core/utils/logger');
+const { createDraftCancelAuditLog } = require('../utils/draftCancelAudit');
 const { STATUS } = require('../../../core/config/constants');
 const crypto = require("crypto");
 const { sendEmail } = require("../../../core/utils/emailservice");

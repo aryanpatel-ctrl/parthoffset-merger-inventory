@@ -25,7 +25,25 @@ module.exports = {
       //                      test system: it would read and act on the same mailbox as the factory's live app
       //   WHATSAPP_ENABLED   false: no WhatsApp message leaves this test system (owner decision 2026-10-29); the
       //                      screens grey the WhatsApp buttons out ("temporarily unavailable"). 'true' turns it on.
-      env: { NODE_ENV: 'production', PORT: 4120, REQUIRED_DB_NAME: 'parthoffset_merged_test', DISABLE_EMAIL_POLLER: 'true', WHATSAPP_ENABLED: 'false' },
+      //   MAIL_ALLOWED_RECIPIENTS  every email from this test system goes only to the owner's two test addresses
+      //                      (and their "+tag" forms); any other recipient is dropped (core/utils/mailGuard.js,
+      //                      owner's rule 2026-10-30). deploy/deploy-from-mac.sh "run" sets the same for scripts.
+      //   PUBLIC_API_BASE_URL, BACKEND_URL  this server's own address in every link it makes (vendor tracking links of
+      //                      plates / die / foils / emboss / coating, ArtWork approval and feedback-image links, file
+      //                      links, the feedback-image redirect). Without them the team's code falls back to the
+      //                      factory's live API (erpapi, because NODE_ENV is production) or the UAT one (erpuatapi), so
+      //                      this test system would send people to another system and its database (owner 2026-10-30:
+      //                      "not use erpuat database, use our mergeerp").
+      env: {
+        NODE_ENV: 'production',
+        PORT: 4120,
+        REQUIRED_DB_NAME: 'parthoffset_merged_test',
+        DISABLE_EMAIL_POLLER: 'true',
+        WHATSAPP_ENABLED: 'false',
+        MAIL_ALLOWED_RECIPIENTS: 'patelaryan2707@gmail.com,hetnpatel2004@gmail.com',
+        PUBLIC_API_BASE_URL: 'https://mergeerpapi.parthoffset.shridaay.com',
+        BACKEND_URL: 'https://mergeerpapi.parthoffset.shridaay.com/api/public',
+      },
       max_memory_restart: '700M',
       ...logs('backend'),
     },
