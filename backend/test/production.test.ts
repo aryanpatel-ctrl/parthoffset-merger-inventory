@@ -30,6 +30,8 @@ import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
+import { MaterialRulesService } from '../src/modules/masters/material-rules.service';
+import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
@@ -255,6 +257,62 @@ describe('Job Sheets', () => {
     expect((await inT((ctx) => sheets().get(ctx, followed.id))).rows[0].productionQty).toBe(16000);
     const kept = await inT((ctx) => cards().get(ctx, card.id));
     expect([kept.sheetQuantity, kept.rows[0].orderQuantity, kept.rows[0].productionQty]).toEqual([4000, 16000, 16000]);
+  });
+});
+
+describe('the material rules on a Job Card\'s MR (decision 18)', () => {
+  test('film per m² of printing sheet for its lamination, plates per colour, glue per piece: asked with the paper and inks, each saying what it is for', async () => {
+    const made = await inT(async (ctx) => {
+      const options = app.get(ProcessOptionsService);
+      const items = app.get(ItemsService);
+      return {
+        gloss: (await options.create(ctx, { kind: 'lamination', name: 'Gloss BOPP' })).id,
+        matt: (await options.create(ctx, { kind: 'lamination', name: 'Matt BOPP' })).id,
+        side: (await options.create(ctx, { kind: 'pesting', name: 'Side pasting' })).id,
+        film: (await items.create(ctx, { itemType: 'films', name: 'BOPP gloss film', stockUom: 'Sqm' })).id,
+        mattFilm: (await items.create(ctx, { itemType: 'films', name: 'BOPP matt film', stockUom: 'Sqm' })).id,
+        plate: (await items.create(ctx, { itemType: 'other', name: 'CTP plate 790 x 1030', stockUom: 'Nos' })).id,
+        glue: (await items.create(ctx, { itemType: 'other', name: 'Pasting glue', stockUom: 'Kg' })).id,
+      };
+    });
+    const rules = () => app.get(MaterialRulesService);
+    await inT(async (ctx) => {
+      await rules().create(ctx, { operation: 'lamination', processOptionId: made.gloss, itemId: made.film, basis: 'per_sqm', quantity: 1.05, uom: 'Sqm' });
+      await rules().create(ctx, { operation: 'lamination', processOptionId: made.matt, itemId: made.mattFilm, basis: 'per_sqm', quantity: 1.05, uom: 'Sqm' });
+      await rules().create(ctx, { operation: 'printing', itemId: made.plate, basis: 'per_plate', quantity: 1, uom: 'Nos' });
+      await rules().create(ctx, { operation: 'pasting', itemId: made.glue, basis: 'per_piece', quantity: 0.0002, uom: 'Kg' });
+    });
+    // CMYK and a Pantone on the front, gloss laminated, side pasted; 10,000 pieces at 4 UPS: 2,500 sheets + 100 wastage
+    const o = await order({}, {
+      front: { colors: { c: true, m: true, y: true, k: true, pantone: true }, pantoneInkIds: [t.inks.pantone], laminationIds: [made.gloss] }, pestingId: made.side,
+    });
+    const { card } = await cardFor(o);
+    expect([card.sheetQuantity, card.wastage, card.paperCut]).toEqual([2500, 100, 2]);
+    const { mr, skipped } = await raiseMr(card.id);
+    const line = (itemId: string) => mr.lines.find((l: { itemId: string }) => l.itemId === itemId);
+    // 2,600 sheets × (20 × 30 in ÷ 2 = 0.193548 m²) × 1.05 = 528.38604 → 528.387 Sqm; 5 plates (4 process colours, 1 Pantone); 10,000 × 0.0002 Kg
+    expect([line(made.film)?.quantity, line(made.film)?.uom]).toEqual([528.387, 'Sqm']);
+    expect(line(made.film)?.specification).toBe('Lamination (Gloss BOPP): 1.05 Sqm per m² of printing sheet × 503.225 m²');
+    expect([line(made.plate)?.quantity, line(made.plate)?.specification]).toEqual([5, 'Printing: 1 Nos per plate × 5 plates']);
+    expect([line(made.glue)?.quantity, line(made.glue)?.specification]).toEqual([2, 'Pasting: 0.0002 Kg per piece × 10,000 pieces']);
+    // The matt film is another lamination's: not asked
+    expect(line(made.mattFilm)).toBeUndefined();
+    expect(line(t.paper)?.quantity).toBe(1300);
+    expect(skipped).toEqual(['Black (K): no ink is set for it (setting production.process_inks)']);
+    // The card's material, live: the rules' needs beside the paper and inks
+    const materials = await inT((ctx) => cards().materials(ctx, card.id));
+    expect(materials.materials.find((m: { itemId: string }) => m.itemId === made.film)).toMatchObject({ needed: 528.387, requested: 528.387, for: 'Lamination (Gloss BOPP): 1.05 Sqm per m² of printing sheet × 503.225 m²' });
+  });
+
+  test('a rule whose material is inactive is said, not asked; with no rules the MR is as before', async () => {
+    const glue = await inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'other', name: 'Old glue', stockUom: 'Kg' }));
+    const side = await inT((ctx) => app.get(ProcessOptionsService).create(ctx, { kind: 'pesting', name: 'Side pasting' }));
+    await inT((ctx) => app.get(MaterialRulesService).create(ctx, { operation: 'pasting', itemId: glue.id, basis: 'per_piece', quantity: 0.0002, uom: 'Kg' }));
+    await inT((ctx) => app.get(ItemsService).setStatus(ctx, glue.id, 0, 'used up'));
+    const { card } = await cardFor(await order({}, { pestingId: side.id }));
+    const { mr, skipped } = await raiseMr(card.id);
+    expect(mr.lines.some((l: { itemId: string }) => l.itemId === glue.id)).toBe(false);
+    expect(skipped).toContain('Pasting: 0.0002 Kg per piece × 10,000 pieces: Old glue is inactive');
   });
 });
 

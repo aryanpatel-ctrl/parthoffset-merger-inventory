@@ -246,6 +246,13 @@ made by the platform with the product (and for a product made before, the first 
 from the product; its pieces per box and bundle, HSN and GST its own (the product has no HSN: it is set on the item).
 Never bought: refused on MR and direct PO lines and for reorder levels, not a type a supplier sells, not in the
 purchase lists or the current screens' item types (`PURCHASED_ITEM_TYPES`).
+Material rules (M0f, decision 18; `/admin/material-rules`, materialRule_* rights): for an operation, or one of its
+options (a lamination, coating, pasting, binding), a bought material and its quantity per printing sheet, m² of
+printing sheet (the paper's size ÷ its cut), piece (the rows whose SOB asks it) or plate (each colour a ganged sheet
+prints on a side, once; a coated side), in one of the item's units; one active per operation, option and material.
+A Job Card's MR asks what its job's rules give besides its paper and inks, each line saying what it is for
+(rounded up to its unit); a rule whose material is inactive or that has no sheet size to work with is said, not
+asked. No rules: the MR is as before.
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

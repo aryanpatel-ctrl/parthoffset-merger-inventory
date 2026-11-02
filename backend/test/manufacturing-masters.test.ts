@@ -5,6 +5,7 @@
  * shop floor's reasons, a plant's shifts (night shifts past midnight) and its people (no login, the work centres
  * they may run). M0d: the manufacturing places (work in process, finished goods, a job worker's) and the stock ledger
  * refusing every plain movement there. M0e: one finished goods item per product, made by the platform, never bought.
+ * M0f: material rules (decision 18), an operation's or one option's material and its quantity.
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -14,6 +15,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { OrgService } from '../src/core/org/org.service';
 import { DbService } from '../src/db/db.service';
 import { ItemsService } from '../src/modules/masters/items.service';
+import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
@@ -78,7 +80,8 @@ beforeEach(async () => {
   const hash = await bcrypt.hash('pw', 4);
   const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
   const head = ['routing_read', 'routing_create', 'routing_update', 'machine_read', 'machine_create', 'machine_update', 'reason_read', 'reason_create', 'reason_update',
-    'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update', 'item_read', 'product_update', 'supplier_create'];
+    'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update', 'item_read', 'product_update', 'supplier_create',
+    'materialRule_read', 'materialRule_create', 'materialRule_update'];
   const assignments: [string, string, string | null][] = [
     ['head', await role('Production head', head), null],
     ['vapiHead', await role('Vapi production head', head), made.vapi],
@@ -374,5 +377,40 @@ describe('finished goods items (M0e, decision 6)', () => {
     expect(rule).toBe('Pantop 40 carton is a finished goods item: it is made by production, never asked for on an MR or bought');
     expect((await post('head', `/suppliers`, { name: 'Box Traders', gstRegistrationType: 'unregistered', itemTypes: ['finished'] })).body.message)
       .toBe('Finished goods are made, not bought (an item type that is bought: paper, ink, films, packing, other)');
+  });
+});
+
+describe('material rules (M0f, decision 18)', () => {
+  test('an operation\'s, or one of its options\', material and quantity: the option of that kind, a bought item in one of its units, plates for printing and coating only, one active per material', async () => {
+    const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
+    const made = await inT(async (ctx) => ({
+      gloss: (await app.get(ProcessOptionsService).create(ctx, { kind: 'lamination', name: 'Gloss BOPP' })).id,
+      dripOff: (await app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'Drip Off' })).id,
+      film: (await app.get(ItemsService).create(ctx, { itemType: 'films', name: 'BOPP gloss film', stockUom: 'Sqm', purchaseUoms: [{ uom: 'Roll', factor: 2000 }] })).id,
+    }));
+    const fg = (await owner.query(`select id from items where item_type = 'finished' limit 1`)).rows[0].id;
+    const film = await post('head', '/material-rules', { operation: 'lamination', processOptionId: made.gloss, itemId: made.film, basis: 'per_sqm', quantity: '1.05', uom: 'Sqm', notes: '5 % overlap' });
+    expect([film.status, film.body.data]).toEqual([201, expect.objectContaining({ operation: 'lamination', operationLabel: 'Lamination', optionName: 'Gloss BOPP', itemName: 'BOPP gloss film', basis: 'per_sqm', basisLabel: 'per m² of printing sheet', quantity: 1.05, uom: 'Sqm' })]);
+    const refused = async (body: Record<string, unknown>) => (await post('head', '/material-rules', { operation: 'lamination', itemId: made.film, basis: 'per_sqm', quantity: 1, ...body })).body.message;
+    expect(await refused({ processOptionId: made.gloss })).toBe('That operation already has an active rule for that material: edit it');
+    expect(await refused({ processOptionId: made.dripOff })).toBe('Drip Off is not a lamination option');
+    expect(await refused({ operation: 'foil', processOptionId: made.gloss })).toBe('Foil stamping has no options: the rule is for the operation');
+    expect(await refused({ itemId: fg })).toMatch(/is a finished goods item: it is made by production, never asked for on an MR or bought$/);
+    expect(await refused({ uom: 'Kg' })).toBe('Kg is not one of BOPP gloss film\'s units (Sqm, Roll)');
+    expect(await refused({ basis: 'per_plate' })).toBe('Lamination makes no plates: its quantity is per sheet, per m² or per piece');
+    expect(await refused({ quantity: 0 })).toBe('The quantity per basis is a number above 0');
+    // The same film for the lamination whatever its option is another rule; in rolls too
+    expect((await post('head', '/material-rules', { operation: 'lamination', itemId: made.film, basis: 'per_sqm', quantity: 0.0005, uom: 'Roll' })).status).toBe(201);
+    // Edited: the quantity and its change document; the operation, option and material stay
+    const id = film.body.data.id;
+    expect((await patch('head', `/material-rules/${id}`, { quantity: 1.08, reason: 'thicker film' })).body.data.quantity).toBe(1.08);
+    expect((await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [id])).rows[0].changes).toEqual([{ field: 'quantity', from: 1.05, to: 1.08 }]);
+    expect((await patch('head', `/material-rules/${id}`, { operation: 'coating' })).body.message).toBe('A rule\'s operation, option and material stay: make another rule, and make this one inactive');
+    expect((await get('viewer', '/material-rules')).status).toBe(403);
+    expect((await get('head', '/material-rules?operation=lamination')).body.data.map((r: { optionName: string | null; uom: string }) => [r.optionName, r.uom])).toEqual([['Gloss BOPP', 'Sqm'], [null, 'Roll']]);
+    // The database: an unknown basis, a quantity of 0
+    const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
+    expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_kg', 1, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_basis/);
+    expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_sheet', 0, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_quantity/);
   });
 });

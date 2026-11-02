@@ -2,8 +2,8 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { departments, tenants, users } from './core';
 import { documents } from './documents';
-import { suppliers } from './masters';
-import { categories, clients, products } from './order-masters';
+import { items, suppliers } from './masters';
+import { categories, clients, processOptions, products } from './order-masters';
 import { plants } from './org';
 
 /**
@@ -264,4 +264,35 @@ export const floorPersonWorkCentres = pgTable('floor_person_work_centres', {
   index('floor_person_work_centres_machine').on(t.tenantId, t.machineId),
   foreignKey({ name: 'floor_person_work_centres_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }).onDelete('cascade'),
   foreignKey({ name: 'floor_person_work_centres_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+]);
+
+/**
+ * Material rules (decision 18; review M14): the material an operation (or one of its options) uses and its quantity
+ * per printing sheet, m² of printing sheet, piece or plate, in one of the item's units; a Job Card's MR asks them with
+ * its paper and inks. One active rule per operation, option and item. Kept by the production head; tenant-wide
+ */
+export const materialRules = pgTable('material_rules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  operation: text('operation').notNull(),
+  // One option of the operation (a lamination, a coating, a pasting, a binding); none: the operation whatever its option
+  processOptionId: uuid('process_option_id'),
+  itemId: uuid('item_id').notNull(),
+  // per_sheet / per_sqm / per_piece / per_plate
+  basis: text('basis').notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 6 }).notNull(),
+  uom: text('uom').notNull(),
+  notes: text('notes'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('material_rules_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('material_rules_one_active').on(t.tenantId, t.operation, sql`coalesce(${t.processOptionId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.itemId).where(sql`${t.status} = 1`),
+  check('material_rules_operation', sql`${t.operation} = any(${codes})`),
+  check('material_rules_basis', sql`${t.basis} in ('per_sheet', 'per_sqm', 'per_piece', 'per_plate')`),
+  check('material_rules_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'material_rules_option_fk', columns: [t.tenantId, t.processOptionId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
+  foreignKey({ name: 'material_rules_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);

@@ -11,6 +11,7 @@ import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
 import { ItemsService } from './items.service';
 import { MachinesService } from './machines.service';
 import { MasterCodesService } from './master-codes.service';
+import { MaterialRulesService } from './material-rules.service';
 import { MastersController } from './masters.controller';
 import { OrderMastersController } from './order-masters.controller';
 import { OrderModesService } from './order-modes.service';
@@ -27,7 +28,7 @@ import { ToolingMastersController } from './tooling-masters.controller';
 import { ToolsService } from './tools.service';
 
 const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService, ProcessOptionsService];
-const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, ReasonsService, ShiftsService, FloorPeopleService];
+const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, ReasonsService, ShiftsService, FloorPeopleService, MaterialRulesService];
 
 /**
  * Masters: the item master (every type) and suppliers (with their roles: material, tooling, job work); the order flow's

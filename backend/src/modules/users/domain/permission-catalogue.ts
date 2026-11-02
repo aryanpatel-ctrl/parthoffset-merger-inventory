@@ -74,6 +74,7 @@ export const RIGHTS: RightDef[] = [
     ['reason_read', 'See the shop floor\'s reasons (waste, downtime, QC reject, close short, reprint)'], ['reason_create', 'Create reasons'], ['reason_update', 'Edit reasons'],
     ['shift_read', 'See shifts'], ['shift_create', 'Create shifts'], ['shift_update', 'Edit shifts'],
     ['floorPerson_read', 'See shop-floor people'], ['floorPerson_create', 'Add shop-floor people'], ['floorPerson_update', 'Edit shop-floor people'],
+    ['materialRule_read', 'See material rules (the film, foil, varnish, glue and plates an operation uses)'], ['materialRule_create', 'Create material rules'], ['materialRule_update', 'Edit material rules'],
   ]),
   ...Object.entries(PROCESS_OPTION_KINDS).flatMap(([kind, label]) => kindRights('Masters', kind, `${label.toLowerCase()}s`, ['read', 'create', 'update'])),
   ...Object.values(TOOL_KINDS).flatMap((k) => kindRights('Masters', k.right, `${k.label.toLowerCase()}s`, ['read', 'create', 'update'])),

@@ -20,6 +20,9 @@ import { ReservationService } from '../stock/reservation.service';
 import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
 import { MachinesService } from '../masters/machines.service';
+import { materialsFor } from '../masters/domain/material-norms';
+import { UNITS } from '../masters/domain/units';
+import { MaterialRulesService } from '../masters/material-rules.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
@@ -68,6 +71,7 @@ export class JobCardService {
     private readonly settings: SettingsService,
     private readonly items: ItemsService,
     private readonly machines: MachinesService,
+    private readonly materialRules: MaterialRulesService,
     private readonly sheets: JobSheetService,
     private readonly sobs: SobService,
     private readonly orders: OrdersService,
@@ -311,6 +315,30 @@ export class JobCardService {
     return { lines, skipped: plan.skipped };
   }
 
+  /**
+   * The lines its material rules give (decision 18): film, foil, varnish, glue, plates … for what its job asks, per
+   * printing sheet (its sheets and wastage), m² of printing sheet (the paper's size ÷ its cut), piece (its rows' pieces)
+   * or plate; each rounded up to its unit; a rule whose material is inactive or that can't be worked out is said
+   */
+  private async rulePlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
+    const rules = await this.materialRules.active(ctx);
+    if (!rules.length) return { lines: [] as { itemId: string; quantity: number; uom: string; for: string[] }[], skipped: [] as string[] };
+    const paper = await this.items.get(ctx, card.paperItemId);
+    const a = paper.attributes as { widthIn?: number; lengthIn?: number };
+    const sheetAreaSqm = a.widthIn && a.lengthIn ? (a.widthIn * 0.0254 * a.lengthIn * 0.0254) / card.paperCut : null;
+    const piecesBySob = new Map<string, number>();
+    for (const r of card.rows) piecesBySob.set(r.sobId, (piecesBySob.get(r.sobId) ?? 0) + r.productionQty);
+    const plan = materialsFor({ printingSheets: card.sheetQuantity + card.wastage, sheetAreaSqm, process: { paperCut: card.paperCut, sobs: card.process.sobs }, piecesBySob }, rules);
+    const lines = [];
+    for (const l of plan.lines) {
+      const item = await this.items.get(ctx, l.itemId);
+      if (item.status !== 1) { plan.skipped.push(`${l.for}: ${item.name} is inactive`); continue; }
+      const step = 10 ** (UNITS[l.uom]?.decimals ?? 3);
+      lines.push({ itemId: l.itemId, quantity: Math.ceil(l.quantity * step - 1e-9) / step, uom: l.uom, for: [l.for] });
+    }
+    return { lines, skipped: plan.skipped };
+  }
+
   /** The paper types of the card's orders, in the card's row order (the current app's Job Card keeps one) */
   private async paperTypesOf(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
     const orderIds = [...new Set(card.rows.map((r) => r.orderId))];
@@ -330,13 +358,18 @@ export class JobCardService {
     const card = await this.locked(ctx, id);
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status}: an MR is raised only on an open Job Card`, 409);
     const { lines, skipped } = await this.inkPlan(ctx, card);
+    const rules = await this.rulePlan(ctx, card);
     const paper = (await this.paperTypesOf(ctx, card)).join(', ') || 'N/A';
     const mr = await this.mrs.create(ctx, {
       mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null, departmentId: input.departmentId ?? null, urgency: input.urgency ?? null,
       remarks: optionalText(input.remarks, 'Remarks', 500) ?? `Auto-generated from Job Card (Paper: ${paper}, Colors: ${lines.length})`,
-      lines: [{ itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg' }))],
+      lines: [
+        { itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg' })),
+        // The material rules' lines (decision 18), each with what it is for
+        ...rules.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: l.uom, specification: l.for.join('; ').slice(0, 500) })),
+      ],
     }, actor);
-    return { mr, skipped };
+    return { mr, skipped: [...skipped, ...rules.skipped] };
   }
 
   /**
@@ -347,8 +380,12 @@ export class JobCardService {
   async materials(ctx: Ctx, id: string) {
     const card = await this.get(ctx, id);
     const { lines, skipped } = await this.inkPlan(ctx, card);
+    const rules = await this.rulePlan(ctx, card);
     const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled');
-    const needs = [{ itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for }))];
+    const needs = [
+      { itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for })),
+      ...await Promise.all(rules.lines.map(async (l) => ({ itemId: l.itemId, needed: roundTo(await this.items.toStockUnits(ctx, l.itemId, l.quantity, l.uom), 3), for: l.for }))),
+    ];
     const out = [];
     for (const n of needs) {
       const item = await this.items.get(ctx, n.itemId);
@@ -363,7 +400,7 @@ export class JobCardService {
         short: roundTo(Math.max(0, n.needed - issued - reserved - a.free), 3),
       });
     }
-    return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped };
+    return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped: [...skipped, ...rules.skipped] };
   }
 
   /** The order a card's increase is for: the one asked, else the card's only order */
