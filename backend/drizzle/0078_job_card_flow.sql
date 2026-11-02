@@ -1,0 +1,2 @@
+ALTER TABLE "job_cards" ADD COLUMN "flow" text DEFAULT 'classic' NOT NULL;--> statement-breakpoint
+ALTER TABLE "job_cards" ADD CONSTRAINT "job_cards_flow" CHECK ("job_cards"."flow" in ('classic', 'manufacturing'));

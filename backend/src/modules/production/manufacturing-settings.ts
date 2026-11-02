@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { localToday } from '../../common/local-dates';
 import { SettingDefinition, SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
+import { companies, plants } from '../../db/schema';
 
 /**
  * The manufacturing settings (spec, settings; M0g), per tenant, company or plant with these defaults. A plant follows
@@ -70,5 +73,11 @@ export class ManufacturingSettingsService {
   /** Whether the plant follows the manufacturing flow on that day (rule 9: plants off keep today's flow) */
   async onFor(ctx: Ctx, plantId: string, day: string): Promise<boolean> {
     return manufacturingOn(await this.of(ctx, plantId), day);
+  }
+
+  /** Whether the plant follows it today (its company's day) */
+  async onToday(ctx: Ctx, plantId: string): Promise<boolean> {
+    const [p] = await ctx.tx.select({ timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, plantId)).limit(1);
+    return this.onFor(ctx, plantId, localToday(p?.timeZone ?? 'Asia/Kolkata'));
   }
 }

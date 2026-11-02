@@ -161,6 +161,9 @@ export const jobCards = pgTable('job_cards', {
   // ceil((sheet quantity + wastage) ÷ paper cut): what the MR asks
   paperSheets: integer('paper_sheets').notNull(),
   process: jsonb('process').$type<JobCardProcess>().notNull(),
+  // classic (today's flow: open → complete) or manufacturing (released, produced, then complete): set when the card is
+  // made, by whether its plant follows manufacturing that day (E9); the cards made before stay classic
+  flow: text('flow').notNull().default('classic'),
   notes: text('notes'),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
@@ -177,6 +180,7 @@ export const jobCards = pgTable('job_cards', {
   foreignKey({ name: 'job_cards_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
   foreignKey({ name: 'job_cards_paper_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'job_cards_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+  check('job_cards_flow', sql`${t.flow} in ('classic', 'manufacturing')`),
 ]);
 
 /**

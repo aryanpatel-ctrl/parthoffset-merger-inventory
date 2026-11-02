@@ -269,7 +269,7 @@ describe('Job Sheets, Job Cards and process steps', () => {
     const jc = await expectExportMatchesList(http, JC, as('sales'), 'jobCard');
     expect(jc.cells[0]).toEqual([card.number, new Date(`${today()}T00:00:00Z`), [a.sobNumber, b.sobNumber].sort().join(', '), 'REF-A1, REF-B2', 'Box', 'Art Card - 300 GSM - ITC', '300, 350', 'Pending']);
     await expectExportMatchesList(http, `${JC}?status=cancelled`, as('admin'), 'jobCard');
-    expect(await expectCountsMatchList(http, JC, as('sales'), { tabs: JOB_CARD_TABS })).toEqual({ total: 1, byStatus: { open: 1, complete: 0, cancelled: 0 }, views: {} });
+    expect(await expectCountsMatchList(http, JC, as('sales'), { tabs: JOB_CARD_TABS })).toEqual({ total: 1, byStatus: { open: 1, released: 0, in_production: 0, produced: 0, complete: 0, cancelled: 0 }, views: {} });
     expect((await expectCountsMatchList(http, JC, as('vapiSales'), { tabs: JOB_CARD_TABS })).total).toBe(0);
 
     // Process steps: each kind's report download; several kinds at once in one sheet; each kind for the plants of its right

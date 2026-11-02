@@ -31,6 +31,7 @@ import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
 import { MaterialRulesService } from '../src/modules/masters/material-rules.service';
+import { MANUFACTURING } from '../src/modules/production/manufacturing-settings';
 import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
@@ -257,6 +258,48 @@ describe('Job Sheets', () => {
     expect((await inT((ctx) => sheets().get(ctx, followed.id))).rows[0].productionQty).toBe(16000);
     const kept = await inT((ctx) => cards().get(ctx, card.id));
     expect([kept.sheetQuantity, kept.rows[0].orderQuantity, kept.rows[0].productionQty]).toEqual([4000, 16000, 16000]);
+  });
+});
+
+describe('the manufacturing flow of a Job Card (M1a)', () => {
+  const switchOn = () => inT(async (ctx) => {
+    await app.get(SettingsService).set(ctx, MANUFACTURING.enabled, true, { plantId: t.ahd });
+    await app.get(SettingsService).set(ctx, MANUFACTURING.startDate, localToday('Asia/Kolkata'), { plantId: t.ahd });
+  });
+
+  test('its flow is fixed when it is made: classic while the plant is off, manufacturing once it is on from its start date; a manufacturing card closes once produced', async () => {
+    const before = (await cardFor(await order())).card;
+    expect(before.flow).toBe('classic');
+    await switchOn();
+    const made = (await cardFor(await order({ productId: t.product2 }))).card;
+    expect(made.flow).toBe('manufacturing');
+    // The card made before keeps today's flow: open → complete
+    expect((await inT((ctx) => cards().complete(ctx, before.id))).status).toBe('complete');
+    expect(await refusal(inT((ctx) => cards().complete(ctx, made.id)))).toBe(`${made.number} is open: a manufacturing Job Card is completed once it is produced (released, its production entered)`);
+    await setStatus(made.id, 'produced');
+    expect((await inT((ctx) => cards().complete(ctx, made.id))).status).toBe('complete');
+  });
+
+  test('released: frozen (no edit, no main MR, its SOB not edited) but its stock checked and supplementary MRs raised; in production: no stock check or cancel; produced: no more MRs', async () => {
+    await switchOn();
+    const o = await order();
+    const { card } = await cardFor(o);
+    await setStatus(card.id, 'released');
+    expect(await refusal(inT((ctx) => cards().update(ctx, card.id, { wastage: 120 })))).toBe(`${card.number} is released: it can't be edited (unrelease it first)`);
+    expect(await refusal(raiseMr(card.id))).toBe(`${card.number} is released: an MR is raised only on an open Job Card`);
+    expect(await refusal(inT((ctx) => app.get(SobService).update(ctx, o.sob.id, { sizeInMm: '125x60x70' }))))
+      .toBe(`${o.sob.number} can't be edited: Job Card ${card.number} is released on its process (unrelease it first, before production starts)`);
+    const extra = await mr({ mrType: 'supplementary', purposeCategory: 'wastage', purpose: 'press waste', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 10 }] });
+    expect(extra.mrType).toBe('supplementary');
+    expect(await inT((ctx) => cards().checkStock(ctx, card.id, { method: 'manual', result: 'stock_available' }))).toBeTruthy();
+    // In production: no more growth with the order, no cancel; a supplementary MR still
+    await setStatus(card.id, 'in_production');
+    expect(await refusal(inT((ctx) => cards().checkStock(ctx, card.id, {})))).toBe(`${card.number} is in production: its stock is checked before its production starts`);
+    expect(await refusal(inT((ctx) => cards().cancel(ctx, card.id, 'client cancelled')))).toMatch(/in_production|in production/);
+    expect((await mr({ mrType: 'supplementary', purposeCategory: 'wastage', purpose: 'more waste', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 5 }] })).mrType).toBe('supplementary');
+    await setStatus(card.id, 'produced');
+    expect(await refusal(mr({ mrType: 'supplementary', purposeCategory: 'wastage', purpose: 'late', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 1 }] })))
+      .toBe(`${card.number} is produced: a supplementary MR is raised only before the Job Card is produced`);
   });
 });
 

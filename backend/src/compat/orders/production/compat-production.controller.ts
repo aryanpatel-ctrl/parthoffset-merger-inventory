@@ -8,7 +8,7 @@ import { Auth, RequirePermission, RightInService } from '../../../modules/auth/a
 import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
-import { JobCardService } from '../../../modules/production/job-card.service';
+import { JOB_CARD_RUNNING, JobCardService } from '../../../modules/production/job-card.service';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
 import { JS } from '../../../modules/production/production-types';
 import { scopeOfAny } from '../../../core/authz/data-scope';
@@ -98,7 +98,9 @@ const refsAsked = async (ctx: Ctx, filter: unknown, out: Body, withOrders: boole
 
 const SHEET_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
 const CARD_WORDS: Record<string, string[]> = {
-  pending: ['open'], open: ['open'], stock_available: ['open'], stock_shortfall: ['open'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'],
+  // The current screens' pending is every status before complete (M1: released, in production, produced too)
+  pending: [...JOB_CARD_RUNNING], open: [...JOB_CARD_RUNNING], stock_available: [...JOB_CARD_RUNNING], stock_shortfall: [...JOB_CARD_RUNNING], complete: ['complete'], completed: ['complete'],
+  cancelled: ['cancelled'], deleted: ['cancelled'],
 };
 
 class ProductionBase {
@@ -341,7 +343,7 @@ export class CompatJobCardController extends ProductionBase {
       const ask: Body = {};
       if (q.search) ask.q = q.search;
       if (!(await refsAsked(ctx, q.filter, ask, false))) return emptyPage(paging);
-      const statuses = statusesAsked(query, q.filter, 'jobCardStatus', CARD_WORDS, ['open', 'complete', 'cancelled']);
+      const statuses = statusesAsked(query, q.filter, 'jobCardStatus', CARD_WORDS, [...JOB_CARD_RUNNING, 'complete', 'cancelled']);
       if (statuses && !statuses.length) return emptyPage(paging);
       if (statuses) ask.status = statuses.join(',');
       for (const k of ['fromDate', 'toDate']) if (textOf(query[k])) ask[k] = textOf(query[k]);
