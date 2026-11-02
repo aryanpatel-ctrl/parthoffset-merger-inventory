@@ -1,0 +1,6 @@
+ALTER TABLE "storage_locations" ADD COLUMN "supplier_id" uuid;--> statement-breakpoint
+ALTER TABLE "storage_locations" ADD CONSTRAINT "storage_locations_supplier_fk" FOREIGN KEY ("tenant_id","supplier_id") REFERENCES "public"."suppliers"("tenant_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "storage_locations_one_wip" ON "storage_locations" USING btree ("tenant_id","plant_id") WHERE "storage_locations"."kind" = 'wip' and "storage_locations"."status" = 1;--> statement-breakpoint
+CREATE UNIQUE INDEX "storage_locations_one_vendor" ON "storage_locations" USING btree ("tenant_id","plant_id","supplier_id") WHERE "storage_locations"."kind" = 'vendor' and "storage_locations"."status" = 1;--> statement-breakpoint
+ALTER TABLE "storage_locations" ADD CONSTRAINT "storage_locations_kind" CHECK ("storage_locations"."kind" in ('store', 'quarantine', 'production', 'scrap', 'transit', 'wip', 'fg', 'vendor'));--> statement-breakpoint
+ALTER TABLE "storage_locations" ADD CONSTRAINT "storage_locations_vendor" CHECK (("storage_locations"."kind" = 'vendor') = ("storage_locations"."supplier_id" is not null));

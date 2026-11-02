@@ -234,6 +234,12 @@ or before its start runs past midnight; shift_* rights at the plant) and its peo
 OPR001 or by hand, department, the work centres of their plant they may run, a user only for one who also signs in;
 floorPerson_* rights at the plant). The current Machine form's operator, assistant and user list (it picks users)
 are kept as given in the machine's extra details and shown again; nothing is made from them.
+The manufacturing places (M0d, core/org/location-kinds): a plant's one work in process (`wip`, made the first time a
+manufacturing document needs it: OrgService.wipOf), its finished goods stores (`fg`), and a job worker's place at the
+plant (`vendor`, naming the supplier, one per job worker and plant; made with the job worker's work centre:
+OrgService.vendorPlaceOf). The database keeps them so (kind, supplier, one active each). Only manufacturing
+documents' movements post there (MovementType.manufacturing; none yet, M2 on): the stock ledger refuses every other
+movement into or out of them, and the current screens never list them.
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

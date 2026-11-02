@@ -18,6 +18,8 @@ export interface MovementType {
   fromDocument: boolean;
   /** The nearest SAP movement type, for whoever knows SAP */
   sap: string;
+  /** A manufacturing document's movement: it may post in work in process, finished goods and a job worker's place */
+  manufacturing?: true;
 }
 
 export const MOVEMENT_TYPES: Record<string, MovementType> = {

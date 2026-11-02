@@ -1,6 +1,7 @@
 import { Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { asc, eq, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../../core/authz/authz';
+import { isManufacturingPlace } from '../../../core/org/location-kinds';
 import { OrgService } from '../../../core/org/org.service';
 import { DbService } from '../../../db/db.service';
 import { items, storageLocations } from '../../../db/schema';
@@ -317,7 +318,8 @@ export class CompatLocationsController {
       const { plantId } = await defaultOrg(ctx);
       const list = await ctx.tx.select().from(storageLocations).where(eq(storageLocations.plantId, plantId)).orderBy(asc(storageLocations.name));
       const [plant] = (await this.org.structure(ctx)).flatMap((c) => c.plants).filter((p) => p.id === plantId);
-      return list.filter((l) => l.status === 1).map((l) => {
+      // The current screens know no manufacturing place (work in process, finished goods, a job worker's)
+      return list.filter((l) => l.status === 1 && !isManufacturingPlace(l.kind)).map((l) => {
         const b = oldLocation({ ...l, plantName: plant?.name ?? null });
         return { _id: b._id, locationCode: b.locationCode, fullName: b.fullName, warehouse: b.warehouse, locationType: b.locationType };
       });
@@ -330,7 +332,7 @@ export class CompatLocationsController {
   @SignedIn()
   async list(@Auth() who: Principal) {
     const rows = await read(this.db, who, async (ctx) => (await this.org.structure(ctx))
-      .flatMap((c) => c.plants.flatMap((p) => p.storageLocations.map((l) => oldLocation({ ...l, plantName: p.name }))))
+      .flatMap((c) => c.plants.flatMap((p) => p.storageLocations.filter((l) => !isManufacturingPlace(l.kind)).map((l) => oldLocation({ ...l, plantName: p.name }))))
       .sort((a, b) => a.fullName.localeCompare(b.fullName)));
     return oldOk('Locations fetched successfully', mongoIds(rows));
   }

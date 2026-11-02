@@ -3,7 +3,8 @@
  * and category (a product's own override): their steps in the floor's order, each default work centre one of the
  * plant's that runs the operation, one active routing per plant, category and product, the plant's rights. M0c: the
  * shop floor's reasons, a plant's shifts (night shifts past midnight) and its people (no login, the work centres
- * they may run).
+ * they may run). M0d: the manufacturing places (work in process, finished goods, a job worker's) and the stock ledger
+ * refusing every plain movement there.
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -12,6 +13,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 
 import { AccessService } from '../src/core/authz/access.service';
 import { OrgService } from '../src/core/org/org.service';
 import { DbService } from '../src/db/db.service';
+import { ItemsService } from '../src/modules/masters/items.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
@@ -265,5 +268,58 @@ describe('the shop floor: reasons, shifts and people (M0c)', () => {
     // Vapi's head adds Vapi's people only
     expect((await post('vapiHead', '/floor-people', { name: 'Z', plantId: t.ahd })).status).toBe(403);
     expect((await post('vapiHead', '/floor-people', { name: 'Z', plantId: t.vapi, workCentreIds: [t.vapiPress] })).body.data.code).toBe('OPR002');
+  });
+});
+
+describe('the manufacturing places (M0d)', () => {
+  const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
+  const org = () => app.get(OrgService);
+
+  test('a plant\'s one work in process and finished goods stores; a job worker\'s place made with its work centre, one per plant; the database keeps them so', async () => {
+    // The job worker's work centre (made at Ahmedabad in the setup) made its place there
+    const [place] = (await owner.query(`select code, name, plant_id, kind from storage_locations where supplier_id = $1`, [t.worker])).rows;
+    expect(place).toEqual({ code: 'JW-SUP0001', name: 'Shree Laminators (job work)', plant_id: t.ahd, kind: 'vendor' });
+    // Asked again: the same place; at Vapi its own
+    const again = await inT((ctx) => org().vendorPlaceOf(ctx, t.ahd, { id: t.worker, code: 'SUP0001', name: 'Shree Laminators' }));
+    expect(again.code).toBe('JW-SUP0001');
+    expect((await inT((ctx) => org().vendorPlaceOf(ctx, t.vapi, { id: t.worker, code: 'SUP0001', name: 'Shree Laminators' }))).plantId).toBe(t.vapi);
+    // Work in process: made the first time, then the same; a second is refused
+    const wip = await inT((ctx) => org().wipOf(ctx, t.ahd));
+    expect([wip.code, wip.name, wip.kind]).toEqual(['WIP', 'Work in process', 'wip']);
+    expect((await inT((ctx) => org().wipOf(ctx, t.ahd))).id).toBe(wip.id);
+    const refusal = (work: Promise<unknown>) => work.then(() => null, (e: Error) => e.message);
+    expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'WIP2', name: 'Another', kind: 'wip' })))).toBe('This plant already has its work in process (WIP)');
+    expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'JW1', name: 'X', kind: 'vendor' })))).toBe('A job worker\'s place names its supplier');
+    expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'S1', name: 'X', kind: 'store', supplierId: t.worker })))).toBe('Only a job worker\'s place (vendor) names a supplier');
+    expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'X1', name: 'X', kind: 'wip-2' })))).toBe('Storage location kind is one of: store, quarantine, production, scrap, transit, wip, fg, vendor');
+    // Finished goods: as many stores as the plant keeps
+    await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FG1', name: 'Finished goods', kind: 'fg' }));
+    await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FG2', name: 'Finished goods (dispatch bay)', kind: 'fg' }));
+    // The database: an unknown kind, a job worker's place without its supplier, a second work in process
+    const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
+    expect(await bad(`insert into storage_locations (tenant_id, plant_id, code, name, kind) values ($1, $2, 'K1', 'K', 'shop')`, [t.tenantId, t.ahd])).toMatch(/storage_locations_kind/);
+    expect(await bad(`insert into storage_locations (tenant_id, plant_id, code, name, kind) values ($1, $2, 'K2', 'K', 'vendor')`, [t.tenantId, t.ahd])).toMatch(/storage_locations_vendor/);
+    expect(await bad(`insert into storage_locations (tenant_id, plant_id, code, name, kind) values ($1, $2, 'K3', 'K', 'wip')`, [t.tenantId, t.ahd])).toMatch(/storage_locations_one_wip/);
+  });
+
+  test('only manufacturing documents post there: opening stock, a transfer or an issue into or out of them is refused; the current screens never list them', async () => {
+    const store = await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'STORE', name: 'Main store' }));
+    const wip = await inT((ctx) => org().wipOf(ctx, t.ahd));
+    const fg = await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FG1', name: 'Finished goods', kind: 'fg' }));
+    const [jw] = (await owner.query(`select id from storage_locations where supplier_id = $1`, [t.worker])).rows;
+    const glue = await inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'other', name: 'Pasting glue', stockUom: 'Kg' }));
+    const ledger = () => app.get(StockLedgerService);
+    const post = (lines: Record<string, unknown>[]) => inT((ctx) => ledger().post(ctx, { lines: lines as never })).then(() => null, (e: Error) => e.message);
+    expect(await post([{ movementType: 'opening', itemId: glue.id, storageLocationId: wip.id, quantity: 10, rate: 90 }]))
+      .toBe('Line 1: Work in process is a manufacturing place (work in process): only manufacturing documents post there, not this opening stock');
+    expect(await post([{ movementType: 'opening', itemId: glue.id, storageLocationId: fg.id, quantity: 10, rate: 90 }])).toMatch(/^Line 1: Finished goods is a manufacturing place \(finished goods\)/);
+    expect(await post([{ movementType: 'opening', itemId: glue.id, storageLocationId: store.id, quantity: 10, rate: 90 }])).toBeNull();
+    expect(await post([{ movementType: 'transfer', itemId: glue.id, storageLocationId: store.id, toStorageLocationId: jw.id, quantity: 2 }]))
+      .toMatch(/^Line 1: Shree Laminators \(job work\) is a manufacturing place \(at a job worker\)/);
+    // The current screens' bins: the store only (they know no manufacturing place)
+    const bins = await http().get('/compat/admin/inventory/locations/dropdown').set(as('head'));
+    expect(bins.body.data.map((b: { locationCode: string }) => b.locationCode)).toEqual(['STORE']);
+    const all = await http().get('/compat/admin/inventory/locations').set(as('head'));
+    expect(all.body.data.map((b: { locationCode: string }) => b.locationCode)).toEqual(['STORE']);
   });
 });

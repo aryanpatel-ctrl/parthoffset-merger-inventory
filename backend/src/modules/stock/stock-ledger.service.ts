@@ -7,12 +7,13 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
+import { isManufacturingPlace, LOCATION_KINDS, LocationKind } from '../../core/org/location-kinds';
 import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, storageLocations } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { BatchRecord, BatchService } from './batch.service';
 import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
-import { movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf } from './domain/movement-types';
+import { MovementType, movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { openPeriodFrom, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
@@ -68,6 +69,15 @@ interface Leg {
 /** Usable stock: unrestricted, free (no owner's special stock), in a usable kind of location */
 const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && USABLE_KINDS.includes(kind);
 const olderOf = (a: Date | null, b: Date | null) => (a && b ? (a <= b ? a : b) : a ?? b);
+/**
+ * Work in process, finished goods and a job worker's place take only manufacturing documents' movements (review M8:
+ * a plain receipt, issue, transfer, count or adjustment never moves a job's or the finished goods' stock)
+ */
+const placeAllowed = (loc: { name: string; kind: string }, mt: MovementType, at: string) => {
+  if (isManufacturingPlace(loc.kind) && !mt.manufacturing) {
+    throw new DomainError(`${at}: ${loc.name} is a manufacturing place (${LOCATION_KINDS[loc.kind as LocationKind].toLowerCase()}): only manufacturing documents post there, not this ${mt.label.toLowerCase()}`, 422);
+  }
+};
 /**
  * The age an in leg keeps: `since`, the age its stock brings; nothing (null) when it goes into its own batch and that
  * batch's first receipt is that age (the stock aging report gives it there by itself); as old as the movement when
@@ -138,6 +148,7 @@ export class StockLedgerService {
       const qty = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), decimals);
       if (qty <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
       const from = await this.location(ctx, line.storageLocationId, at);
+      placeAllowed(from, mt, at);
       companyId = companyId ?? from.companyId;
       if (from.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
       const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType), ...specialOf(line.specialStock, line.specialRef) };
@@ -157,6 +168,7 @@ export class StockLedgerService {
         legs.push({ ...base, lot, plantId: from.plantId, usable: isUsable(from.kind, lot), quantity: -qty, value: null, entryQuantity: -line.quantity });
       } else {
         const to = line.toStorageLocationId ? await this.location(ctx, line.toStorageLocationId, at) : from;
+        placeAllowed(to, mt, at);
         if (to.companyId !== companyId) throw new DomainError(`${at}: stock moves between companies by a sale and a purchase, not a transfer`, 422);
         const target: Lot = {
           storageLocationId: to.id, itemId: item.id, batch: line.toBatch === undefined ? lot.batch : line.toBatch.trim(), stockType: stockTypeOf(line.toStockType ?? lot.stockType),

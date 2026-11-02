@@ -519,6 +519,13 @@
       "when": 1793594219339,
       "tag": "0073_floor_masters",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1793595296849,
+      "tag": "0074_manufacturing_places",
+      "breakpoints": true
     }
   ]
 }

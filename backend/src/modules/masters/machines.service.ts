@@ -6,6 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { mainPlant } from '../../core/org/main-plant';
+import { OrgService } from '../../core/org/org.service';
 import { machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
@@ -91,6 +92,7 @@ export class MachinesService {
   constructor(
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
+    private readonly org: OrgService,
   ) {}
 
   private values(input: MachineInput) {
@@ -127,6 +129,13 @@ export class MachinesService {
     if (s.status !== 1) throw new DomainError(`${s.name} is inactive`, 422);
     if (!s.roles.includes('job_work')) throw new DomainError(`${s.name} is not a job worker: give the supplier the job work role first`, 422);
     return { supplierId: s.id, outside: true };
+  }
+
+  /** A job worker's work centre has the job worker's place at its plant (M0d: what we send there is kept in it) */
+  private async placeFor(ctx: Ctx, plantId: string, supplierId: string | null) {
+    if (!supplierId) return;
+    const [s] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId));
+    await this.org.vendorPlaceOf(ctx, plantId, s);
   }
 
   /** The plant given (an active plant of the tenant), else the main plant */
@@ -169,6 +178,7 @@ export class MachinesService {
       tenantId: ctx.tenantId, plantId, code, ...v, ...asText(v), ...worker, extraDetails: keptExtras(null, input.keptOperators), createdBy: ctx.userId,
     }).returning({ id: machines.id });
     await this.audit.record(ctx, { docType: 'MACHINE', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'plant', from: null, to: plantId }] });
+    await this.placeFor(ctx, plantId, worker.supplierId);
     return this.get(ctx, row.id);
   }
 
@@ -185,6 +195,7 @@ export class MachinesService {
     const changes = diff(before, { ...before, ...v, ...worker, extraDetails }, [...FIELDS]);
     if (!changes.length) return before;
     await ctx.tx.update(machines).set({ ...v, ...asText(v), ...worker, extraDetails, updatedAt: new Date() }).where(eq(machines.id, id));
+    if (worker.supplierId !== before.supplierId) await this.placeFor(ctx, before.plantId, worker.supplierId);
     await this.audit.record(ctx, { docType: 'MACHINE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
