@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX "items_finished_per_product" ON "items" USING btree ("tenant_id",("attributes"->>'productId')) WHERE "items"."item_type" = 'finished';--> statement-breakpoint
+ALTER TABLE "items" ADD CONSTRAINT "items_finished_product" CHECK ("items"."item_type" <> 'finished' or "items"."attributes" ? 'productId');

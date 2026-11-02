@@ -11,7 +11,7 @@ import {
   adjustmentActivity, itemStatusOf, lotStateOf, oldItemRow, oldMovementType, oldProjection, oldReorderRule, PlatformAdjustment, PlatformRule, shareReservations, ViewLot,
 } from '../../src/compat/inventory/stock/old-stock';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../src/modules/stock/domain/adjustment-rules';
-import { ITEM_TYPES } from '../../src/modules/masters/domain/item-types';
+import { PURCHASED_ITEM_TYPES } from '../../src/modules/masters/domain/item-types';
 import { UNITS } from '../../src/modules/masters/domain/units';
 
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`;
@@ -114,7 +114,8 @@ describe('an adjustment\'s activity', () => {
 describe('the enums', () => {
   test('offer only values the platform accepts, in the current app\'s words', () => {
     const e = inventoryEnums();
-    expect(e.itemTypes.map((o) => o.value)).toEqual(Object.keys(ITEM_TYPES));
+    // The bought types: the current screens buy and ask for these (finished goods are made)
+    expect(e.itemTypes.map((o) => o.value)).toEqual([...PURCHASED_ITEM_TYPES]);
     expect(e.units.every((u) => UNITS[u.value])).toBe(true);
     expect(Object.values(e.unitsByItemType).flat().every((u) => u && UNITS[u.value])).toBe(true);
     expect(Object.values(e.unitAliases).every((u) => UNITS[u])).toBe(true);

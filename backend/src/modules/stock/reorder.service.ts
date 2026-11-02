@@ -7,6 +7,7 @@ import { Ctx } from '../../db/db.service';
 import { companies, itemReorderRules, items, plants } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
+import { assertBought } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { addDays } from '../../common/local-dates';
@@ -95,6 +96,7 @@ export class ReorderService {
     if (!input.itemId) throw new DomainError('Which item is the reorder level for?', 422);
     const item = await this.items.get(ctx, idOf(input.itemId, 'The item'));
     if (item.status !== 1) throw new DomainError(`${item.name} is inactive`, 422);
+    assertBought(item);
     const v = checkRuleValues(input, item.stockUom, UNITS[item.stockUom].decimals);
     await this.assertNoOther(ctx, company.id, item);
     let id: string;

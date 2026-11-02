@@ -145,6 +145,8 @@ move, and the list is shown to the owner before it is applied.
   machines whose figures stayed as text.
   Their operations are guessed from their type (a printing machine prints, a die cutting machine die-cuts, a pesting
   machine pastes), for the production head to check before a plant is switched on (the report says so).
+- Products get no finished goods item from the move: the platform makes each one the first time it is needed (or by
+  POST /admin/products/:id/finished-item, for setting its pieces per box and HSN before the first job).
 - Job Sheets and their Job Cards are linked to the machine their machine name is (its name or identifier, case and
   spaces aside, one machine only); the name stays as typed. One no machine has (or several) stays unlinked, and the
   report lists those sheets to link on the platform.

@@ -6,7 +6,8 @@ import { tenants } from './core';
  * One item master for everything the factory buys and stocks (SAP: material master with material types; Dynamics
  * 365: released products). Common fields for every item, and the details of its type (paper: quality, GSM, size,
  * mill …) in `attributes`, checked against the type's definition in code.
- * Types as the current app's inventory: paper, ink (inks and chemicals), films, packing, other.
+ * Types as the current app's inventory: paper, ink (inks and chemicals), films, packing, other; and finished goods (one
+ * per product, made by the platform: M0e).
  */
 export const items = pgTable('items', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -35,6 +36,9 @@ export const items = pgTable('items', {
   uniqueIndex('items_tenant_code').on(t.tenantId, t.code),
   unique('items_tenant_id').on(t.tenantId, t.id),
   index('items_tenant_type_status').on(t.tenantId, t.itemType, t.status),
+  // A product's finished goods item: one per product, naming it (M0e)
+  uniqueIndex('items_finished_per_product').on(t.tenantId, sql`(${t.attributes}->>'productId')`).where(sql`${t.itemType} = 'finished'`),
+  check('items_finished_product', sql`${t.itemType} <> 'finished' or ${t.attributes} ? 'productId'`),
 ]);
 
 /** The units an item is bought in, besides its stock unit: 1 <uom> = factor × stock unit (1 Ream = 500 Sheets) */

@@ -6,6 +6,7 @@ import { Ctx } from '../../db/db.service';
 import { companies, plants, suppliers } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
+import { assertBought } from '../masters/domain/item-types';
 import { ItemsService } from '../masters/items.service';
 import { directLineValues, mrLineBlock, mrOrderableRefusal, overPlanRefusal } from './domain/direct-po-rules';
 import { chargesGst } from './domain/landed-cost';
@@ -107,6 +108,7 @@ export class DirectPoService {
       const at = `Line ${i + 1}`;
       const v = directLineValues(l, at);
       const item = await this.items.get(ctx, idOf(l.itemId, 'item'));
+      assertBought(item, at);
       if (item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive`, 422);
       const uom = unitOf(l.uom || item.stockUom);
       const quantityStock = roundTo(await this.items.toStockUnits(ctx, item.id, v.quantity, uom), UNITS[item.stockUom].decimals);

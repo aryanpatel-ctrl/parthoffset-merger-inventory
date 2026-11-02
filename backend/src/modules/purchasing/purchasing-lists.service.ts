@@ -8,7 +8,7 @@ import { paged, Paging } from '../../common/paging';
 import { DataScope, inScope } from '../../core/authz/data-scope';
 import { Ctx } from '../../db/db.service';
 import { documents, plants, purchaseOrders, quotationReviews, rfqs, suppliers } from '../../db/schema';
-import { ITEM_TYPES } from '../masters/domain/item-types';
+import { ITEM_TYPES, PURCHASED_ITEM_TYPES } from '../masters/domain/item-types';
 import { MR_TYPES, URGENCIES, URGENCY_LABELS } from '../stock/domain/mr-rules';
 import { USABLE_KINDS } from '../stock/reservation.service';
 import { heldByReviewsSql, OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
@@ -99,7 +99,7 @@ export class PurchasingListsService {
     const supplierIds = idsOf(query.supplierId, 'supplier');
     const itemIds = idsOf(query.itemId, 'item');
     const mrIds = idsOf(query.mrId, 'MR');
-    const itemTypes = codesOf(query.itemType, Object.keys(ITEM_TYPES), 'The item type');
+    const itemTypes = codesOf(query.itemType, [...PURCHASED_ITEM_TYPES], 'The item type');
     // A supplier still asked who has not answered (quoted or declined)
     const waiting = sql`exists (select 1 from rfq_suppliers s where s.rfq_id = ${r.id} and s.status = 'invited' and s.response = 'pending')`;
     const status = documents.status;
@@ -269,7 +269,7 @@ export class PurchasingListsService {
       sql`d.status = 'approved' and l.decision = 'approved' and l.sent_for_rfq_at is not null`,
       inScope(scope, sql`m.company_id`, sql`m.plant_id`),
       oneOf(sql`l.item_id`, idsOf(query.itemId, 'item')),
-      oneOf(sql`i.item_type`, codesOf(query.itemType, Object.keys(ITEM_TYPES), 'The item type')),
+      oneOf(sql`i.item_type`, codesOf(query.itemType, [...PURCHASED_ITEM_TYPES], 'The item type')),
       oneOf(sql`m.id`, idsOf(query.mrId, 'MR')),
       oneOf(sql`m.mr_type`, codesOf(query.mrType, MR_TYPES, 'The MR type')),
       oneOf(sql`m.job_doc_id`, idsOf(query.jobDocId ?? query.jobCardId, 'Job Card')),
@@ -396,7 +396,7 @@ export class PurchasingListsService {
       from w where to_buy > 0`)).rows;
     return {
       lines: row.lines, mrs: row.mrs, items: row.items, overdue: row.overdue, byUrgency: { critical: row.critical, high: row.high, normal: row.normal },
-      byItemType: Object.fromEntries(Object.keys(ITEM_TYPES).map((t) => [t, row.types?.[t] ?? 0])),
+      byItemType: Object.fromEntries([...PURCHASED_ITEM_TYPES].map((t) => [t, row.types?.[t] ?? 0])),
     };
   }
 }

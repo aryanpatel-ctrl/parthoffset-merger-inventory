@@ -10,6 +10,7 @@ import { Ctx } from '../../db/db.service';
 import { categories, changeLog, clients, products } from '../../db/schema';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
+import { ItemsService } from './items.service';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { CHANGE_SOURCES, ChangeSource, checkGsm, checkGsmReason, checkRate, checkRateReason, effectiveDate, isRealChange, localToday, parseSize } from './domain/products';
@@ -64,6 +65,7 @@ export class ProductsService {
     private readonly settings: SettingsService,
     private readonly categories: CategoriesService,
     private readonly clients: ClientsService,
+    private readonly items: ItemsService,
   ) {}
 
   private async today(ctx: Ctx): Promise<string> {
@@ -123,6 +125,8 @@ export class ProductsService {
       docType: 'PRODUCT', docId: row.id, action: 'create',
       changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }, { field: 'categoryId', from: null, to: category.id }, { field: 'clientId', from: null, to: client.id }],
     });
+    // Its finished goods item (decision 6: one per product, made by the platform)
+    await this.items.finishedFor(ctx, { id: row.id, name, status: 1 });
     return this.get(ctx, row.id);
   }
 
@@ -173,6 +177,7 @@ export class ProductsService {
     await ctx.tx.update(products).set({ ...v, rate: v.rate === null ? null : String(v.rate), ...(rateChange ?? {}), ...(gsmChange ?? {}), updatedAt: new Date() })
       .where(eq(products.id, id));
     await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    if (name !== before.name) await this.items.followProduct(ctx, { id, name, status: before.status });
     if (rateChange) {
       await this.outbox.publish(ctx, { type: PRODUCT_RATE_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.rate, to: v.rate, reason: rateChange.rateChangeReason, effectiveDate: rateChange.rateEffectiveDate, source, ref: rateChange.rateChangeRef } });
     }
@@ -180,6 +185,12 @@ export class ProductsService {
       await this.outbox.publish(ctx, { type: PRODUCT_GSM_CHANGE, docType: 'PRODUCT', docId: id, payload: { code: before.code, from: before.gsm, to: v.gsm, reason: gsmChange.gsmChangeReason, effectiveDate: gsmChange.gsmEffectiveDate, source, ref: gsmChange.gsmChangeRef } });
     }
     return this.get(ctx, id);
+  }
+
+  /** Its finished goods item: found, or made now (a product made before finished goods items, or moved from the current app) */
+  async finishedItem(ctx: Ctx, id: string) {
+    const p = await this.get(ctx, id);
+    return this.items.finishedFor(ctx, { id: p.id, name: p.name, status: p.status });
   }
 
   /** Active (1) or inactive (0): an inactive product stays on old documents but can't be chosen on new ones */
@@ -194,6 +205,7 @@ export class ProductsService {
     }
     await ctx.tx.update(products).set({ status: to, updatedAt: new Date() }).where(eq(products.id, id));
     await this.audit.record(ctx, { docType: 'PRODUCT', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
+    await this.items.followProduct(ctx, { id, name: before.name, status: to });
     return this.get(ctx, id);
   }
 

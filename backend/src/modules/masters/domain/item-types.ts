@@ -3,7 +3,8 @@ import { DomainError } from '../../../core/domain-error';
 
 /**
  * Item types (domain): what each type's details are, its default stock unit and code pattern. The current app's
- * five inventory types; a new type is a new entry here, never a new table.
+ * five inventory types, which are bought; and finished goods (M0e, decision 6: one per product, made by the platform
+ * from it), which are made, never bought. A new type is a new entry here, never a new table.
  */
 const text = z.string().trim().min(1).max(100).optional();
 
@@ -50,7 +51,23 @@ export const ITEM_TYPES = {
     codePattern: 'OTH{#####}',
     attributes: z.object({}).strict(),
   },
+  // A product's finished goods (SAP: material type FERT): its product, and how the pieces are packed (the client and
+  // the name are the product's, read from it); kept in pieces, its batches the order batch or the Job Card number
+  finished: {
+    label: 'Finished goods',
+    stockUom: 'Pcs',
+    codePattern: 'FG{#####}',
+    attributes: z.object({
+      productId: z.string().uuid(),
+      piecesPerBox: z.number().int().min(1).max(1000000).optional(),
+      piecesPerBundle: z.number().int().min(1).max(1000000).optional(),
+    }).strict(),
+  },
 } as const;
+
+/** The types bought (MRs, RFQs, POs, suppliers, reorder levels): every type but finished goods */
+export const PURCHASED_ITEM_TYPES = ['paper', 'ink', 'films', 'packing', 'other'] as const;
+export type PurchasedItemType = (typeof PURCHASED_ITEM_TYPES)[number];
 
 export type ItemType = keyof typeof ITEM_TYPES;
 export type PaperAttributes = z.infer<typeof ITEM_TYPES.paper.attributes>;
@@ -58,6 +75,20 @@ export type PaperAttributes = z.infer<typeof ITEM_TYPES.paper.attributes>;
 export const itemTypeOf = (value: string): ItemType => {
   if (!(value in ITEM_TYPES)) throw new DomainError(`Unknown item type "${value}" (use one of: ${Object.keys(ITEM_TYPES).join(', ')})`, 422);
   return value as ItemType;
+};
+
+/** A type that is bought (a supplier's, a purchase list's): finished goods are refused */
+export const purchasedItemTypeOf = (value: string): PurchasedItemType => {
+  const type = itemTypeOf(value);
+  if (!(PURCHASED_ITEM_TYPES as readonly string[]).includes(type)) throw new DomainError(`${ITEM_TYPES[type].label} are made, not bought (an item type that is bought: ${PURCHASED_ITEM_TYPES.join(', ')})`, 422);
+  return type as PurchasedItemType;
+};
+
+/** An item that may be asked for on an MR, bought, or given a reorder level: never a finished goods item */
+export const assertBought = (item: { name: string; itemType: string }, at?: string) => {
+  if (!(PURCHASED_ITEM_TYPES as readonly string[]).includes(item.itemType)) {
+    throw new DomainError(`${at ? `${at}: ` : ''}${item.name} is a finished goods item: it is made by production, never asked for on an MR or bought`, 422);
+  }
 };
 
 /** The type's details, checked: unknown fields are refused, so stored data stays clean */

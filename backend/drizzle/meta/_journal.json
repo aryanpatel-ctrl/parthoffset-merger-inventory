@@ -526,6 +526,13 @@
       "when": 1793595296849,
       "tag": "0074_manufacturing_places",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1793602410817,
+      "tag": "0075_finished_goods_items",
+      "breakpoints": true
     }
   ]
 }

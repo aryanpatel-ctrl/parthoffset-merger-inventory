@@ -6,7 +6,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { assertGstRate } from '../../core/tax/gst-rates';
 import { Ctx } from '../../db/db.service';
-import { items, itemUoms } from '../../db/schema';
+import { clients, items, itemUoms, products } from '../../db/schema';
 import { shelfLifeOf } from './domain/fields';
 import { defaultPurchaseUoms, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes } from './domain/item-types';
 import { unitOf } from './domain/units';
@@ -101,6 +101,35 @@ export class ItemsService {
 
   async create(ctx: Ctx, input: ItemInput) {
     const type = itemTypeOf(String(input.itemType || ''));
+    if (type === 'finished') throw new DomainError('A finished goods item is made by the platform from its product (one per product), not added by hand', 422);
+    return this.insert(ctx, type, input);
+  }
+
+  /**
+   * A product's finished goods item (decision 6: one per product, made by the platform): found, or made now, named as
+   * the product and active while it is. Made with the product, or the first time a product made before needs it
+   */
+  async finishedFor(ctx: Ctx, product: { id: string; name: string; status: number }) {
+    const [found] = await ctx.tx.select({ id: items.id }).from(items)
+      .where(and(eq(items.itemType, 'finished'), sql`${items.attributes}->>'productId' = ${product.id}`)).limit(1);
+    if (found) return this.get(ctx, found.id);
+    const made = await this.insert(ctx, 'finished', { name: product.name, attributes: { productId: product.id }, reason: 'Made for its product (one finished goods item per product)' });
+    if (product.status !== 1) await ctx.tx.update(items).set({ status: 0 }).where(eq(items.id, made.id));
+    return this.get(ctx, made.id);
+  }
+
+  /** Its product renamed, or made active or inactive: the finished goods item follows (when it has one) */
+  async followProduct(ctx: Ctx, product: { id: string; name: string; status: number }) {
+    const [row] = await ctx.tx.select({ id: items.id, name: items.name, status: items.status }).from(items)
+      .where(and(eq(items.itemType, 'finished'), sql`${items.attributes}->>'productId' = ${product.id}`)).limit(1);
+    if (!row) return;
+    const changes = diff(row, { ...row, name: product.name, status: product.status }, ['name', 'status']);
+    if (!changes.length) return;
+    await ctx.tx.update(items).set({ name: product.name, status: product.status, updatedAt: new Date() }).where(eq(items.id, row.id));
+    await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'update', changes, reason: 'Its product changed' });
+  }
+
+  private async insert(ctx: Ctx, type: ItemType, input: ItemInput) {
     const v = this.values(type, input);
     let code: string;
     if (input.code) {
@@ -127,7 +156,12 @@ export class ItemsService {
     // their details otherwise)
     const { name: _storedName, ...stored } = before;
     const type = before.itemType as ItemType;
-    const attributes = input.attributes ?? before.attributes;
+    if (type === 'finished') {
+      // Named as its product and for it; its packing (pieces per box and bundle), HSN, GST and stock levels are its own
+      if (input.name !== undefined && input.name.trim() !== before.name) throw new DomainError('A finished goods item is named as its product: rename the product', 422);
+      if (input.attributes?.productId !== undefined && input.attributes.productId !== before.attributes.productId) throw new DomainError('A finished goods item stays its product\'s', 422);
+    }
+    const attributes = type === 'finished' && input.attributes ? { ...before.attributes, ...input.attributes } : input.attributes ?? before.attributes;
     const v = this.values(type, {
       ...stored, ...input,
       purchaseUoms: input.purchaseUoms ?? this.followDerived(type, before, attributes),
@@ -154,6 +188,7 @@ export class ItemsService {
     if (status !== 0 && status !== 1) throw new DomainError('Status is 1 (active) or 0 (inactive)', 422);
     const before = await this.get(ctx, id);
     if (before.status === status) return before;
+    if (before.itemType === 'finished') throw new DomainError('A finished goods item is active while its product is: change the product', 422);
     await ctx.tx.update(items).set({ status, updatedAt: new Date() }).where(eq(items.id, id));
     await this.audit.record(ctx, { docType: 'ITEM', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to: status }], reason: reason ?? null });
     return this.get(ctx, id);
@@ -168,7 +203,15 @@ export class ItemsService {
       hsnCode: row.hsnCode, gstRate: n(row.gstRate), rate: n(row.rate), rateUom: row.rateUom, minStock: n(row.minStock), reorderQty: n(row.reorderQty), shelfLifeDays: row.shelfLifeDays,
       attributes: row.attributes as Record<string, unknown>, purchaseUoms: uoms.map((u) => ({ uom: u.uom, factor: Number(u.factor) })),
       status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
+      ...(row.itemType === 'finished' ? { finished: await this.productOf(ctx, (row.attributes as { productId: string }).productId) } : {}),
     };
+  }
+
+  /** A finished goods item's product and client, read from the product (never copied) */
+  private async productOf(ctx: Ctx, productId: string) {
+    const [p] = await ctx.tx.select({ productId: products.id, productCode: products.code, productName: products.name, clientId: products.clientId, clientName: clients.name })
+      .from(products).innerJoin(clients, eq(clients.id, products.clientId)).where(eq(products.id, productId)).limit(1);
+    return p ?? null;
   }
 
   async list(ctx: Ctx, query: { type?: string; q?: string; status?: string; page?: string; limit?: string }) {

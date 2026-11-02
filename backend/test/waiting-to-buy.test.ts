@@ -14,7 +14,7 @@ import { AccessService } from '../src/core/authz/access.service';
 import { MrInput, MrService } from '../src/modules/stock/mr.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
-import { ITEM_TYPES } from '../src/modules/masters/domain/item-types';
+import { ITEM_TYPES, PURCHASED_ITEM_TYPES } from '../src/modules/masters/domain/item-types';
 import { buyingSetup, inDays, registerTestJob } from './fixtures/purchasing';
 import { expectExportMatchesList } from './fixtures/list-export';
 import { startApp } from './helpers';
@@ -136,13 +136,13 @@ describe('what is waiting to be bought', () => {
     expect([first.data.length, first.pagination.total, first.pagination.hasNextPage]).toEqual([3, 4, true]);
     expect((await rows(`${W}?limit=3&page=2`)).map((r) => `${r.mrNumber}/${r.lineNo}`)).toEqual([`${job.number}/2`]);
     // Wrong filters, with what is wrong
-    for (const [q, message] of [['urgency=urgent', 'The urgency is normal, high, critical ("urgent")'], ['itemType=board', `The item type is ${Object.keys(ITEM_TYPES).join(', ')} ("board")`], ['mrType=urgent', 'The MR type is job, advance, supplementary, reorder ("urgent")']]) {
+    for (const [q, message] of [['urgency=urgent', 'The urgency is normal, high, critical ("urgent")'], ['itemType=board', `The item type is ${PURCHASED_ITEM_TYPES.join(', ')} ("board")`], ['mrType=urgent', 'The MR type is job, advance, supplementary, reorder ("urgent")']]) {
       const res = await http().get(`${W}?${q}`).set(as('nita'));
       expect([res.status, res.body.message]).toEqual([422, message]);
     }
 
     // The counts for the same filters: lines, MRs, items, needed before today, per urgency and item type
-    const byType = Object.fromEntries(Object.keys(ITEM_TYPES).map((t) => [t, 0]));
+    const byType = Object.fromEntries(PURCHASED_ITEM_TYPES.map((t) => [t, 0]));
     expect(await get(`${W}/counts`)).toEqual({ lines: 4, mrs: 3, items: 2, overdue: 1, byUrgency: { critical: 0, high: 1, normal: 3 }, byItemType: { ...byType, paper: 2, ink: 2 } });
     expect(await get(`${W}/counts?itemType=ink`)).toEqual({ lines: 2, mrs: 2, items: 1, overdue: 1, byUrgency: { critical: 0, high: 0, normal: 2 }, byItemType: { ...byType, ink: 2 } });
 

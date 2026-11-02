@@ -4,7 +4,7 @@
  * plant's that runs the operation, one active routing per plant, category and product, the plant's rights. M0c: the
  * shop floor's reasons, a plant's shifts (night shifts past midnight) and its people (no login, the work centres
  * they may run). M0d: the manufacturing places (work in process, finished goods, a job worker's) and the stock ledger
- * refusing every plain movement there.
+ * refusing every plain movement there. M0e: one finished goods item per product, made by the platform, never bought.
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -15,6 +15,9 @@ import { OrgService } from '../src/core/org/org.service';
 import { DbService } from '../src/db/db.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { MrService } from '../src/modules/stock/mr.service';
+import { ReorderService } from '../src/modules/stock/reorder.service';
+import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
@@ -75,7 +78,7 @@ beforeEach(async () => {
   const hash = await bcrypt.hash('pw', 4);
   const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
   const head = ['routing_read', 'routing_create', 'routing_update', 'machine_read', 'machine_create', 'machine_update', 'reason_read', 'reason_create', 'reason_update',
-    'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update'];
+    'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update', 'item_read', 'product_update', 'supplier_create'];
   const assignments: [string, string, string | null][] = [
     ['head', await role('Production head', head), null],
     ['vapiHead', await role('Vapi production head', head), made.vapi],
@@ -321,5 +324,55 @@ describe('the manufacturing places (M0d)', () => {
     expect(bins.body.data.map((b: { locationCode: string }) => b.locationCode)).toEqual(['STORE']);
     const all = await http().get('/compat/admin/inventory/locations').set(as('head'));
     expect(all.body.data.map((b: { locationCode: string }) => b.locationCode)).toEqual(['STORE']);
+  });
+});
+
+describe('finished goods items (M0e, decision 6)', () => {
+  const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
+  const fgOf = async (productId: string) => (await owner.query(`select id from items where item_type = 'finished' and attributes->>'productId' = $1`, [productId])).rows[0]?.id as string;
+  const refusal = (work: Promise<unknown>) => work.then(() => null, (e: Error) => e.message);
+
+  test('made with its product: named as it, in pieces, its client read from the product; its packing, HSN and GST its own; it follows the product', async () => {
+    const id = await fgOf(t.carton);
+    const fg = (await get('head', `/items/${id}`)).body.data;
+    expect(fg).toMatchObject({ itemType: 'finished', code: expect.stringMatching(/^FG\d{5}$/), name: 'Pantop 40 carton', stockUom: 'Pcs', status: 1, attributes: { productId: t.carton } });
+    expect(fg.finished).toMatchObject({ productId: t.carton, productName: 'Pantop 40 carton', clientName: 'Sun Pharma Ltd' });
+    // Its own: pieces per box and bundle, HSN, GST; not its name, not its product
+    const items = () => app.get(ItemsService);
+    const edited = await inT((ctx) => items().update(ctx, id, { hsnCode: '4819', gstRate: 18, attributes: { piecesPerBox: 50, piecesPerBundle: 500 } }));
+    expect([edited.hsnCode, edited.gstRate, edited.attributes]).toEqual(['4819', 18, { productId: t.carton, piecesPerBox: 50, piecesPerBundle: 500 }]);
+    expect(await refusal(inT((ctx) => items().update(ctx, id, { name: 'Carton 40' })))).toBe('A finished goods item is named as its product: rename the product');
+    expect(await refusal(inT((ctx) => items().update(ctx, id, { attributes: { productId: t.otherCarton } })))).toBe('A finished goods item stays its product\'s');
+    expect(await refusal(inT((ctx) => items().setStatus(ctx, id, 0)))).toBe('A finished goods item is active while its product is: change the product');
+    expect(await refusal(inT((ctx) => items().create(ctx, { itemType: 'finished', name: 'By hand', attributes: { productId: t.carton } }))))
+      .toBe('A finished goods item is made by the platform from its product (one per product), not added by hand');
+    // The product renamed, made inactive: its item follows
+    const products = () => app.get(ProductsService);
+    await inT((ctx) => products().update(ctx, t.carton, { name: 'Pantop 40 carton (new)' }));
+    await inT((ctx) => products().setStatus(ctx, t.carton, 0, 'replaced'));
+    const after = (await get('head', `/items/${id}`)).body.data;
+    expect([after.name, after.status]).toEqual(['Pantop 40 carton (new)', 0]);
+    // A product's item asked again: the same one (made now for a product that had none)
+    await owner.query(`delete from items where id = $1`, [await fgOf(t.otherCarton)]);
+    const made = (await post('head', `/products/${t.otherCarton}/finished-item`, {})).body.data;
+    expect([made.name, made.attributes.productId]).toEqual(['Pantop 20 label', t.otherCarton]);
+    expect((await post('head', `/products/${t.otherCarton}/finished-item`, {})).body.data.id).toBe(made.id);
+    // The database: one per product, always naming one
+    const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
+    expect(await bad(`insert into items (tenant_id, code, item_type, name, stock_uom, attributes) values ($1, 'FGX', 'finished', 'X', 'Pcs', $2)`, [t.tenantId, { productId: t.otherCarton }])).toMatch(/items_finished_per_product/);
+    expect(await bad(`insert into items (tenant_id, code, item_type, name, stock_uom) values ($1, 'FGY', 'finished', 'Y', 'Pcs')`, [t.tenantId])).toMatch(/items_finished_product/);
+  });
+
+  test('never bought: not on an MR, a PO or a reorder level, and no supplier sells them', async () => {
+    const fg = await fgOf(t.carton);
+    const mr = await refusal(inT((ctx) => app.get(MrService).create(ctx, { mrType: 'advance', purposeCategory: 'safety_stock', purpose: 'buffer', plantId: t.ahd, lines: [{ itemId: fg, quantity: 100 }] })));
+    expect(mr).toBe('Line 1: Pantop 40 carton is a finished goods item: it is made by production, never asked for on an MR or bought');
+    const po = await refusal(inT((ctx) => app.get(DirectPoService).create(ctx, undefined, { supplierId: t.paperMill, plantId: t.ahd, deliveryDate: new Date(Date.now() + 5 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }), modeOfTransport: 'road', lines: [{ itemId: fg, quantity: 100, rate: 5 }] })));
+    expect(po).toBe('Line 1: Pantop 40 carton is a finished goods item: it is made by production, never asked for on an MR or bought');
+    const [company] = (await owner.query(`select company_id from plants where id = $1`, [t.ahd])).rows;
+    const rule = await refusal(inT((ctx) => app.get(ReorderService).createRule(ctx, undefined, { companyId: company.company_id, itemId: fg, reorderLevel: 10, reorderQty: 100 })));
+    expect(rule).toBe('Pantop 40 carton is a finished goods item: it is made by production, never asked for on an MR or bought');
+    expect((await post('head', `/suppliers`, { name: 'Box Traders', gstRegistrationType: 'unregistered', itemTypes: ['finished'] })).body.message)
+      .toBe('Finished goods are made, not bought (an item type that is bought: paper, ink, films, packing, other)');
   });
 });

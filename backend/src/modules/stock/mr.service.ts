@@ -12,6 +12,7 @@ import { approvalRequests, companies, departments, items, materialRequisitions, 
 import { idOf, optionalText } from '../../common/fields';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
+import { assertBought } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import {
   assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
@@ -137,6 +138,7 @@ export class MrService {
       if (line.quantity > MAX_LINE_QUANTITY) throw new DomainError(`${at}: Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
       const item = await this.items.get(ctx, line.itemId);
       if (item.status !== 1) throw new DomainError(`${at}: ${item.name} is inactive`, 422);
+      assertBought(item, at);
       const specification = (line.specification || '').trim();
       assertNoRepeatedLine([...out, { lineNo: i + 1, itemId: item.id, specification }]);
       const uom = unitOf(line.uom || item.stockUom);

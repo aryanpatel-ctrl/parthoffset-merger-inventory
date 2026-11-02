@@ -240,6 +240,12 @@ plant (`vendor`, naming the supplier, one per job worker and plant; made with th
 OrgService.vendorPlaceOf). The database keeps them so (kind, supplier, one active each). Only manufacturing
 documents' movements post there (MovementType.manufacturing; none yet, M2 on): the stock ledger refuses every other
 movement into or out of them, and the current screens never list them.
+Finished goods items (M0e, decision 6): item type `finished` (FG#####, in Pcs), one per product (a database index),
+made by the platform with the product (and for a product made before, the first time it is needed, or by `POST
+/admin/products/:id/finished-item`); named as the product and active while it is (both follow it), its client read
+from the product; its pieces per box and bundle, HSN and GST its own (the product has no HSN: it is set on the item).
+Never bought: refused on MR and direct PO lines and for reorder levels, not a type a supplier sells, not in the
+purchase lists or the current screens' item types (`PURCHASED_ITEM_TYPES`).
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

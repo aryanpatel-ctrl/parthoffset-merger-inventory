@@ -1,4 +1,4 @@
-import { ITEM_TYPES } from '../../../modules/masters/domain/item-types';
+import { ITEM_TYPES, PURCHASED_ITEM_TYPES } from '../../../modules/masters/domain/item-types';
 import { UNITS } from '../../../modules/masters/domain/units';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../../modules/stock/domain/adjustment-rules';
 import { URGENCIES, URGENCY_LABELS } from '../../../modules/stock/domain/mr-rules';
@@ -70,7 +70,7 @@ export const inventoryEnums = () => {
   const units = labelled(Object.keys(UNITS), WORDS.unit);
   const unitOf = (u: string) => units.find((x) => x.value === u) as Option;
   return {
-    itemTypes: labelled(Object.keys(ITEM_TYPES), WORDS.itemType, Object.fromEntries(Object.entries(ITEM_TYPES).map(([k, v]) => [k, v.label]))),
+    itemTypes: labelled([...PURCHASED_ITEM_TYPES], WORDS.itemType, Object.fromEntries(Object.entries(ITEM_TYPES).map(([k, v]) => [k, v.label]))),
     urgencyLevels: labelled(URGENCIES, URGENCY_LABELS as Record<string, string>),
     transportModes: labelled(TRANSPORT_MODES, WORDS.transportMode),
     paymentTerms: PAYMENT_TERMS,

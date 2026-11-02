@@ -8,7 +8,7 @@ import { DomainError } from '../../core/domain-error';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { Ctx } from '../../db/db.service';
 import { suppliers } from '../../db/schema';
-import { itemTypeOf } from './domain/item-types';
+import { itemTypeOf, purchasedItemTypeOf } from './domain/item-types';
 import { rolesOf, SupplierRole } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 
@@ -86,7 +86,7 @@ export class SuppliersService {
     }
     const pincode = opt(input.pincode);
     if (pincode && (input.country ?? 'India') === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) throw new DomainError(`Not a valid PIN code: ${pincode}`, 422);
-    const itemTypes = [...new Set((input.itemTypes ?? []).map((t) => itemTypeOf(t)))];
+    const itemTypes = [...new Set((input.itemTypes ?? []).map((t) => purchasedItemTypeOf(t)))];
     return {
       name, mailingName: opt(input.mailingName), gstRegistrationType: registration, gstin, pan, stateCode: gstin ? stateCodeOf(gstin) : null,
       country: input.country?.trim() || 'India', state: opt(input.state), city: opt(input.city), pincode, address: opt(input.address),

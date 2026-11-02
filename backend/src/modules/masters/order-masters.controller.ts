@@ -215,6 +215,13 @@ export class OrderMastersController {
     return ok('Product updated', await this.run(who, (ctx) => this.products.update(ctx, id, body || {})));
   }
 
+  /** The product's finished goods item, made now when it has none yet (decision 6: one per product) */
+  @Post('products/:id/finished-item')
+  @RequirePermission('product_update')
+  async finishedItem(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Finished goods item', await this.run(who, (ctx) => this.products.finishedItem(ctx, id)));
+  }
+
   @Post('products/:id/status')
   @RequirePermission('product_update')
   async productStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: StatusBody) {
