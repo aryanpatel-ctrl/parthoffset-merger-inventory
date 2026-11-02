@@ -258,7 +258,9 @@ export default function Emboss() {
   const vendors = dropdowns?.vendors || [];
 
   const getDesignerName = (d, fallbackObj) => {
-    const val = d || fallbackObj?.designerName || fallbackObj?.userId || fallbackObj?.createdBy || fallbackObj?.updatedBy;
+    // Only the entry's designer: a Repeat entry has none ("-"); userId / createdBy / updatedBy are who sent or edited it,
+    // shown here as the designer before (reported 2026-11-02)
+    const val = d || fallbackObj?.designerName || fallbackObj?.designerId;
     if (!val) return "-";
     if (typeof val === "object") {
       return val.name || val.userName || val.username || "-";
