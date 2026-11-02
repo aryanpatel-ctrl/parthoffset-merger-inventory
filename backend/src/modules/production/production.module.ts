@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { jobCards, jobSheets } from '../../db/schema';
+import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
@@ -35,9 +37,12 @@ export class ProductionModule implements OnModuleInit {
     private readonly mrHooks: MrJobHooks,
     private readonly sheets: JobSheetService,
     private readonly cards: JobCardService,
+    private readonly usage: ItemUsageHooks,
   ) {}
 
   onModuleInit(): void {
+    this.usage.provide('Job Sheets', rowsNaming(jobSheets, jobSheets.paperItemId));
+    this.usage.provide('Job Cards', rowsNaming(jobCards, jobCards.paperItemId));
     // The manufacturing settings (M0g): a plant follows the manufacturing flow once switched on, from its start date
     for (const def of MANUFACTURING_SETTINGS) this.settings.define(def);
     this.settings.define({

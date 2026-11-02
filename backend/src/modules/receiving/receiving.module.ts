@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { debitNoteLines, grnLines, purchaseReturnLines } from '../../db/schema';
+import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
@@ -38,9 +40,13 @@ export class ReceivingModule implements OnModuleInit {
     private readonly receipts: ReceiptHooks,
     private readonly grns: GrnService,
     private readonly debitNotes: DebitNoteService,
+    private readonly usage: ItemUsageHooks,
   ) {}
 
   onModuleInit(): void {
+    this.usage.provide('GRNs', rowsNaming(grnLines, grnLines.itemId));
+    this.usage.provide('purchase returns', rowsNaming(purchaseReturnLines, purchaseReturnLines.itemId));
+    this.usage.provide('debit notes', rowsNaming(debitNoteLines, debitNoteLines.itemId));
     this.holds.provide((ctx, lot) => this.returns.heldIn(ctx, lot));
     this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids) });
     // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)

@@ -15,6 +15,8 @@ export interface RoutingInput {
   categoryId?: string;
   /** A product's own routing (its category's otherwise) */
   productId?: string | null;
+  /** The plant's standard routing, for a category with none of its own (no category, no product) */
+  standard?: boolean;
   steps?: RoutingStepInput[];
   notes?: string | null;
   reason?: string;
@@ -25,8 +27,9 @@ export interface RoutingInput {
  * operations a category's jobs run through at a plant, in the floor's order, each required or only when the job asks
  * it, its default work centre (a machine of that plant that runs the operation; a job worker's only where the step may
  * run outside), and whether it may run at a job worker. One active routing per plant and category, and per product.
- * The rights are the plant's (routing_create / routing_update there). The release (M1) takes a job's product routing,
- * else its category's (forJob).
+ * A plant's standard routing (SAP: a reference routing; D365: a route for all items) has no category: a job whose
+ * category has none of its own takes it. The rights are the plant's (routing_create / routing_update there). The release
+ * (M1) takes a job's product routing, else its category's, else the plant's standard (forJob).
  */
 @Injectable()
 export class RoutingsService {
@@ -46,7 +49,12 @@ export class RoutingsService {
   }
 
   /** The category (active), and the product (active, of that category) when the routing is the product's own */
-  private async scopeOf(ctx: Ctx, input: RoutingInput) {
+  private async scopeOf(ctx: Ctx, input: RoutingInput): Promise<{ categoryId: string | null; productId: string | null }> {
+    if (input.standard !== undefined && typeof input.standard !== 'boolean') throw new DomainError('standard is true or false', 422);
+    if (input.standard) {
+      if (input.categoryId || input.productId) throw new DomainError('A standard routing is for every category: give no category or product', 422);
+      return { categoryId: null, productId: null };
+    }
     let productId: string | null = null;
     let categoryId = input.categoryId ? idOf(input.categoryId, 'category') : null;
     if (input.productId) {
@@ -58,7 +66,7 @@ export class RoutingsService {
       categoryId = p.categoryId;
       productId = p.id;
     }
-    if (!categoryId) throw new DomainError('Which category is the routing for? (categoryId)', 422);
+    if (!categoryId) throw new DomainError('Which category is the routing for? (categoryId; or standard: true for the plant\'s standard routing)', 422);
     const [c] = await ctx.tx.select({ id: categories.id, name: categories.name, status: categories.status }).from(categories).where(eq(categories.id, categoryId)).limit(1);
     if (!c) throw new DomainError('Category not found', 404);
     if (c.status !== 1) throw new DomainError(`${c.name} is inactive`, 422);
@@ -84,12 +92,12 @@ export class RoutingsService {
     });
   }
 
-  private async assertFree(ctx: Ctx, key: { plantId: string; categoryId: string; productId: string | null }, exceptId?: string) {
+  private async assertFree(ctx: Ctx, key: { plantId: string; categoryId: string | null; productId: string | null }, exceptId?: string) {
     const [other] = await ctx.tx.select({ id: routings.id }).from(routings).where(and(
-      eq(routings.plantId, key.plantId), eq(routings.categoryId, key.categoryId), key.productId ? eq(routings.productId, key.productId) : isNull(routings.productId),
+      eq(routings.plantId, key.plantId), key.categoryId ? eq(routings.categoryId, key.categoryId) : isNull(routings.categoryId), key.productId ? eq(routings.productId, key.productId) : isNull(routings.productId),
       eq(routings.status, 1), exceptId ? ne(routings.id, exceptId) : undefined,
     )).limit(1);
-    if (other) throw new DomainError(`${key.productId ? 'That product' : 'That category'} already has an active routing at this plant: edit that one`, 409);
+    if (other) throw new DomainError(key.categoryId ? `${key.productId ? 'That product' : 'That category'} already has an active routing at this plant: edit that one` : 'The plant already has an active standard routing: edit that one', 409);
   }
 
   private async saveSteps(ctx: Ctx, routingId: string, steps: { seq: number; operation: OperationKind; required: boolean; workCentreId: string | null; mayRunOutside: boolean }[]) {
@@ -114,8 +122,8 @@ export class RoutingsService {
   async update(ctx: Ctx, actor: Principal, id: string, input: RoutingInput) {
     const before = await this.get(ctx, id);
     assertCan(actor, 'routing_update', { companyId: before.companyId, plantId: before.plantId }, 'edit routings here');
-    if ((input.plantId !== undefined && input.plantId !== before.plantId) || (input.categoryId !== undefined && input.categoryId !== before.categoryId)
-      || (input.productId !== undefined && (input.productId ?? null) !== before.productId)) {
+    if ((input.plantId !== undefined && input.plantId !== before.plantId) || (input.categoryId !== undefined && (input.categoryId ?? null) !== before.categoryId)
+      || (input.productId !== undefined && (input.productId ?? null) !== before.productId) || (input.standard !== undefined && input.standard !== before.standard)) {
       throw new DomainError('A routing\'s plant, category and product stay: make a new routing for another', 422);
     }
     const changes: { field: string; from: unknown; to: unknown }[] = [];
@@ -154,7 +162,7 @@ export class RoutingsService {
     const [r] = await ctx.tx.select({
       id: routings.id, plantId: routings.plantId, companyId: plants.companyId, plantName: plants.name, categoryId: routings.categoryId, categoryName: categories.name,
       productId: routings.productId, productName: products.name, notes: routings.notes, status: routings.status, createdAt: routings.createdAt, updatedAt: routings.updatedAt,
-    }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).innerJoin(categories, eq(categories.id, routings.categoryId))
+    }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).leftJoin(categories, eq(categories.id, routings.categoryId))
       .leftJoin(products, eq(products.id, routings.productId)).where(eq(routings.id, id)).limit(1);
     if (!r) throw new DomainError('Routing not found', 404);
     const steps = await ctx.tx.select({
@@ -163,6 +171,7 @@ export class RoutingsService {
     }).from(routingSteps).leftJoin(machines, eq(machines.id, routingSteps.workCentreId)).where(eq(routingSteps.routingId, id)).orderBy(asc(routingSteps.seq));
     return {
       ...r,
+      standard: r.categoryId === null,
       steps: steps.map((s) => {
         const kind = OPERATION_KINDS[s.operation as OperationKind];
         return { ...s, operation: s.operation as OperationKind, label: kind.label, stage: kind.stage, unitIn: kind.unitIn, unitOut: kind.unitOut, perSide: kind.perSide };
@@ -170,14 +179,26 @@ export class RoutingsService {
     };
   }
 
-  /** The routing a job takes at its plant: its product's own, else its category's (active); null when none */
-  async forJob(ctx: Ctx, job: { plantId: string; categoryId: string; productId?: string | null }) {
-    const rows = await ctx.tx.select({ id: routings.id, productId: routings.productId }).from(routings).where(and(
-      eq(routings.plantId, job.plantId), eq(routings.categoryId, job.categoryId), eq(routings.status, 1),
+  /**
+   * The routing a job takes at its plant: its product's own, else its category's, else the plant's standard (active;
+   * the most specific wins, as D365's operation relations); null when none. takenFrom says which
+   */
+  async forJob(ctx: Ctx, given: { plantId?: string; categoryId?: string; productId?: string | null }) {
+    const job = {
+      plantId: idOf(given.plantId, 'plant'), categoryId: idOf(given.categoryId, 'category'),
+      productId: textOf(given.productId) ? idOf(given.productId, 'product') : null,
+    };
+    const rows = await ctx.tx.select({ id: routings.id, categoryId: routings.categoryId, productId: routings.productId }).from(routings).where(and(
+      eq(routings.plantId, job.plantId), eq(routings.status, 1),
+      sql`(${routings.categoryId} = ${job.categoryId} or ${routings.categoryId} is null)`,
       job.productId ? sql`(${routings.productId} = ${job.productId} or ${routings.productId} is null)` : isNull(routings.productId),
     ));
-    const pick = rows.find((r) => r.productId !== null) ?? rows[0];
-    return pick ? this.get(ctx, pick.id) : null;
+    const product = rows.find((r) => r.productId !== null);
+    const category = rows.find((r) => r.productId === null && r.categoryId !== null);
+    const standard = rows.find((r) => r.categoryId === null);
+    const pick = product ?? category ?? standard;
+    if (!pick) return null;
+    return { ...(await this.get(ctx, pick.id)), takenFrom: pick === product ? 'product' : pick === category ? 'category' : 'standard' };
   }
 
   async list(ctx: Ctx, query: { plantId?: string; categoryId?: string; productId?: string; status?: string; page?: string; limit?: string }) {
@@ -190,10 +211,11 @@ export class RoutingsService {
     );
     const rows = await ctx.tx.select({
       id: routings.id, plantId: routings.plantId, plantName: plants.name, categoryId: routings.categoryId, categoryName: categories.name, productId: routings.productId,
-      productName: products.name, status: routings.status, steps: sql<string[]>`(select coalesce(array_agg(s.operation order by s.seq), '{}') from routing_steps s where s.routing_id = ${routings.id})`,
-    }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).innerJoin(categories, eq(categories.id, routings.categoryId))
+      productName: products.name, status: routings.status, standard: sql<boolean>`${routings.categoryId} is null`,
+      steps: sql<string[]>`(select coalesce(array_agg(s.operation order by s.seq), '{}') from routing_steps s where s.routing_id = ${routings.id})`,
+    }).from(routings).innerJoin(plants, eq(plants.id, routings.plantId)).leftJoin(categories, eq(categories.id, routings.categoryId))
       .leftJoin(products, eq(products.id, routings.productId)).where(where)
-      .orderBy(asc(plants.code), asc(categories.name), sql`${products.name} nulls first`).limit(paging.limit).offset(paging.offset);
+      .orderBy(asc(plants.code), sql`${categories.name} nulls first`, sql`${products.name} nulls first`).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(routings).where(where);
     return paged(rows, total, paging);
   }

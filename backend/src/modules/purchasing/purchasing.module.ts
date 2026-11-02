@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { poLines, rfqLines } from '../../db/schema';
+import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
@@ -44,10 +46,13 @@ export class PurchasingModule implements OnModuleInit {
     private readonly settings: SettingsService,
     private readonly procurement: ProcurementHooks,
     private readonly quantities: ProcurementQuantitiesService,
+    private readonly usage: ItemUsageHooks,
   ) {}
 
   onModuleInit(): void {
     this.procurement.provide(this.quantities);
+    this.usage.provide('RFQs', rowsNaming(rfqLines, rfqLines.itemId));
+    this.usage.provide('POs', rowsNaming(poLines, poLines.itemId));
     this.settings.define({ key: VALUE_INCLUDES_CHARGES, label: 'Stock is valued with the PO\'s freight, packing and other charges', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({

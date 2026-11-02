@@ -264,6 +264,20 @@ switched on with a start date (rule 9: off, today's flow exactly), short inks at
 (decision 3: warn), step tolerance, finished goods over-receipt (0 until the owner sets it), categories skipping final
 QC (decision 10: none), inks and glue at close (decision 9), the shift's report day (E7). The documents' number
 ranges (MI, MRT, PE, RP, JWO / JWI by financial year, FQC) are registered with their documents.
+Standard values, the standard routing and the starting values. Standard values per operation (SAP: standard values;
+D365: operation relations for all items; `/admin/operation-standards`, operationStandard_* rights): an operation's
+speed an hour (in its input unit), make-ready time and waste, running waste %, for every plant (the right for the whole
+tenant) or one plant (that plant's right); one active per operation and plant, set again: edited with its change
+document. The planner takes each figure from the machine, else its plant's standard, else every plant's, and lists on
+each operation the figures that are the ERP's estimates. A plant's standard routing (SAP: a reference routing) has no
+category: a job takes its product's routing, else its category's, else the standard (`takenFrom`). The manufacturing
+baseline (SAP Best Practices content; owner 2026-11-02: "take the values according to you"; `POST
+/admin/manufacturing-baseline`, the plant's main one unless said) loads, through each master's own service, what is
+missing only: the lead's estimates for every operation (source `estimate`, typical of a sheet-fed offset carton plant,
+not measured; domain/standard-values ESTIMATED_STANDARDS), the plant's standard routing (every operation when the job
+asks it, packing always, lamination / foil / die-cut may run outside; the one machine of an operation its default),
+23 reasons and the Day and Night shifts of a plant with none. Loaded again it adds nothing; the factory's own values
+are never changed. Material rules are not loaded (they name the store's items).
 
 Stock ledger built: every stock change is a numbered material document with movement types (opening, receipt,
 issue, return from production, return to supplier, scrap, count differences, transfers between locations, stock

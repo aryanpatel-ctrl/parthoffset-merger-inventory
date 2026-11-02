@@ -95,6 +95,20 @@ describe('items', () => {
     expect((await as(admin).patch(`/items/${item.id}`, { code: 'X1' })).body.message).toBe("An item's code can't change");
   });
 
+  test('the stock unit changes only while no document names the item: each module says where it is used (SAP: the base unit once used stays)', async () => {
+    const ink = (await as(admin).post('/items', { itemType: 'ink', name: 'Process black', hsnCode: '3215', gstRate: 18 })).body.data;
+    // Nothing names it yet: its unit may still change
+    expect((await as(admin).patch(`/items/${ink.id}`, { stockUom: 'Ltr' })).body.data.stockUom).toBe('Ltr');
+    // A material rule (masters) and a reorder level (stock) name it: refused, saying where
+    const [{ id: companyId }] = (await owner.query(`insert into companies (tenant_id, code, name) values ($1, 'ACME', 'Acme') returning id`, [tenantId])).rows;
+    await owner.query(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'printing', $2, 'per_sheet', 0.001, 'Ltr')`, [tenantId, ink.id]);
+    await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty) values ($1, $2, $3, 10, 20)`, [tenantId, companyId, ink.id]);
+    const refused = await as(admin).patch(`/items/${ink.id}`, { stockUom: 'Kg' });
+    expect([refused.status, refused.body.message]).toEqual([422, "Process black's stock unit stays Ltr: its material rules, reorder levels keep quantities in it. Make a new item for Kg"]);
+    // Its other details still change
+    expect((await as(admin).patch(`/items/${ink.id}`, { stockUom: 'Ltr', description: 'for the CD 102' })).body.data.description).toBe('for the CD 102');
+  });
+
   test('conversion to the stock unit; inactive items leave the list unless asked', async () => {
     const item = (await as(admin).post('/items', { ...artCard, purchaseUoms: [{ uom: 'Ream', factor: 500 }] })).body.data;
     const qty = await app.get(DbService).inContext({ tenantId }, (ctx) => app.get(ItemsService).toStockUnits(ctx, item.id, 5, 'ream'));

@@ -4,16 +4,23 @@ import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission, SignedIn } from '../auth/auth.guard';
 import { OPERATION_KIND_LIST, OPERATION_KINDS } from './domain/operations';
+import { ManufacturingBaselineService } from './manufacturing-baseline.service';
 import { MaterialRuleInput, MaterialRulesService } from './material-rules.service';
+import { OperationStandardInput, OperationStandardsService } from './operation-standards.service';
 import { RoutingInput, RoutingsService } from './routings.service';
 
-/** Routings, the operations jobs run through and their material rules (manufacturing masters); a routing's own plant's right on writes */
+/**
+ * Routings, the operations jobs run through, their material rules and standard values, and the manufacturing baseline
+ * (manufacturing masters); a routing's own plant's right on writes
+ */
 @Controller('admin')
 export class RoutingsController {
   constructor(
     private readonly db: DbService,
     private readonly routings: RoutingsService,
     private readonly materialRules: MaterialRulesService,
+    private readonly standards: OperationStandardsService,
+    private readonly baseline: ManufacturingBaselineService,
   ) {}
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
@@ -92,5 +99,26 @@ export class RoutingsController {
   @RequirePermission('materialRule_update')
   async ruleStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status: number; reason?: string }) {
     return ok('Material rule status changed', await this.run(who, (ctx) => this.materialRules.setStatus(ctx, id, Number(body?.status), body?.reason)));
+  }
+
+  /** Every plant's standard values per operation and, with ?plantId=, that plant's own */
+  @Get('operation-standards')
+  @RequirePermission('operationStandard_read')
+  async listStandards(@Auth() who: Principal, @Query() query: { plantId?: string }) {
+    return ok('Standard values', await this.run(who, (ctx) => this.standards.list(ctx, query)));
+  }
+
+  /** An operation's standard values for every plant (no plantId) or one plant: set, or the active row edited */
+  @Post('operation-standards')
+  @RequirePermission('operationStandard_update')
+  async setStandard(@Auth() who: Principal, @Body() body: OperationStandardInput) {
+    return ok('Standard values saved', await this.run(who, (ctx) => this.standards.set(ctx, who, body || {})));
+  }
+
+  /** The starting values of a plant (the main one unless said): only what is missing; says what it added and kept */
+  @Post('manufacturing-baseline')
+  @RequirePermission('operationStandard_update')
+  async loadBaseline(@Auth() who: Principal, @Body() body: { plantId?: string }) {
+    return ok('Starting values loaded', await this.run(who, (ctx) => this.baseline.load(ctx, who, body || {})));
   }
 }

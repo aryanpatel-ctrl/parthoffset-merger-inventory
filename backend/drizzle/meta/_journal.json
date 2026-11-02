@@ -554,6 +554,13 @@
       "when": 1793611785391,
       "tag": "0078_job_card_flow",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1793633330000,
+      "tag": "0079_operation_standards",
+      "breakpoints": true
     }
   ]
 }

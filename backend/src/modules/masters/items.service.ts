@@ -10,6 +10,7 @@ import { clients, items, itemUoms, products } from '../../db/schema';
 import { shelfLifeOf } from './domain/fields';
 import { defaultPurchaseUoms, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes } from './domain/item-types';
 import { unitOf } from './domain/units';
+import { ItemUsageHooks } from './item-usage-hooks';
 import { MasterCodesService } from './master-codes.service';
 
 export interface ItemInput {
@@ -49,6 +50,7 @@ export class ItemsService {
   constructor(
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
+    private readonly usage: ItemUsageHooks,
   ) {}
 
   /** The checked, complete values of an item of this type (input over what it had) */
@@ -168,6 +170,11 @@ export class ItemsService {
       attributes,
     }, before);
     const after = { ...before, ...v, purchaseUoms: v.uoms };
+    // Every document keeps the item's quantities in its stock unit (SAP: the base unit can't change once used)
+    if (v.stockUom !== before.stockUom) {
+      const used = await this.usage.usedOn(ctx, id);
+      if (used.length) throw new DomainError(`${before.name}'s stock unit stays ${before.stockUom}: its ${used.join(', ')} keep quantities in it. Make a new item for ${v.stockUom}`, 422);
+    }
     const changes = diff(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>,
       ['name', 'description', 'stockUom', 'hsnCode', 'gstRate', 'rate', 'rateUom', 'minStock', 'reorderQty', 'shelfLifeDays', 'attributes', 'purchaseUoms']);
     if (!changes.length) return before;

@@ -1,4 +1,5 @@
 import { OPERATION_KINDS, OperationKind, operationsAsked, ProcessAsked, Side } from '../../masters/domain/operations';
+import { resolveFigures, STANDARD_FIGURE_LABELS, StandardRow } from '../../masters/domain/standard-values';
 
 /**
  * The operations a Job Card runs through (manufacturing spec D2; M1b), planned from its routing and what its SOBs ask.
@@ -11,7 +12,9 @@ import { OPERATION_KINDS, OperationKind, operationsAsked, ProcessAsked, Side } f
  *     machine prints at once; a step the routing lists twice runs twice;
  *   - quantities flow: each operation takes what the one before it gives, less its allowance (make-ready waste per plate
  *     change, running waste %), the cut into pieces gives good sheets × the sheet's UPS, the pieces' operations each
- *     SOB's pieces (its rows' UPS); minutes from the machine's make-ready time and speed.
+ *     SOB's pieces (its rows' UPS); minutes from the make-ready time and speed;
+ *   - each figure the machine's own, else the plant's standard value for the operation, else every plant's (D365's
+ *     operation relations); a figure that is the ERP's estimate is listed on the operation (estimates).
  * The plan is the baseline frozen at release; the live sequence may change after it (M1d).
  */
 
@@ -31,6 +34,9 @@ export interface PlanInput {
   process: ProcessAsked;
   rows: PlanRow[];
   workCentres: Map<string, PlanWorkCentre>;
+  /** The card's plant and the standard values its operations take (its own and every plant's) */
+  plantId?: string | null;
+  standards?: StandardRow[];
 }
 
 export interface PlannedOperation {
@@ -56,6 +62,8 @@ export interface PlannedOperation {
   /** The process steps that make its tools (plates, the die, the blocks) */
   toolSteps: string[];
   colours: number | null;
+  /** The figures taken from the ERP's estimates, not the factory's (speed, make-ready time, make-ready waste, running waste) */
+  estimates: string[];
 }
 
 const SHEET_STAGES = ['cut', 'sheet', 'convert'];
@@ -90,23 +98,27 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
 
   const out: PlannedOperation[] = [];
   const wcOf = (step: PlanStep) => (step.workCentreId ? input.workCentres.get(step.workCentreId) ?? null : null);
-  const allowanceOf = (wc: PlanWorkCentre | null, plannedIn: number, plates: number) =>
-    round((wc?.makeReadyWasteSheets ?? 0) * Math.max(1, plates) + (plannedIn * (wc?.runningWastePct ?? 0)) / 100);
-  const minutesOf = (wc: PlanWorkCentre | null, plannedIn: number) => ({
-    setupMinutes: wc?.makeReadyMinutes ?? null,
-    runMinutes: wc?.speedPerHour ? Math.round((plannedIn / wc.speedPerHour) * 60 * 100) / 100 : null,
+  const figuresOf = (operation: OperationKind, wc: PlanWorkCentre | null) => resolveFigures(operation, wc && {
+    speedPerHour: wc.speedPerHour, makeReadyMinutes: wc.makeReadyMinutes, makeReadyWaste: wc.makeReadyWasteSheets, runningWastePct: wc.runningWastePct,
+  }, input.plantId ?? null, input.standards ?? []);
+  const allowanceOf = (f: ReturnType<typeof figuresOf>, plannedIn: number, plates: number) =>
+    round((f.makeReadyWaste ?? 0) * Math.max(1, plates) + (plannedIn * (f.runningWastePct ?? 0)) / 100);
+  const minutesOf = (f: ReturnType<typeof figuresOf>, plannedIn: number) => ({
+    setupMinutes: f.makeReadyMinutes,
+    runMinutes: f.speedPerHour ? Math.round((plannedIn / f.speedPerHour) * 60 * 100) / 100 : null,
   });
   const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
     if (!wc) blocks.push(`${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}: no work centre (give the routing step its machine)`);
-    const allowance = allowanceOf(wc, o.plannedIn, o.plates);
+    const figures = figuresOf(step.operation, wc);
+    const allowance = allowanceOf(figures, o.plannedIn, o.plates);
     const good = Math.max(0, o.plannedIn - allowance);
     out.push({
       seq: out.length + 1, operation: step.operation, side: o.side, pass: o.pass, sobId: o.sobId, required: step.required, routingStepSeq: step.seq,
       workCentreId: wc?.id ?? null, outside: wc?.outside ?? false, supplierId: wc?.supplierId ?? null, mayRunOutside: step.mayRunOutside,
       unitIn: OPERATION_KINDS[step.operation].unitIn, unitOut: o.unitOut ?? OPERATION_KINDS[step.operation].unitOut,
-      plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...minutesOf(wc, o.plannedIn),
-      toolSteps: [...OPERATION_KINDS[step.operation].tools], colours: o.colours,
+      plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...minutesOf(figures, o.plannedIn),
+      toolSteps: [...OPERATION_KINDS[step.operation].tools], colours: o.colours, estimates: figures.estimates.map((f) => STANDARD_FIGURE_LABELS[f]),
     });
     return o.outOf ? o.outOf(good) : good;
   };

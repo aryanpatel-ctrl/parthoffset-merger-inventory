@@ -6,7 +6,8 @@
  * they may run). M0d: the manufacturing places (work in process, finished goods, a job worker's) and the stock ledger
  * refusing every plain movement there. M0e: one finished goods item per product, made by the platform, never bought.
  * M0f: material rules (decision 18), an operation's or one option's material and its quantity. M0g: the manufacturing
- * movements (their places and special stock, posted and undone only by their documents) and settings.
+ * movements (their places and special stock, posted and undone only by their documents) and settings. Standard
+ * values per operation, a plant's standard routing and the manufacturing baseline (the starting values).
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -84,11 +85,11 @@ beforeEach(async () => {
   const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
   const head = ['routing_read', 'routing_create', 'routing_update', 'machine_read', 'machine_create', 'machine_update', 'reason_read', 'reason_create', 'reason_update',
     'shift_read', 'shift_create', 'shift_update', 'floorPerson_read', 'floorPerson_create', 'floorPerson_update', 'item_read', 'product_update', 'supplier_create',
-    'materialRule_read', 'materialRule_create', 'materialRule_update'];
+    'materialRule_read', 'materialRule_create', 'materialRule_update', 'operationStandard_read', 'operationStandard_update'];
   const assignments: [string, string, string | null][] = [
     ['head', await role('Production head', head), null],
     ['vapiHead', await role('Vapi production head', head), made.vapi],
-    ['viewer', await role('Viewer', ['routing_read', 'reason_read', 'shift_read', 'floorPerson_read']), null],
+    ['viewer', await role('Viewer', ['routing_read', 'reason_read', 'shift_read', 'floorPerson_read', 'operationStandard_read']), null],
   ];
   const tokens: Record<string, string> = {};
   for (const [name, roleId, plantId] of assignments) {
@@ -499,3 +500,97 @@ describe('the manufacturing movements and settings (M0g)', () => {
     expect([manufacturingOn({ enabled: true, startDate: null }, '2026-12-01'), manufacturingOn({ enabled: false, startDate: '2026-01-01' }, '2026-12-01')]).toEqual([false, false]);
   });
 });
+
+describe('standard values, the standard routing and the starting values', () => {
+  test('a plant\'s standard routing: no category; a job takes its product\'s, else its category\'s, else the standard; one per plant', async () => {
+    const std = await post('head', '/routings', { standard: true, steps: [{ operation: 'printing', workCentreId: t.press }, { operation: 'packing', required: true }] });
+    expect([std.status, std.body.data.standard, std.body.data.categoryId, std.body.data.categoryName]).toEqual([201, true, null, null]);
+    expect((await post('head', '/routings', { standard: true, categoryId: t.box, steps: [{ operation: 'printing' }] })).body.message).toBe('A standard routing is for every category: give no category or product');
+    expect((await post('head', '/routings', { standard: true, steps: [{ operation: 'printing' }] })).body.message).toBe('The plant already has an active standard routing: edit that one');
+    expect((await post('head', '/routings', { steps: [{ operation: 'printing' }] })).body.message).toBe('Which category is the routing for? (categoryId; or standard: true for the plant\'s standard routing)');
+    const box = (await post('head', '/routings', { categoryId: t.box, steps: [{ operation: 'printing' }, { operation: 'packing' }] })).body.data;
+    const own = (await post('head', '/routings', { productId: t.carton, steps: [{ operation: 'printing' }, { operation: 'die_cut' }, { operation: 'packing' }] })).body.data;
+    const forJob = async (categoryId: string, productId?: string, plantId = t.ahd) => (await get('viewer', `/routings/for-job?plantId=${plantId}&categoryId=${categoryId}${productId ? `&productId=${productId}` : ''}`)).body.data;
+    expect([(await forJob(t.box, t.carton)).id, (await forJob(t.box, t.carton)).takenFrom]).toEqual([own.id, 'product']);
+    expect([(await forJob(t.box)).id, (await forJob(t.box)).takenFrom]).toEqual([box.id, 'category']);
+    // Label has no routing of its own: the plant's standard
+    expect([(await forJob(t.label, t.otherCarton)).id, (await forJob(t.label, t.otherCarton)).takenFrom]).toEqual([std.body.data.id, 'standard']);
+    expect(await forJob(t.label, undefined, t.vapi)).toBeNull();
+    // Asked without its plant or category: said, never a server error
+    expect([(await get('viewer', '/routings/for-job')).status, (await get('viewer', '/routings/for-job')).body.message]).toEqual([422, 'Choose the plant']);
+    expect((await get('viewer', `/routings/for-job?plantId=${t.ahd}&categoryId=x`)).body.message).toBe('Not a valid category id: x');
+    // Listed first, before the categories'; it stays a standard routing
+    expect((await get('viewer', `/routings?plantId=${t.ahd}`)).body.data.data.map((r: { standard: boolean; categoryName: string | null; productName: string | null }) => [r.standard, r.categoryName, r.productName]))
+      .toEqual([[true, null, null], [false, 'Box', null], [false, 'Box', 'Pantop 40 carton']]);
+    expect((await patch('head', `/routings/${std.body.data.id}`, { categoryId: t.label })).body.message).toBe('A routing\'s plant, category and product stay: make a new routing for another');
+    const bad = (q: string, p: unknown[]) => owner.query(q, p).then(() => null, (e: Error) => e.message);
+    expect(await bad(`insert into routings (tenant_id, plant_id, product_id) values ($1, $2, $3)`, [t.tenantId, t.vapi, t.carton])).toMatch(/routings_product_category/);
+  });
+
+  test('standard values: every plant\'s or one plant\'s, one active per operation (set again: edited, with its change document); the rights', async () => {
+    const all = await post('head', '/operation-standards', { operation: 'Printing', speedPerHour: '7,000', makeReadyMinutes: 30, makeReadyWaste: 25, runningWastePct: '1%' });
+    expect([all.status, all.body.message]).toEqual([201, 'Standard values saved']);
+    expect(all.body.data).toMatchObject({ plantId: null, operation: 'printing', label: 'Printing', speedUnit: 'sheets', speedPerHour: 7000, makeReadyMinutes: 30, makeReadyWaste: 25, runningWastePct: 1, source: 'factory' });
+    const pasting = (await post('head', '/operation-standards', { operation: 'pasting', speedPerHour: 10000, source: 'estimate' })).body.data;
+    expect([pasting.speedUnit, pasting.source, pasting.makeReadyMinutes]).toEqual(['pieces', 'estimate', null]);
+    // Set again: the same row, edited; its change document says from and to
+    const again = await post('head', '/operation-standards', { operation: 'printing', speedPerHour: 7500, makeReadyMinutes: 30, makeReadyWaste: 25, runningWastePct: 1, reason: 'measured on the CD 102' });
+    expect(again.body.data.id).toBe(all.body.data.id);
+    const [change] = (await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update'`, [all.body.data.id])).rows;
+    expect([change.reason, change.changes]).toEqual(['measured on the CD 102', [{ field: 'speedPerHour', from: 7000, to: 7500 }]]);
+    // Vapi's own, by Vapi's head; every plant's needs the right for the whole tenant
+    const vapi = await post('vapiHead', '/operation-standards', { plantId: t.vapi, operation: 'printing', makeReadyWaste: 40 });
+    expect([vapi.status, vapi.body.data.plantName]).toEqual([201, 'Vapi']);
+    const refused = await post('vapiHead', '/operation-standards', { operation: 'printing', makeReadyWaste: 40 });
+    expect([refused.status, refused.body.message]).toEqual([403, 'You do not have the right to set every plant\'s standard values (operationStandard_update for the whole tenant)']);
+    expect((await post('vapiHead', '/operation-standards', { plantId: t.ahd, operation: 'printing', makeReadyWaste: 40 })).status).toBe(403);
+    expect((await post('viewer', '/operation-standards', { operation: 'coating', speedPerHour: 4000 })).status).toBe(403);
+    expect((await post('head', '/operation-standards', { operation: 'coating' })).body.message).toBe('Coating: give at least one figure (speed, make-ready time, make-ready waste, running waste)');
+    expect((await post('head', '/operation-standards', { operation: 'coating', runningWastePct: 120 })).body.message).toBe('The running waste is a share from 0 to 100 %');
+    expect((await post('head', '/operation-standards', { operation: 'coating', speedPerHour: 4000, source: 'guess' })).body.message).toBe('The source is estimate or factory (not guess)');
+    // Listed in the floor's order; Vapi's view shows its own beside every plant's
+    expect((await get('viewer', `/operation-standards?plantId=${t.vapi}`)).body.data.map((r: { operation: string; plantName: string | null }) => [r.operation, r.plantName]))
+      .toEqual([['printing', null], ['printing', 'Vapi'], ['pasting', null]]);
+    expect((await get('viewer', '/operation-standards')).body.data.length).toBe(3);
+  });
+
+  test('the starting values: estimates for every operation, the plant\'s standard routing, the reasons and two shifts; only what is missing, loaded again adds nothing', async () => {
+    // The factory already gave printing's figures and Vapi has its own shift: both kept
+    await post('head', '/operation-standards', { operation: 'printing', speedPerHour: 8000 });
+    await post('head', '/shifts', { plantId: t.vapi, name: 'General', startsAt: '09:00', endsAt: '18:00' });
+    const loaded = await post('head', '/manufacturing-baseline', {});
+    expect([loaded.status, loaded.body.message]).toEqual([201, 'Starting values loaded']);
+    const r = loaded.body.data;
+    expect(r.plant.name).toBe('Ahmedabad');
+    expect([r.standards.added.length, r.standards.kept]).toEqual([14, ['Printing']]);
+    // The standard routing: every operation; the one machine of an operation its default (lamination the inside one, not the job worker's)
+    expect(r.routing.added).toBe(true);
+    expect(r.routing.stepsWithoutMachine).toEqual(['Sheeting', 'Coating', 'Foil stamping', 'Spot UV', 'Emboss', 'Guillotine cutting', 'Stripping', 'Pasting', 'Folding', 'Binding', 'Packing']);
+    const routing = (await get('viewer', `/routings/${r.routing.id}`)).body.data;
+    expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
+      .toEqual([['printing', 'Heidelberg CD 102'], ['lamination', 'Thermal Laminator'], ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102']]);
+    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([23, [], ['Day', 'Night']]);
+    expect(r.materialRules).toMatch(/^Not loaded/);
+    // The estimates are marked so, the factory's printing figure untouched
+    const standards = (await get('viewer', '/operation-standards')).body.data;
+    expect(standards.find((s: { operation: string }) => s.operation === 'printing')).toMatchObject({ speedPerHour: 8000, source: 'factory', makeReadyWaste: null });
+    expect(standards.find((s: { operation: string }) => s.operation === 'die_cut')).toMatchObject({ speedPerHour: 3000, makeReadyMinutes: 60, makeReadyWaste: 30, runningWastePct: 0.5, source: 'estimate' });
+    expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(14);
+    // Each through its master: its change document
+    const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
+    expect(n).toBe(1 + 1 + 14 + 1 + 23 + 2);
+
+    // Loaded again: nothing added
+    const twice = (await post('head', '/manufacturing-baseline', {})).body.data;
+    expect([twice.standards.added, twice.routing.added, twice.routing.id, twice.reasons.added, twice.shifts.kept]).toEqual([[], false, r.routing.id, [], ['Day', 'Night']]);
+    // Vapi: the standards are every plant's already; its own routing; its General shift kept
+    const vapi = (await post('head', '/manufacturing-baseline', { plantId: t.vapi })).body.data;
+    expect([vapi.standards.added.length, vapi.routing.added, vapi.shifts.added, vapi.shifts.kept]).toEqual([0, true, [], ['General']]);
+
+    // The rights: all checked first, nothing loaded half
+    const refused = await post('vapiHead', '/manufacturing-baseline', { plantId: t.ahd });
+    expect([refused.status, refused.body.message]).toEqual([403, 'Loading the starting values at Ahmedabad needs operationStandard_update (whole tenant), routing_create, shift_create']);
+    expect((await post('viewer', '/manufacturing-baseline', {})).status).toBe(403);
+  });
+});
+

@@ -102,4 +102,27 @@ describe('the operations of a Job Card', () => {
       ['printing', 'front', 1], ['printing', 'back', 1], ['coating', 'front', 1], ['coating', 'front', 1], ['packing', null, 1],
     ]);
   });
+
+  test('a machine without its own figures takes the standard values (its plant\'s, else every plant\'s); its own figure wins; the estimates are said', () => {
+    const input = carton();
+    // The press keeps its own colours and speed only; the laminator has no figures at all
+    input.workCentres.set('press', wc('press', { maxColours: 4, speedPerHour: 8000 })).set('lam', wc('lam'));
+    input.plantId = 'ahd';
+    input.standards = [
+      { operation: 'printing', plantId: null, source: 'estimate', speedPerHour: 7000, makeReadyMinutes: 30, makeReadyWaste: 25, runningWastePct: 1 },
+      { operation: 'lamination', plantId: null, source: 'estimate', speedPerHour: 2500, makeReadyMinutes: 15, makeReadyWaste: 10, runningWastePct: 0.5 },
+      // The factory's own figure for Ahmedabad's lamination waste
+      { operation: 'lamination', plantId: 'ahd', source: 'factory', speedPerHour: null, makeReadyMinutes: null, makeReadyWaste: 12, runningWastePct: null },
+    ];
+    const { operations } = planOperations(input);
+    const print = operations[1];
+    // 25 sheets per plate × 4 plates + 1 % of 2,600 = 126; minutes from the press's own speed (8,000 an hour)
+    expect([print.allowance, print.setupMinutes, print.runMinutes, print.estimates]).toEqual([126, 30, 19.5, ['make-ready time', 'make-ready waste', 'running waste']]);
+    const lam = operations.find((o) => o.operation === 'lamination');
+    // Ahmedabad's 12 (the factory's, not listed) + 0.5 % of what came in
+    expect([lam?.allowance, lam?.estimates]).toEqual([12 + Math.round(((lam?.plannedIn ?? 0) * 0.5) / 100), ['speed', 'make-ready time', 'running waste']]);
+    // The cutter's own figure (0 waste) and no standard for sheeting: nothing estimated
+    expect(operations[0].estimates).toEqual([]);
+  });
 });
+

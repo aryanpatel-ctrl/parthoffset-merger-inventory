@@ -1,4 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { itemReorderRules, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
+import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { ALL, can } from '../../core/authz/authz';
@@ -49,9 +51,16 @@ const SERVICES = [
   exports: SERVICES,
 })
 export class StockModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
+  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly usage: ItemUsageHooks) {}
 
   onModuleInit(): void {
+    // The documents keeping an item's quantities in its stock unit (the item master asks before its unit changes)
+    for (const [where, table, column] of [
+      ['stock postings', stockMovements, stockMovements.itemId], ['MRs', mrLines, mrLines.itemId], ['batches', stockBatches, stockBatches.itemId],
+      ['stock counts', stockCountLines, stockCountLines.itemId], ['stock adjustments', stockAdjustmentLines, stockAdjustmentLines.itemId],
+      ['material issues', materialIssueLines, materialIssueLines.itemId], ['stock transfers', stockTransferLines, stockTransferLines.itemId],
+      ['reorder levels', itemReorderRules, itemReorderRules.itemId],
+    ] as const) this.usage.provide(where, rowsNaming(table, column));
     this.settings.define({
       key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
     });

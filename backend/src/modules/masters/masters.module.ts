@@ -1,4 +1,5 @@
 import { Module, OnModuleInit } from '@nestjs/common';
+import { materialRules } from '../../db/schema';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -11,7 +12,10 @@ import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
 import { ItemsService } from './items.service';
 import { MachinesService } from './machines.service';
 import { MasterCodesService } from './master-codes.service';
+import { ManufacturingBaselineService } from './manufacturing-baseline.service';
+import { ItemUsageHooks, rowsNaming } from './item-usage-hooks';
 import { MaterialRulesService } from './material-rules.service';
+import { OperationStandardsService } from './operation-standards.service';
 import { MastersController } from './masters.controller';
 import { OrderMastersController } from './order-masters.controller';
 import { OrderModesService } from './order-modes.service';
@@ -28,7 +32,8 @@ import { ToolingMastersController } from './tooling-masters.controller';
 import { ToolsService } from './tools.service';
 
 const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService, ProcessOptionsService];
-const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, ReasonsService, ShiftsService, FloorPeopleService, MaterialRulesService];
+const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, ReasonsService, ShiftsService, FloorPeopleService, MaterialRulesService, OperationStandardsService,
+  ManufacturingBaselineService];
 
 /**
  * Masters: the item master (every type) and suppliers (with their roles: material, tooling, job work); the order flow's
@@ -37,8 +42,8 @@ const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, Reas
  */
 @Module({
   controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController, RoutingsController, FloorMastersController],
-  providers: [MasterCodesService, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
-  exports: [ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
+  providers: [MasterCodesService, ItemUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
+  exports: [ItemUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
 })
 export class MastersModule implements OnModuleInit {
   constructor(
@@ -47,9 +52,11 @@ export class MastersModule implements OnModuleInit {
     private readonly types: DocumentTypeRegistry,
     private readonly tools: ToolsService,
     private readonly options: ProcessOptionsService,
+    private readonly usage: ItemUsageHooks,
   ) {}
 
   onModuleInit(): void {
+    this.usage.provide('material rules', rowsNaming(materialRules, materialRules.itemId));
     // A master's readers see its change history (owner decision 2026-10-31): each master's own read right, held
     // anywhere, as its screen (GET /admin/documents/:id/changes); by the doc_type its change documents carry
     this.types.registerRecord({ type: 'ITEM', label: 'Item', readRights: ['item_read'] });

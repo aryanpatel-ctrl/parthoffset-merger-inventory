@@ -100,7 +100,9 @@ export const routings = pgTable('routings', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   plantId: uuid('plant_id').notNull(),
-  categoryId: uuid('category_id').notNull(),
+  // None: the plant's standard routing, for a category with none of its own (SAP: a reference routing; D365: a route
+  // for all items)
+  categoryId: uuid('category_id'),
   // A product's own routing (its category's otherwise)
   productId: uuid('product_id'),
   notes: text('notes'),
@@ -110,7 +112,8 @@ export const routings = pgTable('routings', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('routings_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('routings_one_active').on(t.tenantId, t.plantId, t.categoryId, sql`coalesce(${t.productId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`${t.status} = 1`),
+  uniqueIndex('routings_one_active').on(t.tenantId, t.plantId, sql`coalesce(${t.categoryId}, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`coalesce(${t.productId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`${t.status} = 1`),
+  check('routings_product_category', sql`${t.productId} is null or ${t.categoryId} is not null`),
   foreignKey({ name: 'routings_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'routings_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
   foreignKey({ name: 'routings_product_fk', columns: [t.tenantId, t.productId], foreignColumns: [products.tenantId, products.id] }),
@@ -296,4 +299,37 @@ export const materialRules = pgTable('material_rules', {
   check('material_rules_quantity', sql`${t.quantity} > 0`),
   foreignKey({ name: 'material_rules_option_fk', columns: [t.tenantId, t.processOptionId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
   foreignKey({ name: 'material_rules_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * Standard values per operation (SAP: a routing operation's standard values; D365: operation relations for all items):
+ * an operation's speed an hour (in its input unit: sheets, or pieces for the pieces' operations), make-ready minutes,
+ * make-ready waste (per plate change on printing) and running waste %, for every plant (no plant) or one plant. A
+ * machine's own figure comes first, then its plant's standard, then the tenant's. 'estimate' marks the starting values
+ * the ERP loads (manufacturing baseline), 'factory' the ones the factory gave; the plan says which it used. One active
+ * row per operation and plant. Status 1 active, 0 inactive
+ */
+export const operationStandards = pgTable('operation_standards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id'),
+  operation: text('operation').notNull(),
+  speedPerHour: integer('speed_per_hour'),
+  makeReadyMinutes: numeric('make_ready_minutes', { precision: 8, scale: 2 }),
+  makeReadyWaste: integer('make_ready_waste'),
+  runningWastePct: numeric('running_waste_pct', { precision: 5, scale: 2 }),
+  source: text('source').notNull().default('factory'),
+  notes: text('notes'),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('operation_standards_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('operation_standards_one_active').on(t.tenantId, sql`coalesce(${t.plantId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.operation).where(sql`${t.status} = 1`),
+  check('operation_standards_operation', sql`${t.operation} = any(${codes})`),
+  check('operation_standards_source', sql`${t.source} in ('estimate', 'factory')`),
+  check('operation_standards_figures', sql`coalesce(${t.speedPerHour}, 1) > 0 and coalesce(${t.makeReadyMinutes}, 0) >= 0 and coalesce(${t.makeReadyWaste}, 0) >= 0
+    and coalesce(${t.runningWastePct}, 0) between 0 and 100`),
+  foreignKey({ name: 'operation_standards_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);
