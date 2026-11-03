@@ -1,0 +1,2 @@
+ALTER TABLE "grn_lines" ADD COLUMN "counted_stock" numeric(18, 3);--> statement-breakpoint
+ALTER TABLE "grn_lines" ADD CONSTRAINT "grn_lines_counted" CHECK ("grn_lines"."counted_stock" is null or "grn_lines"."counted_stock" > 0);

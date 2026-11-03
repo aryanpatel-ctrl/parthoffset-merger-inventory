@@ -12,7 +12,7 @@ import { ReturnHoldHooks } from '../stock/return-hold-hooks';
 import { StockModule } from '../stock/stock.module';
 import { CHARGES_GST, DebitNoteService, DN } from './debit-note.service';
 import { GATE, GateEntryService } from './gate-entry.service';
-import { BATCH_REQUIRED, GRN, GrnService, OVER_RECEIPT_PERCENT } from './grn.service';
+import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, GRN, GrnService, OVER_RECEIPT_PERCENT } from './grn.service';
 import { PRET, PurchaseReturnService } from './purchase-return.service';
 import { ReceivingListsService } from './receiving-lists.service';
 import { DebitNoteController, GateEntryController, GrnController, PurchaseReturnController } from './receiving.controller';
@@ -51,6 +51,8 @@ export class ReceivingModule implements OnModuleInit {
     this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids) });
     // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
     this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
+    // A delivery bought by weight and counted (catch weight): how far the count may be from the weight's figure
+    this.settings.define({ key: COUNT_TOLERANCE_PERCENT, label: 'A delivery\'s count may be this % off what its weight gives (more: refused as a typing mistake)', schema: z.number().min(0).max(100), default: 10, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: BATCH_REQUIRED, label: "Every receipt names the supplier's batch / lot number", schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     // The current app's debit_note_recovered_charges_gst_percent (category general, default 0)
     this.settings.define({

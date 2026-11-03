@@ -27,6 +27,8 @@ export interface MovementType {
    * special stock each side is: free (''), a Job Card's (job), an order's (order)
    */
   manufacturing?: { from: readonly LocationKind[]; fromSpecial: SpecialStock; to?: readonly LocationKind[]; toSpecial?: SpecialStock };
+  /** It changes the quantity only, never the value: the lot's value is spread over its new quantity (a count at receipt) */
+  quantityOnly?: true;
 }
 
 export const MOVEMENT_TYPES: Record<string, MovementType> = {
@@ -39,6 +41,10 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   // Posted only by an approved stock adjustment (a count's or one by hand)
   adjustment_in: { label: 'Count difference (more)', direction: 'in', needsRate: false, fromDocument: true, sap: '701' },
   adjustment_out: { label: 'Count difference (less)', direction: 'out', needsRate: false, fromDocument: true, sap: '702' },
+  // A delivery bought by weight and counted at receipt (owner 2026-11-03; SAP / D365: catch weight): the accepted goods
+  // take the count, their value stays what the weight cost (posted by the GRN's QC, with it)
+  receipt_count_more: { label: 'Counted at receipt (more)', direction: 'in', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
+  receipt_count_less: { label: 'Counted at receipt (less)', direction: 'out', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
   transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344' },
   // Manufacturing (M0g; their documents from M2: material issue and return, production entries, job work, final QC,
   // dispatch), each posted only by its document

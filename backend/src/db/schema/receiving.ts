@@ -74,7 +74,11 @@ export const grnLines = pgTable('grn_lines', {
   // Counted, in the PO line's unit
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   uom: text('uom').notNull(),
+  // In stock units by the PO line's own conversion: what the PO, QC, returns and debit notes count
   receivedStock: numeric('received_stock', { precision: 18, scale: 3 }).notNull(),
+  // A delivery bought in another unit and counted in stock units (owner 2026-11-03: paper bought by the Kg, its sheets
+  // counted; SAP / D365: catch weight): the accepted goods take the count at QC, their value stays the weight's
+  countedStock: numeric('counted_stock', { precision: 18, scale: 3 }),
   // What the supplier's challan says (PO unit); a difference needs its reason
   challanQuantity: numeric('challan_quantity', { precision: 18, scale: 3 }),
   varianceReason: text('variance_reason'),
@@ -91,6 +95,7 @@ export const grnLines = pgTable('grn_lines', {
   uniqueIndex('grn_lines_no').on(t.grnId, t.lineNo),
   uniqueIndex('grn_lines_po_line').on(t.grnId, t.poLineId),
   index('grn_lines_po_line_all').on(t.tenantId, t.poLineId),
+  check('grn_lines_counted', sql`${t.countedStock} is null or ${t.countedStock} > 0`),
   foreignKey({ name: 'grn_lines_grn_fk', columns: [t.tenantId, t.grnId], foreignColumns: [grns.tenantId, grns.id] }).onDelete('cascade'),
   foreignKey({ name: 'grn_lines_po_line_fk', columns: [t.tenantId, t.poLineId], foreignColumns: [poLines.tenantId, poLines.id] }),
   foreignKey({ name: 'grn_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),

@@ -88,6 +88,21 @@ const InfoBox = ({ label, value, color }) => (
   </Box>
 );
 
+/**
+ * Paper bought in another unit than its sheets (Kg, Ream): its sheets may be counted at receipt (catch weight, owner
+ * 2026-11-03). The weight gives the expected sheets by the PO's conversion; the count, when given, is what stock takes
+ */
+const countable = (item) => item.itemType === "paper" && !!item.stockUom && item.unit !== item.stockUom;
+const expectedSheetsOf = (item) => Math.round((parseFloat(item.receivedQuantity) || 0) * (Number(item.conversionFactor) || 1));
+const countHint = (item) => {
+  const expected = expectedSheetsOf(item);
+  const counted = parseFloat(item.countedStockQty);
+  if (!(counted > 0)) return `expected ${expected.toLocaleString("en-IN")}`;
+  const diff = counted - expected;
+  const pct = expected > 0 ? Math.round((diff / expected) * 1000) / 10 : 0;
+  return `expected ${expected.toLocaleString("en-IN")} (${diff > 0 ? "+" : ""}${diff.toLocaleString("en-IN")}, ${diff > 0 ? "+" : ""}${pct}%)`;
+};
+
 // How much of a PO line this receipt may still take: ordered (less what was closed short) × (1 + over-receipt
 // tolerance %) in all, less what was received before. The same figure while typing and on save, and the one the
 // server checks against (setting over_receipt_tolerance_percent)
@@ -259,6 +274,10 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         acceptedQuantity: { transform: (val, item) => val ?? item?.acceptedQty ?? 0 },
         rejectedQuantity: { transform: (val, item) => val ?? item?.rejectedQty ?? 0 },
         challanQuantity: { transform: (val, item) => val ?? item?.challanQty ?? "" },
+        // Paper bought by the Kg, its sheets counted (catch weight): the stock unit, the PO's factor, the count
+        stockUom: { transform: (val, item) => val ?? item?.stockUom ?? "" },
+        conversionFactor: { transform: (val, item) => val ?? item?.conversionFactor ?? 1 },
+        countedStockQty: { transform: (val, item) => val ?? item?.countedStockQty ?? "" },
         varianceCode: { transform: (val, item) => val ?? item?.varianceReason?.code ?? "" },
         rejectionReason: { default: "" },
         rejectionReasonCode: { default: "" },
@@ -381,6 +400,9 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
               itemName: itemRef?.paperName || itemRef?.inkName || itemRef?.materialName || item.itemName || "Item",
               specification: item.specification || "",
               unit: item.unit || "Pcs",
+              stockUom: item.stockUom || "",
+              conversionFactor: item.conversionFactor || 1,
+              countedStockQty: "",
               rate: unitRate,
               orderedQuantity: orderedQty,
               previousReceivedQuantity: previousReceivedQty,
@@ -590,6 +612,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         rejectedQty: parseFloat(item.rejectedQuantity) || 0,
         // Challan vs counted (#35): a difference carries its reason
         challanQty: item.challanQuantity === "" || item.challanQuantity === undefined || item.challanQuantity === null ? null : parseFloat(item.challanQuantity),
+        // Sheets counted (paper bought by the Kg): optional; none, the weight's figure stands
+        countedStockQty: countable(item) && item.countedStockQty !== "" && item.countedStockQty !== undefined && item.countedStockQty !== null ? parseFloat(item.countedStockQty) : null,
         varianceReason: item.varianceCode ? { code: item.varianceCode, text: item.varianceText || null } : null,
         rejectionReason: item.rejectionReason || null,
         rejectionReasonCode: item.rejectionReasonCode || null,
@@ -1053,6 +1077,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                       <Th fontSize="xs" py={1} isNumeric>Ordered</Th>
                       <Th fontSize="xs" py={1} isNumeric>Challan</Th>
                       <Th fontSize="xs" py={1} isNumeric>Received</Th>
+                      {/* Paper bought by the Kg or Ream: the sheets counted (optional; owner 2026-11-03) */}
+                      <Th fontSize="xs" py={1} isNumeric>Sheets counted</Th>
                       <Th fontSize="xs" py={1} isNumeric>Rate</Th>
                       <Th fontSize="xs" py={1} isNumeric>Amount</Th>
                       <Th fontSize="xs" py={1}>Batch</Th>
@@ -1064,7 +1090,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                   <Tbody>
                     {formData.items.length === 0 ? (
                       <Tr>
-                        <Td colSpan={10} textAlign="center" py={8} color="gray.500">
+                        <Td colSpan={11} textAlign="center" py={8} color="gray.500">
                           Select a Purchase Order to load items
                         </Td>
                       </Tr>
@@ -1115,6 +1141,25 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                               />
                             )}
+                          </Td>
+                          <Td isNumeric>
+                            {countable(item) ? (
+                              <>
+                                {readOnly ? (item.countedStockQty === "" || item.countedStockQty === null ? "—" : item.countedStockQty) : (
+                                  <Input
+                                    type="number"
+                                    w="80px"
+                                    min={0}
+                                    aria-label={`Sheets counted ${item.itemName || `line ${index + 1}`}`}
+                                    value={item.countedStockQty ?? ""}
+                                    placeholder="—"
+                                    onChange={(e) => handleItemChange(index, "countedStockQty", e.target.value)}
+                                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                                  />
+                                )}
+                                <Text fontSize="10px" color="gray.500" whiteSpace="nowrap">{countHint(item)}</Text>
+                              </>
+                            ) : "—"}
                           </Td>
                           <Td isNumeric>₹{(item.rate || 0).toLocaleString()}</Td>
                           <Td isNumeric fontWeight="medium">₹{(item.amount || 0).toLocaleString()}</Td>

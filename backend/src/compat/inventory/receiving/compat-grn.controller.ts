@@ -28,7 +28,7 @@ const QC = 'grn_qc';
  */
 export const QC_OR_RECEIVER = [QC, CREATE];
 type Body = Record<string, unknown>;
-type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown };
+type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown; countedStockQty?: unknown };
 type OldQcLine = { itemIndex?: unknown; acceptedQty?: unknown; rejectedQty?: unknown; rejectionReasonCode?: unknown; rejectionReason?: unknown; qcRemarks?: unknown };
 
 const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
@@ -143,6 +143,8 @@ export class CompatGrnController {
         return {
           poLineId: pl.id, quantity: num(l.receivedQty) as number, challanQuantity: num(l.challanQty) ?? null, varianceReason: l.varianceReason?.code || null,
           varianceNote: l.varianceReason?.text || null, batch: text(l.batchNumber) ?? null, expiryDate: dayOf(l.expiryDate),
+          // Paper bought by the Kg, its sheets counted (catch weight, owner 2026-11-03): optional, in the stock unit
+          countedQuantity: num(l.countedStockQty) ?? null,
         };
       });
     }

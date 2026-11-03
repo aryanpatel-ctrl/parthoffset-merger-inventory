@@ -235,6 +235,54 @@ describe('QC', () => {
     expect(await refusal(s.inT((ctx) => ctx.tx.execute(`update grn_inspection_lines set accepted_stock = 3000` as never)))).toMatch(/permission denied/);
   });
 
+  test('bought by weight and counted (catch weight, owner 2026-11-03): the PO, QC and return go by the weight; the accepted goods take the count at the weight\'s value; the job sees what is short', async () => {
+    const { mr, po: p } = await s.sentPo('mumbai');
+    const line = p.lines[0];
+    const at = (countedQuantity: number) => create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 6, countedQuantity }] });
+    // 6 Ream = 3000 Sheets by the PO's conversion; a count far off is a typing mistake (10 % allowed); whole sheets
+    expect(await refusal(at(2500))).toBe('Line 1: 2500 Sheets counted is 16.7% off the 3000 Sheets the weight gives (10% allowed): check the count');
+    expect(await refusal(at(2970.5))).toBe('Line 1: 2970.5 is not a quantity of Sheets (whole numbers only)');
+    const grn = await at(2970);
+    expect(grn.lines[0]).toMatchObject({ quantity: 6, uom: 'Ream', receivedStock: 3000, countedStock: 2970 });
+    await sendToQc(grn.id);
+    // In quality inspection as the weight gives, at the PO's 9 a sheet (4500 a Ream)
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'quality', 3000, 27000]]);
+    // The 30 short come out of the accepted goods: they must be more
+    const id = grn.lines[0].id;
+    expect(await refusal(qc(grn.id, { lines: [{ lineId: id, accepted: 30, rejected: 2970, reason: 'gsm_not_matching' }] })))
+      .toBe('Line 1: the count is 30 Sheets short of what the weight gives, and that comes out of the accepted goods: accept more than 30 Sheets, or check the count');
+    const done = await qc(grn.id, { lines: [{ lineId: id, rejected: 100, reason: 'gsm_not_matching' }] });
+    // Usable: 2900 by the weight, 2870 counted, worth the 2900's 26100 (9.09 a sheet); 100 blocked at the weight's 9
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2870, 26100], ['QC area', `QC-${grn.number}`, 'blocked', 100, 900]]);
+    expect(await reconcile()).toEqual([]);
+    // The PO goes by the weight (2900 received; the rejected 100 wait for a replacement or a debit note) …
+    expect((await po(p.id)).lines.map((l) => [l.receivedStock, l.status])).toEqual([[2900, 'partially_received']]);
+    // … and so does the return: 100 sheets at 9
+    const pr = await s.inT((ctx) => app.get(PurchaseReturnService).get(ctx, done.purchaseReturnId as string));
+    expect([pr.taxableAmount, pr.lines[0].unitValue, pr.lines[0].rejected]).toEqual([900, 9, 100]);
+    // The job's MR: 3000 asked, 2870 in its reservation, 100 still on order, so 30 to buy
+    expect((await mrFigures(mr.id))[0]).toEqual([100, 30]);
+    // A line bought in the unit it is stocked in has no count of its own
+    const local = await s.sentPo('local');
+    expect(await refusal(create({ poId: local.po.id, storageLocationId: s.t.store, lines: [{ poLineId: local.po.lines[0].id, quantity: 3000, countedQuantity: 2990 }] })))
+      .toBe('Line 1: it is bought in Sheets, the unit it is stocked in: the quantity received is the count');
+  });
+
+  test('a count above the weight\'s figure adds sheets, never value; cancelling the GRN takes the count back with it', async () => {
+    const { po: p } = await s.sentPo('mumbai');
+    const grn = await create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 6, countedQuantity: 3030 }] });
+    await sendToQc(grn.id);
+    await qc(grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 3000 }] });
+    // 3030 sheets worth the 3000's 27000 (8.91 a sheet); the PO received as ordered
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 3030, 27000]]);
+    expect((await po(p.id)).lines.map((l) => [l.receivedStock, l.status])).toEqual([[3000, 'received']]);
+    const [count] = (await owner.query(`select movement_type, quantity::float8 as q, value::float8 as v from stock_movements where movement_type like 'receipt_count%'`)).rows;
+    expect(count).toEqual({ movement_type: 'receipt_count_more', q: 30, v: 0 });
+    await s.inT(async (ctx) => grns().cancel(ctx, grn.id, 'wrong lorry', await s.who('sunil')), 'sunil');
+    expect((await balances(s.t.paper)).filter((b) => (b[3] as number) !== 0)).toEqual([]);
+    expect(await reconcile()).toEqual([]);
+  });
+
   test('everything accepted on two deliveries: the PO is received, nothing more can come; IGST supplier, nothing rejected → no return', async () => {
     const { mr, po: p } = await s.sentPo('mumbai');
     const line = p.lines[0];

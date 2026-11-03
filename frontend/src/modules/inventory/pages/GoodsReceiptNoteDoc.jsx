@@ -209,6 +209,13 @@ export default function GoodsReceiptNoteDoc() {
       Challan {formatQty(l.challanQty, l.unit)}{l.varianceReason?.code ? ` · ${labelOf("varianceReasons", l.varianceReason.code)}` : ""}{l.varianceReason?.text ? ` (${l.varianceReason.text})` : ""}
     </Text>
   ) : null);
+  // Paper bought by the Kg with its sheets counted (catch weight): what the weight gives, the count, the difference
+  const countNote = (l) => (l.countedStockQty !== null && l.countedStockQty !== undefined ? (
+    <Text fontSize="xs" color="fg.subtle">
+      Expected {formatQty(l.expectedStockQty, l.stockUom)} · counted {formatQty(l.countedStockQty, l.stockUom)}
+      {l.countDifference ? ` (${l.countDifference > 0 ? "+" : ""}${formatQty(l.countDifference, "")})` : ""}
+    </Text>
+  ) : null);
   // The bin's name when the goods were put in (stored on the line); older GRNs: the bin as it is now
   const binOf = (l) => l.locationName || (l.storageLocation && typeof l.storageLocation === "object" ? l.storageLocation.fullName || l.storageLocation.locationCode : null) || "—";
   const batchColumn = { key: "batch", label: "Batch / expiry", hidden: !anyBatch, render: (l) => (l.batchNumber || l.expiryDate
@@ -229,6 +236,7 @@ export default function GoodsReceiptNoteDoc() {
       <Box>
         <Text fontSize="sm">{formatQty(l.receivedQty, l.unit)}</Text>
         {challanNote(l)}
+        {countNote(l)}
       </Box>
     ) },
     batchColumn,
@@ -244,6 +252,7 @@ export default function GoodsReceiptNoteDoc() {
       <Box>
         <Text fontSize="sm">{formatQty(l.receivedQty, l.unit)}</Text>
         {challanNote(l)}
+        {countNote(l)}
       </Box>
     ) },
     batchColumn,

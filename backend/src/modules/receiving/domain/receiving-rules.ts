@@ -43,6 +43,23 @@ export const checkVariance = (at: string, l: { quantity: number; challanQuantity
   return l.varianceReason;
 };
 
+/**
+ * A delivery bought in another unit and counted in stock units (owner 2026-11-03: paper bought by the Kg, its sheets
+ * counted; SAP / D365: catch weight): optional; above 0, in the stock unit's decimals, and within the tolerance of
+ * what the weight gives (a count further off is a typing mistake). Null: not counted (the weight's figure stands)
+ */
+export const checkCount = (at: string, l: { counted?: number | null; expected: number; boughtIn: string; stockUom: string; decimals: number; tolerancePercent: number }): number | null => {
+  if (l.counted === undefined || l.counted === null) return null;
+  if (l.boughtIn === l.stockUom) throw new DomainError(`${at}: it is bought in ${l.stockUom}, the unit it is stocked in: the quantity received is the count`, 422);
+  if (!(isQuantity(l.counted) && l.counted > 0)) throw new DomainError(`${at}: the ${l.stockUom} counted must be more than 0`, 422);
+  assertUnitQuantity(at, l.counted, l.stockUom, l.decimals);
+  const offPercent = l.expected > 0 ? Math.abs(l.counted - l.expected) / l.expected * 100 : 100;
+  if (roundTo(offPercent, 2) > l.tolerancePercent) {
+    throw new DomainError(`${at}: ${l.counted} ${l.stockUom} counted is ${roundTo(offPercent, 1)}% off the ${l.expected} ${l.stockUom} the weight gives (${l.tolerancePercent}% allowed): check the count`, 422);
+  }
+  return l.counted;
+};
+
 /** A quantity in a unit counted to `decimals` places (Sheets: whole sheets) */
 export const assertUnitQuantity = (at: string, q: number, uom: string, decimals: number): void => {
   if (roundTo(q, decimals) !== q) throw new DomainError(`${at}: ${q} is not a quantity of ${uom} (${decimals ? `at most ${decimals} decimals` : 'whole numbers only'})`, 422);

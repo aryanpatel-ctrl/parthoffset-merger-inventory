@@ -187,6 +187,8 @@ export const oldMovementType = (m: { movementType: string; quantity: number; sto
     case 'return_supplier': return 'return_to_supplier';
     case 'scrap': return 'scrap';
     case 'adjustment_in': case 'adjustment_out': return 'adjustment';
+    // The count of a delivery bought by weight (catch weight): a count difference to the current screens
+    case 'receipt_count_more': case 'receipt_count_less': return 'adjustment';
     // A job's material, seen from the free stock it leaves or comes back to (the current app: an issue, a return)
     case 'issue_to_job': return 'issue';
     case 'return_from_job': return 'issue_return';

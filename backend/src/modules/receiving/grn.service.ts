@@ -13,7 +13,7 @@ import { BatchService } from '../stock/batch.service';
 import { receivedExpiry, unusableWhy } from '../stock/domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
-import { checkQc, checkVariance, QcLineInput } from './domain/receiving-rules';
+import { checkCount, checkQc, checkVariance, QcLineInput } from './domain/receiving-rules';
 import { openWithTolerance } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
 import { PurchaseReturnService } from './purchase-return.service';
@@ -29,6 +29,8 @@ export const POST = 'grn_post';
 /** Settings (the current app's over_receipt_tolerance_percent and require_batch_number) */
 export const OVER_RECEIPT_PERCENT = 'receiving.over_receipt_percent';
 export const BATCH_REQUIRED = 'receiving.batch_required';
+/** How far a delivery's count may be from what its weight gives (%) before it is refused as a typing mistake */
+export const COUNT_TOLERANCE_PERCENT = 'receiving.count_tolerance_percent';
 /** A GRN whose QC is not posted yet: its goods are still in quality inspection (not received on the PO) */
 export const NOT_POSTED = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -36,7 +38,11 @@ const label = (s: string) => s.replace(/_/g, ' ');
 const NO_ID = '00000000-0000-0000-0000-000000000000';
 
 /** `expiryDate`: the supplier batch's expiry (else the receipt date + the item's shelf life, when it has one) */
-export interface GrnLineInput { poLineId: string; quantity: number; challanQuantity?: number | null; varianceReason?: string | null; varianceNote?: string | null; batch?: string | null; expiryDate?: string | null }
+export interface GrnLineInput {
+  poLineId: string; quantity: number; challanQuantity?: number | null; varianceReason?: string | null; varianceNote?: string | null; batch?: string | null; expiryDate?: string | null;
+  /** Counted in stock units, for a line bought in another unit (paper by the Kg, its sheets counted): optional */
+  countedQuantity?: number | null;
+}
 export interface GrnInput {
   poId?: string;
   storageLocationId?: string;
@@ -131,6 +137,7 @@ export class GrnService {
     const claimed = await this.inOpenGrns(ctx, po.id, exceptGrnId);
     const over = await this.overReceiptPercent(ctx, po);
     const batchRequired = (await this.settings.get<boolean>(ctx, BATCH_REQUIRED, { companyId: po.companyId, plantId: po.plantId })).value;
+    const countTolerance = (await this.settings.get<number>(ctx, COUNT_TOLERANCE_PERCENT, { companyId: po.companyId, plantId: po.plantId })).value;
     const seen = new Map<string, number>();
     const out = [];
     for (const [i, l] of input.entries()) {
@@ -151,6 +158,7 @@ export class GrnService {
         throw new DomainError(`${at}: only ${open} ${pl.stockUom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.quantity} ${pl.stockUom} in ${other.numbers}, not checked yet)` : ''}`, 409);
       }
       const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason });
+      const countedStock = checkCount(at, { counted: l.countedQuantity, expected: receivedStock, boughtIn: pl.uom, stockUom: pl.stockUom, decimals, tolerancePercent: countTolerance });
       const supplierBatch = (l.batch || '').trim();
       if (batchRequired && !supplierBatch) throw new DomainError(`${at}: a batch / lot number is required on every receipt (setting ${BATCH_REQUIRED})`, 422);
       if (supplierBatch.length > 60) throw new DomainError(`${at}: the batch is at most 60 characters`, 422);
@@ -159,7 +167,7 @@ export class GrnService {
       const item = await this.items.get(ctx, pl.itemId);
       const expiry = receivedExpiry(at, { entered: l.expiryDate, receiptDate, shelfLifeDays: item.shelfLifeDays, batch: known?.state ?? null });
       out.push({
-        lineNo: i + 1, poLineId: pl.id, itemId: pl.itemId, quantity: l.quantity, uom: pl.uom, receivedStock,
+        lineNo: i + 1, poLineId: pl.id, itemId: pl.itemId, quantity: l.quantity, uom: pl.uom, receivedStock, countedStock,
         challanQuantity: l.challanQuantity ?? null, varianceReason, varianceNote: varianceReason ? (l.varianceNote?.trim() || null) : null, supplierBatch,
         expiryDate: expiry.expiryDate, expiryFrom: expiry.from,
       });
@@ -216,7 +224,7 @@ export class GrnService {
   private async insertLines(ctx: Ctx, grnId: string, number: string, lines: Awaited<ReturnType<GrnService['lineValues']>>) {
     await ctx.tx.insert(grnLines).values(lines.map((l) => ({
       tenantId: ctx.tenantId, grnId, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, quantity: String(l.quantity), uom: l.uom, receivedStock: String(l.receivedStock),
-      challanQuantity: l.challanQuantity === null ? null : String(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
+      countedStock: l.countedStock === null ? null : String(l.countedStock), challanQuantity: l.challanQuantity === null ? null : String(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
       supplierBatch: l.supplierBatch, batch: l.supplierBatch || number, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
     })));
   }
@@ -327,6 +335,14 @@ export class GrnService {
       const why = unusableWhy(l.itemName, (await this.batches.record(ctx, grn.companyId, l.itemId, l.batch))?.state ?? null, inspectedOn);
       if (why) throw new DomainError(`Line ${l.lineNo}: ${why}: it can't be accepted (reject it)`, 409);
     }
+    // A counted delivery's accepted goods take the count: a shortfall comes out of them, so it can't be more
+    for (const l of grn.lines.filter((x) => x.countedStock !== null)) {
+      const short = roundTo(l.receivedStock - (l.countedStock as number), 3);
+      const accepted = (results.get(l.id) as { accepted: number }).accepted;
+      if (short > 0 && short >= accepted) {
+        throw new DomainError(`Line ${l.lineNo}: the count is ${short} ${l.stockUom} short of what the weight gives, and that comes out of the accepted goods: accept more than ${short} ${l.stockUom}, or check the count`, 422);
+      }
+    }
     const anyRejected = [...results.values()].some((r) => r.rejected > 0);
     const rejectLocationId = anyRejected ? await this.rejectLocation(ctx, grn, input.rejectLocationId) : null;
     const [inspection] = await ctx.tx.insert(grnInspections).values({
@@ -383,6 +399,14 @@ export class GrnService {
       const from = { itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality' };
       if (r.accepted > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.accepted, uom: l.stockUom, toStockType: 'unrestricted' });
       if (r.rejected > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.rejected, uom: l.stockUom, toStorageLocationId: rejectLocationId as string, toBatch: blockedBatch, toStockType: 'blocked' });
+      // Counted (catch weight): the accepted goods take the count, quantity only (their value stays the weight's)
+      const difference = l.countedStock === null ? 0 : roundTo(l.countedStock - l.receivedStock, 3);
+      if (difference !== 0) {
+        postings.push({
+          movementType: difference > 0 ? 'receipt_count_more' : 'receipt_count_less', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch,
+          stockType: 'unrestricted', quantity: Math.abs(difference), uom: l.stockUom,
+        });
+      }
     }
     const posted = await this.ledger.post(ctx, {
       postingDate: inspection.inspectedOn, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:qc`, reason: `${grn.number}: quality check`, lines: postings,
@@ -522,6 +546,7 @@ export class GrnService {
       inspection: inspection ? { inspectedBy: inspection.inspectedBy, inspectedOn: inspection.inspectedOn, notes: inspection.notes, rejectLocationId: inspection.rejectLocationId, materialDocId: inspection.materialDocId ?? h.postedDocId, recordedAt: inspection.createdAt } : null,
       lines: lines.map(({ l, itemName, stockUom, qc }) => ({
         id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, itemName, stockUom, quantity: Number(l.quantity), uom: l.uom, receivedStock: Number(l.receivedStock),
+        countedStock: l.countedStock === null ? null : Number(l.countedStock),
         challanQuantity: l.challanQuantity === null ? null : Number(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
         supplierBatch: l.supplierBatch, batch: l.batch, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
         // The QC result as recorded (frozen)

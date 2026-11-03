@@ -234,8 +234,13 @@ export class StockLedgerService {
       };
     };
     const legs: Leg[] = [];
+    // A quantity-only count went last on its lot (after the goods came in): it is taken back first, so the goods leave
+    // at the value they came with
+    const quantityOnly = (m: (typeof doc.movements)[number]) => MOVEMENT_TYPES[m.movementType]?.quantityOnly === true;
+    for (const m of doc.movements.filter(quantityOnly)) legs.push(legOf(m));
     for (let i = 0; i < doc.movements.length; i += 1) {
       const m = doc.movements[i];
+      if (quantityOnly(m)) continue;
       const next = doc.movements[i + 1];
       if (TRANSFERS.includes(m.movementType) && m.quantity < 0 && next?.movementType === m.movementType && next.quantity > 0 && next.lineNo === m.lineNo + 1) {
         // A transfer reversed: out of where it went first, then back in with exactly that value and the age it left with
@@ -320,11 +325,19 @@ export class StockLedgerService {
     for (const leg of w.legs) {
       const key = lotKey(leg.lot);
       const now = balance.get(key) as { quantity: number; value: number };
+      // A quantity-only movement (a count at receipt) and its reversal never move value: the lot's value is spread over
+      // its new quantity; it may not take a lot's last stock (the value would stay with nothing)
+      const quantityOnly = MOVEMENT_TYPES[leg.movementType]?.quantityOnly === true;
+      if (quantityOnly && roundTo(now.quantity + leg.quantity, 3) <= 0) {
+        throw new DomainError(`${leg.at}: a count can't take the last stock of ${leg.itemName || 'the item'} in this lot (its value would stay with nothing): check the count`, 409);
+      }
       if (leg.quantity < 0) {
         await this.assertEnough(ctx, leg, w.moment, pending.get(key) ?? 0);
         // Out at the lot's moving average, a reversal too (the lot may be worth another rate than when the reversed
         // line was posted, e.g. after a later receipt averaged in); the last of a lot takes all its value (no residue)
-        leg.value = roundTo(now.quantity + leg.quantity, 3) === 0 ? -now.value : roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+        leg.value = quantityOnly ? 0 : roundTo(now.quantity + leg.quantity, 3) === 0 ? -now.value : roundTo((now.value / now.quantity) * leg.quantity, MONEY);
+      } else if (quantityOnly) {
+        leg.value = 0;
       } else if (leg.value === null) {
         if (leg.pairWith !== undefined) leg.value = -(w.legs[leg.pairWith].value as number);
         else if (now.quantity > 0) leg.value = roundTo((now.value / now.quantity) * leg.quantity, MONEY);

@@ -453,6 +453,13 @@ the debit note is settled and the replacements are in, or when nothing is left t
 a replacement by hand (POST /admin/purchase-returns/:id/remind: only while it is awaited, not while the PO is on hold,
 not again within 10 minutes; "Overdue" after the promised date). A PO hold stops only sending and new receipts. No
 manual debit notes.
+Paper bought by weight, its sheets counted (owner 2026-11-03; SAP / D365: catch weight): a GRN line bought in another
+unit than its stock unit may give the stock units counted (countedQuantity; the current GRN form's Sheets counted box,
+paper lines in Kg or Ream only), within receiving.count_tolerance_percent (10) of what the weight gives by the PO
+line's conversion. The PO, QC, returns, debit notes and replacements go by the weight as before; at QC the accepted
+goods take the count by a quantity-only movement (receipt_count_more / _less: the value stays what the weight cost,
+spread over the count; never a lot's last stock; undone first when the posting is), so a shortfall must be less than
+the accepted goods; the job's MR sees the sheets really there.
 
 Owner decisions of 2026-10-30, built: an MR is fulfilled by itself once every approved line is issued (SAP: final
 issue) and may be closed by hand with a reason while no RFQ / PO for it is open, so its Job Card can complete; a

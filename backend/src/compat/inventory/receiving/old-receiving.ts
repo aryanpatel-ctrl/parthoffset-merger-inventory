@@ -131,6 +131,8 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
     orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? round6(pl.receivedStock / fpo) : 0, pendingQty: pl ? round6(Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) / fpo) : 0,
     receivedQty: l.quantity, acceptedQty: accepted, rejectedQty: rejected, sampleDestroyedQty: 0, rate, amount: round2(accepted * rate),
     challanQty: l.challanQuantity, varianceReason: l.varianceReason ? { code: l.varianceReason, text: l.varianceNote } : null,
+    // A delivery bought by weight and counted (catch weight): the stock units its weight gives and the count, if any
+    expectedStockQty: l.receivedStock, countedStockQty: l.countedStock, countDifference: l.countedStock === null ? null : round6(l.countedStock - l.receivedStock),
     batchNumber: l.supplierBatch || null, expiryDate: l.expiryDate, storageLocation: { _id: grn.storageLocationId, fullName: grn.storageLocation, locationCode: x.location.code },
     locationName: grn.storageLocation, quarantineBatch: rejected > 0 ? `QC-${grn.number}` : null,
     qcStatus: l.qc ? qcStatusOf(accepted, rejected) : 'pending', rejectionReasonCode: l.qc?.reason ?? null, rejectionReason: l.qc?.note ?? null, qcRemarks: l.qc?.remarks ?? null,
@@ -141,9 +143,12 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
 const stockValueOf = (grn: Grn, x: GrnExtras) => {
   if (grn.status !== 'qc_done' || !x.landed) return null;
   const lines = grn.lines.filter((l) => (l.qc?.accepted ?? 0) > 0).map((l) => {
-    const rate = round4(x.landed?.get(l.poLineId) ?? 0);
-    const quantity = l.qc?.accepted ?? 0;
-    return { itemName: l.itemName, unit: l.stockUom, quantity, rate, value: round2(quantity * rate) };
+    const landed = x.landed?.get(l.poLineId) ?? 0;
+    const accepted = l.qc?.accepted ?? 0;
+    const value = round2(accepted * landed);
+    // Counted (catch weight): the accepted goods took the count, at the same value
+    const quantity = l.countedStock === null ? accepted : round6(accepted + l.countedStock - l.receivedStock);
+    return { itemName: l.itemName, unit: l.stockUom, quantity, rate: round4(quantity > 0 ? value / quantity : landed), value };
   });
   return { lines, total: round2(lines.reduce((t, l) => t + l.value, 0)) };
 };

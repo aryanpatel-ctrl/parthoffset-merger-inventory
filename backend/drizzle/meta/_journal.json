@@ -575,6 +575,13 @@
       "when": 1793675635923,
       "tag": "0081_item_minimum_to_reorder_level",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1793679363033,
+      "tag": "0082_grn_counted_stock",
+      "breakpoints": true
     }
   ]
 }

@@ -34,7 +34,7 @@ const call = (method: 'get' | 'post' | 'put' | 'delete', path: string, who: stri
 };
 const today = () => new Date(`${inDays(0)}T00:00:00.000Z`).toISOString();
 /** The GRN form's body: lines of the PO by their place on it */
-const grnBody = (poId: string, items: { poItemIndex: number; receivedQty: number; batchNumber?: string }[], location = s.t.store) => ({
+const grnBody = (poId: string, items: { poItemIndex: number; receivedQty: number; batchNumber?: string; countedStockQty?: number | string }[], location = s.t.store) => ({
   purchaseOrder: L(poId), receiptDate: today(), challanNumber: 'CH-1', items: items.map((i) => ({ ...i, storageLocation: L(location) })),
 });
 
@@ -139,6 +139,24 @@ describe('GRN and Quality Check', () => {
     const gone = await call('delete', `/grn/${draft._id}?reason=typed twice`, 'sunil');
     expect(gone.body).toMatchObject({ status: true, message: 'GRN deleted successfully', data: { grnStatus: 'cancelled' } });
     expect((await call('get', '/grn/ffffffffffffffffffffffff', 'sunil')).status).toBe(404);
+  });
+});
+
+describe('paper bought by weight, its sheets counted (catch weight, owner 2026-11-03)', () => {
+  test('the GRN form sends the sheets counted: expected by the weight, counted, the difference; at QC the stock takes the count at the weight\'s value', async () => {
+    const { po } = await s.sentPo('mumbai');
+    const far = await call('post', '/grn', 'sunil', grnBody(po.id, [{ poItemIndex: 0, receivedQty: 6, countedStockQty: 2000 }]));
+    expect([far.status, far.body.message]).toEqual([400, 'Line 1: 2000 Sheets counted is 33.3% off the 3000 Sheets the weight gives (10% allowed): check the count']);
+    const grn = (await call('post', '/grn', 'sunil', grnBody(po.id, [{ poItemIndex: 0, receivedQty: 6, countedStockQty: '2970' }]))).body.data;
+    expect(grn.items[0]).toMatchObject({ unit: 'Ream', receivedQty: 6, expectedStockQty: 3000, countedStockQty: 2970, countDifference: -30 });
+    await call('post', `/grn/${grn._id}/submit-qc`, 'sunil');
+    const done = (await call('post', `/grn/${grn._id}/complete-qc`, 'qadir', { items: [{ itemIndex: 0, acceptedQty: 6, rejectedQty: 0 }] })).body.data;
+    // The PO's 6 Ream received; in stock 2970 sheets worth the 6 Ream's 27000
+    expect(done.items[0]).toMatchObject({ acceptedQty: 6, countedStockQty: 2970 });
+    expect(done.stockValue).toMatchObject({ lines: [{ unit: 'Sheets', quantity: 2970, rate: 9.0909, value: 27000 }], total: 27000 });
+    // Not counted: the weight's figure stands
+    const plain = (await call('get', `/grn/${(await call('post', '/grn', 'sunil', grnBody((await s.sentPo('mumbai')).po.id, [{ poItemIndex: 0, receivedQty: 1 }]))).body.data._id}`, 'sunil')).body.data;
+    expect(plain.items[0]).toMatchObject({ expectedStockQty: 500, countedStockQty: null, countDifference: null });
   });
 });
 
