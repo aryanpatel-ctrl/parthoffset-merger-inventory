@@ -201,6 +201,7 @@ export const MaterialIssueDoc = lazyPage(() => import("../../modules/inventory/p
 export const MaterialReview = lazyPage(() => import("../../modules/inventory/pages/MaterialReview"));
 export const MaterialReviewDetail = lazyPage(() => import("../../modules/inventory/pages/MaterialReviewDetail"));
 export const StockItemPage = lazyPage(() => import("../../modules/inventory/pages/StockItemPage"));
+export const BatchTracePage = lazyPage(() => import("../../modules/inventory/pages/BatchTracePage"));
 export const StockLotRedirect = lazyPage(() => import("../../modules/inventory/pages/StockLotRedirect"));
 export const QualityCheck = lazyPage(() => import("../../modules/inventory/pages/QualityCheck"));
 export const QualityCheckDoc = lazyPage(() => import("../../modules/inventory/pages/QualityCheckDoc"));

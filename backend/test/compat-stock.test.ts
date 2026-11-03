@@ -172,6 +172,35 @@ describe('a batch retested or its expiry extended from the item page (the owner\
   });
 });
 
+describe('batch trace for the current screens (gap 2, 2026-11-03)', () => {
+  test('a batch traced with the item page\'s names: ids in the current form, a batch made from it, the search; refusals in words', async () => {
+    const tape = await opening('Trace tape', 30, 4, 'Nos', 'TT-1');
+    await asAdmin((ctx, who) => app.get(StockLedgerService).post(ctx, {
+      reason: 'split for the night shift', lines: [{ movementType: 'transfer', itemId: tape, storageLocationId: s.org.storeId, batch: 'TT-1', quantity: 10, toBatch: 'TT-1-N' }],
+    }, { actor: who }));
+    const res = await admin().get('/inventory/stock/batch-trace', { itemType: 'other', ref: L(tape), batch: 'TT-1' });
+    expect([res.status, res.body.message]).toEqual([200, 'Batch trace']);
+    const t = res.body.data;
+    expect(t.item).toEqual({ _id: L(tape), itemType: 'other', itemName: 'Trace tape', unit: 'Nos' });
+    expect(t.batches.map((b: { batch: string; level: number; totals: object }) => [b.batch, b.level, b.totals])).toEqual([
+      ['TT-1', 0, { in: 30, out: 10, now: 20, matches: true }], ['TT-1-N', 1, { in: 10, out: 0, now: 10, matches: true }],
+    ]);
+    expect(t.batches[0].cameFrom).toEqual([expect.objectContaining({ kind: 'opening', quantity: 30, document: { _id: expect.stringMatching(HEX), type: 'MATDOC', number: expect.any(String) } })]);
+    expect(t.batches[0].wentTo).toEqual([expect.objectContaining({ kind: 'to_batch', quantity: 10, otherBatch: 'TT-1-N' })]);
+    expect(t.batches[0].now).toEqual([{ location: { _id: L(s.org.storeId), name: 'Main Store' }, plant: L(s.org.plantId), stockType: 'unrestricted', quantity: 20 }]);
+    expect(t.movements).toHaveLength(2);
+    expect(t.movements[0]).toMatchObject({ quantity: 30, by: 'E2E Admin', isReversal: false });
+    expect(JSON.stringify(t)).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    // The page's older address (~ + name) names the item too
+    expect((await admin().get('/inventory/stock/batch-trace', { itemType: 'other', ref: '~Trace tape', batch: 'TT-1-N' })).body.data.batches.map((b: { batch: string }) => b.batch)).toEqual(['TT-1', 'TT-1-N']);
+    const found = (await admin().get('/inventory/stock/batch-trace/search', { q: 'tt-1' })).body.data;
+    expect(found.batches.map((b: { batch: string; item: string; found: string }) => [b.batch, b.item, b.found]).sort()).toEqual([['TT-1', L(tape), 'batch'], ['TT-1-N', L(tape), 'batch']]);
+    expect(found.jobs).toEqual([]);
+    expect((await admin().get('/inventory/stock/batch-trace', { itemType: 'other', ref: L(tape), batch: '' })).body).toMatchObject({ status: false, message: 'Which batch? (only stock with a batch can be traced)' });
+    expect((await admin().get('/inventory/stock/batch-trace/job/0123456789abcdef01234567')).body).toMatchObject({ status: false, message: 'Job not found' });
+  });
+});
+
 describe('inventory dashboard', () => {
   test('the stock value and items, the pending approvals, the last movements, value by type, today\'s activity', async () => {
     await opening('Dash glue', 10, 4, 'Kg', 'D1');

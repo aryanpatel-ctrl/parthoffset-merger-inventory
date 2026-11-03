@@ -5,6 +5,7 @@
  * boundary, an uncaught error), a request fail on the server (5xx) or the console log an error. Writes what it saw to
  * PW_OUT/screen-sweep.json.
  */
+/* global process */
 import fs from "fs";
 import path from "path";
 import { test, expect } from "./fixtures";
@@ -18,6 +19,7 @@ const SCREENS = [
   "/admin/inventory/purchase-order", "/admin/inventory/gate-entry", "/admin/inventory/grn", "/admin/inventory/quality-check", "/admin/inventory/purchase-return",
   "/admin/inventory/debit-note", "/admin/inventory/supplier-terms", "/admin/inventory/material-issue", "/admin/inventory/stock-transfer", "/admin/inventory/stock-adjustment",
   "/admin/inventory/low-stock", "/admin/inventory/stock-aging", "/admin/inventory/quarantine", "/admin/inventory/stock-reconcile", "/admin/manufacturing/tracking",
+  "/admin/inventory/batch-trace", "/admin/inventory/batch-trace?q=SW",
   // Masters
   "/admin/paper", "/admin/ink-and-chemical", "/admin/supplier", "/admin/vendor", "/admin/client", "/admin/product", "/admin/category", "/admin/paper-type",
   "/admin/machine", "/admin/offset-die", "/admin/emboss-block", "/admin/foils-block", "/admin/department", "/admin/designation", "/admin/user", "/admin/role",
@@ -85,7 +87,16 @@ test("every menu screen, an MR / PO / GRN / QC page and the order flow's documen
   for (const url of [
     `/admin/inventory/material-requisition/${idOf(mr)}`, `/admin/inventory/review/${idOf(mr)}`, `/admin/inventory/purchase-order/${idOf(po)}`,
     `/admin/inventory/grn/${idOf(grn)}`, `/admin/inventory/quality-check/${idOf(grn)}`,
-  ]) results.push(await visit(page, seen, url));
+    // The batch trace of the receipt's batch (in QC: its receipt is its only movement), every tab
+    `/admin/inventory/batch-trace?itemType=other&ref=${encodeURIComponent("~Sweep glue")}&batch=SW1`,
+  ]) {
+    const r = await visit(page, seen, url);
+    if (url.includes("batch-trace")) {
+      for (const tab of await page.getByRole("tab").all()) { await tab.click().catch(() => {}); await page.waitForTimeout(150); }
+      r.crashed = r.crashed || await page.getByText(/Something went wrong|Unexpected Application Error/i).first().isVisible().catch(() => false);
+    }
+    results.push(r);
+  }
 
   // The order flow's documents (inventory's are walked in every status by break/06-console): a real Job Card made by
   // the test server (order → SOB → ArtWork approved → Job Sheet complete → Job Card), each page with every tab clicked
@@ -98,6 +109,8 @@ test("every menu screen, an MR / PO / GRN / QC page and the order flow's documen
   for (const url of [
     `/admin/order-received/view/${orderId}`, `/admin/sales-order-booking/view/${sobId}`, `/admin/art-work/view/${artworkId}`,
     `/admin/job-sheet-preparation/view/${card.sheetId}`, `/admin/job-card-generate/view/${card.id}`,
+    // Backward from the Job Card: the batches its MRs were issued (none yet)
+    `/admin/inventory/batch-trace?job=${card.id}`,
   ]) {
     const r = await visit(page, seen, url);
     for (const tab of await page.getByRole("tab").all()) {

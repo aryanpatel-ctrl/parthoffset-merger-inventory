@@ -194,6 +194,8 @@ export const ROUTES = [
   // One item's page (Stock Balance row): lots, reservations, coming in, movements, activity. The old per-lot
   // address opens it with that lot highlighted
   { path: "/inventory/stock/item/:itemType/:ref", component: P.StockItemPage, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking", docPage: true },
+  // Batch trace: a batch both ways (came from / went to / now), the search, backward from a job (read only)
+  { path: "/inventory/batch-trace", component: P.BatchTracePage, permission: "inventoryStock_read", title: "Batch Trace", module: STOCK },
   { path: "/inventory/stock/view/:id", component: P.StockLotRedirect, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking" },
 
   // One ledger entry's page (read-only): balances before / after, lot, document, the reversal pair

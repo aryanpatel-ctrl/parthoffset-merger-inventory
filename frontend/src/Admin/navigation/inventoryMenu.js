@@ -12,7 +12,7 @@
  */
 import {
   FiAlertTriangle, FiBox, FiCheckCircle, FiCheckSquare, FiClock, FiCornerDownLeft, FiCreditCard,
-  FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiTruck, FiArchive, FiColumns, FiTrendingDown,
+  FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiTruck, FiArchive, FiColumns, FiTrendingDown, FiGitBranch,
 } from "react-icons/fi";
 import { BiPackage, BiSolidObjectsHorizontalLeft } from "react-icons/bi";
 import { routeForLink } from "../routesRegistry";
@@ -65,6 +65,7 @@ export const INVENTORY_SECTIONS = [
       // Items at or below their reorder level; the badge is their number (no e-mails, owner's choice 2026-10-26)
       { link: "/inventory/low-stock", name: "Low stock", icon: FiTrendingDown, badge: "lowStock" },
       { link: "/inventory/stock-aging", name: "Stock Aging", icon: FiClock },
+      { link: "/inventory/batch-trace", name: "Batch Trace", icon: FiGitBranch },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },
       { link: "/inventory/stock-reconcile", name: "Ledger Check", icon: FiCheckCircle },
     ],

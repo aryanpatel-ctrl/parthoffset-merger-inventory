@@ -3,10 +3,11 @@ import { asc, eq, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { BatchQualityService } from '../../../modules/stock/batch-quality.service';
+import { BatchTraceService, TraceDoc, TraceLine } from '../../../modules/reports/batch-trace.service';
 import { isManufacturingPlace } from '../../../core/org/location-kinds';
 import { OrgService } from '../../../core/org/org.service';
 import { DbService } from '../../../db/db.service';
-import { items, storageLocations } from '../../../db/schema';
+import { documents, items, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission, SignedIn } from '../../../modules/auth/auth.guard';
 import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
@@ -24,6 +25,14 @@ import {
 import { StockViewService } from './stock-view.service';
 
 const STOCK_READ = 'stock_read';
+
+/** A document a trace names, with its id in the current app's form */
+const traceDoc = (d: TraceDoc | { id: string | null; type: string | null; number: string | null } | null) => (d?.id ? { _id: L(d.id), type: d.type, number: d.number } : null);
+/** A trace line with its ids in the current app's form */
+const traceLine = (l: TraceLine) => ({
+  ...l, document: traceDoc(l.document), purchaseOrder: traceDoc(l.purchaseOrder), requisition: traceDoc(l.requisition), job: traceDoc(l.job),
+  supplier: l.supplier ? { _id: L(l.supplier.id), name: l.supplier.name } : null,
+});
 const NO_STOCK_EVER = 'No stock has ever been recorded for this item.';
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 const days = (since: Date | null) => (since ? Math.floor((Date.now() - since.getTime()) / 864e5) : null);
@@ -45,6 +54,7 @@ export class CompatStockController {
     private readonly returns: PurchaseReturnService,
     private readonly projected: ProjectedStockService,
     private readonly batchQuality: BatchQualityService,
+    private readonly trace: BatchTraceService,
   ) {}
 
   /**
@@ -53,17 +63,74 @@ export class CompatStockController {
    * bin (its plant) and its batch
    */
   private async batchOf(ctx: Ctx, b: { itemType?: string; ref?: string; location?: string; batch?: string }) {
-    let raw = String(b?.ref ?? '');
-    try { raw = decodeURIComponent(raw); } catch { /* a name with % in it */ }
-    const itemId = LEGACY_ID.test(raw) || /^[0-9a-f-]{36}$/i.test(raw)
-      ? await platformId(ctx.tx, items, raw, 'Item not found')
-      : (await itemByName(ctx, String(b?.itemType ?? ''), raw.replace(/^~/, '').replace(/\s+/g, ' ').trim()))?.id;
-    if (!itemId) throw new CompatError(404, 'Item not found');
+    const itemId = await this.itemOf(ctx, b?.itemType, b?.ref);
     const locationId = await idIn(ctx.tx, storageLocations, b?.location, 'Bin not found');
     const [loc] = await ctx.tx.select({ plantId: storageLocations.plantId }).from(storageLocations).where(eq(storageLocations.id, locationId)).limit(1);
     const batch = String(b?.batch ?? '').trim();
     if (!batch) throw new CompatError(400, 'This lot has no batch: only a batch is retested or has its expiry extended');
     return { plantId: loc.plantId, itemId, batch };
+  }
+
+  /** The item as the item page names it: its master id (24 hex), or "~" + its name */
+  private async itemOf(ctx: Ctx, itemType: unknown, ref: unknown) {
+    let raw = String(ref ?? '');
+    try { raw = decodeURIComponent(raw); } catch { /* a name with % in it */ }
+    const itemId = LEGACY_ID.test(raw) || /^[0-9a-f-]{36}$/i.test(raw)
+      ? await platformId(ctx.tx, items, raw, 'Item not found')
+      : (await itemByName(ctx, String(itemType ?? ''), raw.replace(/^~/, '').replace(/\s+/g, ' ').trim()))?.id;
+    if (!itemId) throw new CompatError(404, 'Item not found');
+    return itemId;
+  }
+
+  /**
+   * Batch trace (gap 2 of the inventory fit-gap, 2026-11-03; the reports module's BatchTraceService): the batches and
+   * jobs a text names (our batch, the supplier's batch, a GRN number, a Job Card number)
+   */
+  @Get('batch-trace/search')
+  @RequirePermission(STOCK_READ)
+  async batchTraceSearch(@Auth() who: Principal, @Query('q') q: string) {
+    const found = await read(this.db, who, (ctx) => this.trace.search(ctx, scopeOfAny(who, [STOCK_READ]), q));
+    return oldOk('Batches and jobs found', {
+      batches: found.batches.map(({ itemId, ...b }) => ({ ...b, item: L(itemId) })),
+      jobs: found.jobs.map((j) => ({ _id: L(j.id), type: j.type, number: j.number })),
+    });
+  }
+
+  /** Backward from a job (its id, 24 hex): the batches its MRs were issued and where each came from */
+  @Get('batch-trace/job/:id')
+  @RequirePermission(STOCK_READ)
+  async batchTraceJob(@Auth() who: Principal, @Param('id') id: string) {
+    const data = await read(this.db, who, async (ctx) => {
+      const used = await this.trace.job(ctx, scopeOfAny(who, [STOCK_READ]), await platformId(ctx.tx, documents, id, 'Job not found'));
+      return {
+        job: traceDoc(used.job),
+        materials: used.materials.map(({ itemId, origin, ...m }) => ({ ...m, item: L(itemId), origin: origin.map(traceLine) })),
+      };
+    });
+    return oldOk('Materials of the job', data);
+  }
+
+  /** One batch traced both ways: ?itemType, ref (the item page's), batch */
+  @Get('batch-trace')
+  @RequirePermission(STOCK_READ)
+  async batchTrace(@Auth() who: Principal, @Query() q: { itemType?: string; ref?: string; batch?: string }) {
+    const data = await read(this.db, who, async (ctx) => {
+      const t = await this.trace.trace(ctx, scopeOfAny(who, [STOCK_READ]), await this.itemOf(ctx, q.itemType, q.ref), String(q.batch ?? ''));
+      const names = await people(ctx, t.movements.map((m) => m.by));
+      return {
+        item: { _id: L(t.item.id), itemType: t.item.itemType, itemName: t.item.name, unit: t.item.uom }, batch: t.batch, cut: t.cut,
+        batches: t.batches.map((b) => ({
+          ...b, cameFrom: b.cameFrom.map(traceLine), wentTo: b.wentTo.map(traceLine),
+          now: b.now.map((n) => ({ location: { _id: L(n.storageLocationId), name: n.location }, plant: L(n.plantId), stockType: n.stockType, quantity: n.quantity })),
+        })),
+        movements: t.movements.map((m) => ({
+          _id: L(m.id), at: m.at ? new Date(m.at).toISOString() : null, postingDate: m.postingDate, movementType: m.movementType, stockType: m.stockType, quantity: m.quantity,
+          location: { _id: L(m.storageLocationId), name: m.location }, document: traceDoc(m.document), reference: traceDoc(m.reference), otherBatch: m.otherBatch,
+          isReversal: !!m.reversalOf, reason: m.reason ?? '', by: person(names, m.by)?.name ?? '',
+        })),
+      };
+    });
+    return oldOk('Batch trace', data);
   }
 
   /** A batch retested by QC: pass (a new expiry date; a batch a failed retest blocked is released) or fail (blocked) */

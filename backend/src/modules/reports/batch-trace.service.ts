@@ -1,0 +1,275 @@
+import { Injectable } from '@nestjs/common';
+import { eq, sql, SQL } from 'drizzle-orm';
+import { likeText } from '../../common/like';
+import { roundTo } from '../../common/numbers';
+import { DataScope, inScope } from '../../core/authz/data-scope';
+import { DomainError } from '../../core/domain-error';
+import { Ctx } from '../../db/db.service';
+import { items, stockBatches } from '../../db/schema';
+import { TRANSFERS } from '../stock/domain/movement-types';
+
+/** The right a trace is read with: the stock ledger's (what it shows is limited to the plants where the user holds it) */
+export const BATCH_TRACE_READ = 'stock_read';
+/** How many batches one trace follows each way (a batch split again and again stops there, said in the answer) */
+const MAX_FAMILY = 25;
+
+/** What happened to a batch's stock, one kind per line of the trace */
+export type TraceKind =
+  | 'receipt' | 'opening' | 'production' | 'from_batch' | 'back_from_job' | 'count_more'
+  | 'issue' | 'to_job' | 'to_supplier' | 'scrap' | 'delivery' | 'to_batch' | 'count_less';
+const IN_KINDS: TraceKind[] = ['receipt', 'opening', 'production', 'from_batch', 'back_from_job', 'count_more'];
+
+/** A document a trace line names: its id, type and number */
+export interface TraceDoc { id: string; type: string; number: string | null }
+export interface TraceLine {
+  batch: string; kind: TraceKind; quantity: number; firstOn: string; lastOn: string; document: TraceDoc | null;
+  purchaseOrder: TraceDoc | null; supplier: { id: string; name: string } | null; supplierBatch: string | null;
+  requisition: TraceDoc | null; job: TraceDoc | null; otherBatch: string | null; otherStockType: string | null;
+}
+export interface TraceBatch {
+  batch: string; level: number; record: { expiryDate: string | null; status: string; follows: string | null } | null;
+  cameFrom: TraceLine[]; wentTo: TraceLine[]; now: { storageLocationId: string; location: string; plantId: string; stockType: string; quantity: number }[];
+  totals: { in: number; out: number; now: number; matches: boolean };
+}
+
+type Row = Record<string, string | null>;
+
+/**
+ * Batch trace (SAP: batch where-used list / batch information cockpit, both directions; Dynamics 365: batch tracing
+ * forward and backward), read from the stock ledger and the documents its postings name: where a batch came from (the
+ * GRN, its PO, the supplier and the supplier's own batch; opening stock; the batch it was moved out of, and theirs in
+ * turn), where it went (material issues to MRs and their Job Cards, net of what came back; returns to the supplier;
+ * scrap; count differences; the batches it was moved into, and theirs in turn), what is left and where, and its own
+ * check (in − out = now). A cancelled posting and its reversal cancel each other. Moves inside the batch (bin to bin,
+ * into blocked stock) are its movements, not where it went. Backward from a job: the batches its MRs were issued and
+ * where each came from. Only the plants where the user holds the right; it never writes.
+ */
+@Injectable()
+export class BatchTraceService {
+  /** Batches and jobs a text names: our batch, the supplier's batch on a GRN, a GRN number, the number of a job MRs are for (a Job Card) */
+  async search(ctx: Ctx, scope: DataScope, text: string) {
+    const q = String(text ?? '').trim();
+    if (q.length < 2) throw new DomainError('Give at least 2 characters of a batch, a supplier\'s batch, a GRN or a Job Card number', 422);
+    const like = likeText(q);
+    const [batches, bySupplier, byGrn, jobs] = await Promise.all([
+      ctx.tx.execute<Row>(sql`
+        select m.item_id, i.name as item_name, i.item_type, m.batch, max(m.moment) as last_at from stock_movements m join items i on i.id = m.item_id
+        where m.batch <> '' and m.batch ilike ${like} ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)} group by m.item_id, i.name, i.item_type, m.batch order by max(m.moment) desc limit 30`),
+      ctx.tx.execute<Row>(sql`
+        select distinct gl.item_id, i.name as item_name, i.item_type, gl.batch, gl.supplier_batch, d.number as grn_number from grn_lines gl
+        join grns g on g.id = gl.grn_id join documents d on d.id = g.id join items i on i.id = gl.item_id
+        where gl.supplier_batch <> '' and gl.supplier_batch ilike ${like} ${this.scoped(scope, sql`g.company_id`, sql`g.plant_id`)} limit 30`),
+      ctx.tx.execute<Row>(sql`
+        select distinct gl.item_id, i.name as item_name, i.item_type, gl.batch, gl.supplier_batch, d.number as grn_number from grn_lines gl
+        join grns g on g.id = gl.grn_id join documents d on d.id = g.id join items i on i.id = gl.item_id
+        where gl.batch <> '' and d.number ilike ${like} ${this.scoped(scope, sql`g.company_id`, sql`g.plant_id`)} limit 30`),
+      ctx.tx.execute<Row>(sql`
+        select d.id, d.doc_type, d.number from documents d
+        where d.number ilike ${like} and exists (select 1 from material_requisitions mr where mr.job_doc_id = d.id) ${this.scoped(scope, sql`d.company_id`, sql`d.plant_id`)}
+        order by d.created_at desc limit 20`),
+    ]);
+    const out = new Map<string, { itemId: string; itemName: string; itemType: string; batch: string; supplierBatch: string | null; grnNumber: string | null; found: 'batch' | 'supplier batch' | 'GRN' }>();
+    const add = (r: Row, found: 'batch' | 'supplier batch' | 'GRN') => {
+      const key = `${r.item_id}|${r.batch}`;
+      if (!out.has(key)) out.set(key, { itemId: r.item_id as string, itemName: r.item_name as string, itemType: r.item_type as string, batch: r.batch as string, supplierBatch: r.supplier_batch || null, grnNumber: r.grn_number ?? null, found });
+    };
+    batches.rows.forEach((r) => add(r, 'batch'));
+    bySupplier.rows.forEach((r) => add(r, 'supplier batch'));
+    byGrn.rows.forEach((r) => add(r, 'GRN'));
+    return { batches: [...out.values()], jobs: jobs.rows.map((j) => ({ id: j.id as string, type: j.doc_type as string, number: j.number })) };
+  }
+
+  /** One batch of one item, traced both ways */
+  async trace(ctx: Ctx, scope: DataScope, itemId: string, batchName: string) {
+    const batch = String(batchName ?? '').trim();
+    if (!batch) throw new DomainError('Which batch? (only stock with a batch can be traced)', 422);
+    const [item] = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, uom: items.stockUom }).from(items).where(eq(items.id, itemId)).limit(1);
+    if (!item) throw new DomainError('Item not found', 404);
+    const first = await this.batchRows(ctx, scope, item.id, batch);
+    if (!first.length) throw new DomainError(`No stock of ${item.name} has ever been in batch ${batch}${scope === 'all' ? '' : ' at a plant you may see'}`, 404);
+
+    // The family: this batch, the batches it was moved into (and theirs), the batches it was moved out of (and theirs)
+    const family = new Map<string, { level: number; rows: Row[] }>([[batch, { level: 0, rows: first }]]);
+    let cut = false;
+    const walk = async (start: string, step: 1 | -1) => {
+      const queue = [start];
+      while (queue.length) {
+        const at = queue.shift() as string;
+        const here = family.get(at) as { level: number; rows: Row[] };
+        for (const next of this.otherBatches(here.rows, at, step)) {
+          if (family.has(next)) continue;
+          if (family.size >= MAX_FAMILY * 2) { cut = true; return; }
+          family.set(next, { level: here.level + step, rows: await this.batchRows(ctx, scope, item.id, next) });
+          queue.push(next);
+        }
+      }
+    };
+    await walk(batch, 1);
+    await walk(batch, -1);
+
+    const names = [...family.keys()];
+    const [records, supplierBatches, balances] = await Promise.all([
+      ctx.tx.execute<Row>(sql`
+        select b.batch, b.expiry_date::text as expiry_date, b.status, pb.batch as follows, root.expiry_date::text as root_expiry, root.status as root_status from stock_batches b
+        left join stock_batches pb on pb.id = b.parent_id left join stock_batches root on root.id = coalesce(b.parent_id, b.id)
+        where b.item_id = ${item.id} and b.batch in ${names}`),
+      ctx.tx.execute<Row>(sql`select grn_id, batch, supplier_batch from grn_lines where item_id = ${item.id} and batch in ${names} and supplier_batch <> ''`),
+      ctx.tx.execute<Row>(sql`
+        select b.batch, b.storage_location_id, l.name as location, b.plant_id, b.stock_type, b.quantity from stock_balances b join storage_locations l on l.id = b.storage_location_id
+        where b.item_id = ${item.id} and b.batch in ${names} and b.special_stock = '' and b.quantity > 0 ${this.scoped(scope, sql`b.company_id`, sql`b.plant_id`)}
+        order by l.name, b.stock_type`),
+    ]);
+    const recordOf = new Map(records.rows.map((r) => [r.batch as string, { expiryDate: r.root_expiry, status: (r.root_status ?? r.status) as string, follows: r.follows }]));
+    const supplierBatchOf = new Map(supplierBatches.rows.map((r) => [`${r.grn_id}|${r.batch}`, r.supplier_batch as string]));
+
+    const traced: TraceBatch[] = [...family.entries()].map(([name, f]) => {
+      const lines = this.linesOf(f.rows, name, supplierBatchOf);
+      const now = balances.rows.filter((b) => b.batch === name).map((b) => ({ storageLocationId: b.storage_location_id as string, location: b.location as string, plantId: b.plant_id as string, stockType: b.stock_type as string, quantity: Number(b.quantity) }));
+      const cameFrom = lines.filter((l) => IN_KINDS.includes(l.kind));
+      const wentTo = lines.filter((l) => !IN_KINDS.includes(l.kind));
+      const totals = { in: q3(cameFrom.reduce((t, l) => t + l.quantity, 0)), out: q3(wentTo.reduce((t, l) => t + l.quantity, 0)), now: q3(now.reduce((t, l) => t + l.quantity, 0)) };
+      return { batch: name, level: f.level, record: recordOf.get(name) ?? null, cameFrom, wentTo, now, totals: { ...totals, matches: q3(totals.in - totals.out) === totals.now } };
+    }).sort((a, b) => a.level - b.level || a.batch.localeCompare(b.batch));
+
+    return {
+      item: { id: item.id, name: item.name, itemType: item.itemType, uom: item.uom }, batch,
+      batches: traced, cut,
+      movements: first.map((r) => ({
+        id: r.id as string, at: r.moment, postingDate: r.posting_date, movementType: r.movement_type, stockType: r.stock_type, quantity: Number(r.quantity),
+        storageLocationId: r.storage_location_id, location: r.location, document: r.matdoc_id ? { id: r.matdoc_id, type: 'MATDOC', number: r.matdoc_number } : null,
+        reference: r.ref_id ? { id: r.ref_id, type: r.ref_type, number: r.ref_number } : null, otherBatch: r.pair_batch !== r.batch ? r.pair_batch : null,
+        reversalOf: r.reversal_of, reason: r.reason, by: r.user_id,
+      })),
+    };
+  }
+
+  /** Backward from a job: the batches its MRs were issued (net of what came back) and where each came from */
+  async job(ctx: Ctx, scope: DataScope, jobDocId: string) {
+    const [job] = (await ctx.tx.execute<Row>(sql`select id, doc_type, number, company_id, plant_id from documents where id = ${jobDocId}`)).rows;
+    if (!job) throw new DomainError('Job not found', 404);
+    const used = await ctx.tx.execute<Row>(sql`
+      select m.item_id, i.name as item_name, i.item_type, i.stock_uom as uom, m.batch, -sum(m.quantity) as quantity, string_agg(distinct mrd.number, ', ') as mrs
+      from stock_movements m join items i on i.id = m.item_id
+      join material_documents md on md.id = m.material_doc_id
+      left join material_documents om on om.id = md.reversal_of
+      left join material_issues mi on mi.id = coalesce(om.reference_doc_id, md.reference_doc_id)
+      join material_requisitions mr on mr.id = coalesce(mi.mr_id, coalesce(om.reference_doc_id, md.reference_doc_id))
+      join documents mrd on mrd.id = mr.id
+      where mr.job_doc_id = ${job.id} and m.movement_type in ('issue', 'issue_return') and m.special_stock = '' ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
+      group by m.item_id, i.name, i.item_type, i.stock_uom, m.batch
+      having sum(m.quantity) <> 0
+      order by i.name, m.batch`);
+    const materials = [];
+    for (const u of used.rows) {
+      const origin = u.batch ? (await this.trace(ctx, scope, u.item_id as string, u.batch)).batches.filter((b) => b.level <= 0).flatMap((b) => b.cameFrom.filter((l) => ['receipt', 'opening', 'production'].includes(l.kind))) : [];
+      materials.push({ itemId: u.item_id as string, itemName: u.item_name as string, itemType: u.item_type as string, uom: u.uom as string, batch: u.batch || null, quantity: q3(Number(u.quantity)), requisitions: u.mrs, origin });
+    }
+    return { job: { id: job.id as string, type: job.doc_type as string, number: job.number }, materials };
+  }
+
+  private scoped(scope: DataScope, companyId: SQL, plantId: SQL) {
+    const seen = inScope(scope, companyId, plantId);
+    return seen ? sql`and ${seen}` : sql``;
+  }
+
+  /** Every posting of one batch of the item (all its stock types; its own stock, not a job's), with what it names */
+  private async batchRows(ctx: Ctx, scope: DataScope, itemId: string, batch: string) {
+    const res = await ctx.tx.execute<Row>(sql`
+      select m.id, m.movement_type, m.storage_location_id, sl.name as location, m.plant_id, m.batch, m.stock_type, m.quantity, m.moment, m.reversal_of,
+             md.id as matdoc_id, md.posting_date::text as posting_date, md.reason, md.user_id, d.number as matdoc_number,
+             rd.id as ref_id, rd.doc_type as ref_type, rd.number as ref_number,
+             p.batch as pair_batch, p.stock_type as pair_stock_type, p.special_ref as pair_special_ref,
+             g.id as grn_id, pod.id as po_id, pod.doc_type as po_type, pod.number as po_number, s.id as supplier_id, s.name as supplier_name,
+             mrd.id as mr_id, mrd.doc_type as mr_type, mrd.number as mr_number, jd.id as job_id, jd.doc_type as job_type, jd.number as job_number
+      from stock_movements m
+      join material_documents md on md.id = m.material_doc_id
+      join documents d on d.id = md.id
+      join storage_locations sl on sl.id = m.storage_location_id
+      left join material_documents om on om.id = md.reversal_of
+      left join documents rd on rd.id = coalesce(om.reference_doc_id, md.reference_doc_id)
+      left join lateral (
+        select x.batch, x.stock_type, x.special_ref from stock_movements x
+        where m.movement_type in ${TRANSFERS} and x.material_doc_id = m.material_doc_id and x.item_id = m.item_id and x.movement_type = m.movement_type and x.quantity = -m.quantity and x.id <> m.id
+        order by abs(x.line_no - m.line_no) limit 1
+      ) p on true
+      left join grns g on g.id = rd.id
+      left join documents pod on pod.id = g.po_id
+      left join suppliers s on s.id = g.supplier_id
+      left join material_issues mi on mi.id = rd.id
+      left join material_requisitions mr on mr.id = coalesce(mi.mr_id, rd.id)
+      left join documents mrd on mrd.id = mr.id
+      left join documents jd on jd.id = coalesce(mr.job_doc_id, case when m.movement_type = 'issue_to_job' or m.movement_type = 'return_from_job' then p.special_ref end)
+      where m.item_id = ${itemId} and m.batch = ${batch} and m.special_stock = '' ${this.scoped(scope, sql`m.company_id`, sql`m.plant_id`)}
+      order by m.moment, m.created_at, m.material_doc_id, m.line_no`);
+    return res.rows;
+  }
+
+  /** The batches this one's stock was moved into (step 1) or out of (step −1) */
+  private otherBatches(rows: Row[], batch: string, step: 1 | -1) {
+    const out = new Set<string>();
+    for (const r of rows) {
+      if (!r.pair_batch || r.pair_batch === batch || r.movement_type !== 'transfer') continue;
+      if (Math.sign(Number(r.quantity)) * (r.reversal_of ? -1 : 1) === -step) out.add(r.pair_batch);
+    }
+    return [...out];
+  }
+
+  /**
+   * A batch's postings as trace lines: one per kind and document (and the other batch, the job), net: a cancelled
+   * posting and its reversal cancel out, and what came back from the floor nets with its material issue (one line: what
+   * the MR's job kept); moves inside the batch left out
+   */
+  private linesOf(rows: Row[], batch: string, supplierBatchOf: Map<string, string>) {
+    const lines = new Map<string, TraceLine & { signed: number; firstAt: string }>();
+    for (const r of rows) {
+      const q = Number(r.quantity);
+      // Its direction as first posted: a reversal's leg is the opposite of the leg it undoes
+      const dir = Math.sign(q) * (r.reversal_of ? -1 : 1);
+      const kind = kindOf(r, batch, dir);
+      if (!kind) continue;
+      const doc = r.ref_id ? { id: r.ref_id, type: r.ref_type as string, number: r.ref_number } : null;
+      const key = `${kind}|${r.ref_id ?? r.matdoc_id}|${r.pair_batch ?? ''}|${r.job_id ?? ''}`;
+      const line = lines.get(key) ?? {
+        batch, kind, quantity: 0, signed: 0, firstAt: String(r.moment), firstOn: r.posting_date as string, lastOn: r.posting_date as string, document: doc ?? (r.matdoc_id ? { id: r.matdoc_id, type: 'MATDOC', number: r.matdoc_number } : null),
+        purchaseOrder: r.po_id ? { id: r.po_id, type: r.po_type as string, number: r.po_number } : null,
+        supplier: r.supplier_id ? { id: r.supplier_id, name: r.supplier_name as string } : null,
+        supplierBatch: r.grn_id ? supplierBatchOf.get(`${r.grn_id}|${batch}`) ?? null : null,
+        requisition: r.mr_id ? { id: r.mr_id, type: r.mr_type as string, number: r.mr_number } : null,
+        job: r.job_id ? { id: r.job_id, type: r.job_type as string, number: r.job_number } : null,
+        otherBatch: kind === 'from_batch' || kind === 'to_batch' ? r.pair_batch : null, otherStockType: kind === 'from_batch' || kind === 'to_batch' ? r.pair_stock_type : null,
+      };
+      line.signed += q;
+      if ((r.posting_date as string) < line.firstOn) line.firstOn = r.posting_date as string;
+      if ((r.posting_date as string) > line.lastOn) line.lastOn = r.posting_date as string;
+      lines.set(key, line);
+    }
+    // In the order they first happened (the rows come in ledger order)
+    const out: TraceLine[] = [];
+    for (const { signed, firstAt: _at, ...l } of lines.values()) {
+      const quantity = q3(IN_KINDS.includes(l.kind) ? signed : -signed);
+      if (Math.abs(quantity) > 1e-9) out.push({ ...l, quantity });
+    }
+    return out;
+  }
+}
+
+const q3 = (n: number) => roundTo(n, 3);
+
+/** What a posting of the batch was, as first posted (dir: + in, − out); null: a move inside the batch */
+const kindOf = (r: Row, batch: string, dir: number): TraceKind | null => {
+  switch (r.movement_type) {
+    case 'receipt': return 'receipt';
+    case 'opening': return 'opening';
+    case 'production_receipt': return 'production';
+    case 'issue': case 'issue_return': return 'issue';
+    case 'return_supplier': return 'to_supplier';
+    case 'scrap': return 'scrap';
+    case 'delivery': return 'delivery';
+    case 'adjustment_in': case 'receipt_count_more': return 'count_more';
+    case 'adjustment_out': case 'receipt_count_less': return 'count_less';
+    case 'issue_to_job': return dir < 0 ? 'to_job' : null;
+    case 'return_from_job': return dir > 0 ? 'back_from_job' : null;
+    case 'transfer': return r.pair_batch && r.pair_batch !== batch ? (dir > 0 ? 'from_batch' : 'to_batch') : null;
+    default: return null;
+  }
+};

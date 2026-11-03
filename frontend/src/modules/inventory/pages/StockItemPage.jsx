@@ -222,9 +222,10 @@ export default function StockItemPage() {
     { key: "expiry", label: "Expiry", render: (l) => (l.expiryDate ? formatDate(l.expiryDate) : <Muted>—</Muted>) },
     { key: "state", label: "State", render: (l) => <Pill {...(LOT_STATE[l.state] || LOT_STATE.usable)} /> },
     {
-      key: "actions", label: "", align: "right", hidden: !canAdjust && !canQc,
+      key: "actions", label: "", align: "right", hidden: !canAdjust && !canQc && !lots.some((l) => l.batchNumber),
       render: (l) => (
         <HStack spacing={1} justify="flex-end">
+          {l.batchNumber && <Button size="xs" variant="ghost" onClick={() => navigate(`/admin/inventory/batch-trace?${new URLSearchParams({ itemType, ref: safeDecode(ref), batch: l.batchNumber })}`)}>Trace</Button>}
           {qcable(l) && <Button size="xs" variant="ghost" onClick={() => setBatchQc({ lot: l, mode: "retest" })}>Retest</Button>}
           {qcable(l) && l.batchStatus !== "blocked" && <Button size="xs" variant="ghost" onClick={() => setBatchQc({ lot: l, mode: "extend" })}>Extend expiry</Button>}
           {canAdjust && <Button size="xs" variant="ghost" onClick={() => navigate(`/admin/inventory/stock-adjustment/new?stockId=${l._id}`)}>Adjust</Button>}

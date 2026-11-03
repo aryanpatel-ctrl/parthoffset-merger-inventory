@@ -15,6 +15,7 @@ import { PENDING_READ, PENDING_SET_ZERO, PendingQtyQuery, PendingQtyService, Set
 import { PROGRESS_READ, ProductProgressService, ProgressQuery } from './product-progress.service';
 import { scopeOfAny } from '../../core/authz/data-scope';
 import { INVENTORY_REPORT_READ, LEDGER_CHECK_READ, StockReportQuery, StockReportsService } from './stock-reports.service';
+import { BATCH_TRACE_READ, BatchTraceService } from './batch-trace.service';
 
 const send = (res: Response, sheet: ReportSheet, rows: object[]) => sendXlsx(res, sheet.fileName, sheet.columns, rows as Record<string, unknown>[], { sheetName: sheet.sheetName });
 
@@ -29,6 +30,7 @@ const send = (res: Response, sheet: ReportSheet, rows: object[]) => sendXlsx(res
  *   /admin/inventory/reports/stock-aging             → GET  /admin/reports/stock-aging (download: /export)
  *   /admin/inventory/reports/stock-summary           → GET  /admin/reports/stock-balance (download: /export)
  *   /admin/inventory/stock/reconcile                 → GET  /admin/reports/ledger-check (download: /export)
+ *   (new: batch trace)                               → GET  /admin/reports/batch-trace (search: /search, a job: /job/:id)
  * Every route needs its right (the current app's report downloads had none); what a report shows is limited to the
  * companies and plants where the user holds it. Each report's download (GET <report>/export) is its rows for the same
  * query, every one (no page), with the same right, in an Excel file: the current download's columns and file name
@@ -43,6 +45,7 @@ export class ReportsController {
     private readonly progress: ProductProgressService,
     private readonly stock: StockReportsService,
     private readonly settings: SettingsService,
+    private readonly batchTrace: BatchTraceService,
   ) {}
 
   /** A download's work, in a read-only transaction (it only reads, as the lists' exports) */
@@ -117,6 +120,27 @@ export class ReportsController {
   @RequirePermission(PROGRESS_READ)
   async productDetail(@Auth() who: Principal, @Param('orderId', ParseUUIDPipe) orderId: string) {
     return ok('Product progress', await this.run(who, (ctx) => this.progress.detail(ctx, orderId, scopeOfAny(who, [PROGRESS_READ]))));
+  }
+
+  /** ?q: batches and jobs it names (our batch, the supplier's batch on a GRN, a GRN number, a Job Card number) */
+  @Get('batch-trace/search')
+  @RequirePermission(BATCH_TRACE_READ)
+  async batchTraceSearch(@Auth() who: Principal, @Query('q') q: string) {
+    return ok('Batches and jobs found', await this.read(who, (ctx) => this.batchTrace.search(ctx, scopeOfAny(who, [BATCH_TRACE_READ]), q)));
+  }
+
+  /** Backward from a job: the batches its MRs were issued and where each came from */
+  @Get('batch-trace/job/:id')
+  @RequirePermission(BATCH_TRACE_READ)
+  async batchTraceJob(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Materials of the job', await this.read(who, (ctx) => this.batchTrace.job(ctx, scopeOfAny(who, [BATCH_TRACE_READ]), id)));
+  }
+
+  /** ?itemId, batch: the batch traced both ways */
+  @Get('batch-trace')
+  @RequirePermission(BATCH_TRACE_READ)
+  async batchTraceOf(@Auth() who: Principal, @Query('itemId', ParseUUIDPipe) itemId: string, @Query('batch') batch: string) {
+    return ok('Batch trace', await this.read(who, (ctx) => this.batchTrace.trace(ctx, scopeOfAny(who, [BATCH_TRACE_READ]), itemId, batch)));
   }
 
   /** ?asOf, itemType, itemId, location / storageLocationId, plantId, stockType, bucket, page, limit */

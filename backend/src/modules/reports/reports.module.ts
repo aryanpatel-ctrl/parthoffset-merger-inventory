@@ -7,21 +7,23 @@ import { PendingQtyService } from './pending-qty.service';
 import { ProductProgressService } from './product-progress.service';
 import { ReportsController } from './reports.controller';
 import { AGING_RETEST_DAYS, StockReportsService } from './stock-reports.service';
+import { BatchTraceService } from './batch-trace.service';
 
 /**
  * Reports (owner decision 2026-10-30): the ones kept as reports, read from their owners' documents and never writing
  * them: Pending Qty with Set to 0 (production's own step), Product-Wise Progress with its detail page and the Job Card
- * track (from the document flow), stock aging, stock balance and the ledger check (from the stock ledger, in SQL).
+ * track (from the document flow), stock aging, stock balance, the ledger check and the batch trace (from the stock
+ * ledger, in SQL).
  * The current app's other report pages are the documents' own list filters (common/list-filters.ts); Cancelled
  * Records is status=cancelled on each list.
  */
 @Module({
   imports: [ProductionModule, ProcessStepsModule],
   controllers: [ReportsController],
-  providers: [PendingQtyService, ProductProgressService, StockReportsService],
+  providers: [PendingQtyService, ProductProgressService, StockReportsService, BatchTraceService],
   // The compatibility layer calls them too: its report routes (src/compat/admin) and the Job Sheet form's artwork
   // picker (what is still to plan)
-  exports: [PendingQtyService, ProductProgressService, StockReportsService],
+  exports: [PendingQtyService, ProductProgressService, StockReportsService, BatchTraceService],
 })
 export class ReportsModule implements OnModuleInit {
   constructor(private readonly settings: SettingsService) {}
