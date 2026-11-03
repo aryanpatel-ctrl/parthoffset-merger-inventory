@@ -17,6 +17,7 @@ import { Ctx } from '../../db/db.service';
 import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, products, tenants, users } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { ClientsService } from '../masters/clients.service';
+import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import { checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, nextVersion, recipientsOf, TokenKind } from './domain/artwork-rules';
@@ -78,6 +79,7 @@ export class ArtworkService {
     private readonly settings: SettingsService,
     private readonly sobs: SobService,
     private readonly clients: ClientsService,
+    private readonly products: ProductsService,
   ) {}
 
   /** The SOB's ArtWork, pending (called by the order flow when the SOB is completed; the order and SOB are locked) */
@@ -86,8 +88,10 @@ export class ArtworkService {
     const open = (await this.docs.openSuccessors(ctx, sobId)).filter((f) => f.docType === AW);
     if (open.length) throw new DomainError(`${sob.number} already has ${open[0].label}`, 409);
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: AW, companyId: sob.companyId, plantId: sob.plantId, from: { id: sobId, relation: 'designed_as' } });
+    const { number } = await this.docs.register(ctx, { id, docType: AW, companyId: sob.companyId, plantId: sob.plantId, from: { id: sobId, relation: 'designed_as' } });
     await ctx.tx.insert(artworks).values({ id, tenantId: ctx.tenantId, companyId: sob.companyId, plantId: sob.plantId, sobId, orderId: sob.orderId, createdBy: ctx.userId });
+    // The product master keeps the design number this ArtWork goes by: the order's, else the ArtWork's own
+    await this.products.followDesignNumber(ctx, sob.order.productId, sob.order.artworkNumber || number, `ArtWork ${number}`);
     return this.get(ctx, id);
   }
 

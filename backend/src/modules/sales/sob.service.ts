@@ -68,13 +68,20 @@ export class SobService {
     private readonly hooks: OrderFlowHooks,
   ) {}
 
-  /** The order's SOB, pending (called by the order flow when the order is completed; the order is locked) */
+  /**
+   * The order's SOB, pending (called by the order flow when the order is completed; the order is locked). Its size
+   * starts as the product's (the current app's SOB took the product master's size; edited on the SOB after)
+   */
   async createForOrder(ctx: Ctx, order: Awaited<ReturnType<OrdersService['get']>>) {
     const open = (await this.docs.openSuccessors(ctx, order.id)).filter((f) => f.docType === SOB);
     if (open.length) throw new DomainError(`${order.number} already has ${open[0].label}`, 409);
     const id = randomUUID();
+    const [product] = await ctx.tx.select({ size: products.size }).from(products).where(eq(products.id, order.productId)).limit(1);
     await this.docs.register(ctx, { id, docType: SOB, companyId: order.companyId, plantId: order.plantId, from: { id: order.id, relation: 'booked_as' } });
-    await ctx.tx.insert(salesOrderBookings).values({ id, tenantId: ctx.tenantId, companyId: order.companyId, plantId: order.plantId, orderId: order.id, front: emptySide(), back: emptySide(), createdBy: ctx.userId });
+    await ctx.tx.insert(salesOrderBookings).values({
+      id, tenantId: ctx.tenantId, companyId: order.companyId, plantId: order.plantId, orderId: order.id, sizeInMm: product?.size?.trim().slice(0, 50) || null,
+      front: emptySide(), back: emptySide(), createdBy: ctx.userId,
+    });
     return this.get(ctx, id);
   }
 

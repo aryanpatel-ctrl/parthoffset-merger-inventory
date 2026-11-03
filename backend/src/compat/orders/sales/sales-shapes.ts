@@ -161,8 +161,45 @@ const oldSide = (s: PrintSide, m: Masters, side: 'Front' | 'Back') => {
   };
 };
 
+/** One line of the SOB page's Quantity Change History (the current app's quantityLogs entry, from its Update Quantity) */
+export interface QuantityLog {
+  previousQuantity: number; newQuantity: number; reason: string; remark: string; updatedBy: string | null; updatedByName: string; updatedAt: string;
+  batchBreakdown: { batchName: string; previousQty: number; newQty: number; action: 'added' | 'removed' | 'updated' | 'unchanged' }[];
+}
+
+/**
+ * The SOB page's Quantity Change History from the order's change documents (the platform keeps the quantity on the
+ * order, its every change in the order's change log): each change of its quantity or batches since the SOB was made,
+ * as the current app's quantityLogs, oldest first (the page shows them newest first)
+ */
+export const quantityLogsOf = (
+  history: { changes: unknown; reason: string | null; userId: string | null; at: Date }[], since: Date, nameOf: (userId: string | null) => string,
+): QuantityLog[] => history.filter((h) => h.at >= since).flatMap((h) => {
+  const changes = (Array.isArray(h.changes) ? h.changes : []) as { field: string; from: unknown; to: unknown }[];
+  const quantity = changes.find((c) => c.field === 'quantity');
+  const batches = changes.find((c) => c.field === 'batches');
+  if (!quantity && !batches) return [];
+  type Line = { id?: string | null; name: string; quantity: number };
+  const before = (Array.isArray(batches?.from) ? batches.from : []) as Line[];
+  const after = (Array.isArray(batches?.to) ? batches.to : []) as Line[];
+  // A batch is the same one by its id (a new one has none yet in the change: by its name)
+  const same = (a: Line, b: Line) => (a.id && b.id ? a.id === b.id : a.name === b.name);
+  const sum = (lines: Line[]) => lines.reduce((t, b) => t + Number(b.quantity || 0), 0);
+  const batchBreakdown: QuantityLog['batchBreakdown'] = batches ? [
+    ...after.map((b) => {
+      const was = before.find((x) => same(x, b));
+      return { batchName: b.name, previousQty: was ? Number(was.quantity) : 0, newQty: Number(b.quantity), action: !was ? 'added' as const : Number(was.quantity) === Number(b.quantity) ? 'unchanged' as const : 'updated' as const };
+    }),
+    ...before.filter((x) => !after.some((b) => same(x, b))).map((x) => ({ batchName: x.name, previousQty: Number(x.quantity), newQty: 0, action: 'removed' as const })),
+  ] : [];
+  return [{
+    previousQuantity: quantity ? Number(quantity.from) : sum(before), newQuantity: quantity ? Number(quantity.to) : sum(after), batchBreakdown,
+    reason: h.reason ?? '', remark: '', updatedBy: h.userId, updatedByName: nameOf(h.userId), updatedAt: h.at.toISOString(),
+  }];
+});
+
 /** An SOB as the current app's SalesOrderBooking document: its process, and its order's figures as it copied them */
-export const oldSob = (s: PlatformSob, m: Masters) => {
+export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] = []) => {
   const o = s.order;
   const order = oldOrder(o, m);
   return {
@@ -209,14 +246,18 @@ export const oldSob = (s: PlatformSob, m: Masters) => {
     isBatchRequired: order.isBatchRequired,
     noOfBatches: order.noOfBatches,
     batches: order.batches,
+    // The order's, read-only on the SOB page (the team's SOB form, production 2026-10-29)
+    etc: order.etc,
+    batchCreationMode: order.batchCreationMode,
     salesOrderBookingStatus: s.status === 'cancelled' ? 'cancelled' : oldCode('sob', s.status),
     completedAt: s.completedAt,
     orderReceivedId: {
       _id: o.id, orderNo: o.number, orderReceivedStatus: order.orderReceivedStatus, paperType: order.paperType, category: order.category, client: order.client,
       product: order.product, rate: o.rate, poDate: order.poDate, extraNotes: order.extraNotes, createdBy: order.createdBy,
+      etc: order.etc, isBatchRequired: order.isBatchRequired, batches: order.batches, batchCreationMode: order.batchCreationMode,
     },
-    // The current app's Update Quantity log: the platform keeps the order's quantity changes in its change log
-    quantityLogs: [],
+    // The current app's Update Quantity log: from the order's change log (quantityLogsOf), on the SOB page
+    quantityLogs,
     processSelectionLogs: [],
     status: recordStatus(s.status),
     cancelReason: s.cancelReason ?? undefined,

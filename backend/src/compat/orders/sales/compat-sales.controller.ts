@@ -21,7 +21,10 @@ import { mongoIds } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs } from '../orders-shared';
 import { batchesOf, loadMasters, orderInputOf, reasonOf, SalesMasters, sobInputOf, timeZoneOf } from './sales-input';
 import { orderListAsk, sobListAsk } from './sales-lists';
-import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, sobMasterIds } from './sales-shapes';
+import { oldOrder, oldSob, orderMasterIds, PlatformOrder, PlatformSob, quantityLogsOf, sobMasterIds } from './sales-shapes';
+import { asc, eq } from 'drizzle-orm';
+import { changeLog } from '../../../db/schema';
+import { people, person } from '../../inventory/shared';
 
 const ORDER = 'orderreceivedreport';
 const BOOKING = 'salesOrderBooking';
@@ -233,7 +236,13 @@ export class CompatSobController extends SalesBase {
   async get(@Auth() who: Principal, @Param('id') id: string) {
     const doc = await readAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, SOB, `${BOOKING}_read`, SOB_NOT_FOUND);
-      return (await this.sobDocs(ctx, [await this.sobs.get(ctx, uuid)]))[0];
+      const sob = await this.sobs.get(ctx, uuid);
+      // Its Quantity Change History: the order's quantity changes since the SOB was made (its change documents)
+      const history = await ctx.tx.select({ changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
+        .from(changeLog).where(eq(changeLog.docId, sob.orderId)).orderBy(asc(changeLog.seq));
+      const names = await people(ctx, history.map((h) => h.userId));
+      const m = await loadMasters(ctx, this.masters, [sobMasterIds(sob)]);
+      return oldSob(sob, m, quantityLogsOf(history, sob.createdAt, (u) => person(names, u)?.name ?? ''));
     });
     return oldOk('Sales Order Booking fetched successfully', mongoIds(doc));
   }

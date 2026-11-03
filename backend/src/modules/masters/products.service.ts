@@ -135,6 +135,19 @@ export class ProductsService {
    * An edit. A rate or GSM changed from one value above 0 to another needs its reason; made here it takes effect
    * today, agreed on an order document (origin) from that document's date. The first rate or GSM needs no reason.
    */
+  /**
+   * The design number the product's ArtWork goes by, kept on the product (the current app's ArtWork wrote it on its
+   * product on every save, its number or else the ArtWork's own): a placeholder (new, repeat, -, n/a, text) is not one.
+   * Recorded in the product's change documents with where it came from
+   */
+  async followDesignNumber(ctx: Ctx, productId: string, number: string | null | undefined, from: string) {
+    const design = (number ?? '').trim();
+    if (!design || ['-', 'new', 'repeat', 'n/a', 'text'].includes(design.toLowerCase())) return;
+    const before = await this.get(ctx, productId);
+    if ((before.artwork ?? '') === design) return;
+    await this.update(ctx, productId, { artwork: design, reason: `Design number of ${from}` });
+  }
+
   async update(ctx: Ctx, id: string, input: ProductUpdate, origin: ChangeOrigin = {}) {
     const source: ChangeSource = origin.source ?? 'product_master';
     if (!CHANGE_SOURCES.includes(source)) throw new DomainError(`Unknown source of a product change: ${source}`, 422);

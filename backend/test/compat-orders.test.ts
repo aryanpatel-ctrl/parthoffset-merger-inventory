@@ -355,3 +355,50 @@ describe('rights and ids', () => {
     expect((await api().get(`/order-received/${ids.sob}`)).status).toBe(404);
   });
 });
+
+describe('what the current app did that the comparison with production found missing (2026-11-03)', () => {
+  test('the SOB takes the product\'s size; the ArtWork puts its design number on the product; the SOB page shows the order\'s ETC, batches and quantity history; a Job Card is found by its PO number', async () => {
+    // The product master's size: a new SOB starts with it (the current app copied it)
+    await ok(api().put(`/product/${ids.product}`, { size: '125x60x70' }));
+    const order = await ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: 'MPPL/PO/CMP-77', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad',
+      isBatchRequired: 'true', batchCreationMode: 'manual', batches: [{ batchName: 'B1', qty: 6000 }, { batchName: 'B2', qty: 4000 }], artWorkNumber: 'AW-CMP', etc: 12,
+    }), 201);
+    await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+    let sob = await ok(api().get(`/sales-order-booking/by-order/${order._id}`));
+    sob = await ok(api().get(`/sales-order-booking/${sob._id}`));
+    expect(sob.sizeInMm).toBe('125 x 60 x 70');
+    // The team's SOB form reads the order's ETC, batches and batch mode, on the SOB and under its order
+    expect(sob).toMatchObject({ etc: 12, batchCreationMode: 'manual', isBatchRequired: 'true' });
+    expect(sob.orderReceivedId).toMatchObject({ _id: order._id, etc: 12, isBatchRequired: 'true', batchCreationMode: 'manual' });
+    expect(sob.orderReceivedId.batches.map((b: { batchName: string; qty: number }) => [b.batchName, b.qty])).toEqual([['B1', 6000], ['B2', 4000]]);
+    expect(sob.quantityLogs).toEqual([]);
+
+    // Update Quantity: the SOB page's Quantity Change History, from the order's change documents
+    await ok(api().put(`/sales-order-booking/${sob._id}/update-quantity`, {
+      newQuantity: 12000, batches: [{ _id: sob.batches[0]._id, batchName: 'B1', qty: 8000 }, { _id: sob.batches[1]._id, batchName: 'B2', qty: 4000 }], reason: 'Client Change Request', remark: 'two more cartons a box',
+    }));
+    const after = await ok(api().get(`/sales-order-booking/${sob._id}`));
+    expect(after.quantityLogs).toEqual([expect.objectContaining({
+      previousQuantity: 10000, newQuantity: 12000, updatedByName: 'E2E Admin', reason: expect.stringContaining('Client Change Request: two more cartons a box'),
+      batchBreakdown: [{ batchName: 'B1', previousQty: 6000, newQty: 8000, action: 'updated' }, { batchName: 'B2', previousQty: 4000, newQty: 4000, action: 'unchanged' }],
+    })]);
+
+    // The SOB completed, its ArtWork made: the product master keeps its design number
+    await ok(api().patch(`/sales-order-booking/${sob._id}`, { printingFrontSide: { ...front, pantoneInkCodes: [ids.p186] }, printingBackSide: back, processSide: 'both', salesOrderBookingStatus: 'complete' }));
+    const artWork = await ok(api().get(`/art-work/by-sob/${sob._id}`));
+    expect(artWork.artWorkNumber).toBe('AW-CMP');
+    expect((await ok(api().get(`/product/${ids.product}`))).artWork).toBe('AW-CMP');
+    // A new design number on the order (no Job Card yet): the product follows; a placeholder never replaces it
+    await ok(api().put(`/order-received/${order._id}`, { artWorkNumber: 'AW-CMP-2' }));
+    expect((await ok(api().get(`/product/${ids.product}`))).artWork).toBe('AW-CMP-2');
+    const [change] = (await owner.query(`select reason from change_log where doc_type = 'PRODUCT' and changes::text like '%AW-CMP-2%' order by seq desc limit 1`)).rows;
+    expect(change.reason).toMatch(/^Design number of ArtWork A-\d+ \(OR-\d+\)$/);
+
+    // The Job Card list finds a card by its order's PO number (the team's change, production 2026-10-29)
+    const found = await ok(api().get(`/job-card-generate?search=${encodeURIComponent('MPPL/PO/T1')}`));
+    expect(found.data.map((c: { _id: string }) => c._id)).toContain(ids.card);
+    expect((await ok(api().get(`/job-card-generate?search=${encodeURIComponent('MPPL/PO/NONE')}`))).data).toEqual([]);
+  });
+});

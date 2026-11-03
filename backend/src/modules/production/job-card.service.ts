@@ -740,6 +740,7 @@ export class JobCardService {
       onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, likeText(q)), sql`${sheetNumber} ilike ${likeText(q)}`, ilike(jobCards.paperName, likeText(q)), sql`exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.artwork_number ilike ${likeText(q)} or r.sob_number ilike ${likeText(q)}
         or r.order_number ilike ${likeText(q)} or r.client_name ilike ${likeText(q)} or r.product_name ilike ${likeText(q)}
+        or exists (select 1 from orders_received o where o.id = r.order_id and o.po_no ilike ${likeText(q)})
         or exists (select 1 from job_card_row_batches b where b.row_id = r.id and b.name ilike ${likeText(q)})))`) : undefined,
     );
     return { common, sheetNumber };

@@ -286,6 +286,12 @@ export class OrdersService {
     if (changes.some((c) => c.field === 'batches')) await this.saveBatches(ctx, id, v.batches);
     await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     if (v.row.rate !== before.rate || v.row.gsm !== before.gsm) await this.followOnProduct(ctx, input, v, before.number as string);
+    // Its ArtWork made, the product keeps the new design number (ProductsService.followDesignNumber; 'AW': the artwork
+    // module's document type, above this one)
+    if (v.row.artworkNumber && v.row.artworkNumber !== before.artworkNumber) {
+      const artwork = (await this.docs.openSuccessors(ctx, id)).find((f) => f.docType === 'AW');
+      if (artwork) await this.products.followDesignNumber(ctx, v.row.productId, v.row.artworkNumber, `ArtWork ${artwork.label} (${before.number})`);
+    }
     const order = await this.get(ctx, id);
     return { order, quantityChange: this.quantityChangeOf(before, order, optionalText(input.reason, 'Reason')) };
   }
