@@ -217,6 +217,21 @@ describe('orders received', () => {
   });
 });
 
+describe('ATTACK (robustness check 2026-11-03): a client\'s address an order delivers to', () => {
+  test('taking it off the client is refused in words, never a database error; the client keeps it; other edits pass', async () => {
+    await one({ deliveryClientId: t.client, deliveryAddressId: t.address, artworkNumber: 'ADDR-1' });
+    const clients = () => app.get(ClientsService);
+    const before = await inT((ctx) => clients().get(ctx, t.client));
+    const office = before.addresses[0];
+    const res = await refusal(inT((ctx) => clients().update(ctx, t.client, { addresses: [office] })));
+    expect(res).toMatch(/^The address Halol unit is where .+ delivers: it stays on the client/);
+    expect((await inT((ctx) => clients().get(ctx, t.client))).addresses.length).toBe(2);
+    // Kept, and edited in place, it passes
+    const edited = await inT((ctx) => clients().update(ctx, t.client, { addresses: [office, { ...before.addresses[1], pincode: '389351' }] }));
+    expect(edited.addresses[1]).toMatchObject({ id: t.address, pincode: '389351' });
+  });
+});
+
 describe('sales order bookings', () => {
   test('the process checked against the production options and the inks; completed only when it is said; its ArtWork made then (hook)', async () => {
     const { sob } = await complete((await one()).id);

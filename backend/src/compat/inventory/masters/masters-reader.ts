@@ -1,4 +1,5 @@
 import { and, arrayContains, asc, between, eq, inArray, ne, SQL, sql } from 'drizzle-orm';
+import { likeText } from '../../../common/like';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { Ctx, Tx } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
@@ -76,7 +77,7 @@ export const itemRecords = async (ctx: Ctx, ids: string[]): Promise<{ record: It
 /** The platform list's status filter: undefined active, '0' inactive, 'all' every row */
 const statusWhere = (column: AnyPgColumn, status: string | undefined): SQL | undefined => (status === 'all' ? undefined : eq(column, status === '0' ? 0 : 1));
 
-const containsAll = (haystack: SQL, words: string[]): SQL[] => words.map((w) => sql`${haystack} ilike ${`%${w.replace(/[\\%_]/g, '\\$&')}%`}`);
+const containsAll = (haystack: SQL, words: string[]): SQL[] => words.map((w) => sql`${haystack} ilike ${likeText(w)}`);
 
 /**
  * A dropdown search as the current app's (BaseService.wordSearchFilter): every word in one of the searched fields

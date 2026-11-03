@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { SettingsService } from '../../core/settings/settings.service';
+import { and, eq, inArray } from 'drizzle-orm';
+import { documents, ordersReceived } from '../../db/schema';
+import { AddressUsageHooks } from '../masters/address-usage-hooks';
 import { MastersModule } from '../masters/masters.module';
 import { OrderFlowHooks, OR, SOB } from './order-flow-hooks';
 import { OrderFlowService } from './order-flow.service';
@@ -18,9 +21,17 @@ import { SobService } from './sob.service';
   exports: [OrdersService, SobService, OrderFlowService, OrderFlowHooks],
 })
 export class SalesModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
+  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly addressUsage: AddressUsageHooks) {}
 
   onModuleInit(): void {
+    // The client addresses orders deliver to (the client master keeps them on the client)
+    this.addressUsage.provide(async (ctx, addressIds) => {
+      const rows = await ctx.tx.select({ addressId: ordersReceived.deliveryAddressId, number: documents.number }).from(ordersReceived)
+        .innerJoin(documents, eq(documents.id, ordersReceived.id)).where(and(inArray(ordersReceived.deliveryAddressId, addressIds)));
+      const out = new Map<string, string[]>();
+      for (const r of rows) if (r.addressId) out.set(r.addressId, [...(out.get(r.addressId) ?? []), r.number ?? 'an order']);
+      return out;
+    });
     this.settings.define({ key: ORDER_MAX_DAYS_BACK, label: 'A new order may be dated this many days back', schema: z.number().int().min(0).max(366), default: 6, scopes: ['tenant', 'company'] });
     // Orders received: pending → complete (its SOB made) ⇄ back to pending while its SOB is cancelled; cancelled
     // while nothing made from it is open (a dispatch of it included). Fully dispatched it is closed (dispatch asks),

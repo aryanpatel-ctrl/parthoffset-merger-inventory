@@ -1,5 +1,7 @@
 import { Body, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
 import { readOnly } from '../../common/read-only';
+import { COUNTRIES, STATES_OF } from '../../core/geo/countries';
 import { can, Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RightInService, SignedIn } from '../../modules/auth/auth.guard';
@@ -35,6 +37,10 @@ type Body = { collection?: unknown; field?: unknown; value?: unknown; objectId?:
  *                                   the record is saved (its own rule, 409)
  *   GET  /location/pincode/:pincode the address forms' pincode lookup: the platform makes no outside calls, so it answers
  *                                   the current app's "not found" (the form asks for the state and city by hand)
+ *   GET  /location/countries, /location/states/:country, /location/cities/:country/:state  the address forms' lists
+ *                                   (robustness check 2026-11-03: they called a website from the browser, which failed):
+ *                                   countries and India's states as system data (core/geo), a state's cities those the
+ *                                   tenant's clients and suppliers already have there (the city is typed when new)
  */
 @CompatController()
 export class CompatOtherController {
@@ -73,6 +79,32 @@ export class CompatOtherController {
     const taken = rows.data.some((r) => String(r[platformField] ?? '').trim().toLowerCase() === wanted
       && (!self || (legacyId(r.id) as string) !== self && r.id !== self));
     return taken ? { status: false, message: `${field} already exists in ${collection}` } : free;
+  }
+
+  @Get('location/countries')
+  @SignedIn()
+  countries() {
+    return { status: true, data: COUNTRIES() };
+  }
+
+  @Get('location/states/:country')
+  @SignedIn()
+  states(@Param('country') country: string) {
+    return { status: true, data: STATES_OF(String(country ?? '')) };
+  }
+
+  /** The cities of a state the tenant's clients (their addresses) and suppliers have, by name, each once */
+  @Get('location/cities/:country/:state')
+  @SignedIn()
+  async cities(@Auth() who: Principal, @Param('country') country: string, @Param('state') state: string) {
+    const name = STATES_OF(String(country ?? '')).find((x) => x.iso2 === String(state ?? '').toUpperCase())?.name;
+    if (!name) return { status: true, data: [] };
+    const rows = await this.read(who, async (ctx) => (await ctx.tx.execute<{ city: string }>(sql`
+      select min(city) as city from (
+        select trim(city) as city from client_addresses where lower(trim(state)) = lower(${name}) and coalesce(trim(city), '') <> ''
+        union all select trim(city) from suppliers where lower(trim(state)) = lower(${name}) and coalesce(trim(city), '') <> ''
+      ) c group by lower(city) order by lower(city)`)).rows);
+    return { status: true, data: rows.map((r) => ({ id: r.city, name: r.city })) };
   }
 
   @Get('location/pincode/:pincode')

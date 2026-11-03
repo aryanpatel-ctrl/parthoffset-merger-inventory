@@ -1437,7 +1437,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
               <FormControl>
                 <CustomFormLabel>Address</CustomFormLabel>
                 <input
-                  value={salesOrderBooking.deliveryAtAddress}
+                  value={salesOrderBooking.deliveryAtAddress || ""}
                   readOnly
                   style={{
                     width: "100%",

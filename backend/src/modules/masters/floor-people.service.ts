@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -161,7 +162,7 @@ export class FloorPeopleService {
       textOf(query.plantId) ? eq(floorPeople.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.workCentreId)
         ? sql`exists (select 1 from floor_person_work_centres w where w.person_id = ${floorPeople.id} and w.machine_id = ${idOf(query.workCentreId, 'work centre')})` : undefined,
-      q ? or(ilike(floorPeople.code, `%${q}%`), ilike(floorPeople.name, `%${q}%`)) : undefined,
+      q ? or(ilike(floorPeople.code, likeText(q)), ilike(floorPeople.name, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
       id: floorPeople.id, plantId: floorPeople.plantId, plantName: plants.name, code: floorPeople.code, name: floorPeople.name, departmentName: departments.name,

@@ -142,6 +142,9 @@ describe('who may call each route', () => {
       "SignedIn() /compat/admin/inventory/settings Get('gst')", "SignedIn() /compat/admin/inventory/whatsapp Get('enabled')",
       // The address forms' pincode lookup: the current app's 'not found' (the platform makes no outside calls)
       "SignedIn() /compat/admin Get('location/pincode/:pincode')",
+      // The address forms' countries, India's states and the cities already used (system data, robustness check 2026-11-03)
+      "SignedIn() /compat/admin Get('location/countries')", "SignedIn() /compat/admin Get('location/states/:country')",
+      "SignedIn() /compat/admin Get('location/cities/:country/:state')",
       // S5b: a file uploaded before its record is saved (kept for its uploader for 24 hours; lead decision 2026-10-31)
       "SignedIn() /admin Post('files/staged')", "SignedIn() /compat/admin Post('upload')",
     ].sort());

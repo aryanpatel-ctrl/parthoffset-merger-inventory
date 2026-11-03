@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -256,7 +257,7 @@ export class MachinesService {
       textOf(query.plantId) ? eq(machines.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.operation) ? sql`${operationKindOf(query.operation)} = any(${machines.operationKinds})` : undefined,
       textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
-      q ? or(ilike(machines.code, `%${q}%`), ilike(machines.name, `%${q}%`), ilike(machines.department, `%${q}%`)) : undefined,
+      q ? or(ilike(machines.code, likeText(q)), ilike(machines.name, likeText(q)), ilike(machines.department, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
       id: machines.id, plantId: machines.plantId, code: machines.code, name: machines.name, machineType: machines.machineType, plateType: machines.plateType,

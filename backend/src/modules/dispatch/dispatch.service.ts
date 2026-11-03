@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { oneOf, statusesOf } from '../../common/list-filters';
@@ -426,7 +427,7 @@ export class DispatchService {
         eq(documents.status, 'complete'), scopeSql(scope),
         query.clientId ? eq(ordersReceived.clientId, idOf(query.clientId, 'client')) : undefined,
         query.plantId ? eq(ordersReceived.plantId, idOf(query.plantId, 'plant')) : undefined,
-        q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+        q ? or(ilike(documents.number, likeText(q)), ilike(ordersReceived.poNo, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
       )).orderBy(asc(ordersReceived.orderDate), asc(documents.createdAt)).limit(200);
     const f = await this.figures(ctx, rows.map((r) => r.id));
     const out = [];
@@ -475,8 +476,8 @@ export class DispatchService {
       scopeSql(scope),
       oneOf(documents.status, statusesOf(query.status)),
       query.clientId ? eq(dispatches.clientId, idOf(query.clientId, 'client')) : undefined,
-      q ? or(ilike(documents.number, `%${q}%`), ilike(dispatches.challanNo, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(dispatches.poNo, `%${q}%`),
-        ilike(dispatches.vehicleNo, `%${q}%`), ilike(dispatches.transporter, `%${q}%`), ilike(dispatches.lrDocketNo, `%${q}%`)) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), ilike(dispatches.challanNo, likeText(q)), ilike(clients.name, likeText(q)), ilike(dispatches.poNo, likeText(q)),
+        ilike(dispatches.vehicleNo, likeText(q)), ilike(dispatches.transporter, likeText(q)), ilike(dispatches.lrDocketNo, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
       id: dispatches.id, number: documents.number, status: documents.status, challanNo: dispatches.challanNo, challanDate: dispatches.challanDate, clientId: dispatches.clientId,

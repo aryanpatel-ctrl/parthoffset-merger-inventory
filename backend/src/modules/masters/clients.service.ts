@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -10,6 +11,7 @@ import { handCode } from './domain/fields';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails } from './domain/parties';
 import { checkEmail, checkPhone } from '../../common/fields';
+import { AddressUsageHooks } from './address-usage-hooks';
 import { MasterCodesService } from './master-codes.service';
 
 export interface ClientInput {
@@ -49,6 +51,7 @@ export class ClientsService {
   constructor(
     private readonly codes: MasterCodesService,
     private readonly audit: AuditService,
+    private readonly addressUsage: AddressUsageHooks,
   ) {}
 
   private values(input: ClientInput) {
@@ -141,6 +144,14 @@ export class ClientsService {
       addresses = checkAddresses(input.addresses);
       const unknown = addresses.filter((a) => a.id && !before.addresses.some((b) => b.id === a.id));
       if (unknown.length) throw new DomainError(`Address ${unknown[0].id} is not one of this client's: send a new address without an id`, 422);
+      // An address an order delivers to stays on the client (the order names it; SAP: an address in use is kept)
+      const dropped = before.addresses.filter((b) => b.id && !addresses.some((a) => a.id === b.id));
+      const used = await this.addressUsage.usedBy(ctx, dropped.map((d) => d.id as string));
+      const first = dropped.find((d) => used.has(d.id as string));
+      if (first) {
+        const numbers = used.get(first.id as string) as string[];
+        throw new DomainError(`The address ${first.name || (first.kind === 'office' ? 'of the office' : first.address)} is where ${numbers.join(', ')} ${numbers.length > 1 ? 'deliver' : 'delivers'}: it stays on the client (edit it instead of taking it off)`, 409);
+      }
     }
     v.stateCode = clientStateCode(v, addresses);
     const changes = diff({ ...before, addresses: before.addresses.map(content) }, { ...v, addresses: addresses.map(content) }, [...FIELDS, 'addresses']);
@@ -199,8 +210,8 @@ export class ClientsService {
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(clients.status, query.status === '0' ? 0 : 1),
-      q ? or(ilike(clients.code, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(clients.mailingName, `%${q}%`), ilike(clients.gstin, `%${q}%`),
-        ilike(clients.pan, `%${q}%`), ilike(clients.email, `%${q}%`)) : undefined,
+      q ? or(ilike(clients.code, likeText(q)), ilike(clients.name, likeText(q)), ilike(clients.mailingName, likeText(q)), ilike(clients.gstin, likeText(q)),
+        ilike(clients.pan, likeText(q)), ilike(clients.email, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
       id: clients.id, code: clients.code, name: clients.name, mailingName: clients.mailingName, gstin: clients.gstin, stateCode: clients.stateCode,

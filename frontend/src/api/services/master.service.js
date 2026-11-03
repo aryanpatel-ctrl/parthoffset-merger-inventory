@@ -128,7 +128,8 @@ export const masterService = {
   },
 
   // ==================== COUNTRIES/LOCATIONS ====================
-  // Uses external API: https://countriesnow.space/
+  // Countries, India's states and the cities already used come from the platform (robustness check 2026-11-03: the
+  // browser called countriesnow.space, which failed when that site did not answer or refused the call)
   location: {
     _countriesCache: null,
     _statesCacheByCountryIso2: {},
@@ -142,22 +143,12 @@ export const masterService = {
         if (Array.isArray(masterService.location._countriesCache)) {
           return { data: masterService.location._countriesCache, status: true };
         }
-
-        const response = await fetch('https://countriesnow.space/api/v0.1/countries/iso');
-        const payload = await response.json();
-        if (!response.ok || payload?.error) {
-          return { data: null, status: false, message: payload?.msg || 'Failed to fetch countries.' };
-        }
-
-        const list = Array.isArray(payload?.data) ? payload.data : [];
-        const normalized = list
-          .filter((c) => c?.name && (c?.Iso2 || c?.iso2))
-          .map((c) => ({ name: c.name, iso2: (c.Iso2 || c.iso2 || '').toUpperCase() }));
-
-        masterService.location._countriesCache = normalized;
-        return { data: normalized, status: true };
+        const response = await apiClient.get('/location/countries');
+        if (!response?.status || !Array.isArray(response.data)) return { data: null, status: false, message: response?.message || 'Failed to fetch countries.' };
+        masterService.location._countriesCache = response.data;
+        return { data: response.data, status: true };
       } catch (error) {
-        console.error('getCountries error:', error);
+        console.warn('getCountries:', error?.message || error);
         return { data: null, status: false, message: error?.message || 'Something went wrong.' };
       }
     },
@@ -172,38 +163,19 @@ export const masterService = {
         const iso2 = (countryIso || '').toUpperCase();
         const cached = masterService.location._statesCacheByCountryIso2?.[iso2];
         if (Array.isArray(cached)) return { data: cached, status: true };
-
-        const countriesRes = await masterService.location.getCountries();
-        const countryName =
-          countriesRes.status
-            ? countriesRes.data.find((c) => c.iso2 === iso2)?.name
-            : null;
-
-        const response = await fetch('https://countriesnow.space/api/v0.1/countries/states', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ country: countryName || iso2 }),
-        });
-        const payload = await response.json();
-        if (!response.ok || payload?.error) {
-          return { data: null, status: false, message: payload?.msg || 'Failed to fetch states.' };
-        }
-
-        const states = Array.isArray(payload?.data?.states) ? payload.data.states : [];
-        const normalized = states
-          .filter((s) => s?.name && (s?.state_code || s?.iso2))
-          .map((s) => ({ name: s.name, iso2: (s.state_code || s.iso2 || '').toUpperCase() }));
-
-        masterService.location._statesCacheByCountryIso2[iso2] = normalized;
-        return { data: normalized, status: true };
+        const response = await apiClient.get(`/location/states/${encodeURIComponent(iso2)}`);
+        if (!response?.status || !Array.isArray(response.data)) return { data: null, status: false, message: response?.message || 'Failed to fetch states.' };
+        masterService.location._statesCacheByCountryIso2[iso2] = response.data;
+        return { data: response.data, status: true };
       } catch (error) {
-        console.error('getStates error:', error);
+        console.warn('getStates:', error?.message || error);
         return { data: null, status: false, message: error?.message || 'Something went wrong.' };
       }
     },
 
     /**
-     * Get cities by country ISO2 and state code
+     * Get cities by country ISO2 and state code: the cities the factory's clients and suppliers already have there (a
+     * new one is typed in the box)
      * @param {string} countryIso - Country ISO2 code (e.g., 'IN')
      * @param {string} stateIso - State code (e.g., 'GJ')
      * @returns {Promise<Object>} List of cities: [{ id, name }]
@@ -212,91 +184,16 @@ export const masterService = {
       try {
         const iso2 = (countryIso || '').toUpperCase();
         const stateCode = (stateIso || '').toUpperCase();
-
-        const countriesRes = await masterService.location.getCountries();
-        const countryName =
-          countriesRes.status
-            ? countriesRes.data.find((c) => c.iso2 === iso2)?.name
-            : null;
-
-        const statesRes = await masterService.location.getStates(iso2);
-        const stateName =
-          statesRes.status
-            ? statesRes.data.find((s) => s.iso2 === stateCode)?.name
-            : null;
-
-        if (!countryName || !stateName) {
-          return { data: [], status: false, message: 'Please select a valid country and state.' };
-        }
-
-        const response = await fetch('https://countriesnow.space/api/v0.1/countries/state/cities', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ country: countryName, state: stateName }),
-        });
-        const payload = await response.json();
-        if (!response.ok || payload?.error) {
-          return { data: null, status: false, message: payload?.msg || 'Failed to fetch cities.' };
-        }
-
-        const cities = Array.isArray(payload?.data) ? payload.data : [];
-
-        const seenCities = new Map();
-        const result = [];
-
-        cities
-          .filter((c) => typeof c === 'string' && c.trim().length > 0)
-          .forEach((name) => {
-            const trimmed = name.trim();
-            // Decompose Unicode (NFD) and strip combining diacritical marks (U+0300–U+036F)
-            // also normalize common transliteration differences (like ahmad -> ahmed)
-            let key = trimmed
-              .normalize('NFD')
-              .replace(/[\u0300-\u036f]/g, '')
-              .toLowerCase()
-              .replace(/ahmad/g, 'ahmed');
-
-            if (!seenCities.has(key)) {
-              seenCities.set(key, result.length);
-              result.push({ id: trimmed, name: trimmed });
-            } else {
-              const existingIdx = seenCities.get(key);
-              const existingName = result[existingIdx].name;
-
-              const existingClean = existingName.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-              const currentClean = trimmed.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-              const existingHasDiacritics = existingName !== existingClean;
-              const currentHasDiacritics = trimmed !== currentClean;
-
-              if (existingHasDiacritics && !currentHasDiacritics) {
-                // Prefer clean ASCII spelling over diacritics
-                result[existingIdx] = { id: trimmed, name: trimmed };
-              } else if (!existingHasDiacritics && !currentHasDiacritics) {
-                // If neither has diacritics, prefer standard "Ahmed" over "Ahmad" transliteration
-                const existingIsAhmad = existingClean.toLowerCase().includes('ahmad');
-                const currentIsAhmed = currentClean.toLowerCase().includes('ahmed');
-                if (existingIsAhmad && currentIsAhmed) {
-                  result[existingIdx] = { id: trimmed, name: trimmed };
-                }
-              }
-            }
-          });
-
-        const normalized = result;
-
-        return { data: normalized, status: true };
+        if (!iso2 || !stateCode) return { data: [], status: false, message: 'Please select a valid country and state.' };
+        const response = await apiClient.get(`/location/cities/${encodeURIComponent(iso2)}/${encodeURIComponent(stateCode)}`);
+        if (!response?.status || !Array.isArray(response.data)) return { data: null, status: false, message: response?.message || 'Failed to fetch cities.' };
+        return { data: response.data, status: true };
       } catch (error) {
-        console.error('getCities error:', error);
+        console.warn('getCities:', error?.message || error);
         return { data: null, status: false, message: error?.message || 'Something went wrong.' };
       }
     },
 
-    /**
-     * Get location details (State, District, Cities) by Pincode from Indian Postal / Data.gov.in service
-     * @param {string} pincode - 6 digit Indian pincode
-     * @returns {Promise<Object>} { status: boolean, data: { state, district, cities }, message?: string }
-     */
     getPincodeDetails: async (pincode) => {
       try {
         const cleanPin = String(pincode || '').trim();

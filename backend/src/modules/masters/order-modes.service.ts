@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, ne, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -75,7 +76,7 @@ export class OrderModesService {
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(orderModes.status, query.status === '0' ? 0 : 1),
-      q ? ilike(orderModes.name, `%${q}%`) : undefined,
+      q ? ilike(orderModes.name, likeText(q)) : undefined,
     );
     const rows = await ctx.tx.select({ id: orderModes.id, name: orderModes.name, status: orderModes.status })
       .from(orderModes).where(where).orderBy(asc(orderModes.name)).limit(paging.limit).offset(paging.offset);

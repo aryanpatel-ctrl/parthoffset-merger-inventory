@@ -3030,8 +3030,6 @@ export default function AuditLogs() {
         filters={filters}
         setFilters={setFilters}
         actionsShow={false}
-        showCreate={false}
-        showDelete={false}
         showReload={false}
         defaultSort="-createdAt"
         moduleName="auditLogs"

@@ -7,6 +7,7 @@ import { CoreController } from './core.controller';
 import { DocumentTypeRegistry } from './documents/document-types';
 import { DocumentService } from './documents/documents.service';
 import { EventDispatcher } from './events/event-dispatcher';
+import { EventMonitorService } from './events/event-monitor.service';
 import { OutboxService } from './events/outbox.service';
 import { NumberingService } from './numbering/numbering.service';
 import { OrgService } from './org/org.service';
@@ -14,7 +15,7 @@ import { SettingsService } from './settings/settings.service';
 import { WorkflowController } from './workflow/workflow.controller';
 import { WorkflowService } from './workflow/workflow.service';
 
-const SERVICES = [DbService, DocumentTypeRegistry, NumberingService, AuditService, OutboxService, EventDispatcher, DocumentService, SettingsService, OrgService, AccessService, WorkflowService];
+const SERVICES = [DbService, DocumentTypeRegistry, NumberingService, AuditService, OutboxService, EventDispatcher, EventMonitorService, DocumentService, SettingsService, OrgService, AccessService, WorkflowService];
 
 /**
  * The core every business module builds on: database access, organisation levels, number ranges, the document

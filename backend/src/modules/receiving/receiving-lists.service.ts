@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, desc, eq, ilike, or, SQL, sql } from 'drizzle-orm';
 import {
   codesOf, dateRangeOf, flagOf, idsOf, ListFilterQuery, localDayOf, onDates, oneOf, onLocalDays, searchOf, STATUS_ALIASES, StatusAliases, statusesOf, statusWhere,
@@ -12,7 +13,7 @@ import { debitNotes, documents, grns, plants, purchaseReturns, storageLocations,
 /** What every list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
 
-const like = (q: string) => `%${q}%`;
+const like = (q: string) => likeText(q);
 const total = sql<number>`count(*)::int`;
 const num = (v: SQL) => sql<number>`(${v})::float8`;
 

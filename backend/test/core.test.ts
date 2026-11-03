@@ -13,6 +13,7 @@ import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { EventDispatcher, MAX_ATTEMPTS } from '../src/core/events/event-dispatcher';
+import { EventMonitorService } from '../src/core/events/event-monitor.service';
 import { OutboxService } from '../src/core/events/outbox.service';
 import { NumberingService } from '../src/core/numbering/numbering.service';
 import { OrgService } from '../src/core/org/org.service';
@@ -259,6 +260,38 @@ describe('business events: retries', () => {
     }
     expect((await owner.query(`select status, attempts from outbox_events where type = 'TPO.complete'`)).rows[0]).toEqual({ status: 'failed', attempts: MAX_ATTEMPTS });
     expect(calls).toBe(MAX_ATTEMPTS);
+  });
+});
+
+describe('the event monitor (robustness check 2026-11-03)', () => {
+  test('a failed event is seen with its error and sent again; once its cause is gone it goes through; a done one is not sent twice', async () => {
+    const monitor = app.get(EventMonitorService);
+    let down = true;
+    let calls = 0;
+    events.on('TMON.ping', 'test.portal', async () => {
+      calls += 1;
+      if (down) throw new Error('supplier portal down');
+    });
+    const id = await inTenant((ctx) => app.get(OutboxService).publish(ctx, { type: 'TMON.ping', payload: { po: 'PO-1' } }));
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) {
+      await owner.query(`update outbox_events set run_after = now() where id = $1`, [id]);
+      await events.drain();
+    }
+    expect(await inTenant((ctx) => monitor.summary(ctx))).toMatchObject({ failed: 1, retrying: 0, maxAttempts: MAX_ATTEMPTS });
+    const failed = (await inTenant((ctx) => monitor.list(ctx, { view: 'failed' }))).data;
+    expect(failed.map((e) => [e.id, e.type, e.attempts, e.lastError])).toEqual([[id, 'TMON.ping', MAX_ATTEMPTS, 'supplier portal down']]);
+    // Another tenant sees none of it
+    expect((await inTenant((ctx) => monitor.list(ctx, { view: 'failed' }), otherTenantId)).data).toEqual([]);
+
+    // The cause gone, sent again: it goes through once, its change document says so
+    down = false;
+    expect(await inTenant((ctx) => monitor.retry(ctx, id, 'portal back'))).toMatchObject({ status: 'pending', alreadyHandled: [] });
+    expect(await events.drain()).toMatchObject({ done: 1 });
+    expect(calls).toBe(MAX_ATTEMPTS + 1);
+    expect((await inTenant((ctx) => monitor.list(ctx, { view: 'done' }))).data.find((e) => e.id === id)?.handled).toEqual(['test.portal']);
+    expect(await refusal(inTenant((ctx) => monitor.retry(ctx, id)))).toBe('That TMON.ping event is done: only a failed event is sent again');
+    expect((await owner.query(`select reason from change_log where doc_type = 'OUTBOX_EVENT' and doc_id = $1`, [id])).rows).toEqual([{ reason: 'portal back' }]);
+    expect(await refusal(inTenant((ctx) => monitor.list(ctx, { view: 'lost' })))).toBe('The view is one of: failed, retrying, stuck, done');
   });
 });
 

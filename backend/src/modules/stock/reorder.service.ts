@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { ALL, assertCan, Principal } from '../../core/authz/authz';
@@ -156,7 +157,7 @@ export class ReorderService {
         scope === 'all' ? undefined : inArray(itemReorderRules.companyId, scope),
         q?.companyId ? eq(itemReorderRules.companyId, q.companyId) : undefined,
         q?.ids ? inArray(itemReorderRules.id, q.ids) : undefined,
-        text ? or(ilike(items.name, `%${text}%`), ilike(items.code, `%${text}%`)) : undefined,
+        text ? or(ilike(items.name, likeText(text)), ilike(items.code, likeText(text))) : undefined,
       ))
       .orderBy(asc(items.name), asc(itemReorderRules.id));
   }

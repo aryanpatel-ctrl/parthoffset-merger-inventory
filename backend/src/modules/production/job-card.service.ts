@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
@@ -737,9 +738,9 @@ export class JobCardService {
       categoryIds.length ? sql`exists (select 1 from job_card_rows r join orders_received o on o.id = r.order_id where r.card_id = ${jobCards.id} and o.category_id in ${categoryIds})` : undefined,
       paperTypeIds.length ? sql`exists (select 1 from job_card_rows r join orders_received o on o.id = r.order_id where r.card_id = ${jobCards.id} and o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobCards.createdAt, jobCards.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${sheetNumber} ilike ${`%${q}%`}`, ilike(jobCards.paperName, `%${q}%`), sql`exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.artwork_number ilike ${`%${q}%`} or r.sob_number ilike ${`%${q}%`}
-        or r.order_number ilike ${`%${q}%`} or r.client_name ilike ${`%${q}%`} or r.product_name ilike ${`%${q}%`}
-        or exists (select 1 from job_card_row_batches b where b.row_id = r.id and b.name ilike ${`%${q}%`})))`) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), sql`${sheetNumber} ilike ${likeText(q)}`, ilike(jobCards.paperName, likeText(q)), sql`exists (select 1 from job_card_rows r where r.card_id = ${jobCards.id} and (r.artwork_number ilike ${likeText(q)} or r.sob_number ilike ${likeText(q)}
+        or r.order_number ilike ${likeText(q)} or r.client_name ilike ${likeText(q)} or r.product_name ilike ${likeText(q)}
+        or exists (select 1 from job_card_row_batches b where b.row_id = r.id and b.name ilike ${likeText(q)})))`) : undefined,
     );
     return { common, sheetNumber };
   }

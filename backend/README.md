@@ -672,3 +672,16 @@ One sheet; headings bold, frozen and filterable; numbers stay numbers, `money` h
 (`2026-10-30`) is that very day, empty values and empty lists are empty cells, lists are joined with commas, true /
 false are Yes / No; the same rows always give the same file. More than `XLSX_MAX_ROWS` (100000) rows is refused
 (422): narrow the list first. `sendXlsx` answers it as a download (`<name>.xlsx`, a safe file name).
+
+Robustness check (2026-11-03, before manufacturing). Found and fixed, each proven failing first: two Job Sheets saved
+at the same moment for one order both planned it (the orders are now locked first, then the sheet, as Set to 0 and
+Update Quantity take them); a cancelled Job Sheet restored was refused for an order closed since (it passed ArtWork ids
+for order ids); a client's address an order delivers to could be taken off (a database error; now refused in words,
+AddressUsageHooks); searches took % and _ as wildcards (common/like.ts likeText, every list); the address forms called
+a website from the browser for countries, states and cities (now system data, core/geo); the SOB page's address input
+started uncontrolled. Added: the event monitor (GET /admin/events/summary, GET /admin/events?view=failed | retrying |
+stuck | done, POST /admin/events/:id/retry; event_read / event_retry: a failed event is seen with its last error and
+sent again, its handlers that ran never twice). The browser screen sweep (frontend/e2e/zz-screen-sweep.spec.js) opens
+every menu screen and the order flow's and receiving's documents and fails on a crash, a page error, a 5xx or 404, or
+a console error.
+

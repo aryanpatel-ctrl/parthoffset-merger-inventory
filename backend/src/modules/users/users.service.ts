@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, ilike, isNull, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
@@ -286,7 +287,7 @@ export class UsersService {
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(users.status, query.status === '0' ? 0 : ACTIVE),
-      q ? or(ilike(users.name, `%${q}%`), ilike(users.userName, `%${q}%`), ilike(users.email, `%${q}%`), ilike(users.phone, `%${q}%`)) : undefined,
+      q ? or(ilike(users.name, likeText(q)), ilike(users.userName, likeText(q)), ilike(users.email, likeText(q)), ilike(users.phone, likeText(q))) : undefined,
       query.departmentId ? eq(users.departmentId, idOf(query.departmentId, 'department')) : undefined,
       query.designationId ? eq(users.designationId, idOf(query.designationId, 'designation')) : undefined,
       // users.id written out: the count below selects from one table, where drizzle would leave the column unqualified

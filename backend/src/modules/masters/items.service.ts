@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -224,7 +225,7 @@ export class ItemsService {
     const where = and(
       query.type ? eq(items.itemType, itemTypeOf(query.type)) : undefined,
       query.status === 'all' ? undefined : eq(items.status, query.status === '0' ? 0 : 1),
-      query.q?.trim() ? or(ilike(items.code, `%${query.q.trim()}%`), ilike(items.name, `%${query.q.trim()}%`)) : undefined,
+      query.q?.trim() ? or(ilike(items.code, likeText(query.q.trim())), ilike(items.name, likeText(query.q.trim()))) : undefined,
     );
     const [rows, [{ total }]] = await Promise.all([
       ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom, hsnCode: items.hsnCode, status: items.status })

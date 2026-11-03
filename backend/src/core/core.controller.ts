@@ -6,6 +6,7 @@ import { Principal } from '../modules/auth/auth.service';
 import { AuditService } from './audit/audit.service';
 import { DocumentService } from './documents/documents.service';
 import { DomainError } from './domain-error';
+import { EventMonitorService } from './events/event-monitor.service';
 import { OrgService } from './org/org.service';
 import { FORM_SETTINGS, isFormSetting } from './settings/form-settings';
 import { SettingsService } from './settings/settings.service';
@@ -28,7 +29,29 @@ export class CoreController {
     private readonly docs: DocumentService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    private readonly events: EventMonitorService,
   ) {}
+
+  /** The event monitor: how many events failed, are being retried or wait too long, and the oldest still waiting */
+  @Get('events/summary')
+  @RequirePermission('event_read')
+  async eventSummary(@Auth() who: Principal) {
+    return ok('Event queue', await this.run(who, (ctx) => this.events.summary(ctx)));
+  }
+
+  /** The events of one view (?view=failed | retrying | stuck | done, ?type=), with their last error */
+  @Get('events')
+  @RequirePermission('event_read')
+  async eventList(@Auth() who: Principal, @Query() query: { view?: string; type?: string; page?: string; limit?: string }) {
+    return ok('Events', await this.run(who, (ctx) => this.events.list(ctx, query)));
+  }
+
+  /** A failed event sent again */
+  @Post('events/:id/retry')
+  @RequirePermission('event_retry')
+  async eventRetry(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
+    return ok('Event queued again', await this.run(who, (ctx) => this.events.retry(ctx, id, body?.reason)));
+  }
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);

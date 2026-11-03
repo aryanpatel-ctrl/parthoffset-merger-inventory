@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -138,7 +139,7 @@ export class CategoriesService {
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(categories.status, query.status === '0' ? 0 : 1),
-      q ? or(ilike(categories.name, `%${q}%`), ilike(categories.code, `%${q}%`)) : undefined,
+      q ? or(ilike(categories.name, likeText(q)), ilike(categories.code, likeText(q))) : undefined,
       query.paperTypeId ? sql`exists (select 1 from ${categoryPaperTypes} where ${categoryPaperTypes.categoryId} = ${categories.id} and ${categoryPaperTypes.paperTypeId} = ${idOf(query.paperTypeId, 'paper type')})` : undefined,
     );
     const rows = await ctx.tx.select({ id: categories.id, code: categories.code, name: categories.name, sizeDimensions: categories.sizeDimensions, status: categories.status })

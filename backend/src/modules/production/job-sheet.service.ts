@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
@@ -112,6 +113,31 @@ export class JobSheetService {
     return this.sobs.get(ctx, sob.id);
   }
 
+  /**
+   * The orders a sheet plans (its rows' ArtWorks' and those it had), locked in a fixed order before the sheet: what is
+   * pending of an order is worked out and taken one save at a time, so two sheets saved at the same moment never plan
+   * it twice (robustness check 2026-11-03); the order every step that takes an order and its sheets keeps (Set to 0,
+   * Update Quantity). A row whose ArtWork can't be read is left to rowValues, which says why
+   */
+  private async lockOrders(ctx: Ctx, rows: JobSheetRowInput[] | undefined, had: string[] = []) {
+    const ids = new Set(had);
+    for (const r of Array.isArray(rows) ? rows : []) {
+      try {
+        const artworkId = idOf(r?.artworkId, 'ArtWork');
+        const sob = (await this.docs.flow(ctx, artworkId)).find((f) => f.depth === -1 && f.docType === SOB_TYPE);
+        if (sob) ids.add((await this.sobs.get(ctx, sob.id)).order.id);
+      } catch {
+        // rowValues refuses the row in its own words
+      }
+    }
+    for (const id of [...ids].sort()) await this.orders.lock(ctx, id);
+  }
+
+  /** The orders a sheet's rows are for now (read without locking the sheet) */
+  private async ordersOn(ctx: Ctx, sheetId: string): Promise<string[]> {
+    return (await ctx.tx.select({ orderId: jobSheetRows.orderId }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, sheetId))).map((r) => r.orderId);
+  }
+
   /** What other sheets (not cancelled) plan of an order and of its batches: max(completed, production) counts */
   private async plannedElsewhere(ctx: Ctx, orderId: string, exceptSheetId: string | null) {
     const others = and(eq(jobSheetRows.orderId, orderId), ne(documents.status, 'cancelled'), exceptSheetId ? ne(jobSheetRows.sheetId, exceptSheetId) : undefined);
@@ -221,6 +247,7 @@ export class JobSheetService {
   /** A new Job Sheet, pending */
   async create(ctx: Ctx, input: JobSheetInput) {
     const plant = await this.plant(ctx, input.plantId);
+    await this.lockOrders(ctx, input.rows);
     const paper = await this.paper(ctx, input.paperItemId, true);
     const head = { ...this.head(input), ...(await this.machines.forDocument(ctx, plant.id, input)) };
     const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
@@ -243,6 +270,8 @@ export class JobSheetService {
 
   /** Edited while pending: its paper, sizes, images, notes and rows (sent rows replace the plan) */
   async update(ctx: Ctx, id: string, input: JobSheetInput) {
+    // Its orders first (new rows' and those it has), then the sheet
+    if (input.rows !== undefined) await this.lockOrders(ctx, input.rows, await this.ordersOn(ctx, id));
     const before = await this.locked(ctx, id);
     if (before.status !== 'pending') throw new DomainError(`${before.number} is ${before.status}: ${before.status === 'complete' ? 'reopen it to change the plan' : 'it can\'t be edited'}`, 409);
     if (input.plantId !== undefined && input.plantId !== before.plantId) throw new DomainError('A Job Sheet\'s plant can\'t change: cancel it and make a new one', 422);
@@ -330,13 +359,15 @@ export class JobSheetService {
    * its cancel reason taken off; its cancelled process steps and Job Card stay cancelled
    */
   async restore(ctx: Ctx, id: string, reason?: string) {
+    await this.lockOrders(ctx, [], await this.ordersOn(ctx, id));
     const sheet = await this.locked(ctx, id);
     for (const r of sheet.rows) {
       const aw = await this.docs.get(ctx, r.artworkId);
       const order = await this.docs.get(ctx, r.orderId);
       for (const parent of [order, aw]) if (parent.status === 'cancelled') throw new DomainError(`Restore ${parent.label} first: it is on ${sheet.number}`, 409);
     }
-    await this.rowValues(ctx, { id, plantId: sheet.plantId, onSheet: sheet.rows.map((r) => r.artworkId) }, sheet.rows.map((r) => ({
+    // The orders it had are its own (a closed one stays on the sheet it was on)
+    await this.rowValues(ctx, { id, plantId: sheet.plantId, onSheet: sheet.rows.map((r) => r.orderId) }, sheet.rows.map((r) => ({
       artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.length ? r.batches.map((b) => ({ batchId: b.batchId ?? undefined, ups: b.ups, productionQty: b.productionQty })) : undefined,
     })));
     await this.docs.restore(ctx, { id, reason: optionalText(reason, 'Reason') ?? 'Restored from Cancelled Records' });
@@ -549,7 +580,7 @@ export class JobSheetService {
       categoryIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${jobSheets.id} and o.category_id in ${categoryIds})` : undefined,
       paperTypeIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${jobSheets.id} and o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), ilike(items.name, `%${q}%`), ilike(jobSheets.machineName, `%${q}%`)) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), ilike(items.name, likeText(q)), ilike(jobSheets.machineName, likeText(q))) : undefined,
     );
   }
 }

@@ -261,6 +261,36 @@ describe('Job Sheets', () => {
   });
 });
 
+describe('ATTACK (robustness check 2026-11-03): Job Sheets at the same moment, a restore, a search', () => {
+  test('two Job Sheets saved at the same moment for one order never plan more than it: one is refused', async () => {
+    const o = await order();
+    const both = await Promise.allSettled([plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }]), plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }])]);
+    expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(String((both.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason?.message)).toMatch(/nothing is pending/);
+    const [{ n }] = (await owner.query(`select coalesce(sum(r.production_qty), 0)::int as n from job_sheet_rows r join documents d on d.id = r.sheet_id where r.order_id = $1 and d.status <> 'cancelled'`, [o.order.id])).rows;
+    expect(n).toBe(10000);
+  });
+
+  test('a cancelled Job Sheet restored keeps the orders it had (an order closed since is still its own)', async () => {
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }]);
+    await inT((ctx) => sheets().cancel(ctx, sheet.id, 'planned on the wrong paper'));
+    await setStatus(o.order.id, 'closed');
+    const back = await inT((ctx) => sheets().restore(ctx, sheet.id, 'paper was right after all'));
+    expect(back.status).toBe('pending');
+  });
+
+  test('a search for 50% or PO_1 is that text, not a wildcard', async () => {
+    const o = await order();
+    await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }]);
+    const found = async (q: string) => (await inT((ctx) => sheets().list(ctx, { q }))).data.length;
+    // The sheet's number is JS-YYYY-0001: '%' and '_' alone match nothing literal in it
+    expect([await found('JS-'), await found('%'), await found('_')]).toEqual([1, 0, 0]);
+    const jc = async (q: string) => (await inT((ctx) => cards().list(ctx, { q }))).data.length;
+    expect(await jc('%')).toBe(0);
+  });
+});
+
 describe('the manufacturing flow of a Job Card (M1a)', () => {
   const switchOn = () => inT(async (ctx) => {
     await app.get(SettingsService).set(ctx, MANUFACTURING.enabled, true, { plantId: t.ahd });

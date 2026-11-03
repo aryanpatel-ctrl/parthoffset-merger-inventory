@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -164,7 +165,7 @@ export class ShippingLabelService {
         : sql`(${scope.companyIds.length ? sql`${shippingLabels.companyId} in ${scope.companyIds}` : sql`false`} or ${scope.plantIds.length ? sql`${shippingLabels.plantId} in ${scope.plantIds}` : sql`false`})`,
       query.status === 'all' ? undefined : eq(shippingLabels.status, query.status === 'deleted' ? DELETED : ACTIVE),
       query.dispatchId ? eq(shippingLabels.dispatchId, idOf(query.dispatchId, 'dispatch')) : undefined,
-      q ? or(ilike(shippingLabels.companyName, `%${q}%`), ilike(shippingLabels.contact, `%${q}%`), ilike(shippingLabels.productName, `%${q}%`), ilike(shippingLabels.packing, `%${q}%`),
+      q ? or(ilike(shippingLabels.companyName, likeText(q)), ilike(shippingLabels.contact, likeText(q)), ilike(shippingLabels.productName, likeText(q)), ilike(shippingLabels.packing, likeText(q)),
         sql`${shippingLabels.quantity}::text = ${q}`) : undefined,
     );
     const rows = await ctx.tx.select({

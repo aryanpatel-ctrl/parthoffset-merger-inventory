@@ -60,6 +60,8 @@ export const RIGHTS: RightDef[] = [
     ['deletelogs_read', 'Open Audit Logs: who changed what, your own changes'],
     ['audit_read', "Everyone's changes in Audit Logs (with deletelogs_read), every record's change history and the counts, for the whole tenant (a document's readers see its own history without it)"],
     ['messageLog_read', 'See the whole message log (every email and WhatsApp sent, not sent and why) and export it'],
+    ['event_read', 'See the event monitor: events between modules and messages that failed, are retried or wait too long, with their errors'],
+    ['event_retry', 'Send a failed event again from the event monitor'],
   ]),
   ...rights('Masters', [
     ['item_read', 'See items'], ['item_pick', 'Pick items in forms: the codes and names of active items'], ['item_create', 'Create items'], ['item_update', 'Edit items'],

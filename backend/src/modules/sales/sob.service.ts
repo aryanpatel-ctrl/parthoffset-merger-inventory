@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
@@ -262,7 +263,7 @@ export class SobService {
       oneOf(salesOrderBookings.plantId, idsOf(query.plantId, 'plant')),
       oneOf(documents.number, documentNumbersOf(query.number)),
       onLocalDays(salesOrderBookings.createdAt, salesOrderBookings.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${orderDocs} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), sql`${orderDocs} ilike ${likeText(q)}`, ilike(ordersReceived.artworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
     );
     return { common, orderDocs };
   }

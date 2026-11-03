@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, ne, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -122,7 +123,7 @@ export class RolesService {
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(roles.status, query.status === '0' ? 0 : 1),
-      q ? ilike(roles.name, `%${q}%`) : undefined,
+      q ? ilike(roles.name, likeText(q)) : undefined,
     );
     // Written out: in a select from one table the column would lose its table name, and ur.id would be compared
     const holders = sql<number>`(select count(distinct ur.user_id)::int from user_roles ur where ur.role_id = roles.id)`;

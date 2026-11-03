@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
@@ -433,8 +434,8 @@ export class ArtworkService {
       oneOf(artworks.orderId, idsOf(query.orderId, 'order')),
       oneOf(artworks.plantId, idsOf(query.plantId, 'plant')),
       onLocalDays(artworks.createdAt, artworks.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), sql`${sobNo} ilike ${`%${q}%`}`, sql`${orderNo} ilike ${`%${q}%`}`, ilike(ordersReceived.artworkNumber, `%${q}%`),
-        ilike(artworks.clientArtworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), sql`${sobNo} ilike ${likeText(q)}`, sql`${orderNo} ilike ${likeText(q)}`, ilike(ordersReceived.artworkNumber, likeText(q)),
+        ilike(artworks.clientArtworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
     );
     return { common, sobNo, orderNo };
   }

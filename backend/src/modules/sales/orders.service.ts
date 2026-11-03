@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
@@ -442,7 +443,7 @@ export class OrdersService {
       oneOf(ordersReceived.plantId, idsOf(query.plantId, 'plant')),
       oneOf(documents.number, documentNumbersOf(query.number)),
       onDates(ordersReceived.orderDate, dateRangeOf(query)),
-      q ? or(ilike(documents.number, `%${q}%`), ilike(ordersReceived.poNo, `%${q}%`), ilike(ordersReceived.artworkNumber, `%${q}%`), ilike(clients.name, `%${q}%`), ilike(products.name, `%${q}%`)) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), ilike(ordersReceived.poNo, likeText(q)), ilike(ordersReceived.artworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,
     );
   }
 }

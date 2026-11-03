@@ -43,10 +43,12 @@ test('factory-sized data: the main pages stay fast', async () => {
 
   const t1 = process.hrtime.bigint();
   const mrs = app.get(MrService);
+  let lastMr = '';
   for (let i = 0; i < N.mrs; i++) {
     const lines = [0, 1, 2].map((k) => ({ itemId: ids[(i * 3 + k) % ids.length], quantity: 1 + ((i + k) % 50) }));
     const mr = await s.inT((ctx) => mrs.create(ctx, { mrType: 'advance', purposeCategory: 'safety_stock', purpose: `perf ${i}`, plantId: s.t.ahd, requiredBy: inDays(10), lines }), 'ravi');
     if (i % 3 !== 0) await s.inT((ctx) => mrs.submit(ctx, mr.id), 'ravi');
+    lastMr = mr.id;
   }
   console.log(`seed: ${N.mrs} MRs in ${Math.round(ms(t1))} ms`);
 
@@ -100,6 +102,17 @@ test('factory-sized data: the main pages stay fast', async () => {
     ['screens: quarantine', `${C}/inventory/stock/quarantine`],
     ['screens: paper / items picker', `${C}/ink-and-chemical?status=1&limit=20000`],
     ['screens: MR export (Excel)', '/admin/material-requisitions/export'],
+    // One MR's page and its Review page (robustness check 2026-11-03: the status matrix slowed as data grew)
+    ['screens: MR page', `${C}/inventory/material-requisition/${lastMr}`],
+    ['screens: MR connections', `${C}/inventory/material-requisition/${lastMr}/connections`],
+    ['screens: MR decision locks', `${C}/inventory/material-requisition/${lastMr}/decision-locks`],
+    ['screens: MR RFQ plan', `${C}/inventory/material-requisition/${lastMr}/rfq-plan`],
+    ['screens: MR stats', `${C}/inventory/material-requisition/stats`],
+    ['screens: Review stats', `${C}/inventory/material-requisition/review-stats`],
+    ['screens: Review queue tab', `${C}/inventory/material-requisition/review-queue?tab=pending&page=1&limit=10`],
+    ['MR history', `/admin/documents/${lastMr}/changes`],
+    ['notifications', '/admin/notification?page=1&limit=10'],
+    ['notifications unread', '/admin/notification/unread-count'],
   ];
   const rows: [string, number, number][] = [];
   for (const [name, url] of pages) {

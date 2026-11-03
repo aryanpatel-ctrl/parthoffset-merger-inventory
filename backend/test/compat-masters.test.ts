@@ -322,3 +322,16 @@ describe('the paper and ink forms\' reorder level and paper sizes (owner 2026-11
     expect((await as(admin).put(`/paper/${cm._id}`, { sizeUnit: 'inch' })).body.data).toMatchObject({ sizeUnit: 'inch', sizeWidth: '23.62 (600.00 mm)' });
   });
 });
+
+describe('the address forms\' lists from the platform (robustness check 2026-11-03: no outside website)', () => {
+  test('countries, India\'s states, and a state\'s cities the clients and suppliers already have (each once)', async () => {
+    const countries = (await as(admin).get('/location/countries')).body;
+    expect([countries.status, countries.data.length, countries.data.find((c: { iso2: string }) => c.iso2 === 'IN')]).toEqual([true, 249, { name: 'India', iso2: 'IN' }]);
+    expect((await as(admin).get('/location/states/IN')).body.data.find((s: { iso2: string }) => s.iso2 === 'GJ')).toEqual({ name: 'Gujarat', iso2: 'GJ' });
+    await as(admin).post('/supplier', { supplierName: 'Geo Traders', itemTypes: ['other'], state: { name: 'Gujarat', iso2: 'GJ' }, city: { id: 'Vapi', name: 'Vapi' }, gstRegistrationType: 'unregistered', status: 1 });
+    await as(admin).post('/supplier', { supplierName: 'Geo Traders Two', itemTypes: ['other'], state: { name: 'Gujarat', iso2: 'GJ' }, city: { id: 'vapi', name: 'vapi' }, gstRegistrationType: 'unregistered', status: 1 });
+    const cities = (await as(admin).get('/location/cities/IN/GJ')).body.data;
+    expect(cities.filter((c: { name: string }) => c.name.toLowerCase() === 'vapi')).toHaveLength(1);
+    expect((await as(admin).get('/location/cities/IN/ZZ')).body.data).toEqual([]);
+  });
+});

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, eq, getTableName, ilike, ne, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -82,7 +83,7 @@ class NamedMasters {
     const q = textOf(query.q);
     const where = and(
       query.status === 'all' ? undefined : eq(this.t.status, query.status === '0' ? 0 : 1),
-      q ? ilike(this.t.name, `%${q}%`) : undefined,
+      q ? ilike(this.t.name, likeText(q)) : undefined,
     );
     // The table named in full: in a select from one table drizzle leaves its columns unqualified (u.id would be compared)
     const activeUsers = sql<number>`(select count(*)::int from users u where u.${sql.identifier(this.what.userColumn.name)} = ${sql.identifier(getTableName(this.t))}.id and u.status = 1)`;

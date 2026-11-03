@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { likeText } from '../../common/like';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -159,7 +160,7 @@ export class ToolsService {
       query.status === 'all' ? undefined : eq(tools.status, query.status === '0' ? 0 : 1),
       query.clientId ? eq(tools.clientId, idOf(query.clientId, 'client')) : undefined,
       query.productId ? eq(tools.productId, idOf(query.productId, 'product')) : undefined,
-      q ? or(ilike(tools.code, `%${q}%`), ilike(tools.name, `%${q}%`), ilike(tools.artworkNumber, `%${q}%`)) : undefined,
+      q ? or(ilike(tools.code, likeText(q)), ilike(tools.name, likeText(q)), ilike(tools.artworkNumber, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({
       id: tools.id, kind: tools.kind, code: tools.code, name: tools.name, clientId: tools.clientId, productId: tools.productId, artworkNumber: tools.artworkNumber,

@@ -390,7 +390,6 @@ export default function ArtWork() {
         deletePermission={permission?.includes("artWork_delete")}
         viewPermission={true}
         ViewComponent={ArtWorkUpdateForm}
-        disablePermission={!permission?.includes("artWork_delete")}
         disableEditCondition={(row) => {
           const isComplete = row.artWorkStatus?.toLowerCase() === "complete";
           const isApproved = row.artWorkStatus?.toLowerCase() === "approved";
