@@ -16,6 +16,22 @@ import { useFormValidation } from "../../../../hooks/useFormValidation";
 import { required, maxLength, minLength, lettersOnly, alphanumeric, number, custom, noSpecialChars } from "../../../../utils/validationRules";
 
 /**
+ * The sheet size's unit (owner 2026-11-03: some papers come in cm): the size is typed and shown in it, with the other
+ * unit in brackets ("23.00 (584.20 mm)", "58.42 (23.00 in)"); the master keeps inches, which the other screens read
+ */
+const sizeUnitOf = (p) => (p?.sizeUnit === "cm" ? "cm" : "inch");
+const sizeText = (n, unit) => (unit === "cm" ? `${n.toFixed(2)} (${(n / 2.54).toFixed(2)} in)` : `${n.toFixed(2)} (${(n * 25.4).toFixed(2)} mm)`);
+const convertSize = (value, from, to) => {
+  const n = parseFloat(String(value ?? "").split("(")[0]);
+  if (isNaN(n) || from === to) return value;
+  return sizeText(from === "inch" ? n * 2.54 : n / 2.54, to);
+};
+/** A paper as the form shows it: a cm paper's sizes (kept in inches) in cm */
+const asShown = (data) => (sizeUnitOf(data) === "cm"
+  ? { ...data, sizeWidth: convertSize(data.sizeWidth, "inch", "cm"), sizeLength: convertSize(data.sizeLength, "inch", "cm") }
+  : data);
+
+/**
  * Paper master form (create / update / view).
  * Also used as a quick-add popup from other screens (e.g. Material Requisition) through PaperFormModal:
  * when `onSaved` is given the form always creates a new paper, then calls onSaved(createdPaper)
@@ -45,8 +61,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
     id,
     fetchFn: paperService.getById,
     setFormData: (data) => {
-      setPaper(cloneDeep(data));
-      setInitialPaper(cloneDeep(data));
+      setPaper(cloneDeep(asShown(data)));
+      setInitialPaper(cloneDeep(asShown(data)));
     },
     enabled: !!id,
   });
@@ -100,15 +116,23 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   const isDirty = id ? !isEqual(paper, initialPaper) : true;
 
   const handleBlur = (field) => {
-    const inch = parseFloat(paper[field]);
-    if (!isNaN(inch)) {
-      const mm = (inch * 25.4).toFixed(2);
+    const n = parseFloat(paper[field]);
+    if (!isNaN(n)) {
       setPaper((prev) => ({
         ...prev,
-        [field]: `${inch.toFixed(2)} (${mm} mm)`,
+        [field]: sizeText(n, sizeUnitOf(prev)),
       }));
     }
   };
+  const sizeUnit = sizeUnitOf(paper);
+  const sizeLabel = sizeUnit === "cm" ? "cm" : "Inch";
+  // Another unit chosen: the sizes typed so far are converted, the sheet stays the same size
+  const changeSizeUnit = (to) => setPaper((prev) => ({
+    ...prev,
+    sizeUnit: to,
+    sizeWidth: convertSize(prev.sizeWidth, sizeUnitOf(prev), to),
+    sizeLength: convertSize(prev.sizeLength, sizeUnitOf(prev), to),
+  }));
 
   const handleFocus = (field) => {
     const value = paper[field];
@@ -138,6 +162,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       purchaseRateType: String(data.purchaseRateUom || data.purchaseRateType || "").replace(/[^a-zA-Z0-9 ]+/g, " ").replace(/\s+/g, " ").trim(),
       status: data.status !== undefined && data.status !== "" ? Number(data.status) : 1,
       gsm: data.gsm ? Number(data.gsm) : null,
+      sizeUnit: sizeUnitOf(data),
     }),
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
@@ -330,10 +355,17 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.finish}</FormErrorMessage>
               )}
             </FormControl>
+            <FormControl>
+              <CustomFormLabel>Size Unit</CustomFormLabel>
+              <CustomSelect value={sizeUnit} isReadOnly={isReadOnly} onChange={(e) => changeSizeUnit(e.target.value)}>
+                <option value="inch">Inch</option>
+                <option value="cm">cm</option>
+              </CustomSelect>
+            </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.sizeWidth}>
-              <CustomFormLabel>Size Width (In Inch)</CustomFormLabel>
+              <CustomFormLabel>Size Width (In {sizeLabel})</CustomFormLabel>
               <CustomInput
-                placeholder="Enter Size Width (In Inch)"
+                placeholder={`Enter Size Width (In ${sizeLabel})`}
                 value={paper.sizeWidth}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {
@@ -359,9 +391,9 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               )}
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.sizeLength}>
-              <CustomFormLabel>Size Length (In Inch)</CustomFormLabel>
+              <CustomFormLabel>Size Length (In {sizeLabel})</CustomFormLabel>
               <CustomInput
-                placeholder="Enter Size Length (In Inch)"
+                placeholder={`Enter Size Length (In ${sizeLabel})`}
                 value={paper.sizeLength}
                 isReadOnly={isReadOnly}
                 onChange={(e) => {

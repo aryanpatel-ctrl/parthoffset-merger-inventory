@@ -1,4 +1,5 @@
 import type { items, suppliers } from '../../../db/schema';
+import { sizeInInches } from '../../../modules/masters/domain/item-types';
 import type { ItemInput } from '../../../modules/masters/items.service';
 import type { SupplierInput } from '../../../modules/masters/suppliers.service';
 import { mongoIds } from '../../compat-shapes';
@@ -289,13 +290,26 @@ const attr = (r: ItemRecord) => (r.attributes ?? {}) as Record<string, unknown>;
 const textOut = (v: unknown) => (v === undefined || v === null ? null : String(v));
 /** A sheet size in inches as the paper form keeps it after typing: "23.00 (584.20 mm)" */
 export const sizeOut = (v: unknown) => (typeof v === 'number' ? `${v.toFixed(2)} (${(v * 25.4).toFixed(2)} mm)` : textOut(v));
-/** A sheet size the paper form sends ("23", "23.00 (584.20 mm)") as inches; anything else as sent (the platform refuses it) */
-export const sizeIn = (v: unknown): unknown => {
+/**
+ * A sheet size the paper form sends, in inches: "23.00 (584.20 mm)" is in inches and "58.42 (23.00 in)" in cm, whatever
+ * the unit; a bare number ("23", 58.42) is in the paper's size unit. Anything else as sent (the platform refuses it)
+ */
+export const sizeIn = (v: unknown, unit: 'in' | 'cm' = 'in'): unknown => {
   if (v === undefined) return undefined;
   if (v === null || v === '') return null;
-  if (typeof v === 'number') return v;
-  const m = String(v).match(/^\s*(\d+(\.\d+)?)/);
-  return m ? Number(m[1]) : v;
+  if (typeof v === 'number') return sizeInInches(v, unit);
+  const s = String(v);
+  const m = s.match(/^\s*(\d+(\.\d+)?)/);
+  if (!m) return v;
+  const given = /\(\s*[\d.]+\s*mm\s*\)/i.test(s) ? 'in' : /\(\s*[\d.]+\s*in\s*\)/i.test(s) ? 'cm' : unit;
+  return sizeInInches(Number(m[1]), given);
+};
+
+/** The paper form's size unit ('cm', 'inch'; undefined: not sent) as the item keeps it: 'cm', or none for inches */
+const sizeUnitIn = (v: unknown): unknown => {
+  if (v === undefined) return undefined;
+  if (v === null || v === '' || v === 'inch' || v === 'in') return null;
+  return v === 'cm' ? 'cm' : v;
 };
 
 /** A paper item as the current app's Paper document */
@@ -313,6 +327,9 @@ export const oldPaper = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     packing: textOut(a.packing),
     unitPerPacking: textOut(a.unitPerPacking),
     isStandardPaper: a.isStandardPaper === true ? 'Yes' : a.isStandardPaper === false ? 'No' : null,
+    // The sizes above are always inches ("23.00 (584.20 mm)": the MR, RFQ and PO screens read them so); the form shows
+    // them in this unit
+    sizeUnit: a.sizeUnit === 'cm' ? 'cm' : 'inch',
     reOrderQty: r.stockLevel?.reorderQty ?? null,
     purchaseRateType: null,
     rateToCharge: null,
@@ -379,13 +396,16 @@ const commonItemIn = (b: Body, creating: boolean): ItemInput => {
 /** A Paper body as the platform's ItemInput of type paper (its name follows quality, GSM and mill) */
 export const paperInput = (b: Body, before?: Record<string, unknown>): ItemInput => {
   const sentText = (v: unknown) => (v === undefined ? undefined : v === null || v === '' ? null : String(v).trim() || null);
+  const sizeUnit = sizeUnitIn(b.sizeUnit);
+  const unit = (sizeUnit === undefined ? before?.sizeUnit : sizeUnit) === 'cm' ? 'cm' : 'in';
   const attributes = attributesOf({
     quality: sentText(b.quality),
     gsm: num(b.gsm),
     mill: sentText(b.mill),
     finish: sentText(b.finish),
-    widthIn: sizeIn(b.sizeWidth),
-    lengthIn: sizeIn(b.sizeLength),
+    widthIn: sizeIn(b.sizeWidth, unit),
+    lengthIn: sizeIn(b.sizeLength, unit),
+    sizeUnit,
     caliper: sentText(b.caliper),
     packing: sentText(b.packing),
     unitPerPacking: sentText(b.unitPerPacking),

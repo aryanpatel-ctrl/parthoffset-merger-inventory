@@ -18,9 +18,11 @@ export const ITEM_TYPES = {
       gsm: z.number().int().min(1).max(2000),
       mill: text,
       finish: text,
-      // Sheet size in inches, as the current paper master keeps it (23 × 36)
+      // Sheet size in inches, as the current paper master keeps it (23 × 36), whatever unit it was given in; sizeUnit
+      // the unit the paper form shows and takes it in (owner 2026-11-03: some papers come in cm; none: inches)
       widthIn: z.number().positive().max(200).optional(),
       lengthIn: z.number().positive().max(200).optional(),
+      sizeUnit: z.enum(['in', 'cm']).optional(),
       caliper: text,
       packing: text,
       unitPerPacking: text,
@@ -103,7 +105,13 @@ export const parseAttributes = (type: ItemType, attributes: unknown): Record<str
 /** A paper's name as the current app shows it: "Art Card - 300 GSM - ITC" */
 export const paperName = (a: PaperAttributes): string => [a.quality, `${a.gsm} GSM`, a.mill].filter(Boolean).join(' - ');
 
-/** Sheets in 1 kg of this paper: 1000 g ÷ (GSM × sheet area in m²) */
+/** A sheet size given in inches or cm, in inches (1 in = 2.54 cm), to 6 decimals */
+export const sizeInInches = (value: number, unit: 'in' | 'cm'): number => (unit === 'cm' ? Math.round((value / 2.54) * 1e6) / 1e6 : value);
+
+/**
+ * Sheets in 1 kg of this paper: 1000 g ÷ (GSM × sheet area in m²); the trade's L × W × GSM ÷ 15500 (inches) or
+ * L × W × GSM × 0.00001 (cm) is the weight of 100 sheets, the same figure
+ */
 export const paperSheetsPerKg = (gsm: number, widthIn: number, lengthIn: number): number => {
   const area = (widthIn * 0.0254) * (lengthIn * 0.0254);
   return Math.round((1000 / (gsm * area)) * 1e6) / 1e6;

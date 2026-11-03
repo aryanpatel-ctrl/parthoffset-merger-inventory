@@ -282,6 +282,9 @@ describe('rights: the platform route\'s (the current app let any signed-in user 
     expect(Object.keys(suppliers.body.data[0]).sort()).toEqual(['code', 'id', 'name']);
   });
 
+});
+
+describe('the paper and ink forms\' reorder level and paper sizes (owner 2026-11-02 and 2026-11-03)', () => {
   test('the form\'s minimum stock level and reorder qty are the item\'s reorder level (one place, owner 2026-11-02): set, shown on the Reorder Levels page, edited from either, cleared', async () => {
     const levelOf = async (id: string) => (await as(admin).get('/inventory/reorder/rules')).body.data.data.find((r: { item: string }) => r.item === id) ?? null;
     // Made with a minimum: the reorder level is set (its quantity the form's)
@@ -304,5 +307,18 @@ describe('rights: the platform route\'s (the current app let any signed-in user 
     expect(await levelOf(made._id)).toBeNull();
     expect((await as(admin).get(`/paper/${made._id}`)).body.data).toMatchObject({ minimumStockLevel: null, reOrderQty: null });
     expect((await as(admin).put(`/paper/${made._id}`, { minimumStockLevel: '-5' })).body.message).toBe('Minimum stock level must be a number of 0 or more');
+  });
+
+  test('a paper whose size comes in cm (owner 2026-11-03): kept in inches for every screen, shown in cm on its form, the same Kg conversion as the same sheet in inches', async () => {
+    const cm = (await as(admin).post('/paper', { quality: 'Gumming Sheet', gsm: 300, mill: 'ITC', hsnCode: '4810', sizeUnit: 'cm', sizeWidth: '58.42 (23.00 in)', sizeLength: '91.44', status: '1' })).body.data;
+    expect(cm).toMatchObject({ sizeUnit: 'cm', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36.00 (914.40 mm)' });
+    const inch = (await as(admin).post('/paper', { quality: 'Gumming Sheet', gsm: 300, mill: 'JK', hsnCode: '4810', sizeWidth: '23', sizeLength: '36', status: '1' })).body.data;
+    const kg = (p: { purchaseUoms: { uom: string; conversionFactor: number }[] }) => p.purchaseUoms.find((u) => u.uom === 'Kg')?.conversionFactor;
+    // 1 kg = 6.24 sheets of 23 × 36 in (58.42 × 91.44 cm) at 300 GSM: 100 sheets weigh 16.03 kg
+    expect([kg(cm), kg(inch), inch.sizeUnit]).toEqual([6.239948, 6.239948, 'inch']);
+    // Edited in cm: 60 × 90 cm; back to inches keeps the size and clears the unit
+    const edited = (await as(admin).put(`/paper/${cm._id}`, { sizeWidth: '60', sizeLength: '90 (35.43 in)' })).body.data;
+    expect(edited).toMatchObject({ sizeUnit: 'cm', sizeWidth: '23.62 (600.00 mm)', sizeLength: '35.43 (900.00 mm)' });
+    expect((await as(admin).put(`/paper/${cm._id}`, { sizeUnit: 'inch' })).body.data).toMatchObject({ sizeUnit: 'inch', sizeWidth: '23.62 (600.00 mm)' });
   });
 });

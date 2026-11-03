@@ -134,6 +134,14 @@ describe('paper and ink & chemical', () => {
     expect([stockLevelIn({ reOrderQty: '100', minimumStockLevel: '' }, 'paper'), stockLevelIn({ reOrderQuantity: 5 }, 'ink'), stockLevelIn({}, 'paper')])
       .toEqual([{ level: null, qty: 100 }, { level: undefined, qty: 5 }, { level: undefined, qty: undefined }]);
     expect([sizeIn('23.5'), sizeIn(''), sizeIn('wide'), sizeOut(23.5)]).toEqual([23.5, null, 'wide', '23.50 (596.90 mm)']);
+    // In cm (owner 2026-11-03): kept in inches; "(… mm)" is always inches and "(… in)" always cm, whatever the unit
+    expect([sizeIn('58.42', 'cm'), sizeIn(60, 'cm'), sizeIn('58.42 (23.00 in)'), sizeIn('23.00 (584.20 mm)', 'cm')]).toEqual([23, 23.622047, 23, 23]);
+    expect(paperInput({ quality: 'Art Card', gsm: '300', sizeUnit: 'cm', sizeWidth: '58.42', sizeLength: '91.44 (36.00 in)' }).attributes)
+      .toEqual({ quality: 'Art Card', gsm: 300, widthIn: 23, lengthIn: 36, sizeUnit: 'cm' });
+    // An edit in a cm paper's unit; back to inches clears the unit
+    expect(paperInput({ sizeWidth: '60' }, { quality: 'Art Card', gsm: 300, widthIn: 23, sizeUnit: 'cm' }).attributes).toMatchObject({ widthIn: 23.622047, sizeUnit: 'cm' });
+    expect(paperInput({ sizeUnit: 'inch', sizeWidth: '25' }, { quality: 'Art Card', gsm: 300, widthIn: 23, sizeUnit: 'cm' }).attributes).toEqual({ quality: 'Art Card', gsm: 300, widthIn: 25 });
+    expect([oldPaper(item()).sizeUnit, oldPaper(item({ attributes: { quality: 'Art Card', gsm: 300, widthIn: 23, lengthIn: 36, sizeUnit: 'cm' } })).sizeUnit]).toEqual(['inch', 'cm']);
   });
 
   test('a Paper edit: the details sent over the stored ones (one sent empty is cleared), the rest kept', () => {
