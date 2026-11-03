@@ -149,6 +149,29 @@ describe('machines become work centres (owner 2026-11-02)', () => {
   });
 });
 
+describe('reorder levels: the one place for an item\'s minimum (owner 2026-11-02)', () => {
+  it('every reorder level moved (a removed one kept as removed, one by name on the item made for it); a master\'s minimum with no level becomes one', async () => {
+    const masters = runs.find((r) => r.id === 'dataMove/order-masters')!;
+    await pg.truncate();
+    const moved = await runMove(opts(masters.snapshot, true));
+    const c = new Client({ connectionString: pg.ownerUrl });
+    await c.connect();
+    try {
+      const rows = (await c.query(`select i.name, i.item_type, r.reorder_level::float8 as l, r.reorder_qty::float8 as q, r.lead_time_days as d, r.status
+        from item_reorder_rules r join items i on i.id = r.item_id order by i.name`)).rows.map((r) => [r.name, r.item_type, r.l, r.q, r.d, r.status]);
+      expect(rows).toEqual([
+        ['Art Card - 300 GSM - ITC', 'paper', 1500, 4000, 5, 'active'],
+        ['Carton glue', 'other', 5, 10, 7, 'deleted'],
+        ['Duplex Board - 350 GSM - ITC', 'paper', 800, 800, 7, 'active'],
+        ['Packing tape', 'packing', 20, 100, 2, 'active'],
+      ]);
+      // Each with its company and its change history
+      expect(Number((await c.query(`select count(*) n from item_reorder_rules r join companies co on co.id = r.company_id`)).rows[0].n)).toBe(4);
+    } finally { await c.end(); }
+    expect(moved.plans.flatMap((p) => p.summary).some((l) => l.includes('3 reorder levels moved; 1 made from an item\'s minimum stock level'))).toBe(true);
+  });
+});
+
 describe('data move round 2: the platform\'s newer documents, carried', () => {
   it('the receiving-stock scenario made each of them in the current app, and each moved', async () => {
     const run = runs.find((r) => r.id === 'dataMove/receiving-stock')!;

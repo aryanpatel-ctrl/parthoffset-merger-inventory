@@ -84,9 +84,10 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
       purchaseRateUom: [required("Choose the unit the purchase rate is for.")],
       rateToCharge: [decimalNumber(9, "Rate To Charge")],
       otherStockCode: [required("Other Stock Code is required.")],
-      reOrderQty: [required("Reorder Quantity is required."), number("Only numbers allowed")],
+      // The item's reorder level (the one place for its minimum): optional, as a reorder point is
+      reOrderQty: [number("Only numbers allowed")],
       isStandardPaper: [required("Is Standard Paper is required.")],
-      minimumStockLevel: [required("Minimum Stock Level is required."), number("Only numbers allowed")],
+      minimumStockLevel: [number("Only numbers allowed")],
       productGroupName: [required("Product Group Name is required.")],
       status: [required("Status is required.")],
     },
@@ -551,7 +552,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.otherStockCode}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.reOrderQty}>
+            <FormControl isInvalid={mergedErrors.reOrderQty}>
               <CustomFormLabel>Re Order Qty</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Re Order Qty"
@@ -603,7 +604,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.isStandardPaper}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.minimumStockLevel}>
+            <FormControl isInvalid={mergedErrors.minimumStockLevel}>
               <CustomFormLabel>Minimum Stock Level</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Minimum Stock Level"

@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   cityObject, countryObject, dropdownStatus, findDuplicates, inkInput, ItemRecord, listStatus, oldInk, oldPaper, oldSupplier, oldVendor,
-  paperInput, placeName, searchWords, sizeIn, sizeOut, stateObject, statusChange, supplierInput, SupplierRecord, vendorInput,
+  paperInput, placeName, searchWords, sizeIn, sizeOut, stateObject, statusChange, supplierInput, SupplierRecord, vendorInput, stockLevelIn,
 } from '../../src/compat/inventory/masters/old-masters';
 
 const SUP = '3eed1b97-1b49-4317-85b6-138c25079fcd';
@@ -24,9 +24,9 @@ const supplier = (over: Partial<SupplierRecord> = {}): SupplierRecord => ({
 
 const item = (over: Partial<ItemRecord> = {}): ItemRecord => ({
   id: SUP, tenantId: USER, code: 'PAP00001', itemType: 'paper', name: 'Art Card - 300 GSM - ITC', description: null, stockUom: 'Sheets', hsnCode: '4810',
-  gstRate: '12.00', rate: '8.5000', rateUom: 'Sheets', minStock: '50.000', reorderQty: '100.000', shelfLifeDays: null,
+  gstRate: '12.00', rate: '8.5000', rateUom: 'Sheets', shelfLifeDays: null,
   attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true }, status: 1, createdBy: USER,
-  createdAt: AT, updatedAt: AT, purchaseUoms: [{ uom: 'Ream', factor: 500 }], ...over,
+  createdAt: AT, updatedAt: AT, purchaseUoms: [{ uom: 'Ream', factor: 500 }], stockLevel: { reorderLevel: 50, reorderQty: 100 }, ...over,
 });
 
 describe('suppliers', () => {
@@ -123,11 +123,16 @@ describe('paper and ink & chemical', () => {
       purchaseRateUom: 'Sheets', reOrderQty: 100, minimumStockLevel: 50, otherStockCode: null, productGroupName: null, status: 1,
     });
     expect(JSON.stringify(p)).not.toMatch(UUIDISH);
+    // No reorder level: the form's minimum and reorder quantity are empty
+    expect(oldPaper(item({ stockLevel: null }))).toMatchObject({ reOrderQty: null, minimumStockLevel: null });
   });
 
   test('a Paper body as the platform\'s paper item: sizes in inches, Yes / No, numbers from text, no purchase units on a new one = the type\'s', () => {
     expect(paperInput({ quality: 'Art Card', gsm: '300', mill: 'ITC', sizeWidth: '23.00 (584.20 mm)', sizeLength: '36', isStandardPaper: 'Yes', purchaseRate: '8', reOrderQty: '100', minimumStockLevel: '', purchaseUoms: [], productGroupName: 'Board', status: 1 }))
-      .toEqual({ itemType: 'paper', rate: 8, minStock: null, reorderQty: 100, attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true } });
+      .toEqual({ itemType: 'paper', rate: 8, attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true } });
+    // The minimum and reorder quantity are the item's reorder level, not the item's own (undefined: not sent, null: sent empty)
+    expect([stockLevelIn({ reOrderQty: '100', minimumStockLevel: '' }, 'paper'), stockLevelIn({ reOrderQuantity: 5 }, 'ink'), stockLevelIn({}, 'paper')])
+      .toEqual([{ level: null, qty: 100 }, { level: undefined, qty: 5 }, { level: undefined, qty: undefined }]);
     expect([sizeIn('23.5'), sizeIn(''), sizeIn('wide'), sizeOut(23.5)]).toEqual([23.5, null, 'wide', '23.50 (596.90 mm)']);
   });
 
@@ -142,7 +147,7 @@ describe('paper and ink & chemical', () => {
     const ink = item({ itemType: 'ink', code: 'INK001', name: 'Process Cyan', stockUom: 'Kg', rateUom: 'Kg', attributes: { materialQuality: 'Premium', packing: '1 Kg tin' }, purchaseUoms: [] });
     expect(oldInk(ink)).toMatchObject({ materialName: 'Process Cyan', itemCode: 'INK001', materialQuality: 'Premium', packing: '1 Kg tin', unitSymbol: 'Kg', purchaseUnit: 'Kg', supplierName: null, estimatedRate: null });
     expect(inkInput({ materialName: 'Process Cyan', itemCode: 'INK001', materialQuality: 'Premium', packing: '1 Kg tin', unitSymbol: 'Kg', purchaseRate: '450', supplierName: 'x', estimatedRate: '400', reOrderQuantity: '5' }))
-      .toEqual({ itemType: 'ink', code: 'INK001', name: 'Process Cyan', stockUom: 'Kg', rate: 450, reorderQty: 5, attributes: { materialQuality: 'Premium', packing: '1 Kg tin' } });
+      .toEqual({ itemType: 'ink', code: 'INK001', name: 'Process Cyan', stockUom: 'Kg', rate: 450, attributes: { materialQuality: 'Premium', packing: '1 Kg tin' } });
     expect(inkInput({ density: '1.2' }, { materialQuality: 'Premium' })).toEqual({ attributes: { materialQuality: 'Premium', density: '1.2' } });
   });
 });

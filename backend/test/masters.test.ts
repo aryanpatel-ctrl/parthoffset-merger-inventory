@@ -72,8 +72,8 @@ describe('items', () => {
 
   test('editing paper details renames it; every change is in its change documents; code and type never change', async () => {
     const item = (await as(admin).post('/items', artCard)).body.data;
-    const edited = await as(admin).patch(`/items/${item.id}`, { attributes: { ...artCard.attributes, gsm: 350 }, minStock: 2000 });
-    expect(edited.body.data).toMatchObject({ name: 'Art Card - 350 GSM - ITC', minStock: 2000 });
+    const edited = await as(admin).patch(`/items/${item.id}`, { attributes: { ...artCard.attributes, gsm: 350 }, shelfLifeDays: 365 });
+    expect(edited.body.data).toMatchObject({ name: 'Art Card - 350 GSM - ITC', shelfLifeDays: 365 });
     // The calculated Kg conversion follows the GSM (350 GSM: fewer sheets per kg); a factor set by hand would be kept
     const kg = (i: { purchaseUoms: { uom: string; factor: number }[] }) => i.purchaseUoms.find((u) => u.uom === 'Kg')?.factor;
     expect(kg(edited.body.data)).toBe(5.348527);
@@ -86,7 +86,7 @@ describe('items', () => {
     const changes = (await as(admin).get(`/documents/${item.id}/changes`)).body.data.map((c: { action: string; changes: { field: string }[] }) => [c.action, c.changes.map((x) => x.field)]);
     expect(changes).toEqual([
       ['create', ['code', 'name', 'itemType']],
-      ['update', ['name', 'minStock', 'attributes', 'purchaseUoms']],
+      ['update', ['name', 'shelfLifeDays', 'attributes', 'purchaseUoms']],
       ['update', ['purchaseUoms']],
       ['update', ['name']],
       ['update', ['attributes']],

@@ -339,6 +339,9 @@ level, furthest below first, what to buy: the reorder quantity, more when even t
 its count by severity for the dashboard badge (no emails), and ONE draft advance-purchase MR made from the items ticked
 (purpose reorder_level, required by today + the longest lead time), reviewed like any MR; one at a time per item. An
 advance or re-order line whose goods are received is not bought again.
+An item's minimum stock is its reorder level, the one place (owner 2026-11-02: the Reorder Levels page is what the
+store watches): the item master keeps none; the current paper and ink forms' minimum and reorder quantity show and
+edit it, and the stock screens' minimum reads it.
 
 Money and RFQs built: the GST engine ported line for line from the current app and checked against it on 600 random
 documents (same rupees and paise). RFQs made from MR lines sent for RFQ (never more than still needed; the MR's "to

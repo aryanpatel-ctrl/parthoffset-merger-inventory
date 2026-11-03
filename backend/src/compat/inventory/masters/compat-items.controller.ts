@@ -3,7 +3,10 @@ import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { items } from '../../../db/schema';
+import { mainPlant } from '../../../core/org/main-plant';
+import { itemReorderRules, items } from '../../../db/schema';
+import { and, eq } from 'drizzle-orm';
+import { ReorderService } from '../../../modules/stock/reorder.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import type { ItemInput } from '../../../modules/masters/items.service';
 import { ItemsService } from '../../../modules/masters/items.service';
@@ -11,7 +14,7 @@ import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { idIn, PersonRef, read, run } from '../shared';
 import { itemDropdown, itemPage } from './master-pages';
 import { itemRecords } from './masters-reader';
-import { inkInput, ItemRecord, oldInk, oldPaper, paperInput, statusChange } from './old-masters';
+import { inkInput, ItemRecord, oldInk, oldPaper, paperInput, statusChange, stockLevelIn } from './old-masters';
 
 type Body = Record<string, unknown>;
 
@@ -33,7 +36,32 @@ const INK: ItemKind = { type: 'ink', out: oldInk, input: inkInput, notFound: 'In
  * supplier's)
  */
 class ItemRoutes {
-  constructor(private readonly db: DbService, private readonly items: ItemsService, private readonly kind: ItemKind) {}
+  constructor(private readonly db: DbService, private readonly items: ItemsService, private readonly reorder: ReorderService, private readonly kind: ItemKind) {}
+
+  /**
+   * The form's minimum stock level and reorder quantity are the item's reorder level for the screens' company (the one
+   * place: owner 2026-11-02), kept with the item form's right as the current form kept them: a level above 0 sets it
+   * (the quantity the form's, else the level's own, else the level), one sent empty or 0 removes it, none sent leaves
+   * it; its lead days stay
+   */
+  private async stockLevel(ctx: Ctx, itemId: string, body: Body) {
+    const sent = stockLevelIn(body, this.kind.type);
+    if (sent.level === undefined && sent.qty === undefined) return;
+    const companyId = (await mainPlant(ctx))?.companyId;
+    if (!companyId) return;
+    const [rule] = await ctx.tx.select({ id: itemReorderRules.id, reorderLevel: itemReorderRules.reorderLevel, reorderQty: itemReorderRules.reorderQty }).from(itemReorderRules)
+      .where(and(eq(itemReorderRules.companyId, companyId), eq(itemReorderRules.itemId, itemId), eq(itemReorderRules.status, 'active'))).limit(1);
+    const given = (v: unknown) => (typeof v === 'number' && v > 0 ? v : null);
+    const level = sent.level === undefined ? (rule ? Number(rule.reorderLevel) : null) : given(sent.level);
+    if (sent.level !== undefined && sent.level !== null && sent.level !== 0 && level === null) throw new CompatError(400, 'Minimum stock level must be a number of 0 or more');
+    if (level === null) {
+      if (rule && sent.level !== undefined) await this.reorder.removeRule(ctx, undefined, rule.id);
+      return;
+    }
+    const qty = given(sent.qty) ?? (rule ? Number(rule.reorderQty) : level);
+    if (!rule) await this.reorder.createRule(ctx, undefined, { companyId, itemId, reorderLevel: level, reorderQty: qty });
+    else if (Number(rule.reorderLevel) !== level || Number(rule.reorderQty) !== qty) await this.reorder.updateRule(ctx, undefined, rule.id, { reorderLevel: level, reorderQty: qty });
+  }
 
   private async itemOf(ctx: Ctx, rawId: unknown) {
     const id = await idIn(ctx.tx, items, rawId, this.kind.notFound);
@@ -50,11 +78,16 @@ class ItemRoutes {
   list = (who: Principal, query: Body) => read(this.db, who, (ctx) => itemPage(ctx, this.items, query, this.kind.type, this.kind.out));
   dropdown = (who: Principal, query: Body) => read(this.db, who, (ctx) => itemDropdown(ctx, this.items, query, this.kind.type, this.kind.out));
   get = (who: Principal, rawId: string) => read(this.db, who, async (ctx) => this.answer(ctx, (await this.itemOf(ctx, rawId)).id));
-  create = (who: Principal, body: Body) => run(this.db, who, async (ctx) => this.answer(ctx, (await this.items.create(ctx, this.kind.input(body || {}))).id));
+  create = (who: Principal, body: Body) => run(this.db, who, async (ctx) => {
+    const made = await this.items.create(ctx, this.kind.input(body || {}));
+    await this.stockLevel(ctx, made.id, body || {});
+    return this.answer(ctx, made.id);
+  });
   update = (who: Principal, rawId: string, body: Body) => run(this.db, who, async (ctx) => {
     const before = await this.itemOf(ctx, rawId);
     const input = this.kind.input(body || {}, before.attributes);
     if (Object.keys(input).length) await this.items.update(ctx, before.id, input);
+    await this.stockLevel(ctx, before.id, body || {});
     const change = statusChange(body || {});
     if (change && change.to !== before.status) await this.items.setStatus(ctx, before.id, change.to, change.reason ?? undefined);
     return this.answer(ctx, before.id);
@@ -69,7 +102,7 @@ class ItemRoutes {
 @CompatController('paper')
 export class CompatPaperController {
   private readonly routes: ItemRoutes;
-  constructor(db: DbService, itemsService: ItemsService) { this.routes = new ItemRoutes(db, itemsService, PAPER); }
+  constructor(db: DbService, itemsService: ItemsService, reorder: ReorderService) { this.routes = new ItemRoutes(db, itemsService, reorder, PAPER); }
 
   /** The list; the app shell's preload with item_pick only: the active papers' names and codes (pickerList) */
   @Get()
@@ -106,7 +139,7 @@ export class CompatPaperController {
 @CompatController('ink-and-chemical')
 export class CompatInkController {
   private readonly routes: ItemRoutes;
-  constructor(db: DbService, itemsService: ItemsService) { this.routes = new ItemRoutes(db, itemsService, INK); }
+  constructor(db: DbService, itemsService: ItemsService, reorder: ReorderService) { this.routes = new ItemRoutes(db, itemsService, reorder, INK); }
 
   /** The list; the app shell's preload with item_pick only: the active inks' and chemicals' names and codes (pickerList) */
   @Get()

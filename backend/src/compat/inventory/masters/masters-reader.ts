@@ -1,7 +1,8 @@
 import { and, arrayContains, asc, between, eq, inArray, ne, SQL, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { Ctx, Tx } from '../../../db/db.service';
-import { items, itemUoms, suppliers } from '../../../db/schema';
+import { mainPlant } from '../../../core/org/main-plant';
+import { itemReorderRules, items, itemUoms, suppliers } from '../../../db/schema';
 import { LEGACY_ID, legacyRange, UUID } from '../../compat-ids';
 import { conditionsOn } from '../../compat-shapes';
 import { people, PersonRef, refId } from '../shared';
@@ -54,15 +55,20 @@ export const supplierRecords = async (ctx: Ctx, ids: string[]): Promise<{ record
 /** Whole item records with their purchase units, in the order of `ids`, with who made each */
 export const itemRecords = async (ctx: Ctx, ids: string[]): Promise<{ record: ItemRecord; createdBy: PersonRef | null }[]> => {
   if (!ids.length) return [];
-  const [rows, uoms] = await Promise.all([
+  // The screens' company (the main plant's): its reorder levels are the items' minimum stock
+  const companyId = (await mainPlant(ctx))?.companyId ?? null;
+  const [rows, uoms, levels] = await Promise.all([
     ctx.tx.select().from(items).where(inArray(items.id, ids)),
     ctx.tx.select({ itemId: itemUoms.itemId, uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(inArray(itemUoms.itemId, ids)).orderBy(asc(itemUoms.uom)),
+    companyId ? ctx.tx.select({ itemId: itemReorderRules.itemId, reorderLevel: itemReorderRules.reorderLevel, reorderQty: itemReorderRules.reorderQty }).from(itemReorderRules)
+      .where(and(eq(itemReorderRules.companyId, companyId), inArray(itemReorderRules.itemId, ids), eq(itemReorderRules.status, 'active'))) : Promise.resolve([]),
   ]);
+  const levelOf = new Map(levels.map((l) => [l.itemId, { reorderLevel: Number(l.reorderLevel), reorderQty: Number(l.reorderQty) }]));
   const byId = new Map(rows.map((r) => [r.id, r]));
   const who = await creators(ctx, rows);
   return ids.filter((id) => byId.has(id)).map((id) => {
     const row = byId.get(id) as typeof items.$inferSelect;
-    const record: ItemRecord = { ...row, purchaseUoms: uoms.filter((u) => u.itemId === id).map((u) => ({ uom: u.uom, factor: Number(u.factor) })) };
+    const record: ItemRecord = { ...row, purchaseUoms: uoms.filter((u) => u.itemId === id).map((u) => ({ uom: u.uom, factor: Number(u.factor) })), stockLevel: levelOf.get(id) ?? null };
     return { record, createdBy: row.createdBy ? who.get(row.createdBy) ?? null : null };
   });
 };

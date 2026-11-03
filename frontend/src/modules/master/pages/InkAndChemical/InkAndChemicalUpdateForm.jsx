@@ -106,8 +106,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
       purchaseRate: [required("Purchase Rate is required.")],
       purchaseUnit: [required("Purchase Unit is required.")],
       estimatedRate: [required("Estimated Rate is required.")],
-      reOrderQuantity: [required("ReOrder Quantity is required.")],
-      minimumStockLevel: [required("Minimum Stock Level is required.")],
+      // reOrderQuantity and minimumStockLevel: the item's reorder level (the one place for its minimum), optional
       productGroupName: [required("Product Group Name is required.")],
       otherStockCode: [optionalAlphanumericRange(3, 20)],
       status: [required("Status is required.")],
@@ -668,7 +667,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <FormErrorMessage>{mergedErrors.estimatedRate}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.reOrderQuantity}>
+            <FormControl isInvalid={mergedErrors.reOrderQuantity}>
               <CustomFormLabel>Reorder Quantity</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Reorder Quantity"
@@ -693,7 +692,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <FormErrorMessage>{mergedErrors.reOrderQuantity}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.minimumStockLevel}>
+            <FormControl isInvalid={mergedErrors.minimumStockLevel}>
               <CustomFormLabel>Minimum Stock Level</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Minimum Stock Level"

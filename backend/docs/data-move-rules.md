@@ -117,6 +117,12 @@ move, and the list is shown to the owner before it is applied.
   master stops the move. Codes: the master's own when valid and unique, else the type's pattern (PAP00001 …) in the order
   they were made; the counters continue after them. Units: the master's purchase units and every unit a document line
   used with its conversion factor (one factor per unit, else a stop); an HSN code that is not 4, 6 or 8 digits stops.
+- **Reorder levels (items.reorder; owner 2026-11-02: the Reorder Levels page is the one place for an item's minimum).**
+  Every ItemReorderRule, active and removed, for the move's company, on its item (its master, else the item made for
+  its type and name: a rule by name makes it like a document line); a level or reorder quantity not above 0, a unit
+  other than the item's stock unit, or a second active level of one item is not moved and is listed. A Paper / Ink &
+  Chemical master's minimum stock level with no active level for its item becomes one (its reorder quantity, else the
+  minimum; 7 lead days), counted in the summary. The items keep no minimum of their own.
 - **Suppliers and vendors (suppliers.*).** Suppliers keep their Supplier ID (PARS…, the counter after the highest);
   GSTIN checked with its check character, PAN from it; one active supplier per GSTIN. The Vendor master (tooling)
   becomes suppliers with the tooling role; a vendor with a supplier's GSTIN is that supplier, with both roles.

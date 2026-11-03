@@ -388,21 +388,17 @@ export default function CustomInkAndChemical({ isOpen, onClose, onSuccess, initi
       newErrors.estimatedRate = "Maximum 10 digits allowed.";
     }
 
-    // Re-Order Quantity - Numeric
-    if (!inkAndChemical.reOrderQuantity) {
-      newErrors.reOrderQuantity = "ReOrder Quantity is required.";
-    } else if (!numericDecimalRegex.test(inkAndChemical.reOrderQuantity)) {
+    // Re-Order Quantity - Numeric, optional (the item's reorder level: the one place for its minimum)
+    if (inkAndChemical.reOrderQuantity && !numericDecimalRegex.test(inkAndChemical.reOrderQuantity)) {
       newErrors.reOrderQuantity = "Enter a valid number.";
-    } else if (inkAndChemical.reOrderQuantity.replace(".", "").length > 7) {
+    } else if (inkAndChemical.reOrderQuantity && inkAndChemical.reOrderQuantity.replace(".", "").length > 7) {
       newErrors.reOrderQuantity = "Maximum 7 digits allowed.";
     }
 
-    // Minimum Stock Level - Numeric
-    if (!inkAndChemical.minimumStockLevel) {
-      newErrors.minimumStockLevel = "Minimum Stock Level is required.";
-    } else if (!numericDecimalRegex.test(inkAndChemical.minimumStockLevel)) {
+    // Minimum Stock Level - Numeric, optional
+    if (inkAndChemical.minimumStockLevel && !numericDecimalRegex.test(inkAndChemical.minimumStockLevel)) {
       newErrors.minimumStockLevel = "Enter a valid number.";
-    } else if (inkAndChemical.minimumStockLevel.replace(".", "").length > 7) {
+    } else if (inkAndChemical.minimumStockLevel && inkAndChemical.minimumStockLevel.replace(".", "").length > 7) {
       newErrors.minimumStockLevel = "Maximum 7 digits allowed.";
     }
 
@@ -758,7 +754,7 @@ export default function CustomInkAndChemical({ isOpen, onClose, onSuccess, initi
                     <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.estimatedRate}</FormErrorMessage>
                   )}
                 </FormControl>
-                <FormControl isRequired isInvalid={errors.reOrderQuantity}>
+                <FormControl isInvalid={errors.reOrderQuantity}>
                   <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Reorder Quantity</CustomFormLabel>
                   <CustomInput
                     placeholder="Enter Reorder Quantity"
@@ -782,7 +778,7 @@ export default function CustomInkAndChemical({ isOpen, onClose, onSuccess, initi
                     </FormErrorMessage>
                   )}
                 </FormControl>
-                <FormControl isRequired isInvalid={errors.minimumStockLevel}>
+                <FormControl isInvalid={errors.minimumStockLevel}>
                   <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Minimum Stock Level</CustomFormLabel>
                   <CustomInput
                     placeholder="Enter Minimum Stock Level"

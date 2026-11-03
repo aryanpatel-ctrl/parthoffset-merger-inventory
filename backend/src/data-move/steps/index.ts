@@ -1,6 +1,6 @@
 import { Step } from '../context';
 import { orgStep, peopleStep } from './org-people';
-import { itemsStep, suppliersStep } from './items-suppliers';
+import { itemsStep, reorderLevelsStep, suppliersStep } from './items-suppliers';
 import { orderMastersSteps } from './order-masters';
 import { orderFlowSteps } from './order-flow';
 import { processStepsSteps } from './process-steps';
@@ -17,7 +17,7 @@ const inventory = inventorySteps.flatMap((s) => (s.type === 'receiving' ? [gateS
  * Job Card, a dispatch its orders). The number ranges come last, from every number moved.
  */
 export const STEPS: Step[] = [
-  orgStep, peopleStep, settingsStep, itemsStep, suppliersStep,
+  orgStep, peopleStep, settingsStep, itemsStep, reorderLevelsStep, suppliersStep,
   ...orderMastersSteps, ...orderFlowSteps, stockChecksStep, ...processStepsSteps,
   ...inventory, ...stockSteps, ...dispatchSteps, ordersClosedStep, auditHistoryStep,
   ...numberingSteps,

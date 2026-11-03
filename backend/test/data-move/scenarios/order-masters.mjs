@@ -5,7 +5,8 @@
  * abroad), a client deleted; a second category and paper type, two more products; coatings (one Drip Off),
  * laminations, a binding, a pesting; two machines; a tooling vendor with an offset die, an emboss block and a foils
  * block made for a Job Card; an order whose SOB chooses a coating, a lamination and a pesting through to its Job
- * Card; an order in batches delivered to the client's factory; a pending order and a deleted one. Every email address
+ * Card; an order in batches delivered to the client's factory; a pending order and a deleted one; reorder levels (the
+ * paper's, a packing item's by name, one removed) and a paper with only a minimum stock level. Every email address
  * is one of the owner's test addresses.
  */
 import { idOf, rowsOf } from '../../parity/lib/client.js';
@@ -127,4 +128,12 @@ export const run = async (t) => {
   await api.ok.post('/order-received', { ...orderB, poNo: 'PO-MUM-1', artWorkNumber: 'AW-MUM-1' });
   const gone = firstOf(await api.ok.post('/order-received', { ...orderB, poNo: 'PO-MUM-2', artWorkNumber: 'AW-MUM-2' }));
   await api.ok.delete(`/order-received/${idOf(gone)}`, { reason: 'client sent the PO twice' });
+
+  // Reorder levels (rule items.reorder), as the Low stock screen saves them: the paper master's, a packing item's by
+  // name, one removed; and a paper with only a minimum stock level on its master (no level set for it)
+  await api.ok.post('/inventory/reorder/rules', { itemType: 'paper', item: idOf(m.paper), reorderLevel: 1500, reorderQty: 4000, leadTimeDays: 5 });
+  await api.ok.post('/inventory/reorder/rules', { itemType: 'packing', itemName: 'Packing tape', unit: 'Pcs', reorderLevel: 20, reorderQty: 100, leadTimeDays: 2 });
+  const glue = await api.ok.post('/inventory/reorder/rules', { itemType: 'other', itemName: 'Carton glue', unit: 'Kg', reorderLevel: 5, reorderQty: 10 });
+  await api.ok.delete(`/inventory/reorder/rules/${idOf(glue)}`);
+  await api.ok.post('/paper', { quality: 'Duplex Board', gsm: 350, mill: 'ITC', sizeWidth: '25', sizeLength: '36', stockUom: 'Sheets', hsnCode: '4810', minimumStockLevel: '800' });
 };

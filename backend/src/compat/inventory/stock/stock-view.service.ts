@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { pushTo } from '../../../common/collections';
 import { Ctx } from '../../../db/db.service';
-import { items, plants, storageLocations } from '../../../db/schema';
+import { itemReorderRules, items, plants, storageLocations } from '../../../db/schema';
 import { TRANSFERS } from '../../../modules/stock/domain/movement-types';
 import { ReservationService } from '../../../modules/stock/reservation.service';
 import { StockLedgerService } from '../../../modules/stock/stock-ledger.service';
@@ -24,6 +24,19 @@ const d = (v: unknown) => (v ? new Date(String(v)) : null);
 export class StockViewService {
   constructor(private readonly ledger: StockLedgerService, private readonly reservations: ReservationService) {}
 
+  /**
+   * The items' minimum stock: their reorder levels (the one place for it; owner 2026-11-02), per company and item, and
+   * per item the highest of its companies' (a whole-item view)
+   */
+  private async minimumsOf(ctx: Ctx, itemIds: string[]) {
+    const rows = itemIds.length ? await ctx.tx.select({ companyId: itemReorderRules.companyId, itemId: itemReorderRules.itemId, level: itemReorderRules.reorderLevel })
+      .from(itemReorderRules).where(and(inArray(itemReorderRules.itemId, itemIds), eq(itemReorderRules.status, 'active'))) : [];
+    const byCompany = new Map(rows.map((r) => [`${r.companyId}|${r.itemId}`, Number(r.level)]));
+    const byItem = new Map<string, number>();
+    for (const r of rows) byItem.set(r.itemId, Math.max(byItem.get(r.itemId) ?? 0, Number(r.level)));
+    return { byCompany, byItem };
+  }
+
   /** The lots with stock (quality-inspection stock too when asked), with each item's reservation shared over them */
   async lots(ctx: Ctx, scope: Scope, f: { itemIds?: string[]; storageLocationId?: string; includeQc?: boolean } = {}) {
     if (f.itemIds && !f.itemIds.length) return { lots: [] as ViewLot[], allocations: new Map<string, { reserved: number; free: number; holders: Holder[] }>() };
@@ -32,11 +45,12 @@ export class StockViewService {
     const itemIds = uniq(rows.map((r) => r.itemId));
     const locIds = uniq(rows.map((r) => r.storageLocationId));
     if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map() };
-    const [itemInfo, locInfo, dates] = await Promise.all([
-      ctx.tx.select({ id: items.id, itemType: items.itemType, minStock: items.minStock }).from(items).where(inArray(items.id, itemIds)),
+    const [itemInfo, locInfo, dates, minimums] = await Promise.all([
+      ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, itemIds)),
       ctx.tx.select({ id: storageLocations.id, code: storageLocations.code, kind: storageLocations.kind, plantName: plants.name }).from(storageLocations)
         .innerJoin(plants, sql`${plants.id} = ${storageLocations.plantId}`).where(inArray(storageLocations.id, locIds)),
       this.lotDates(ctx, itemIds),
+      this.minimumsOf(ctx, itemIds),
     ]);
     const itemOf = new Map(itemInfo.map((i) => [i.id, i]));
     const locOf = new Map(locInfo.map((l) => [l.id, l]));
@@ -46,7 +60,7 @@ export class StockViewService {
       const at = dates.get(key);
       const lot: ViewLot = {
         lotId: key, itemId: r.itemId, itemCode: r.itemCode, itemName: r.itemName, itemType: itemOf.get(r.itemId)?.itemType ?? 'other', uom: r.uom,
-        minStock: Number(itemOf.get(r.itemId)?.minStock ?? 0), storageLocationId: r.storageLocationId, locationName: r.location, locationCode: loc?.code ?? '',
+        minStock: minimums.byCompany.get(`${r.companyId}|${r.itemId}`) ?? 0, storageLocationId: r.storageLocationId, locationName: r.location, locationCode: loc?.code ?? '',
         locationKind: loc?.kind ?? 'store', plantId: r.plantId, plantName: loc?.plantName ?? '', companyId: r.companyId, batch: r.batch, stockType: r.stockType,
         quantity: r.quantity, value: r.value, rate: r.rate, expiryDate: r.expiryDate ?? null, batchStatus: r.batchStatus ?? null, expired: !!r.expired,
         state: 'usable', firstIn: at?.firstIn ?? null, lastIn: at?.lastIn ?? null, lastOut: at?.lastOut ?? null, lastAt: at?.lastAt ?? null, reserved: 0, available: 0,
@@ -110,9 +124,10 @@ export class StockViewService {
   async itemFacts(ctx: Ctx, itemIds: string[], allocations: Map<string, { reserved: number; free: number; holders: Holder[] }>): Promise<Map<string, ItemFacts>> {
     const out = new Map<string, ItemFacts>();
     if (!itemIds.length) return out;
-    const [rows, last] = await Promise.all([
-      ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom, minStock: items.minStock }).from(items).where(inArray(items.id, itemIds)),
+    const [rows, last, minimums] = await Promise.all([
+      ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom }).from(items).where(inArray(items.id, itemIds)),
       ctx.tx.execute<{ item_id: string; at: string }>(sql`select item_id, max(created_at) as at from stock_movements where item_id in ${itemIds} group by item_id`),
+      this.minimumsOf(ctx, itemIds),
     ]);
     const lastOf = new Map(last.rows.map((r) => [r.item_id, d(r.at)]));
     // Each item's plants (keys item|plant) grouped once
@@ -121,7 +136,7 @@ export class StockViewService {
     for (const r of rows) {
       let reserved = 0; let free = 0; const holders: Holder[] = [];
       for (const a of plantsOf.get(r.id) ?? []) { reserved += a.reserved; free += a.free; holders.push(...a.holders); }
-      out.set(r.id, { itemId: r.id, itemType: r.itemType, itemName: r.name, itemCode: r.code, uom: r.stockUom, minStock: Number(r.minStock ?? 0), reserved: round3(reserved), free: round3(free), holders, lastMovementAt: lastOf.get(r.id) ?? null });
+      out.set(r.id, { itemId: r.id, itemType: r.itemType, itemName: r.name, itemCode: r.code, uom: r.stockUom, minStock: minimums.byItem.get(r.id) ?? 0, reserved: round3(reserved), free: round3(free), holders, lastMovementAt: lastOf.get(r.id) ?? null });
     }
     return out;
   }

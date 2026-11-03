@@ -20,7 +20,11 @@ import type { PersonRef } from '../shared';
  */
 
 export type SupplierRecord = typeof suppliers.$inferSelect;
-export type ItemRecord = typeof items.$inferSelect & { purchaseUoms: { uom: string; factor: number }[] };
+/**
+ * An item with its purchase units and its reorder level (the company's: item_reorder_rules, the one place for an item's
+ * minimum; the current forms' "minimum stock level" and "reorder qty" show it)
+ */
+export type ItemRecord = typeof items.$inferSelect & { purchaseUoms: { uom: string; factor: number }[]; stockLevel?: { reorderLevel: number; reorderQty: number } | null };
 type Body = Record<string, unknown>;
 
 // ---------------------------------------------------------------- locations
@@ -271,7 +275,7 @@ const commonItemOut = (r: ItemRecord) => ({
   purchaseUoms: uomsOut(r.purchaseUoms),
   purchaseRate: n(r.rate),
   purchaseRateUom: r.rateUom,
-  minimumStockLevel: n(r.minStock),
+  minimumStockLevel: r.stockLevel?.reorderLevel ?? null,
   shelfLifeDays: r.shelfLifeDays,
   productGroupName: null,
   otherStockCode: null,
@@ -309,7 +313,7 @@ export const oldPaper = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     packing: textOut(a.packing),
     unitPerPacking: textOut(a.unitPerPacking),
     isStandardPaper: a.isStandardPaper === true ? 'Yes' : a.isStandardPaper === false ? 'No' : null,
-    reOrderQty: n(r.reorderQty),
+    reOrderQty: r.stockLevel?.reorderQty ?? null,
     purchaseRateType: null,
     rateToCharge: null,
     createdBy: creatorOf(r, createdBy),
@@ -329,7 +333,7 @@ export const oldInk = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     unitSymbol: r.stockUom,
     // The unit the rate is for (the current app's purchase unit); the supplier and estimated rate are not kept
     purchaseUnit: r.rateUom,
-    reOrderQuantity: n(r.reorderQty),
+    reOrderQuantity: r.stockLevel?.reorderQty ?? null,
     estimatedRate: null,
     supplierName: null,
     createdBy: creatorOf(r, createdBy),
@@ -367,7 +371,6 @@ const commonItemIn = (b: Body, creating: boolean): ItemInput => {
     hsnCode: text(b.hsnCode),
     rate: num(b.purchaseRate) as number | null | undefined,
     rateUom: text(b.purchaseRateUom),
-    minStock: num(b.minimumStockLevel) as number | null | undefined,
     // A new item sent without purchase units gets its type's (paper: Ream, and Kg from its GSM and size)
     purchaseUoms: creating && uoms && !uoms.length ? undefined : uoms,
   }) as ItemInput;
@@ -392,7 +395,6 @@ export const paperInput = (b: Body, before?: Record<string, unknown>): ItemInput
     ...commonItemIn(b, !before),
     itemType: before ? undefined : 'paper',
     stockUom: text(b.stockUom) ?? undefined,
-    reorderQty: num(b.reOrderQty) as number | null | undefined,
     attributes: attributes ?? (before ? undefined : {}),
   }) as ItemInput;
 };
@@ -407,10 +409,18 @@ export const inkInput = (b: Body, before?: Record<string, unknown>): ItemInput =
     code: text(b.itemCode) ?? undefined,
     name: b.materialName === undefined ? undefined : String(b.materialName ?? ''),
     stockUom: text(b.stockUom) ?? text(b.unitSymbol) ?? undefined,
-    reorderQty: num(b.reOrderQuantity) as number | null | undefined,
     attributes: attributes ?? (before ? undefined : {}),
   }) as ItemInput;
 };
+
+/**
+ * The reorder level a Paper or InkAndChemical body sends (its "minimum stock level" and reorder quantity; undefined:
+ * not sent, null: sent empty), for the item's reorder level (CompatItemsController)
+ */
+export const stockLevelIn = (b: Body, kind: 'paper' | 'ink'): { level: unknown; qty: unknown } => ({
+  level: num(b.minimumStockLevel),
+  qty: num(kind === 'paper' ? b.reOrderQty : b.reOrderQuantity),
+});
 
 // ---------------------------------------------------------------- duplicates (the supplier form, on save)
 

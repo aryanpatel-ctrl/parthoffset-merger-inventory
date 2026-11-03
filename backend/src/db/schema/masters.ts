@@ -23,8 +23,8 @@ export const items = pgTable('items', {
   // Standard purchase rate per rateUom (the last agreed rate lives on POs)
   rate: numeric('rate', { precision: 18, scale: 4 }),
   rateUom: text('rate_uom'),
-  minStock: numeric('min_stock', { precision: 18, scale: 3 }),
-  reorderQty: numeric('reorder_qty', { precision: 18, scale: 3 }),
+  // No minimum stock here: an item's reorder level is its company's (stock: item_reorder_rules, the one place; owner
+  // 2026-11-02, the Reorder Levels page is what the store watches)
   // How many days a delivery keeps from its receipt, when the supplier gives no expiry date (null: it does not expire)
   shelfLifeDays: integer('shelf_life_days'),
   attributes: jsonb('attributes').notNull().default(sql`'{}'::jsonb`),

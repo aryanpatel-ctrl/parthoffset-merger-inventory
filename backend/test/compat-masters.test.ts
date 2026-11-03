@@ -281,4 +281,28 @@ describe('rights: the platform route\'s (the current app let any signed-in user 
     const suppliers = await http().get('/admin/suppliers/pick?q=pick').set('Authorization', `Bearer ${picker}`);
     expect(Object.keys(suppliers.body.data[0]).sort()).toEqual(['code', 'id', 'name']);
   });
+
+  test('the form\'s minimum stock level and reorder qty are the item\'s reorder level (one place, owner 2026-11-02): set, shown on the Reorder Levels page, edited from either, cleared', async () => {
+    const levelOf = async (id: string) => (await as(admin).get('/inventory/reorder/rules')).body.data.data.find((r: { item: string }) => r.item === id) ?? null;
+    // Made with a minimum: the reorder level is set (its quantity the form's)
+    const made = (await as(admin).post('/paper', { quality: 'Maplitho', gsm: 70, mill: 'JK', hsnCode: '4802', minimumStockLevel: '2000', reOrderQty: '5000', status: '1' })).body.data;
+    expect(await levelOf(made._id)).toMatchObject({ reorderLevel: 2000, reorderQty: 5000, leadTimeDays: 7 });
+    // Changed on the Reorder Levels page: the form shows it
+    const rule = await levelOf(made._id);
+    await as(admin).put(`/inventory/reorder/rules/${rule._id}`, { reorderLevel: 2500, reorderQty: 6000, leadTimeDays: 3 });
+    expect((await as(admin).get(`/paper/${made._id}`)).body.data).toMatchObject({ minimumStockLevel: 2500, reOrderQty: 6000 });
+    // The form saved again as it was loaded: nothing changes; the minimum changed on the form: the level follows, its lead days kept
+    await as(admin).put(`/paper/${made._id}`, { mill: 'JK', minimumStockLevel: 2500, reOrderQty: 6000 });
+    expect(await levelOf(made._id)).toMatchObject({ reorderLevel: 2500, reorderQty: 6000, leadTimeDays: 3 });
+    await as(admin).put(`/paper/${made._id}`, { minimumStockLevel: '3000' });
+    expect(await levelOf(made._id)).toMatchObject({ reorderLevel: 3000, reorderQty: 6000, leadTimeDays: 3 });
+    // Only a minimum, no quantity, on an item without a level: the level's quantity is the minimum
+    const ink = (await as(admin).post('/ink-and-chemical', { materialName: 'Process Black', unitSymbol: 'Kg', hsnCode: '3215', minimumStockLevel: '4', status: '1' })).body.data;
+    expect(await levelOf(ink._id)).toMatchObject({ reorderLevel: 4, reorderQty: 4 });
+    // Cleared on the form: the level is removed; a minimum that is not a number is refused
+    await as(admin).put(`/paper/${made._id}`, { minimumStockLevel: '' });
+    expect(await levelOf(made._id)).toBeNull();
+    expect((await as(admin).get(`/paper/${made._id}`)).body.data).toMatchObject({ minimumStockLevel: null, reOrderQty: null });
+    expect((await as(admin).put(`/paper/${made._id}`, { minimumStockLevel: '-5' })).body.message).toBe('Minimum stock level must be a number of 0 or more');
+  });
 });

@@ -1,4 +1,4 @@
-import { itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
+import { itemReorderRules, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { paperName } from '../../modules/masters/domain/item-types';
 import { UNITS } from '../../modules/masters/domain/units';
@@ -13,7 +13,7 @@ import { Move, Step } from '../context';
 export const ITEM_LINE_SOURCES: [collection: string, path: string | null][] = [
   ['materialrequisitions', 'items'], ['vendorrfqs', 'items'], ['vendorquotes', 'items'], ['purchaseorders', 'items'], ['grns', 'items'],
   ['purchasereturns', 'items'], ['stockadjustments', 'items'], ['inventoryaudits', 'items'], ['materialissues', 'items'], ['stocktransfers', 'items'],
-  ['inventorystocks', null],
+  ['inventorystocks', null], ['itemreorderrules', null],
 ];
 
 const ITEM_TYPES = ['paper', 'ink', 'films', 'packing', 'other'] as const;
@@ -163,7 +163,7 @@ export const itemsStep: Step = {
       const row = {
         id: it.id, tenantId: m.tenantId, code: codeOf('paper', p.otherStockCode, at), itemType: 'paper', name: it.name, stockUom: it.stockUom, hsnCode: hsnOf(p.hsnCode, at),
         rate: optNum(p.purchaseRate), rateUom: optNum(p.purchaseRate) !== null ? unitName(p.purchaseRateUom) ?? it.stockUom : null,
-        minStock: optNum(p.minimumStockLevel), reorderQty: optNum(p.reOrderQty), attributes, status: statusOf(p.status),
+        attributes, status: statusOf(p.status),
         createdBy: m.user(p.createdBy, at), createdAt: p.createdAt ?? m.cfg.goLive, updatedAt: p.updatedAt ?? p.createdAt ?? m.cfg.goLive,
       };
       pending.push({ row, type: 'paper', at: p.createdAt ?? m.cfg.goLive, source: { collection: 'paper', id: String(p._id) } });
@@ -180,7 +180,7 @@ export const itemsStep: Step = {
       const row = {
         id: it.id, tenantId: m.tenantId, code: codeOf('ink', i.itemCode, at), itemType: 'ink', name: it.name, stockUom: it.stockUom, hsnCode: hsnOf(i.hsnCode, at),
         rate: optNum(i.purchaseRate), rateUom: optNum(i.purchaseRate) !== null ? unitName(i.purchaseRateUom) ?? it.stockUom : null,
-        minStock: optNum(i.minimumStockLevel), reorderQty: optNum(i.reOrderQuantity), attributes, status: statusOf(i.status),
+        attributes, status: statusOf(i.status),
         createdBy: m.user(i.createdBy, at), createdAt: i.createdAt ?? m.cfg.goLive, updatedAt: i.updatedAt ?? i.createdAt ?? m.cfg.goLive,
       };
       pending.push({ row, type: 'ink', at: i.createdAt ?? m.cfg.goLive, source: { collection: 'inkandchemicals', id: String(i._id) } });
@@ -230,6 +230,67 @@ export const itemsStep: Step = {
     }).filter((r) => r.nextValue > 1);
     b.rows(masterCodeCounters, counterRows, [masterCodeCounters.tenantId, masterCodeCounters.kind]);
     b.note(`${rows.length} items, ${uomRows.length} purchase / document units`);
+    return b.build();
+  },
+};
+
+/**
+ * Reorder levels (rule items.reorder; owner 2026-11-02: the Reorder Levels page is the one place for an item's minimum):
+ * every ItemReorderRule of the current app, active and removed, for the move's company, on its item (its master, else
+ * the item made for its type and name); a level or reorder quantity not above 0, or a unit other than the item's stock
+ * unit, is not moved and is listed. Then each Paper / InkAndChemical master's minimum stock level with no active level
+ * moved for its item becomes one (its reorder quantity, else the minimum; 7 lead days), listed: the forms' minimum
+ * shows that level.
+ */
+export const reorderLevelsStep: Step = {
+  type: 'reorder',
+  label: 'Reorder levels (the items\' minimum stock)',
+  plan: (m: Move) => {
+    const b = m.builder('reorder', 'Reorder levels (the items\' minimum stock)');
+    const rows: Record<string, unknown>[] = [];
+    const activeFor = new Set<string>();
+    const leadDays = (v: unknown) => { const d = Math.round(num(v ?? 7)); return d >= 0 && d <= 365 ? d : 7; };
+    for (const r of m.src.all('itemreorderrules')) {
+      b.read += 1;
+      const at = `Reorder level of ${r.itemName ?? r.item} (${r._id})`;
+      const it = itemOf(m, { item: r.item, itemModel: r.itemModel, itemType: r.itemType, itemName: r.itemName }, at);
+      if (!it) continue;
+      const level = num(r.reorderLevel);
+      const qty = num(r.reorderQty);
+      const active = (r.status ?? 'active') === 'active';
+      if (!(level > 0) || !(qty > 0)) { b.note(`${at}: not moved, its level ${level} / reorder ${qty} (the platform keeps a level and a reorder quantity above 0)`); continue; }
+      if (unitName(r.unit) && unitName(r.unit) !== it.stockUom) { b.note(`${at}: not moved, it is in ${r.unit} and the item is stocked in ${it.stockUom}`); continue; }
+      if (active && activeFor.has(it.id)) { b.note(`${at}: not moved, ${it.name} already has an active level (one per item)`); continue; }
+      if (active) activeFor.add(it.id);
+      const id = m.id('itemreorderrules', r._id);
+      const createdBy = m.user(r.createdBy, `${at} (created by)`);
+      rows.push({
+        id, tenantId: m.tenantId, companyId: m.companyId, itemId: it.id, reorderLevel: String(level), reorderQty: String(qty), leadTimeDays: leadDays(r.leadTimeDays),
+        status: active ? 'active' : 'deleted', createdBy, updatedBy: m.user(r.updatedBy, `${at} (updated by)`), createdAt: r.createdAt ?? m.cfg.goLive, updatedAt: r.updatedAt ?? r.createdAt ?? m.cfg.goLive,
+      });
+      b.map('itemreorderrules', r._id, 'item_reorder_rules', id);
+      b.movedRecord('ITEM_REORDER', id, { collection: 'itemreorderrules', id: String(r._id) }, createdBy, r.createdAt ?? null);
+    }
+    let fromMinimum = 0;
+    for (const [collection, qtyField] of [['paper', 'reOrderQty'], ['inkandchemicals', 'reOrderQuantity']] as const) {
+      for (const d of m.src.all(collection)) {
+        const min = optNum(d.minimumStockLevel);
+        if (!(min !== null && min > 0)) continue;
+        const it = itemIndex(m).byMaster.get(`${collection}:${d._id}`);
+        if (!it || activeFor.has(it.id) || d.status !== 1) continue;
+        const qty = optNum(d[qtyField]);
+        const id = m.id('itemminimum', d._id);
+        rows.push({
+          id, tenantId: m.tenantId, companyId: m.companyId, itemId: it.id, reorderLevel: String(min), reorderQty: String(qty !== null && qty > 0 ? qty : min), leadTimeDays: 7,
+          status: 'active', createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive,
+        });
+        activeFor.add(it.id);
+        fromMinimum += 1;
+        b.movedRecord('ITEM_REORDER', id, { collection, id: String(d._id) }, null, null);
+      }
+    }
+    b.rows(itemReorderRules, rows);
+    b.note(`${rows.length - fromMinimum} reorder levels moved; ${fromMinimum} made from an item's minimum stock level (no level set for it)`);
     return b.build();
   },
 };
