@@ -7,6 +7,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PAYMENT_TERMS } from '../../../modules/purchasing/domain/payment-terms';
 import { MR_READERS } from '../../../modules/stock/domain/mr-rules';
 import { MrService } from '../../../modules/stock/mr.service';
+import { PRET } from '../../../modules/receiving/purchase-return.service';
 import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { idIn, L, people, person, read } from '../shared';
@@ -64,7 +65,7 @@ export class CompatEarlierRfqController {
       return { kind, parentMr: main ? { _id: L(main.id), requisitionNo: main.number } : null, orderIncrease: await this.earlier.increaseOf(ctx, mr.id), text: mr.purpose ?? null, failedPo: null };
     }
     const [link] = (await ctx.tx.execute<{ id: string }>(sql`
-      select k.from_id as id from document_links k join documents d on d.id = k.from_id where k.to_id = ${mr.id} and k.relation = 'reordered_as' and d.doc_type = 'PRET' limit 1`)).rows;
+      select k.from_id as id from document_links k join documents d on d.id = k.from_id where k.to_id = ${mr.id} and k.relation = 'reordered_as' and d.doc_type = ${PRET} limit 1`)).rows;
     if (!link) return { kind, failedPo: null };
     const [pr] = await ctx.tx.select({ id: purchaseReturns.id, poId: purchaseReturns.poId, grnId: purchaseReturns.grnId, supplierId: purchaseReturns.supplierId, number: documents.number, status: documents.status })
       .from(purchaseReturns).innerJoin(documents, eq(documents.id, purchaseReturns.id)).where(eq(purchaseReturns.id, link.id));

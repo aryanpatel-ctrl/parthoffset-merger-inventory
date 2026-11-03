@@ -191,6 +191,16 @@ describe('Purchase return and debit note', () => {
     expect(decided.status).toBe(200);
     expect(decided.body.data).toMatchObject({ returnStatus: 'debit_note_raised', decision: { type: 'debit_note' }, debitNote: { debitNoteStatus: 'accepted' } });
     expect(decided.body.message).toMatch(/^Debit note DN-\S+ raised for ₹[\d,.]+; urgent MR-\S+ created to buy elsewhere\.$/);
+    // The re-order MR knows what it buys again (the RFQ form's earlier-RFQ panel and its sourcing): the purchase return,
+    // its debit note and the PO that failed, with that PO's supplier
+    // The purchase return names the re-order MR it made (the one in its message), not the MR the goods were first bought for
+    expect(decided.body.data.urgentRequisition).toMatchObject({ requisitionNo: /urgent (MR-\S+) created/.exec(decided.body.message)?.[1] });
+    const reorderId = decided.body.data.urgentRequisition._id;
+    const failedPo = { _id: legacyId(po.id), poNumber: po.number, supplierName: 'Gujarat Board House', supplier: legacyId(s.t.local) };
+    const sourcing = (await call('get', `/material-requisition/${reorderId}/shortfall-sourcing`, 'nita')).body.data;
+    expect(sourcing).toMatchObject({ applies: true, returnNumber: full.returnNumber, debitNoteNumber: decided.body.data.debitNote.debitNoteNumber, failedPo, excludedSuppliers: [legacyId(s.t.local)] });
+    const earlier = (await call('get', `/material-requisition/${reorderId}/earlier-rfq`, 'nita')).body.data;
+    expect(earlier.why).toMatchObject({ kind: 'debit_note', failedPo, purchaseReturn: { _id: prId, returnNumber: full.returnNumber, grn: { grnNumber: grn.grnNumber } } });
     const back = await call('post', `/purchase-return/${prId}/goods-returned`, 'mohan', { dispatchDate: today(), dispatchChallanNo: 'DC-1', vehicleNumber: 'GJ01AB1234' });
     expect(back.body).toMatchObject({ message: 'Goods sent back recorded', data: { dispatchChallanNo: 'DC-1', vehicleNumber: 'GJ01AB1234' } });
 

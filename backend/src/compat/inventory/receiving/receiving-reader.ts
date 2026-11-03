@@ -109,9 +109,12 @@ export class ReceivingReader {
   }
 
   /** The re-order MR a return's debit note raised (its document flow), if any */
+  /**
+   * The re-order MR the return's debit note made (its own reordered_as link; the document flow's first MR is the one
+   * the goods were bought for, robustness check 2026-11-03)
+   */
   private async reorderOf(ctx: Ctx, prId: string) {
-    const flow = await this.docs.flow(ctx, prId);
-    const mr = flow.find((f) => f.docType === 'MR');
+    const mr = (await this.docs.successorsOf(ctx, [prId], 'reordered_as')).find((f) => f.docType === 'MR');
     return mr ? { id: mr.id, number: mr.label, status: mr.status } : null;
   }
 
