@@ -617,6 +617,12 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         paperTypeObj: typeof respData.paperType === "object" && respData.paperType !== null ? respData.paperType : null,
         paperTypeLabel: respData.paperType?.name || "",
         poDate: (respData.poDate || respData.orderReceivedId?.poDate) ? respData.poDate || respData.orderReceivedId?.poDate : (respData.date || ""),
+        etc: respData.etc || respData.orderReceivedId?.etc || "",
+        batches: Array.isArray(respData.batches) && respData.batches.length > 0
+          ? respData.batches
+          : (Array.isArray(respData.orderReceivedId?.batches) ? respData.orderReceivedId.batches : []),
+        isBatchRequired: respData.isBatchRequired || respData.orderReceivedId?.isBatchRequired || "",
+        batchCreationMode: respData.batchCreationMode || respData.orderReceivedId?.batchCreationMode || "auto",
         extraNotes: respData.extraNotes || respData.orderReceivedId?.extraNotes || "",
         rate: formatRate(
           (respData.rate !== undefined && respData.rate !== null && respData.rate !== "")
@@ -1036,7 +1042,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
           : `${dimensions.length}x${dimensions.width}`;
       }
 
-      return {
+      // The read-only fields are taken out below (the team's change returned before doing it)
+      const payload = {
         ...data,
         sizeInMm: finalSizeInMm,
         // Normalize coating arrays and pantone ink codes to plain string IDs
@@ -1066,6 +1073,14 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         gsm: data.gsm ? Number(data.gsm) : null,
         totalQuantity: data.totalQuantity ? Number(data.totalQuantity) : null,
       };
+
+      // STRICTLY READ-ONLY: Never send batches, etc, or batch metadata in save payload
+      delete payload.batches;
+      delete payload.etc;
+      delete payload.isBatchRequired;
+      delete payload.batchCreationMode;
+
+      return payload;
     },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
@@ -1193,7 +1208,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       </Helmet>
       <FormLayout>
         <SectionLayout>
-          <Grid templateColumns="repeat(15, 1fr)" gap={2} w="100%">
+          <Grid templateColumns={{ base: "repeat(1, 1fr)", sm: "repeat(2, 1fr)", md: "repeat(4, 1fr)", lg: "repeat(16, 1fr)" }} gap={2} w="100%">
             {/* ---- Date ---- */}
             <GridItem colSpan={2}>
               <FormControl>
@@ -1276,7 +1291,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
             </GridItem>
 
             {/* ---- Client Name ---- */}
-            <GridItem colSpan={4}>
+            <GridItem colSpan={3}>
               <FormControl>
                 <CustomFormLabel>Client Name</CustomFormLabel>
                 <CustomInput
@@ -1292,6 +1307,31 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                     height: "1.5rem",
                     fontSize: "0.75rem",
                     backgroundColor: "#E2E8F0",
+                  }}
+                />
+              </FormControl>
+            </GridItem>
+
+            {/* ---- Category ---- */}
+            <GridItem colSpan={2}>
+              <FormControl>
+                <CustomFormLabel>Category</CustomFormLabel>
+                <input
+                  type="text"
+                  value={
+                    selectedCategory?.name || salesOrderBooking.categoryLabel || ""
+                  }
+                  readOnly
+                  style={{
+                    width: "100%",
+                    padding: "0 8px",
+                    borderRadius: "8px",
+                    border: "1px solid #CBD5E0",
+                    backgroundColor: "#E2E8F0",
+                    color: "black",
+                    cursor: "not-allowed",
+                    height: "1.5rem",
+                    fontSize: "0.75rem",
                   }}
                 />
               </FormControl>
@@ -1384,31 +1424,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
               </FormControl>
             </GridItem>
 
-            {/* ---- Category ---- */}
-            <GridItem colSpan={2}>
-              <FormControl>
-                <CustomFormLabel>Category</CustomFormLabel>
-                <input
-                  type="text"
-                  value={
-                    selectedCategory?.name || salesOrderBooking.categoryLabel || ""
-                  }
-                  readOnly
-                  style={{
-                    width: "100%",
-                    padding: "0 8px",
-                    borderRadius: "8px",
-                    border: "1px solid #CBD5E0",
-                    backgroundColor: "#E2E8F0",
-                    color: "black",
-                    cursor: "not-allowed",
-                    height: "1.5rem",
-                    fontSize: "0.75rem",
-                  }}
-                />
-              </FormControl>
-            </GridItem>
-
             {/* ---- Delivery At ---- */}
             <GridItem colSpan={2}>
               <FormControl>
@@ -1433,7 +1448,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
             </GridItem>
 
             {/* ---- Deliver At Address ---- */}
-            <GridItem colSpan={3}>
+            <GridItem colSpan={4}>
               <FormControl>
                 <CustomFormLabel>Address</CustomFormLabel>
                 <input
@@ -1449,6 +1464,25 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                     cursor: "not-allowed",
                     fontSize: "0.75rem",
                     height: "1.5rem",
+                  }}
+                />
+              </FormControl>
+            </GridItem>
+
+            {/* ---- ETC (Days) ---- */}
+            <GridItem colSpan={2}>
+              <FormControl>
+                <CustomFormLabel>ETC (Days)</CustomFormLabel>
+                <CustomInput
+                  value={salesOrderBooking.etc || salesOrderBooking.orderReceivedId?.etc || "-"}
+                  readOnly={true}
+                  isReadOnly={true}
+                  style={{
+                    height: "1.5rem",
+                    fontSize: "0.75rem",
+                    backgroundColor: "#E2E8F0",
+                    color: "black",
+                    cursor: "not-allowed",
                   }}
                 />
               </FormControl>
@@ -1490,6 +1524,145 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
             </GridItem>
           </Grid>
         </SectionLayout>
+
+        {/* ---- Batches Section (Read-Only) ---- */}
+        {(() => {
+          const batchesList = Array.isArray(salesOrderBooking.batches) && salesOrderBooking.batches.length > 0
+            ? salesOrderBooking.batches
+            : (Array.isArray(salesOrderBooking.orderReceivedId?.batches) ? salesOrderBooking.orderReceivedId.batches : []);
+          const isBatchReq = salesOrderBooking.isBatchRequired === "true" || salesOrderBooking.isBatchRequired === true || salesOrderBooking.orderReceivedId?.isBatchRequired === "true" || batchesList.length > 0;
+
+          if (!isBatchReq || batchesList.length === 0) return null;
+
+          const formatMonthYearSafe = (val) => {
+            if (!val) return "";
+            if (typeof val === "string" && /^\d{2}\/\d{4}$/.test(val.trim())) return val.trim();
+            const d = new Date(val);
+            if (isNaN(d.getTime())) return String(val);
+            const mm = String(d.getMonth() + 1).padStart(2, "0");
+            const yyyy = d.getFullYear();
+            return `${mm}/${yyyy}`;
+          };
+
+          return (
+            <Box mt={3} mb={3} w="100%">
+              <Flex align="center" justify="flex-start" mt={1} mb={2}>
+                <Text
+                  fontSize="11px"
+                  fontWeight="bold"
+                  color="blue.600"
+                  bg="blue.50"
+                  px={2}
+                  py={0.5}
+                  borderRadius="md"
+                  border="1px solid"
+                  borderColor="blue.200"
+                >
+                  {(salesOrderBooking.batchCreationMode || salesOrderBooking.orderReceivedId?.batchCreationMode) === "manual"
+                    ? "Manual Batch"
+                    : "Auto Batch"}
+                </Text>
+              </Flex>
+
+              <Box
+                className="erp-scrollbar"
+                maxH="180px"
+                overflowY="auto"
+                overflowX="hidden"
+                w="100%"
+                pr="4px"
+                sx={{
+                  scrollbarWidth: "thin !important",
+                  scrollbarColor: "#718096 #EDF2F7 !important",
+                  "&::-webkit-scrollbar": {
+                    display: "block !important",
+                    width: "8px !important",
+                  },
+                  "&::-webkit-scrollbar-track": {
+                    background: "#EDF2F7 !important",
+                    borderRadius: "4px !important",
+                  },
+                  "&::-webkit-scrollbar-thumb": {
+                    background: "#718096 !important",
+                    borderRadius: "4px !important",
+                  },
+                  "&::-webkit-scrollbar-thumb:hover": {
+                    background: "#4A5568 !important",
+                  },
+                }}
+              >
+                <Table size="sm" borderRadius="md" w="100%" border="1px solid #CBD5E0">
+                  <Thead position="sticky" top={0} zIndex={1} bg="#F7FAFC">
+                    <Tr bg="#F7FAFC">
+                      <Th border="1px solid #4C585B" bg="#F7FAFC">Batch No</Th>
+                      <Th border="1px solid #4C585B" bg="#F7FAFC">Qty</Th>
+                      <Th border="1px solid #4C585B" bg="#F7FAFC">Mfg Date</Th>
+                      <Th border="1px solid #4C585B" bg="#F7FAFC">Exp Date</Th>
+                    </Tr>
+                  </Thead>
+                  <Tbody>
+                    {batchesList.map((batch, index) => (
+                      <Tr key={batch._id || index}>
+                        <Td border="1px solid #4C585B">
+                          <CustomInput
+                            value={batch.batchName || ""}
+                            readOnly={true}
+                            isReadOnly={true}
+                            style={{
+                              height: "1.5rem",
+                              fontSize: "0.75rem",
+                              backgroundColor: "#f9f9f9",
+                              cursor: "not-allowed",
+                            }}
+                          />
+                        </Td>
+                        <Td border="1px solid #4C585B">
+                          <CustomInput
+                            value={batch.qty !== undefined && batch.qty !== null ? batch.qty : ""}
+                            readOnly={true}
+                            isReadOnly={true}
+                            style={{
+                              height: "1.5rem",
+                              fontSize: "0.75rem",
+                              backgroundColor: "#f9f9f9",
+                              cursor: "not-allowed",
+                            }}
+                          />
+                        </Td>
+                        <Td border="1px solid #4C585B">
+                          <CustomInput
+                            value={formatMonthYearSafe(batch.mfgDate)}
+                            readOnly={true}
+                            isReadOnly={true}
+                            style={{
+                              height: "1.5rem",
+                              fontSize: "0.75rem",
+                              backgroundColor: "#f9f9f9",
+                              cursor: "not-allowed",
+                            }}
+                          />
+                        </Td>
+                        <Td border="1px solid #4C585B">
+                          <CustomInput
+                            value={formatMonthYearSafe(batch.expDate)}
+                            readOnly={true}
+                            isReadOnly={true}
+                            style={{
+                              height: "1.5rem",
+                              fontSize: "0.75rem",
+                              backgroundColor: "#f9f9f9",
+                              cursor: "not-allowed",
+                            }}
+                          />
+                        </Td>
+                      </Tr>
+                    ))}
+                  </Tbody>
+                </Table>
+              </Box>
+            </Box>
+          );
+        })()}
 
 
         {selectedCategory && (
