@@ -119,7 +119,7 @@ const qcStatusOf = (accepted: number, rejected: number) => (rejected <= 0 ? 'pas
 const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
   const f = factorOf(l);
   const pl = x.po.lines.find((p) => p.id === l.poLineId);
-  const fpo = pl && pl.quantity > 0 ? pl.quantityStock / pl.quantity : f;
+  const fpo = pl ? pl.factor : f;
   const accepted = l.qc ? round6(l.qc.accepted / f) : l.quantity;
   const rejected = l.qc ? round6(l.qc.rejected / f) : 0;
   // What one unit really cost: the PO line's taxable value per unit (after discounts), as the current app's rate

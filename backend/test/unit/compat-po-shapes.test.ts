@@ -5,7 +5,7 @@ import { changedLines, oldPoActivity, oldPoLine, oldPoMessage, oldPoStats, oldPo
 
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`;
 const line = (over: Partial<PlatformPoLine> = {}): PlatformPoLine => ({
-  id: U(1), lineNo: 1, itemId: U(2), itemName: 'Art Card 300', stockUom: 'Sheets', mrLineId: U(3), rfqLineId: U(4), quantity: 2, uom: 'Ream', quantityStock: 1000, rate: 4750,
+  id: U(1), lineNo: 1, itemId: U(2), itemName: 'Art Card 300', stockUom: 'Sheets', mrLineId: U(3), rfqLineId: U(4), quantity: 2, uom: 'Ream', quantityStock: 1000, factor: 500, rate: 4750,
   rateLocked: true, discountPercent: 0, gstPercent: 12, taxableAmount: 9500, gstAmount: 1140, amount: 10640, receivedStock: 500, closedShortStock: 0, status: 'partially_received', ...over,
 });
 

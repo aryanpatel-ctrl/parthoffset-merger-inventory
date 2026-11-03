@@ -58,8 +58,8 @@ export const handlers = (kit) => {
       values (${b.poId}, ${ctx.tenantId}, ${b.companyId}, ${b.plantId}, ${b.supplierId}, 'manual', 'net_30', false, 1000, 90, 90, 0, 1180)`);
     b.poLineId = randomUUID();
     await ctx.tx.execute(sql`
-      insert into po_lines (id, tenant_id, po_id, line_no, item_id, quantity, uom, quantity_stock, rate, gst_percent, taxable_amount, gst_amount, amount)
-      values (${b.poLineId}, ${ctx.tenantId}, ${b.poId}, 1, ${b.itemId}, 100, 'Kg', 100, 10, 18, 1000, 180, 1180)`);
+      insert into po_lines (id, tenant_id, po_id, line_no, item_id, quantity, uom, quantity_stock, factor, rate, gst_percent, taxable_amount, gst_amount, amount)
+      values (${b.poLineId}, ${ctx.tenantId}, ${b.poId}, 1, ${b.itemId}, 100, 'Kg', 100, 1, 10, 18, 1000, 180, 1180)`);
     if (model === 'MaterialIssue') {
       b.mrId = randomUUID();
       await register(ctx, b, { id: b.mrId, docType: 'MR', number: `LSMR-${b.poId.slice(0, 6)}`, status: 'approved' });

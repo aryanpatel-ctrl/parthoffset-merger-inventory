@@ -561,6 +561,13 @@
       "when": 1793633330000,
       "tag": "0079_operation_standards",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1793635993482,
+      "tag": "0080_po_line_factor",
+      "breakpoints": true
     }
   ]
 }

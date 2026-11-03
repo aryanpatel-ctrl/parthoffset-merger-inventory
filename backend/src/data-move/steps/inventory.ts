@@ -440,7 +440,7 @@ const poStep: Step = {
         const lineId = m.id('purchaseorders.items', key);
         lineRows.push({
           id: lineId, tenantId: m.tenantId, poId: id, lineNo: i + 1, itemId: item.id, mrLineId: line.mrItemId ? m.id('materialrequisitions.items', line.mrItemId) : null, rfqLineId: line.rfqItemId ? m.id('vendorrfqs.items', line.rfqItemId) : null,
-          quantity: qtyIn(line.quantity), uom: q.uom, quantityStock: dec(q.stock, 3), rate: dec(num(line.rate), 4), rateLocked: !!po.sourceQuote, discountPercent: dec(num(line.discountPercent), 2), gstPercent: dec(num(line.gstPercent), 2),
+          quantity: qtyIn(line.quantity), uom: q.uom, quantityStock: dec(q.stock, 3), factor: dec(q.factor > 0 ? q.factor : 1, 6), rate: dec(num(line.rate), 4), rateLocked: !!po.sourceQuote, discountPercent: dec(num(line.discountPercent), 2), gstPercent: dec(num(line.gstPercent), 2),
           taxableAmount: dec(num(line.taxableAmount), 2), gstAmount: dec(num(line.cgstAmount) + num(line.sgstAmount) + num(line.igstAmount), 2), amount: dec(num(line.amount), 2),
           receivedStock: dec(received, 3), closedShortStock: dec(closedShort, 3), status: lineStatus,
         });

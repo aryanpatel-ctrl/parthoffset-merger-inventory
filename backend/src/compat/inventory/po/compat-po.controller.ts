@@ -105,7 +105,7 @@ export class CompatPoController {
       const l = r.l;
       const line: PlatformPoLine = {
         id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName: r.itemName, stockUom: r.stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
-        quantityStock: Number(l.quantityStock), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
+        quantityStock: Number(l.quantityStock), factor: Number(l.factor), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
         taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock), status: l.status,
       };
       out.set(l.poId, [...(out.get(l.poId) ?? []), oldPoLine(line, { itemType: r.itemType, code: r.code, hsnCode: r.hsnCode }, r.isInterState)]);

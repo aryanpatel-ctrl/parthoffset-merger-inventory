@@ -142,7 +142,8 @@ export class GrnService {
       if (pl.status === 'cancelled') throw new DomainError(`${at}: line ${pl.lineNo} of ${po.number} is cancelled`, 409);
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`${at}: the quantity received must be more than 0`, 422);
       const decimals = UNITS[pl.stockUom].decimals;
-      const receivedStock = roundTo(await this.items.toStockUnits(ctx, pl.itemId, l.quantity, pl.uom), decimals);
+      // In the PO line's own conversion (SAP: the PO item's), not the item's as it may be now
+      const receivedStock = roundTo(l.quantity * pl.factor, decimals);
       if (receivedStock <= 0) throw new DomainError(`${at}: ${l.quantity} ${pl.uom} is less than one ${pl.stockUom}`, 422);
       const other = claimed.get(pl.id);
       const open = openWithTolerance(pl, other?.quantity ?? 0, over);

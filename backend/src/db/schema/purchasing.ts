@@ -382,6 +382,9 @@ export const poLines = pgTable('po_lines', {
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   uom: text('uom').notNull(),
   quantityStock: numeric('quantity_stock', { precision: 18, scale: 3 }).notNull(),
+  // Stock units per unit ordered, as the item had it when the line was made (SAP: the PO item's own conversion): its
+  // receipts convert with it, so a later change of the item's units (paper's Kg follows its GSM) never changes it
+  factor: numeric('factor', { precision: 18, scale: 6 }).notNull(),
   rate: numeric('rate', { precision: 18, scale: 4 }).notNull(),
   rateLocked: boolean('rate_locked').notNull().default(false),
   discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
@@ -398,6 +401,7 @@ export const poLines = pgTable('po_lines', {
 }, (t) => [
   unique('po_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('po_lines_no').on(t.poId, t.lineNo),
+  check('po_lines_factor', sql`${t.factor} > 0`),
   index('po_lines_mr_line').on(t.tenantId, t.mrLineId),
   foreignKey({ name: 'po_lines_po_fk', columns: [t.tenantId, t.poId], foreignColumns: [purchaseOrders.tenantId, purchaseOrders.id] }).onDelete('cascade'),
   foreignKey({ name: 'po_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),

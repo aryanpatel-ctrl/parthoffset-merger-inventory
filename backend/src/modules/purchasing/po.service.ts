@@ -133,9 +133,11 @@ export class PoService {
     deliveryDate?: string | null;
   }) {
     const lines = [];
+    const factors: number[] = [];
     for (const l of input.lines) {
       const perUnit = await this.items.toStockUnits(ctx, l.itemId, 1, l.uom);
       lines.push({ ...l, quantity: roundTo(l.quantityStock / perUnit, 3) });
+      factors.push(perUnit);
     }
     const money = calculateDocument({ items: lines, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
     const id = randomUUID();
@@ -146,7 +148,7 @@ export class PoService {
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
-      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      quantityStock: String(m.quantityStock), factor: String(factors[i]), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
     return id;
@@ -164,6 +166,7 @@ export class PoService {
     lines: { itemId: string; mrLineId: string; rfqLineId: string; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number }[];
   }) {
     const money = calculateDocument({ items: input.lines, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
+    const factors = await this.factorsOf(ctx, input.lines);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, from: { id: input.quoteDocId, relation: 'ordered_as' } });
     await ctx.tx.insert(purchaseOrders).values({
@@ -173,7 +176,7 @@ export class PoService {
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: m.rfqLineId, quantity: String(m.quantity), uom: m.uom,
-      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      quantityStock: String(m.quantityStock), factor: String(factors[i]), rate: String(m.rate), rateLocked: true, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
     return id;
@@ -191,6 +194,7 @@ export class PoService {
     source?: { kind: 'last_purchase' | 'supplier_master'; ref: string | null } | null;
   }) {
     const money = calculateDocument({ items: input.lines.map((l) => ({ ...l, rfqLineId: null })), discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
+    const factors = await this.factorsOf(ctx, input.lines);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: PO, companyId: input.companyId, plantId: input.plantId, ...(input.mrId ? { from: { id: input.mrId, relation: 'ordered_as' } } : {}) });
     await ctx.tx.insert(purchaseOrders).values({
@@ -199,7 +203,7 @@ export class PoService {
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: null, quantity: String(m.quantity), uom: m.uom,
-      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: false, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      quantityStock: String(m.quantityStock), factor: String(factors[i]), rate: String(m.rate), rateLocked: false, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
     return id;
@@ -227,11 +231,16 @@ export class PoService {
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId ?? null, rfqLineId: m.rfqLineId ?? null, quantity: String(m.quantity), uom: m.uom,
-      quantityStock: String(m.quantityStock), rate: String(m.rate), rateLocked: !!(m as { rateLocked?: boolean }).rateLocked, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
+      quantityStock: String(m.quantityStock), factor: String(po.lines[i].factor), rate: String(m.rate), rateLocked: !!(m as { rateLocked?: boolean }).rateLocked, discountPercent: String(m.discountPercent), gstPercent: String(m.gstPercent),
       taxableAmount: String(m.taxableAmount), gstAmount: String(m.gstAmount), amount: String(m.amount),
     })));
     await this.audit.record(ctx, { docType: PO, docId: id, action: 'update', changes: [{ field: 'amended from', from: null, to: po.number ?? po.label }], reason: `Amended from ${po.number ?? po.label}` });
     return id;
+  }
+
+  /** Each line's stock units per unit ordered, as its item has it now: kept on the line (po_lines.factor) */
+  private factorsOf(ctx: Ctx, lines: { itemId: string; uom: string }[]): Promise<number[]> {
+    return Promise.all(lines.map((l) => this.items.toStockUnits(ctx, l.itemId, 1, l.uom)));
   }
 
   private moneyColumns(m: ReturnType<typeof calculateDocument>) {
@@ -277,7 +286,7 @@ export class PoService {
       const original = po.lines.find((l) => l.id === line.id) as (typeof po.lines)[number];
       // A line from a quote never orders more than it was made with; a direct line may (the buyer's own)
       if (!BUYER_PRICED_SOURCES.includes(po.source) && roundTo(change.quantity - original.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: can't order more than ${original.quantity} ${line.uom} (what it was made with)`, 422);
-      const perUnit = await this.items.toStockUnits(ctx, line.itemId, 1, line.uom);
+      const perUnit = line.factor;
       const quantityStock = roundTo(change.quantity * perUnit, UNITS[line.stockUom].decimals);
       const floor = roundTo(original.receivedStock + original.closedShortStock, 3);
       if (quantityStock < floor - 1e-9) throw new DomainError(`Line ${line.lineNo}: ${roundTo(floor / perUnit, 3)} ${line.uom} are received or closed short: the quantity can't go below that`, 422);
@@ -524,7 +533,7 @@ export class PoService {
       if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is chosen twice`, 422);
       seen.add(line.id);
       if (!(typeof c.quantity === 'number' && Number.isFinite(c.quantity) && c.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to close must be more than 0`, 422);
-      const perUnit = line.quantity > 0 ? line.quantityStock / line.quantity : 1;
+      const perUnit = line.factor;
       const dueStock = Math.max(0, line.quantityStock - line.receivedStock - line.closedShortStock);
       const closableStock = Math.max(0, dueStock - (open.get(line.id) ?? 0));
       const asked = roundTo(c.quantity * perUnit, 3);
@@ -673,7 +682,7 @@ export class PoService {
       supplierSnapshot: h.supplierSnapshot as Record<string, unknown> | null, companySnapshot: h.companySnapshot as Record<string, unknown> | null, sentAt: h.sentAt, sentVia: h.sentVia,
       lines: lines.map(({ l, itemName, stockUom }) => ({
         id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
-        quantityStock: Number(l.quantityStock), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
+        quantityStock: Number(l.quantityStock), factor: Number(l.factor), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
         taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock), status: l.status,
       })),
     };

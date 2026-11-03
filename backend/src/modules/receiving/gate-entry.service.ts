@@ -96,7 +96,7 @@ export class GateEntryService {
       if (quantity > 1e7) throw new DomainError('A challan quantity cannot be more than 10,000,000; check the quantity', 422);
       if (pl) {
         // What is open on the PO line in its own unit (the whole line when nothing is open: an extra delivery)
-        const factor = pl.quantity > 0 ? pl.quantityStock / pl.quantity : 1;
+        const factor = pl.factor;
         const openStock = Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) || pl.quantityStock;
         const open = Math.round((openStock / factor) * 1000) / 1000;
         if (quantity > CHALLAN_CAP_FACTOR * open + 1e-9) {

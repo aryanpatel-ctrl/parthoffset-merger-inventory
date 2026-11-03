@@ -12,6 +12,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { SettingsService } from '../src/core/settings/settings.service';
+import { ItemsService } from '../src/modules/masters/items.service';
 import { GrnInput, GrnService, QcInput } from '../src/modules/receiving/grn.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { GST_INPUT_CREDIT, PoService, VALUE_INCLUDES_CHARGES } from '../src/modules/purchasing/po.service';
@@ -95,6 +96,18 @@ describe('GRN', () => {
     // The draft is edited (quantities checked again, its own claim left out)
     const edited = await s.inT(async (ctx) => grns().update(ctx, first.id, { lines: [{ poLineId: line.id, quantity: 6 }], vehicleNo: 'MH04XY9876' }, await s.who('sunil')), 'sunil');
     expect(edited).toMatchObject({ vehicleNo: 'MH04XY9876', lines: [{ quantity: 6, receivedStock: 3000, batch: first.number, varianceReason: null }] });
+  });
+
+  test('the PO line\'s own conversion: the item\'s Ream changed after the PO was made, the delivery still counts 500 Sheets a Ream (SAP: the PO item\'s conversion)', async () => {
+    const { po: p } = await s.sentPo('mumbai');
+    const line = p.lines[0];
+    expect(line).toMatchObject({ quantity: 6, uom: 'Ream', quantityStock: 3000, factor: 500 });
+    // The paper's Ream changed on the item (a new factor) while the PO is open
+    await s.inT(async (ctx) => app.get(ItemsService).update(ctx, s.t.paper, { purchaseUoms: [{ uom: 'Ream', factor: 400 }, { uom: 'Kg', factor: 5 }] }), 'sunil');
+    // All 6 Ream delivered: 3000 Sheets, the whole line (not 2400 with 600 left open)
+    const grn = await create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 6 }] });
+    expect(grn.lines[0]).toMatchObject({ quantity: 6, uom: 'Ream', receivedStock: 3000 });
+    expect((await s.inT((ctx) => pos().get(ctx, p.id), 'sunil')).lines[0].factor).toBe(500);
   });
 
   test('sent to QC: into quality inspection at the store, valued at the PO line\'s landed cost per stock unit (discount in, its share of the freight in, GST out); the MR still sees it on order', async () => {

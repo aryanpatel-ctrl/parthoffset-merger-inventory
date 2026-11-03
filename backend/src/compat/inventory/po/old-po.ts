@@ -39,7 +39,7 @@ export const poLabelOf = (number: string | null | undefined) => number || 'Draft
 
 export interface PlatformPoLine {
   id: string; lineNo: number; itemId: string; itemName: string; stockUom: string; mrLineId: string | null; rfqLineId: string | null; quantity: number; uom: string;
-  quantityStock: number; rate: number; rateLocked: boolean; discountPercent: number; gstPercent: number; taxableAmount: number; gstAmount: number; amount: number;
+  quantityStock: number; factor: number; rate: number; rateLocked: boolean; discountPercent: number; gstPercent: number; taxableAmount: number; gstAmount: number; amount: number;
   receivedStock: number; closedShortStock: number; status: string;
 }
 
@@ -47,7 +47,7 @@ export interface LineItem { itemType: string; code: string; hsnCode?: string | n
 
 /** A PO line as the current app's items[]: quantities in the line's unit; received / closed short too */
 export const oldPoLine = (l: PlatformPoLine, item: LineItem | undefined, isInterState: boolean) => {
-  const factor = l.quantity > 0 ? l.quantityStock / l.quantity : 1;
+  const factor = l.factor;
   const inLineUnit = (stock: number) => (factor > 0 ? round(stock / factor) : 0);
   const receivedQty = inLineUnit(l.receivedStock);
   const shortClosedQty = inLineUnit(l.closedShortStock);
