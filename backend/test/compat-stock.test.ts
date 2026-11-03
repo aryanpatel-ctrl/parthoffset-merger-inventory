@@ -14,6 +14,7 @@ import { legacyId } from '../src/compat/compat-ids';
 import { lotIdOf } from '../src/compat/inventory/stock/lot-id';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { BatchQualityService } from '../src/modules/stock/batch-quality.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { RolesService } from '../src/modules/users/roles.service';
 import { UsersService } from '../src/modules/users/users.service';
@@ -126,6 +127,48 @@ describe('Stock Balance and the item page', () => {
     expect(page.movements).toEqual([expect.objectContaining({ movementType: 'opening', quantity: 12, value: 30, lotBalanceAfter: 12, referenceType: 'Opening', bin: 'Main Store', batchNumber: 'PT1', by: 'E2E Admin', isCancelled: false })]);
     expect((await admin().get('/inventory/stock/items/other/~Pack%20tape')).body.data.item.itemName).toBe('Pack tape');
     expect((await admin().get('/inventory/stock/items/other/~Nothing')).body).toMatchObject({ status: false, message: 'No stock has ever been recorded for this item.' });
+  });
+});
+
+describe('a batch retested or its expiry extended from the item page (the owner\'s list 2026-10-26)', () => {
+  test('the batch named as the page knows it (item, bin, batch): extended, failed and blocked, released by a pass; refusals in words', async () => {
+    const inDays = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const glue = await asAdmin(async (ctx, who) => {
+      const item = await app.get(ItemsService).create(ctx, { itemType: 'other', name: 'Batch glue', stockUom: 'Kg' });
+      await app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: item.id, storageLocationId: s.org.storeId, batch: 'G-1', quantity: 20, rate: 90, expiryDate: inDays(10) }] }, { actor: who });
+      // 3 Kg held back for another reason before any retest: a retest that passes must not release them
+      await app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'transfer', itemId: item.id, storageLocationId: s.org.storeId, batch: 'G-1', quantity: 3, toStockType: 'blocked' }] }, { actor: who });
+      return item.id;
+    });
+    const lot = { itemType: 'other', ref: L(glue), location: L(s.org.storeId), batch: 'G-1' };
+    const lotsOnPage = async () => ((await admin().get(`/inventory/stock/items/other/${L(glue)}`)).body.data.lots as { batchNumber: string; quantity: number; state: string; expiryDate: string }[])
+      .filter((l) => l.batchNumber === 'G-1').sort((a, b) => b.quantity - a.quantity);
+    const lotOnPage = async () => (await lotsOnPage())[0];
+    // Extended: a later date, its reason and the QC result
+    const ext = await admin().post('/inventory/stock/batch/extend-expiry', { ...lot, newExpiryDate: inDays(40), reason: 'supplier confirmed the shelf life', qcResult: 'viscosity 18 s, within 16-20 s' });
+    expect([ext.status, ext.body.message]).toEqual([200, 'Expiry extended']);
+    expect((await lotOnPage()).expiryDate).toBe(inDays(40));
+    // Failed: the batch is blocked, its stock no longer usable; an extension then refused in words
+    expect((await admin().post('/inventory/stock/batch/retest', { ...lot, result: 'fail', notes: 'skinned over' })).status).toBe(200);
+    expect((await lotOnPage()).state).not.toBe('usable');
+    const refused = await admin().post('/inventory/stock/batch/extend-expiry', { ...lot, newExpiryDate: inDays(60), reason: 'try again later', qcResult: 'ok' });
+    expect(refused.body).toMatchObject({ status: false, message: 'Batch G-1 failed its retest: only a retest that passes releases it' });
+    // Passed: usable again with its new date; the 17 Kg the failed retest blocked are usable stock again, the 3 Kg held
+    // back for another reason stay blocked
+    expect((await admin().post('/inventory/stock/batch/retest', { ...lot, result: 'pass', newExpiryDate: inDays(30), notes: 'stirred, viscosity back in limits' })).status).toBe(200);
+    expect((await lotsOnPage()).map((l) => [l.quantity, l.state, l.expiryDate])).toEqual([[17, 'usable', inDays(30)], [3, 'quarantine', inDays(30)]]);
+    const batch = await asAdmin(async (ctx) => {
+      const [b] = await ctx.tx.select().from(schema.stockBatches).where(eq(schema.stockBatches.batch, 'G-1'));
+      return app.get(BatchQualityService).get(ctx, b.id);
+    });
+    expect(batch.inspections.map((i) => [i.kind, i.result, i.statusAfter, !!i.materialDocId])).toEqual([['extension', 'pass', 'usable', false], ['retest', 'fail', 'blocked', true], ['retest', 'pass', 'usable', true]]);
+    // A second pass releases nothing more: the 3 Kg were never the retest's
+    expect((await admin().post('/inventory/stock/batch/retest', { ...lot, result: 'pass', newExpiryDate: inDays(35) })).status).toBe(200);
+    expect((await lotsOnPage()).map((l) => [l.quantity, l.state])).toEqual([[17, 'usable'], [3, 'quarantine']]);
+    expect((await admin().get('/inventory/stock/reconcile')).body.data.mismatches).toEqual([]);
+    // A lot without a batch, an unknown bin
+    expect((await admin().post('/inventory/stock/batch/retest', { ...lot, batch: '' })).body.message).toBe('This lot has no batch: only a batch is retested or has its expiry extended');
+    expect((await admin().post('/inventory/stock/batch/retest', { ...lot, location: 'ffffffffffffffffffffffff' })).body.message).toBe('Bin not found');
   });
 });
 

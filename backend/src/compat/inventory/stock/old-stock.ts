@@ -142,6 +142,7 @@ export const oldItemLot = (l: ViewLot) => ({
   quantity: l.quantity, reserved: l.reserved, free: l.available, rate: l.rate, value: round2(l.value),
   receivedOn: iso(l.firstIn), lastIn: iso(l.lastIn), lastOut: iso(l.lastOut), expiryDate: l.expiryDate, retestDate: null,
   minLevel: l.minStock || 0, maxLevel: 0, state: l.state === 'in_qc' ? 'quarantine' : l.state, unit: l.uom, stockType: l.stockType,
+  batchStatus: l.batchStatus ?? null,
 });
 
 /** The documents behind a projected figure ({ docId, number, qty } → the current app's { _id, number, qty }) */

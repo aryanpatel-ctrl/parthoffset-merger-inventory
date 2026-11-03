@@ -6,6 +6,7 @@ import { qk, getErrorMessage, useDocMutation } from "../../../api/query";
 import { inventoryStockService, reorderService } from "../../../api/services/inventoryModule.service";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import ReorderRuleDialog from "../components/reorder/ReorderRuleDialog";
+import BatchQcDialog from "../components/BatchQcDialog";
 import { breakdownRows, docLabel, useProjectedStock } from "../components/reorder/projectedQuery";
 import { usePermission } from "../../../hooks/usePermission";
 import { DocPage, FieldSection, ItemsGrid, formatDate, formatDateTime, formatMoney, formatNumber, formatQty, formatRate } from "../../../shared/doc";
@@ -145,6 +146,10 @@ export default function StockItemPage() {
   const { hasPermission } = usePermission();
   const { labelOf } = useInventoryEnums();
   const highlightLot = searchParams.get("lot");
+  const { showSuccess } = useCustomToast();
+  // A lot's batch retested or its expiry extended (BatchQcDialog)
+  const [batchQc, setBatchQc] = useState(null);
+  const { run: saveBatchQc, isPending: savingBatchQc } = useDocMutation((mode, body) => (mode === "retest" ? inventoryStockService.retestBatch(body) : inventoryStockService.extendBatchExpiry(body)), { invalidate: "stock" });
 
   const query = useQuery({
     queryKey: qk.inventory.stock.extra("item", itemType, ref),
@@ -170,6 +175,10 @@ export default function StockItemPage() {
   const q = (v) => formatQty(v || 0, unit) || `0 ${unit}`;
   const status = STATUS[item.status] || STATUS.in_stock;
   const canAdjust = hasPermission("stockAdjustment_create");
+  // A batch's retest or expiry extension by QC (grn_qc): a batch blocked by a failed retest (any of its lots), or a
+  // usable lot of a batch with an expiry date; a lot set aside for another reason (rejected at QC, held in quarantine) is not
+  const canQc = hasPermission("grn_qc");
+  const qcable = (l) => canQc && !!l.batchNumber && (l.batchStatus === "blocked" || (!!l.expiryDate && l.stockType === "unrestricted"));
   const incomingCount = comingIn.purchaseOrders.length + comingIn.grns.length + comingIn.rfqs.length;
   const pendingOnPos = comingIn.purchaseOrders.reduce((t, p) => t + p.pending, 0);
   const inQc = comingIn.grns.reduce((t, g) => t + g.received, 0);
@@ -213,8 +222,14 @@ export default function StockItemPage() {
     { key: "expiry", label: "Expiry", render: (l) => (l.expiryDate ? formatDate(l.expiryDate) : <Muted>—</Muted>) },
     { key: "state", label: "State", render: (l) => <Pill {...(LOT_STATE[l.state] || LOT_STATE.usable)} /> },
     {
-      key: "actions", label: "", align: "right", hidden: !canAdjust,
-      render: (l) => <Button size="xs" variant="ghost" onClick={() => navigate(`/admin/inventory/stock-adjustment/new?stockId=${l._id}`)}>Adjust</Button>,
+      key: "actions", label: "", align: "right", hidden: !canAdjust && !canQc,
+      render: (l) => (
+        <HStack spacing={1} justify="flex-end">
+          {qcable(l) && <Button size="xs" variant="ghost" onClick={() => setBatchQc({ lot: l, mode: "retest" })}>Retest</Button>}
+          {qcable(l) && l.batchStatus !== "blocked" && <Button size="xs" variant="ghost" onClick={() => setBatchQc({ lot: l, mode: "extend" })}>Extend expiry</Button>}
+          {canAdjust && <Button size="xs" variant="ghost" onClick={() => navigate(`/admin/inventory/stock-adjustment/new?stockId=${l._id}`)}>Adjust</Button>}
+        </HStack>
+      ),
     },
   ];
   const shownLots = lots.filter((l) => l.quantity !== 0 || l._id === highlightLot);
@@ -364,7 +379,17 @@ export default function StockItemPage() {
     lots.length > 0 && { key: "first", text: "First received", at: lots.reduce((d, l) => (!d || new Date(l.receivedOn) < new Date(d) ? l.receivedOn : d), null) },
   ].filter(Boolean);
 
+  const confirmBatchQc = async (body) => {
+    const { lot, mode } = batchQc;
+    await saveBatchQc(mode, { itemType, ref: safeDecode(ref), location: lot.location?._id, batch: lot.batchNumber, ...body });
+    showSuccess("Saved", mode === "retest" ? `Batch ${lot.batchNumber} retested` : `Expiry of batch ${lot.batchNumber} extended`);
+    setBatchQc(null);
+    await query.refetch();
+  };
+
   return (
+    <>
+    <BatchQcDialog lot={batchQc?.lot} mode={batchQc?.mode} isOpen={!!batchQc} onClose={() => setBatchQc(null)} onConfirm={confirmBatchQc} isLoading={savingBatchQc} />
     <DocPage
       title={item.itemName}
       subtitle={[item.itemCode, labelOf("itemTypes", item.itemType === "chemical" ? "ink" : item.itemType), unit].filter(Boolean).join(" · ")}
@@ -374,6 +399,7 @@ export default function StockItemPage() {
       tabs={tabs}
       meta={meta}
     />
+    </>
   );
 }
 

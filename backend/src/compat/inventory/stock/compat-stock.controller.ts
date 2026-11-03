@@ -1,6 +1,8 @@
-import { Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { asc, eq, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../../core/authz/authz';
+import type { Ctx } from '../../../db/db.service';
+import { BatchQualityService } from '../../../modules/stock/batch-quality.service';
 import { isManufacturingPlace } from '../../../core/org/location-kinds';
 import { OrgService } from '../../../core/org/org.service';
 import { DbService } from '../../../db/db.service';
@@ -14,7 +16,7 @@ import { pushTo } from '../../../common/collections';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { LEGACY_ID, platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
-import { defaultOrg, itemByName, L, optionalIdIn, people, person, read } from '../shared';
+import { defaultOrg, idIn, itemByName, L, optionalIdIn, people, person, read, run } from '../shared';
 import { lotIdOf } from './lot-id';
 import {
   matches, oldItemLot, oldItemRow, oldLocation, oldMovementType, oldStockRow, pageOfRows, REFERENCE_TYPE, round2, round3, ViewLot,
@@ -42,7 +44,47 @@ export class CompatStockController {
     private readonly reports: StockReportsService,
     private readonly returns: PurchaseReturnService,
     private readonly projected: ProjectedStockService,
+    private readonly batchQuality: BatchQualityService,
   ) {}
+
+  /**
+   * The batch of a lot as the item page names it (the owner's list 2026-10-26: "Retest / Extend expiry with a QC
+   * result"; the backend had it, no screen did): its item (master id, or "~" + name, as the page's address), the lot's
+   * bin (its plant) and its batch
+   */
+  private async batchOf(ctx: Ctx, b: { itemType?: string; ref?: string; location?: string; batch?: string }) {
+    let raw = String(b?.ref ?? '');
+    try { raw = decodeURIComponent(raw); } catch { /* a name with % in it */ }
+    const itemId = LEGACY_ID.test(raw) || /^[0-9a-f-]{36}$/i.test(raw)
+      ? await platformId(ctx.tx, items, raw, 'Item not found')
+      : (await itemByName(ctx, String(b?.itemType ?? ''), raw.replace(/^~/, '').replace(/\s+/g, ' ').trim()))?.id;
+    if (!itemId) throw new CompatError(404, 'Item not found');
+    const locationId = await idIn(ctx.tx, storageLocations, b?.location, 'Bin not found');
+    const [loc] = await ctx.tx.select({ plantId: storageLocations.plantId }).from(storageLocations).where(eq(storageLocations.id, locationId)).limit(1);
+    const batch = String(b?.batch ?? '').trim();
+    if (!batch) throw new CompatError(400, 'This lot has no batch: only a batch is retested or has its expiry extended');
+    return { plantId: loc.plantId, itemId, batch };
+  }
+
+  /** A batch retested by QC: pass (a new expiry date; a batch a failed retest blocked is released) or fail (blocked) */
+  @Post('batch/retest')
+  @HttpCode(200)
+  @RequirePermission('grn_qc')
+  async retest(@Auth() who: Principal, @Body() b: { itemType?: string; ref?: string; location?: string; batch?: string; result?: string; newExpiryDate?: string | null; inspectedOn?: string | null; notes?: string | null }) {
+    return oldOk('Batch retested', await run(this.db, who, async (ctx) => this.batchQuality.retest(ctx, who, {
+      ...(await this.batchOf(ctx, b)), result: b?.result, newExpiryDate: b?.newExpiryDate ?? null, inspectedOn: b?.inspectedOn ?? null, notes: b?.notes ?? null,
+    })));
+  }
+
+  /** A batch's expiry extended by QC, with the reason and the QC result */
+  @Post('batch/extend-expiry')
+  @HttpCode(200)
+  @RequirePermission('grn_qc')
+  async extendExpiry(@Auth() who: Principal, @Body() b: { itemType?: string; ref?: string; location?: string; batch?: string; newExpiryDate?: string | null; reason?: string | null; qcResult?: string | null; inspectedOn?: string | null }) {
+    return oldOk('Expiry extended', await run(this.db, who, async (ctx) => this.batchQuality.extendExpiry(ctx, who, {
+      ...(await this.batchOf(ctx, b)), newExpiryDate: b?.newExpiryDate ?? null, reason: b?.reason ?? null, qcResult: b?.qcResult ?? null, inspectedOn: b?.inspectedOn ?? null,
+    })));
+  }
 
   /** Stock rows: ?search (item name, code, batch), itemType, zero=hide, location (a bin), page, limit (default 10) */
   @Get()

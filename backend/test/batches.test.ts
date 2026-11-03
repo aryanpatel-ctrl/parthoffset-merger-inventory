@@ -167,15 +167,17 @@ describe('retest and extend expiry', () => {
     expect(await refusal(s.inT(async (ctx) => quality().extendExpiry(ctx, await s.who('qadir'), { plantId: s.t.ahd, itemId: s.t.ink, batch: 'C-1', newExpiryDate: inDays(120), reason: 'tested again', qcResult: 'ok' }), 'qadir')))
       .toBe('Batch C-1 failed its retest: only a retest that passes releases it');
 
-    // A retest that passes releases it; the blocked stock may then be moved back to usable stock
-    await retest({ batch: 'C-1', result: 'pass', newExpiryDate: inDays(60), notes: 'filtered, in spec again' });
-    await release();
+    // A retest that passes releases it and moves what the failed retest blocked back to usable stock (SAP: the usage
+    // decision posts the stock); the MR holds its 6 again
+    const repassed = await retest({ batch: 'C-1', result: 'pass', newExpiryDate: inDays(60), notes: 'filtered, in spec again' });
+    expect(repassed.materialDocument?.movements.map((m) => [m.movementType, m.stockType, m.quantity])).toEqual([['transfer', 'blocked', -10], ['transfer', 'unrestricted', 10]]);
+    expect(repassed.batch.lots).toEqual([expect.objectContaining({ stockType: 'unrestricted', quantity: 10 })]);
     expect(await allocation()).toMatchObject({ onHand: 10, reserved: new Map([[mr.lines[0].id, 6]]) });
     const history = await s.inT(async (ctx) => quality().get(ctx, (await batchOf(s.t.ink, 'C-1')).id as string));
     expect(history.inspections.map((i) => [i.kind, i.result, i.expiryBefore, i.expiryAfter, i.statusBefore, i.statusAfter, !!i.materialDocId])).toEqual([
       ['retest', 'pass', inDays(-1), inDays(90), 'usable', 'usable', false],
       ['retest', 'fail', inDays(90), inDays(90), 'usable', 'blocked', true],
-      ['retest', 'pass', inDays(90), inDays(60), 'blocked', 'usable', false],
+      ['retest', 'pass', inDays(90), inDays(60), 'blocked', 'usable', true],
     ]);
     expect(history.changes.map((c) => c.reason)).toEqual(['Line 1: received with its expiry date', `Retest passed on ${inDays(0)}: viscosity and shade in spec`, `Retest failed on ${inDays(0)}: skin formed on the ink`, `Retest passed on ${inDays(0)}: filtered, in spec again`]);
     // The record of the retests can't be changed or deleted by the app
@@ -220,8 +222,9 @@ describe('retest and extend expiry', () => {
       if (issued.status === 'rejected') expect((issued.reason as Error).message).toMatch(/failed its retest: it is blocked|Not enough stock/);
       expect(unrestricted).toBe(0);
       expect(blocked + (await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0].issuedQty).toBe(10);
+      // The pass puts back exactly what the fail blocked
       await retest({ batch: 'C-1', result: 'pass', newExpiryDate: inDays(30), notes: 'retested, in spec' });
-      await post({ lines: [{ movementType: 'transfer', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', stockType: 'blocked', quantity: blocked, toStockType: 'unrestricted' }] });
+      expect((await lots()).filter((l) => l[2] === 'blocked').reduce((t, l) => t + (l[3] as number), 0)).toBe(0);
     }
     expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
   });

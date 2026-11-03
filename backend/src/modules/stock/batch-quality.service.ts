@@ -9,6 +9,7 @@ import { ItemsService } from '../masters/items.service';
 import { BatchRecord, BatchService } from './batch.service';
 import { BatchStatus, checkExtension, checkRetest, ExtensionInput, isExpired, RetestInput } from './domain/batch-rules';
 import { localToday } from '../../common/local-dates';
+import { ReturnHoldHooks } from './return-hold-hooks';
 import { StockLedgerService } from './stock-ledger.service';
 
 const QC = 'grn_qc';
@@ -32,6 +33,7 @@ export class BatchQualityService {
     private readonly ledger: StockLedgerService,
     private readonly items: ItemsService,
     private readonly audit: AuditService,
+    private readonly returns: ReturnHoldHooks,
   ) {}
 
   /** The batch named, locked (two QC decisions on one batch wait for each other), with its plant's company and today there */
@@ -55,8 +57,10 @@ export class BatchQualityService {
   }
 
   /**
-   * A retest's result: pass → the new expiry date (and the batch usable again); fail → the batch blocked and its
-   * usable stock (its own and that of the batches made from it) moved to blocked stock now, MRs that held it short
+   * A retest's result: pass → the new expiry date, the batch usable again and what failed retests since its last pass
+   * moved to blocked stock back to usable stock, as far as it is still there and no open purchase return holds it (SAP:
+   * the usage decision posts the inspection lot to unrestricted); fail → the batch blocked and its usable stock (its own
+   * and that of the batches made from it) moved to blocked stock now, MRs that held it short
    */
   async retest(ctx: Ctx, actor: Principal, input: BatchRef & RetestInput) {
     const { plant, item, rec, today } = await this.locked(ctx, input);
@@ -66,6 +70,33 @@ export class BatchQualityService {
     const why = `Retest ${r.result === 'pass' ? 'passed' : 'failed'} on ${r.inspectedOn}${r.notes ? `: ${r.notes}` : ''}`;
     await this.batches.change(ctx, rec, to, why);
     let materialDocument = null;
+    if (r.result === 'pass' && rec.state.status === 'blocked') {
+      const blocked = await ctx.tx.execute<{ storage_location_id: string; plant_id: string; batch: string; quantity: string; now: string | null }>(sql`
+        with since as (select coalesce(max(seq), 0) as seq from batch_inspections where batch_id = ${rec.id} and kind = 'retest' and result = 'pass'),
+        by_retest as (
+          select m.storage_location_id, m.plant_id, m.batch, sum(m.quantity) as quantity from stock_movements m
+          join batch_inspections i on i.material_doc_id = m.material_doc_id
+          where i.batch_id = ${rec.id} and i.kind = 'retest' and i.result = 'fail' and i.seq > (select seq from since)
+            and m.item_id = ${item.id} and m.stock_type = 'blocked' and m.special_stock = '' and m.quantity > 0
+          group by m.storage_location_id, m.plant_id, m.batch)
+        select r.storage_location_id, r.plant_id, r.batch, r.quantity, b.quantity as now from by_retest r
+        left join stock_balances b on b.company_id = ${plant.companyId} and b.item_id = ${item.id} and b.storage_location_id = r.storage_location_id
+          and b.batch = r.batch and b.stock_type = 'blocked' and b.special_stock = ''
+        order by r.plant_id, r.storage_location_id, r.batch`);
+      const lines = [];
+      for (const l of blocked.rows) {
+        const held = await this.returns.heldIn(ctx, { itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch });
+        const quantity = Math.min(Number(l.quantity), Number(l.now ?? 0) - held.quantity);
+        if (quantity > 0) lines.push({ plantId: l.plant_id, line: { movementType: 'transfer', itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch, stockType: 'blocked', quantity, toStockType: 'unrestricted' } });
+      }
+      for (const plantId of new Set(lines.map((l) => l.plantId))) assertCan(actor, QC, { companyId: plant.companyId, plantId }, `release the stock of batch ${rec.batch} at every plant that has it`);
+      if (lines.length) {
+        materialDocument = await this.ledger.post(ctx, {
+          reason: `Batch ${rec.batch} of ${item.name} passed its retest on ${r.inspectedOn}${r.notes ? `: ${r.notes}` : ''}`,
+          lines: lines.map((l) => l.line),
+        });
+      }
+    }
     if (r.result === 'fail') {
       const lots = await ctx.tx.execute<{ storage_location_id: string; plant_id: string; batch: string; quantity: string }>(sql`
         select b.storage_location_id, b.plant_id, b.batch, b.quantity from stock_balances b

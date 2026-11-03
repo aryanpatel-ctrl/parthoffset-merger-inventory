@@ -57,6 +57,9 @@ export const inventoryLocationService = {
  * @property {Function} updateLevels - Update reorder/safety levels
  */
 export const inventoryStockService = {
+  // A batch's retest or expiry extension by QC (the item page's lot: { itemType, ref, location, batch, ... })
+  retestBatch: async (data) => apiClient.post('/inventory/stock/batch/retest', data),
+  extendBatchExpiry: async (data) => apiClient.post('/inventory/stock/batch/extend-expiry', data),
   // Goods held in quarantine, with age and source (#48); ledger-vs-balance integrity (#67)
   getQuarantine: async (options) => apiClient.get('/inventory/stock/quarantine', options),
   getIntegrity: async (options) => apiClient.get('/inventory/stock/integrity', options),

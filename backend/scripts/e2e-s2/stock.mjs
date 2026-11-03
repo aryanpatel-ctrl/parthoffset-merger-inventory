@@ -47,19 +47,19 @@ export const handlers = (kit) => {
   /** The prefix of the approval rule the adjustment threshold becomes (one at a time: the one before is switched off) */
   const ADJ_RULE = 'No approval up to ';
 
-  const opening = (ctx, who, { itemId, storageLocationId, quantity, rate, unit, batchNumber }) => ledger().post(ctx, {
-    lines: [{ movementType: 'opening', itemId, storageLocationId, batch: String(batchNumber || ''), quantity: Number(quantity), rate: Number(rate), uom: unit }],
+  const opening = (ctx, who, { itemId, storageLocationId, quantity, rate, unit, batchNumber, expiryDate }) => ledger().post(ctx, {
+    lines: [{ movementType: 'opening', itemId, storageLocationId, batch: String(batchNumber || ''), quantity: Number(quantity), rate: Number(rate), uom: unit, ...(expiryDate ? { expiryDate } : {}) }],
     reason: 'Opening stock for the browser tests',
   }, { actor: who });
 
   let bins = 0;
   return {
-    'POST /seed-stock': async ({ itemName, quantity, rate, unit = 'Kg', batchNumber = 'E2E1', itemType = 'other' } = {}) => kit.asAdmin(async (ctx, who) => {
+    'POST /seed-stock': async ({ itemName, quantity, rate, unit = 'Kg', batchNumber = 'E2E1', itemType = 'other', expiryDate } = {}) => kit.asAdmin(async (ctx, who) => {
       const storageLocationId = await kit.platformId(ctx.tx, schema.storageLocations, kit.session().bin.id, 'No bin');
       const found = await itemByName(ctx, itemType, String(itemName));
       const itemId = found ? found.id : (await itemsSvc().create(ctx, { itemType, name: String(itemName).trim(), stockUom: unit })).id;
-      await opening(ctx, who, { itemId, storageLocationId, quantity, rate, unit, batchNumber });
-      return { id: lotIdOf({ storageLocationId, itemId, batch: String(batchNumber || ''), stockType: 'unrestricted' }) };
+      await opening(ctx, who, { itemId, storageLocationId, quantity, rate, unit, batchNumber, expiryDate });
+      return { id: lotIdOf({ storageLocationId, itemId, batch: String(batchNumber || ''), stockType: 'unrestricted' }), item: kit.legacyId(itemId) };
     }),
     'POST /seed-item-stock': async ({ item, quantity, rate, unit = 'Sheets', batchNumber = 'OPEN1' } = {}) => kit.asAdmin(async (ctx, who) => {
       const storageLocationId = await kit.platformId(ctx.tx, schema.storageLocations, kit.session().bin.id, 'No bin');
