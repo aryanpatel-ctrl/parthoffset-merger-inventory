@@ -161,13 +161,14 @@ describe('clients: the GST state and the place of supply (owner decision 2026-10
 });
 
 describe('products', () => {
-  test('GSM is a whole number from 1 to 999; a rate has at most 2 decimals', () => {
+  test('GSM is a whole number from 1 to 999; a rate has at most 4 decimals (owner 2026-11-03: ₹0.185 a piece)', () => {
     expect(checkGsm('300')).toBe(300);
     expect(() => checkGsm(1000)).toThrow(/1 to 999/);
     expect(() => checkGsm(250.5)).toThrow(/whole number/);
     expect(() => checkGsm(null)).toThrow('A product needs its GSM');
     expect([checkRate(12.5), checkRate('0.07'), checkRate(null), checkRate(10.07)]).toEqual([12.5, 0.07, null, 10.07]);
-    expect(() => checkRate(1.234)).toThrow('Rate has at most 2 decimals (1.234)');
+    expect([checkRate(0.185), checkRate('1.2345')]).toEqual([0.185, 1.2345]);
+    expect(() => checkRate(1.23456)).toThrow('Rate has at most 4 decimals (1.23456)');
     expect(() => checkRate(-1)).toThrow(/0 or more/);
   });
 

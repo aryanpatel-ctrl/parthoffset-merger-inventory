@@ -135,7 +135,9 @@ export const inventoryChecks: Check[] = [
         if (!r) { c.diff(what, 'present', 'missing'); return; }
         const ordered = c.src.all('purchaseorders').filter((p) => !cancelledPos.has(String(p._id))).flatMap((p) => p.items ?? []).filter((x: Doc) => String(x.mrItemId) === String(l._id)).reduce((t: number, x: Doc) => t + num(x.quantity) * f(x), 0);
         if (!close(ordered, num(r.ordered))) c.diff(`${what}: ordered on POs (stock units)`, ordered, num(r.ordered));
-        const approved = l.review?.decision === 'rejected' ? 0 : l.review?.approvedQty !== undefined && l.review?.approvedQty !== null ? num(l.review.approvedQty) * f(l) : num(l.quantity) * f(l);
+        // A line rejected on its own, or of an MR rejected as a whole (older MRs, no line review): nothing to buy
+        const approved = l.review?.decision === 'rejected' || (mr.mrStatus === 'rejected' && !l.review?.decision) ? 0
+          : l.review?.approvedQty !== undefined && l.review?.approvedQty !== null ? num(l.review.approvedQty) * f(l) : num(l.quantity) * f(l);
         const toBuy = Math.max(0, approved - ordered);
         const got = r.decision === 'rejected' ? 0 : Math.max(0, (r.approved_qty === null ? num(r.quantity) : num(r.approved_qty)) - num(r.ordered));
         if (!close(toBuy, got)) c.diff(`${what}: still to order (stock units)`, toBuy, got);

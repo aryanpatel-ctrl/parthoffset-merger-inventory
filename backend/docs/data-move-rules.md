@@ -320,6 +320,50 @@ PO → GRN, GRN → purchase return, return → debit note and its re-order MR, 
   highest moved number of each period (the platform's own pattern: MR-{YYYY}-{####} …); numbers in another form never
   clash and are left alone. The master code counters continue after the highest moved code.
 
+### Round 3: the UAT data (owner and lead decisions 2026-11-03)
+
+The first move of real data (the UAT MongoDB, database 21: 27,414 records) stopped on 9,972 problems in 33 kinds,
+almost all older records the current app's own later checks would refuse. The owner's four decisions ("go ahead with
+your recommendation"), then the lead's, each one noted in the report and, for a master, in its first change document:
+
+- **Rates (owner 1).** An order's and a product's rate keep up to 4 decimals (₹0.185 a piece); the platform's rule
+  changed with them (migration 0083).
+- **One figure, the later document's (owner 2).** When an order and its SOB / ArtWork keep different figures, the
+  design number is the ArtWork's (else the SOB's), the rate, product and GSM the SOB's (the booking), the quantity the
+  order's (its Update Quantity keeps it). Another client on the SOB still stops.
+- **A product without its client (owner 3)** goes under an inactive client "Client not recorded"; one without its
+  category under an inactive "Category not recorded" (code NR).
+- **Contact data kept as typed (owner 4).** A client's or supplier's phone, email, PIN code, GSTIN (check digit),
+  billing state or a consignee GSTIN the platform's checks refuse is kept as typed and listed "to check"; a PAN other
+  than the GSTIN's takes the GSTIN's. A second active supplier of one GSTIN moves inactive (to merge).
+- **Former users (people.who).** A user the records name but the current app no longer holds becomes an inactive
+  "Former user" who can't sign in, written before the people (the history keeps who did it).
+- **Masters the documents name.** Process options the SOBs name but the masters lack (that database had no Lamination,
+  Pesting or Binding records) are added; a paper a Job Sheet / Job Card is printed on that no Paper master holds becomes
+  a paper item from the sheet's quality, GSM, size and mill (codes PAPM00001…); an MR's ink named by text becomes an ink
+  item, a paper named "Quality - N GSM - …" a paper item, one named by its quality alone the MR's Job Card's paper (an
+  MR without a card: the line not moved). A department MRs name is added only when the owner says so
+  (`--add-department Production`); otherwise rule mr.department stops as before.
+- **Old spellings of rights.** order_received_read, art_work_read, jobCardGenerate_read, sobReport_read … are read as
+  today's keys; a report's create / update / delete, and a dashboard's or audit log's, are not carried.
+- **Older values.** Emboss given as what is embossed (Brand Name, Brail): embossed, the kinds in the SOB's comment;
+  pages under 3 characters, Pantone inks without the colour ticked, foils without what is foiled: in the comment (foils
+  "Not recorded"); a paper cut of 0 is 1 and paper sheets of 0 the current app's own formula; a blank UPS or production
+  on a Job Card row its sheet row's; a blank UPS on a sheet row 1; a completed below 0 is 0; a sheet's rows of several
+  GSMs: the GSM of the rows with the most production; a GSM missing everywhere on a sheet: its orders'; an extra plate
+  without its reason "Not recorded"; a Job Sheet without its front image: none; a label's leftover handling from its
+  own shipper count; a label of more than 10,000 shippers: one label; Reams without a factor: 500 sheets a ream.
+- **Numbers and codes.** A document number given twice: the active one (else the first) keeps it, the others take -2,
+  -3 …; a number with spaces or signs: those made -; a client, product or machine without its code: one given (PARC-…,
+  the product pattern, MAC-…); a product of a name already active for that client and category: its code in its name.
+- **Links that are gone.** A Job Card row is matched to its sheet's row by the ArtWork's number (A-468) or its design
+  number; a sheet row without its ArtWork's id finds it by its SOB number. A user's deleted department, a category's
+  deleted paper type, a process step's deleted vendor or ArtWork: none (noted).
+- **Not moved, listed (SAP: what can't be migrated is listed, never half-written).** A document whose parent the
+  current app no longer holds (an orphan), a Job Sheet with no row left, a Job Card with no row left or whose sheet is
+  not moved, a product without a GSM on it or its orders, an order without a GSM or a quantity anywhere; what is made
+  from one of them follows. A dispatch line that names no SOB (nor a batch that tells it) is not moved.
+
 ## Settings at go-live
 
 - `WHATSAPP_ENABLED=true` is set on purpose on the factory's server: WhatsApp is off unless it is set

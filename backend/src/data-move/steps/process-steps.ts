@@ -43,7 +43,8 @@ const DESIGNER_DECISION: Record<string, 'approved' | 'correction_required' | 're
  */
 export const stepStatusOf = (m: Move, kind: StepKind, d: Doc, statusField: string, what: string): string | null => {
   if (d.status === 2 || d.status === 3) return 'cancelled';
-  if (d.status !== 1) { m.problems.stop('process_steps.status', `${what}: record status ${JSON.stringify(d.status)} (only 1 active, 2 deleted, 3 cancelled are known)`); return null; }
+  // No record status kept (undefined): active, as the current app's lists show it (lead decision 2026-11-03)
+  if (d.status !== 1 && d.status !== undefined && d.status !== null) { m.problems.stop('process_steps.status', `${what}: record status ${JSON.stringify(d.status)} (only 1 active, 2 deleted, 3 cancelled are known)`); return null; }
   const own = low(d[statusField]);
   const plate = low(d.plateStatus);
   const flow = PLATE_STATUS[plate];
@@ -166,8 +167,8 @@ const extraPlatesOf = (m: Move, d: Doc, what: string, notes: string[]): ExtraPla
       for (const colour of COLOURS) {
         if (!colours[colour]) continue;
         const at = `${what}: extra plate ${i + 1} (${side} ${colour.toUpperCase()})`;
-        const reason = reasonOf(e.extraPlateColorReasons?.[side]?.[colour], d);
-        if (!reason) { m.problems.stop('process_steps.extra_plates', `${at} has no reason (the platform keeps why each extra plate was made)`); continue; }
+        // No reason kept (older plates; lead decision 2026-11-03 on the UAT data): "Not recorded", noted
+        const reason = reasonOf(e.extraPlateColorReasons?.[side]?.[colour], d) ?? (notes.push(`${at}: no reason kept: "Not recorded"`), 'Not recorded');
         out.push({
           date: dayOf(m, e.entryDate, e.createdAt, d.extraPlateDate, d.updatedAt), designerId: designerOf(m, e.entryDesignerName, `${at}'s designer`, notes), side, colour,
           detail: colour === 'pantone' ? null : bounded(m, e.extraPlateDetails?.[side]?.[colour], 200, `${at}: its detail`), reason: bounded(m, reason, 500, `${at}: its reason`) ?? reason,
@@ -223,10 +224,9 @@ export const detailsOf = (m: Move, kind: StepKind, d: Doc, what: string, notes: 
       const n = Number(d.noOfExtraPlates ?? 0);
       if (n) {
         const count = countOf(m, d.noOfExtraPlates, `${what}: extra coating plates`, 1);
-        const reason = reasonOf(null, d);
-        if (!reason) m.problems.stop('process_steps.extra_plates', `${what}: ${n} extra coating plate${n === 1 ? '' : 's'} with no reason (the platform keeps why they were made)`);
+        const reason = reasonOf(null, d) ?? (notes.push(`${what}: ${n} extra coating plate${n === 1 ? '' : 's'} with no reason kept: "Not recorded"`), 'Not recorded');
         // The current app keeps no designer of the extra coating plates (only the step's): none
-        else if (count !== null) extras.push({ date: dayOf(m, d.extraPlateDate, d.updatedAt), designerId: null, count, reason: bounded(m, reason, 500, `${what}: the extra plates' reason`) ?? reason });
+        if (count !== null) extras.push({ date: dayOf(m, d.extraPlateDate, d.updatedAt), designerId: null, count, reason: bounded(m, reason, 500, `${what}: the extra plates' reason`) ?? reason });
       } else if (d.extraPlate) notes.push(`${what}: extra plate ticked with none counted: no extra plates`);
       return plates === null ? null : { kind, plates, colourCode: bounded(m, d.colorCode, 50, `${what}: colour code`), extras };
     }
@@ -346,6 +346,11 @@ export const processStepsStep: Step = {
       const s = sourceOf.get(`${d.__collection}|${d._id}`)!;
       const what = `${s.module} ${d._id} (${number})`;
       const id = m.id(s.collection, d._id);
+      // Its Job Sheet no longer in the current app, or not moved: the step is not moved (lead decision 2026-11-03)
+      if (m.orphan('jobsheetpreparations', d.jobCardNo) || m.isSkipped('jobsheetpreparations', d.jobCardNo)) {
+        m.skip(s.collection, d._id, `${what}: its Job Sheet ${refId(d.jobCardNo)} ${m.isSkipped('jobsheetpreparations', d.jobCardNo) ? 'is not moved' : 'is no longer in the current app'}`);
+        continue;
+      }
       const status = stepStatusOf(m, s.kind, d, s.statusField, what);
       const details = detailsOf(m, s.kind, d, what, notes);
       const sheetId = m.ref('jobsheetpreparations', d.jobCardNo, `${what}: its Job Sheet`);
@@ -353,7 +358,9 @@ export const processStepsStep: Step = {
       let artworkId: string | null = null; let sobId: string | null = null; let orderId: string | null = null;
       if (perArtwork) {
         // Foils and emboss are for one ArtWork, with its SOB and order (as the platform's)
-        artworkId = m.ref('artworks', d.artWorkId, `${what}: its ArtWork`);
+        // Its ArtWork no longer in the current app, or not moved: none, noted
+        if (m.orphan('artworks', d.artWorkId) || m.isSkipped('artworks', d.artWorkId)) notes.push(`${what}: its ArtWork ${refId(d.artWorkId)} is not moved: none`);
+        else artworkId = m.ref('artworks', d.artWorkId, `${what}: its ArtWork`);
         const aw = m.src.byId('artworks', d.artWorkId);
         const sob = aw && refId(aw.salesOrderBookingId) ? m.src.byId('salesorderbookings', aw.salesOrderBookingId) : undefined;
         if (sob) { sobId = m.id('salesorderbookings', sob._id); orderId = m.ref('orderreceiveds', sob.orderReceivedId, `${what}: its ArtWork's order`, false); }

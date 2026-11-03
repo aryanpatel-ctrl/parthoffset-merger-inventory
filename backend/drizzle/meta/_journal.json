@@ -582,6 +582,13 @@
       "when": 1793679363033,
       "tag": "0082_grn_counted_stock",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1793709901628,
+      "tag": "0083_rates_four_decimals",
+      "breakpoints": true
     }
   ]
 }

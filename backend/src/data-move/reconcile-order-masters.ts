@@ -126,7 +126,8 @@ export const orderMastersChecks: Check[] = [
         same(c, `${at}: category`, c.id('categories', refId(d.category)), r.category_id);
         same(c, `${at}: client`, c.id('clients', refId(d.client)), r.client_id);
         same(c, `${at}: GSM`, num(d.gsm), r.gsm);
-        same(c, `${at}: rate`, num(d.rate), num(r.rate));
+        // An empty rate is none (not 0): the platform keeps no rate for it
+        same(c, `${at}: rate`, text(d.rate) === null ? null : num(d.rate), r.rate === null ? null : num(r.rate));
         same(c, `${at}: status`, masterStatus(d), r.status);
       }
     },

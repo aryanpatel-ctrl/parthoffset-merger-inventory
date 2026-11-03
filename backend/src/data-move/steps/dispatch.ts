@@ -36,9 +36,19 @@ const whole = (m: Move, v: unknown, what: string, nullAs: number | null = null):
  * The SOB a dispatch line names by its number (rule dispatch.lines): the one not deleted with that number (case and
  * spaces aside), else the only one; none or several stop the move
  */
-export const sobOfLine = (m: Move, sobNo: unknown, what: string): Doc | null => {
+export const sobOfLine = (m: Move, sobNo: unknown, what: string, batchNo?: unknown): Doc | null => {
   const k = key(sobNo);
-  if (!k || k === '-') { m.problems.stop('dispatch.lines', `${what} names no SOB`); return null; }
+  if (!k || k === '-') {
+    // No SOB on the line but its batch (lead decision 2026-11-03 on the UAT data): the SOB of the one order holding
+    // that batch, noted
+    const batch = key(batchNo);
+    const orders = batch ? m.src.all('orderreceiveds').filter((o) => o.status !== 2 && ((o.batches ?? []) as Doc[]).some((x) => key(x.batchName) === batch)) : [];
+    const sob = orders.length === 1 ? m.src.all('salesorderbookings').find((x) => refId(x.orderReceivedId) === String(orders[0]._id) && x.status !== 2) : undefined;
+    if (sob) { m.problems.note(`${what}: no SOB named: ${sob.sobNo}, of order ${orders[0].orderNo} holding batch ${String(batchNo)}`); return sob; }
+    // Neither its SOB nor a batch that tells it: the line is not moved, noted (the dispatch keeps its other lines)
+    m.problems.note(`${what} names no SOB (and no batch tells it): line not moved`);
+    return null;
+  }
   const all = m.src.all('salesorderbookings').filter((s) => key(s.sobNo) === k);
   const live = all.filter((s) => s.status !== 2);
   const pick = live.length === 1 ? live[0] : !live.length && all.length === 1 ? all[0] : null;
@@ -99,7 +109,7 @@ export const dispatchStep: Step = {
       let lineNo = 0;
       (d.lines ?? []).forEach((l: Doc, i: number) => {
         const at = `${what} line ${i + 1} (SOB ${l.sobNo ?? ''}${text(l.batchNo) ? `, batch ${text(l.batchNo)}` : ''})`;
-        const sob = sobOfLine(m, l.sobNo, at);
+        const sob = sobOfLine(m, l.sobNo, at, l.batchNo);
         if (!sob) return;
         const order = m.src.byId('orderreceiveds', sob.orderReceivedId);
         if (!order) { m.problems.stop('reference.dangling', `${at}: SOB ${sob.sobNo} names order ${refId(sob.orderReceivedId)}, which the current app does not have`); return; }
@@ -202,11 +212,25 @@ export const shippingLabelStep: Step = {
       const what = `Shipping label ${d._id} (${d.companyName ?? ''}, ${d.productName ?? ''})`;
       if (![1, 2].includes(Number(d.status ?? 1))) { m.problems.stop('shipping_labels.status', `${what}: status ${JSON.stringify(d.status)} (1 active or 2 deleted)`); continue; }
       if (!text(d.senderCompanyName)) notes.push(`${what}: no sender saved: ${sender} (the company), as the platform's form fills it`);
+      // No leftover handling chosen (older labels, lead decision 2026-11-03 on the UAT data): read from its own shipper
+      // count (one more than the full shippers: a separate one; as many: added to the last), else separate; noted
+      let partialShipperHandling = text(d.partialShipperHandling);
+      const q = Number(piecesText(d.quantity)); const per = Number(d.nos) * Number(d.bundle);
+      if (!partialShipperHandling && q > 0 && per > 0 && q % per !== 0) {
+        partialShipperHandling = Number(d.totalBoxes) === Math.floor(q / per) ? 'add_to_last' : 'separate';
+        notes.push(`${what}: no leftover handling chosen: ${partialShipperHandling === 'add_to_last' ? 'added to the last shipper' : 'a separate shipper'} (from its ${d.totalBoxes ?? 'no'} shippers)`);
+      }
+      // More than 10,000 shippers (its NOS × Bundle typed too small): one label for the whole quantity, noted
+      let nos = d.nos; let bundle = d.bundle; let totalBoxes = d.totalBoxes;
+      if ((q > 0 && per > 0 && Math.ceil(q / per) > 10_000) || Number(d.totalBoxes) > 10_000) {
+        notes.push(`${what}: ${per > 0 ? Math.ceil(q / per) : d.totalBoxes} shippers (${d.nos ?? '-'} × ${d.bundle ?? '-'}, ${d.totalBoxes ?? '-'} boxes): moved without NOS / Bundle and boxes (one label)`);
+        nos = null; bundle = null; partialShipperHandling = null; totalBoxes = 1;
+      }
       const v = checked(m, 'shipping_labels.values', what, () => checkLabel({
         companyName: d.companyName, senderCompanyName: text(d.senderCompanyName) ?? sender, contact: d.contact, productName: d.productName, packing: d.packing,
-        quantity: piecesText(d.quantity), nos: d.nos, bundle: d.bundle, shipperDimension: d.shipperDimension, netWt: d.netWt, grossWt: d.grossWt, shippingAddress: d.shippingAddress,
+        quantity: piecesText(d.quantity), nos, bundle, shipperDimension: d.shipperDimension, netWt: d.netWt, grossWt: d.grossWt, shippingAddress: d.shippingAddress,
         deliveryAtType: d.deliveryAtType, consigneeName: d.consigneeName, consigneeAddress: d.consigneeAddress, consigneeGst: d.consigneeGst, billingAddress: d.billingAddress,
-        totalBoxes: d.totalBoxes, partialShipperHandling: d.partialShipperHandling,
+        totalBoxes, partialShipperHandling,
       }));
       const createdBy = m.user(d.createdBy, `${what}: who made it`);
       if (!v) continue;

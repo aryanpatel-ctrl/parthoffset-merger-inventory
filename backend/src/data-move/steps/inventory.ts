@@ -8,7 +8,8 @@ import {
 import { stateCodeOf } from '../../core/tax/gstin';
 import { Doc, dateOf, dec, localDay, num, optNum, round, text } from '../core';
 import { Builder, isDeleted, Move, Step } from '../context';
-import { itemOf, stockQty, unitName } from './items-suppliers';
+import { itemOf, knownItem, stockQty, unitName } from './items-suppliers';
+import { cardPaper } from './order-flow';
 import { nameKey } from './org-people';
 
 /**
@@ -79,6 +80,8 @@ const departmentOf = (m: Move, mr: Doc, what: string): string | null => {
   if (byId) return m.id('departments', byId._id);
   const found = m.src.all('departments').filter((d) => nameKey(d.name) === nameKey(t));
   if (found.length === 1) return m.id('departments', found[0]._id);
+  const added = m.addedDepartments.get(t.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim());
+  if (added) return added;
   m.problems.stop('mr.department', `${what}: its requesting department "${t}" is not a department of the current app (${found.length ? 'two have that name' : 'add it as a Department, e.g. Production for the Job Card MRs, or say which one it is'})`);
   return null;
 };
@@ -135,7 +138,16 @@ const mrStep: Step = {
       const decided = ['approved', 'rejected', 'partially_fulfilled', 'fulfilled', 'closed'].includes(String(mr.mrStatus)) || (status === 'cancelled' && !!mr.approvedAt);
       (mr.items ?? []).forEach((line: Doc, i: number) => {
         const lat = `${at} line ${i + 1} (${line.itemName})`;
-        const item = itemOf(m, line, lat);
+        // A paper line named by a text that says no GSM ("FBB") on a Job Card's MR: the card's paper (what a Job Card
+        // MR asks; lead decision 2026-11-03 on the UAT data)
+        const card = !line.item && line.itemType === 'paper' && mr.jobCard ? m.src.byId('jobcardgenerates', mr.jobCard) : undefined;
+        const sheet = card ? m.src.byId('jobsheetpreparations', card.jobCardNo) : undefined;
+        const cardItem = card && sheet && !knownItem(m, line) ? cardPaper(m, card, sheet) : null;
+        if (cardItem && typeof cardItem !== 'string') m.problems.note(`${lat}: paper "${line.itemName}" says no GSM: the Job Card's paper ${cardItem.name}`);
+        // A paper named only by its quality ("FBB") on an MR without a Job Card: no item tells it: the line is not
+        // moved, noted (lead decision 2026-11-03 on the UAT data)
+        if (!line.item && line.itemType === 'paper' && !cardItem && !knownItem(m, line)) { m.problems.note(`${lat}: paper "${line.itemName}" says no GSM and the MR has no Job Card: line not moved`); return; }
+        const item = cardItem && typeof cardItem !== 'string' ? { id: cardItem.id, stockUom: 'Sheets', type: 'paper', name: cardItem.name } : itemOf(m, line, lat);
         if (!item) return;
         const q = stockQty(m, line, num(line.quantity), lat, item);
         if (!q) return;

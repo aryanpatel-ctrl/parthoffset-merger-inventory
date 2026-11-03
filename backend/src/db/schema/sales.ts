@@ -27,7 +27,8 @@ export const ordersReceived = pgTable('orders_received', {
   categoryId: uuid('category_id').notNull(),
   paperTypeId: uuid('paper_type_id'),
   gsm: integer('gsm').notNull(),
-  rate: numeric('rate', { precision: 18, scale: 2 }),
+  // Up to 4 decimals, as the product's (owner decision 2026-11-03)
+  rate: numeric('rate', { precision: 18, scale: 4 }),
   // Pieces (cartons, labels); with batches, their sum
   quantity: integer('quantity').notNull(),
   batchRequired: boolean('batch_required').notNull().default(false),

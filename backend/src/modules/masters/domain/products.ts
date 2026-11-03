@@ -24,8 +24,9 @@ export const checkRate = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null;
   const rate = Number(value);
   if (!Number.isFinite(rate) || rate < 0) throw new DomainError(`Rate must be a number of 0 or more (${String(value)})`, 422);
-  if (Math.abs(rate * 100 - Math.round(rate * 100)) > 1e-6) throw new DomainError(`Rate has at most 2 decimals (${String(value)})`, 422);
-  return Math.round(rate * 100) / 100;
+  // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
+  if (Math.abs(rate * 10000 - Math.round(rate * 10000)) > 1e-6) throw new DomainError(`Rate has at most 4 decimals (${String(value)})`, 422);
+  return Math.round(rate * 10000) / 10000;
 };
 
 /**

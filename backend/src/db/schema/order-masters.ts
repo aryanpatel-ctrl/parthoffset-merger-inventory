@@ -140,7 +140,8 @@ export const products = pgTable('products', {
   size: text('size'),
   artwork: text('artwork'),
   // The agreed rate per piece, and the last change of it (why, from when, made where)
-  rate: numeric('rate', { precision: 18, scale: 2 }),
+  // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
+  rate: numeric('rate', { precision: 18, scale: 4 }),
   rateChangeReason: text('rate_change_reason'),
   rateEffectiveDate: date('rate_effective_date'),
   rateChangeSource: text('rate_change_source'),

@@ -1,5 +1,5 @@
 import { companies, departments, designations, plants, roles, storageLocations, tenants, userRoles, users } from '../../db/schema';
-import { Doc, text } from '../core';
+import { Doc, Plan, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
 import { ADMIN_ROLE_NAMES, mapRights, PICK_RIGHTS, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH } from '../rights';
 
@@ -86,6 +86,26 @@ export const peopleStep: Step = {
       }
     }
 
+    // The departments the owner says to add (--add-department; the owner's rule mr.department 2026-10-31: an MR naming a
+    // department the current app does not hold stops the move until the owner adds it or says which one it is): added,
+    // active, only when an MR names it and the current app does not hold it
+    const deptNames = new Set(m.src.all('departments').map((d) => String(d.name ?? '').trim().toLowerCase().replace(/\s+/g, ' ')));
+    const wanted = new Set((m.cfg.addDepartments ?? []).map((n) => n.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()));
+    const added = new Map<string, string>();
+    for (const mr of m.src.all('materialrequisitions')) {
+      const t = text(mr.requestingDepartment);
+      if (mr.department || !t || m.src.byId('departments', t)) continue;
+      const key = t.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (deptNames.has(key) || added.has(key) || !wanted.has(key)) continue;
+      added.set(key, (m.cfg.addDepartments ?? []).find((n) => n.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim() === key) ?? key);
+    }
+    for (const [key, name] of added) {
+      const id = m.id('department_added', key);
+      b.row(departments, { id, tenantId: m.tenantId, name, status: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+      m.addedDepartments.set(key, id);
+      b.note(`Department ${name}: added, as the owner said (MRs name it, the current app's departments do not hold it)`);
+    }
+
     // Roles: their rights mapped (people.rights), then the owner's rules (people.added)
     const roleList = m.src.all('roles');
     unique('Role', roleList, (r) => String(r.roleName ?? '').trim().toLowerCase());
@@ -134,8 +154,14 @@ export const peopleStep: Step = {
       const hash = String(u.password ?? '');
       if (!BCRYPT.test(hash)) { m.problems.stop('people.passwords', `${at}: the stored password is not a bcrypt hash, so it can't be carried`); continue; }
       const id = m.id('users', u._id);
-      const departmentId = u.department ? m.ref('departments', u.department, `${at}'s department`) : null;
-      const designationId = u.designation ? m.ref('designations', u.designation, `${at}'s designation`) : null;
+      // A department or designation the current app no longer has (deleted): none, noted (lead decision 2026-11-03)
+      const known = (coll: string, v: unknown, what: string) => {
+        if (!v) return null;
+        if (!m.src.byId(coll, v)) { b.note(`${at}: its ${what} ${String(v)} is no longer in the current app: none`); return null; }
+        return m.ref(coll, v, `${at}'s ${what}`);
+      };
+      const departmentId = known('departments', u.department, 'department');
+      const designationId = known('designations', u.designation, 'designation');
       b.row(users, {
         id, tenantId: m.tenantId, userName, name: text(u.name) ?? userName, email: text(u.email)?.toLowerCase() ?? null, phone: text(u.number), departmentId, designationId,
         passwordHash: hash, mustChangePassword: u.isFirstLogin === true, extraPermissions: mapRights(u.extraPermissions ?? []).rights,
@@ -157,3 +183,29 @@ export const peopleStep: Step = {
 };
 
 export { nameKey };
+
+/**
+ * The former users (Move.formerUsers): users the current app's records name but its users no longer hold, each an
+ * inactive user "Former user <last 6 of the id>" that can't sign in (no password matches its hash), so every change
+ * document still says who (rule people.who). Planned after every other step (they are found while planning) and
+ * written before the people, who may name them too
+ */
+export const formerUsersPlan = (m: Move): Plan | null => {
+  if (!m.formerUsers.size) return null;
+  const b = m.builder('former_users', 'Former users (named by records, not in the current app\'s users)');
+  for (const [oldId, named] of m.formerUsers) {
+    b.read += 1;
+    const id = m.id('users', oldId);
+    const tag = oldId.slice(-6);
+    b.row(users, {
+      id, tenantId: m.tenantId, userName: `former-${tag}`, name: `Former user ${tag}`, email: null, phone: null, departmentId: null, designationId: null,
+      // A bcrypt-shaped value no password gives: the user never signs in
+      passwordHash: `$2b$10$${'.'.repeat(22)}${oldId.padEnd(31, '.').slice(0, 31)}`, mustChangePassword: false, extraPermissions: [], revokedPermissions: [],
+      status: 0, tokenVersion: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive,
+    });
+    b.map('users', oldId, 'users', id);
+    b.note(`Former user ${tag} (${oldId}): named by ${named.length} record${named.length === 1 ? '' : 's'} (${[...new Set(named.map((w) => w.split(' ')[0]))].join(', ')})`);
+  }
+  return b.build();
+};
+

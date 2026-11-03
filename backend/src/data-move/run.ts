@@ -5,6 +5,8 @@ import { Pool } from 'pg';
 import { Doc, MoveStopped, Plan, plain, Source } from './core';
 import { Move, MoveConfig, TargetState } from './context';
 import { STEPS, SOURCE_COLLECTIONS } from './steps';
+import { formerUsersPlan } from './steps/org-people';
+import { madePapersPlan } from './steps/items-suppliers';
 import { Written, writePlans } from './writer';
 import { startPlatform } from './platform';
 
@@ -85,6 +87,18 @@ export const readTarget = async (pool: Pool, cfg: MoveConfig): Promise<{ state: 
 export const planMove = (src: Source, cfg: MoveConfig, state: TargetState, onlySteps?: string[]): { move: Move; plans: Plan[] } => {
   const move = new Move(src, cfg, state);
   const plans = STEPS.filter((s) => !onlySteps || onlySteps.includes(s.type)).map((s) => s.plan(move));
+  // The former users, found while planning, are written before the people (who may name them)
+  const former = formerUsersPlan(move);
+  if (former) {
+    const at = plans.findIndex((p) => p.type === 'people');
+    plans.splice(at < 0 ? 0 : at, 0, former);
+  }
+  // The paper items made for the Job Sheets' papers, found while planning: written right after the items
+  const papers = madePapersPlan(move);
+  if (papers) {
+    const at = plans.findIndex((p) => p.type === 'items');
+    plans.splice(at < 0 ? plans.length : at + 1, 0, papers);
+  }
   return { move, plans };
 };
 

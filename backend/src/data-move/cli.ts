@@ -9,7 +9,7 @@ import { reconcile, printReconciliation } from './reconcile';
  *
  *   npm run data-move -- --mongo-uri <uri> --mongo-db <name> --confirm-source <name> \
  *     --company-code PARTH --company-name "Parth Offset" [--company-gstin …] --plant-code MAIN --plant-name "Main Plant" \
- *     [--tenant-code parth] [--tenant-name "Parth Offset"] [--go-live 2026-11-01T00:00:00+05:30] [--apply] [--reconcile]
+ *     [--tenant-code parth] [--tenant-name "Parth Offset"] [--go-live 2026-11-01T00:00:00+05:30] [--add-department Production] [--apply] [--reconcile]
  *
  * The source is read only (MongoDB, from the command line: never from a .env file), and only when --mongo-db is the
  * same as --confirm-source. The platform database is DATABASE_URL (the app's role: row-level security applies).
@@ -40,6 +40,8 @@ const main = async () => {
     plant: { code: need('plant-code'), name: need('plant-name'), address: arg('plant-address') ?? null },
     goLive,
     timeZone: arg('time-zone') || 'Asia/Kolkata',
+    // --add-department <name> (repeated, or comma-separated): the owner's say for rule mr.department
+    addDepartments: args.flatMap((a, i) => (a === '--add-department' ? String(args[i + 1] ?? '').split(',') : [])).map((n) => n.trim()).filter(Boolean),
   };
   const mongo = { uri: need('mongo-uri'), db: need('mongo-db'), confirm: arg('confirm-source') ?? '' };
   if (!flag('reconcile-only')) {

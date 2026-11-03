@@ -137,7 +137,8 @@ export class OrdersService {
     const gsm = pick('gsm', before?.gsm ?? product.gsm) as number;
     if (!(Number.isInteger(gsm) && gsm > 0 && gsm < 1000)) throw new DomainError('The GSM is a whole number from 1 to 999', 422);
     const rate = pick('rate', before?.rate ?? product.rate) as number | null;
-    if (rate !== null && !(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && Math.round(rate * 100) === rate * 100)) throw new DomainError('The rate is 0 or more, at most 2 decimals', 422);
+    // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
+    if (rate !== null && !(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && Math.abs(rate * 10000 - Math.round(rate * 10000)) < 1e-6)) throw new DomainError('The rate is 0 or more, at most 4 decimals', 422);
 
     const batchRequired = pick('batchRequired', before?.batchRequired ?? false) === true;
     const batchMode = String(pick('batchMode', before?.batchMode ?? 'auto'));

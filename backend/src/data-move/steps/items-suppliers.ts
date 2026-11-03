@@ -2,7 +2,7 @@ import { itemReorderRules, itemUoms, items, masterCodeCounters, settings, suppli
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { paperName } from '../../modules/masters/domain/item-types';
 import { UNITS } from '../../modules/masters/domain/units';
-import { Doc, num, optNum, text } from '../core';
+import { Doc, num, optNum, Plan, text } from '../core';
 import { Move, Step } from '../context';
 
 /**
@@ -35,7 +35,7 @@ export const unitName = (v: unknown): string | null => {
 export interface ItemIndex {
   /** source key → platform item { id, stockUom, type, name } */
   byMaster: Map<string, { id: string; stockUom: string; type: string; name: string }>;
-  byFreeText: Map<string, { id: string; stockUom: string; type: string; name: string }>;
+  byFreeText: Map<string, { id: string; stockUom: string; type: string; name: string; attributes?: Record<string, unknown> }>;
   /** Units each item is bought or counted in (from its master and its documents): uom → stock units */
   uoms: Map<string, Map<string, number>>;
 }
@@ -67,9 +67,17 @@ export const itemIndex = (m: Move): ItemIndex => {
         if (!ITEM_TYPES.includes(type as (typeof ITEM_TYPES)[number])) continue;
         const k = `${type}|${key(line.itemName)}`;
         if (byName.has(k) || idx.byFreeText.has(k)) continue;
-        if (type === 'paper' || type === 'ink') continue; // stops in itemOf: paper and ink need their master
-        const stockUom = unitName(line.stockUom ?? line.unit) ?? 'Nos';
-        idx.byFreeText.set(k, { id: m.id('freeitem', k), stockUom, type, name: String(line.itemName).trim() });
+        // An ink named by text: an ink item of that name (an ink needs only its name). A paper named by text: a paper
+        // item when the text says its quality and GSM ("FBB - 350 GSM - C1S - NR"), else no item here (an MR of a Job
+        // Card takes the card's paper; otherwise it stops in itemOf). Lead decision 2026-11-03 on the UAT data
+        let attributes: Record<string, unknown> = {};
+        if (type === 'paper') {
+          const p = String(line.itemName).trim().match(/^(.+?)\s*-\s*(\d+)\s*GSM(?:\s*-\s*(.+))?$/i);
+          if (!p) continue;
+          attributes = { quality: p[1].trim(), gsm: Number(p[2]), ...(p[3] ? { mill: p[3].trim() } : {}) };
+        }
+        const stockUom = unitName(line.stockUom ?? line.unit) ?? (type === 'paper' ? 'Sheets' : type === 'ink' ? 'Kg' : 'Nos');
+        idx.byFreeText.set(k, { id: m.id('freeitem', k), stockUom, type, name: String(line.itemName).trim(), attributes });
       }
     }
   }
@@ -97,13 +105,28 @@ export const itemOf = (m: Move, line: Doc, what: string): { id: string; stockUom
   return free ?? null;
 };
 
+/** Whether a line's item is known without stopping (its master, a master of its name, or an item made for its text) */
+export const knownItem = (m: Move, line: Doc): boolean => {
+  const idx = itemIndex(m);
+  if (line.item) return true;
+  const k = `${line.itemType}|${key(line.itemName)}`;
+  for (const it of idx.byMaster.values()) if (`${it.type}|${key(it.name)}` === k) return true;
+  return idx.byFreeText.has(k);
+};
+
 /** A line's quantity in its item's stock unit, and its unit (rule items.units): the line's conversion factor */
 export const stockQty = (m: Move, line: Doc, qty: number, what: string, item: { id: string; stockUom: string }): { stock: number; uom: string; factor: number } | null => {
   const uom = unitName(line.unit ?? line.uom) ?? null;
   if (!uom) { m.problems.stop('items.units', `${what}: unit "${line.unit}" is not one the platform knows`); return null; }
   if (uom === item.stockUom) return { stock: qty, uom, factor: 1 };
   const factor = Number(line.conversionFactor);
-  if (!(factor > 0) || factor === 1) {
+  // A factor of 1 to another unit (1 Ream = 1 Sheet: the current app's form default): the current app's own count,
+  // kept and listed to check (lead decision 2026-11-03 on the UAT data: the copy shows what the current app shows)
+  if (factor === 1) {
+    m.problems.note(`${what}: 1 ${uom} = 1 ${item.stockUom} as the current app counts it: to check`);
+    return { stock: qty, uom, factor: 1 };
+  }
+  if (!(factor > 0)) {
     m.problems.stop('items.units', `${what}: ${uom} is not its stock unit ${item.stockUom}, and the line gives no conversion`);
     return null;
   }
@@ -189,7 +212,7 @@ export const itemsStep: Step = {
     }
     for (const [k, it] of idx.byFreeText) {
       b.read += 1;
-      pending.push({ row: { id: it.id, tenantId: m.tenantId, code: null, itemType: it.type, name: it.name, stockUom: it.stockUom, attributes: {}, status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive }, type: it.type, at: m.cfg.goLive, source: { collection: 'document lines', id: k } });
+      pending.push({ row: { id: it.id, tenantId: m.tenantId, code: null, itemType: it.type, name: it.name, stockUom: it.stockUom, attributes: it.attributes ?? {}, status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive }, type: it.type, at: m.cfg.goLive, source: { collection: 'document lines', id: k } });
       b.map('freeitem', k, 'items', it.id);
       b.note(`Item made for the ${it.type} "${it.name}" the current app keeps without a master (${it.stockUom})`);
     }
@@ -301,7 +324,11 @@ export const reorderLevelsStep: Step = {
  */
 export const supplierOfVendor = (m: Move, vendorId: unknown, what: string): string | null => {
   const v = m.src.byId('vendors', vendorId);
-  if (!v) { m.problems.stop('reference.dangling', `${what} names vendor ${String(vendorId)}, which the current app does not have`); return null; }
+  // A vendor the current app no longer has (deleted): none, noted (lead decision 2026-11-03 on the UAT data)
+  if (!v) { m.problems.note(`${what} names vendor ${String(vendorId)}, no longer in the current app: none`); return null; }
+  // The supplier the suppliers step made of it (itself, or the supplier of its GSTIN it was merged into)
+  const made = m.vendorSuppliers.get(String(v._id));
+  if (made) return made;
   let gstin: string | null = null;
   try { gstin = text(v.gstNo) ? normaliseGstin(String(v.gstNo)) : null; } catch { gstin = null; }
   const same = gstin ? m.src.all('suppliers').find((s) => { try { return text(s.gstNo) && normaliseGstin(String(s.gstNo)) === gstin; } catch { return false; } }) : undefined;
@@ -320,7 +347,11 @@ export const suppliersStep: Step = {
     const rows = new Map<string, Record<string, unknown>>();
     const byGstin = new Map<string, string>();
     const codes = new Map<string, string>();
+    // What each one keeps as typed, to check (owner decision 2026-11-03): by its source id
+    const toCheckOf = new Map<string, string[]>();
     const details = (d: Doc, at: string, kind: 'supplier' | 'vendor') => {
+      const toCheck: string[] = [];
+      toCheckOf.set(String(d._id), toCheck);
       const gstinText = text(d.gstNo);
       const registration = String(d.gstRegistrationType || (gstinText ? 'registered' : 'unregistered'));
       if (!['registered', 'composition', 'unregistered', 'sez', 'overseas'].includes(registration)) { m.problems.stop('suppliers.gst', `${at}: GST registration "${registration}"`); return null; }
@@ -333,20 +364,27 @@ export const suppliersStep: Step = {
           m.problems.stop('suppliers.gst', `${at}: an ${registration} ${kind} with GSTIN ${gstinText}: the platform keeps a GSTIN only for a registered one`);
           return null;
         }
-      } catch (e) { m.problems.stop('suppliers.gst', `${at}: ${(e as Error).message}`); return null; }
+      } catch (e) {
+        // A GSTIN whose check fails: kept as typed, to check (owner decision 2026-11-03)
+        if (!gstinText) { m.problems.stop('suppliers.gst', `${at}: ${(e as Error).message}`); return null; }
+        gstin = gstinText.toUpperCase().replace(/\s+/g, '');
+        toCheck.push(`GSTIN "${gstinText}" kept as typed (${(e as Error).message})`);
+      }
       let pan = text(d.pan);
-      try { pan = pan ? normalisePan(pan) : null; } catch (e) { m.problems.stop('suppliers.gst', `${at}: ${(e as Error).message}`); return null; }
-      if (gstin) {
-        if (pan && pan !== panOf(gstin)) { m.problems.stop('suppliers.gst', `${at}: PAN ${pan} is not the one in GSTIN ${gstin}`); return null; }
+      try { pan = pan ? normalisePan(pan) : null; } catch { toCheck.push(`PAN "${pan}" kept as typed (not a PAN)`); }
+      const typedGstinOk = (() => { try { return !!gstin && normaliseGstin(gstin) === gstin; } catch { return false; } })();
+      if (gstin && typedGstinOk) {
+        if (pan && pan !== panOf(gstin)) toCheck.push(`PAN "${pan}" is not the GSTIN's: the GSTIN's PAN taken`);
         pan = panOf(gstin);
       }
       const checks: [string, unknown, RegExp][] = [['email', d.email, EMAIL], ['contact email', d.concernPersonEmail, EMAIL], ['phone', d.phoneNo, PHONE], ['contact phone', d.concernPersonPhoneNo, PHONE], ['WhatsApp number', d.whatsappNumber, PHONE]];
-      for (const [field, v, re] of checks) if (text(v) && !re.test(String(v).trim())) { m.problems.stop('suppliers.details', `${at}: not a valid ${field}: ${v}`); return null; }
+      // Not a valid email, phone, WhatsApp number or PIN code: kept as typed, to check (owner decision 2026-11-03)
+      for (const [field, v, re] of checks) if (text(v) && !re.test(String(v).trim())) toCheck.push(`${field} "${v}" kept as typed (not valid)`);
       const country = placeName(d.country) ?? 'India';
       const pincode = text(d.pincode);
-      if (pincode && country === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) { m.problems.stop('suppliers.details', `${at}: not a valid PIN code: ${pincode}`); return null; }
+      if (pincode && country === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) toCheck.push(`PIN code "${pincode}" kept as typed (not 6 digits)`);
       return {
-        mailingName: text(d.mailingName), gstRegistrationType: registration, gstin, pan, stateCode: gstin ? stateCodeOf(gstin) : null, country, state: placeName(d.state), city: placeName(d.city), pincode,
+        mailingName: text(d.mailingName), gstRegistrationType: registration, gstin, pan, stateCode: gstin ? (typedGstinOk ? stateCodeOf(gstin) : (/^\d{2}/.test(gstin) ? gstin.slice(0, 2) : null)) : null, country, state: placeName(d.state), city: placeName(d.city), pincode,
         address: text(d.address) ?? text(d.officeAddress), factoryAddress: text(d.factoryAddress), phone: text(d.phoneNo), email: text(d.email)?.toLowerCase() ?? null, website: text(d.website),
         contactName: text(d.concernPersonName), contactPhone: text(d.concernPersonPhoneNo), contactEmail: text(d.concernPersonEmail)?.toLowerCase() ?? null, paymentTerms: text(d.paymentTerms),
         whatsappNumber: text(d.whatsappNumber),
@@ -361,10 +399,11 @@ export const suppliersStep: Step = {
       if (codes.has(code)) { m.problems.stop('suppliers.codes', `${at}: Supplier ID ${code} is also ${codes.get(code)}'s`); continue; }
       const det = details(s, at, 'supplier');
       if (!det) continue;
-      const active = s.status === 1 ? 1 : 0;
+      // A second active supplier of one GSTIN (the same business entered twice): moved inactive, to check (merge them)
+      let active = s.status === 1 ? 1 : 0;
       if (det.gstin && active) {
-        if (byGstin.has(det.gstin)) { m.problems.stop('suppliers.gst', `${at}: GSTIN ${det.gstin} is also active supplier ${byGstin.get(det.gstin)}'s (one active supplier per GSTIN)`); continue; }
-        byGstin.set(det.gstin, code);
+        if (byGstin.has(det.gstin)) { active = 0; toCheckOf.get(String(s._id))?.push(`the same GSTIN as active supplier ${byGstin.get(det.gstin)}: moved inactive`); }
+        else byGstin.set(det.gstin, code);
       }
       codes.set(code, String(s._id));
       const id = m.id('suppliers', s._id);
@@ -388,6 +427,7 @@ export const suppliersStep: Step = {
         (same.roles as string[]).push('tooling');
         m.src.byId('vendors', v._id);
         b.map('vendors', v._id, 'suppliers', String(same.id));
+        m.vendorSuppliers.set(String(v._id), String(same.id));
         b.note(`${at}: the same GSTIN as supplier ${same.code}: that supplier has the tooling role too`);
         continue;
       }
@@ -402,9 +442,14 @@ export const suppliersStep: Step = {
         createdBy: m.user(v.createdBy, at), createdAt: v.createdAt ?? m.cfg.goLive, updatedAt: v.updatedAt ?? v.createdAt ?? m.cfg.goLive, sourceCollection: 'vendors', sourceId: String(v._id),
       });
       b.map('vendors', v._id, 'suppliers', id);
+      m.vendorSuppliers.set(String(v._id), id);
     }
     const list = [...rows.values()];
-    for (const r of list) b.movedRecord('SUPPLIER', String(r.id), { collection: String(r.sourceCollection), id: String(r.sourceId) }, (r.createdBy as string | null) ?? null, (r.createdAt as Date) ?? null);
+    for (const r of list) {
+      const toCheck = toCheckOf.get(String(r.sourceId)) ?? [];
+      b.movedRecord('SUPPLIER', String(r.id), { collection: String(r.sourceCollection), id: String(r.sourceId) }, (r.createdBy as string | null) ?? null, (r.createdAt as Date) ?? null, toCheck.length ? `to check: ${toCheck.join('; ')}` : undefined);
+      if (toCheck.length) b.note(`Supplier ${r.code} ${r.name}: to check: ${toCheck.join('; ')}`);
+    }
     for (const r of list) { delete r.sourceCollection; delete r.sourceId; }
     b.rows(suppliers, list);
     // The current app's Supplier ID pattern (PARS0001) and its counter after the highest one (rule suppliers.codes)
@@ -417,3 +462,28 @@ export const suppliersStep: Step = {
 };
 
 export { num };
+
+/**
+ * The paper items the move made for papers no master holds (Move.madePapers, rule orderflow.paper): written after the
+ * items (they are found while the Job Sheets and Job Cards are planned), coded PAPM00001… in the order they were met so
+ * they never take a code the item master gives, stock unit Sheets, active
+ */
+export const madePapersPlan = (m: Move): Plan | null => {
+  if (!m.madePapers.size) return null;
+  const b = m.builder('made_papers', 'Paper items made for the papers Job Sheets and Job Cards name (no paper master held them)');
+  let n = 0;
+  const rows: Record<string, unknown>[] = [];
+  for (const [key, p] of m.madePapers) {
+    b.read += 1;
+    n += 1;
+    rows.push({
+      id: p.id, tenantId: m.tenantId, code: `PAPM${String(n).padStart(5, '0')}`, itemType: 'paper', name: p.name, stockUom: 'Sheets', hsnCode: null, rate: null, rateUom: null,
+      attributes: p.attributes, status: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive,
+    });
+    b.map('made_paper', key, 'items', p.id);
+  }
+  b.rows(items, rows);
+  b.note(`${rows.length} paper item${rows.length === 1 ? '' : 's'} made from the Job Sheets' and Job Cards' own words (quality, GSM, size, mill): no paper master held them; codes PAPM00001–PAPM${String(n).padStart(5, '0')}`);
+  return b.build();
+};
+

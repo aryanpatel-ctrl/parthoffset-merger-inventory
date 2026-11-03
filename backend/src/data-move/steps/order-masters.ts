@@ -9,7 +9,7 @@ import { Address, AddressInput, checkAddresses, clientStateCode, gstDetails, isI
 import { checkEmail, checkPhone } from '../../common/fields';
 import { costPerHourOf, minutesOf, mmOf, plateSizeOf, sheetSizesOf, speedOf, speedUnitOf, TOOL_KINDS, ToolKind, upsOf } from '../../modules/masters/domain/production-masters';
 import { checkGsm, checkRate, parseSize } from '../../modules/masters/domain/products';
-import { Doc, localDay, refId, text } from '../core';
+import { Doc, localDay, OBJECT_ID, refId, text } from '../core';
 import { Move, Step } from '../context';
 import { supplierOfVendor } from './items-suppliers';
 
@@ -28,7 +28,8 @@ export const PROCESS_OPTION_SOURCES: [collection: string, kind: string][] = [['c
 export const TOOL_SOURCES: [collection: string, kind: ToolKind][] = [['offsetdies', 'offset_die'], ['embossblocks', 'emboss_block'], ['foilsblocks', 'foils_block']];
 
 /** A master's status: 1 active, 0 inactive, the current app's 2 (deleted) inactive; anything else null (stops) */
-export const masterStatus = (d: Doc): 0 | 1 | null => (d.status === 1 ? 1 : d.status === 0 || d.status === 2 ? 0 : null);
+/** A master's status: 1 active; 0 inactive, 2 deleted and 3 cancelled (a list's Cancel) inactive */
+export const masterStatus = (d: Doc): 0 | 1 | null => (d.status === 1 ? 1 : d.status === 0 || d.status === 2 || d.status === 3 ? 0 : null);
 
 export const nameKey = (v: unknown): string => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -150,7 +151,31 @@ export const processOptionByName = (m: Move, kind: string, name: string): string
   const coll = PROCESS_OPTION_SOURCES.find(([, k]) => k === kind)?.[0];
   if (!coll) return null;
   const found = m.src.all(coll).filter((d) => nameKey(d.name) === nameKey(name));
-  return found.length === 1 ? m.id(coll, found[0]._id) : null;
+  if (found.length === 1) return m.id(coll, found[0]._id);
+  return found.length ? null : (m.createdOptions.get(`${kind}|${nameKey(name)}`) ?? null);
+};
+
+/**
+ * Process options the SOBs name but the current app's masters do not hold (rule orderflow.sob_process, lead decision
+ * 2026-11-03 on the UAT data: its Lamination, Pesting and Binding masters are empty while 2,700 SOBs name "Side",
+ * "Matte" …): each name becomes an active option of its kind, as SAP adds a missing check-table value in the migration.
+ * A name with a comma (several) or a lamination given as an id of nothing stays a stop
+ */
+const optionNamesOfSobs = (m: Move): Map<string, string> => {
+  const out = new Map<string, string>();
+  const want = (kind: 'lamination' | 'binding' | 'pesting', raw: unknown) => {
+    const name = String(raw ?? '').trim().replace(/\s+/g, ' ');
+    if (!name || name.toLowerCase() === 'no' || name.includes(',') || OBJECT_ID.test(name)) return;
+    const coll = PROCESS_OPTION_SOURCES.find(([, k]) => k === kind)?.[0] as string;
+    if (m.src.all(coll).some((d) => nameKey(d.name) === nameKey(name))) return;
+    if (!out.has(`${kind}|${nameKey(name)}`)) out.set(`${kind}|${nameKey(name)}`, name);
+  };
+  for (const sob of m.src.all('salesorderbookings')) {
+    for (const side of ['front', 'back']) for (const l of ((sob[`${side}Lamination`] ?? []) as unknown[])) want('lamination', typeof l === 'object' && l ? (l as Doc).name : l);
+    want('binding', sob.binding);
+    want('pesting', sob.pesting);
+  }
+  return out;
 };
 
 const statusOrStop = (m: Move, d: Doc, at: string): 0 | 1 | null => {
@@ -214,6 +239,8 @@ export const orderMastersStep: Step = {
       const st = stamp(m, c, at);
       b.row(categories, { id, tenantId: m.tenantId, code, name, sizeDimensions: categorySizeDimensions(m, c), status, ...st });
       for (const pt of allowed) {
+        // A paper type the current app no longer has (deleted): the link dropped, noted (lead decision 2026-11-03)
+        if (!m.src.byId('papertypes', pt)) { b.note(`${at}: its allowed paper type ${String(pt)} is no longer in the current app: not linked`); continue; }
         const ptId = m.ref('papertypes', pt, `${at}'s allowed paper type`);
         if (ptId) links.push({ tenantId: m.tenantId, categoryId: id, paperTypeId: ptId });
       }
@@ -254,12 +281,55 @@ export const orderMastersStep: Step = {
         counts[kind] = (counts[kind] ?? 0) + 1;
       }
     }
+    // The names the SOBs use that the masters lack: added (see optionNamesOfSobs)
+    const added: string[] = [];
+    for (const [key, name] of optionNamesOfSobs(m)) {
+      const kind = key.split('|')[0];
+      const id = m.id(`process_option_${kind}`, nameKey(name));
+      b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: false, status: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+      m.createdOptions.set(key, id);
+      added.push(`${kind} ${name}`);
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+    if (added.length) b.note(`Added because SOBs name them and the masters do not hold them: ${added.join(', ')}`);
     b.note(`${counts.paperTypes ?? 0} paper types, ${counts.categories ?? 0} categories (${links.length} allowed paper types), ${counts.orderModes ?? 0} order modes, `
       + `${counts.coating ?? 0} coatings, ${counts.lamination ?? 0} laminations, ${counts.binding ?? 0} bindings, ${counts.pesting ?? 0} pestings`);
     const deleted = ['papertypes', 'categories', 'ordermodes', ...PROCESS_OPTION_SOURCES.map(([c]) => c)].reduce((n, coll) => n + m.src.all(coll).filter((d) => d.status === 2).length, 0);
     if (deleted) b.note(`${deleted} of them deleted in the current app: moved inactive (the platform never deletes a master)`);
     return b.build();
   },
+};
+
+/**
+ * A value the platform's check refuses, kept as typed (owner decision 2026-11-03 on the UAT data: clients' and
+ * suppliers' phones, emails, PIN codes, GSTINs): listed to check, in the report and the record's change document; the
+ * screens ask for it to be put right at its next edit
+ */
+export const asTyped = <T>(check: () => T, raw: unknown, what: string, toCheck: string[]): T | string | null => {
+  try { return check(); } catch (e) {
+    const t = text(raw);
+    if (t) toCheck.push(`${what} "${t}" kept as typed (${(e as Error).message})`);
+    return t;
+  }
+};
+
+/**
+ * A party's GST details with the owner's rule: a GSTIN whose check fails kept as typed (its state from its first two
+ * digits); a PAN typed other than the GSTIN's: the GSTIN's (the typed one listed)
+ */
+export const gstAsTyped = (gst: () => ReturnType<typeof gstDetails>, gstText: string | null, panText: string | null, toCheck: string[]): ReturnType<typeof gstDetails> => {
+  try { return gst(); } catch (e) {
+    const raw = gstText?.toUpperCase().replace(/\s+/g, '') ?? null;
+    if (!raw) throw e;
+    try {
+      const gstin = normaliseGstin(raw);
+      toCheck.push(`PAN "${panText}" is not the GSTIN's: the GSTIN's PAN taken`);
+      return gstDetails({ gstRegistrationType: 'registered', gstin, pan: null });
+    } catch {
+      toCheck.push(`GSTIN "${raw}" kept as typed (${(e as Error).message})`);
+      return { gstRegistrationType: 'registered', gstin: raw, pan: /^[A-Z]{5}\d{4}[A-Z]$/.test(raw.slice(2, 12)) ? raw.slice(2, 12) : null, stateCode: /^\d{2}/.test(raw) ? raw.slice(0, 2) : null, taxId: null };
+    }
+  }
 };
 
 /** Clients and their addresses; the client code pattern PARC{####} and its counter */
@@ -275,7 +345,10 @@ export const clientsStep: Step = {
     for (const c of m.src.all('clients')) {
       b.read += 1;
       const at = `Client ${c.clientCode ?? ''} ${c.clientName ?? ''} (${c._id})`;
-      const code = checked(m, 'clients.codes', at, () => handCode(String(c.clientCode ?? ''), 'Client'));
+      const toCheck: string[] = [];
+      // No code kept: one from its record (PARC-xxxxxx), outside the PARC{####} counter
+      const code = text(c.clientCode) ? checked(m, 'clients.codes', at, () => handCode(String(c.clientCode ?? ''), 'Client')) : `PARC-${String(c._id).slice(-6).toUpperCase()}`;
+      if (!text(c.clientCode)) toCheck.push(`no code: given ${code}`);
       const name = checked(m, 'clients.details', at, () => masterName(c.clientName, 'A client'));
       const status = statusOrStop(m, c, at);
       const inputs = clientAddressInputs(m, c);
@@ -287,22 +360,28 @@ export const clientsStep: Step = {
         if (!isIndia(a.country ?? 'India')) return a;
         const gaps = (['city', 'district', 'pincode'] as const).filter((f) => !text(a[f]));
         if (gaps.length) missing.push(`address ${n + 1}: ${gaps.map((f) => (f === 'pincode' ? 'PIN code' : f)).join(', ')}`);
-        return { ...a, city: text(a.city) ?? PENDING, district: text(a.district) ?? PENDING, pincode: text(a.pincode) ?? '999999' };
+        // A PIN code that is not 6 digits: kept as typed (owner decision 2026-11-03), checked as if missing
+        const pin = text(a.pincode);
+        if (pin && !/^\d{6}$/.test(pin)) toCheck.push(`address ${n + 1}: PIN code "${pin}" kept as typed (not 6 digits)`);
+        return { ...a, city: text(a.city) ?? PENDING, district: text(a.district) ?? PENDING, pincode: pin && /^\d{6}$/.test(pin) ? pin : '999999' };
       });
       const addresses = checked(m, 'clients.addresses', at, () => checkAddresses(filled).map((a, n) => ({
         ...a, city: text(inputs[n].city) ?? null, district: text(inputs[n].district) ?? null, pincode: text(inputs[n].pincode) ?? null,
       })));
       if (missing.length) b.note(`${at}: moved without ${missing.join('; ')} (only the state is required: complete them on the platform)`);
       if (!code || !name || status === null || !addresses || !codes(code, at)) continue;
-      const gst = checked(m, 'clients.gst', at, () => clientGst(c, addresses));
+      const gst = checked(m, 'clients.gst', at, () => gstAsTyped(() => clientGst(c, addresses), text(c.gstNo), text(c.pan), toCheck));
       if (!gst) continue;
       // The GST state (place of supply): from the GSTIN, else the billing address's state (owner decision 2026-10-31)
-      const stateCode = checked(m, 'clients.state', at, () => clientStateCode(gst, addresses));
+      // A billing state the GST list doesn't know (a spelling): no state code, kept as typed, to check (owner decision 2026-11-03)
+      const stateCode = checked(m, 'clients.state', at, () => { try { return clientStateCode(gst, addresses); } catch (e) { toCheck.push(`state: ${(e as Error).message}: no GST state yet`); return null; } });
       if (stateCode === undefined) continue;
       const contact = checked(m, 'clients.details', at, () => ({
-        mailingName: optionalText(c.mailingName, 'Mailing name', 200), phone: checkPhone(c.companyNumber, 'phone'), email: checkEmail(c.email, 'email'),
+        mailingName: optionalText(c.mailingName, 'Mailing name', 200), phone: asTyped(() => checkPhone(c.companyNumber, 'phone'), c.companyNumber, 'Phone', toCheck),
+        email: asTyped(() => checkEmail(c.email, 'email'), c.email, 'Email', toCheck),
         website: optionalText(c.website, 'Website', 200), contactName: optionalText(c.concernPersonName, 'Contact name', 100),
-        contactPhone: checkPhone(c.concernPersonPhoneNo, 'contact phone'), contactEmail: checkEmail(c.concernPersonEmail, 'contact email'),
+        contactPhone: asTyped(() => checkPhone(c.concernPersonPhoneNo, 'contact phone'), c.concernPersonPhoneNo, 'Contact phone', toCheck),
+        contactEmail: asTyped(() => checkEmail(c.concernPersonEmail, 'contact email'), c.concernPersonEmail, 'Contact email', toCheck),
       }));
       if (!contact) continue;
       const id = m.id('clients', c._id);
@@ -314,7 +393,9 @@ export const clientsStep: Step = {
         b.map('clients.addresses', `${c._id}:${inputs[position].sourceKey}`, 'client_addresses', inputs[position].id);
       });
       b.map('clients', c._id, 'clients', id);
-      const notes = [deletedNote(c), c.isSameAddress === true && !text(c.factoryAddress) ? 'factory "same as office" without its own address: no factory address' : undefined].filter(Boolean).join('; ');
+      const notes = [deletedNote(c), c.isSameAddress === true && !text(c.factoryAddress) ? 'factory "same as office" without its own address: no factory address' : undefined,
+        toCheck.length ? `to check: ${toCheck.join('; ')}` : undefined].filter(Boolean).join('; ');
+      if (toCheck.length) b.note(`${at}: to check: ${toCheck.join('; ')}`);
       b.movedRecord('CLIENT', id, { collection: 'clients', id: String(c._id) }, st.createdBy, c.createdAt ?? null, notes || undefined);
       if (gst.gstRegistrationType === 'unregistered') unregistered += 1;
       if (gst.gstRegistrationType === 'overseas') { overseas += 1; b.note(`${at}: billing address abroad and no GSTIN: overseas (export)${gst.taxId ? `, tax number ${gst.taxId}` : ''}`); }
@@ -330,6 +411,22 @@ export const clientsStep: Step = {
   },
 };
 
+/** The orders of a product, newest first (indexed once per run) */
+const productOrders = new WeakMap<Move, Map<string, Doc[]>>();
+const ordersOfProduct = (m: Move, productId: string): Doc[] => {
+  let idx = productOrders.get(m);
+  if (!idx) {
+    idx = new Map();
+    for (const o of m.src.all('orderreceiveds')) {
+      const id = refId(o.product);
+      if (id) idx.set(id, [...(idx.get(id) ?? []), o]);
+    }
+    for (const list of idx.values()) list.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
+    productOrders.set(m, idx);
+  }
+  return idx.get(productId) ?? [];
+};
+
 const CHANGE_SOURCE: Record<string, string> = { 'Product Master': 'product_master', 'Sales Order Booking': 'sales_order_booking', 'Order Received': 'order_received' };
 
 /** Products (a client's printed products); the product code pattern P{#####}{CAT} and its counter */
@@ -339,43 +436,93 @@ export const productsStep: Step = {
   plan: (m: Move) => {
     const b = m.builder('products', 'Products');
     const codes = unique(m, 'products.codes', 'the product code');
-    const active = unique(m, 'products.unique', 'the name in this category for this client (an active product)');
     const moved: string[] = [];
+    // The placeholders (owner decision 2026-11-03 on the UAT data): a product without its client goes under an inactive
+    // client "Client not recorded", one without its category under an inactive category "Category not recorded" (code
+    // NR), each to be put right on the screens; written once, only when needed
+    const placeholder = { client: m.id('placeholder', 'client'), category: m.id('placeholder', 'category') };
+    const used = { client: 0, category: 0 };
+    // Written first (the products name them), when any product needs them
+    if (m.src.all('products').some((p) => !refId(p.client))) {
+      b.row(clients, { id: placeholder.client, tenantId: m.tenantId, code: 'NOT-RECORDED', name: 'Client not recorded', gstRegistrationType: 'unregistered', status: 0, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+    }
+    if (m.src.all('products').some((p) => !refId(p.category))) {
+      b.row(categories, { id: placeholder.category, tenantId: m.tenantId, code: 'NR', name: 'Category not recorded', status: 0, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+    }
+    const unnamed: { row: Record<string, unknown>; catCode: string; at: string }[] = [];
+    const activeNames = new Map<string, string>();
+    const toCheck: string[] = [];
+    const notMoved: string[] = [];
     for (const p of m.src.all('products')) {
       b.read += 1;
       const at = `Product ${p.productCode ?? ''} ${p.productName ?? ''} (${p._id})`;
-      const code = checked(m, 'products.codes', at, () => handCode(String(p.productCode ?? ''), 'Product'));
-      const name = checked(m, 'products.details', at, () => masterName(p.productName, 'A product'));
+      // No code: the next one of the product pattern, given after the others (below)
+      const code = text(p.productCode) ? checked(m, 'products.codes', at, () => handCode(String(p.productCode ?? ''), 'Product')) : null;
+      let name = checked(m, 'products.details', at, () => masterName(p.productName, 'A product'));
       const status = statusOrStop(m, p, at);
-      if (!refId(p.category)) { m.problems.stop('products.category', `${at}: no category (a product's code carries its category)`); continue; }
-      if (!refId(p.client)) { m.problems.stop('products.client', `${at}: no client (a product is a client's)`); continue; }
-      const categoryId = m.ref('categories', p.category, `${at}'s category`);
-      const clientId = m.ref('clients', p.client, `${at}'s client`);
-      const category = m.src.byId('categories', p.category);
-      const gsm = checked(m, 'products.details', at, () => checkGsm(p.gsm));
+      const categoryId = refId(p.category) ? m.ref('categories', p.category, `${at}'s category`) : (used.category += 1, placeholder.category);
+      const clientId = refId(p.client) ? m.ref('clients', p.client, `${at}'s client`) : (used.client += 1, placeholder.client);
+      const category = refId(p.category) ? m.src.byId('categories', p.category) : undefined;
+      // No GSM on the product (lead decision 2026-11-03 on the UAT data): its orders' (the latest one keeping it); a
+      // product no order uses and without its GSM is not moved (listed)
+      let gsmRaw: unknown = p.gsm;
+      if (!(Number(p.gsm) > 0)) {
+        const used = ordersOfProduct(m, String(p._id));
+        const fromOrder = used.find((o) => Number(o.gsm) > 0);
+        if (fromOrder) { gsmRaw = Number(fromOrder.gsm); toCheck.push(`${at}: no GSM: ${gsmRaw}, from ${fromOrder.orderNo}`); }
+        else if (!used.length) { notMoved.push(`${at}: no GSM and no order uses it`); m.skip('products', p._id, `${at}: no GSM and no order uses it`); continue; }
+        else { m.skip('products', p._id, `${at}: no GSM on it nor on its orders (${used.map((o) => o.orderNo).join(', ')}): give it on the product before go-live`); continue; }
+      }
+      const gsm = checked(m, 'products.details', at, () => checkGsm(gsmRaw));
       const rate = checked(m, 'products.details', at, () => checkRate(p.rate));
-      const size = category ? checked(m, 'products.details', at, () => parseSize(p.size, categorySizeDimensions(m, category))) : undefined;
+      // A size the category's measures refuse (L x B for an L x B x H category …): kept as typed, to check
+      let size: string | null | undefined;
+      try { size = parseSize(p.size, category ? categorySizeDimensions(m, category) : undefined); } catch { size = text(p.size)?.slice(0, 50) ?? null; toCheck.push(`${at}: size "${p.size}" kept as typed`); }
       let sourcesOk = true;
       const sources = ([['rate change source', p.rateChangeSource], ['GSM change source', p.gsmChangeSource]] as const).map(([field, v]) => {
         if (v === null || v === undefined || v === '') return null;
         if (!CHANGE_SOURCE[String(v)]) { m.problems.stop('products.details', `${at}: ${field} "${v}" is not Product Master, Sales Order Booking or Order Received`); sourcesOk = false; return null; }
         return CHANGE_SOURCE[String(v)];
       });
-      if (!code || !name || status === null || !categoryId || !clientId || gsm === undefined || rate === undefined || size === undefined || !sourcesOk) continue;
-      if (!codes(code, at)) continue;
-      if (status === 1 && !active(`${nameKey(name)}|${categoryId}|${clientId}`, at)) continue;
+      if ((text(p.productCode) && !code) || !name || status === null || !categoryId || !clientId || gsm === undefined || rate === undefined || size === undefined || !sourcesOk) continue;
+      if (code && !codes(code, at)) continue;
+      // Two active products of one name for one client and category: the later one keeps its code in its name
+      if (status === 1) {
+        const key = `${nameKey(name)}|${categoryId}|${clientId}`;
+        const other = activeNames.get(key);
+        if (other) { toCheck.push(`${at}: the same name as ${other}: named "${name} (${code ?? 'new code'})"`); name = `${name} (${code ?? p._id})`; }
+        activeNames.set(`${nameKey(name)}|${categoryId}|${clientId}`, at);
+      }
       const id = m.id('products', p._id);
       const st = stamp(m, p, at);
-      b.row(products, {
+      const row = {
         id, tenantId: m.tenantId, code, name, categoryId, clientId, gsm, size, artwork: text(p.artWork), rate: rate === null ? null : String(rate),
         rateChangeReason: text(p.rateChangeReason), rateEffectiveDate: localDay(p.rateEffectiveDate, m.cfg.timeZone), rateChangeSource: sources[0], rateChangeRef: text(p.rateChangeRef),
         gsmChangeReason: text(p.gsmChangeReason), gsmEffectiveDate: localDay(p.gsmEffectiveDate, m.cfg.timeZone), gsmChangeSource: sources[1], gsmChangeRef: text(p.gsmChangeRef),
         status, ...st,
-      });
+      };
+      if (!code) { unnamed.push({ row, catCode: category ? (categoryCodeOf(category) ?? 'NR') : 'NR', at }); b.map('products', p._id, 'products', id); continue; }
+      b.row(products, row);
       b.map('products', p._id, 'products', id);
       b.movedRecord('PRODUCT', id, { collection: 'products', id: String(p._id) }, st.createdBy, p.createdAt ?? null, deletedNote(p));
       moved.push(code);
     }
+    if (used.client) toCheck.push(`${used.client} product${used.client === 1 ? '' : 's'} without a client: under "Client not recorded" (inactive)`);
+    if (used.category) toCheck.push(`${used.category} product${used.category === 1 ? '' : 's'} without a category: under "Category not recorded" (inactive)`);
+    // Products without a code: the next numbers of the pattern P{#####}{CAT}
+    let next = Math.max(0, ...moved.map((c) => Number(c.match(/^PO?(\d{5})/)?.[1] ?? 0))) + 1;
+    for (const u of unnamed) {
+      let code = `P${String(next).padStart(5, '0')}${u.catCode}`;
+      while (!codes(code, u.at)) { next += 1; code = `P${String(next).padStart(5, '0')}${u.catCode}`; }
+      next += 1;
+      u.row.code = code;
+      b.row(products, u.row);
+      b.movedRecord('PRODUCT', String(u.row.id), { collection: 'products', id: String(u.row.id) }, (u.row.createdBy as string | null) ?? null, (u.row.createdAt as Date) ?? null);
+      moved.push(code);
+      toCheck.push(`${u.at}: no code: given ${code}`);
+    }
+    if (toCheck.length) b.note(`Products to check (${toCheck.length}): ${toCheck.join('; ')}`);
+    if (notMoved.length) b.note(`Products not moved (${notMoved.length}): ${notMoved.join('; ')}`);
     b.row(settings, { id: m.id('setting', 'code_pattern.product'), tenantId: m.tenantId, key: 'code_pattern.product', value: PRODUCT_CODE_PATTERN });
     // The counter after the highest number, P00007BO and the legacy PO00007 alike (as the current app counts them)
     const max = Math.max(0, ...moved.map((c) => Number(c.match(/^PO?(\d{5})/)?.[1] ?? 0)));
@@ -466,10 +613,14 @@ export const productionMastersStep: Step = {
     for (const x of m.src.all('machines')) {
       b.read += 1;
       const at = `Machine ${x.machineIdentifier ?? ''} ${x.machineName ?? ''} (${x._id})`;
-      const code = checked(m, 'machines.details', at, () => handCode(String(x.machineIdentifier ?? ''), 'Machine'));
+      // No identifier: a code from its record (MAC-xxxxxx); a gripper that is not a number of mm: none, kept in its
+      // details as typed (lead decision 2026-11-03 on the UAT data)
+      const code = text(x.machineIdentifier) ? checked(m, 'machines.details', at, () => handCode(String(x.machineIdentifier ?? ''), 'Machine')) : `MAC-${String(x._id).slice(-6).toUpperCase()}`;
+      if (!text(x.machineIdentifier)) b.note(`${at}: no identifier: given ${code}`);
       const name = checked(m, 'machines.details', at, () => masterName(x.machineName, 'A machine'));
       const plate = checked(m, 'machines.details', at, () => plateSizeOf(text(x.plateSizeLength), text(x.plateSizeWidth)));
-      const gripper = checked(m, 'machines.details', at, () => mmOf(text(x.gripper), 'The gripper', true));
+      let gripperAsTyped: string | null = null;
+      const gripper = checked(m, 'machines.details', at, () => { try { return mmOf(text(x.gripper), 'The gripper', true); } catch { gripperAsTyped = text(x.gripper); b.note(`${at}: gripper "${x.gripper}" is not a number of mm: none (kept in its details)`); return null; } });
       const status = statusOrStop(m, x, at);
       if (!code || !name || !plate || gripper === undefined || status === null || !codes(code, at) || !names(nameKey(name), at)) continue;
       const id = m.id('machines', x._id);
@@ -478,7 +629,7 @@ export const productionMastersStep: Step = {
       if (wrong.length) notNumbers.push(`${at}: ${wrong.join(', ')}`);
       // The fields the platform's master has no column for, and a figure that was not a number, as they were (lead
       // decision 2026-11-01: nothing is lost)
-      const extraDetails = { ...Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])), ...keptFigures };
+      const extraDetails = { ...Object.fromEntries(MACHINE_NOT_KEPT.filter(([f]) => text(refId(x[f]))).map(([f, label]) => [label, String(refId(x[f]))])), ...keptFigures, ...(gripperAsTyped ? { gripper: gripperAsTyped } : {}) };
       b.row(machines, {
         // Every machine of the current app in the main plant, the plant of the move (owner 2026-11-02)
         id, tenantId: m.tenantId, plantId: m.plantId, code, name, machineType: text(x.machineType), plateType: text(x.plateType),

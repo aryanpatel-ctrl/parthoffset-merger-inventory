@@ -64,20 +64,69 @@ notCarried('the platform\'s notifications are each user\'s own inbox, open to ev
 // The compatibility map's pairs win over a "not carried" here (lead decision 2026-10-31)
 for (const k of PAIRED.keys()) delete NOT_CARRIED[k];
 
+/**
+ * The current app's older spellings of its own rights (lead decision 2026-11-03 on the UAT data: its roles hold
+ * order_received_read, art_work_read, artwork_read, jobCardGenerate_read, sobReport_read …, written by older versions of
+ * its role screen): read as the key of today's spelling, then mapped as any key. A report's create / update / delete
+ * (a report is read only) and a dashboard's or audit log's are not carried
+ */
+const ENTITY_SPELLINGS: Record<string, string> = {
+  artwork: 'artWork', jobCardGenerate: 'jobcardgenerate', jobCard: 'jobcardgenerate', jobCardScheduling: 'jobcardgenerate', auditLogs: 'deletelogs', deleteLogs: 'deletelogs',
+  categoryPaperType: 'category', foilsBlocks: 'foilsBlock', sob: 'salesOrderBooking', jobSheet: 'jobSheetPreparation', orderReceive: 'orderReceived', roleAndPermission: 'role',
+};
+/** A spelling looked up whatever its letter case (salesorderbookingreport, orderreceive) */
+const caseless = (map: Record<string, string>, key: string): string | undefined => map[key] ?? Object.entries(map).find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1];
+const REPORT_OF: Record<string, string> = {
+  orderReceived: 'orderReceived', salesOrderBooking: 'salesOrderBooking', sob: 'salesOrderBooking', artWork: 'artWork', artwork: 'artWork', jobSheet: 'jobSheetPreparation',
+  jobSheetPreparation: 'jobSheetPreparation', coatingPlate: 'coatingPlate', dieDrawing: 'dieDrawing', emboss: 'emboss', foils: 'foils', printingPlate: 'printingPlate',
+  pendingQty: 'pendingQty', jobCardScheduling: 'jobcardgenerate',
+};
+const READ_ONLY_PAGES = new Set(['dashboard', 'deletelogs']);
+const camel = (snake: string) => snake.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+
+/** A key in today's spelling, or why it is not carried; null: no older spelling of a known key */
+export const respelled = (raw: string): { key: string } | { why: string } | null => {
+  const at = raw.lastIndexOf('_');
+  if (at < 1) return null;
+  const action = raw.slice(at + 1);
+  if (!['read', 'create', 'update', 'delete'].includes(action)) return null;
+  const entity = camel(raw.slice(0, at));
+  // Pending Qty's "Set to 0" (pendingQtyReportUpdated_update) is its own right
+  if (entity.toLowerCase() === 'pendingqtyreportupdated') return action === 'update' ? { key: 'pendingQty_update' } : action === 'read' ? { key: 'pendingQty_read' } : { why: 'a report is read only' };
+  const report = entity.match(/^(.+)Report$/i);
+  if (report) {
+    const doc = caseless(REPORT_OF, report[1]);
+    if (!doc) return null;
+    return action === 'read' ? { key: `${doc}_read` } : { why: 'a report is read only (its page is the document\'s own list)' };
+  }
+  const name = caseless(ENTITY_SPELLINGS, entity) ?? entity;
+  if (READ_ONLY_PAGES.has(name) && action !== 'read') return { why: `the ${name === 'deletelogs' ? 'audit log' : name} is read only` };
+  if (name === 'notification' && action !== 'read') return { why: 'the platform\'s notifications are each user\'s own inbox, open to every signed-in user' };
+  const key = `${name}_${action}`;
+  return key === raw ? null : { key };
+};
+
 export interface RoleRights { kept: string[]; renamed: { from: string; to: string[] }[]; dropped: { right: string; why: string }[]; unknown: string[]; rights: string[] }
 
 /** One role's rights on the platform (before the rights the owner's rules add) */
 export const mapRights = (old: string[]): RoleRights => {
   const out: RoleRights = { kept: [], renamed: [], dropped: [], unknown: [], rights: [] };
   const rights = new Set<string>();
-  for (const raw of [...new Set(old.map((r) => String(r).trim()).filter(Boolean))]) {
+  for (const given of [...new Set(old.map((r) => String(r).trim()).filter(Boolean))]) {
+    // An older spelling: read as today's key (or not carried, with why)
+    let raw = given;
+    if (!RENAMED[raw] && !PAIRED.get(raw) && !isKnownRight(raw) && !NOT_CARRIED[raw] && !UNMAPPED_CURRENT_KEYS[raw]) {
+      const re = respelled(raw);
+      if (re && 'why' in re) { out.dropped.push({ right: given, why: re.why }); continue; }
+      if (re) raw = re.key;
+    }
     // Lead decisions first, then the compatibility map's pairs (some give more: broadens), the same name, the extras
     const to = RENAMED[raw] ?? PAIRED.get(raw);
-    if (to && !(to.length === 1 && to[0] === raw)) { out.renamed.push({ from: raw, to }); to.forEach((r) => rights.add(r)); continue; }
-    if (isKnownRight(raw)) { out.kept.push(raw); rights.add(raw); continue; }
+    if (to && !(to.length === 1 && to[0] === raw)) { out.renamed.push({ from: given, to }); to.forEach((r) => rights.add(r)); continue; }
+    if (isKnownRight(raw)) { if (raw === given) out.kept.push(raw); else out.renamed.push({ from: given, to: [raw] }); rights.add(raw); continue; }
     const why = NOT_CARRIED[raw] ?? UNMAPPED_CURRENT_KEYS[raw];
-    if (why) { out.dropped.push({ right: raw, why }); continue; }
-    out.unknown.push(raw);
+    if (why) { out.dropped.push({ right: given, why }); continue; }
+    out.unknown.push(given);
   }
   out.rights = [...rights].sort();
   return out;

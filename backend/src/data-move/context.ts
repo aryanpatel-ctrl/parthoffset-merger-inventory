@@ -4,6 +4,8 @@ import { Doc, IdRow, movedUuid, OBJECT_ID, Op, Plan, Problems, Source, refId, uu
 
 /** What the owner gives on the command line about the platform side (the current app has no companies or plants) */
 export interface MoveConfig {
+  /** Departments the owner says to add when MRs name them and the current app does not hold them (rule mr.department) */
+  addDepartments?: string[];
   tenantCode: string;
   tenantName: string;
   company: { code: string; name: string; legalName?: string | null; gstin?: string | null; stateCode?: string | null };
@@ -72,15 +74,60 @@ export class Move {
   }
 
   /**
-   * The moved user of a who-did-what field (createdBy, approvedBy …): null when none is named; a user the current
-   * app no longer has stops the run (rule people.who)
+   * Users the current app no longer has but its records still name (deleted from its users): each becomes an inactive
+   * former user, written before the people (rule people.who, lead decision 2026-11-03 on the UAT data: the history keeps
+   * who did it, as SAP keeps a locked user)
    */
+  readonly formerUsers = new Map<string, string[]>();
+
+  /**
+   * Documents not moved, with why (lead decision 2026-11-03 on the UAT data, SAP: what can't be migrated is listed,
+   * never half-written): an orphan (its parent no longer in the current app), a sheet with no rows left, a record a
+   * required figure is missing from; anything made from one is not moved either. collection|id → why
+   */
+  readonly skipped = new Map<string, string>();
+
+  skip(collection: string, id: unknown, why: string): void {
+    const key = `${collection}|${String(id)}`;
+    if (this.skipped.has(key)) return;
+    this.skipped.set(key, why);
+    this.problems.note(`Not moved: ${why}`);
+  }
+
+  isSkipped(collection: string, id: unknown): boolean {
+    const r = refId(id);
+    return !!r && this.skipped.has(`${collection}|${r}`);
+  }
+
+  /** A reference to a record the current app does not hold (deleted outright) */
+  orphan(collection: string, id: unknown): boolean {
+    const r = refId(id);
+    return !!r && !this.src.byId(collection, r);
+  }
+
+  /** The supplier each vendor became in the suppliers step (vendor id → supplier id: its own, or the one merged into) */
+  readonly vendorSuppliers = new Map<string, string>();
+
+  /** Departments the move adds (name key → id): MRs name them by text, the current app does not hold them (people step) */
+  readonly addedDepartments = new Map<string, string>();
+
+  /** Process options the move adds (kind|name key → id): names SOBs use that the masters lack (order-masters step) */
+  readonly createdOptions = new Map<string, string>();
+
+  /**
+   * Paper items the move adds (quality|GSM|size|mill key → the item): papers Job Sheets and Job Cards are printed on
+   * that no paper master holds (rule orderflow.paper), written after the items (madePapersPlan)
+   */
+  readonly madePapers = new Map<string, { id: string; name: string; attributes: Record<string, unknown>; usedBy: string[] }>();
+
+  /** The moved user of a who-did-what field (createdBy, approvedBy …): null when none is named */
   user(old: unknown, what: string): string | null {
     const id = refId(old);
     if (!id) return null;
     if (!this.src.byId('users', id)) {
-      this.problems.stop('people.who', `${what} names user ${id}, who is not in the current app's users`);
-      return null;
+      const named = this.formerUsers.get(id) ?? [];
+      named.push(what);
+      this.formerUsers.set(id, named);
     }
     return this.id('users', id);
   }
