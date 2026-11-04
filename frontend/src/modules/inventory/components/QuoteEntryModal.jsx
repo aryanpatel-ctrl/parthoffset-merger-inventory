@@ -40,6 +40,7 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import DateInputField from "../../../components/forms/DateInputField";
 import { formatDateForInput, getTodayForInput } from "../../../utils/dateHelpers";
+import { inStockWords } from "../../../shared/doc/format";
 import { useQuery } from "@tanstack/react-query";
 import { inventorySettingsService } from "../../../api/services/inventoryModule.service";
 import { calculateDocument } from "../utils/gstEngine";
@@ -134,6 +135,8 @@ export default function QuoteEntryModal({
               requestedQty: item.requestedQty,
               quotedQty: item.quotedQty,
               unit: item.unit,
+              stockUom: rfqItem.stockUom,
+              conversionFactor: rfqItem.conversionFactor,
               rate: item.rate || 0,
               gstPercent: item.gstPercent ?? 18,
               amount: item.amount || 0,
@@ -175,6 +178,8 @@ export default function QuoteEntryModal({
             requestedQty: item.quantity,
             quotedQty: item.quantity, // Default to requested qty
             unit: item.unit,
+            stockUom: item.stockUom,
+            conversionFactor: item.conversionFactor,
             rate: 0,
             gstPercent: 18, // Default GST
             amount: 0,
@@ -434,6 +439,7 @@ export default function QuoteEntryModal({
                           </Td>
                           <Td py={1}>
                             <Text fontSize="xs">{item.unit}</Text>
+                            {inStockWords({ ...item, quantity: item.quotedQty }) && <Text fontSize="10px" color="gray.500" whiteSpace="nowrap">{inStockWords({ ...item, quantity: item.quotedQty })}</Text>}
                           </Td>
                           <Td py={1}>
                             <CustomInput

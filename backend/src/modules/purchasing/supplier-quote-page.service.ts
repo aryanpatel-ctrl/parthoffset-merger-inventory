@@ -147,7 +147,7 @@ export class SupplierQuotePageService {
         number: rfq.number, quoteDeadline: rfq.quoteDeadline, deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays,
         // Ours: the supplier quotes on them and can't change them
         paymentTerms: rfq.paymentTerms, paymentTermsLabel: PAYMENT_TERMS.find((p) => p.value === rfq.paymentTerms)?.label ?? null, paymentTermsLocked: true,
-        lines: rfq.lines.map((l) => ({ rfqLineId: l.id, lineNo: l.lineNo, itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom })),
+        lines: rfq.lines.map((l) => ({ rfqLineId: l.id, lineNo: l.lineNo, itemName: l.itemName, specification: l.specification, quantity: l.askedQuantity, uom: l.askedUom, ...(l.askedUom !== l.uom ? { inStock: { quantity: l.quantity, uom: l.uom } } : {}) })),
       },
       // How its GST will be worked out (a supplier that may not charge GST quotes at 0%)
       gst: { chargesGst: chargesGst(s.registration), isInterState: s.country !== 'India' || (!!company.stateCode && !!s.stateCode && company.stateCode !== s.stateCode) },

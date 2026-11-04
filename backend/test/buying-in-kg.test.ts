@@ -124,6 +124,21 @@ describe('paper bought by the Kg', () => {
     return { paper, local: L(pos[0].po_id), mumbai: L(pos[1].po_id) };
   };
 
+  test('the RFQ plan offers the units a paper is bought in; the supplier sees the Kg and the sheets it comes to', async () => {
+    const mr = await s.approvedMr();
+    const plan = (await as('meena').get(`/inventory/material-requisition/${L(mr.id)}/rfq-plan`)).body.data ?? (await as('meena').get(`/inventory/material-requisition/${L(mr.id)}/rfq-plan`)).body;
+    const items = plan.items ?? plan.plan?.items;
+    expect(items[0].buyUnits.map((u: { unit: string }) => u.unit).sort()).toEqual(['Kg', 'Ream']);
+    expect(items[0].buyUnits.find((u: { unit: string }) => u.unit === 'Ream').perUnit).toBe(500);
+    expect(items[1].buyUnits).toEqual([]);
+
+    const { links } = await s.sentRfq({ paperIn: 'Kg' });
+    const token = links[0].linkPath.split('/').at(-1);
+    const page = await http().get(`/api/public/supplier-quote/acme/${token}`);
+    expect(page.body.data.rfq.lines[0]).toMatchObject({ uom: 'Kg', inStock: { quantity: 3000, uom: 'Sheets' } });
+    expect(page.body.data.rfq.lines[1].inStock).toBeUndefined();
+  });
+
   test('SAP: the order unit leads — the PO counts the Kg as received and typed at QC; the return and its debit note bill the Kg rejected at the PO price', async () => {
     const { local } = await kgPos();
     const grn = async (qty: number, batch: string) => (await as('sunil').post('/inventory/grn', { purchaseOrder: local, receiptDate: inDays(0), items: [{ poItemIndex: 0, receivedQty: qty, storageLocation: L(s.t.store), batchNumber: batch }] })).body.data._id as string;

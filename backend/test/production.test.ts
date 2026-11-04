@@ -994,6 +994,39 @@ describe('the ink of a job, from its PDF (owner 2026-11-04)', () => {
     expect(grown.mr?.lines.map((l: { uom: string }) => l.uom).sort()).toEqual(['Kg', 'Sheets']);
   });
 
+  test('the job keeps its typed number: on its Job Sheet and Job Card, once; a second card after a cancelled one is -2; none typed, the range', async () => {
+    const url = '/compat/admin/job-sheet-preparation';
+    const a = await order();
+    const made = await http().post(url).set(as('planner')).send({
+      plantId: legacyId(t.ahd), paperType: legacyId(t.paperType), artWork: [legacyId(a.aw)], jobPaperSize: '20x30', frontImage: 'https://files.example/front.png', jobCardNo: ' 261030-A ',
+      artWorkDetails: [{ artWorkId: legacyId(a.aw), ups: 4, productionQty: a.order.quantity, gsm: 300 }],
+    });
+    expect([made.status, made.body.data?.jobCardNo]).toEqual([201, '261030-A']);
+    const b = await order({ productId: t.product2 });
+    const same = await http().post(url).set(as('planner')).send({
+      plantId: legacyId(t.ahd), paperType: legacyId(t.paperType), artWork: [legacyId(b.aw)], jobPaperSize: '20x30', frontImage: 'https://files.example/front.png', jobCardNo: '261030-A',
+      artWorkDetails: [{ artWorkId: legacyId(b.aw), ups: 4, productionQty: b.order.quantity, gsm: 300 }],
+    });
+    expect(same.body.message).toBe('Job Sheet number 261030-A is already used');
+    expect(await refusal(plan([{ artworkId: b.aw, ups: 4, productionQty: b.order.quantity }], { number: 'not a number!' }))).toMatch(/A Job Sheet number is letters, digits/);
+
+    const sheet = (await inT((ctx) => sheets().list(ctx, { q: '261030-A' }))).data[0];
+    await setStatus(a.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    const first = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    expect(first.number).toBe('261030-A');
+    await inT((ctx) => cards().cancel(ctx, first.id, 'wrong paper on the card'));
+    const second = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    expect(second.number).toBe('261030-A-2');
+
+    // Nothing typed: the numbers of the range, as before
+    const auto = await plan([{ artworkId: b.aw, ups: 4, productionQty: b.order.quantity }]);
+    expect(auto.number).toMatch(/^JS-\d{4}-\d+$/);
+    await setStatus(b.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, auto.id));
+    expect((await inT((ctx) => cards().generate(ctx, { jobSheetId: auto.id }))).number).toMatch(/^JC-\d{4}-\d+$/);
+  });
+
   test('a moved sheet\'s default "Batch 1" on an order not in batches: saved as it came, its typed quantity untouched; a real batch still refused', async () => {
     const url = '/compat/admin/job-sheet-preparation';
     const o = await order();

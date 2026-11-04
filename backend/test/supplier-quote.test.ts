@@ -189,7 +189,7 @@ describe('the supplier\'s page', () => {
       supplier: { name: 'Shree Paper Mart' },
       rfq: {
         number: rfq.number, quoteDeadline: inDays(5), deliveryTerms: null, validityDays: null, paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days', paymentTermsLocked: true,
-        lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: '', quantity: 6, uom: 'Ream' }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 5, uom: 'Kg' }],
+        lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: '', quantity: 6, uom: 'Ream', inStock: { quantity: 3000, uom: 'Sheets' } }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 5, uom: 'Kg' }],
       },
       gst: { chargesGst: true, isInterState: true },
       response: { status: 'pending', declineReason: null },

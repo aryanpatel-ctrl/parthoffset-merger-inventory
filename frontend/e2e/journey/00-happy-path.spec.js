@@ -151,6 +151,8 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
     await row.getByRole("button", { name: "Create RFQ" }).click();
     await expect(buyer).toHaveURL(/\/vendor-rfq\/new\?mrId=/);
     await expect(buyer.getByText(PAPER).first()).toBeVisible({ timeout: 15_000 });
+    // A paper opens in Kg (12-sheets-counted); these mills quote by the sheet
+    await buyer.getByRole("combobox", { name: "Unit" }).selectOption("Sheets");
     await buyer.getByRole("row", { name: /Alpha Paper House/ }).click();
     await buyer.getByRole("row", { name: /Beta Mills Mumbai/ }).click();
     await buyer.getByPlaceholder("DD/MM/YYYY").first().pressSequentially(ddmmyyyy(5));

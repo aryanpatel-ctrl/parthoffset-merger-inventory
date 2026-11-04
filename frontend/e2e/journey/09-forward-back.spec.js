@@ -222,6 +222,8 @@ const fwd = {
     await p.getByRole("row").filter({ hasText: w.mrNo }).getByRole("button", { name: "Create RFQ" }).click();
     await expect(p).toHaveURL(/\/vendor-rfq\/new\?mrId=/);
     await expect(p.getByText(PAPER).first()).toBeVisible({ timeout: 15_000 });
+    // A paper opens in Kg (12-sheets-counted); these mills quote by the sheet
+    await p.getByRole("combobox", { name: "Unit" }).selectOption("Sheets");
     await p.getByRole("row", { name: /Alpha Paper House/ }).click();
     await p.getByRole("row", { name: /Beta Mills Mumbai/ }).click();
     await p.getByPlaceholder("DD/MM/YYYY").first().pressSequentially(ddmmyyyy(5));

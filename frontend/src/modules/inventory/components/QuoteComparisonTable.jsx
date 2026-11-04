@@ -62,7 +62,7 @@ import {
   sortQuotesForCompare,
   validUntilText,
 } from "../utils/quoteCompare.js";
-import { formatNumber, formatQty } from "../../../shared/doc/format.js";
+import { formatNumber, formatQty, inStockWords } from "../../../shared/doc/format.js";
 import { liveHintsOf } from "../utils/quotationReview.js";
 import { FiMoreVertical } from "react-icons/fi";
 
@@ -550,6 +550,7 @@ export default function QuoteComparisonTable({
                     <Box minW={0}>
                       <Text fontSize="sm" fontWeight="medium" color="fg.default" whiteSpace="normal" wordBreak="break-word">
                         {row.rfqItem.itemName || "Item"}
+                        {inStockWords(row.rfqItem) && <Text as="span" fontSize="xs" color="gray.500" fontWeight="normal" ml={2}>{formatQty(row.rfqItem.quantity, row.rfqItem.unit)} {inStockWords(row.rfqItem)}</Text>}
                       </Text>
                       {splitting && (
                         <Text fontSize="xs" color={splitTotals[row.index].total > splitTotals[row.index].asked + 1e-9 ? "red.600" : splitTotals[row.index].total > 0 && splitTotals[row.index].total < splitTotals[row.index].asked ? "orange.600" : "fg.subtle"} fontWeight={splitTotals[row.index].total > splitTotals[row.index].asked + 1e-9 ? "semibold" : "normal"} sx={{ fontVariantNumeric: "tabular-nums" }}>

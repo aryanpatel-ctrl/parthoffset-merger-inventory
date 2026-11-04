@@ -426,7 +426,7 @@ const TYPE_ORDER = ['paper', 'ink', 'films', 'packing', 'other'];
 
 /** The current app's RFQ plan (GET /:id/rfq-plan) from the line figures and the items' projected stock */
 export const oldRfqPlan = (
-  mr: PlatformMr, x: { packs?: Map<string, number>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
+  mr: PlatformMr, x: { packs?: Map<string, number>; buyUnits?: Map<string, { unit: string; perUnit: number }[]>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
 ) => {
   const isAdvancePurchase = mr.mrType === 'advance' || mr.mrType === 'reorder';
   const items = mr.lines.map((l, index) => {
@@ -449,6 +449,8 @@ export const oldRfqPlan = (
       toRfq: line.rfqSendPending ? 0 : toBuy,
       // What an RFQ asks for it: an ink in whole packs
       rfqQuantity: x.packs?.has(l.itemId) ? inWholePacks(toBuy, x.packs.get(l.itemId) as number) : toBuy,
+      // A paper is counted in sheets and bought by the Kg: the units an RFQ may ask it in
+      buyUnits: x.buyUnits?.get(l.itemId) ?? [],
       sendPending: line.rfqSendPending,
       sendAgain: false,
       receivedQty: f ? inLineUnit(l, f.received) : 0,

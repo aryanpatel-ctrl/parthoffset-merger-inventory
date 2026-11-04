@@ -313,7 +313,8 @@ export class CompatJobSheetController extends ProductionBase {
   async create(@Auth() who: Principal, @Body() body: Body) {
     const doc = await runAs(this.db, who, async (ctx) => {
       const plantId = await plantFor(ctx, who, `${SHEET}_create`, body?.plantId);
-      const sheet = await this.sheets.create(ctx, { ...(await this.inputOf(ctx, body || {})), plantId });
+      const number = blank(body?.jobCardNo) || typeof body.jobCardNo !== 'string' ? null : body.jobCardNo.trim();
+      const sheet = await this.sheets.create(ctx, { ...(await this.inputOf(ctx, body || {})), plantId, number });
       assertCan(who, `${SHEET}_create`, { companyId: sheet.companyId, plantId: sheet.plantId }, 'plan Job Sheets here');
       await attachUploads(this.files, ctx, who, sheet.id, body?.frontImage, body?.backImage);
       return this.sheetDoc(ctx, sheet.id);

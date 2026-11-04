@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Navigate } from "react-router-dom";
 import { formatDateForInput, getTodayForInput } from "../../../utils/dateHelpers";
+import { inStockWords } from "../../../shared/doc/format";
 import { docUrlOf, viewUrlOf, isRfqDraft } from "../utils/docLifecycle";
 import {
   FormControl,
@@ -28,6 +29,7 @@ import {
   IconButton,
   useDisclosure,
   Button,
+  Select,
 } from "@chakra-ui/react";
 import { FiSearch, FiUser, FiPhone, FiCreditCard, FiSave, FiAlertCircle, FiPlus, FiTrash2 } from "react-icons/fi";
 import CustomSupplierModel from "../../../shared/components/modals/CustomSupplierModel";
@@ -55,6 +57,25 @@ import { supplierService } from "../../../api/services";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 
 // MR RFQ plan line -> RFQ item. Quantity is what still needs an RFQ (computed by the backend).
+const inKg = (value) => Math.round(value * 1000) / 1000;
+/**
+ * What a plan line is asked in: a paper is counted in sheets and bought by the Kg, so it opens in Kg with its sheets kept
+ * beside it; the buyer may ask a supplier who sells otherwise in Sheets or Ream (buyUnits), and the sheets never change
+ */
+const buyingTerms = (item) => {
+  const stockQuantity = item.rfqQuantity || item.toRfq || 0;
+  const stockUom = item.unit || "Pcs";
+  const buyUnits = item.buyUnits || [];
+  const kg = buyUnits.find((u) => u.unit === "Kg");
+  return { stockQuantity, stockUom, buyUnits, quantity: kg ? inKg(stockQuantity / kg.perUnit) : stockQuantity, unit: kg ? "Kg" : stockUom, conversionFactor: kg?.perUnit ?? 1 };
+};
+/** The same line asked in another unit: its sources too, each in the line's unit */
+const inUnit = (line, unit) => {
+  const conversionFactor = line.buyUnits?.find((u) => u.unit === unit)?.perUnit ?? 1;
+  const convert = (value) => (unit === line.stockUom ? value * line.conversionFactor : value * line.conversionFactor / conversionFactor);
+  return { ...line, unit, conversionFactor, quantity: unit === line.stockUom ? line.stockQuantity : inKg(line.stockQuantity / conversionFactor), sources: line.sources?.map((src) => ({ ...src, quantity: inKg(convert(Number(src.quantity) || 0)) })) };
+};
+
 // The plan line is the MR line itself, so its _id is the MR line id (mrItemId).
 const mapPlanItemToRfqItem = (item) => ({
   mrItemIndex: item.index,
@@ -64,8 +85,7 @@ const mapPlanItemToRfqItem = (item) => ({
   itemName: item.item?.paperName || item.item?.materialName || item.itemName || "Item",
   itemCode: item.itemCode || "",
   hsnCode: item.hsnCode || "",
-  quantity: item.rfqQuantity || item.toRfq || 0,
-  unit: item.unit || "Pcs",
+  ...buyingTerms(item),
   specification: item.specification || "",
   deliveryLocation: "",
   requestedGsm: item.itemType === "paper" ? (item.item?.gsm || item.gsm || null) : null,
@@ -1118,10 +1138,18 @@ export default function VendorRFQForm() {
                               )}
                             </Td>
                             <Td py={1} isNumeric>
-                              <Text fontSize="xs">{item.quantity}</Text>
+                              <Text fontSize="xs" data-testid="rfq-line-quantity">{item.quantity}</Text>
+                              {inStockWords(item) && <Text fontSize="xs" color="gray.500" whiteSpace="nowrap" data-testid="rfq-line-stock">{inStockWords(item)}</Text>}
                             </Td>
                             <Td py={1}>
-                              <Text fontSize="xs">{item.unit || "Pcs"}</Text>
+                              {item.buyUnits?.length > 0 ? (
+                                <Select
+                                  size="xs" w="80px" aria-label="Unit" value={item.unit}
+                                  onChange={(e) => setFormData((prev) => ({ ...prev, items: prev.items.map((line, i) => (i === index ? inUnit(line, e.target.value) : line)) }))}
+                                >
+                                  {[item.stockUom, ...item.buyUnits.map((u) => u.unit)].map((u) => <option key={u} value={u}>{u}</option>)}
+                                </Select>
+                              ) : <Text fontSize="xs">{item.unit || "Pcs"}</Text>}
                             </Td>
                             <Td py={1}>
                               <CustomInput

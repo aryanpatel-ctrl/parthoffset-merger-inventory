@@ -8,6 +8,7 @@ import {
 } from "@chakra-ui/react";
 import { qk, useFormDocQuery, useDocActions, useInvalidate, getErrorMessage } from "../../../api/query";
 import { formatDateForInput } from "../../../utils/dateHelpers";
+import { inStockWords } from "../../../shared/doc/format";
 import { vendorRFQService, quotationReviewService, inventorySettingsService } from "../../../api/services/inventoryModule.service";
 import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -411,7 +412,12 @@ export default function VendorRFQDoc() {
         {l.sources?.length > 0 && <Text fontSize="xs" color="fg.subtle">{l.sources.map((src) => `${mrNo(src.materialRequisition)}: ${formatNumber(src.quantity)}`).join(" · ")}</Text>}
       </Box>
     ) },
-    { key: "quantity", label: "Qty", align: "right", render: (l) => formatQty(l.quantity, l.unit) },
+    { key: "quantity", label: "Qty", align: "right", render: (l) => (
+      <Box>
+        <Text fontSize="sm">{formatQty(l.quantity, l.unit)}</Text>
+        {inStockWords(l) && <Text fontSize="xs" color="fg.subtle" whiteSpace="nowrap" data-testid="rfq-line-stock">{inStockWords(l)}</Text>}
+      </Box>
+    ) },
     { key: "deliveryLocation", label: "Deliver to", render: (l) => l.deliveryLocation || "—" },
     { key: "remarks", label: "Remarks", render: (l) => l.remarks || "—" },
   ];

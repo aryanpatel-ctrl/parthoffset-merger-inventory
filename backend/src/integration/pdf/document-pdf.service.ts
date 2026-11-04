@@ -30,6 +30,9 @@ const fileNameOf = (label: string) => `${label.replace(/[^A-Za-z0-9._-]+/g, '-')
  * its amounts and supplier copy (our company as the PO it debits was sent); the RFQ from its lines (not edited once
  * sent). Read through the owning modules' services; nothing is written.
  */
+/** A line bought in another unit than it is stocked in: both go to the supplier (billed by the Kg, delivered by the sheet) */
+const inStockOf = (uom: string, stockUom: string | undefined, quantity: number | undefined) => (stockUom && uom !== stockUom && quantity ? `= ${quantity.toLocaleString('en-IN')} ${stockUom}` : null);
+
 @Injectable()
 export class DocumentPdfService {
   constructor(
@@ -108,7 +111,7 @@ export class DocumentPdfService {
       quoteNumbers: po.sourceRef && po.source === 'old_quote' ? [po.sourceRef] : quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
       lines: live.map((l) => ({
         itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
-        quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount,
+        quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount, inStock: inStockOf(l.uom, (l as { stockUom?: string }).stockUom, (l as { quantityStock?: number }).quantityStock),
       })),
       // What it was ordered at (the PO's own amounts, or the version's as sent); subtotal and discount follow from its lines
       subtotal: money.subtotal, discountAmount: money.discountAmount,
@@ -135,7 +138,7 @@ export class DocumentPdfService {
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: rfq.number, draft: rfq.status === 'draft', date: rfq.sentAt ?? doc.createdAt, supplier, quoteDeadline: rfq.quoteDeadline,
       paymentTermsLabel: termsLabel(rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays, remarks: rfq.remarks,
-      lines: rfq.lines.map((l) => ({ itemName: l.itemName, specification: l.specification || null, quantity: l.askedQuantity, uom: l.askedUom })),
+      lines: rfq.lines.map((l) => ({ itemName: l.itemName, specification: l.specification || null, quantity: l.askedQuantity, uom: l.askedUom, inStock: inStockOf(l.askedUom, l.uom, l.quantity) })),
     });
     return { fileName: fileNameOf(rfq.number), content };
   }

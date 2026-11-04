@@ -118,13 +118,17 @@ export class JobCardService {
       })),
       colours: coloursOf(sobs.flatMap((s) => [s.front, s.back])),
     };
+    // The job keeps one number: a card takes its sheet's typed number (the second card of a sheet, after a cancelled one, -2)
+    const made = (await this.docs.flow(ctx, sheet.id)).filter((f) => f.depth === 1 && f.docType === JC).length;
+    const typedSheet = !/^JS-\d{4}-\d+$/.test(sheet.number);
+    const number = input.number ?? (typedSheet ? (made ? `${sheet.number}-${made + 1}` : sheet.number) : null);
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: JC, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'produced_as' }, number: input.number });
+    await this.docs.register(ctx, { id, docType: JC, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'produced_as' }, number });
     // The SOBs (and so their orders) see the card: no order or SOB edits while it is open
     for (const sobId of sobIds) await this.docs.link(ctx, { fromId: sobId, toId: id, relation: 'produced_as' });
     await ctx.tx.insert(jobCards).values({
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, sheetId: sheet.id, sheetRevision: sheet.revision,
-      typedNumber: input.number !== undefined && input.number !== null, paperItemId: sheet.paperItemId, paperName: sheet.paperName, jobSize: sheet.jobSize,
+      typedNumber: number !== undefined && number !== null, paperItemId: sheet.paperItemId, paperName: sheet.paperName, jobSize: sheet.jobSize,
       machineId: sheet.machineId, machineName: sheet.machineName, sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet),
       process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
       // Its flow, fixed now (E9): manufacturing when its plant follows it today, else today's classic flow

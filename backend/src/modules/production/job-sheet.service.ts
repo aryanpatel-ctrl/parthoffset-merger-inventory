@@ -29,6 +29,8 @@ export interface JobSheetBatchInput { batchId?: string; ups?: number; production
 export interface JobSheetRowInput { artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[] }
 export interface JobSheetInput {
   plantId?: string;
+  /** The job's number as the factory types it (261030-A); none: the next of the range */
+  number?: string | null;
   paperItemId?: string;
   jobSize?: string | null;
   paperCut?: number;
@@ -277,7 +279,7 @@ export class JobSheetService {
     await this.ink.reading(ctx, head.backInkReadingId);
     const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id });
+    await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id, number: input.number });
     await ctx.tx.insert(jobSheets).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, paperItemId: paper.id, ...head, sheetQuantity: sheetQuantityOf(positionsOf(rows)), createdBy: ctx.userId,
     });

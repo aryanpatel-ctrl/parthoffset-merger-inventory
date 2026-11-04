@@ -8,7 +8,7 @@ import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { departments, documents, grns, items, materialRequisitions, mrLines, poLines, rfqLines } from '../../../db/schema';
+import { departments, documents, grns, items, itemUoms, materialRequisitions, mrLines, poLines, rfqLines } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { ItemsService } from '../../../modules/masters/items.service';
 import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
@@ -147,6 +147,14 @@ export class CompatMrController {
       .from(documents).where(inArray(documents.id, ids)).orderBy(documents.createdAt);
   }
 
+  /** The units its lines can be bought in besides their stock unit: a paper's Kg and Ream */
+  private async buyUnitsOf(ctx: Ctx, mr: PlatformMr) {
+    const rows = mr.lines.length ? await ctx.tx.select({ itemId: itemUoms.itemId, uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(inArray(itemUoms.itemId, mr.lines.map((l) => l.itemId))) : [];
+    const out = new Map<string, { unit: string; perUnit: number }[]>();
+    for (const r of rows) out.set(r.itemId, [...(out.get(r.itemId) ?? []), { unit: r.uom, perUnit: Number(r.factor) }]);
+    return out;
+  }
+
   /** The packs its inks are bought in */
   private async packsOf(ctx: Ctx, mr: PlatformMr) {
     const rows = mr.lines.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType, attributes: items.attributes }).from(items).where(inArray(items.id, mr.lines.map((l) => l.itemId))) : [];
@@ -157,7 +165,7 @@ export class CompatMrController {
     const figures = await this.figuresOf(ctx, mr.id);
     const projected = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mr.id });
     const rfqs = (await this.buyingDocsOf(ctx, mr.id, 'rfq')).filter((r) => ['draft', 'sent', 'sent_for_review'].includes(r.status));
-    return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
+    return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
   }
 
   /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are) */

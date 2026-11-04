@@ -1,5 +1,6 @@
 import { Box, Input, Select, Text, Tooltip } from "@chakra-ui/react";
 import { ItemsGrid, formatDate, formatMoney, formatNumber, formatQty, formatRate } from "../../../../shared/doc";
+import { inStockWords } from "../../../../shared/doc/format";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import useInventoryEnums from "../../hooks/useInventoryEnums";
 import { floorOf, inkDisplayName, paperDisplayName } from "./poForm";
@@ -90,6 +91,7 @@ export default function PoItemsGrid({ mode = "read", items = [], amounts = [], o
           title={flags.fromQuote && l.quotedQty ? `Quoted: ${l.quotedQty} (cannot order more)` : undefined}
           onWheel={(e) => e.currentTarget.blur()} onChange={(e) => set(i, { quantity: e.target.value })}
         />
+        {inStockWords(l) && <Box px={3}><Muted>{inStockWords(l)}</Muted></Box>}
         {flags.fromQuote && Number(l.quotedQty) > 0 && <Box px={3}><Muted>max {formatNumber(l.quotedQty)} quoted</Muted></Box>}
         {flags.revisionOpen && floor > 0 && (
           <Box px={3}>
@@ -168,7 +170,12 @@ export default function PoItemsGrid({ mode = "read", items = [], amounts = [], o
     // Lines ordered for an MR (picked on this edit): what the MR asked and what was still to order
     { key: "mrQty", label: "MR qty", align: "right", hidden: !editing || !items.some((l) => l.mrOriginalQty), render: () => null, edit: (l) => <Fixed align="right">{formatNumber(l.mrOriginalQty)}</Fixed> },
     { key: "mrPending", label: "To order", align: "right", hidden: !editing || !items.some((l) => l.mrPendingQty), render: () => null, edit: (l) => <Fixed align="right">{formatNumber(l.mrPendingQty)}</Fixed> },
-    { key: "qty", label: "Qty", required: true, align: "right", render: (l) => formatNumber(l.quantity) || dash, edit: qtyCell },
+    { key: "qty", label: "Qty", required: true, align: "right", render: (l) => (
+      <Box>
+        <Text fontSize="sm">{formatNumber(l.quantity) || dash}</Text>
+        {inStockWords(l) && <Muted>{inStockWords(l)}</Muted>}
+      </Box>
+    ), edit: qtyCell },
     { key: "unit", label: "Unit", required: true, render: (l) => l.unit || dash, edit: unitCell },
     { key: "received", label: "Received", align: "right", hidden: editing && !anyReceived, render: (l) => (
       <Box>

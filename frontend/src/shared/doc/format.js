@@ -49,6 +49,14 @@ export const formatQty = (value, unit) => {
   return unit ? `${n} ${unit}` : n;
 };
 
+/** "= 3,000 Sheets" for a line bought in another unit than it is stocked in (paper by the Kg); nothing otherwise */
+export const inStockWords = ({ quantity, unit, stockUom, conversionFactor }) => {
+  const factor = Number(conversionFactor);
+  if (!stockUom || !unit || unit === stockUom || !(factor > 0) || !(Number(quantity) > 0)) return "";
+  const stock = Number(quantity) * factor;
+  return `= ${formatQty(stockUom === "Sheets" ? Math.round(stock) : stock, stockUom)}`;
+};
+
 const toDate = (value) => {
   if (isBlank(value)) return null;
   // A plain YYYY-MM-DD (form value) is a calendar date: read it at noon so no time zone moves it

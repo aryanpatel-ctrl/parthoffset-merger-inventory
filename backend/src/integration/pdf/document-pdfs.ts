@@ -31,7 +31,8 @@ export interface PoPdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string | null; draft: boolean; date: Date; supplier: Party;
   deliveryDate: string | null; paymentTermsLabel: string | null; modeOfTransport: string | null; requisitions: string[]; rfqNumber: string | null; quoteNumbers: string[];
-  lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number }[];
+  /** inStock: what it comes to in the unit it is stocked in, for a line bought in another ("= 3,000 Sheets") */
+  lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number; inStock?: string | null }[];
   subtotal: number; discountAmount: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean;
   freightCharges: number; packingCharges: number; otherCharges: number; totalAmount: number; remarks: string | null;
   onHold: boolean; cancelled: boolean;
@@ -62,7 +63,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
   w.table([
     { key: '#', w: 20 }, { key: 'Item', w: 190 }, { key: 'HSN', w: 46 }, { key: 'Qty', w: 50, align: 'right' }, { key: 'Unit', w: 38 },
     { key: 'Rate', w: 56, align: 'right' }, { key: 'GST %', w: 34, align: 'right' }, { key: 'Amount', w: w.width - 434, align: 'right' },
-  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.hsnCode || '-', qty(l.quantity), l.uom, plain(l.rate), String(l.gstPercent), plain(l.taxableAmount)] })));
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.hsnCode || '-', qty(l.quantity), l.uom, plain(l.rate), String(l.gstPercent), plain(l.taxableAmount)], sub: l.inStock || undefined })));
   w.totals([
     ['Subtotal', d.subtotal],
     ...(d.discountAmount > 0 ? [['Discount', -d.discountAmount] as [string, number]] : []),
@@ -88,7 +89,7 @@ export interface RfqPdfData {
   company: Letterhead; logo: Logo | null; timeZone: string;
   number: string; draft: boolean; date: Date; supplier: Party | null; quoteDeadline: string | null; paymentTermsLabel: string | null;
   deliveryTerms: string | null; validityDays: number | null; remarks: string | null;
-  lines: { itemName: string; specification: string | null; quantity: number; uom: string }[];
+  lines: { itemName: string; specification: string | null; quantity: number; uom: string; inStock?: string | null }[];
 }
 
 export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
@@ -100,7 +101,7 @@ export const rfqPdf = async (d: RfqPdfData): Promise<Buffer> => {
     ...(d.validityDays ? [['Valid for', `${d.validityDays} days`] as [string, string]] : []),
   ]);
   w.table([{ key: '#', w: 24 }, { key: 'Item', w: 300 }, { key: 'Qty', w: 90, align: 'right' }, { key: 'Unit', w: w.width - 414 }],
-    d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, qty(l.quantity), l.uom], sub: l.specification || undefined })));
+    d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, qty(l.quantity), l.uom], sub: [l.inStock, l.specification].filter(Boolean).join(' · ') || undefined })));
   w.notes([
     ...(d.deliveryTerms ? [['Delivery terms', d.deliveryTerms] as [string, string]] : []),
     ...(d.remarks ? [['Instructions from the buyer', d.remarks] as [string, string]] : []),
