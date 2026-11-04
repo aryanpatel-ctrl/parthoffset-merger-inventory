@@ -10,7 +10,7 @@ import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
 import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
-import { UNITS, unitOf } from '../masters/domain/units';
+import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { assertBought } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
@@ -142,6 +142,7 @@ export class MrService {
       const specification = (line.specification || '').trim();
       assertNoRepeatedLine([...out, { lineNo: i + 1, itemId: item.id, specification }]);
       const uom = unitOf(line.uom || item.stockUom);
+      assertUnitDecimals(line.quantity, uom, at);
       const quantity = roundTo(await this.items.toStockUnits(ctx, item.id, line.quantity, uom), UNITS[item.stockUom].decimals);
       if (quantity <= 0) throw new DomainError(`${at}: ${line.quantity} ${uom} is less than one ${item.stockUom}`, 422);
       const before = line.id ? kept.get(line.id) : undefined;
@@ -463,6 +464,7 @@ export class MrService {
       const entry = r.quantity === undefined || r.quantity === null ? line.entryQuantity : r.quantity;
       if (!(typeof entry === 'number' && Number.isFinite(entry) && entry > 0)) throw new DomainError(`"${line.itemName}": enter a quantity above 0 to resubmit it, or accept the rejection.`, 422);
       if (entry > MAX_LINE_QUANTITY) throw new DomainError(`"${line.itemName}": Quantity cannot be more than ${MAX_LINE_QUANTITY.toLocaleString('en-IN')}`, 422);
+      assertUnitDecimals(entry, line.entryUom, `"${line.itemName}"`);
       const quantity = roundTo(await this.items.toStockUnits(ctx, line.itemId, entry, line.entryUom), UNITS[line.uom as keyof typeof UNITS]?.decimals ?? 3);
       await ctx.tx.update(mrLines).set({
         decision: 'pending', quantity: String(quantity), entryQuantity: String(entry), approvedQty: null, atReview: null,
@@ -616,6 +618,7 @@ export class MrService {
     if (!location) throw new DomainError('Storage location not found', 404);
     if (location.plantId !== mr.plantId) throw new DomainError(`${mr.number} is for another plant: issue from its own plant's store`, 422);
     if (!(typeof input.quantity === 'number' && input.quantity > 0)) throw new DomainError('The quantity must be more than 0', 422);
+    assertUnitDecimals(input.quantity, unitOf(input.uom || line.uom), `Line ${line.lineNo}`);
     const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
     if (roundTo(asked - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more (${asked} asked)`, 422);
     // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)

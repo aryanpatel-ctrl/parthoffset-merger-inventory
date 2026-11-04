@@ -25,6 +25,18 @@ export const placeOfSupply = (
   return { supplyType: inter ? 'inter_state' : 'intra_state', isInterState: inter, stateCode: client.stateCode };
 };
 
+/**
+ * A purchase's GST heads, the supplier's state against the buying company's: another country or another state, IGST;
+ * the same state, CGST + SGST; a supplier that charges no GST (unregistered, composition) takes neither. As for a sale,
+ * the company's GST state unknown is refused rather than guessed as "same state"
+ */
+export const purchaseIsInterState = (company: { stateCode: string | null }, supplier: { country: string | null; stateCode: string | null; chargesGst: boolean }): boolean => {
+  if ((supplier.country ?? 'India') !== 'India') return true;
+  if (!supplier.chargesGst) return false;
+  if (!company.stateCode) throw new DomainError('The company has no GST state (no GSTIN): set its GSTIN before buying, so CGST + SGST or IGST can be told', 422);
+  return !!supplier.stateCode && !sameState(company.stateCode, supplier.stateCode);
+};
+
 /** The place of supply as an order shows it (display only: nothing is taxed from it yet) */
 export interface PlaceOfSupplyView {
   /** intra_state / inter_state / export; null: not known (why in `note`) */

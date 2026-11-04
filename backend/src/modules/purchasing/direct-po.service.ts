@@ -10,6 +10,7 @@ import { assertBought } from '../masters/domain/item-types';
 import { ItemsService } from '../masters/items.service';
 import { directLineValues, mrLineBlock, mrOrderableRefusal, overPlanRefusal } from './domain/direct-po-rules';
 import { chargesGst } from './domain/landed-cost';
+import { purchaseIsInterState } from '../../core/tax/place-of-supply';
 import { reservesStock } from '../stock/domain/mr-rules';
 import { roundTo } from '../../common/numbers';
 import { paymentTermsOf } from './domain/payment-terms';
@@ -139,7 +140,7 @@ export class DirectPoService {
         if (refused) throw new DomainError(refused, 422);
       }
     }
-    const isInterState = supplier.country !== 'India' || (!!company.stateCode && !!supplier.stateCode && company.stateCode !== supplier.stateCode);
+    const isInterState = purchaseIsInterState(company, { country: supplier.country, stateCode: supplier.stateCode, chargesGst: chargesGst(supplier.gstRegistrationType) });
     const id = await this.pos.createDirect(ctx, {
       ...org, supplierId, mrId: mr?.id ?? null, paymentTerms, isInterState, discountPercent,
       freightCharges: charge(input.freightCharges, 'Freight charges'), packingCharges: charge(input.packingCharges, 'Packing charges'), otherCharges: charge(input.otherCharges, 'Other charges'),

@@ -589,6 +589,13 @@
       "when": 1793709901628,
       "tag": "0083_rates_four_decimals",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1793774876471,
+      "tag": "0084_award_entry_quantity",
+      "breakpoints": true
     }
   ]
 }

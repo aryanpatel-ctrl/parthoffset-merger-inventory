@@ -68,7 +68,8 @@ export const poBuyerOf = async (ctx: Ctx, poId: string): Promise<string | null> 
   return (po.source === 'rfq' ? po.rfqSentBy : null) ?? po.createdBy ?? null;
 };
 
-export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
+/** `quantity`: in `uom` as the reviewer chose it (else the stock quantity in that unit, to 3 places) */
+export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; quantity?: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
 
 export interface PoUpdate {
   deliveryDate?: string | null;
@@ -136,7 +137,7 @@ export class PoService {
     const factors: number[] = [];
     for (const l of input.lines) {
       const perUnit = await this.items.toStockUnits(ctx, l.itemId, 1, l.uom);
-      lines.push({ ...l, quantity: roundTo(l.quantityStock / perUnit, 3) });
+      lines.push({ ...l, quantity: l.quantity ?? roundTo(l.quantityStock / perUnit, 3) });
       factors.push(perUnit);
     }
     const money = calculateDocument({ items: lines, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });

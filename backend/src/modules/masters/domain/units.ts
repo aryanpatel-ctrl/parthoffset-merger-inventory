@@ -1,3 +1,4 @@
+import { roundTo } from '../../../common/numbers';
 import { DomainError } from '../../../core/domain-error';
 
 /**
@@ -27,4 +28,17 @@ export const unitOf = (value: string): string => {
   const found = Object.keys(UNITS).find((u) => u.toLowerCase() === String(value || '').trim().toLowerCase());
   if (!found) throw new DomainError(`Unknown unit "${value}" (use one of: ${Object.keys(UNITS).join(', ')})`, 422);
   return found;
+};
+
+/** A quantity converted into a unit, to the decimals that unit keeps (480.773 Kg of a paper: 3000 whole Sheets) */
+export const inUnitDecimals = (value: number, uom: string): number => roundTo(value, UNITS[uom]?.decimals ?? 3);
+
+/**
+ * A quantity as typed has no more decimals than its unit keeps (SAP: the unit's decimal places): refused in words,
+ * never rounded silently (2999.5 Sheets, 5.0005 Kg); the receiving rules' words (assertUnitQuantity)
+ */
+export const assertUnitDecimals = (value: number, uom: string, at: string): void => {
+  const decimals = UNITS[uom]?.decimals ?? 3;
+  if (roundTo(value, decimals) === value) return;
+  throw new DomainError(`${at}: ${value} is not a quantity of ${uom} (${decimals ? `at most ${decimals} decimals` : 'whole numbers only'})`, 422);
 };

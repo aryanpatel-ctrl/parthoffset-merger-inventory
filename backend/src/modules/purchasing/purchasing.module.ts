@@ -20,7 +20,7 @@ import { QuoteExtensionService } from './quote-extension.service';
 import { QUOTE_LINK_GRACE_DAYS, QuoteLinkService } from './quote-link.service';
 import { PublicSupplierQuoteController, RfqController } from './rfq.controller';
 import { ReceiptHooks } from './receipt-hooks';
-import { QT, RFQ, RfqService } from './rfq.service';
+import { QT, RFQ, RFQ_BY_ITEM_TYPE, RfqService } from './rfq.service';
 import { SupplierQuotePageService } from './supplier-quote-page.service';
 
 const SERVICES = [
@@ -55,6 +55,8 @@ export class PurchasingModule implements OnModuleInit {
     this.usage.provide('POs', rowsNaming(poLines, poLines.itemId));
     this.settings.define({ key: VALUE_INCLUDES_CHARGES, label: 'Stock is valued with the PO\'s freight, packing and other charges', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: GST_INPUT_CREDIT, label: 'GST on purchases is claimed back (input tax credit): kept out of the stock value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    // Owner decision 2026-10-20 (the current app): one RFQ per item type, asked only of that type's suppliers
+    this.settings.define({ key: RFQ_BY_ITEM_TYPE, label: 'An RFQ is for one item type (paper, ink …) and goes only to the suppliers of that type', schema: z.boolean(), default: true, scopes: ['tenant', 'company'] });
     this.settings.define({
       key: QUOTE_LINK_GRACE_DAYS, label: 'A supplier\'s quote link works this many days after the RFQ\'s quote deadline (read-only after the deadline)', schema: z.number().int().min(0).max(365), default: 30, scopes: ['tenant', 'company'],
     });

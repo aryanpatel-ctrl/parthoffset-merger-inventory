@@ -285,6 +285,8 @@ export const reviewAwards = pgTable('review_awards', {
   quoteId: uuid('quote_id').notNull(),
   supplierId: uuid('supplier_id').notNull(),
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  /** The same in the quote's unit as the reviewer chose it (300 Kg of a paper whose stock unit is Sheets), for its PO */
+  entryQuantity: numeric('entry_quantity', { precision: 18, scale: 3 }),
   awardedBy: uuid('awarded_by'),
   awardedAt: timestamp('awarded_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

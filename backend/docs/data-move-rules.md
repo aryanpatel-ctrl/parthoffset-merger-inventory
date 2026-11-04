@@ -364,6 +364,17 @@ your recommendation"), then the lead's, each one noted in the report and, for a 
   not moved, a product without a GSM on it or its orders, an order without a GSM or a quantity anywhere; what is made
   from one of them follows. A dispatch line that names no SOB (nor a batch that tells it) is not moved.
 
+### Round 3b: found buying on the UAT copy (lead decisions 2026-11-04)
+
+- **A paper's purchase units.** Every paper gets the units the platform's paper master gives a new paper: the Ream
+  (500 sheets) and, when its size is known, the Kg (sheets a Kg by the GSM and size). A unit a document or the old
+  master used keeps that factor. (The UAT copy had none: no paper could be bought by the Kg.)
+- **Vendors that are one business.** Two vendors with one GSTIN become one supplier with the tooling role once.
+- **An MR none of whose lines can be moved** (papers no item tells, no Job Card) is not moved, listed; never an empty
+  MR left under review.
+- **The company's GSTIN** must be given to the move (`--company-gstin`): without it the platform refuses to tax a
+  purchase (CGST + SGST or IGST can't be told) and no screen edits a company yet.
+
 ## Settings at go-live
 
 - `WHATSAPP_ENABLED=true` is set on purpose on the factory's server: WhatsApp is off unless it is set

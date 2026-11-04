@@ -119,22 +119,8 @@ const mrStep: Step = {
       if (!urgency) m.problems.stop('mr.urgency', `${at}: urgency "${mr.urgencyLevel}" is not normal, high or critical`);
       const requestedBy = m.user(mr.requestedBy, `${at} (requested by)`);
       const createdBy = m.user(mr.createdBy ?? mr.requestedBy, `${at} (created by)`);
-      b.doc({
-        id, docType: 'MR', number: mr.requisitionNo, status, createdBy, createdAt: mr.createdAt, updatedAt: mr.updatedAt,
-        source: { collection: 'materialrequisitions', id: String(mr._id), status: isDeleted(mr) ? 'deleted' : String(mr.mrStatus) },
-        from: [
-          ...(jobDocId ? [{ id: jobDocId, relation: mrType === 'supplementary' ? 'supplemented_by' : 'material_for' }] : []),
-          ...(mr.isReorder && mr.parentRequisition ? [{ id: m.ref('materialrequisitions', mr.parentRequisition, `${at}'s original MR`), relation: 'reordered_as' }] : []),
-          ...amendedFrom(m, 'materialrequisitions', mr, at),
-        ],
-      });
-      b.row(materialRequisitions, {
-        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, mrType, jobDocId, purposeCategory: text(mr.purpose?.category), purpose: text(mr.purpose?.text) ?? text(mr.supplementaryReason?.text),
-        requiredBy: day(mr.requiredDate), remarks: text(mr.remarks), requestedBy, departmentId: departmentOf(m, mr, at), urgency: urgency ?? 'normal',
-        submittedAt: dateOf(mr.submittedAt), createdAt: mr.createdAt ?? m.cfg.goLive, updatedAt: mr.updatedAt ?? mr.createdAt ?? m.cfg.goLive,
-        deletedAt: deletedMr ? (dateOf(mr.deletedAt) ?? dateOf(mr.updatedAt) ?? m.cfg.goLive) : null, deletedBy: deletedMr ? m.user(mr.deletedBy ?? mr.updatedBy, `${at} (deleted by)`) : null,
-      });
       const seen = new Set<string>();
+      const mine: { row: Record<string, unknown>; lineKey: unknown }[] = [];
       const decided = ['approved', 'rejected', 'partially_fulfilled', 'fulfilled', 'closed'].includes(String(mr.mrStatus)) || (status === 'cancelled' && !!mr.approvedAt);
       (mr.items ?? []).forEach((line: Doc, i: number) => {
         const lat = `${at} line ${i + 1} (${line.itemName})`;
@@ -171,10 +157,33 @@ const mrStep: Step = {
           atReview: line.stockAtReview ? { ...line.stockAtReview, movedFrom: 'the current app (its figures as it froze them)' } : null,
           issuedQty: dec(num(line.issuedQty) * q.factor, 3), parentLineId: null as string | null, sentForRfqAt: dateOf(line.rfqSentAt),
         };
-        lineRows.push(row);
-        b.map('materialrequisitions.items', lineKey, 'mr_lines', String(row.id));
+        mine.push({ row, lineKey });
         if (mrType === 'reorder') reorderLines.push({ row, mr, what: lat });
       });
+      // None of its lines could be moved (papers no item tells): an empty MR is not moved, listed (rule mr.lines)
+      if ((mr.items ?? []).length && !mine.length) {
+        m.skip('materialrequisitions', mr._id, `${at}: none of its ${(mr.items ?? []).length} line(s) could be moved`);
+        continue;
+      }
+      b.doc({
+        id, docType: 'MR', number: mr.requisitionNo, status, createdBy, createdAt: mr.createdAt, updatedAt: mr.updatedAt,
+        source: { collection: 'materialrequisitions', id: String(mr._id), status: isDeleted(mr) ? 'deleted' : String(mr.mrStatus) },
+        from: [
+          ...(jobDocId ? [{ id: jobDocId, relation: mrType === 'supplementary' ? 'supplemented_by' : 'material_for' }] : []),
+          ...(mr.isReorder && mr.parentRequisition ? [{ id: m.ref('materialrequisitions', mr.parentRequisition, `${at}'s original MR`), relation: 'reordered_as' }] : []),
+          ...amendedFrom(m, 'materialrequisitions', mr, at),
+        ],
+      });
+      b.row(materialRequisitions, {
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, mrType, jobDocId, purposeCategory: text(mr.purpose?.category), purpose: text(mr.purpose?.text) ?? text(mr.supplementaryReason?.text),
+        requiredBy: day(mr.requiredDate), remarks: text(mr.remarks), requestedBy, departmentId: departmentOf(m, mr, at), urgency: urgency ?? 'normal',
+        submittedAt: dateOf(mr.submittedAt), createdAt: mr.createdAt ?? m.cfg.goLive, updatedAt: mr.updatedAt ?? mr.createdAt ?? m.cfg.goLive,
+        deletedAt: deletedMr ? (dateOf(mr.deletedAt) ?? dateOf(mr.updatedAt) ?? m.cfg.goLive) : null, deletedBy: deletedMr ? m.user(mr.deletedBy ?? mr.updatedBy, `${at} (deleted by)`) : null,
+      });
+      for (const { row, lineKey } of mine) {
+        lineRows.push(row);
+        b.map('materialrequisitions.items', lineKey, 'mr_lines', String(row.id));
+      }
       // The approval the platform's review continues from (rule mr.approval)
       const submitter = m.user(mr.requestedBy, `${at} (submitted by)`);
       if (['pending_approval', 'under_review'].includes(status)) approval(b, m, { docId: id, key: `mr:${mr._id}`, steps: MR_STEPS, status: 'pending', submittedBy: submitter, at: dateOf(mr.submittedAt) });

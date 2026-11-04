@@ -8,6 +8,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, poLines, purchaseOrders, quotationReviews, quotationReviewVersions, quotes, reviewAwards, rfqLines } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
+import { assertUnitDecimals, inUnitDecimals } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { roundTo } from '../../common/numbers';
 import { addDays } from '../stock/domain/batch-rules';
@@ -130,7 +131,11 @@ export class QuotationReviewService {
    * together never more than the line asks. Replaces the line's earlier choice. The reviewer's remark (the current
    * app's selection reason) is kept as the reason of its change document
    */
-  async award(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, choices: { supplierId: string; quantity?: number }[], remark?: unknown) {
+  /**
+   * Choices in stock units; `entryQuantity`: the same in the quote's unit as the reviewer chose it (300 Kg), which the PO
+   * orders (SAP: the order unit's quantity leads, the base unit's is derived)
+   */
+  async award(ctx: Ctx, actor: Principal, reviewId: string, rfqLineId: string, choices: { supplierId: string; quantity?: number; entryQuantity?: number }[], remark?: unknown) {
     const text = optionalText(remark, 'The remark', 1000);
     const review = await this.pending(ctx, actor, reviewId);
     const line = review.comparison.lines.find((l) => l.rfqLineId === rfqLineId);
@@ -145,11 +150,14 @@ export class QuotationReviewService {
       // An expired quote is never chosen until the supplier extends it (the current app: Expired, no Select)
       const until = (offer as { validUntil?: string | null }).validUntil;
       if (until && until < (await this.todayOf(ctx, review.companyId))) throw new DomainError(`The quote of ${offer.supplierName} expired on ${until}: ask the supplier to extend it first`, 422);
-      const quoted = await this.items.toStockUnits(ctx, rfqLine.itemId, offer.quantity, offer.uom);
+      const quoted = inUnitDecimals(await this.items.toStockUnits(ctx, rfqLine.itemId, offer.quantity, offer.uom), line.uom);
+      if (choice.quantity !== undefined) assertUnitDecimals(choice.quantity, line.uom, `Line ${line.lineNo}`);
       const quantity = choice.quantity ?? quoted;
       if (!(quantity > 0)) throw new DomainError(`Line ${line.lineNo}: the quantity must be more than 0`, 422);
       if (roundTo(quantity - quoted, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${offer.supplierName} quoted only ${quoted} ${line.uom}`, 422);
-      rows.push({ tenantId: ctx.tenantId, reviewId, rfqLineId, quoteId: offer.quoteId, supplierId: offer.supplierId, quantity: String(quantity), awardedBy: actor.userId });
+      // All it quoted, in another unit: the quote's own figure
+      const entry = choice.entryQuantity ?? (choice.quantity === undefined && offer.uom !== line.uom ? offer.quantity : null);
+      rows.push({ tenantId: ctx.tenantId, reviewId, rfqLineId, quoteId: offer.quoteId, supplierId: offer.supplierId, quantity: String(quantity), entryQuantity: entry === null ? null : String(entry), awardedBy: actor.userId });
     }
     const total = rows.reduce((t, r) => t + Number(r.quantity), 0);
     if (roundTo(total - line.quantity, 3) > 0) throw new DomainError(`Line ${line.lineNo}: ${total} ${line.uom} chosen, more than the ${line.quantity} asked`, 422);
@@ -226,8 +234,11 @@ export class QuotationReviewService {
         const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId) as (typeof quote.lines)[number];
         leadDays = Math.max(leadDays, Number(ql.deliveryDays) || 0);
         const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
-        ordered += (a.quantity / (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom))) * ql.rate;
-        lines.push({ itemId: rl.itemId, mrLineId: rl.mrLineId, rfqLineId: rl.id, quantityStock: a.quantity, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent });
+        // Nothing of the award on order yet: the quantity as the reviewer chose it, in the quote's unit (300 Kg, never
+        // 1872 sheets ÷ 6.239948 = 300.003 Kg)
+        const entry = a.entryQuantity !== null && a.ordered <= EPS ? a.entryQuantity : undefined;
+        ordered += (entry ?? a.quantity / (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom))) * ql.rate;
+        lines.push({ itemId: rl.itemId, mrLineId: rl.mrLineId, rfqLineId: rl.id, quantityStock: a.quantity, quantity: entry, uom: ql.uom, rate: ql.rate, discountPercent: ql.discountPercent ?? 0, gstPercent: ql.gstPercent });
       }
       // The quote's charges go to this PO in proportion to what it orders of the quoted value, as the current app
       // (all of them when everything quoted is ordered; a quarter when a quarter is)
@@ -367,7 +378,7 @@ export class QuotationReviewService {
       const rl = rfq.lines.find((l) => l.id === a.rfqLineId) as (typeof rfq.lines)[number];
       const ql = quote.lines.find((l) => l.rfqLineId === a.rfqLineId && l.quantity > 0 && l.rate > 0);
       if (!ql) throw new DomainError(`${rl.itemName}: ${quote.number} did not quote this item.`, 422);
-      const quoted = roundTo(ql.quantity * (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom)), 3);
+      const quoted = inUnitDecimals(ql.quantity * (await this.items.toStockUnits(ctx, rl.itemId, 1, ql.uom)), rl.uom);
       const held = review.awards.filter((x) => x.rfqLineId === a.rfqLineId && x.supplierId === quote.supplierId).reduce((t, x) => t + x.quantity, 0);
       if (roundTo(held + a.open - quoted, 3) > 0) throw new DomainError(`${rl.itemName}: ${quote.number} quoted ${quoted} ${rl.uom}; it cannot take ${roundTo(held + a.open, 3)}.`, 422);
       // The failed award keeps only what a live PO still orders of it; the new supplier takes the rest
@@ -453,7 +464,7 @@ export class QuotationReviewService {
       failedSuppliers,
       earlierVersions: earlier.map((v) => ({ version: v.version, sentBy: v.sentBy, sentAt: v.sentAt, sentBackBy: v.sentBackBy, sentBackAt: v.sentBackAt, remark: v.remark, awards: v.awards as { rfqLineId: string; supplierId: string; quantity: number }[], comparison: v.comparison as Comparison })),
       comparison,
-      awards: awards.map((a, i) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), awardedBy: a.awardedBy, ...states[i] })),
+      awards: awards.map((a, i) => ({ rfqLineId: a.rfqLineId, quoteId: a.quoteId, supplierId: a.supplierId, quantity: Number(a.quantity), entryQuantity: a.entryQuantity === null ? null : Number(a.entryQuantity), awardedBy: a.awardedBy, ...states[i] })),
       // Every line has its choice (owner decision 2026-10-31; a line nobody quoted has none to make): the review stays
       // pending until Send for PO, which closes the RFQ
       selected: selectedAll(comparison.lines, awards.map((a) => a.rfqLineId)),

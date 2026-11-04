@@ -1,0 +1,1 @@
+ALTER TABLE "review_awards" ADD COLUMN "entry_quantity" numeric(18, 3);

@@ -9,6 +9,7 @@ import { ReceivingListsService } from '../../../modules/receiving/receiving-list
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../core/authz/data-scope';
+import { DomainError } from '../../../core/domain-error';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
 import { dayOf, idIn, pageOf, read, refId, run, supplierRefs } from '../shared';
@@ -193,9 +194,14 @@ export class CompatPurchaseReturnController {
     return run(this.db, who, async (ctx) => {
       const { prId } = await this.target(ctx, id);
       const rc = body?.recoveredCharges as { freight?: unknown; unloading?: unknown } | undefined;
+      // The screen's one Remarks box is the reason when its freight is not the PO's share (it has no other)
       const out = await this.returns.decide(ctx, who, prId, {
         decision: text(body?.type) ?? text(body?.decision), promisedDate: dayOf(body?.promisedDate), remarks: text(body?.remarks) ?? null,
         recoveredCharges: rc && typeof rc === 'object' ? { freight: num(rc.freight), unloading: num(rc.unloading) } : undefined,
+        chargesReason: text(body?.chargesReason) ?? text(body?.remarks) ?? null,
+      }).catch((e) => {
+        if (e instanceof DomainError && e.message.includes('(chargesReason, at least')) throw new CompatError(400, e.message.replace('(chargesReason, at least', '(say why in Remarks, at least'));
+        throw e;
       });
       const old = mongoIds((await this.reader.pr(ctx, prId, out.purchaseReturn)).old) as Record<string, unknown>;
       const dn = old.debitNote as { debitNoteNumber?: string; totalAmount?: number } | null;

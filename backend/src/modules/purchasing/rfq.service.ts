@@ -7,12 +7,14 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { assertGstRate } from '../../core/tax/gst-rates';
+import { purchaseIsInterState } from '../../core/tax/place-of-supply';
 import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, documentLinks, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
-import { UNITS, unitOf } from '../masters/domain/units';
+import { ITEM_TYPES, ItemType } from '../masters/domain/item-types';
+import { assertUnitDecimals, inUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { chargesGst, itcEligible } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
@@ -25,7 +27,11 @@ import { awardOrderedSql } from './procurement-quantities.service';
 import { QuoteLinkService, SentQuoteLink } from './quote-link.service';
 import { ReceiptHooks } from './receipt-hooks';
 
+const typeLabel = (type: string) => ITEM_TYPES[type as ItemType]?.label ?? type;
+
 export const RFQ = 'RFQ';
+/** Setting: an RFQ is for one item type and asks only that type's suppliers (owner decision 2026-10-20) */
+export const RFQ_BY_ITEM_TYPE = 'purchasing.rfq_by_item_type';
 /** A supplier's quote on an RFQ (QT-{YYYY}-{####}): one document, its revisions keeping its number */
 export const QT = 'QT';
 /** Business events a mailer sends from (the raw link is only in RFQ.quote_link and in the sender's answer) */
@@ -141,14 +147,16 @@ export class RfqService {
       if (row.mr.plantId !== plantId) throw new DomainError(`${at}: ${where} is for another plant`, 422);
       if (mr.status !== 'approved' || row.line.decision !== 'approved') throw new DomainError(`${at}: ${where} is not approved`, 409);
       if (!row.line.sentForRfqAt) throw new DomainError(`${at}: ${where} has not been sent for RFQ by the approver`, 409);
+      const [item] = await ctx.tx.select({ stockUom: items.stockUom }).from(items).where(eq(items.id, row.line.itemId));
+      const askedUom = input.uom ? unitOf(input.uom) : item.stockUom;
+      if (input.quantity !== undefined && askedUom === item.stockUom) assertUnitDecimals(input.quantity, item.stockUom, at);
+      // In the stock unit's decimals: asked by the Kg, 480.773 Kg of a paper is its 3000 whole sheets (none left over)
       const figures = (await this.mrs.figures(ctx, mr.id, { exceptRfqId })).find((f) => f.lineId === row.line.id)?.figures;
-      const open = figures?.toRfq ?? 0;
-      const quantity = input.quantity ?? open;
+      const open = inUnitDecimals(figures?.toRfq ?? 0, item.stockUom);
+      const quantity = inUnitDecimals(input.quantity ?? open, item.stockUom);
       if (!(quantity > 0)) throw new DomainError(`${at}: nothing left to ask for ${where}`, 409);
       if (roundTo(quantity - open, 3) > 0) throw new DomainError(`${at}: ${where} still needs only ${open} (asked ${quantity})`, 422);
       // Asked in a unit the item converts (refused otherwise, with the item's units)
-      const [item] = await ctx.tx.select({ stockUom: items.stockUom }).from(items).where(eq(items.id, row.line.itemId));
-      const askedUom = input.uom ? unitOf(input.uom) : item.stockUom;
       if (askedUom !== item.stockUom) {
         await this.items.toStockUnits(ctx, row.line.itemId, 1, askedUom).catch((e: Error) => { throw e instanceof DomainError ? new DomainError(`${at}: ${e.message}`, 422) : e; });
       }
@@ -171,6 +179,36 @@ export class RfqService {
     return list;
   }
 
+  /** Whether RFQs here go by item type (setting RFQ_BY_ITEM_TYPE) */
+  private async byItemType(ctx: Ctx, scope: { companyId: string; plantId: string }) {
+    return (await this.settings.get<boolean>(ctx, RFQ_BY_ITEM_TYPE, scope)).value;
+  }
+
+  /** The item types of these lines' items, in line order ("Ink & chemical" is one type) */
+  private async typesOf(ctx: Ctx, itemIds: string[]) {
+    const rows = itemIds.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, [...new Set(itemIds)])) : [];
+    const byId = new Map(rows.map((r) => [r.id, r.itemType]));
+    return [...new Set(itemIds.map((id) => byId.get(id) as string))];
+  }
+
+  /** One item type per RFQ (owner decision 2026-10-20): each RFQ goes only to that type's suppliers, who quote every line */
+  private async oneTypeOf(ctx: Ctx, itemIds: string[]) {
+    const types = await this.typesOf(ctx, itemIds);
+    if (types.length > 1) throw new DomainError(`An RFQ is for one item type, but these lines are ${types.map(typeLabel).join(' and ')}. Make one RFQ per item type: each goes only to the suppliers of that type.`, 422);
+    return types[0] ?? null;
+  }
+
+  /** Each supplier sells the RFQ's item type (one with no item types recorded is not restricted) */
+  private async assertSuppliersSell(ctx: Ctx, supplierIds: string[], itemType: string | null) {
+    if (!itemType || !supplierIds.length) return;
+    const found = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, itemTypes: suppliers.itemTypes }).from(suppliers).where(inArray(suppliers.id, supplierIds));
+    const wrong = supplierIds.map((id) => found.find((s) => s.id === id)).filter((s) => !!s && s.itemTypes.length > 0 && !s.itemTypes.includes(itemType)) as typeof found;
+    if (wrong.length) {
+      const label = typeLabel(itemType);
+      throw new DomainError(`${wrong.map((s) => s.name).join(', ')} ${wrong.length === 1 ? 'does' : 'do'} not supply ${label}. Choose suppliers of ${label} for this RFQ.`, 422);
+    }
+  }
+
   private checkTerms(input: RfqInput, today: string) {
     if (input.paymentTerms) paymentTermsOf(input.paymentTerms);
     if (input.quoteDeadline && input.quoteDeadline < today) throw new DomainError(`The quote deadline can't be in the past (${input.quoteDeadline})`, 422);
@@ -186,6 +224,7 @@ export class RfqService {
     this.checkTerms(input, await this.today(ctx, plant.companyId));
     const lines = await this.lineValues(ctx, plant.id, input.lines);
     const supplierList = await this.supplierIds(ctx, input.suppliers);
+    if (await this.byItemType(ctx, { companyId: plant.companyId, plantId: plant.id })) await this.assertSuppliersSell(ctx, supplierList, await this.oneTypeOf(ctx, lines.map((l) => l.itemId)));
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: RFQ, companyId: plant.companyId, plantId: plant.id });
     for (const mrId of new Set(lines.map((l) => l.mrId))) await this.docs.link(ctx, { fromId: mrId, toId: id, relation: 'quoted_in' });
@@ -203,6 +242,13 @@ export class RfqService {
     const rfq = await this.get(ctx, rfqId);
     if (rfq.status !== 'draft') throw new DomainError(`${rfq.number} is ${rfq.status.replace(/_/g, ' ')}: only a draft is edited`, 409);
     this.checkTerms(input, await this.today(ctx, rfq.companyId));
+    // The lines and suppliers it will have: one item type, sold by every supplier (an older RFQ of several types is
+    // only checked when its lines change)
+    if ((input.lines || input.suppliers) && await this.byItemType(ctx, rfq)) {
+      const lineItems = input.lines ? (await this.lineValues(ctx, rfq.plantId, input.lines, rfqId)).map((l) => l.itemId) : rfq.lines.map((l) => l.itemId);
+      const list = input.suppliers ? await this.supplierIds(ctx, input.suppliers) : rfq.suppliers.filter((s) => s.status === 'invited').map((s) => s.supplierId);
+      if (input.lines || (await this.typesOf(ctx, lineItems)).length === 1) await this.assertSuppliersSell(ctx, list, await this.oneTypeOf(ctx, lineItems));
+    }
     const changes = [];
     for (const field of ['paymentTerms', 'deliveryTerms', 'quoteDeadline', 'validityDays', 'remarks'] as const) {
       if (input[field] !== undefined && input[field] !== rfq[field]) changes.push({ field, from: rfq[field], to: input[field] });
@@ -262,6 +308,9 @@ export class RfqService {
     ].filter(Boolean);
     if (missing.length) throw new DomainError(`${rfq.number} needs ${missing.join(', ')} before it is sent`, 422);
     if ((rfq.quoteDeadline as string) < (await this.today(ctx, rfq.companyId))) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: set a new one`, 422);
+    // A supplier's item types may have changed since the draft was made (the current app checks again on send)
+    const types = await this.typesOf(ctx, rfq.lines.map((l) => l.itemId));
+    if (types.length === 1 && await this.byItemType(ctx, rfq)) await this.assertSuppliersSell(ctx, rfq.suppliers.filter((s) => s.status === 'invited').map((s) => s.supplierId), types[0]);
     await this.docs.transition(ctx, { id: rfqId, action: 'send' });
     await ctx.tx.update(rfqs).set({ sentAt: new Date(), sentBy: ctx.userId, updatedAt: new Date() }).where(eq(rfqs.id, rfqId));
     const sent = await this.get(ctx, rfqId);
@@ -291,6 +340,8 @@ export class RfqService {
   async addSupplier(ctx: Ctx, rfqId: string, supplierId: string, newDeadline?: string, options: { deadlineReason?: unknown; notifyExisting?: unknown } = {}) {
     const rfq = await this.lockedOpen(ctx, rfqId, 'a supplier is added');
     await this.supplierIds(ctx, [supplierId]);
+    const types = await this.typesOf(ctx, rfq.lines.map((l) => l.itemId));
+    if (types.length === 1 && await this.byItemType(ctx, rfq)) await this.assertSuppliersSell(ctx, [supplierId], types[0]);
     const today = await this.today(ctx, rfq.companyId);
     const passed = (rfq.quoteDeadline as string) < today;
     if (passed && !newDeadline) throw new DomainError(`The quote deadline ${rfq.quoteDeadline} has passed: give the new supplier a new deadline`, 422);
@@ -418,6 +469,7 @@ export class RfqService {
       if (uom !== line.askedUom) throw new DomainError(`${at}: ${rfq.number} asks in ${line.askedUom}: quote in ${line.askedUom} too (given ${uom})`, 422);
       const quantity = l.quantity ?? line.askedQuantity;
       if (!(typeof quantity === 'number' && quantity > 0)) throw new DomainError(`${at}: the quantity is required in ${uom}`, 422);
+      assertUnitDecimals(quantity, uom, at);
       const inStock = roundTo(await this.items.toStockUnits(ctx, line.itemId, quantity, uom), UNITS[line.uom].decimals);
       if (roundTo(inStock - line.quantity, 3) > 0) throw new DomainError(`${at}: ${quantity} ${uom} is more than the ${line.quantity} ${line.uom} asked`, 422);
       priced.push({ rfqLineId: line.id, quantity, uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: l.discountPercent ?? 0, deliveryDays: l.deliveryDays ?? null });
@@ -426,8 +478,8 @@ export class RfqService {
     const [supplier] = await ctx.tx.select({ stateCode: suppliers.stateCode, country: suppliers.country, registration: suppliers.gstRegistrationType }).from(suppliers).where(eq(suppliers.id, input.supplierId));
     // A supplier that may not charge GST quotes at 0% on every line, whatever is typed (the current app)
     if (!chargesGst(supplier.registration)) for (const p of priced) p.gstPercent = 0;
-    // Another state (both GST states known), or another country: IGST; otherwise CGST + SGST
-    const isInterState = supplier.country !== 'India' || (!!company.stateCode && !!supplier.stateCode && company.stateCode !== supplier.stateCode);
+    // Another state or another country: IGST; the same state: CGST + SGST (the company's state unknown: refused)
+    const isInterState = purchaseIsInterState(company, { country: supplier.country, stateCode: supplier.stateCode, chargesGst: chargesGst(supplier.registration) });
     const money = calculateDocument({ items: priced, discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState });
     const credit = (await this.settings.get<boolean>(ctx, GST_INPUT_CREDIT, { companyId: rfq.companyId, plantId: rfq.plantId })).value && itcEligible(supplier.registration);
     const landed = quoteLanded(money.items.map((m) => ({ quantity: m.quantity, taxable: m.taxableAmount, gst: m.gstAmount })), money.chargesAmount, credit);

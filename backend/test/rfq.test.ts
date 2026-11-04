@@ -15,11 +15,12 @@ import { DocumentService } from '../src/core/documents/documents.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { MrService } from '../src/modules/stock/mr.service';
-import { QuoteInput, RfqInput, RfqService } from '../src/modules/purchasing/rfq.service';
+import { QuoteInput, RFQ_BY_ITEM_TYPE, RfqInput, RfqService } from '../src/modules/purchasing/rfq.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { startApp } from './helpers';
@@ -72,6 +73,8 @@ beforeEach(async () => {
       third: (await sup.create(ctx, { name: 'Late Comer Papers', gstin: gstin('24AABCL1234C1Z') })).id,
     };
   });
+  // Acme's RFQs may mix item types (the setting's other value; buying-in-kg.test.ts has Parth Offset's rule)
+  await db.inContext({ tenantId }, (ctx) => app.get(SettingsService).set(ctx, RFQ_BY_ITEM_TYPE, false));
   const hash = await bcrypt.hash('pw', 4);
   const role = async (name: string, perms: string[]) => (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, $2, $3) returning id`, [tenantId, name, perms])).rows[0].id;
   const roles = {

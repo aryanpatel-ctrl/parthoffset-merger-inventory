@@ -8,7 +8,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, documents, items, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, storageLocations, users } from '../../db/schema';
-import { UNITS } from '../masters/domain/units';
+import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { BatchService } from './batch.service';
@@ -84,6 +84,7 @@ export class MaterialIssueService {
       seen.add(line.id);
       if (line.decision !== 'approved') throw new DomainError(`"${line.itemName}" is ${line.decision} on ${mr.number}: only approved lines are issued`, 409);
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to issue must be more than 0`, 422);
+      assertUnitDecimals(l.quantity, unitOf(l.uom || line.uom), `"${line.itemName}"`);
       const quantity = q3(roundTo(await this.items.toStockUnits(ctx, line.itemId, l.quantity, l.uom || line.uom), UNITS[line.uom].decimals));
       if (q3(quantity - line.stillToIssue) > 0) throw new DomainError(`"${line.itemName}": only ${line.stillToIssue} ${line.uom} requested (still to issue on ${mr.number}); ${quantity} asked`, 422);
       if (l.storageLocationId) {
@@ -214,6 +215,7 @@ export class MaterialIssueService {
       const reason = String(r.reason ?? '').trim();
       if (reason.length < MIN_REASON) throw new DomainError(`"${line.itemName}": give the reason for the return (at least ${MIN_REASON} characters)`, 422);
       const to = r.returnTo === 'quarantine' ? 'quarantine' : 'stock';
+      if (Number.isFinite(Number(r.quantity))) assertUnitDecimals(Number(r.quantity), unitOf(r.uom || line.stockUom), `"${line.itemName}"`);
       const quantity = q3(roundTo(await this.items.toStockUnits(ctx, line.itemId, Number(r.quantity), r.uom || line.stockUom), UNITS[line.stockUom].decimals));
       if (q3(quantity - line.outQty) > 0) throw new DomainError(`"${line.itemName}": only ${line.outQty} ${line.stockUom} ${line.outQty === 1 ? 'is' : 'are'} out on ${mi.number} (${quantity} back)`, 422);
       // Back into the lots it left, the last one first, at the value per unit each gave

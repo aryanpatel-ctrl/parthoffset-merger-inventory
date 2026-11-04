@@ -3,6 +3,7 @@ import type { DebitNoteService } from '../../../modules/receiving/debit-note.ser
 import type { GrnService } from '../../../modules/receiving/grn.service';
 import type { PoService } from '../../../modules/purchasing/po.service';
 import type { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
+import { inUnitDecimals } from '../../../modules/masters/domain/units';
 import { L, type PersonRef, type SupplierRef } from '../shared';
 
 /**
@@ -120,15 +121,16 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
   const f = factorOf(l);
   const pl = x.po.lines.find((p) => p.id === l.poLineId);
   const fpo = pl ? pl.factor : f;
-  const accepted = l.qc ? round6(l.qc.accepted / f) : l.quantity;
-  const rejected = l.qc ? round6(l.qc.rejected / f) : 0;
+  // Back in the PO's unit to the decimals it keeps (what the screens show and take back: 129.968 Kg, never 129.967949)
+  const accepted = l.qc ? inUnitDecimals(l.qc.accepted / f, l.uom) : l.quantity;
+  const rejected = l.qc ? inUnitDecimals(l.qc.rejected / f, l.uom) : 0;
   // What one unit really cost: the PO line's taxable value per unit (after discounts), as the current app's rate
   const rate = pl && pl.quantity > 0 ? round4(pl.taxableAmount / pl.quantity) : 0;
   const itemType = x.itemTypes.get(l.itemId) ?? 'other';
   return {
     _id: l.id, id: l.id, poItemIndex: pl ? x.po.lines.indexOf(pl) : null, poItemId: l.poLineId, itemType, item: l.itemId, itemModel: itemType === 'paper' ? 'Paper' : 'InkAndChemical',
     itemCode: null, itemName: l.itemName, specification: null, hsnCode: null, unit: l.uom, stockUom: l.stockUom, conversionFactor: round6(f),
-    orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? round6(pl.receivedStock / fpo) : 0, pendingQty: pl ? round6(Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) / fpo) : 0,
+    orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? inUnitDecimals(pl.receivedStock / fpo, l.uom) : 0, pendingQty: pl ? inUnitDecimals(Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) / fpo, l.uom) : 0,
     receivedQty: l.quantity, acceptedQty: accepted, rejectedQty: rejected, sampleDestroyedQty: 0, rate, amount: round2(accepted * rate),
     challanQty: l.challanQuantity, varianceReason: l.varianceReason ? { code: l.varianceReason, text: l.varianceNote } : null,
     // A delivery bought by weight and counted (catch weight): the stock units its weight gives and the count, if any
@@ -167,7 +169,7 @@ export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnIt
     const f = factorOf(gl);
     const unit = line.unit;
     const mine = pr.lines.filter((p) => p.grnLineId === gl.id);
-    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => round6(mine.reduce((t, p) => t + p[k], 0) / f);
+    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => inUnitDecimals(mine.reduce((t, p) => t + p[k], 0) / f, unit);
     const passed = sum('retestPassed');
     const kept = sum('kept');
     const retest = sum('retestOpen');
@@ -303,7 +305,7 @@ export const oldGrnMessage = (message: string, ctx: {
   let m = /^Line (\d+): only (\S+) \S+ (?:is|are) still open on \S+(?: \(with (\S+)% over-receipt allowed\))?(?: \((\S+) \S+ in (.+), not checked yet\))?$/.exec(message);
   if (m && lineOf(m[1])) {
     const l = lineOf(m[1]);
-    const inPo = (q: number) => round6(q / l.factor);
+    const inPo = (q: number) => inUnitDecimals(q / l.factor, l.uom);
     const parts = [`ordered ${l.ordered ?? ''}${m[3] ? ` (+${m[3]}% allowed)` : ''}`.trim(), `accepted so far ${inPo(l.receivedStock ?? 0)}`];
     if ((l.closedShortStock ?? 0) > 0) parts.push(`closed short ${inPo(l.closedShortStock ?? 0)}`);
     if (m[4]) parts.push(`in other open GRNs ${inPo(Number(m[4]))} (${m[5]})`);

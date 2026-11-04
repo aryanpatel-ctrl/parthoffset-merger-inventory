@@ -7,7 +7,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, purchaseOrders, storageLocations, suppliers } from '../../db/schema';
-import { UNITS } from '../masters/domain/units';
+import { assertUnitDecimals, UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from '../stock/batch.service';
 import { receivedExpiry, unusableWhy } from '../stock/domain/batch-rules';
@@ -148,6 +148,7 @@ export class GrnService {
       seen.set(pl.id, i + 1);
       if (pl.status === 'cancelled') throw new DomainError(`${at}: line ${pl.lineNo} of ${po.number} is cancelled`, 409);
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`${at}: the quantity received must be more than 0`, 422);
+      assertUnitDecimals(l.quantity, pl.uom, at);
       const decimals = UNITS[pl.stockUom].decimals;
       // In the PO line's own conversion (SAP: the PO item's), not the item's as it may be now
       const receivedStock = roundTo(l.quantity * pl.factor, decimals);
@@ -283,10 +284,17 @@ export class GrnService {
     const posted = await this.ledger.post(ctx, {
       postingDate: grn.receiptDate, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:receipt`, reason: `${grn.number}: received from ${grn.supplierName} on ${po.number}, in quality inspection`,
       // The expiry the delivery brings goes on its batch (one the batch already had is its own)
-      lines: grn.lines.map((l) => ({
-        movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom,
-        rate: landed.get(l.poLineId) as number, expiryDate: l.expiryFrom === 'batch' ? null : l.expiryDate,
-      })),
+      lines: grn.lines.map((l) => {
+        // Valued at what the PO charges for the quantity received in its own unit (100.123 Kg × the Kg's landed cost),
+        // whatever the rounding to whole sheets (SAP: the receipt's value is order quantity × price)
+        const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
+        const unitCost = landed.get(l.poLineId) as number;
+        const rate = pl.uom === l.stockUom || !(l.receivedStock > 0 && pl.quantity > 0) ? unitCost : (unitCost * pl.quantityStock * (l.quantity / pl.quantity)) / l.receivedStock;
+        return {
+          movementType: 'receipt', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality', quantity: l.receivedStock, uom: l.stockUom,
+          rate, expiryDate: l.expiryFrom === 'batch' ? null : l.expiryDate,
+        };
+      }),
     }, { fromDocument: true });
     await this.docs.transition(ctx, { id: grnId, action: 'send_to_qc' });
     await ctx.tx.update(grns).set({ sentToQcAt: new Date(), sentToQcBy: ctx.userId, receiptDocId: posted.id, updatedAt: new Date() }).where(eq(grns.id, grnId));

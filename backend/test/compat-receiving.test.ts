@@ -187,8 +187,14 @@ describe('Purchase return and debit note', () => {
     expect(sent.status).toBe(200);
     expect(sent.body.data.returnStatus).toBe('sent_to_vendor');
     full = (await call('get', `/purchase-return/${prId}/full`, 'mohan')).body.data;
-    const decided = await call('post', `/purchase-return/${prId}/decision`, 'mohan', { type: 'debit_note', recoveredCharges: { freight: full.proposedRecoveredCharges.freight, unloading: 0 } });
+    // Freight changed from the PO's share on the screen: the dialog's Remarks are the reason (the UAT copy, 2026-11-04:
+    // the screen has no other box, so any other amount was refused for a field it can't fill)
+    const freight = full.proposedRecoveredCharges.freight + 100;
+    const noWhy = await call('post', `/purchase-return/${prId}/decision`, 'mohan', { type: 'debit_note', recoveredCharges: { freight, unloading: 0 } });
+    expect([noWhy.status, noWhy.body.message]).toEqual([400, expect.stringContaining('say why in Remarks, at least 5 characters')]);
+    const decided = await call('post', `/purchase-return/${prId}/decision`, 'mohan', { type: 'debit_note', remarks: 'we also paid loading for the rejected sheets', recoveredCharges: { freight, unloading: 0 } });
     expect(decided.status).toBe(200);
+    expect((await owner.query(`select charges_proposed::float as p, charges_reason as r from debit_notes`)).rows).toEqual([{ p: full.proposedRecoveredCharges.freight, r: 'we also paid loading for the rejected sheets' }]);
     expect(decided.body.data).toMatchObject({ returnStatus: 'debit_note_raised', decision: { type: 'debit_note' }, debitNote: { debitNoteStatus: 'accepted' } });
     expect(decided.body.message).toMatch(/^Debit note DN-\S+ raised for ₹[\d,.]+; urgent MR-\S+ created to buy elsewhere\.$/);
     // The re-order MR knows what it buys again (the RFQ form's earlier-RFQ panel and its sourcing): the purchase return,

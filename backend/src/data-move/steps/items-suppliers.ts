@@ -1,6 +1,6 @@
 import { itemReorderRules, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
-import { paperName } from '../../modules/masters/domain/item-types';
+import { defaultPurchaseUoms, paperName } from '../../modules/masters/domain/item-types';
 import { UNITS } from '../../modules/masters/domain/units';
 import { Doc, num, optNum, Plan, text } from '../core';
 import { Move, Step } from '../context';
@@ -242,6 +242,14 @@ export const itemsStep: Step = {
       b.movedRecord('ITEM', String(p.row.id), p.source, (p.row.createdBy as string | null) ?? null, (p.row.createdAt as Date) ?? null);
     }
     b.rows(items, rows);
+    // A paper's purchase units as the platform's paper master gives a new paper (the Ream; the Kg when its size is
+    // known): a unit a document or the old master used keeps that factor (rule items.units)
+    for (const r of rows) {
+      if (r.itemType !== 'paper') continue;
+      const list = uoms.get(String(r.id)) ?? new Map<string, number>();
+      for (const u of defaultPurchaseUoms('paper', String(r.stockUom), r.attributes as Record<string, unknown>)) if (!list.has(u.uom)) list.set(u.uom, u.factor);
+      if (list.size) uoms.set(String(r.id), list);
+    }
     const uomRows: Record<string, unknown>[] = [];
     for (const [itemId, list] of uoms) for (const [uom, factor] of list) uomRows.push({ tenantId: m.tenantId, itemId, uom, factor: String(factor) });
     b.rows(itemUoms, uomRows, [itemUoms.itemId, itemUoms.uom]);
@@ -424,7 +432,8 @@ export const suppliersStep: Step = {
       const same = det.gstin ? [...rows.values()].find((r) => r.gstin === det.gstin) : undefined;
       if (same) {
         // The same business: one supplier with both roles (rule suppliers.vendors)
-        (same.roles as string[]).push('tooling');
+        // (a second vendor with that GSTIN finds the first vendor's row: the role once)
+        if (!(same.roles as string[]).includes('tooling')) (same.roles as string[]).push('tooling');
         m.src.byId('vendors', v._id);
         b.map('vendors', v._id, 'suppliers', String(same.id));
         m.vendorSuppliers.set(String(v._id), String(same.id));
@@ -483,6 +492,9 @@ export const madePapersPlan = (m: Move): Plan | null => {
     b.map('made_paper', key, 'items', p.id);
   }
   b.rows(items, rows);
+  // Their purchase units as the platform's paper master gives a new paper (the Ream; the Kg when the size is known)
+  b.rows(itemUoms, rows.flatMap((r) => defaultPurchaseUoms('paper', 'Sheets', r.attributes as Record<string, unknown>)
+    .map((u) => ({ tenantId: m.tenantId, itemId: r.id, uom: u.uom, factor: String(u.factor) }))), [itemUoms.itemId, itemUoms.uom]);
   b.note(`${rows.length} paper item${rows.length === 1 ? '' : 's'} made from the Job Sheets' and Job Cards' own words (quality, GSM, size, mill): no paper master held them; codes PAPM00001–PAPM${String(n).padStart(5, '0')}`);
   return b.build();
 };

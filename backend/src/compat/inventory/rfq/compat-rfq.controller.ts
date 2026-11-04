@@ -14,6 +14,7 @@ import { PurchasingListsService } from '../../../modules/purchasing/purchasing-l
 import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { QuoteExtensionService } from '../../../modules/purchasing/quote-extension.service';
 import { QuoteInput, RfqInput, RfqService } from '../../../modules/purchasing/rfq.service';
+import { assertUnitDecimals, unitOf } from '../../../modules/masters/domain/units';
 import { ItemsService } from '../../../modules/masters/items.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, OldStatus, oldOk } from '../../compat-http';
@@ -275,6 +276,10 @@ export class CompatRfqController {
         }
         const asked = Number(src ? src.quantity ?? item.quantity : item.quantity) || 0;
         const unitAsked = sameCountUnit(text(item.unit), line.stockUom) ?? line.stockUom;
+        // Asked in another unit (by the Kg): no more decimals than that unit keeps (the stock figure is the platform's)
+        if (!same(unitAsked, line.stockUom)) {
+          try { assertUnitDecimals(asked, unitOf(unitAsked), `"${line.itemName}"`); } catch (e) { throw new CompatError(400, (e as Error).message); }
+        }
         const inStock = same(unitAsked, line.stockUom) ? asked : await this.items.toStockUnits(ctx, line.itemId, asked, unitAsked);
         input.lines.push({ mrLineId: line.id, quantity: inStock, ...(same(unitAsked, line.stockUom) ? {} : { uom: unitAsked }) });
         named.push({ itemName: line.itemName, unit: line.stockUom, askedQuantity: asked, askedUnit: same(unitAsked, line.stockUom) ? line.stockUom : unitAsked });

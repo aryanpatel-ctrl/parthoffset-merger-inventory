@@ -14,13 +14,14 @@ import { DocumentService } from '../../src/core/documents/documents.service';
 import { defineLifecycle } from '../../src/core/documents/lifecycle';
 import { DomainError } from '../../src/core/domain-error';
 import { OrgService } from '../../src/core/org/org.service';
+import { SettingsService } from '../../src/core/settings/settings.service';
 import { gstinCheckChar } from '../../src/core/tax/gstin';
 import { Ctx, DbService } from '../../src/db/db.service';
 import { AuthService } from '../../src/modules/auth/auth.service';
 import { MrService } from '../../src/modules/stock/mr.service';
 import { PoService } from '../../src/modules/purchasing/po.service';
 import { QuotationReviewService } from '../../src/modules/purchasing/quotation-review.service';
-import { QuoteInput, RfqService } from '../../src/modules/purchasing/rfq.service';
+import { QuoteInput, RFQ_BY_ITEM_TYPE, RfqService } from '../../src/modules/purchasing/rfq.service';
 import { ItemsService } from '../../src/modules/masters/items.service';
 import { SuppliersService } from '../../src/modules/masters/suppliers.service';
 
@@ -69,6 +70,9 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
       local: (await sup.create(ctx, { name: 'Gujarat Board House', gstin: gstin('24AABCG1234B1Z'), city: 'Ahmedabad', itemTypes: ['paper', 'ink'] })).id,
     };
   });
+  // Acme's RFQs may mix item types (the setting's other value; Parth Offset's go by item type, owner 2026-10-20): the
+  // buying tests ask paper and ink on one RFQ
+  await db.inContext({ tenantId }, (ctx) => app.get(SettingsService).set(ctx, RFQ_BY_ITEM_TYPE, false));
   const hash = await bcrypt.hash('pw', 4);
   const users: Record<string, { id: string; token: string }> = {};
   for (const [name, perms] of Object.entries(ROLES)) {

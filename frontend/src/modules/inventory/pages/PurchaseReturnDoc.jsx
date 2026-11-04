@@ -656,7 +656,7 @@ export default function PurchaseReturnDoc() {
           )}
           <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
             <FormControl><FormLabel fontSize="sm">Answered by</FormLabel><Input size="sm" maxLength={120} value={d.byName} onChange={(e) => set({ byName: e.target.value })} placeholder="Name at the supplier" /></FormControl>
-            <FormControl><FormLabel fontSize="sm">Remarks</FormLabel><Input size="sm" maxLength={500} value={d.remarks} onChange={(e) => set({ remarks: e.target.value })} placeholder="Optional" /></FormControl>
+            <FormControl><FormLabel fontSize="sm">Remarks</FormLabel><Input size="sm" maxLength={500} value={d.remarks} onChange={(e) => set({ remarks: e.target.value })} placeholder={d.type === "debit_note" && Number(d.freight || 0) !== Number(pr.proposedRecoveredCharges?.freight || 0) ? "Why the freight is not the PO's share (needed)" : "Optional"} /></FormControl>
           </SimpleGrid>
         </Stack>
       );

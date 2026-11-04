@@ -234,8 +234,14 @@ export class CompatGrnController {
       const lines = given.map((g, i) => {
         const l = grn.lines[Number(g?.itemIndex ?? i)];
         if (!l) throw new CompatError(400, `Line ${Number(g?.itemIndex ?? i) + 1} is not a line of ${grn.number}`);
+        // Accepted + rejected that make up all received (in the PO's unit): rejected in whole stock units and accepted the
+        // rest, so two halves of a sheet never round up to one sheet more than came
+        const accepted = num(g.acceptedQty);
+        const rejected = num(g.rejectedQty);
+        const whole = accepted !== undefined && rejected !== undefined && !Number.isNaN(accepted) && !Number.isNaN(rejected) && roundTo(accepted + rejected - l.quantity, 3) === 0;
+        const rejectedStock = toStock(rejected, l);
         return {
-          lineId: l.id, accepted: toStock(num(g.acceptedQty), l), rejected: toStock(num(g.rejectedQty), l), reason: text(g.rejectionReasonCode) ?? undefined,
+          lineId: l.id, accepted: whole ? roundTo(l.receivedStock - (rejectedStock as number), UNITS[l.stockUom]?.decimals ?? 3) : toStock(accepted, l), rejected: rejectedStock, reason: text(g.rejectionReasonCode) ?? undefined,
           note: text(g.rejectionReason) ?? undefined, remarks: text(g.qcRemarks) ?? undefined,
         };
       });
