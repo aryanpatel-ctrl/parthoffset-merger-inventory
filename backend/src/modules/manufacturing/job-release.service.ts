@@ -5,7 +5,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { jobCardOperations, jobCardReleases, machines, ordersReceived, products } from '../../db/schema';
+import { documents, jobCardOperations, jobCardReleases, machines, ordersReceived, products } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { RoutingsService } from '../masters/routings.service';
@@ -117,10 +117,10 @@ export class JobReleaseService {
 
   /** The card's steps as released, with their machines */
   async operationsOf(ctx: Ctx, id: string) {
-    const rows = await ctx.tx.select({ op: jobCardOperations, machineName: machines.name }).from(jobCardOperations)
-      .leftJoin(machines, eq(machines.id, jobCardOperations.machineId)).where(eq(jobCardOperations.cardId, id)).orderBy(asc(jobCardOperations.liveSeq));
-    return rows.map(({ op, machineName }) => ({
-      ...op, label: OPERATION_KINDS[op.operation as OperationKind].label, machineName, plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
+    const rows = await ctx.tx.select({ op: jobCardOperations, machineName: machines.name, sobNumber: documents.number }).from(jobCardOperations)
+      .leftJoin(machines, eq(machines.id, jobCardOperations.machineId)).leftJoin(documents, eq(documents.id, jobCardOperations.sobId)).where(eq(jobCardOperations.cardId, id)).orderBy(asc(jobCardOperations.liveSeq));
+    return rows.map(({ op, machineName, sobNumber }) => ({
+      ...op, label: OPERATION_KINDS[op.operation as OperationKind].label, machineName, sobNumber, plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
     }));
   }
 
@@ -153,7 +153,8 @@ export class JobReleaseService {
 
   /**
    * Its sheets changed while released (production's hook, E1): every step's planned quantities follow by what was added
-   * or taken off. The allowance stays the one frozen at release; a cut into pieces and the pieces' steps follow by their UPS
+   * or taken off. The allowance stays the one frozen at release; a cut into pieces and the pieces' steps follow by their UPS;
+   * the run time follows the quantity, the day it is planned on stays
    */
   async cardResized(ctx: Ctx, cardId: string, extraSheets: number, extraPaper: number) {
     const card = await this.cards.get(ctx, cardId);
@@ -164,7 +165,9 @@ export class JobReleaseService {
       const isSheeting = o.operation === 'sheeting';
       const moreIn = isSheeting ? extraPaper : o.unitIn === 'Sheets' ? sheets : sheets * upsOf(o.sobId);
       const moreOut = o.unitOut === 'Sheets' ? sheets : sheets * upsOf(o.sobId);
-      await ctx.tx.update(jobCardOperations).set({ plannedIn: String(Number(o.plannedIn) + moreIn), plannedOut: String(Number(o.plannedOut) + moreOut) }).where(eq(jobCardOperations.id, o.id));
+      const plannedIn = Number(o.plannedIn) + moreIn;
+      const runMinutes = o.runMinutes === null || !Number(o.plannedIn) ? o.runMinutes : String(Math.round((Number(o.runMinutes) * plannedIn * 100) / Number(o.plannedIn)) / 100);
+      await ctx.tx.update(jobCardOperations).set({ plannedIn: String(plannedIn), plannedOut: String(Number(o.plannedOut) + moreOut), runMinutes }).where(eq(jobCardOperations.id, o.id));
     }
   }
 

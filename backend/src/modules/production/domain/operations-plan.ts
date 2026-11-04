@@ -18,6 +18,12 @@ import { resolveFigures, STANDARD_FIGURE_LABELS, StandardRow } from '../../maste
  * The plan is the baseline frozen at release; the live sequence may change after it (M1d).
  */
 
+/** A step's minutes on a machine: its make-ready, and its quantity at the machine's speed */
+export const timeOf = (f: { makeReadyMinutes: number | null; speedPerHour: number | null }, plannedIn: number) => ({
+  setupMinutes: f.makeReadyMinutes,
+  runMinutes: f.speedPerHour ? Math.round((plannedIn / f.speedPerHour) * 60 * 100) / 100 : null,
+});
+
 export interface PlanStep { seq: number; operation: OperationKind; required: boolean; workCentreId: string | null; mayRunOutside: boolean }
 export interface PlanWorkCentre {
   id: string; name: string; outside: boolean; supplierId: string | null; operationKinds: string[]; maxColours: number | null; speedPerHour: number | null;
@@ -108,10 +114,6 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   }, input.plantId ?? null, input.standards ?? []);
   const allowanceOf = (f: ReturnType<typeof figuresOf>, plannedIn: number, plates: number) =>
     round((f.makeReadyWaste ?? 0) * Math.max(1, plates) + (plannedIn * (f.runningWastePct ?? 0)) / 100);
-  const minutesOf = (f: ReturnType<typeof figuresOf>, plannedIn: number) => ({
-    setupMinutes: f.makeReadyMinutes,
-    runMinutes: f.speedPerHour ? Math.round((plannedIn / f.speedPerHour) * 60 * 100) / 100 : null,
-  });
   const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
     const named = `${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}`;
@@ -125,7 +127,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
       seq: out.length + 1, operation: step.operation, side: o.side, pass: o.pass, sobId: o.sobId, required: step.required, routingStepSeq: step.seq,
       workCentreId: wc?.id ?? null, outside: wc?.outside ?? false, supplierId: wc?.supplierId ?? null, mayRunOutside: step.mayRunOutside,
       unitIn: OPERATION_KINDS[step.operation].unitIn, unitOut: o.unitOut ?? OPERATION_KINDS[step.operation].unitOut,
-      plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...minutesOf(figures, o.plannedIn),
+      plannedIn: o.plannedIn, allowance, plannedOut: o.outOf ? o.outOf(good) : good, ...timeOf(figures, o.plannedIn),
       toolSteps: [...OPERATION_KINDS[step.operation].tools], colours: o.colours, estimates: figures.estimates.map((f) => STANDARD_FIGURE_LABELS[f]),
     });
     return o.outOf ? o.outOf(good) : good;

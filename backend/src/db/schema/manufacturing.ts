@@ -1,9 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants, users } from './core';
 import { suppliers } from './masters';
 import { jobCards } from './production';
-import { machines } from './production-masters';
+import { machines, shifts } from './production-masters';
 import { salesOrderBookings } from './sales';
 
 /** One line of a release's ready check, frozen as it stood */
@@ -69,11 +69,15 @@ export const jobCardOperations = pgTable('job_card_operations', {
   toolSteps: text('tool_steps').array().notNull().default(sql`'{}'::text[]`),
   // The figures taken from the ERP's estimates, not the factory's
   estimates: text('estimates').array().notNull().default(sql`'{}'::text[]`),
+  // The schedule: the day and shift it is planned for (none: not scheduled yet)
+  plannedDay: date('planned_day'),
+  plannedShiftId: uuid('planned_shift_id'),
   status: text('status').notNull().default('planned'),
 }, (t) => [
   unique('job_card_operations_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('job_card_operations_seq').on(t.cardId, t.baselineSeq),
   index('job_card_operations_card').on(t.tenantId, t.cardId),
+  index('job_card_operations_schedule').on(t.tenantId, t.machineId, t.plannedDay),
   check('job_card_operations_status', sql`${t.status} in ('planned', 'in_progress', 'done', 'skipped')`),
   check('job_card_operations_side', sql`${t.side} is null or ${t.side} in ('front', 'back')`),
   foreignKey({ name: 'job_card_operations_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
@@ -81,5 +85,6 @@ export const jobCardOperations = pgTable('job_card_operations', {
   foreignKey({ name: 'job_card_operations_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'job_card_operations_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
   foreignKey({ name: 'job_card_operations_baseline_machine_fk', columns: [t.tenantId, t.baselineMachineId], foreignColumns: [machines.tenantId, machines.id] }),
+  foreignKey({ name: 'job_card_operations_shift_fk', columns: [t.tenantId, t.plannedShiftId], foreignColumns: [shifts.tenantId, shifts.id] }),
   foreignKey({ name: 'job_card_operations_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
 ]);

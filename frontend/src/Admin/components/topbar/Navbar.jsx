@@ -18,7 +18,7 @@ import {
   BiBrush,
   BiPackage,
 } from "react-icons/bi";
-import { FiBarChart2, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiTruck, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
+import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiTruck, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
 import {
   GiCardboardBoxClosed,
   GiChemicalDrop,
@@ -489,6 +489,13 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
       icon: MdPrecisionManufacturing,
       link: "/admin",
       subComponents: [
+        ...(checkPerms("jobcardgenerate")
+          ? [{
+              name: "Job Schedule",
+              icon: FiCalendar,
+              link: "/manufacturing/job-schedule",
+            }]
+          : []),
         ...(checkPerms("jobWorkOutward")
           ? [{
               name: "Job Work Outward",

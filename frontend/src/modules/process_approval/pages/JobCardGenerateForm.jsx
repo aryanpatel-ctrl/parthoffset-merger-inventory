@@ -4514,7 +4514,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
               <Divider borderColor="gray.700" my={6} />
             </>
           )}
-          <JobCardRelease jobCardId={id} />
+          <JobCardRelease jobCardId={id} isReadOnly={isReadOnly} />
           <JobCardInk jobCardId={id} />
           {/* Printing Front/Back */}
           <SectionLayout>

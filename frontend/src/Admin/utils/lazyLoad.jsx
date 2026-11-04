@@ -208,6 +208,7 @@ export const QualityCheckDoc = lazyPage(() => import("../../modules/inventory/pa
 export const JobWorkOutward = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkOutward"));
 export const JobWorkInward = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkInward"));
 export const JobWorkChallanForm = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkChallanForm"));
+export const JobSchedule = lazyPage(() => import("../../modules/manufacturing/pages/JobSchedule"));
 export const InventoryTracking = lazyPage(() => import("../../modules/manufacturing/pages/InventoryTracking"));
 export const StockAdjustment = lazyPage(() => import("../../modules/inventory/pages/StockAdjustment"));
 export const StockAdjustmentForm = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentForm"));

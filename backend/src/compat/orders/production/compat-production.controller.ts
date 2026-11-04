@@ -5,13 +5,14 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, categories, inkReadings, items, orderBatches, paperTypes } from '../../../db/schema';
+import { artworks, categories, inkReadings, items, jobCardOperations, machines, orderBatches, paperTypes, shifts } from '../../../db/schema';
 import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
+import { JobScheduleService, StepChange } from '../../../modules/manufacturing/job-schedule.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
 import { JOB_CARD_RUNNING, JobCardService } from '../../../modules/production/job-card.service';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
@@ -420,7 +421,7 @@ export class CompatJobSheetController extends ProductionBase {
  */
 @CompatController('job-card-generate')
 export class CompatJobCardController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService, private readonly schedule: JobScheduleService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
@@ -463,11 +464,14 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('JobCardGenerate created successfully', mongoIds(doc));
   }
 
-  /** Whether it may go to the floor, and the steps it would run */
+  /** Whether it may go to the floor, and the steps it would run; a card on the classic flow has neither */
   @Get(':id/ready-check')
   @RequirePermission(`${CARD}_read`)
   async readyCheck(@Auth() who: Principal, @Param('id') id: string) {
-    const check = await readAs(this.db, who, async (ctx) => this.release.readyCheck(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    const check = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
+      return (await this.cards.get(ctx, uuid)).flow === 'manufacturing' ? this.release.readyCheck(ctx, uuid) : null;
+    });
     return oldOk('Ready check', mongoIds(check));
   }
 
@@ -476,6 +480,47 @@ export class CompatJobCardController extends ProductionBase {
   async operations(@Auth() who: Principal, @Param('id') id: string) {
     const steps = await readAs(this.db, who, async (ctx) => this.release.operationsOf(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
     return oldOk('Job steps', mongoIds(steps));
+  }
+
+  /** The machines and shifts of the job's plant, to plan its steps with, and what its plan warns of */
+  @Get(':id/plan-options')
+  @RequirePermission(`${CARD}_read`)
+  async planOptions(@Auth() who: Principal, @Param('id') id: string) {
+    const options = await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
+      return { ...await this.schedule.options(ctx, (await this.docs.get(ctx, uuid)).plantId as string), warnings: await this.schedule.warningsOf(ctx, uuid) };
+    });
+    return oldOk('Plan options', mongoIds(options));
+  }
+
+  /** A released job's step: its machine (with a reason), day and shift */
+  @Patch(':id/operations/:stepId')
+  @RequirePermission(`${CARD}_update`)
+  async changeStep(@Auth() who: Principal, @Param('id') id: string, @Param('stepId') stepId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      const step = await platformId(ctx.tx, jobCardOperations, stepId, 'That step is not on this job');
+      const change: StepChange = { reason: body?.reason };
+      if (body?.machineId !== undefined) change.machineId = blank(body.machineId) ? null : await platformId(ctx.tx, machines, body.machineId, 'Machine not found');
+      if (body?.plannedDay !== undefined) change.plannedDay = blank(body.plannedDay) ? null : String(body.plannedDay);
+      if (body?.plannedShiftId !== undefined) change.plannedShiftId = blank(body.plannedShiftId) ? null : await platformId(ctx.tx, shifts, body.plannedShiftId, 'Shift not found');
+      const { warnings } = await this.schedule.changeStep(ctx, uuid, step, change);
+      return { steps: await this.release.operationsOf(ctx, uuid), warnings };
+    });
+    return oldOk('Step changed', mongoIds(done));
+  }
+
+  @Post(':id/operations/order')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async reorderSteps(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      const order = await platformIds(ctx.tx, jobCardOperations, Array.isArray(body?.order) ? body.order : [], 'That step is not on this job');
+      const { warnings } = await this.schedule.reorder(ctx, uuid, order);
+      return { steps: await this.release.operationsOf(ctx, uuid), warnings };
+    });
+    return oldOk('Step order changed', mongoIds(done));
   }
 
   @Post(':id/release')
@@ -608,5 +653,18 @@ export class CompatJobCardController extends ProductionBase {
       };
     });
     return oldOk('Job Card full details fetched successfully', mongoIds(out));
+  }
+}
+
+/** The schedule board on the screens: GET /job-schedule?from&to */
+@CompatController('job-schedule')
+export class CompatJobScheduleController {
+  constructor(private readonly db: DbService, private readonly schedule: JobScheduleService) {}
+
+  @Get()
+  @RequirePermission(`${CARD}_read`)
+  async board(@Auth() who: Principal, @Query() query: Body) {
+    const board = await readAs(this.db, who, async (ctx) => this.schedule.board(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), from: textOf(query.from), to: textOf(query.to) }));
+    return oldOk('Schedule', mongoIds(board));
   }
 }

@@ -244,6 +244,7 @@ export const ROUTES = [
   { path: "/inventory/debit-note/:id", component: P.DebitNoteDoc, permission: "debitNote_read", title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note", doc: docOf(I.debitNote, "debitNoteNumber"), docPage: true },
 
   // ---------------- Manufacturing ----------------
+  { path: "/manufacturing/job-schedule", component: P.JobSchedule, permission: "jobcardgenerate_read", title: "Job Schedule", module: MANUFACTURING },
   { path: "/manufacturing/job-work-outward", component: P.JobWorkOutward, permission: "jobWorkOutward_read", title: "Job Work Outward", module: MANUFACTURING },
   { path: "/manufacturing/job-work-outward/create", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_create"], title: "New Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },
   { path: "/manufacturing/job-work-outward/edit/:id", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_update"], title: "Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },
