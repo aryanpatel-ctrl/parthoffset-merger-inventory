@@ -8,8 +8,11 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
+import InkCalculatorPanel from "./InkCalculatorPanel";
+import { API_BASE_URL, STORAGE_KEYS } from "../../../../config/constants";
 import {
   Box,
+  Flex,
   Button,
   Center,
   FormControl,
@@ -41,7 +44,6 @@ import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
-import { fileUpload } from "../../../../Admin/utils/fileUpload";
 import noImage from "../../../../assets/noimage.png";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
 import ArtworkSelectionModal, { normalizeBatchNameForKey } from "../../../../Admin/components/ArtworkSelectionModal";
@@ -96,6 +98,9 @@ const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(v
  * needs, ceil(its production ÷ its UPS), a position being a row or each batch of a row in batches. Total production ÷
  * total UPS under-plans a sheet whose artworks need different counts (10,000 at 4 UPS with 6,000 at 1 UPS needs 6,000).
  */
+const MAX_PDF_MB = 100;
+const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+
 const printingSheetsOf = (rows) =>
   (rows || [])
     .flatMap((row) => (Array.isArray(row?.artWorkBatches) && row.artWorkBatches.length > 0 ? row.artWorkBatches : [row]))
@@ -228,6 +233,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     poDate: "",
   });
   const [approvalLoading, setApprovalLoading] = useState(null);
+  const [fileImages, setFileImages] = useState({});
+  const [inkBusy, setInkBusy] = useState({});
+  const [inkErrors, setInkErrors] = useState({});
   const [initialJobSheetPreparation, setInitialJobSheetPreparation] = useState(null);
   const [initialArtWorkDetails, setInitialArtWorkDetails] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -421,9 +429,65 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     return true;
   };
 
+  // An upload is served to its signed-in reader only, so an <img> can't load it by its path: it is fetched here
+  useEffect(() => {
+    const paths = [jobSheetPreparation?.frontImage, jobSheetPreparation?.backImage].filter((p) => typeof p === "string" && p.startsWith("files/") && !fileImages[p]);
+    paths.forEach(async (path) => {
+      try {
+        const res = await fetch(`${API_BASE_URL.replace(/\/compat\/admin$/, "/admin")}/${path}`, { headers: { Authorization: `Bearer ${localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN)}` } });
+        if (res.ok) {
+          const url = URL.createObjectURL(await res.blob());
+          setFileImages((prev) => ({ ...prev, [path]: url }));
+        }
+      } catch { /* the placeholder stays */ }
+    });
+  }, [jobSheetPreparation?.frontImage, jobSheetPreparation?.backImage, fileImages]);
+
+  // The Pantones its rows name, as a Job Card reads them: a plate with a designer's own name is matched to them
+  const jobPantones = useMemo(() => [...new Set((artWorkDetails || []).flatMap((row) => [
+    ...(row?.printingFrontSide?.pantoneInkCodes || []), ...(row?.printingBackSide?.pantoneInkCodes || []), ...(row?.frontPantoneInkCode || []), ...(row?.backPantoneInkCode || []),
+  ]).map((p) => String(normalizeId(p) || "")).filter(Boolean))], [artWorkDetails]);
+
+  /**
+   * The job's PDF on Front or Back: its plates give the ink, its picture becomes that side's image. A saved sheet keeps
+   * them at once, so a refresh does not lose them; a new sheet keeps them when it is created.
+   */
+  const readJobPdf = async (side, file) => {
+    const imageField = side === "front" ? "frontImage" : "backImage";
+    const inkField = side === "front" ? "frontInkReading" : "backInkReading";
+    setInkErrors((prev) => ({ ...prev, [side]: null }));
+    if (!isPdf(file)) {
+      setInkErrors((prev) => ({ ...prev, [side]: "Only a PDF can be uploaded" }));
+      return;
+    }
+    if (file.size > MAX_PDF_MB * 1024 * 1024) {
+      setInkErrors((prev) => ({ ...prev, [side]: `The PDF must be under ${MAX_PDF_MB} MB` }));
+      return;
+    }
+    setInkBusy((prev) => ({ ...prev, [side]: true }));
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await apiClient.upload("/job-sheet-preparation/ink-read", form);
+      const reading = res?.data ?? null;
+      const fields = { [inkField]: reading, ...(reading?.preview ? { [imageField]: reading.preview } : {}) };
+      if (id && reading) {
+        await apiClient.put(`/job-sheet-preparation/${id}`, { ...fields, [inkField]: reading._id });
+        setInitialJobSheetPreparation((prev) => (prev ? { ...prev, ...fields } : prev));
+      }
+      setJobSheetPreparation((prev) => ({ ...prev, ...fields }));
+      if (reading?.preview) setErrors((prev) => { const { [imageField]: _done, ...rest } = prev; return rest; });
+    } catch (err) {
+      setInkErrors((prev) => ({ ...prev, [side]: err?.message || "The PDF could not be read" }));
+    } finally {
+      setInkBusy((prev) => ({ ...prev, [side]: false }));
+    }
+  };
+
   const getImageSrc = (imagePath) => {
     if (!hasValidImage(imagePath)) return noImage;
     const rawPath = String(imagePath).trim();
+    if (fileImages[rawPath]) return fileImages[rawPath];
 
     if (
       rawPath.startsWith("http://") ||
@@ -482,24 +546,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     }
     return false;
   }, [jobSheetPreparation, artWorkDetails]);
-
-  const extractUploadedImagePath = (uploadedFiles) => {
-    if (!uploadedFiles) return "";
-    const first = Array.isArray(uploadedFiles) ? uploadedFiles[0] : uploadedFiles;
-
-    if (typeof first === "string") return first;
-    if (first && typeof first === "object") {
-      return (
-        first.path ||
-        first.filePath ||
-        first.url ||
-        first.location ||
-        first.name ||
-        ""
-      );
-    }
-    return "";
-  };
 
   useEffect(() => {
     const getAllCategory = async () => {
@@ -1713,11 +1759,11 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     }
 
     if (!jobSheetPreparation.frontImage) {
-      newErrors.frontImage = "Front Image Is Required";
+      newErrors.frontImage = "Front PDF Is Required";
     }
 
     if (hasAnyBackProcess && !jobSheetPreparation.backImage) {
-      newErrors.backImage = "Back Image Is Required";
+      newErrors.backImage = "Back PDF Is Required";
     }
 
     // Ups validation in table
@@ -2969,11 +3015,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               errors={errors}
               isReadOnly={isReadOnly}
             />
-            {/* Image Upload Fields - Side by Side */}
-            <HStack gridColumnStart={1} gridColumn={{ lg: "span 2" }} spacing={10} align="flex-start">
-              {/* Front Image Upload Field */}
+            {/* The front and back images on the left, the ink calculator's result on the right */}
+            <Flex gridColumn={{ base: "span 2", md: "1 / -1" }} direction={{ base: "column", lg: "row" }} gap={6} align="flex-start">
+            <HStack flexShrink={0} spacing={10} align="flex-start">
+              {/* Front PDF */}
               <FormControl w="auto" isRequired isInvalid={!!errors.frontImage}>
-                <CustomFormLabel whiteSpace="nowrap">Front Image</CustomFormLabel>
+                <CustomFormLabel whiteSpace="nowrap">Front PDF</CustomFormLabel>
                 <HStack spacing={2} align="center">
                   <Box
                     w="80px"
@@ -3019,7 +3066,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                           h="1.5rem"
                           minW="1.5rem"
                           onClick={() => {
-                            setJobSheetPreparation({ ...jobSheetPreparation, frontImage: "" });
+                            setJobSheetPreparation({ ...jobSheetPreparation, frontImage: "", frontInkReading: null });
                             if (frontImageInputRef.current) frontImageInputRef.current.value = "";
                           }}
                         />
@@ -3028,7 +3075,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   )}
                 </HStack>
                 <Text fontSize="10px" color="gray.500" mt={1}>
-                  Image size must be less than 2MB.
+                  PDF only.
                 </Text>
                 {errors.frontImage && (
                   <FormErrorMessage fontSize="xs">{errors.frontImage}</FormErrorMessage>
@@ -3037,39 +3084,19 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   id="front"
                   ref={frontImageInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="application/pdf,.pdf"
                   display="none"
                   onChange={async (e) => {
                     const file = e.target.files[0];
-                    if (!file) return;
-                    if (file.size > 2 * 1024 * 1024) {
-                      showError("File too large", "Image size must be less than 2MB.");
-                      return;
-                    }
-                    try {
-                      const uploaded = await fileUpload(file, "jobSheetPreparation");
-                      const uploadedPath = extractUploadedImagePath(uploaded);
-                      if (!uploadedPath) {
-                        showError("Upload failed", "Unable to read uploaded front image path.");
-                        return;
-                      }
-                      setJobSheetPreparation((prev) => ({ ...prev, frontImage: uploadedPath }));
-
-                      // Clear validation error when image is uploaded successfully
-                      setErrors(prev => {
-                        const newErrors = { ...prev };
-                        delete newErrors.frontImage;
-                        return newErrors;
-                      });
-                    } catch (err) { console.error("Error uploading front image", err); }
                     e.target.value = null;
+                    if (file) await readJobPdf("front", file);
                   }}
                 />
               </FormControl>
 
-              {/* Back Image Upload Field */}
+              {/* Back PDF */}
               <FormControl w="auto" isRequired={hasAnyBackProcess} isInvalid={!!errors.backImage}>
-                <CustomFormLabel whiteSpace="nowrap">Back Image</CustomFormLabel>
+                <CustomFormLabel whiteSpace="nowrap">Back PDF</CustomFormLabel>
                 <HStack spacing={2} align="center">
                   <Box
                     w="80px"
@@ -3115,7 +3142,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                           h="1.5rem"
                           minW="1.5rem"
                           onClick={() => {
-                            setJobSheetPreparation({ ...jobSheetPreparation, backImage: "" });
+                            setJobSheetPreparation({ ...jobSheetPreparation, backImage: "", backInkReading: null });
                             if (backImageInputRef.current) backImageInputRef.current.value = "";
                           }}
                         />
@@ -3124,7 +3151,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   )}
                 </HStack>
                 <Text fontSize="10px" color="gray.500" mt={1}>
-                  Image size must be less than 2MB.
+                  PDF only.
                 </Text>
                 {errors.backImage && (
                   <FormErrorMessage fontSize="xs">{errors.backImage}</FormErrorMessage>
@@ -3133,36 +3160,28 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
                   id="back"
                   ref={backImageInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="application/pdf,.pdf"
                   display="none"
                   onChange={async (e) => {
                     const file = e.target.files[0];
-                    if (!file) return;
-                    if (file.size > 2 * 1024 * 1024) {
-                      showError("File too large", "Image size must be less than 2MB.");
-                      return;
-                    }
-                    try {
-                      const uploaded = await fileUpload(file, "jobSheetPreparation");
-                      const uploadedPath = extractUploadedImagePath(uploaded);
-                      if (!uploadedPath) {
-                        showError("Upload failed", "Unable to read uploaded back image path.");
-                        return;
-                      }
-                      setJobSheetPreparation((prev) => ({ ...prev, backImage: uploadedPath }));
-
-                      // Clear validation error when image is uploaded successfully
-                      setErrors(prev => {
-                        const newErrors = { ...prev };
-                        delete newErrors.backImage;
-                        return newErrors;
-                      });
-                    } catch (err) { console.error("Error uploading back image", err); }
                     e.target.value = null;
+                    if (file) await readJobPdf("back", file);
                   }}
                 />
               </FormControl>
             </HStack>
+            <InkCalculatorPanel
+              readings={{ frontInkReading: jobSheetPreparation.frontInkReading, backInkReading: jobSheetPreparation.backInkReading }}
+              busy={inkBusy}
+              errors={inkErrors}
+              sheets={jobSheetPreparation.jobSheetQuantity}
+              wastage={jobSheetPreparation.wastage}
+              quality={jobSheetPreparation.quality || jobSheetPreparation.paperTypesLabels?.[0] || jobSheetPreparation.paperTypeLabel}
+              paperItemId={jobSheetPreparation.paperItemId}
+              plantId={jobSheetPreparation.plantId}
+              pantones={jobPantones}
+            />
+            </Flex>
             {id && (
               <CreatedInfoFields
                 createdAt={jobSheetPreparation.createdAt}

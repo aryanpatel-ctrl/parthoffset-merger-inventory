@@ -603,6 +603,13 @@
       "when": 1793778824586,
       "tag": "0085_order_unit_quantities",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1793787243467,
+      "tag": "0086_ink_readings",
+      "breakpoints": true
     }
   ]
 }

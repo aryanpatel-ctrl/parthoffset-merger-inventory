@@ -1,3 +1,4 @@
+import { packSizeOf } from '../../../modules/masters/domain/item-types';
 import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
@@ -146,11 +147,17 @@ export class CompatMrController {
       .from(documents).where(inArray(documents.id, ids)).orderBy(documents.createdAt);
   }
 
+  /** The packs its inks are bought in */
+  private async packsOf(ctx: Ctx, mr: PlatformMr) {
+    const rows = mr.lines.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType, attributes: items.attributes }).from(items).where(inArray(items.id, mr.lines.map((l) => l.itemId))) : [];
+    return new Map(rows.flatMap((r) => { const pack = packSizeOf(r); return pack ? [[r.id, pack] as const] : []; }));
+  }
+
   private async planOf(ctx: Ctx, mr: PlatformMr) {
     const figures = await this.figuresOf(ctx, mr.id);
     const projected = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mr.id });
     const rfqs = (await this.buyingDocsOf(ctx, mr.id, 'rfq')).filter((r) => ['draft', 'sent', 'sent_for_review'].includes(r.status));
-    return oldRfqPlan(mr, { itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
+    return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
   }
 
   /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are) */
@@ -337,7 +344,7 @@ export class CompatMrController {
         const itemType = types.get(x.itemId)?.itemType ?? 'other';
         return {
           itemType, itemModel: itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : undefined, item: legacyId(x.itemId), itemCode: x.itemCode, itemName: x.itemName,
-          quantity: x.needed, unit: x.uom, specification: '', availableStock: x.free, for: x.for,
+          quantity: x.needed, unit: x.uom, specification: x.specification ?? '', availableStock: x.free, for: x.for,
         };
       });
     }));

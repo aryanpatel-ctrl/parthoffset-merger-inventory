@@ -33,6 +33,8 @@ const { sites, stepPermissions, readRights } = scanPermissions();
  * here (and its rights are in the catalogue).
  */
 const DERIVED: Record<string, string[]> = {
+  // The job PDF's reader: either planning right
+  'compat/orders/production/compat-production.controller.ts: [`${SHEET}_create`, `${SHEET}_update`]': ['jobSheetPreparation_create', 'jobSheetPreparation_update'],
   // A right of a production option kind: coating_create, lamination_read …
   'modules/masters/production-masters.controller.ts: permission': optionRights,
   'modules/masters/production-masters.controller.ts: `${k}_read`': optionRights,

@@ -12,7 +12,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobCardIncreases, jobCardRowBatches, jobCardRows, jobCards, jobCardStockChecks, ordersReceived, paperTypes } from '../../db/schema';
+import { documents, items, jobCardIncreases, jobCardRowBatches, jobCardRows, jobCards, jobCardStockChecks, jobSheets, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../../common/numbers';
 import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks';
@@ -29,6 +29,8 @@ import type { SobChanged } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, inkLinesOf, paperSheetsOf, positionsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
+import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-rules';
+import { InkCalculatorService } from './ink-calculator.service';
 import { JobSheetService } from './job-sheet.service';
 import { ManufacturingSettingsService } from './manufacturing-settings';
 import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
@@ -87,6 +89,7 @@ export class JobCardService {
     private readonly mrs: MrService,
     private readonly reservations: ReservationService,
     private readonly manufacturing: ManufacturingSettingsService,
+    private readonly ink: InkCalculatorService,
   ) {}
 
   /** A Job Card from a complete Job Sheet (all its artworks approved, no other open or complete card on it) */
@@ -325,10 +328,48 @@ export class JobCardService {
     if (second) throw new DomainError(second, 409);
   }
 
-  /** The ink lines an MR from the card asks (paper aside), and the colours skipped because no ink is set for them */
+  /**
+   * The ink lines an MR from the card asks (paper aside), and what could not be asked: worked out from the sheet's PDFs
+   * (its sheets and wastage × each plate's inked m² × the paper's g/m²); a printed side with no PDF read asks 1 Kg a colour
+   */
   private async inkPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
+    const read = await this.readInk(ctx, card, card.sheetQuantity + card.wastage);
+    if (!read) return this.fixedInkPlan(ctx, card, card.process.colours);
+    const { sheet, plan } = read;
+    const printed = (side: InkSide) => coloursOf(card.process.sobs.map((s) => ({ colors: s[side].colors ?? { c: false, m: false, y: false, k: false }, pantoneInkIds: s[side].pantoneInkIds ?? [] })));
+    const lines: { itemId: string; quantity: number; for: string[]; specification?: string }[] = [...plan.lines];
+    const skipped = [...plan.skipped];
+    for (const side of INK_SIDES) {
+      const colours = printed(side);
+      const reading = await this.ink.reading(ctx, sheet[side]);
+      if (reading) { skipped.push(...platesAgainstCard(side, reading.plates as InkPlate[], colours)); continue; }
+      if (!colours.c && !colours.m && !colours.y && !colours.k && !colours.pantoneInkIds.length) continue;
+      const fixed = await this.fixedInkPlan(ctx, card, colours);
+      skipped.push(`The ${side} has no PDF read: its inks are asked at 1 Kg a colour`, ...fixed.skipped);
+      for (const l of fixed.lines) {
+        const same = lines.find((x) => x.itemId === l.itemId);
+        if (same) { same.quantity = Math.round((same.quantity + l.quantity) * 1000) / 1000; same.for.push(...l.for); } else lines.push(l);
+      }
+    }
+    return { lines, skipped };
+  }
+
+  /** What these sheets ask of the inks of the sheet's PDFs; null when no PDF was read */
+  private async readInk(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, sheets: number, more = false) {
+    const [sheet] = await ctx.tx.select({ front: jobSheets.frontInkReadingId, back: jobSheets.backInkReadingId }).from(jobSheets).where(eq(jobSheets.id, card.sheetId)).limit(1);
+    if (!sheet?.front && !sheet?.back) return null;
+    const paper = await this.items.get(ctx, card.paperItemId);
+    const plan = await this.ink.plan(ctx, {
+      plantId: card.plantId, sheets, paperQuality: (paper.attributes as { quality?: string }).quality, readings: { front: sheet.front, back: sheet.back },
+      namedPantones: card.process.colours.pantoneInkIds, noPressMinimum: more,
+    });
+    return { sheet, plan };
+  }
+
+  /** The fixed ink lines: 1 Kg a colour, and the colours skipped because no ink is set for them */
+  private async fixedInkPlan(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, colours: Parameters<typeof inkLinesOf>[0]) {
     const processInks = (await this.settings.get<Partial<Record<ProcessColour, string | null>>>(ctx, PROCESS_INKS, { plantId: card.plantId })).value;
-    const plan = inkLinesOf(card.process.colours, processInks);
+    const plan = inkLinesOf(colours, processInks);
     const lines = [];
     for (const l of plan.lines) {
       const [item] = await ctx.tx.select({ id: items.id, itemType: items.itemType, name: items.name, status: items.status }).from(items).where(eq(items.id, l.itemId)).limit(1);
@@ -336,7 +377,7 @@ export class JobCardService {
       else if (item.status !== 1) plan.skipped.push(`${l.for.join(', ')}: ${item.name} is inactive`);
       else lines.push(l);
     }
-    return { lines, skipped: plan.skipped };
+    return { lines: lines as { itemId: string; quantity: number; for: string[]; specification?: string }[], skipped: plan.skipped };
   }
 
   /**
@@ -373,8 +414,8 @@ export class JobCardService {
   }
 
   /**
-   * The card's MR (job, draft): its paper (the card's paper sheets, in Sheets) and 1 Kg of ink per process colour
-   * and per Pantone ink. Only from an open card, one per card (supplementary MRs aside). Its remarks, unless typed,
+   * The card's MR (job, draft): its paper (the card's paper sheets, in Sheets) and its inks (inkPlan: from the sheet's
+   * PDFs, else 1 Kg per process colour and per Pantone ink). Only from an open card, one per card (supplementary MRs aside). Its remarks, unless typed,
    * are the current app's (materialRequisition.service createSimpleFromJobCard): "Auto-generated from Job Card
    * (Paper: <the paper type>, Colors: <its ink lines>)"
    */
@@ -388,12 +429,19 @@ export class JobCardService {
       mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null, departmentId: input.departmentId ?? null, urgency: input.urgency ?? null,
       remarks: optionalText(input.remarks, 'Remarks', 500) ?? `Auto-generated from Job Card (Paper: ${paper}, Colors: ${lines.length})`,
       lines: [
-        { itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg' })),
+        { itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification })),
         // The material rules' lines (decision 18), each with what it is for
         ...rules.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: l.uom, specification: l.for.join('; ').slice(0, 500) })),
       ],
     }, actor);
     return { mr, skipped: [...skipped, ...rules.skipped] };
+  }
+
+  /** The ink the sheet's PDFs ask for the card's sheets and wastage, as the Job Sheet shows it; null when no PDF was read */
+  async inkOf(ctx: Ctx, id: string) {
+    const card = await this.get(ctx, id);
+    const read = await this.readInk(ctx, card, card.sheetQuantity + card.wastage);
+    return read ? { ...read.plan, skipped: (await this.inkPlan(ctx, card)).skipped } : null;
   }
 
   /**
@@ -407,7 +455,7 @@ export class JobCardService {
     const rules = await this.rulePlan(ctx, card);
     const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled');
     const needs = [
-      { itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for })),
+      { itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for, specification: l.specification })),
       ...await Promise.all(rules.lines.map(async (l) => ({ itemId: l.itemId, needed: roundTo(await this.items.toStockUnits(ctx, l.itemId, l.quantity, l.uom), 3), for: l.for }))),
     ];
     const out = [];
@@ -419,7 +467,7 @@ export class JobCardService {
       const issued = roundTo(mine.reduce((t, x) => t + x.l.issuedQty, 0), 3);
       const reserved = roundTo(mine.reduce((t, x) => t + (a.reserved.get(x.l.id) ?? 0), 0), 3);
       out.push({
-        itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), needed: n.needed, requested, issued,
+        itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), specification: 'specification' in n ? n.specification : undefined, needed: n.needed, requested, issued,
         onHand: roundTo(a.onHand, 3), reserved, reservedForOthers: roundTo(Math.max(0, a.onHand - a.free - reserved), 3), free: roundTo(a.free, 3),
         short: roundTo(Math.max(0, n.needed - issued - reserved - a.free), 3),
       });
@@ -466,8 +514,8 @@ export class JobCardService {
    * order now asks more than the card was made for. The card's row takes the order's new quantity (in batches: each
    * batch's) and its production grows by the extra; its printing sheets grow only as far as a grown position needs
    * more than the card prints (the printing sheets' rule; the wastage stays) and the paper sheets follow. When that
-   * asks more paper and the card's MR is already submitted, a supplementary MR (draft) asks it, undone (the card back
-   * as it was) by cancelling that MR. Without a submitted MR the card's MR asks it all; within the paper already
+   * asks more paper and the card's MR is already submitted, a supplementary MR (draft) asks it and the ink of the extra
+   * sheets (from the sheet's PDFs), undone (the card back as it was) by cancelling that MR. Without a submitted MR the card's MR asks it all; within the paper already
    * asked, the card grows alone.
    */
   async orderIncrease(ctx: Ctx, actor: Principal | undefined, id: string, input: { orderId?: string } = {}) {
@@ -486,13 +534,15 @@ export class JobCardService {
       reason: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity}`,
     });
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
+    const extraInk = inc.extraSheets > 0 ? (await this.readInk(ctx, card, inc.extraSheets, true))?.plan.lines ?? [] : [];
     let mr = null;
     if (main && main.status !== 'draft' && inc.extraPaper > 0) {
       // For the main MR's department, at normal urgency (the current app's order increase MR)
       const { departmentId } = await this.mrs.get(ctx, main.id);
       mr = await this.mrs.create(ctx, {
         mrType: 'supplementary', purposeCategory: 'order_increase', plantId: card.plantId, jobDocId: id, purpose: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity} (${card.number}, main MR ${main.number})`,
-        departmentId, urgency: 'normal', lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }],
+        departmentId, urgency: 'normal',
+        lines: [{ itemId: card.paperItemId, quantity: inc.extraPaper, uom: 'Sheets' }, ...extraInk.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification }))],
       }, actor, { departmentId });
       await this.docs.link(ctx, { fromId: main.id, toId: mr.id, relation: 'supplemented_by' });
     }
@@ -506,7 +556,7 @@ export class JobCardService {
         : inc.extraPaper === 0 ? fitsNote(card.number, card.sheetQuantity, inc.extraSheets)
           // The current app's words (orderIncrease.service statusForSob)
           : !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
-            : `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)`,
+            : `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)${extraInk.length ? ' and its ink lines' : ''}`,
     };
   }
 

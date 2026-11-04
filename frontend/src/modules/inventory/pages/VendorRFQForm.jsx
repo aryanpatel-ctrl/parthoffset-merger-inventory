@@ -64,7 +64,7 @@ const mapPlanItemToRfqItem = (item) => ({
   itemName: item.item?.paperName || item.item?.materialName || item.itemName || "Item",
   itemCode: item.itemCode || "",
   hsnCode: item.hsnCode || "",
-  quantity: item.toRfq || 0,
+  quantity: item.rfqQuantity || item.toRfq || 0,
   unit: item.unit || "Pcs",
   specification: item.specification || "",
   deliveryLocation: "",

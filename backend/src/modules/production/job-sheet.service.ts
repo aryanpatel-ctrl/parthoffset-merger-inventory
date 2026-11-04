@@ -21,6 +21,7 @@ import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { InkCalculatorService } from './ink-calculator.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, ORDER_CLOSED, SOB_TYPE } from './production-types';
 
@@ -37,13 +38,18 @@ export interface JobSheetInput {
   machineName?: string | null;
   frontImageUrl?: string;
   backImageUrl?: string | null;
+  /** What each side's PDF prints: a reading made when it was uploaded */
+  frontInkReadingId?: string | null;
+  backInkReadingId?: string | null;
   notes?: string | null;
   rows?: JobSheetRowInput[];
   reason?: string;
 }
 
-const HEAD_FIELDS = ['paperItemId', 'jobSize', 'paperCut', 'wastage', 'machineId', 'machineName', 'frontImageUrl', 'backImageUrl', 'notes'] as const;
+const HEAD_FIELDS = ['paperItemId', 'jobSize', 'paperCut', 'wastage', 'machineId', 'machineName', 'frontImageUrl', 'backImageUrl', 'frontInkReadingId', 'backInkReadingId', 'notes'] as const;
 const URL = /^https?:\/\/\S+$/i;
+/** An uploaded file's path, as the screens keep it: files/<id>, or a moved sheet's jobSheetPreparation/<name> */
+const STORED = /^[\w.-]+\/[^\s/:]+$/;
 const UPS_MAX = 99999;
 
 const imageUrl = (value: unknown, what: string, required: boolean): string | null => {
@@ -52,7 +58,7 @@ const imageUrl = (value: unknown, what: string, required: boolean): string | nul
     if (required) throw new DomainError(`${what} is required (the uploaded image's link)`, 422);
     return null;
   }
-  if (!URL.test(url)) throw new DomainError(`${what} is a link (http:// or https://)`, 422);
+  if (!URL.test(url) && !STORED.test(url)) throw new DomainError(`${what} is a link (http:// or https://) or an uploaded file`, 422);
   return url;
 };
 
@@ -60,6 +66,17 @@ type RowValue = {
   artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number;
   batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
 };
+
+type PlanRow = { artworkId?: string; ups?: number; productionQty?: number; batches?: { batchId?: string | null; ups?: number; productionQty?: number }[] };
+const planOf = (rows: PlanRow[]) => rows.map((r) => {
+  const batches = (r.batches ?? []).filter((b) => b.batchId).map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty }));
+  return { artworkId: r.artworkId, ...(batches.length ? { batches } : { ups: r.ups, productionQty: r.productionQty }) };
+});
+/**
+ * The rows sent are the ones it has. Nothing changed is not checked again: a sheet moved from the current app may break
+ * today's rules (a row over what is pending, an order in batches planned as one row) and must stay editable for the rest
+ */
+const samePlan = (before: PlanRow[], sent: PlanRow[]) => JSON.stringify(planOf(before)) === JSON.stringify(planOf(sent));
 
 /** The Job Sheet list's tabs for its counts: its statuses (the Job Sheet report's pending / completed / deleted) */
 export const JOB_SHEET_TABS = ['pending', 'complete', 'cancelled'] as const;
@@ -89,6 +106,7 @@ export class JobSheetService {
     private readonly sobs: SobService,
     private readonly hooks: JobSheetHooks,
     private readonly outbox: OutboxService,
+    private readonly ink: InkCalculatorService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
@@ -206,10 +224,13 @@ export class JobSheetService {
         });
         out.push({ artworkId, sobId: sob.id, orderId: order.id, ups: batches.reduce((t, b) => t + b.ups, 0), productionQty: batches.reduce((t, b) => t + b.productionQty, 0), batches });
       } else {
-        if (Array.isArray(r.batches) && r.batches.length) throw new DomainError(`${what}: ${order.number} is not in batches`, 422);
+        // The current app kept a default "Batch 1" on an order not in batches: a moved row sends it back with no batch of the order
+        if (Array.isArray(r.batches) && r.batches.some((b) => b.batchId)) throw new DomainError(`${what}: ${order.number} is not in batches`, 422);
+        // The form shows that default batch on a new row too, with the row's UPS and production on it
+        const onBatches = (field: 'ups' | 'productionQty') => (r.batches?.length ? r.batches.reduce((t, b) => t + (b[field] ?? 0), 0) : undefined);
         out.push({
-          artworkId, sobId: sob.id, orderId: order.id, ups: positiveWhole(r.ups, `${what}: the UPS`, UPS_MAX),
-          productionQty: checkProduction(r.productionQty, pendingOf(order.quantity, elsewhere.rows, closed.order), maxOver, what, closed.order !== 0), batches: [],
+          artworkId, sobId: sob.id, orderId: order.id, ups: positiveWhole(r.ups ?? onBatches('ups'), `${what}: the UPS`, UPS_MAX),
+          productionQty: checkProduction(r.productionQty ?? onBatches('productionQty'), pendingOf(order.quantity, elsewhere.rows, closed.order), maxOver, what, closed.order !== 0), batches: [],
         });
       }
     }
@@ -240,6 +261,8 @@ export class JobSheetService {
       wastage: wholeOrZero(pick('wastage', before?.wastage ?? 0), 'The wastage (sheets)', 1_000_000),
       frontImageUrl: imageUrl(pick('frontImageUrl', before?.frontImageUrl), 'The front image', true) as string,
       backImageUrl: imageUrl(pick('backImageUrl', before?.backImageUrl ?? null), 'The back image', false),
+      frontInkReadingId: pick('frontInkReadingId', before?.frontInkReadingId ?? null) as string | null,
+      backInkReadingId: pick('backInkReadingId', before?.backInkReadingId ?? null) as string | null,
       notes: optionalText(pick('notes', before?.notes ?? null), 'Notes', 2000),
     };
   }
@@ -250,6 +273,8 @@ export class JobSheetService {
     await this.lockOrders(ctx, input.rows);
     const paper = await this.paper(ctx, input.paperItemId, true);
     const head = { ...this.head(input), ...(await this.machines.forDocument(ctx, plant.id, input)) };
+    await this.ink.reading(ctx, head.frontInkReadingId);
+    await this.ink.reading(ctx, head.backInkReadingId);
     const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id });
@@ -278,11 +303,13 @@ export class JobSheetService {
     const paperItemId = input.paperItemId === undefined ? before.paperItemId : input.paperItemId;
     await this.paper(ctx, paperItemId, paperItemId !== before.paperItemId);
     const head = { paperItemId: paperItemId as string, ...this.head(input, before), ...(await this.machines.forDocument(ctx, before.plantId, input, before)) };
+    await this.ink.reading(ctx, head.frontInkReadingId);
+    await this.ink.reading(ctx, head.backInkReadingId);
     const changes = diff(before, { ...before, ...head }, [...HEAD_FIELDS]);
     let rows: RowValue[] | null = null;
-    if (input.rows !== undefined) {
+    if (input.rows !== undefined && !samePlan(before.rows, input.rows)) {
       rows = await this.rowValues(ctx, { id, plantId: before.plantId, onSheet: before.rows.map((r) => r.orderId) }, input.rows);
-      const was = before.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
+      const was = before.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.filter((b) => b.batchId).map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
       const now = rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
       if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'rows', from: was, to: now });
       else rows = null;
@@ -532,6 +559,7 @@ export class JobSheetService {
     return {
       ...rest, number: doc.label, status: doc.status, paperCode: paper.code, paperName: paper.name,
       paperSheets: h.sheetQuantity > 0 ? paperSheetsOf(h) : 0, rows: out, warnings,
+      frontInk: await this.ink.reading(ctx, h.frontInkReadingId), backInk: await this.ink.reading(ctx, h.backInkReadingId),
     };
   }
 

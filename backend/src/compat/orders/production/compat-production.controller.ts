@@ -1,20 +1,25 @@
-import { Body, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
-import { inArray } from 'drizzle-orm';
+import { Body, Get, HttpCode, Param, Patch, Post, Put, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { eq, inArray } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
+import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, categories, items, orderBatches, paperTypes } from '../../../db/schema';
+import { artworks, categories, inkReadings, items, orderBatches, paperTypes } from '../../../db/schema';
+import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
+import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
 import { JOB_CARD_RUNNING, JobCardService } from '../../../modules/production/job-card.service';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
 import { JS } from '../../../modules/production/production-types';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { SobService } from '../../../modules/sales/sob.service';
-import { LEGACY_ID, platformId, UUID } from '../../compat-ids';
+import { attachUploads, uploadIdsOf, uploadPathOf } from '../../admin/compat-upload.controller';
+import { LEGACY_ID, platformId, platformIds, UUID } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, textOf } from '../orders-shared';
@@ -22,6 +27,8 @@ import { reasonOf } from '../sales/sales-input';
 import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
 import { oldJobCard, oldJobSheet, oldJobSheetRow, oldStockCheck, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
 
+/** The largest job PDF read (the file is not stored) */
+const INK_PDF_MAX_BYTES = 100 * 1024 * 1024;
 const SHEET = 'jobSheetPreparation';
 const CARD = 'jobcardgenerate';
 const SHEET_NOT_FOUND = 'Job Sheet not found';
@@ -161,8 +168,33 @@ class ProductionBase {
  */
 @CompatController('job-sheet-preparation')
 export class CompatJobSheetController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly ink: InkCalculatorService, private readonly files: FilesService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
+  }
+
+  /** The paper's quality: the form names it by its Paper Type, the paper master's quality by the same name */
+  private async qualityOf(ctx: Ctx, body: Body, details: Body[] | null) {
+    if (!blank(body.quality)) return body.quality;
+    const ref = [body.paperType, ...(Array.isArray(body.paperTypes) ? body.paperTypes : [])].map(refOf).find(isId);
+    if (!ref) return details?.[0]?.paper;
+    const id = await platformId(ctx.tx, paperTypes, ref, 'Paper type not found');
+    const [type] = await ctx.tx.select({ name: paperTypes.name }).from(paperTypes).where(eq(paperTypes.id, id)).limit(1);
+    return type?.name;
+  }
+
+  /** The sheet's picture made from its PDF, staged as an upload; none where files are not set up */
+  private async previewPath(ctx: Ctx, pdfName: string | undefined, picture: Buffer) {
+    try {
+      return uploadPathOf((await this.files.stage(ctx, { originalname: `${(pdfName || 'job').replace(/\.pdf$/i, '')}.jpg`, buffer: picture })).id);
+    } catch (e) {
+      if (e instanceof DomainError) return null;
+      throw e;
+    }
+  }
+
+  private readingOf(ctx: Ctx, value: unknown) {
+    const ref = refOf(value);
+    return blank(ref) ? null : platformId(ctx.tx, inkReadings, ref, 'That PDF reading was not found: upload the PDF again');
   }
 
   /**
@@ -175,7 +207,7 @@ export class CompatJobSheetController extends ProductionBase {
     const details = Array.isArray(body.artWorkDetails) ? (body.artWorkDetails as Body[]) : null;
     if (!blank(refOf(body.paperItemId))) input.paperItemId = await platformId(ctx.tx, items, refOf(body.paperItemId), 'Paper not found');
     else if (['quality', 'mill', 'jobPaperSize', 'gsm'].some((k) => !blank(body[k]))) {
-      input.paperItemId = await paperByWords(ctx, { quality: body.quality, gsm: body.gsm ?? details?.[0]?.gsm, mill: body.mill, size: body.jobPaperSize });
+      input.paperItemId = await paperByWords(ctx, { quality: await this.qualityOf(ctx, body, details), gsm: body.gsm ?? details?.[0]?.gsm, mill: body.mill, size: body.jobPaperSize });
     }
     if (body.jobSize !== undefined) input.jobSize = blank(body.jobSize) ? null : String(body.jobSize);
     const cut = numberOf(body.paperCut, 'Paper cut');
@@ -186,6 +218,8 @@ export class CompatJobSheetController extends ProductionBase {
     if (body.machineName !== undefined) input.machineName = blank(body.machineName) ? null : String(body.machineName);
     if (body.frontImage !== undefined) input.frontImageUrl = blank(body.frontImage) ? '' : String(body.frontImage);
     if (body.backImage !== undefined) input.backImageUrl = blank(body.backImage) ? null : String(body.backImage);
+    if (body.frontInkReading !== undefined) input.frontInkReadingId = await this.readingOf(ctx, body.frontInkReading);
+    if (body.backInkReading !== undefined) input.backInkReadingId = await this.readingOf(ctx, body.backInkReading);
     if (body.extraNotes !== undefined) input.notes = blank(body.extraNotes) ? null : String(body.extraNotes);
     const awList = Array.isArray(body.artWork) ? body.artWork.map(refOf) : [];
     if (details || awList.length) {
@@ -237,6 +271,43 @@ export class CompatJobSheetController extends ProductionBase {
     return oldOk('JobSheetPreparations fetched successfully', mongoIds(page));
   }
 
+  /**
+   * The job's PDF for a side, read as soon as it is chosen: its plates kept as a reading and its picture staged for the
+   * sheet's image (the PDF itself is not stored, so the upload limit is the read's). A sheet's sides take only a PDF
+   * (owner 2026-11-04). Read outside any transaction: it takes seconds
+   */
+  @Post('ink-read')
+  @HttpCode(200)
+  @RequirePermission([`${SHEET}_create`, `${SHEET}_update`])
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: INK_PDF_MAX_BYTES, files: 1 } }))
+  async inkRead(@Auth() who: Principal, @UploadedFile() file: { originalname?: string; buffer?: Buffer } | undefined) {
+    const measured = await this.ink.measure(file);
+    const reading = await runAs(this.db, who, async (ctx) => ({
+      ...await this.ink.keep(ctx, file?.originalname, measured),
+      preview: measured.preview ? await this.previewPath(ctx, file?.originalname, measured.preview) : null,
+    }));
+    return oldOk('PDF read successfully', mongoIds(reading));
+  }
+
+  /** What the read PDFs need for the sheets and paper on the form: Kg per plate and per ink, nothing saved */
+  @Post('ink-calculate')
+  @HttpCode(200)
+  @RequirePermission(`${SHEET}_read`)
+  async inkCalculate(@Auth() who: Principal, @Body() body: Body) {
+    const plan = await readAs(this.db, who, async (ctx) => {
+      const paperItemId = !blank(refOf(body?.paperItemId)) ? await platformId(ctx.tx, items, refOf(body.paperItemId), 'Paper not found') : null;
+      const quality = paperItemId ? (await paperFacts(ctx, [paperItemId])).get(paperItemId)?.quality : textOf(body?.quality);
+      return this.ink.plan(ctx, {
+        plantId: await plantFor(ctx, who, `${SHEET}_read`, body?.plantId).catch(() => null),
+        sheets: (numberOf(body?.sheets, 'Sheets') ?? 0) + (numberOf(body?.wastage, 'Wastage') ?? 0), paperQuality: quality,
+        readings: { front: await this.readingOf(ctx, body?.frontInkReading), back: await this.readingOf(ctx, body?.backInkReading) },
+        // As the Job Card does: a spot with a designer's own name is the one Pantone the job names
+        namedPantones: await platformIds(ctx.tx, items, (Array.isArray(body?.pantones) ? body.pantones : []).filter(isId), 'Ink not found'),
+      });
+    });
+    return oldOk('Ink worked out', mongoIds(plan));
+  }
+
   @Post()
   @RequirePermission(`${SHEET}_create`)
   async create(@Auth() who: Principal, @Body() body: Body) {
@@ -244,6 +315,7 @@ export class CompatJobSheetController extends ProductionBase {
       const plantId = await plantFor(ctx, who, `${SHEET}_create`, body?.plantId);
       const sheet = await this.sheets.create(ctx, { ...(await this.inputOf(ctx, body || {})), plantId });
       assertCan(who, `${SHEET}_create`, { companyId: sheet.companyId, plantId: sheet.plantId }, 'plan Job Sheets here');
+      await attachUploads(this.files, ctx, who, sheet.id, body?.frontImage, body?.backImage);
       return this.sheetDoc(ctx, sheet.id);
     });
     return oldOk('JobSheetPreparation created successfully', mongoIds(doc));
@@ -270,6 +342,7 @@ export class CompatJobSheetController extends ProductionBase {
 
   /** The list's Cancel (status 3: jobSheetPreparation_delete), the fields, then jobSheetStatus (complete / back to pending) */
   private async edit(who: Principal, id: string, body: Body) {
+    const replaced: string[] = [];
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
       const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
@@ -278,8 +351,11 @@ export class CompatJobSheetController extends ProductionBase {
       else {
         const fields = Object.keys(body).filter((k) => !['jobSheetStatus', 'status', 'isRevoked', 'editReasons', '_editReasons', 'reason', '_id', 'id'].includes(k));
         if (fields.length) {
-          const input = await this.inputOf(ctx, body, await this.sheets.get(ctx, uuid) as unknown as PlatformSheet);
+          const was = await this.sheets.get(ctx, uuid) as unknown as PlatformSheet;
+          const input = await this.inputOf(ctx, body, was);
           if (Object.keys(input).some((k) => k !== 'reason')) await this.sheets.update(ctx, uuid, input);
+          await attachUploads(this.files, ctx, who, uuid, body.frontImage, body.backImage);
+          replaced.push(...await this.dropReplaced(ctx, who, uuid, was));
         }
         const wanted = textOf(body.jobSheetStatus).trim().toLowerCase();
         const now = (await this.sheets.get(ctx, uuid)).status;
@@ -288,7 +364,19 @@ export class CompatJobSheetController extends ProductionBase {
       }
       return this.sheetDoc(ctx, uuid);
     });
+    await Promise.all(replaced.map((key) => this.files.purge(key)));
     return oldOk(recordAsk(body) === 'cancel' ? 'JobSheetPreparation deleted successfully' : 'JobSheetPreparation updated successfully', mongoIds(doc));
+  }
+
+  /** The pictures a new upload replaced come off the sheet (else each new PDF would use up its files): their stored keys */
+  private async dropReplaced(ctx: Ctx, who: Principal, sheetId: string, was: PlatformSheet) {
+    const now = await this.sheets.get(ctx, sheetId);
+    const keys: string[] = [];
+    for (const [old, next] of [[was.frontImageUrl, now.frontImageUrl], [was.backImageUrl, now.backImageUrl]]) {
+      if (old === next) continue;
+      for (const fileId of uploadIdsOf(old)) keys.push((await this.files.remove(ctx, who, fileId)).storageKey);
+    }
+    return keys;
   }
 
   /** The Job Card from a complete sheet: { jobCard, jobSheetId, jobCardNo } as the current app */
@@ -371,6 +459,14 @@ export class CompatJobCardController extends ProductionBase {
       return this.cardDoc(ctx, card.id);
     });
     return oldOk('JobCardGenerate created successfully', mongoIds(doc));
+  }
+
+  /** What the card's PDFs ask of each ink: none when no PDF was read */
+  @Get(':id/ink')
+  @RequirePermission(`${CARD}_read`)
+  async ink(@Auth() who: Principal, @Param('id') id: string) {
+    const plan = await readAs(this.db, who, async (ctx) => this.cards.inkOf(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    return oldOk('Ink worked out', mongoIds(plan));
   }
 
   @Get(':id')

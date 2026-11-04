@@ -23,3 +23,5 @@ export const DISPATCH_GONE = 'dispatched';
 export const MAX_OVER_ORDER = 'production.max_over_order';
 /** The ink item of each process colour, for MRs made from Job Cards: { c, m, y, k: itemId } */
 export const PROCESS_INKS = 'production.process_inks';
+/** The g/m² jobs lay down, by paper, and a Pantone's press minimum: { coatedGsm, uncoatedGsm, uncoatedQualities, spotMinimumKg } */
+export const INK_RATES = 'production.ink_rates';

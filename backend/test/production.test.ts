@@ -8,9 +8,13 @@
  * locked while one is open; the material it needs, live; the order increase and its undo; rights by plant.
  */
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
+import { PDFDocument, PDFName } from 'pdf-lib';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
 import { AccessService } from '../src/core/authz/access.service';
@@ -24,6 +28,8 @@ import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { MrInput, MrService } from '../src/modules/stock/mr.service';
+import { kgOfGrams } from '../src/modules/production/domain/ink-rules';
+import { InkCalculatorService } from '../src/modules/production/ink-calculator.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
@@ -57,6 +63,7 @@ const refusal = (p: Promise<unknown>) => p.then(() => null, (e: Error & { cause?
 const inT = <T>(work: (ctx: Ctx) => Promise<T>, name = 'admin') => db.inContext({ tenantId: t.tenantId, userId: t.users[name].id }, work);
 const who = (name: string) => app.get(AuthService).principal(t.users[name].token);
 const year = () => localToday('Asia/Kolkata').slice(0, 4);
+const FILES = join(tmpdir(), `production-test-${randomUUID()}`);
 const sheets = () => app.get(JobSheetService);
 const cards = () => app.get(JobCardService);
 const mrs = () => app.get(MrService);
@@ -99,7 +106,7 @@ const approveAll = async (mrId: string) => {
 };
 
 beforeAll(async () => {
-  ({ app, http } = await startApp());
+  ({ app, http } = await startApp({ FILE_STORAGE: 'disk', FILE_STORAGE_DIR: FILES }));
   owner = new Pool({ connectionString: inject('ownerUrl') });
   db = app.get(DbService);
   const types = app.get(DocumentTypeRegistry);
@@ -107,7 +114,7 @@ beforeAll(async () => {
   if (!types.has('AW')) types.register({ type: 'AW', label: 'ArtWork', numberPattern: 'AW-{#}', readRights: ['artWork_read'], lifecycle: defineLifecycle({ initial: 'pending', closed: ['cancelled'], actions: { cancel: { from: ['pending', 'approved'], to: 'cancelled' } } }) });
   if (!types.has('TJOB')) types.register({ type: 'TJOB', label: 'Job', numberPattern: 'TJ-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['done'], actions: { finish: { from: ['open'], to: 'done' } } }) });
 });
-afterAll(async () => { await app.close(); await owner.end(); });
+afterAll(async () => { await app.close(); await owner.end(); await rm(FILES, { recursive: true, force: true }); });
 
 beforeEach(async () => {
   await owner.query(`truncate table ${(await owner.query(`select string_agg(quote_ident(tablename), ', ') as t from pg_tables where schemaname = 'public'`)).rows[0].t} restart identity cascade`);
@@ -721,5 +728,293 @@ describe('API and rights', () => {
     const cardFlow = (await http().get(`/admin/job-cards/${cardId}/flow`).set(as('planner'))).body.data as { docType: string; depth: number; relation: string }[];
     expect(cardFlow.filter((f) => f.depth === -1).map((f) => [f.docType, f.relation]).sort()).toEqual([['JS', 'produced_as'], ['SOB', 'produced_as']]);
     expect(cardFlow.filter((f) => f.depth === 1).map((f) => [f.docType, f.relation])).toEqual([['MR', 'material_for']]);
+  });
+});
+
+/**
+ * A job's PDF with known plates (1000 × 1000 pt): operators in `code`, its spot colours as /S0, /S1 …, overprint as /OP.
+ * C1 is what a spot looks like on screen: a plain CMYK read would fold it into C, M and K
+ */
+const jobPdf = async (code: string, opts: { spots?: string[]; pages?: number } = {}) => {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([1000, 1000]);
+  for (let i = 1; i < (opts.pages ?? 1); i += 1) doc.addPage([1000, 1000]);
+  const c = doc.context;
+  const spaces: Record<string, unknown> = {};
+  (opts.spots ?? []).forEach((spot, i) => {
+    const tint = c.register(c.obj({ FunctionType: 2, N: 1, Domain: [0, 1], C0: [0, 0, 0, 0], C1: [1, 0.72, 0, 0.62] }));
+    spaces[`S${i}`] = c.register(c.obj([PDFName.of('Separation'), PDFName.of(spot), PDFName.of('DeviceCMYK'), tint]));
+  });
+  page.node.set(PDFName.of('Resources'), c.obj({ ColorSpace: c.obj(spaces as never), ExtGState: c.obj({ OP: c.obj({ OP: true, op: true, OPM: 1 }) }) }));
+  page.node.set(PDFName.of('Contents'), c.register(c.stream(code)));
+  return Buffer.from(await doc.save({ useObjectStreams: false }));
+};
+/** Cyan 40 % on 40 % of the page = 16 %, black solid on 10 %, the spot solid on 30 % */
+const PANTONE_JOB = '0.4 0 0 0 k 600 0 400 1000 re f /S0 cs 1 scn 100 0 300 1000 re f 0 0 0 1 k 0 0 100 1000 re f';
+const ink = () => app.get(InkCalculatorService);
+const readPdf = async (pdf: Buffer, name = 'job.pdf') => {
+  const measured = await ink().measure({ originalname: name, buffer: pdf });
+  return inT((ctx) => ink().keep(ctx, name, measured));
+};
+const plateIn = (reading: { plates: { name: string; coveragePct: number; inkedSqm: number }[] }, name: string) => reading.plates.find((p) => p.name === name);
+const cardWith = async (o: Awaited<ReturnType<typeof order>>, extra: Partial<JobSheetInput>) => {
+  const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }], extra);
+  await setStatus(o.aw, 'approved');
+  await inT((ctx) => sheets().complete(ctx, sheet.id));
+  return { sheet, card: await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id })) };
+};
+const allProcessInks = () => inT((ctx) => app.get(SettingsService).set(ctx, 'production.process_inks', { c: t.inks.c, m: t.inks.m, y: t.inks.y, k: t.inks.k }));
+
+const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
+
+describe('the ink of a job, from its PDF (owner 2026-11-04)', () => {
+  test('the plates of a PDF are read as they are: a Pantone is its own plate, and a CMYK read would have lost it', async () => {
+    const r = await readPdf(await jobPdf(PANTONE_JOB, { spots: ['PANTONE 289 C'] }));
+    expect(r.plates.map((p: { name: string }) => p.name)).toEqual(['Cyan', 'Magenta', 'Yellow', 'Black', 'PANTONE 289 C']);
+    expect(plateIn(r, 'Cyan')?.coveragePct).toBeCloseTo(16, 0);
+    expect(plateIn(r, 'Black')?.coveragePct).toBeCloseTo(10, 0);
+    expect(plateIn(r, 'PANTONE 289 C')?.coveragePct).toBeCloseTo(30, 0);
+    expect(plateIn(r, 'Magenta')?.coveragePct).toBe(0);
+    expect(r.pageAreaSqm).toBeCloseTo(0.1245, 3);
+    expect(r.warnings).toEqual([]);
+    expect(r.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('overprint: black printed over a Pantone leaves the Pantone under it, knock-out does not', async () => {
+    const under = '/S0 cs 1 scn 0 0 1000 1000 re f';
+    const over = await readPdf(await jobPdf(`${under} /OP gs 0 0 0 1 k 0 0 100 1000 re f`, { spots: ['PANTONE 289 C'] }));
+    const out = await readPdf(await jobPdf(`${under} 0 0 0 1 k 0 0 100 1000 re f`, { spots: ['PANTONE 289 C'] }));
+    expect(plateIn(over, 'PANTONE 289 C')?.coveragePct).toBeCloseTo(100, 0);
+    expect(plateIn(out, 'PANTONE 289 C')?.coveragePct).toBeCloseTo(90, 0);
+  });
+
+  test('what can\'t be read is refused in words; what reads wrongly is said', async () => {
+    await expect(ink().measure({ buffer: Buffer.from('this is a JPG, honest') })).rejects.toThrow('Only a PDF can be uploaded');
+    await expect(ink().measure(undefined)).rejects.toThrow('no file was sent');
+    await expect(ink().measure({ buffer: await jobPdf('0 0 0 1 k 0 0 10 10 re f', { pages: 2 }) })).rejects.toThrow('This PDF has 2 pages: upload one PDF for each printed side');
+    expect((await ink().measure({ buffer: await jobPdf('1 0 0 rg 0 0 500 1000 re f') })).warnings[0]).toMatch(/^This PDF is in RGB/);
+    expect((await ink().measure({ buffer: await jobPdf('q Q') })).warnings).toEqual(['This PDF prints nothing: every plate is empty']);
+  });
+
+  test('the Job Card and its MR ask the Kg of the PDF, the Pantone by its name in the ink master, the sum shown how it was reached', async () => {
+    await allProcessInks();
+    const pantone = await inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'P 289 C' }));
+    const reading = await readPdf(await jobPdf(PANTONE_JOB, { spots: ['PANTONE 289 C'] }));
+    const o = await order();
+    const { card } = await cardWith(o, { frontInkReadingId: reading.id });
+    // 2,500 printing sheets + 100 wastage, Art Card is coated: 1.2 g/m²
+    const kg = (name: string) => kgOfGrams(2600 * (plateIn(reading, name)?.inkedSqm ?? 0) * 1.2);
+    const { mr, skipped } = await raiseMr(card.id);
+    const line = (itemId: string) => mr.lines.find((l: { itemId: string }) => l.itemId === itemId);
+    expect(line(t.inks.c)).toMatchObject({ quantity: kg('Cyan'), uom: 'Kg' });
+    expect(line(t.inks.k)?.quantity).toBe(kg('Black'));
+    expect(line(pantone.id)?.quantity).toBe(kg('PANTONE 289 C'));
+    expect(line(pantone.id)?.quantity).toBeCloseTo(0.117, 2);
+    expect(line(pantone.id)?.specification).toBe(`2,600 sheets × ${plateIn(reading, 'PANTONE 289 C')?.inkedSqm} m² × 1.2 g/m²`);
+    // No plate of magenta or yellow in the file, so none asked, though the SOB ticks them; said
+    expect(line(t.inks.m)).toBeUndefined();
+    expect(skipped).toEqual(['The Job Card prints Magenta on the front, which its PDF doesn\'t have', 'The Job Card prints Yellow on the front, which its PDF doesn\'t have']);
+    const materials = await inT((ctx) => cards().materials(ctx, card.id));
+    expect(materials.materials.find((m: { itemId: string }) => m.itemId === pantone.id)).toMatchObject({ needed: kg('PANTONE 289 C'), requested: kg('PANTONE 289 C') });
+    // The Job Card shows the same sum as its Job Sheet, what the card's sheets ask; a reader of Job Cards only is enough
+    const url = `/compat/admin/job-card-generate/${legacyId(card.id)}/ink`;
+    const shown = await http().get(url).set(as('planner'));
+    expect(shown.status).toBe(200);
+    expect(shown.body.data).toMatchObject({ sheets: 2600, gsm: 1.2, paper: 'coated', sidesRead: ['front'], skipped });
+    expect(shown.body.data.rows.map((r: { plate: string; kg: number }) => [r.plate, r.kg])).toEqual([['Cyan', kg('Cyan')], ['Black', kg('Black')], ['PANTONE 289 C', kg('PANTONE 289 C')]]);
+    expect((await http().get(url).set(as('store'))).status).toBe(403);
+    const none = await cardFor(await order({ productId: t.product2 }));
+    expect((await http().get(`/compat/admin/job-card-generate/${legacyId(none.card.id)}/ink`).set(as('planner'))).body.data).toBeNull();
+  });
+
+  test('the MR keeps its figures when the g/m² later changes; the live need follows', async () => {
+    await allProcessInks();
+    const reading = await readPdf(await jobPdf('0 0 0 1 k 0 0 1000 1000 re f'));
+    const { card } = await cardWith(await order(), { frontInkReadingId: reading.id });
+    const { mr } = await raiseMr(card.id);
+    const before = mr.lines.find((l: { itemId: string }) => l.itemId === t.inks.k)?.quantity as number;
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'production.ink_rates', { coatedGsm: 2.4, uncoatedGsm: 2.2, uncoatedQualities: ['Maplitho'], spotMinimumKg: 0 }));
+    const still = await inT((ctx) => mrs().get(ctx, mr.id));
+    expect(still.lines.find((l: { itemId: string }) => l.itemId === t.inks.k)?.quantity).toBe(before);
+    const live = await inT((ctx) => cards().materials(ctx, card.id));
+    expect(live.materials.find((m: { itemId: string }) => m.itemId === t.inks.k)?.needed).toBeCloseTo(before * 2, 2);
+  });
+
+  test('a side with no PDF asks 1 Kg a colour and says so; a sheet with no PDF is as before', async () => {
+    await allProcessInks();
+    const reading = await readPdf(await jobPdf('0 0 0 1 k 0 0 1000 1000 re f'));
+    const o = await order({}, { processSide: 'both', back: { colors: { c: true, m: false, y: false, k: false, pantone: false } } });
+    const { card } = await cardWith(o, { frontInkReadingId: reading.id });
+    const { mr, skipped } = await raiseMr(card.id);
+    expect(mr.lines.find((l: { itemId: string }) => l.itemId === t.inks.c)?.quantity).toBe(1);
+    expect(mr.lines.find((l: { itemId: string }) => l.itemId === t.inks.k)?.quantity).toBeLessThan(1);
+    expect(skipped).toContain('The back has no PDF read: its inks are asked at 1 Kg a colour');
+
+    const plain = await cardFor(await order({ productId: t.product2 }));
+    const old = await raiseMr(plain.card.id);
+    expect(old.mr.lines.filter((l: { itemId: string }) => [t.inks.c, t.inks.m, t.inks.y, t.inks.k].includes(l.itemId)).map((l: { quantity: number }) => l.quantity)).toEqual([1, 1, 1, 1]);
+  });
+
+  test('a spot with a designer\'s own name is the one Pantone the job names; one not in the master is said and not asked', async () => {
+    await allProcessInks();
+    const named = await readPdf(await jobPdf('/S0 cs 1 scn 0 0 500 1000 re f', { spots: ['Client Blue'] }));
+    const a = await cardWith(await order(), { frontInkReadingId: named.id });
+    const first = await raiseMr(a.card.id);
+    expect(first.mr.lines.find((l: { itemId: string }) => l.itemId === t.inks.pantone)?.quantity).toBeGreaterThan(0);
+    expect(first.skipped).toContain('Client Blue is taken as Pantone 186 C, the Pantone the job names');
+
+    const two = await readPdf(await jobPdf('/S0 cs 1 scn 0 0 500 1000 re f /S1 cs 1 scn 500 0 500 1000 re f', { spots: ['PANTONE 999 C', 'PANTONE 998 C'] }));
+    const b = await cardWith(await order({ productId: t.product2 }), { frontInkReadingId: two.id });
+    const second = await raiseMr(b.card.id);
+    expect(second.skipped).toEqual(expect.arrayContaining(['PANTONE 998 C is not in the ink master: add it, or name it on the SOB', 'PANTONE 999 C is not in the ink master: add it, or name it on the SOB']));
+  });
+
+  test('uncoated paper takes its own g/m²; a Pantone its press minimum; a cutting shape no ink', async () => {
+    await allProcessInks();
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'production.ink_rates', { coatedGsm: 1.2, uncoatedGsm: 2.2, uncoatedQualities: ['Art Card'], spotMinimumKg: 0.75 }));
+    const reading = await readPdf(await jobPdf('0 0 0 1 k 0 0 1000 1000 re f /S0 cs 1 scn 0 0 10 1000 re f /S1 cs 1 scn 500 0 10 1000 re f', { spots: ['Pantone 186 C', 'Dieline'] }));
+    const plan2 = await inT((ctx) => ink().plan(ctx, { plantId: t.ahd, sheets: 1000, paperQuality: 'Art Card', readings: { front: reading.id } }));
+    expect([plan2.gsm, plan2.paper]).toEqual([2.2, 'uncoated']);
+    expect(plan2.rows.map((r: { plate: string }) => r.plate)).toEqual(['Black', 'Pantone 186 C']);
+    expect(plan2.lines.find((l: { itemId: string }) => l.itemId === t.inks.pantone)?.quantity).toBe(0.75);
+    expect(plan2.lines.find((l: { itemId: string }) => l.itemId === t.inks.k)?.quantity).toBeCloseTo(1000 * 0.1245 * 0.98 * 2.2 / 1000, 1);
+    expect(plan2.skipped.join()).toContain('Dieline (front) is left out');
+  });
+
+  test('on the screens: the PDF read at once, the Kg worked out for the form, kept with the sheet; rights and refusals', async () => {
+    await allProcessInks();
+    const url = '/compat/admin/job-sheet-preparation';
+    const pdf = await jobPdf(PANTONE_JOB, { spots: ['PANTONE 289 C'] });
+    expect((await http().post(`${url}/ink-read`).set(as('store')).attach('file', pdf, 'job.pdf')).status).toBe(403);
+    const bad = await http().post(`${url}/ink-read`).set(as('planner')).attach('file', Buffer.from('nope'), 'job.jpg');
+    expect([bad.status, bad.body.message]).toEqual([400, 'Only a PDF can be uploaded']);
+    const read = await http().post(`${url}/ink-read`).set(as('planner')).attach('file', pdf, '261030-A KM TWS.pdf');
+    expect(read.status).toBe(200);
+    const reading = read.body.data;
+    expect(reading).toMatchObject({ fileName: '261030-A KM TWS.pdf', _id: expect.stringMatching(/^[0-9a-f]{24}$/), preview: expect.stringMatching(/^files\//) });
+    const picture = await owner.query('select owner_type, file_name, mime_type from stored_files where id = $1', [reading.preview.replace('files/', '')]);
+    expect(picture.rows[0]).toEqual({ owner_type: 'staged', file_name: '261030-A KM TWS.jpg', mime_type: 'image/jpeg' });
+
+    const worked = await http().post(`${url}/ink-calculate`).set(as('planner')).send({ frontInkReading: reading._id, sheets: 1500, wastage: 100, quality: 'FBB' });
+    expect(worked.status).toBe(200);
+    expect(worked.body.data).toMatchObject({ sheets: 1600, gsm: 1.2, paper: 'coated', sidesRead: ['front'] });
+    expect(worked.body.data.rows.map((r: { plate: string }) => r.plate)).toEqual(['Cyan', 'Black', 'PANTONE 289 C']);
+    expect(worked.body.data.skipped).toEqual(['PANTONE 289 C is not in the ink master: add it, or name it on the SOB']);
+
+    // The Pantone the job's rows name stands for a plate the master doesn't know, as on the Job Card
+    const named = await http().post(`${url}/ink-calculate`).set(as('planner')).send({ frontInkReading: reading._id, sheets: 1500, quality: 'FBB', pantones: [legacyId(t.inks.pantone)] });
+    expect(named.body.data.rows.find((r: { plate: string }) => r.plate === 'PANTONE 289 C').itemName).toBe('Pantone 186 C');
+    expect(named.body.data.skipped).toEqual(['PANTONE 289 C is taken as Pantone 186 C, the Pantone the job names']);
+
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }]);
+    const saved = await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontInkReading: reading._id });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.frontInkReading).toMatchObject({ fileName: '261030-A KM TWS.pdf' });
+    expect((await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontInkReading: '0'.repeat(24) })).body.message).toBe('That PDF reading was not found: upload the PDF again');
+    expect((await http().get(`${url}/${legacyId(sheet.id)}`).set(as('planner'))).body.data.frontInkReading.plates).toHaveLength(5);
+    // Saved the moment it is read, by itself: the picture and the reading, the sheet's other fields untouched, a refresh keeps both
+    const alone = await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontInkReading: reading._id, frontImage: reading.preview });
+    expect(alone.status).toBe(200);
+    const again = (await http().get(`${url}/${legacyId(sheet.id)}`).set(as('planner'))).body.data;
+    expect([again.frontImage, again.frontInkReading.fileName, again.artWorkDetails.length]).toEqual([reading.preview, '261030-A KM TWS.pdf', 1]);
+    expect((await owner.query('select owner_type from stored_files where id = $1', [reading.preview.replace('files/', '')])).rows[0].owner_type).toBe('document');
+    // Not on a complete sheet: its plan is closed
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    expect((await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontInkReading: reading._id })).body.message).toMatch(/is complete: reopen it to change the plan/);
+  });
+
+  test('a sheet moved from the current app and a fresh upload keep their image on an edit (they are no web links)', async () => {
+    const url = '/compat/admin/job-sheet-preparation';
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }], { frontImageUrl: 'jobSheetPreparation/1793251357689-Screenshot_2026-06-23.png' });
+    expect((await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ extraNotes: 'moved sheet edited' })).status).toBe(200);
+    const upload = await http().post('/compat/admin/upload').set(as('planner')).attach('files', Buffer.from('\xff\xd8\xff'), 'front.jpg');
+    expect([upload.status, upload.body]).toEqual([200, expect.objectContaining({ status: true })]);
+    const path = upload.body.files[0];
+    const saved = await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontImage: path });
+    expect([saved.status, saved.body.message]).toEqual([200, 'JobSheetPreparation updated successfully']);
+    expect(saved.body.data.frontImage).toBe(path);
+    const files = await owner.query('select owner_type, owner_id from stored_files where id = $1', [path.replace('files/', '')]);
+    expect(files.rows[0]).toEqual({ owner_type: 'document', owner_id: sheet.id });
+    expect(await refusal(plan([{ artworkId: o.aw, ups: 1, productionQty: 1 }], { frontImageUrl: 'not a link' }))).toMatch(/is a link/);
+  });
+
+  test('a new sheet from the form: its Paper Type is the paper\'s quality, its rows give the GSM, its size the sheet', async () => {
+    const o = await order();
+    await setStatus(o.aw, 'approved');
+    const made = await http().post('/compat/admin/job-sheet-preparation').set(as('planner')).send({
+      plantId: legacyId(t.ahd), paperType: legacyId(t.paperType), artWork: [legacyId(o.aw)], jobPaperSize: '20x30', jobSheetQuantity: '2500', frontImage: 'https://files.example/front.png',
+      artWorkDetails: [{ artWorkId: legacyId(o.aw), ups: null, productionQty: null, gsm: 300, artWorkBatches: [{ batchName: 'Batch 1', ups: 4, productionQty: o.order.quantity }] }],
+    });
+    expect([made.status, made.body.data?.paperItemId, made.body.data?.sheetQuantity]).toEqual([201, legacyId(t.paper), 2500]);
+    const none = await http().post('/compat/admin/job-sheet-preparation').set(as('planner')).send({
+      plantId: legacyId(t.ahd), paperType: legacyId(t.paperType), artWork: [legacyId(o.aw)], jobPaperSize: '11x12', frontImage: 'https://files.example/front.png',
+      artWorkDetails: [{ artWorkId: legacyId(o.aw), ups: 4, productionQty: 1, gsm: 300 }],
+    });
+    expect(none.body.message).toBe('No paper Art Card - 300 GSM - 11x12 in the paper master');
+  });
+
+  test('a new PDF replaces the sheet\'s picture: the old one comes off, so a sheet never runs out of files', async () => {
+    const url = '/compat/admin/job-sheet-preparation';
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }]);
+    const pdf = await jobPdf('0 0 0 1 k 0 0 500 1000 re f');
+    const pictures: string[] = [];
+    for (let i = 0; i < 22; i += 1) {
+      const { body } = await http().post(`${url}/ink-read`).set(as('planner')).attach('file', pdf, `job-${i}.pdf`);
+      const saved = await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontInkReading: body.data._id, frontImage: body.data.preview });
+      expect([i, saved.status]).toEqual([i, 200]);
+      pictures.push(body.data.preview);
+    }
+    const kept = await owner.query('select id from stored_files where owner_id = $1 and deleted_at is null', [sheet.id]);
+    expect(kept.rows.map((r: { id: string }) => `files/${r.id}`)).toEqual([pictures[21]]);
+    // The same PDF sent again changes nothing: its picture stays
+    const again = await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ frontImage: pictures[21] });
+    expect(again.status).toBe(200);
+    expect((await owner.query('select count(*)::int as n from stored_files where owner_id = $1 and deleted_at is null', [sheet.id])).rows[0].n).toBe(1);
+  });
+
+  test('an order increase on a job with its PDF asks the ink of the extra sheets, no press minimum; undone with its MR', async () => {
+    await allProcessInks();
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'production.ink_rates', { coatedGsm: 1.2, uncoatedGsm: 2.2, uncoatedQualities: [], spotMinimumKg: 0.75 }));
+    const reading = await readPdf(await jobPdf('0 0 0 1 k 0 0 1000 1000 re f'));
+    const o = await order();
+    const { card } = await cardWith(o, { frontInkReadingId: reading.id });
+    const { mr } = await raiseMr(card.id);
+    await inT((ctx) => mrs().submit(ctx, mr.id));
+    await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 12000, reason: 'client increased the order' }));
+    const grown = await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), card.id));
+    // 10,000 at 4 UPS is 2,500 sheets; 12,000 is 3,000: 500 more
+    expect(grown.extraSheets).toBe(500);
+    const extra = grown.mr?.lines.find((l: { itemId: string }) => l.itemId === t.inks.k);
+    expect(extra?.quantity).toBe(kgOfGrams(500 * (plateIn(reading, 'Black')?.inkedSqm ?? 0) * 1.2));
+    expect(extra?.specification).toBe(`500 sheets × ${plateIn(reading, 'Black')?.inkedSqm} m² × 1.2 g/m²`);
+    expect(grown.mr?.lines.map((l: { uom: string }) => l.uom).sort()).toEqual(['Kg', 'Sheets']);
+  });
+
+  test('a moved sheet\'s default "Batch 1" on an order not in batches: saved as it came, its typed quantity untouched; a real batch still refused', async () => {
+    const url = '/compat/admin/job-sheet-preparation';
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }]);
+    // As the data move leaves it: the current app's default batch (no batch of the order), the quantity as typed there
+    const [row] = (await owner.query('select id, ups, production_qty from job_sheet_rows where sheet_id = $1', [sheet.id])).rows;
+    await owner.query(`insert into job_sheet_batches (tenant_id, row_id, line_no, batch_id, batch_name, ups, production_qty) values ($1, $2, 1, null, 'Batch 1', $3, $4)`, [t.tenantId, row.id, row.ups, row.production_qty]);
+    await owner.query('update job_sheets set sheet_quantity = 1234 where id = $1', [sheet.id]);
+    const doc = (await http().get(`${url}/${legacyId(sheet.id)}`).set(as('planner'))).body.data;
+    const saved = await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ artWorkDetails: doc.artWorkDetails, extraNotes: 'saved from the form' });
+    expect([saved.status, saved.body.message]).toEqual([200, 'JobSheetPreparation updated successfully']);
+    const after = await inT((ctx) => sheets().get(ctx, sheet.id));
+    expect([after.sheetQuantity, after.notes, after.rows[0].batches.map((b) => b.name)]).toEqual([1234, 'saved from the form', ['Batch 1']]);
+    // Over what is pending, as moved data can be: unchanged it still saves, changed it is checked
+    await owner.query('update job_sheet_rows set production_qty = 99000 where id = $1', [row.id]);
+    await owner.query('update job_sheet_batches set production_qty = 99000 where row_id = $1', [row.id]);
+    const again = (await http().get(`${url}/${legacyId(sheet.id)}`).set(as('planner'))).body.data;
+    expect((await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ artWorkDetails: again.artWorkDetails, extraNotes: 'over pending' })).status).toBe(200);
+    const changed = again.artWorkDetails.map((d: Record<string, unknown>) => ({ ...d, ups: 8 }));
+    expect((await http().put(`${url}/${legacyId(sheet.id)}`).set(as('planner')).send({ artWorkDetails: changed })).status).toBeGreaterThanOrEqual(400);
+    const other = await order({ productId: t.product2 });
+    expect(await refusal(plan([{ artworkId: other.aw, batches: [{ batchId: randomUUID(), ups: 1, productionQty: 1 }] }]))).toMatch(/is not in batches$/);
   });
 });

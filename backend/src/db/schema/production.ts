@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
@@ -7,6 +7,40 @@ import { plants } from './org';
 import { machines } from './production-masters';
 import { orderBatches, ordersReceived, salesOrderBookings } from './sales';
 import type { PrintSide } from './sales';
+
+export type PlateKind = 'process' | 'spot' | 'technical';
+/** One plate of a job's PDF */
+export interface InkPlate {
+  name: string;
+  kind: PlateKind;
+  colour: 'c' | 'm' | 'y' | 'k' | null;
+  /** Share of the PDF's page, % */
+  coveragePct: number;
+  /** m² of ink a printing sheet, as if printed solid */
+  inkedSqm: number;
+}
+
+/**
+ * What a job's PDF prints, read when it was uploaded (a side of a Job Sheet takes one): the page and its plates, each
+ * with its coverage and inked m² a sheet (InkReaderService). The file itself is not kept (a job PDF runs to tens of MB
+ * and prepress holds it): its name and SHA-256 say which file gave the figures. Never edited: a new PDF is a new row.
+ */
+export const inkReadings = pgTable('ink_readings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  fileName: text('file_name').notNull(),
+  sha256: text('sha256').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  pageAreaSqm: numeric('page_area_sqm', { precision: 10, scale: 5 }).notNull(),
+  plates: jsonb('plates').$type<InkPlate[]>().notNull(),
+  warnings: jsonb('warnings').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  readBy: uuid('read_by'),
+  readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('ink_readings_tenant_id').on(t.tenantId, t.id),
+  check('ink_readings_area', sql`${t.pageAreaSqm} > 0`),
+  foreignKey({ name: 'ink_readings_read_by_fk', columns: [t.tenantId, t.readBy], foreignColumns: [users.tenantId, users.id] }),
+]);
 
 /**
  * Job Sheets (the current app's Job Sheet Preparation; SAP: a production plan, gang printing): one or more artworks
@@ -30,6 +64,9 @@ export const jobSheets = pgTable('job_sheets', {
   machineName: text('machine_name'),
   frontImageUrl: text('front_image_url').notNull(),
   backImageUrl: text('back_image_url'),
+  // What each side's PDF prints (the job's ink is worked out from it; no PDF: 1 Kg a colour)
+  frontInkReadingId: uuid('front_ink_reading_id'),
+  backInkReadingId: uuid('back_ink_reading_id'),
   notes: text('notes'),
   // Printing sheets: the most any position (a row, or each batch of a row) needs, ceil(production ÷ UPS), kept with
   // the rows it comes from (production-rules sheetQuantityOf)
@@ -49,6 +86,8 @@ export const jobSheets = pgTable('job_sheets', {
   foreignKey({ name: 'job_sheets_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'job_sheets_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'job_sheets_paper_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'job_sheets_front_ink_fk', columns: [t.tenantId, t.frontInkReadingId], foreignColumns: [inkReadings.tenantId, inkReadings.id] }),
+  foreignKey({ name: 'job_sheets_back_ink_fk', columns: [t.tenantId, t.backInkReadingId], foreignColumns: [inkReadings.tenantId, inkReadings.id] }),
   foreignKey({ name: 'job_sheets_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
 ]);
 

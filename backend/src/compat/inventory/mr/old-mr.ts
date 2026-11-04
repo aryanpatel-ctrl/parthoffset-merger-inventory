@@ -1,3 +1,4 @@
+import { inWholePacks } from '../../../modules/masters/domain/item-types';
 import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
 import type { StockProjection } from '../../../modules/stock/domain/reorder-rules';
 import type { MrService } from '../../../modules/stock/mr.service';
@@ -425,7 +426,7 @@ const TYPE_ORDER = ['paper', 'ink', 'films', 'packing', 'other'];
 
 /** The current app's RFQ plan (GET /:id/rfq-plan) from the line figures and the items' projected stock */
 export const oldRfqPlan = (
-  mr: PlatformMr, x: { itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
+  mr: PlatformMr, x: { packs?: Map<string, number>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
 ) => {
   const isAdvancePurchase = mr.mrType === 'advance' || mr.mrType === 'reorder';
   const items = mr.lines.map((l, index) => {
@@ -446,6 +447,8 @@ export const oldRfqPlan = (
       required,
       toBuy,
       toRfq: line.rfqSendPending ? 0 : toBuy,
+      // What an RFQ asks for it: an ink in whole packs
+      rfqQuantity: x.packs?.has(l.itemId) ? inWholePacks(toBuy, x.packs.get(l.itemId) as number) : toBuy,
       sendPending: line.rfqSendPending,
       sendAgain: false,
       receivedQty: f ? inLineUnit(l, f.received) : 0,

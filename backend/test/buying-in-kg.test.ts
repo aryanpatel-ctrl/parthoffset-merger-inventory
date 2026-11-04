@@ -4,16 +4,19 @@
  * (refused in words, never rounded silently); an RFQ is for one item type and asks only the suppliers of that type
  * (owner decision 2026-10-20).
  */
+import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
 import { paperSheetsPerKg } from '../src/modules/masters/domain/item-types';
+import { DocumentService } from '../src/core/documents/documents.service';
 import { SettingsService } from '../src/core/settings/settings.service';
+import { ItemsService } from '../src/modules/masters/items.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
-import { RFQ_BY_ITEM_TYPE } from '../src/modules/purchasing/rfq.service';
+import { RFQ_BY_ITEM_TYPE, RfqService } from '../src/modules/purchasing/rfq.service';
 import { MrService } from '../src/modules/stock/mr.service';
-import { buyingSetup, gstin, inDays, registerTestJob } from './fixtures/purchasing';
+import { buyingSetup, gstin, inDays, refusal, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -145,6 +148,47 @@ describe('paper bought by the Kg', () => {
     expect([dn.status, dn.body.status]).toEqual([200, true]);
     expect(await q(`select quantity::float as q, uom, unit_value::float as r, taxable_amount::float as t from debit_note_lines where kind = 'goods'`)).toEqual([{ q: 35, uom: 'Kg', r: 85.2575, t: 2984.01 }]);
     expect(await poLine()).toMatchObject({ receivedQty: 215, shortClosedQty: 35, pendingQty: 50 });
+  });
+});
+
+describe('an ink is bought in whole packs (SAP: the rounding value; owner 2026-11-04)', () => {
+  /** An approved MR for this much of an ink packed so, sent for RFQ */
+  const inkMr = async (quantity: number, attributes: Record<string, string>) => {
+    const ink = await s.inT((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: `P ${quantity} ${Object.values(attributes).join()} C`, hsnCode: '3215', gstRate: 18, attributes }));
+    const mrs = app.get(MrService);
+    const jobId = await s.inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd }); return id; });
+    const mr = await s.inT((ctx) => mrs.create(ctx, { mrType: 'job', plantId: s.t.ahd, jobDocId: jobId, lines: [{ itemId: ink.id, quantity, uom: 'Kg' }] }), 'ravi');
+    await s.inT((ctx) => mrs.submit(ctx, mr.id), 'ravi');
+    await s.inT(async (ctx) => mrs.review(ctx, await s.who('meena'), mr.id, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))), 'meena');
+    await s.inT(async (ctx) => mrs.sendForRfq(ctx, await s.who('meena'), mr.id), 'meena');
+    return { mr, line: mr.lines[0], mrs };
+  };
+  const rfq = (mrLineId: string, quantity?: number) => s.inT(async (ctx) => app.get(RfqService).create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId, ...(quantity ? { quantity } : {}) }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
+
+  test('0.182 Kg of a 1 Kg tin is asked as 1 Kg; the MR keeps 0.182 and nothing is left to ask', async () => {
+    const { mr, line, mrs } = await inkMr(0.182, { packing: '1' });
+    const answer = await as('meena').get(`/inventory/material-requisition/${L(mr.id)}/rfq-plan`);
+    expect(JSON.stringify(answer.body)).toContain('"rfqQuantity":1');
+    const made = await rfq(line.id);
+    expect(made.lines[0].quantity).toBe(1);
+    expect((await s.inT((ctx) => mrs.get(ctx, mr.id))).lines[0].quantity).toBe(0.182);
+    expect((await s.inT((ctx) => mrs.figures(ctx, mr.id)))[0].figures).toMatchObject({ short: 0.182, inRfq: 1, toRfq: 0 });
+  });
+
+  test('whole packs of any size; a typed quantity goes up to its pack, but never beyond what the need rounds to', async () => {
+    const a = await inkMr(2.1, { packing: '1.5' });
+    expect((await rfq(a.line.id)).lines[0].quantity).toBe(3);
+    const b = await inkMr(2.1, { packing: '1.5' });
+    expect((await rfq(b.line.id, 1)).lines[0].quantity).toBe(1.5);
+    const c = await inkMr(0.182, { packing: '1' });
+    expect(await refusal(rfq(c.line.id, 1.5))).toMatch(/still needs only 0\.182 \(asked 1\.5\)/);
+  });
+
+  test('an exact number of packs stays, an ink with no packing is asked exactly', async () => {
+    const a = await inkMr(3, { packing: '1' });
+    expect((await rfq(a.line.id)).lines[0].quantity).toBe(3);
+    const b = await inkMr(0.182, { density: '1.5' });
+    expect((await rfq(b.line.id)).lines[0].quantity).toBe(0.182);
   });
 });
 

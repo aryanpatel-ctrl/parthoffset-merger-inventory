@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { IntegrationModule } from '../../integration/integration.module';
 import { ArtworkModule } from '../../modules/artwork/artwork.module';
 import { DispatchModule } from '../../modules/dispatch/dispatch.module';
 import { StockModule } from '../../modules/stock/stock.module';
@@ -23,7 +24,7 @@ import { COMPAT_SALES_CONTROLLERS } from './compat-sales.controllers';
  * docs/compat-routes.md; shared access helpers: orders-shared.ts.
  */
 @Module({
-  imports: [UsersModule, MastersModule, SalesModule, ArtworkModule, StockModule, ProductionModule, ProcessStepsModule, DispatchModule, ReportsModule],
+  imports: [IntegrationModule, UsersModule, MastersModule, SalesModule, ArtworkModule, StockModule, ProductionModule, ProcessStepsModule, DispatchModule, ReportsModule],
   controllers: [
     ...COMPAT_MASTERS_CONTROLLERS, ...COMPAT_SALES_CONTROLLERS, ...COMPAT_ARTWORK_CONTROLLERS, ...COMPAT_PRODUCTION_CONTROLLERS,
     ...COMPAT_PROCESS_STEPS_CONTROLLERS, ...COMPAT_DISPATCH_CONTROLLERS,

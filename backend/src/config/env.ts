@@ -81,6 +81,8 @@ const schema = z.object({
   CLOUDINARY_FOLDER: z.string().min(1).default('parthoffset'),
   // The largest file accepted, in MB (Cloudinary's free plan takes raw files up to 10 MB)
   FILE_MAX_MB: z.coerce.number().positive().max(100).default(10),
+  // The ink calculator's plate reader (Ghostscript, a separate program on the server)
+  GHOSTSCRIPT_PATH: z.string().min(1).default('gs'),
   // Scheduled reminders (the RFQ's automatic reminder, POs on hold): off unless "true"; each reminder is claimed in
   // the database first, so several servers never send one twice
   SCHEDULER: z.enum(['true', 'false']).default('false'),

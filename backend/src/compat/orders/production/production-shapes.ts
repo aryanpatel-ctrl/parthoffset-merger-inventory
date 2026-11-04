@@ -20,6 +20,7 @@ const yesNo = (v: boolean | null | undefined) => (v ? 'yes' : 'no');
 export interface PlatformSheet {
   id: string; number: string; status: string; companyId: string; plantId: string; paperItemId: string; paperCode: string; paperName: string;
   jobSize: string | null; paperCut: number; wastage: number; machineName: string | null; frontImageUrl: string; backImageUrl: string | null; notes: string | null;
+  frontInk: unknown; backInk: unknown;
   sheetQuantity: number; paperSheets: number; revision: number; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
   warnings: string[];
   rows: {
@@ -138,6 +139,8 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & { liveCard?: { id
     machineName: s.machineName,
     frontImage: s.frontImageUrl,
     backImage: s.backImageUrl,
+    frontInkReading: s.frontInk,
+    backInkReading: s.backInk,
     extraNotes: s.notes,
     jobSheetQuantity: String(s.sheetQuantity),
     sheetQuantity: s.sheetQuantity,

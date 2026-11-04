@@ -60,6 +60,7 @@ import InputMask from "react-input-mask";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
+import JobCardInk from "./JobCardInk";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
@@ -4512,6 +4513,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
               <Divider borderColor="gray.700" my={6} />
             </>
           )}
+          <JobCardInk jobCardId={id} />
           {/* Printing Front/Back */}
           <SectionLayout>
             <SimpleGrid spacing={0} w="100%">

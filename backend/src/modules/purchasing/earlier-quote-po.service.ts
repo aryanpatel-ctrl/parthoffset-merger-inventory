@@ -4,8 +4,9 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, materialRequisitions, mrLines } from '../../db/schema';
+import { companies, items, materialRequisitions, mrLines } from '../../db/schema';
 import { idOf } from '../../common/fields';
+import { inWholePacks, packSizeOf } from '../masters/domain/item-types';
 import { UNITS } from '../masters/domain/units';
 import { addDays } from '../stock/domain/batch-rules';
 import { roundTo } from '../../common/numbers';
@@ -127,14 +128,20 @@ export class EarlierQuotePoService {
       // In the quote's unit; the line's need at most (the quote's unit converted to the stock unit)
       let quantity: number;
       let quantityStock: number;
+      // An ink is bought in whole packs (SAP: the rounding value), as far as the quote still offers; a rate reused for an
+      // order increase has no limit of its own
+      const [item] = await ctx.tx.select({ itemType: items.itemType, attributes: items.attributes }).from(items).where(eq(items.id, line.itemId));
+      const pack = q.perUnit === 1 ? packSizeOf(item) : null;
+      const whole = (n: number) => (pack ? (q.basis === 'order_increase' ? inWholePacks(n, pack) : Math.min(inWholePacks(n, pack), Math.max(n, q.freeStock))) : n);
       if (!('one' in asked) || input.quantity === undefined || input.quantity === null) {
-        quantityStock = needStock;
-        quantity = q.need;
+        quantityStock = whole(needStock);
+        quantity = pack ? quantityStock : q.need;
       } else {
         if (!(typeof input.quantity === 'number' && Number.isFinite(input.quantity) && input.quantity > 0)) throw new DomainError(`The quantity is a number of ${q.uom} more than 0`, 422);
         quantity = roundTo(input.quantity, 3);
         quantityStock = roundTo(quantity * q.perUnit, UNITS[q.stockUom].decimals);
-        if (roundTo(quantityStock - needStock, 3) > 0) throw new DomainError(`${where} still needs only ${q.need} ${q.uom} (${needStock} ${q.stockUom}); asked ${quantity} ${q.uom}`, 422);
+        if (roundTo(quantityStock - whole(needStock), 3) > 0) throw new DomainError(`${where} still needs only ${q.need} ${q.uom} (${needStock} ${q.stockUom}); asked ${quantity} ${q.uom}`, 422);
+        if (pack) { quantityStock = whole(quantityStock); quantity = quantityStock; }
       }
       picked.push({ mr, line, q, quantity, quantityStock });
     }

@@ -87,12 +87,12 @@ describe('every route, as registered', () => {
     // The writes a reader may make, each a refusal or a read that changes nothing: the screens' old Quotation Review
     // buttons on the RFQ (they say "select in Quotation Review"; re-award / release are not on the platform), the stock
     // row's "rebuild" (a check against the ledger: balances change only with their postings), the supplier form's
-    // duplicate check. Listed so a new one is a decision
+    // duplicate check, the Job Sheet's ink sum (worked out, nothing kept). Listed so a new one is a decision
     expect(guarded().filter((x) => x.verb !== 'GET' && x.permission.length && x.permission.some(isReadRight)).map((r) => `${r.verb} ${r.path} [${r.permission.join('|')}]`).sort()).toEqual([
       'POST /compat/admin/inventory/rfq/:id/drop-award [rfq_read]', 'POST /compat/admin/inventory/rfq/:id/generate-po [rfq_read]',
       'POST /compat/admin/inventory/rfq/:id/reaward [rfq_read]', 'POST /compat/admin/inventory/rfq/:id/select-quote [rfq_read]',
       'POST /compat/admin/inventory/rfq/:id/undo-selection [rfq_read]', 'POST /compat/admin/inventory/stock/:id/rebuild [stock_read]',
-      'POST /compat/admin/supplier/check-duplicates [supplier_read]',
+      'POST /compat/admin/job-sheet-preparation/ink-calculate [jobSheetPreparation_read]', 'POST /compat/admin/supplier/check-duplicates [supplier_read]',
     ]);
   });
 

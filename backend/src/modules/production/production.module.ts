@@ -10,13 +10,16 @@ import { MrJobHooks } from '../stock/mr-job-hooks';
 import { MastersModule } from '../masters/masters.module';
 import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
+import { DEFAULT_INK_RATES } from './domain/ink-rules';
 import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
+import { InkCalculatorService } from './ink-calculator.service';
+import { InkReaderService } from './ink-reader.service';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
 import { MANUFACTURING_SETTINGS, ManufacturingSettingsService } from './manufacturing-settings';
 import { JobCardController, JobSheetController } from './production.controller';
-import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
+import { INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
 /**
  * Production (SAP PP): Job Sheets (the plan that gangs artworks on one paper), Job Cards made from them, and the
@@ -26,8 +29,8 @@ import { JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService],
-  exports: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService],
+  providers: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService, InkReaderService, InkCalculatorService],
+  exports: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService, InkCalculatorService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
@@ -53,6 +56,12 @@ export class ProductionModule implements OnModuleInit {
     this.settings.define({
       key: PROCESS_INKS, label: 'The ink item of each process colour (C, M, Y, K) on MRs made from Job Cards', schema: z.object({ c: ink, m: ink, y: ink, k: ink }).strict(),
       default: {}, scopes: ['tenant', 'company', 'plant'],
+    });
+    const gsm = z.number().positive().max(20);
+    this.settings.define({
+      key: INK_RATES, label: 'The ink calculator: g/m² on coated and uncoated paper, the uncoated qualities, and a Pantone\'s press minimum (Kg)',
+      schema: z.object({ coatedGsm: gsm, uncoatedGsm: gsm, uncoatedQualities: z.array(z.string().min(1)), spotMinimumKg: z.number().min(0).max(100) }).strict(),
+      default: DEFAULT_INK_RATES, scopes: ['tenant', 'company', 'plant'],
     });
     // Job Sheets: pending (planned, edited) → complete (every artwork approved) ⇄ back to pending; cancelled. Neither
     // while a Job Card made from it is open

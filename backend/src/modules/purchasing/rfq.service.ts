@@ -13,7 +13,7 @@ import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, documentLinks, documents, items, materialRequisitions, mrLines, plants, quoteLines, quotes, rfqLines, rfqs, rfqSuppliers, suppliers } from '../../db/schema';
-import { ITEM_TYPES, ItemType } from '../masters/domain/item-types';
+import { ITEM_TYPES, ItemType, inWholePacks, packSizeOf } from '../masters/domain/item-types';
 import { assertUnitDecimals, inUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { chargesGst, itcEligible } from './domain/landed-cost';
@@ -147,15 +147,18 @@ export class RfqService {
       if (row.mr.plantId !== plantId) throw new DomainError(`${at}: ${where} is for another plant`, 422);
       if (mr.status !== 'approved' || row.line.decision !== 'approved') throw new DomainError(`${at}: ${where} is not approved`, 409);
       if (!row.line.sentForRfqAt) throw new DomainError(`${at}: ${where} has not been sent for RFQ by the approver`, 409);
-      const [item] = await ctx.tx.select({ stockUom: items.stockUom }).from(items).where(eq(items.id, row.line.itemId));
+      const [item] = await ctx.tx.select({ stockUom: items.stockUom, itemType: items.itemType, attributes: items.attributes }).from(items).where(eq(items.id, row.line.itemId));
       const askedUom = input.uom ? unitOf(input.uom) : item.stockUom;
       if (input.quantity !== undefined && askedUom === item.stockUom) assertUnitDecimals(input.quantity, item.stockUom, at);
       // In the stock unit's decimals: asked by the Kg, 480.773 Kg of a paper is its 3000 whole sheets (none left over)
       const figures = (await this.mrs.figures(ctx, mr.id, { exceptRfqId })).find((f) => f.lineId === row.line.id)?.figures;
       const open = inUnitDecimals(figures?.toRfq ?? 0, item.stockUom);
-      const quantity = inUnitDecimals(input.quantity ?? open, item.stockUom);
-      if (!(quantity > 0)) throw new DomainError(`${at}: nothing left to ask for ${where}`, 409);
-      if (roundTo(quantity - open, 3) > 0) throw new DomainError(`${at}: ${where} still needs only ${open} (asked ${quantity})`, 422);
+      const typed = inUnitDecimals(input.quantity ?? open, item.stockUom);
+      if (!(typed > 0)) throw new DomainError(`${at}: nothing left to ask for ${where}`, 409);
+      // An ink is bought in whole packs (SAP: the rounding value): the need rounded up may be asked, and is what is asked
+      const pack = packSizeOf(item);
+      if (roundTo(typed - (pack ? inWholePacks(open, pack) : open), 3) > 0) throw new DomainError(`${at}: ${where} still needs only ${open} (asked ${typed})`, 422);
+      const quantity = pack ? inWholePacks(typed, pack) : typed;
       // Asked in a unit the item converts (refused otherwise, with the item's units)
       if (askedUom !== item.stockUom) {
         await this.items.toStockUnits(ctx, row.line.itemId, 1, askedUom).catch((e: Error) => { throw e instanceof DomainError ? new DomainError(`${at}: ${e.message}`, 422) : e; });

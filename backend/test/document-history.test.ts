@@ -315,7 +315,7 @@ describe("every document type's messages for its readers (owner decision 2026-10
     expect(await answer(`/documents/${adj.id}/messages`, 'ravi')).toEqual([403, `You do not have the right to see ${adj.number} for this company / plant (stockAdjustment_read)`]);
     // Read only: nothing is posted to a document's messages; its files stay the file types' only
     expect((await http().post(`/admin/documents/${adj.id}/messages`).set('Authorization', `Bearer ${tokenOf('maker')}`).send({})).status).toBe(404);
-    expect(await answer(`/documents/${adj.id}/files`, 'maker')).toEqual([422, 'Files are kept only for MR, RFQ, PO, GRN']);
+    expect(await answer(`/documents/${adj.id}/files`, 'maker')).toEqual([422, 'Files are kept only for MR, RFQ, PO, GRN, JS']);
   });
 });
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DomainError } from '../../../core/domain-error';
+import { roundTo } from '../../../common/numbers';
 
 /**
  * Item types (domain): what each type's details are, its default stock unit and code pattern. The current app's
@@ -129,3 +130,16 @@ export const defaultPurchaseUoms = (type: ItemType, stockUom: string, attributes
     ...(a.widthIn && a.lengthIn ? [{ uom: 'Kg', factor: paperSheetsPerKg(a.gsm, a.widthIn, a.lengthIn) }] : []),
   ];
 };
+
+/**
+ * What one pack of an ink holds, in its stock unit (its packing in the ink master; SAP: the rounding value), or null: a
+ * paper's packing is a count of sheets to a ream, not a pack it must be bought in, and an ink with no packing has none
+ */
+export const packSizeOf = (item: { itemType: string; attributes?: unknown }): number | null => {
+  if (item.itemType !== 'ink') return null;
+  const pack = Number((item.attributes as { packing?: unknown } | null | undefined)?.packing);
+  return Number.isFinite(pack) && pack > 0 ? pack : null;
+};
+
+/** Up to the next whole pack: a tin can't be bought in part. The MR keeps the exact need; what is left over stays free stock */
+export const inWholePacks = (quantity: number, pack: number) => roundTo(Math.ceil(roundTo(quantity / pack, 6)) * pack, 3);

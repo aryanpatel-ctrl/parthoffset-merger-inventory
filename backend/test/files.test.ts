@@ -94,7 +94,7 @@ describe('files of documents', () => {
     const { po } = await s.sentPo('local');
     expect((await upload(po.id, 'challan.jpg', PNG, 'nita', 'image/jpeg')).status).toBe(201);
     const [{ id: grnTypeDoc }] = (await owner.query(`select id from documents where doc_type = 'QR' limit 1`)).rows;
-    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, RFQ, PO, GRN' });
+    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, RFQ, PO, GRN, JS' });
 
     await s.inT((ctx) => app.get(RfqService).cancel(ctx, rfq.id, 'The job was cancelled'), 'nita');
     expect((await upload(rfq.id, 'late.pdf', PDF)).body.message).toBe(`${rfq.number} is cancelled: files cannot be attached any more`);

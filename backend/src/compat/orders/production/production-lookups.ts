@@ -32,7 +32,7 @@ export const paperFacts = async (ctx: Ctx, itemIds: string[]): Promise<Map<strin
 export const sizeText = (p: Pick<PaperFacts, 'widthIn' | 'lengthIn'> | undefined | null): string | null => (p && p.widthIn && p.lengthIn ? `${p.widthIn}x${p.lengthIn}` : null);
 
 /** "23x36", "23 x 36", "23X36 inch" → [23, 36] */
-export const parseSize = (value: unknown): [number, number] | null => {
+const parseSize = (value: unknown): [number, number] | null => {
   if (typeof value !== 'string') return null;
   const m = /^\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i.exec(value);
   return m ? [Number(m[1]), Number(m[2])] : null;

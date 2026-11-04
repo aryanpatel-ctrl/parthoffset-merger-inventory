@@ -23,13 +23,15 @@ export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: st
   PRET: { write: 'purchaseReturn_update' },
   DN: { write: 'debitNote_settle' },
   AW: { write: 'artWork_update' },
+  JS: { write: 'jobSheetPreparation_update', own: 'jobSheetPreparation_create' },
 };
 
 /**
  * The documents files are kept for: the current app's attachments (MR, RFQ and PO, owner decision 2026-10-24) and a
- * GRN's (its challan, the QC's photos and reports: the current GRN and QC pages upload them, S5b)
+ * GRN's (its challan, the QC's photos and reports: the current GRN and QC pages upload them, S5b) and a Job Sheet's
+ * (its front and back images)
  */
-export const FILE_DOC_TYPES = ['MR', 'RFQ', 'PO', 'GRN'];
+export const FILE_DOC_TYPES = ['MR', 'RFQ', 'PO', 'GRN', 'JS'];
 
 export type DocRow = typeof documents.$inferSelect;
 
