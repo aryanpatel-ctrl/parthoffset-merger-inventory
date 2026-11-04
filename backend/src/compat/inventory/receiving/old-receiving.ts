@@ -23,6 +23,7 @@ export type Pr = Awaited<ReturnType<PurchaseReturnService['get']>>;
 export type Dn = Awaited<ReturnType<DebitNoteService['get']>>;
 type Row = Record<string, unknown>;
 
+const roundTo3 = (n: number) => Math.round(n * 1000) / 1000;
 export const round6 = (n: number) => Math.round((Number(n) || 0) * 1e6) / 1e6;
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 const round4 = (n: number) => Math.round((Number(n) || 0) * 1e4) / 1e4;
@@ -122,15 +123,15 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
   const pl = x.po.lines.find((p) => p.id === l.poLineId);
   const fpo = pl ? pl.factor : f;
   // Back in the PO's unit to the decimals it keeps (what the screens show and take back: 129.968 Kg, never 129.967949)
-  const accepted = l.qc ? inUnitDecimals(l.qc.accepted / f, l.uom) : l.quantity;
-  const rejected = l.qc ? inUnitDecimals(l.qc.rejected / f, l.uom) : 0;
+  const accepted = l.qc ? l.qc.acceptedQty : l.quantity;
+  const rejected = l.qc ? l.qc.rejectedQty : 0;
   // What one unit really cost: the PO line's taxable value per unit (after discounts), as the current app's rate
   const rate = pl && pl.quantity > 0 ? round4(pl.taxableAmount / pl.quantity) : 0;
   const itemType = x.itemTypes.get(l.itemId) ?? 'other';
   return {
     _id: l.id, id: l.id, poItemIndex: pl ? x.po.lines.indexOf(pl) : null, poItemId: l.poLineId, itemType, item: l.itemId, itemModel: itemType === 'paper' ? 'Paper' : 'InkAndChemical',
     itemCode: null, itemName: l.itemName, specification: null, hsnCode: null, unit: l.uom, stockUom: l.stockUom, conversionFactor: round6(f),
-    orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? inUnitDecimals(pl.receivedStock / fpo, l.uom) : 0, pendingQty: pl ? inUnitDecimals(Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) / fpo, l.uom) : 0,
+    orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? pl.receivedQty : 0, pendingQty: pl ? Math.max(0, roundTo3(pl.quantity - pl.receivedQty - pl.closedShortQty)) : 0,
     receivedQty: l.quantity, acceptedQty: accepted, rejectedQty: rejected, sampleDestroyedQty: 0, rate, amount: round2(accepted * rate),
     challanQty: l.challanQuantity, varianceReason: l.varianceReason ? { code: l.varianceReason, text: l.varianceNote } : null,
     // A delivery bought by weight and counted (catch weight): the stock units its weight gives and the count, if any
@@ -169,7 +170,7 @@ export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnIt
     const f = factorOf(gl);
     const unit = line.unit;
     const mine = pr.lines.filter((p) => p.grnLineId === gl.id);
-    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => inUnitDecimals(mine.reduce((t, p) => t + p[k], 0) / f, unit);
+    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => inUnitDecimals(mine.reduce((t, p) => t + (p.rejected > 0 ? (p[k] * p.rejectedQty) / p.rejected : p[k] / f), 0), unit);
     const passed = sum('retestPassed');
     const kept = sum('kept');
     const retest = sum('retestOpen');
@@ -298,18 +299,21 @@ export const postedMessage = (grn: Row, prNumber: string | null) => {
  */
 export const oldGrnMessage = (message: string, ctx: {
   number?: string;
-  lines: { itemName: string; uom: string; factor: number; ordered?: number; receivedStock?: number; closedShortStock?: number }[];
+  lines: { itemName: string; uom: string; factor: number; ordered?: number; receivedStock?: number; closedShortStock?: number; receivedQty?: number; closedShortQty?: number }[];
   qc?: { accepted: number | null; rejected: number | null; received: number }[];
 }): string => {
   const lineOf = (n: string) => ctx.lines[Number(n) - 1];
   let m = /^Line (\d+): only (\S+) \S+ (?:is|are) still open on \S+(?: \(with (\S+)% over-receipt allowed\))?(?: \((\S+) \S+ in (.+), not checked yet\))?$/.exec(message);
   if (m && lineOf(m[1])) {
     const l = lineOf(m[1]);
-    const inPo = (q: number) => inUnitDecimals(q / l.factor, l.uom);
-    const parts = [`ordered ${l.ordered ?? ''}${m[3] ? ` (+${m[3]}% allowed)` : ''}`.trim(), `accepted so far ${inPo(l.receivedStock ?? 0)}`];
-    if ((l.closedShortStock ?? 0) > 0) parts.push(`closed short ${inPo(l.closedShortStock ?? 0)}`);
-    if (m[4]) parts.push(`in other open GRNs ${inPo(Number(m[4]))} (${m[5]})`);
-    return `"${l.itemName}": only ${inPo(Number(m[2]))} ${l.uom} can still be received (${parts.join(', ')}).`;
+    // The platform's open figures are in the PO line's unit; what it accepted and closed short, as the PO line keeps them
+    const inPo = (stock: number) => inUnitDecimals(stock / l.factor, l.uom);
+    const received = l.receivedQty ?? inPo(l.receivedStock ?? 0);
+    const closedShort = l.closedShortQty ?? inPo(l.closedShortStock ?? 0);
+    const parts = [`ordered ${l.ordered ?? ''}${m[3] ? ` (+${m[3]}% allowed)` : ''}`.trim(), `accepted so far ${received}`];
+    if (closedShort > 0) parts.push(`closed short ${closedShort}`);
+    if (m[4]) parts.push(`in other open GRNs ${Number(m[4])} (${m[5]})`);
+    return `"${l.itemName}": only ${Number(m[2])} ${l.uom} can still be received (${parts.join(', ')}).`;
   }
   m = /^Line (\d+): a batch \/ lot number is required on every receipt/.exec(message);
   if (m && lineOf(m[1])) return `"${lineOf(m[1]).itemName}": a batch / lot number is required on every receipt (setting require_batch_number).`;
@@ -368,9 +372,11 @@ export const reviewLogOf = (pr: Pr, grn: Grn | null, history: HistoryRow[], peop
 };
 
 /** The return's lines in the GRN line's unit: factor and unit per return line */
+/** A return line's stock units per unit of its PO line: its own ratio (rejected sheets ÷ Kg rejected at QC), in the PO's unit */
 export const returnFactors = (pr: Pr, grn: Grn | null) => new Map(pr.lines.map((l) => {
   const gl = grn?.lines.find((g) => g.id === l.grnLineId);
-  return [l.id, { factor: gl ? factorOf(gl) : 1, unit: gl?.uom ?? l.uom, decimals: 6 }];
+  const factor = l.rejectedQty > 0 ? l.rejected / l.rejectedQty : gl ? factorOf(gl) : 1;
+  return [l.id, { factor, unit: l.orderUom ?? gl?.uom ?? l.uom, decimals: 6 }];
 }));
 
 const dnTotals = (dn: Dn) => {
@@ -384,8 +390,8 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
   const who = (id: string | null | undefined) => (id ? x.people.get(id) ?? { _id: L(id), id: L(id), name: null, userName: null } : null);
   const items = pr.lines.map((l) => {
     const { factor: f, unit } = factors.get(l.id) as { factor: number; unit: string };
-    const q = (v: number) => round6(v / f);
-    const rate = round4(l.unitValue * f);
+    const q = (v: number) => (v === l.rejected ? l.rejectedQty : inUnitDecimals(v / f, unit));
+    const rate = l.orderUnitValue;
     const itemType = x.itemTypes.get(l.itemId) ?? 'other';
     return {
       _id: l.id, id: l.id, grnItemId: l.grnLineId, poItemId: l.poLineId, itemType, item: l.itemId, itemName: l.itemName, specification: null, hsnCode: null, unit,
@@ -435,7 +441,8 @@ export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people
   const s = (dn.supplierSnapshot || {}) as Record<string, string | null>;
   const items = dn.lines.map((l) => {
     const fu = l.returnLineId ? factors.get(l.returnLineId) : null;
-    const f = l.kind === 'goods' && fu ? fu.factor : 1;
+    // A goods line in the PO's unit as it is; an older one in stock units, by its return line's factor
+    const f = l.kind === 'goods' && fu && l.uom !== fu.unit ? fu.factor : 1;
     const quantity = round6(l.quantity / f);
     return {
       _id: l.id, id: l.id, kind: l.kind, description: l.itemName, item: l.itemId, quantity, unit: l.kind === 'goods' ? fu?.unit ?? l.uom : 'Lot', rate: round4(l.unitValue * f),

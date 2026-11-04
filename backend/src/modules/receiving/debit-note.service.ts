@@ -16,7 +16,8 @@ export const HANDLING_LINE = 'Unloading / handling on rejected goods';
 /** Setting: the GST % of that line (the current app's debit_note_recovered_charges_gst_percent; 0 = not creditable) */
 export const CHARGES_GST = 'debit_note.charges_gst_percent';
 
-export interface DebitLine { returnLineId: string; poLineId: string; itemId: string; quantity: number; uom: string; unitValue: number; gstPercent: number }
+/** A goods line: `quantity` in `uom` (the PO's unit) at `unitValue` per that unit; `quantityStock` what it closes short in stock units */
+export interface DebitLine { returnLineId: string; poLineId: string; itemId: string; quantity: number; quantityStock: number; uom: string; unitValue: number; gstPercent: number }
 /**
  * The PO's freight and other charges on the debited goods: on the debit note as its own line at `amount`, or left out
  * with why. `proposed`: the share worked out from the PO (the amount when not said); `reason`: why `amount` differs
@@ -73,7 +74,7 @@ export class DebitNoteService {
     await ctx.tx.insert(debitNoteLines).values([
       ...input.lines.map((l, i) => ({
         tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, kind: 'goods', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId,
-        quantity: String(l.quantity), uom: l.uom, unitValue: String(l.unitValue), ...priced(i),
+        quantity: String(l.quantity), quantityStock: String(l.quantityStock), uom: l.uom, unitValue: String(l.unitValue), ...priced(i),
       })),
       ...extra.map((x, i) => ({
         tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + 1 + i, kind: 'charges', description: x.description, quantity: '1', uom: null,
@@ -152,7 +153,7 @@ export class DebitNoteService {
       .where(eq(debitNoteLines.debitNoteId, dnId)).orderBy(asc(debitNoteLines.lineNo));
     const lines = rows.map(({ l, itemName }) => ({
       id: l.id, lineNo: l.lineNo, kind: l.kind as 'goods' | 'charges', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName: l.description ?? itemName ?? '',
-      quantity: Number(l.quantity), uom: l.uom, unitValue: Number(l.unitValue), taxableAmount: Number(l.taxableAmount), gstPercent: Number(l.gstPercent), cgstAmount: Number(l.cgstAmount),
+      quantity: Number(l.quantity), quantityStock: l.quantityStock === null ? Number(l.quantity) : Number(l.quantityStock), uom: l.uom, unitValue: Number(l.unitValue), taxableAmount: Number(l.taxableAmount), gstPercent: Number(l.gstPercent), cgstAmount: Number(l.cgstAmount),
       sgstAmount: Number(l.sgstAmount), igstAmount: Number(l.igstAmount), amount: Number(l.amount),
     }));
     return {

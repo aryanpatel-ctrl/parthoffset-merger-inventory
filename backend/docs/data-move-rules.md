@@ -374,6 +374,12 @@ your recommendation"), then the lead's, each one noted in the report and, for a 
   MR left under review.
 - **The company's GSTIN** must be given to the move (`--company-gstin`): without it the platform refuses to tax a
   purchase (CGST + SGST or IGST can't be told) and no screen edits a company yet.
+- **The order unit leads (owner 2026-11-04: "the global ERP standard answer"; SAP: the PO history in the order
+  unit).** A PO line keeps what it received and what was closed short in its own unit as well as in stock units; a QC
+  result keeps accepted / rejected in the GRN's unit as the inspector gave them; a return line its rejected quantity
+  and what of it is settled; a debit note bills goods in the PO's unit at its price per unit. The move takes them from
+  the current app, which keeps all of them in the PO's unit (receivedQty, shortClosedQty, acceptedQty, rejectedQty, the
+  return's quantities, the debit note's quantity and rate), so nothing is converted back from stock units.
 
 ## Settings at go-live
 

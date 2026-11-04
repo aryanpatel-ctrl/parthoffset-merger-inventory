@@ -464,6 +464,8 @@ const poStep: Step = {
           quantity: qtyIn(line.quantity), uom: q.uom, quantityStock: dec(q.stock, 3), factor: dec(q.factor > 0 ? q.factor : 1, 6), rate: dec(num(line.rate), 4), rateLocked: !!po.sourceQuote, discountPercent: dec(num(line.discountPercent), 2), gstPercent: dec(num(line.gstPercent), 2),
           taxableAmount: dec(num(line.taxableAmount), 2), gstAmount: dec(num(line.cgstAmount) + num(line.sgstAmount) + num(line.igstAmount), 2), amount: dec(num(line.amount), 2),
           receivedStock: dec(received, 3), closedShortStock: dec(closedShort, 3), status: lineStatus,
+          // In the line's own unit as the current app keeps them (the PO history in the order unit, rule po.order_unit)
+          receivedQty: dec(num(line.receivedQty), 3), closedShortQty: dec(num(line.shortClosedQty), 3),
         });
         b.map('purchaseorders.items', key, 'po_lines', lineId);
       });
@@ -483,7 +485,7 @@ export const historicalPosting = (b: Builder, m: Move, key: string, number: stri
 };
 
 /** Per GRN line (by the current app's line _id): what a return and the opening stock need of it */
-export interface GrnLineInfo { id: string; factor: number; location: string; batch: string; quarantineLoc: string | null; poLineId: string; itemId: string; stockUom: string; quarantineBatch: string }
+export interface GrnLineInfo { id: string; factor: number; location: string; batch: string; quarantineLoc: string | null; poLineId: string; itemId: string; stockUom: string; uom: string; quarantineBatch: string }
 
 export const grnLineIndex = (m: Move): Map<string, GrnLineInfo> => {
   const out = new Map<string, GrnLineInfo>();
@@ -500,7 +502,7 @@ export const grnLineIndex = (m: Move): Map<string, GrnLineInfo> => {
       out.set(key, {
         id: m.id('grns.items', key), factor: Number(line.conversionFactor) > 0 ? Number(line.conversionFactor) : 1, location: m.id('inventorylocations', location),
         batch: text(line.batchNumber) ?? String(grn.grnNumber), quarantineLoc: ql, poLineId: m.id('purchaseorders.items', line.poItemId ?? `${grn.purchaseOrder}:${line.poItemIndex}`),
-        itemId: it?.id ?? '', stockUom: it?.stockUom ?? '', quarantineBatch: qb,
+        itemId: it?.id ?? '', stockUom: it?.stockUom ?? '', uom: unitName(line.unit) ?? it?.stockUom ?? '', quarantineBatch: qb,
       });
     });
   }
@@ -574,7 +576,7 @@ const receivingStep: Step = {
         for (const { line, i, g } of lines) {
           const received = num(line.receivedQty); const accepted = num(line.acceptedQty); const rejected = num(line.rejectedQty);
           if (num(line.sampleDestroyedQty) > 0 || Math.abs(accepted + rejected - received) > 1e-6) { m.problems.stop('grn.qc', `${at} line ${i + 1}: accepted ${accepted} + rejected ${rejected} is not the ${received} received${num(line.sampleDestroyedQty) ? ` (${line.sampleDestroyedQty} destroyed as samples)` : ''}`); continue; }
-          inspLineRows.push({ id: m.id('grn_inspection.lines', String(line._id ?? `${grn._id}:${i}`)), tenantId: m.tenantId, inspectionId: inspId, grnLineId: g.id, acceptedStock: dec(accepted * g.factor, 3), rejectedStock: dec(rejected * g.factor, 3), rejectionReason: rejected > 0 ? (text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other') : null, rejectionNote: rejected > 0 ? text(line.rejectionReason) : null, remarks: text(line.qcRemarks) });
+          inspLineRows.push({ id: m.id('grn_inspection.lines', String(line._id ?? `${grn._id}:${i}`)), tenantId: m.tenantId, inspectionId: inspId, grnLineId: g.id, acceptedStock: dec(accepted * g.factor, 3), rejectedStock: dec(rejected * g.factor, 3), acceptedQty: dec(accepted, 3), rejectedQty: dec(rejected, 3), rejectionReason: rejected > 0 ? (text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other') : null, rejectionNote: rejected > 0 ? text(line.rejectionReason) : null, remarks: text(line.qcRemarks) });
         }
       }
     }
@@ -622,6 +624,7 @@ const receivingStep: Step = {
         const lineId = m.id('purchasereturns.items', line._id ?? `${pr._id}:${i}`);
         prLineRows.push({
           id: lineId, tenantId: m.tenantId, returnId: id, lineNo: i + 1, grnLineId: g.id, poLineId: g.poLineId, itemId: g.itemId, rejectedStock: dec(num(line.rejectedQty) * f, 3),
+          rejectedQty: dec(num(line.rejectedQty), 3), settledQty: dec(num(line.keptQty) + num(line.shortClosedQty) + num(line.scrapClosedQty), 3),
           rejectionReason: text(line.rejectionReasonCode) ?? text(line.rejectionReason) ?? 'other', keptStock: dec(num(line.keptQty) * f, 3), retestStock: dec(num(line.retestQty) * f, 3), retestPassedStock: '0',
           scrappedStock: dec(num(line.scrappedQty) * f, 3), returnedStock: dec(pr.dispatchDate ? num(line.returnQty) * f : 0, 3), debitedStock: dec(num(line.shortClosedQty) * f, 3),
           scrapClosedStock: dec(num(line.scrapClosedQty) * f, 3), unitValue: dec(num(line.taxableRate ?? line.rate) / f, 6), gstPercent: dec(num(line.gstPercent), 2),
@@ -672,7 +675,7 @@ const receivingStep: Step = {
         const base = { id: m.id('debitnotes.items', line._id ?? `${dn._id}:${i}`), tenantId: m.tenantId, debitNoteId: id, lineNo: i + 1, taxableAmount: dec(num(line.amount), 2), gstPercent: dec(num(line.gstPercent), 2), cgstAmount: dec(num(line.cgstAmount), 2), sgstAmount: dec(num(line.sgstAmount), 2), igstAmount: dec(num(line.igstAmount), 2), amount: dec(num(line.amount) + num(line.cgstAmount) + num(line.sgstAmount) + num(line.igstAmount), 2) };
         if (g) {
           if (Math.abs(num(line.quantity) - num(g.shortClosedQty)) > 1e-6) m.problems.stop('debit_note.lines', `${at} line ${i + 1}: ${line.quantity} debited, its return line closed ${g.shortClosedQty} short`);
-          dnLineRows.push({ ...base, kind: 'goods', description: text(line.description), returnLineId: g.lineId, poLineId: g.g.poLineId, itemId: g.g.itemId, quantity: dec(num(line.quantity) * g.g.factor, 3), uom: g.g.stockUom || 'Nos', unitValue: dec(num(line.rate) / g.g.factor, 6) });
+          dnLineRows.push({ ...base, kind: 'goods', description: text(line.description), returnLineId: g.lineId, poLineId: g.g.poLineId, itemId: g.g.itemId, quantity: dec(num(line.quantity), 3), quantityStock: dec(num(line.quantity) * g.g.factor, 3), uom: g.g.uom || g.g.stockUom || 'Nos', unitValue: dec(num(line.rate), 6) });
         } else {
           dnLineRows.push({ ...base, kind: 'charges', description: text(line.description) ?? 'Freight and charges on rejected goods', returnLineId: null, poLineId: null, itemId: null, quantity: '1', uom: null, unitValue: dec(num(line.amount), 6) });
         }

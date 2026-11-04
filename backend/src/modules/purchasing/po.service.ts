@@ -10,7 +10,7 @@ import { calculateDocument } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import { companies, items, outboxEvents, poLines, poVersions, purchaseOrders, rfqs, suppliers } from '../../db/schema';
-import { UNITS } from '../masters/domain/units';
+import { inUnitDecimals, UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { itcEligible, landedLines } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
@@ -67,6 +67,13 @@ export const poBuyerOf = async (ctx: Ctx, poId: string): Promise<string | null> 
   if (!po) return null;
   return (po.source === 'rfq' ? po.rfqSentBy : null) ?? po.createdBy ?? null;
 };
+
+/** A change of what a PO line received or closed short: `quantity` in stock units, `orderQuantity` in the line's unit */
+export interface PoQuantityChange { lineId: string; quantity: number; orderQuantity?: number }
+
+/** A change's quantity in the line's own unit: as given, else the stock figure by the line's factor, to its decimals */
+const orderQuantityOf = (line: { uom: string; factor: number }, change: PoQuantityChange) =>
+  change.orderQuantity ?? (line.factor > 0 ? inUnitDecimals(change.quantity / line.factor, line.uom) : change.quantity);
 
 /** `quantity`: in `uom` as the reviewer chose it (else the stock quantity in that unit, to 3 places) */
 export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; quantity?: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
@@ -572,9 +579,12 @@ export class PoService {
     return this.get(ctx, poId);
   }
 
-  /** Goods that count as received (accepted at QC, kept, passed a retest), in stock units; statuses follow */
-  /** Received on the PO (stock units); `overPercent`: the over-receipt the receiving setting allows on each line */
-  async receive(ctx: Ctx, poId: string, lines: { lineId: string; quantity: number }[], why: string, overPercent = 0) {
+  /**
+   * Goods that count as received (accepted at QC, kept, passed a retest): `quantity` in stock units, `orderQuantity`
+   * in the line's own unit as given (else from the stock figure by the line's factor); statuses follow the order
+   * unit (SAP: the PO history in the order unit); `overPercent`: the over-receipt the receiving setting allows
+   */
+  async receive(ctx: Ctx, poId: string, lines: PoQuantityChange[], why: string, overPercent = 0) {
     return this.changeLines(ctx, poId, lines, 'receivedStock', why, overPercent);
   }
 
@@ -582,12 +592,12 @@ export class PoService {
    * Closed short (a return's debit note or scrap), in stock units: the PO stops waiting for that quantity; the
    * ordered quantity itself is not edited
    */
-  async closeShort(ctx: Ctx, poId: string, lines: { lineId: string; quantity: number }[], why: string) {
+  async closeShort(ctx: Ctx, poId: string, lines: PoQuantityChange[], why: string) {
     return this.changeLines(ctx, poId, lines, 'closedShortStock', why);
   }
 
   /** A posted receipt cancelled (SAP 102): what it received is due again on its PO lines; the PO opens again */
-  async unreceive(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], why: string) {
+  async unreceive(ctx: Ctx, poId: string, changes: PoQuantityChange[], why: string) {
     const po = await this.get(ctx, poId);
     const audit = [];
     for (const change of changes.filter((c) => c.quantity > 0)) {
@@ -595,8 +605,9 @@ export class PoService {
       if (!line) throw new DomainError(`That line is not on ${po.number}`, 422);
       const before = line.receivedStock;
       line.receivedStock = roundTo(Math.max(0, before - change.quantity), 3);
+      line.receivedQty = roundTo(Math.max(0, line.receivedQty - orderQuantityOf(line, change)), 3);
       const status = poLineStatus(line);
-      await ctx.tx.update(poLines).set({ receivedStock: String(line.receivedStock), status }).where(eq(poLines.id, line.id));
+      await ctx.tx.update(poLines).set({ receivedStock: String(line.receivedStock), receivedQty: String(line.receivedQty), status }).where(eq(poLines.id, line.id));
       audit.push({ field: `line ${line.lineNo} received`, from: before, to: line.receivedStock });
       if (status !== line.status) audit.push({ field: `line ${line.lineNo} status`, from: line.status, to: status });
       line.status = status;
@@ -619,7 +630,7 @@ export class PoService {
    * What a debit note closed short is due again (its debit note cancelled after a dispute), in stock units: exactly
    * that, never a buyer's own short close; the PO opens again when it was received or closed
    */
-  async reopenShort(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], why: string) {
+  async reopenShort(ctx: Ctx, poId: string, changes: PoQuantityChange[], why: string) {
     const po = await this.get(ctx, poId);
     const audit = [];
     for (const change of changes.filter((c) => c.quantity > 0)) {
@@ -627,8 +638,9 @@ export class PoService {
       if (!line) throw new DomainError(`That line is not on ${po.number}`, 422);
       const before = line.closedShortStock;
       line.closedShortStock = roundTo(Math.max(0, before - change.quantity), 3);
+      line.closedShortQty = roundTo(Math.max(0, line.closedShortQty - orderQuantityOf(line, change)), 3);
       const status = poLineStatus(line);
-      await ctx.tx.update(poLines).set({ closedShortStock: String(line.closedShortStock), status }).where(eq(poLines.id, line.id));
+      await ctx.tx.update(poLines).set({ closedShortStock: String(line.closedShortStock), closedShortQty: String(line.closedShortQty), status }).where(eq(poLines.id, line.id));
       audit.push({ field: `line ${line.lineNo} closed short`, from: before, to: line.closedShortStock });
       if (status !== line.status) audit.push({ field: `line ${line.lineNo} status`, from: line.status, to: status });
       line.status = status;
@@ -636,20 +648,23 @@ export class PoService {
     return this.reopenAfter(ctx, po, audit, why);
   }
 
-  private async changeLines(ctx: Ctx, poId: string, changes: { lineId: string; quantity: number }[], field: 'receivedStock' | 'closedShortStock', why: string, overPercent = 0) {
+  private async changeLines(ctx: Ctx, poId: string, changes: PoQuantityChange[], field: 'receivedStock' | 'closedShortStock', why: string, overPercent = 0) {
     const po = await this.get(ctx, poId);
     const audit = [];
+    const qtyField = field === 'receivedStock' ? 'receivedQty' : 'closedShortQty';
     for (const change of changes.filter((c) => c.quantity > 0)) {
       const line = po.lines.find((l) => l.id === change.lineId);
       if (!line) throw new DomainError(`That line is not on ${po.number}`, 422);
       const before = line[field];
       line[field] = roundTo(before + change.quantity, 3);
-      const room = overPercent > 0 && field === 'receivedStock' ? roundTo((line.quantityStock - line.closedShortStock) * (1 + overPercent / 100) + line.closedShortStock, 3) : line.quantityStock;
-      if (roundTo(line.receivedStock + line.closedShortStock - room, 3) > 0) {
-        throw new DomainError(`Line ${line.lineNo} of ${po.number} would get more than its ${line.quantityStock} ${line.stockUom} (received ${line.receivedStock}, closed short ${line.closedShortStock})`, 409);
+      line[qtyField] = roundTo(line[qtyField] + orderQuantityOf(line, change), 3);
+      // In the line's own unit (the order unit leads: the sheets' rounding never refuses a delivery that fits in Kg)
+      const room = overPercent > 0 && field === 'receivedStock' ? roundTo((line.quantity - line.closedShortQty) * (1 + overPercent / 100) + line.closedShortQty, 3) : line.quantity;
+      if (roundTo(line.receivedQty + line.closedShortQty - room, 3) > 0) {
+        throw new DomainError(`Line ${line.lineNo} of ${po.number} would get more than its ${line.quantity} ${line.uom} (received ${line.receivedQty}, closed short ${line.closedShortQty})`, 409);
       }
       const status = poLineStatus(line);
-      await ctx.tx.update(poLines).set({ [field]: String(line[field]), status }).where(eq(poLines.id, line.id));
+      await ctx.tx.update(poLines).set({ [field]: String(line[field]), [qtyField]: String(line[qtyField]), status }).where(eq(poLines.id, line.id));
       audit.push({ field: `line ${line.lineNo} ${field === 'receivedStock' ? 'received' : 'closed short'}`, from: before, to: line[field] });
       if (status !== line.status) audit.push({ field: `line ${line.lineNo} status`, from: line.status, to: status });
       line.status = status;
@@ -684,7 +699,8 @@ export class PoService {
       lines: lines.map(({ l, itemName, stockUom }) => ({
         id: l.id, lineNo: l.lineNo, itemId: l.itemId, itemName, stockUom, mrLineId: l.mrLineId, rfqLineId: l.rfqLineId, quantity: Number(l.quantity), uom: l.uom,
         quantityStock: Number(l.quantityStock), factor: Number(l.factor), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
-        taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock), status: l.status,
+        taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock),
+        receivedQty: Number(l.receivedQty), closedShortQty: Number(l.closedShortQty), status: l.status,
       })),
     };
   }

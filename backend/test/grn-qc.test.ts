@@ -85,14 +85,14 @@ describe('GRN', () => {
     const { po: p } = await s.sentPo('mumbai');
     const line = p.lines[0];
     expect(line).toMatchObject({ quantity: 6, uom: 'Ream', quantityStock: 3000 });
-    expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 6.002 }] }))).toBe(`Line 1: only 3000 Sheets are still open on ${p.number}`);
+    expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 6.002 }] }))).toBe(`Line 1: only 6 Ream are still open on ${p.number}`);
     expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 3.8, challanQuantity: 4 }] })))
       .toBe('Line 1: the challan says 4, 3.8 were counted: give the reason (transit_shortage, transit_damage, excess_supplied, counting_error, other)');
     const first = await create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 3.8, challanQuantity: 4, varianceReason: 'transit_damage', varianceNote: 'two bundles wet', batch: 'MILL-77' }] });
     // 3.8 Ream = 1900 Sheets, in the PO line's unit as counted
     expect(first.lines[0]).toMatchObject({ quantity: 3.8, uom: 'Ream', receivedStock: 1900, challanQuantity: 4, varianceReason: 'transit_damage', supplierBatch: 'MILL-77', batch: 'MILL-77' });
     expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 2.5 }] })))
-      .toBe(`Line 1: only 1100 Sheets are still open on ${p.number} (1900 Sheets in ${first.number}, not checked yet)`);
+      .toBe(`Line 1: only 2.2 Ream are still open on ${p.number} (3.8 Ream in ${first.number}, not checked yet)`);
     // The draft is edited (quantities checked again, its own claim left out)
     const edited = await s.inT(async (ctx) => grns().update(ctx, first.id, { lines: [{ poLineId: line.id, quantity: 6 }], vehicleNo: 'MH04XY9876' }, await s.who('sunil')), 'sunil');
     expect(edited).toMatchObject({ vehicleNo: 'MH04XY9876', lines: [{ quantity: 6, receivedStock: 3000, batch: first.number, varianceReason: null }] });
@@ -207,8 +207,8 @@ describe('QC', () => {
     const done = await qc(grn.id, { notes: 'GSM 280 on 3 bundles', lines: [{ lineId: paper.id, rejected: 300, reason: 'gsm_not_matching', note: 'measured 280' }, { lineId: ink.id, accepted: 5 }] });
     expect(done.grn).toMatchObject({ status: 'qc_done', inspection: { inspectedBy: s.t.users.qadir.id, notes: 'GSM 280 on 3 bundles', rejectLocationId: s.t.qc } });
     expect(done.grn.lines.map((l) => l.qc)).toEqual([
-      { accepted: 2700, rejected: 300, reason: 'gsm_not_matching', note: 'measured 280', remarks: null },
-      { accepted: 5, rejected: 0, reason: null, note: null, remarks: null },
+      { accepted: 2700, rejected: 300, acceptedQty: 2700, rejectedQty: 300, reason: 'gsm_not_matching', note: 'measured 280', remarks: null },
+      { accepted: 5, rejected: 0, acceptedQty: 5, rejectedQty: 0, reason: null, note: null, remarks: null },
     ]);
     // Paper 2700 usable at its landed 8.88557 (23991.04), 300 blocked in the QC area (2665.67); nothing left in quality
     expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2700, 23991.039], ['QC area', `QC-${grn.number}`, 'blocked', 300, 2665.671]]);
@@ -309,7 +309,7 @@ describe('QC', () => {
     const results = await Promise.allSettled([create(input), create(input)]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(lost.reason.message).toMatch(new RegExp(`^Line 1: only 1000 Sheets are still open on ${p.number} \\(2000 Sheets in GRN-\\d{4}-000\\d, not checked yet\\)$`));
+    expect(lost.reason.message).toMatch(new RegExp(`^Line 1: only 2 Ream are still open on ${p.number} \\(4 Ream in GRN-\\d{4}-000\\d, not checked yet\\)$`));
 
     const grn = (results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<Awaited<ReturnType<typeof create>>>).value;
     await sendToQc(grn.id);

@@ -65,14 +65,25 @@ export const assertUnitQuantity = (at: string, q: number, uom: string, decimals:
   if (roundTo(q, decimals) !== q) throw new DomainError(`${at}: ${q} is not a quantity of ${uom} (${decimals ? `at most ${decimals} decimals` : 'whole numbers only'})`, 422);
 };
 
-export interface QcLineInput { lineId: string; accepted?: number; rejected?: number; reason?: string; note?: string; remarks?: string }
-export interface QcLineResult { accepted: number; rejected: number; reason: string | null; note: string | null; remarks: string | null }
+export interface QcLineInput {
+  lineId: string; accepted?: number; rejected?: number;
+  /** As the inspector gave them, in the GRN line's (the PO's) unit: these lead, the stock figures come from them */
+  acceptedQuantity?: number; rejectedQuantity?: number;
+  reason?: string; note?: string; remarks?: string;
+}
+export interface QcLineResult { accepted: number; rejected: number; acceptedQty: number; rejectedQty: number; reason: string | null; note: string | null; remarks: string | null }
+
+/** A GRN line as its QC is checked: received in stock units, and (when bought in another unit) in its own */
+export interface QcLine { id: string; lineNo: number; receivedStock: number; uom: string; decimals: number; quantity?: number; entryUom?: string; entryDecimals?: number }
 
 /**
  * The inspector's result for every line, once each: accepted + rejected = received exactly (one of the two may be
- * left out: it is the rest); rejected needs a reason code
+ * left out: it is the rest); rejected needs a reason code. Given in the GRN's unit (95 Kg / 35 Kg; SAP: the order
+ * unit leads), those are kept and the stock figures come from them: the rejected converted to whole stock units, the
+ * accepted the rest, so the two always make up what was received; given in stock units, the GRN unit's figures come
+ * from them the same way
  */
-export const checkQc = (lines: { id: string; lineNo: number; receivedStock: number; uom: string; decimals: number }[], input: QcLineInput[]): Map<string, QcLineResult> => {
+export const checkQc = (lines: QcLine[], input: QcLineInput[]): Map<string, QcLineResult> => {
   const byId = new Map(lines.map((l) => [l.id, l]));
   const out = new Map<string, QcLineResult>();
   for (const r of input) {
@@ -80,17 +91,40 @@ export const checkQc = (lines: { id: string; lineNo: number; receivedStock: numb
     if (!line) throw new DomainError('A QC result is for a line that is not on this GRN', 422);
     const at = `Line ${line.lineNo}`;
     if (out.has(line.id)) throw new DomainError(`${at} has two QC results`, 422);
+    const quantity = line.quantity ?? line.receivedStock;
+    const entryUom = line.entryUom ?? line.uom;
+    const entryDecimals = line.entryDecimals ?? line.decimals;
     const given = (v: unknown) => v !== undefined && v !== null;
-    if (given(r.accepted) && !isQuantity(r.accepted)) throw new DomainError(`${at}: the accepted quantity must be a number`, 422);
-    if (given(r.rejected) && !isQuantity(r.rejected)) throw new DomainError(`${at}: the rejected quantity must be a number`, 422);
-    if (!given(r.accepted) && !given(r.rejected)) throw new DomainError(`${at}: give the accepted or the rejected quantity`, 422);
-    const accepted = given(r.accepted) ? (r.accepted as number) : roundTo(line.receivedStock - (r.rejected as number), line.decimals);
-    const rejected = given(r.rejected) ? (r.rejected as number) : roundTo(line.receivedStock - (r.accepted as number), line.decimals);
-    if (accepted < 0 || rejected < 0) throw new DomainError(`${at}: quantities can't be negative`, 422);
-    assertUnitQuantity(at, accepted, line.uom, line.decimals);
-    assertUnitQuantity(at, rejected, line.uom, line.decimals);
-    if (roundTo(accepted + rejected - line.receivedStock, line.decimals) !== 0) {
-      throw new DomainError(`${at}: accepted (${accepted}) + rejected (${rejected}) must be the ${line.receivedStock} ${line.uom} received`, 422);
+    const inEntry = given(r.acceptedQuantity) || given(r.rejectedQuantity);
+    for (const [v, what] of [[r.accepted, 'accepted'], [r.rejected, 'rejected'], [r.acceptedQuantity, 'accepted'], [r.rejectedQuantity, 'rejected']] as const) {
+      if (given(v) && !isQuantity(v)) throw new DomainError(`${at}: the ${what} quantity must be a number`, 422);
+    }
+    let accepted: number; let rejected: number; let acceptedQty: number; let rejectedQty: number;
+    if (inEntry) {
+      acceptedQty = given(r.acceptedQuantity) ? (r.acceptedQuantity as number) : roundTo(quantity - (r.rejectedQuantity as number), entryDecimals);
+      rejectedQty = given(r.rejectedQuantity) ? (r.rejectedQuantity as number) : roundTo(quantity - acceptedQty, entryDecimals);
+      if (acceptedQty < 0 || rejectedQty < 0) throw new DomainError(`${at}: quantities can't be negative`, 422);
+      assertUnitQuantity(at, acceptedQty, entryUom, entryDecimals);
+      assertUnitQuantity(at, rejectedQty, entryUom, entryDecimals);
+      if (roundTo(acceptedQty + rejectedQty - quantity, entryDecimals) !== 0) {
+        throw new DomainError(`${at}: accepted (${acceptedQty}) + rejected (${rejectedQty}) must be the ${quantity} ${entryUom} received`, 422);
+      }
+      rejected = quantity > 0 ? roundTo((rejectedQty * line.receivedStock) / quantity, line.decimals) : 0;
+      accepted = roundTo(line.receivedStock - rejected, line.decimals);
+      if (rejectedQty > 0 && rejected <= 0) throw new DomainError(`${at}: ${rejectedQty} ${entryUom} rejected is less than one ${line.uom}`, 422);
+      if (acceptedQty > 0 && accepted <= 0) throw new DomainError(`${at}: ${acceptedQty} ${entryUom} accepted is less than one ${line.uom}`, 422);
+    } else {
+      if (!given(r.accepted) && !given(r.rejected)) throw new DomainError(`${at}: give the accepted or the rejected quantity`, 422);
+      accepted = given(r.accepted) ? (r.accepted as number) : roundTo(line.receivedStock - (r.rejected as number), line.decimals);
+      rejected = given(r.rejected) ? (r.rejected as number) : roundTo(line.receivedStock - (r.accepted as number), line.decimals);
+      if (accepted < 0 || rejected < 0) throw new DomainError(`${at}: quantities can't be negative`, 422);
+      assertUnitQuantity(at, accepted, line.uom, line.decimals);
+      assertUnitQuantity(at, rejected, line.uom, line.decimals);
+      if (roundTo(accepted + rejected - line.receivedStock, line.decimals) !== 0) {
+        throw new DomainError(`${at}: accepted (${accepted}) + rejected (${rejected}) must be the ${line.receivedStock} ${line.uom} received`, 422);
+      }
+      rejectedQty = line.receivedStock > 0 ? roundTo((quantity * rejected) / line.receivedStock, entryDecimals) : 0;
+      acceptedQty = roundTo(quantity - rejectedQty, entryDecimals);
     }
     let reason: string | null = null;
     let note: string | null = r.note?.trim() || null;
@@ -101,7 +135,7 @@ export const checkQc = (lines: { id: string; lineNo: number; receivedStock: numb
     } else {
       note = null;
     }
-    out.set(line.id, { accepted, rejected, reason, note, remarks: r.remarks?.trim() || null });
+    out.set(line.id, { accepted, rejected, acceptedQty, rejectedQty, reason, note, remarks: r.remarks?.trim() || null });
   }
   const missing = lines.filter((l) => !out.has(l.id));
   if (missing.length) throw new DomainError(`Every line needs its QC result (line ${missing.map((l) => l.lineNo).join(', ')} has none)`, 422);

@@ -5,11 +5,9 @@ import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { gateEntries, grns, purchaseOrders, storageLocations, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { roundTo } from '../../../common/numbers';
 import { GrnInput, GrnService } from '../../../modules/receiving/grn.service';
 import { ReceivingListsService } from '../../../modules/receiving/receiving-lists.service';
 import { PoService } from '../../../modules/purchasing/po.service';
-import { UNITS } from '../../../modules/masters/domain/units';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, NO_PERMISSION, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shapes';
@@ -44,6 +42,7 @@ const reworded = (error: unknown, context: Parameters<typeof oldGrnMessage>[1]) 
 const poLinesContext = (po: Po, lineIds: string[]) => ({
   lines: lineIds.map((id) => po.lines.find((l) => l.id === id)).filter((l): l is Po['lines'][number] => !!l).map((l) => ({
     itemName: l.itemName, uom: l.uom, factor: l.quantity > 0 ? l.quantityStock / l.quantity : 1, ordered: l.quantity, receivedStock: l.receivedStock, closedShortStock: l.closedShortStock,
+    receivedQty: l.receivedQty, closedShortQty: l.closedShortQty,
   })),
 });
 
@@ -229,19 +228,13 @@ export class CompatGrnController {
         throw new CompatError(403, NO_PERMISSION);
       }
       const given = Array.isArray(body?.items) ? (body.items as OldQcLine[]) : [];
-      const toStock = (q: number | undefined, l: Grn['lines'][number]) => (q === undefined || Number.isNaN(q) ? undefined : roundTo(q * (l.quantity > 0 ? l.receivedStock / l.quantity : 1), UNITS[l.stockUom]?.decimals ?? 3));
       const byLine = new Map<number, OldQcLine>(given.map((g, i) => [Number(g?.itemIndex ?? i), g]));
       const lines = given.map((g, i) => {
         const l = grn.lines[Number(g?.itemIndex ?? i)];
         if (!l) throw new CompatError(400, `Line ${Number(g?.itemIndex ?? i) + 1} is not a line of ${grn.number}`);
-        // Accepted + rejected that make up all received (in the PO's unit): rejected in whole stock units and accepted the
-        // rest, so two halves of a sheet never round up to one sheet more than came
-        const accepted = num(g.acceptedQty);
-        const rejected = num(g.rejectedQty);
-        const whole = accepted !== undefined && rejected !== undefined && !Number.isNaN(accepted) && !Number.isNaN(rejected) && roundTo(accepted + rejected - l.quantity, 3) === 0;
-        const rejectedStock = toStock(rejected, l);
+        // As the inspector typed them, in the GRN's (the PO's) unit: the platform makes the stock figures from them
         return {
-          lineId: l.id, accepted: whole ? roundTo(l.receivedStock - (rejectedStock as number), UNITS[l.stockUom]?.decimals ?? 3) : toStock(accepted, l), rejected: rejectedStock, reason: text(g.rejectionReasonCode) ?? undefined,
+          lineId: l.id, acceptedQuantity: num(g.acceptedQty), rejectedQuantity: num(g.rejectedQty), reason: text(g.rejectionReasonCode) ?? undefined,
           note: text(g.rejectionReason) ?? undefined, remarks: text(g.qcRemarks) ?? undefined,
         };
       });

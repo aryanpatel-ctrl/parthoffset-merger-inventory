@@ -97,7 +97,7 @@ describe('QC, then Post to stock (grn_post)', () => {
   test('a GRN whose QC waits for posting still holds its PO quantity, and may be cancelled (its receipt reversed); a cancelled GRN is amended into a new draft', async () => {
     const { po: p, grn } = await received();
     await qc(grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 3000 }] });
-    expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 1 }] }))).toMatch(/only 0 Sheets are still open on .+ \(3000 Sheets in GRN-/);
+    expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 1 }] }))).toMatch(/only 0 Ream are still open on .+ \(6 Ream in GRN-/);
     await s.inT(async (ctx) => grns().cancel(ctx, grn.id, 'counted twice', await s.who('sunil')), 'sunil');
     expect(await balances(s.t.paper)).toEqual([]);
     const amended = await http().post(`/admin/grns/${grn.id}/amend`).set(as('sunil'));
@@ -145,7 +145,7 @@ describe('receiving settings', () => {
   test('over-receipt tolerance: 10% lets a line receive 110% of what is open (the PO takes it), not more', async () => {
     const { po: p } = await s.sentPo('mumbai');
     await s.inT((ctx) => app.get(SettingsService).set(ctx, OVER_RECEIPT_PERCENT, 10));
-    expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 6.7 }] }))).toBe(`Line 1: only 3300 Sheets are still open on ${p.number} (with 10% over-receipt allowed)`);
+    expect(await refusal(create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 6.7 }] }))).toBe(`Line 1: only 6.6 Ream are still open on ${p.number} (with 10% over-receipt allowed)`);
     const grn = await create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 6.6 }] });
     await sendToQc(grn.id);
     await qc(grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: 3300 }] }, 'qadir');

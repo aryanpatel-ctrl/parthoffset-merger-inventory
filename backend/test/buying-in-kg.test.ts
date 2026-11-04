@@ -98,6 +98,54 @@ describe('paper bought by the Kg', () => {
     expect([qc.status, qc.body.status]).toEqual([200, true]);
     expect(await q(`select l.accepted_stock::float as a, l.rejected_stock::float as r from grn_inspection_lines l join grn_lines g on g.id = l.grn_line_id where g.received_stock = 2`)).toEqual([{ a: 1, r: 1 }]);
   });
+
+  /** The two Kg POs the screens' way (RFQ 480.773 Kg, split 300 local / 180.773 Mumbai), sent: their ids */
+  const kgPos = async () => {
+    const mr = await s.approvedMr();
+    const paper = mr.lines[0].itemName;
+    const rfq = (await as('nita').post('/inventory/rfq', { materialRequisition: L(mr.id), validUntil: inDays(5), suppliers: [{ supplier: L(s.t.mumbai) }, { supplier: L(s.t.local) }], items: [{ itemType: 'paper', itemName: paper, quantity: KG, unit: 'Kg', mrItemIndex: 0 }] })).body.data._id;
+    await as('nita').post(`/inventory/rfq/${rfq}/send`, { sendVia: 'manual' });
+    const quotes: Record<string, string> = {};
+    for (const [sup, rate] of [[s.t.mumbai, 82.1], [s.t.local, 85.2575]] as const) {
+      const r = await as('nita').post(`/inventory/rfq/${rfq}/quote`, { supplier: L(sup), validUntil: inDays(30), items: [{ rfqItemIndex: 0, itemName: paper, quotedQty: KG, unit: 'Kg', rate, gstPercent: 12 }] });
+      quotes[sup] = r.body.data.quote?._id ?? r.body.data._id;
+    }
+    const csId = (await as('nita').post(`/inventory/rfq/${rfq}/send-for-review`, {})).body.data._id;
+    await as('kavya').post(`/inventory/quotation-review/${csId}/select`, { awards: [{ rfqItemIndex: 0, quoteId: quotes[s.t.local], quantity: 300 }, { rfqItemIndex: 0, quoteId: quotes[s.t.mumbai], quantity: Math.round((KG - 300) * 1000) / 1000 }], selectionReason: 'split' });
+    await as('kavya').post(`/inventory/quotation-review/${csId}/send-for-po`, {});
+    const pos = await q<{ po_id: string }>(`select po_id from po_lines order by quantity desc`);
+    for (const p of pos) {
+      await as('nita').put(`/inventory/purchase-order/${L(p.po_id)}`, { expectedDeliveryDate: inDays(7), modeOfTransport: 'road' });
+      await as('nita').post(`/inventory/purchase-order/${L(p.po_id)}/send-to-vendor`, { sendVia: 'manual' });
+    }
+    return { paper, local: L(pos[0].po_id), mumbai: L(pos[1].po_id) };
+  };
+
+  test('SAP: the order unit leads — the PO counts the Kg as received and typed at QC; the return and its debit note bill the Kg rejected at the PO price', async () => {
+    const { local } = await kgPos();
+    const grn = async (qty: number, batch: string) => (await as('sunil').post('/inventory/grn', { purchaseOrder: local, receiptDate: inDays(0), items: [{ poItemIndex: 0, receivedQty: qty, storageLocation: L(s.t.store), batchNumber: batch }] })).body.data._id as string;
+    const qcPosted = async (id: string, acceptedQty: number, rejectedQty: number) => {
+      expect((await as('sunil').post(`/inventory/grn/${id}/submit-qc`)).status).toBe(200);
+      const r = await as('qadir').post(`/inventory/grn/${id}/complete-qc`, { items: [{ itemIndex: 0, acceptedQty, rejectedQty, ...(rejectedQty ? { rejectionReasonCode: 'poor_surface', rejectionReason: 'scuffed' } : {}) }] });
+      expect([r.status, r.body.data?.posted]).toEqual([200, true]);
+    };
+    const poLine = async () => (await as('nita').get(`/inventory/purchase-order/${local}`)).body.data.items[0];
+    await qcPosted(await grn(120, 'L1'), 120, 0);
+    expect(await poLine()).toMatchObject({ receivedQty: 120, pendingQty: 180 });
+    // 130 Kg is 811 sheets (811.19); QC 95 Kg / 35 Kg as typed, the sheets 593 / 218 from them
+    const g2 = await grn(130, 'L2');
+    await qcPosted(g2, 95, 35);
+    expect(await q(`select l.accepted_qty::float as a, l.rejected_qty::float as r, l.accepted_stock::float as sa, l.rejected_stock::float as sr from grn_inspection_lines l join grn_lines g on g.id = l.grn_line_id where g.quantity = 130`)).toEqual([{ a: 95, r: 35, sa: 593, sr: 218 }]);
+    expect((await as('sunil').get(`/inventory/grn/${g2}`)).body.data.items[0]).toMatchObject({ acceptedQty: 95, rejectedQty: 35 });
+    expect(await poLine()).toMatchObject({ receivedQty: 215, pendingQty: 85 });
+    // The 35 Kg go back on a debit note: 35 Kg × ₹85.2575 = ₹2,984.01 (not 218 sheets × the sheet's price, ₹2,978.55)
+    const [{ id: prId }] = await q<{ id: string }>(`select id from purchase_returns`);
+    expect((await as('mohan').post(`/inventory/purchase-return/${L(prId)}/send-to-vendor`, { sendVia: 'manual' })).status).toBe(200);
+    const dn = await as('mohan').post(`/inventory/purchase-return/${L(prId)}/decision`, { type: 'debit_note', remarks: 'no replacement' });
+    expect([dn.status, dn.body.status]).toEqual([200, true]);
+    expect(await q(`select quantity::float as q, uom, unit_value::float as r, taxable_amount::float as t from debit_note_lines where kind = 'goods'`)).toEqual([{ q: 35, uom: 'Kg', r: 85.2575, t: 2984.01 }]);
+    expect(await poLine()).toMatchObject({ receivedQty: 215, shortClosedQty: 35, pendingQty: 50 });
+  });
 });
 
 describe('a quantity never has more decimals than its unit keeps (refused, never rounded)', () => {

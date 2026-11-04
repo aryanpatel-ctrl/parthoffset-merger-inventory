@@ -10,8 +10,8 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { priceTaxableLines, round2 } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { companies, documents, grns, items, mrLines, outboxEvents, plants, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
-import { UNITS } from '../masters/domain/units';
+import { companies, documents, grns, items, mrLines, outboxEvents, plants, poLines, purchaseReturnLines, purchaseReturns, storageLocations, suppliers } from '../../db/schema';
+import { inUnitDecimals, UNITS } from '../masters/domain/units';
 import { CHARGES_GST, CHARGES_LINE, DebitNoteService, HANDLING_LINE } from './debit-note.service';
 import { chargesOn } from '../purchasing/domain/landed-cost';
 import { roundTo } from '../../common/numbers';
@@ -53,7 +53,19 @@ export const OPEN_GRN = ['draft', 'sent_to_qc', 'qc_passed', 'qc_failed'];
 const label = (s: string) => s.replace(/_/g, ' ');
 const q3 = (v: number) => roundTo(v, 3);
 
-export interface RejectedLine { grnLineId: string; poLineId: string; itemId: string; rejected: number; reason: string; keepBatch: string }
+export interface RejectedLine { grnLineId: string; poLineId: string; itemId: string; rejected: number; rejectedQty?: number; reason: string; keepBatch: string }
+
+/**
+ * A part of a return line's goods in the PO line's unit (SAP: the order unit on the PO and the debit memo; splits of
+ * blocked stock are base-unit postings): the part that finishes the line takes all of its rejected quantity not yet
+ * settled, so a whole rejection debited is the quantity rejected at QC (50 Kg exactly); a part of it, its share by the
+ * line's own ratio
+ */
+const orderPartOf = (l: { rejected: number; rejectedQty: number; settledQty: number; settledStock: number; orderUom: string }, stockPart: number): number => {
+  if (!(stockPart > 0)) return 0;
+  if (q3(l.settledStock + stockPart - l.rejected) >= 0) return Math.max(0, q3(l.rejectedQty - l.settledQty));
+  return l.rejected > 0 ? inUnitDecimals((stockPart * l.rejectedQty) / l.rejected, l.orderUom) : 0;
+};
 
 /**
  * The supplier's decision as staff record it. The debit note's charges (owner decision 2026-10-31): its "Freight and
@@ -182,9 +194,13 @@ export class PurchaseReturnService {
     const po = await this.pos.get(ctx, input.grn.poId);
     const lines = input.lines.map((l) => {
       const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
-      return { ...l, unitValue: roundTo(pl.taxableAmount / pl.quantityStock, 6), gstPercent: pl.gstPercent };
+      const unitValue = roundTo(pl.taxableAmount / pl.quantityStock, 6);
+      const rejectedQty = l.rejectedQty ?? inUnitDecimals(l.rejected / pl.factor, pl.uom);
+      // Per unit of the PO line: its taxable value per stock unit × its own stock units per unit (1872 sheets ÷ 300 Kg)
+      return { ...l, rejectedQty, unitValue, orderUnitValue: roundTo((unitValue * pl.quantityStock) / pl.quantity, 4), gstPercent: pl.gstPercent };
     });
-    const money = this.price(lines.map((l) => ({ quantity: l.rejected, unitValue: l.unitValue, gstPercent: l.gstPercent })), po.isInterState);
+    // Valued in the PO's unit at its price (50 Kg × the Kg's value), as its debit note would bill it
+    const money = this.price(lines.map((l) => ({ quantity: l.rejectedQty, unitValue: l.orderUnitValue, gstPercent: l.gstPercent })), po.isInterState);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: PRET, companyId: input.grn.companyId, plantId: input.grn.plantId, from: { id: input.grn.id, relation: 'rejected_goods' } });
     await ctx.tx.insert(purchaseReturns).values({
@@ -192,7 +208,7 @@ export class PurchaseReturnService {
       raisedSeq: input.seq, isInterState: po.isInterState, ...money, createdBy: ctx.userId,
     });
     await ctx.tx.insert(purchaseReturnLines).values(lines.map((l, i) => ({
-      tenantId: ctx.tenantId, returnId: id, lineNo: i + 1, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, rejectedStock: String(l.rejected),
+      tenantId: ctx.tenantId, returnId: id, lineNo: i + 1, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, rejectedStock: String(l.rejected), rejectedQty: String(l.rejectedQty),
       rejectionReason: l.reason, unitValue: String(l.unitValue), gstPercent: String(l.gstPercent), blockedLocationId: input.rejectLocationId, blockedBatch: input.blockedBatch,
       keepLocationId: input.grn.storageLocationId, keepBatch: l.keepBatch,
     })));
@@ -335,10 +351,10 @@ export class PurchaseReturnService {
     const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || [], {
       retestAllowed: pr.status === 'draft', retestRefusal: `${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`,
     });
-    const keep = new Map<string, { lineNo: number; quantity: number }>();
+    const keep = new Map<string, { lineNo: number; quantity: number; orderQuantity: number }>();
     for (const [lineId, part] of chosen) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
-      if (part.keep > 0) keep.set(l.poLineId, { lineNo: l.lineNo, quantity: part.keep });
+      if (part.keep > 0) keep.set(l.poLineId, { lineNo: l.lineNo, quantity: part.keep, orderQuantity: orderPartOf(l, part.keep) });
     }
     await this.assertRoom(ctx, po, keep);
 
@@ -346,7 +362,7 @@ export class PurchaseReturnService {
     const changes = [];
     // In the current app's words, for the supplier's update ("100 Sheets Art Card kept (use as is)")
     const summary: string[] = [];
-    const scrapClose: { lineId: string; quantity: number; returnLineId: string }[] = [];
+    const scrapClose: { lineId: string; quantity: number; orderQuantity: number; returnLineId: string }[] = [];
     const inGrns = await this.inOpenGrns(ctx, [...chosen.keys()].map((id) => (pr.lines.find((l) => l.id === id) as (typeof pr.lines)[number]).poLineId));
     for (const [lineId, part] of chosen) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
@@ -356,9 +372,12 @@ export class PurchaseReturnService {
         // The PO stops waiting for scrapped goods (never more than it still has open, after GRNs in progress)
         const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
         const close = Math.min(part.scrap, Math.max(0, q3(openOnLine(pl, inGrns.get(l.poLineId)?.quantity ?? 0) - part.keep)));
-        if (close > 0) scrapClose.push({ lineId: l.poLineId, quantity: close, returnLineId: l.id });
+        const keptQty = keep.get(l.poLineId)?.orderQuantity ?? 0;
+        if (close > 0) scrapClose.push({ lineId: l.poLineId, quantity: close, returnLineId: l.id, orderQuantity: orderPartOf({ ...l, settledStock: l.settledStock + part.keep, settledQty: l.settledQty + keptQty }, close) });
       }
+      const settled = (part.keep > 0 ? (keep.get(l.poLineId)?.orderQuantity ?? 0) : 0) + (scrapClose.find((c) => c.returnLineId === l.id)?.orderQuantity ?? 0);
       await ctx.tx.update(purchaseReturnLines).set({
+        settledQty: sql`${purchaseReturnLines.settledQty} + ${settled}`,
         keptStock: sql`${purchaseReturnLines.keptStock} + ${part.keep}`, retestStock: sql`${purchaseReturnLines.retestStock} + ${part.retest}`,
         scrappedStock: sql`${purchaseReturnLines.scrappedStock} + ${part.scrap}`,
       }).where(eq(purchaseReturnLines.id, lineId));
@@ -371,7 +390,7 @@ export class PurchaseReturnService {
     if (postings.length) materialDocument = await this.ledger.post(ctx, { lines: postings, reference: { docId: prId }, reason: `${pr.number} review: ${note}` }, { fromDocument: true });
     for (const c of scrapClose) await ctx.tx.update(purchaseReturnLines).set({ scrapClosedStock: sql`${purchaseReturnLines.scrapClosedStock} + ${c.quantity}` }).where(eq(purchaseReturnLines.id, c.returnLineId));
     await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: note });
-    if (keep.size) await this.pos.receive(ctx, po.id, [...keep].map(([lineId, k]) => ({ lineId, quantity: k.quantity })), `${pr.number}: rejected goods kept after review`);
+    if (keep.size) await this.pos.receive(ctx, po.id, [...keep].map(([lineId, k]) => ({ lineId, quantity: k.quantity, orderQuantity: k.orderQuantity })), `${pr.number}: rejected goods kept after review`);
     if (scrapClose.length) await this.pos.closeShort(ctx, po.id, scrapClose, `${pr.number}: rejected goods scrapped after review`);
     await this.afterChange(ctx, prId, po.id, 'nothing left to return after review', `${po.number} has everything it ordered after the review of ${pr.number}`);
     const after = await this.get(ctx, prId);
@@ -383,7 +402,7 @@ export class PurchaseReturnService {
   /** Reprice what is still to go back; close when nothing is; returns waiting on the PO may be complete now */
   private async afterChange(ctx: Ctx, prId: string, poId: string, closeReason: string, othersReason: string) {
     const pr = await this.get(ctx, prId);
-    await ctx.tx.update(purchaseReturns).set({ ...this.price(pr.lines.map((l) => ({ quantity: l.toReturn, unitValue: l.unitValue, gstPercent: l.gstPercent })), pr.isInterState), updatedAt: new Date() })
+    await ctx.tx.update(purchaseReturns).set({ ...this.price(pr.lines.map((l) => ({ quantity: orderPartOf(l, l.toReturn), unitValue: l.orderUnitValue, gstPercent: l.gstPercent })), pr.isInterState), updatedAt: new Date() })
       .where(eq(purchaseReturns.id, prId));
     if ((pr.status === 'draft' || pr.status === 'sent') && pr.lines.every((l) => l.toReturn === 0 && l.retestOpen === 0)) await this.close(ctx, prId, closeReason);
     await this.settleReplacements(ctx, poId, othersReason);
@@ -403,10 +422,10 @@ export class PurchaseReturnService {
     }
     if (!pr.lines.some((l) => l.retestOpen > 0)) throw new DomainError(`Nothing of ${pr.number} is waiting for a retest`, 409);
     const results = checkRetest(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, retestOpen: l.retestOpen, uom: l.uom, decimals: UNITS[l.uom].decimals })), input.lines || []);
-    const passed = new Map<string, { lineNo: number; quantity: number }>();
+    const passed = new Map<string, { lineNo: number; quantity: number; orderQuantity: number }>();
     for (const [lineId, r] of results) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
-      if (r.passed > 0) passed.set(l.poLineId, { lineNo: l.lineNo, quantity: r.passed });
+      if (r.passed > 0) passed.set(l.poLineId, { lineNo: l.lineNo, quantity: r.passed, orderQuantity: orderPartOf(l, r.passed) });
     }
     await this.assertRoom(ctx, po, passed);
     const postings = [];
@@ -414,13 +433,13 @@ export class PurchaseReturnService {
     for (const [lineId, r] of results) {
       const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
       if (r.passed > 0) postings.push({ movementType: 'transfer', itemId: l.itemId, storageLocationId: l.blockedLocationId, batch: l.blockedBatch, stockType: 'blocked', quantity: r.passed, toStorageLocationId: l.keepLocationId, toBatch: l.keepBatch, toStockType: 'unrestricted' });
-      await ctx.tx.update(purchaseReturnLines).set({ retestStock: '0', retestPassedStock: sql`${purchaseReturnLines.retestPassedStock} + ${r.passed}` }).where(eq(purchaseReturnLines.id, lineId));
+      await ctx.tx.update(purchaseReturnLines).set({ retestStock: '0', retestPassedStock: sql`${purchaseReturnLines.retestPassedStock} + ${r.passed}`, settledQty: sql`${purchaseReturnLines.settledQty} + ${r.passed > 0 ? (passed.get(l.poLineId)?.orderQuantity ?? 0) : 0}` }).where(eq(purchaseReturnLines.id, lineId));
       changes.push({ field: `line ${l.lineNo} retest`, from: { waiting: l.retestOpen }, to: { passed: r.passed, failed: r.failed, uom: l.uom } });
     }
     let materialDocument = null;
     if (postings.length) materialDocument = await this.ledger.post(ctx, { lines: postings, reference: { docId: prId }, reason: `${pr.number}: passed the retest${input.note?.trim() ? `: ${input.note.trim()}` : ''}` }, { fromDocument: true });
     await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: input.note?.trim() || null });
-    if (passed.size) await this.pos.receive(ctx, po.id, [...passed].map(([lineId, p]) => ({ lineId, quantity: p.quantity })), `${pr.number}: rejected goods passed the retest`);
+    if (passed.size) await this.pos.receive(ctx, po.id, [...passed].map(([lineId, p]) => ({ lineId, quantity: p.quantity, orderQuantity: p.orderQuantity })), `${pr.number}: rejected goods passed the retest`);
     await this.afterChange(ctx, prId, po.id, 'nothing left to return after the retest', `${po.number} has everything it ordered after the retest of ${pr.number}`);
     return { purchaseReturn: await this.get(ctx, prId), materialDocument };
   }
@@ -526,7 +545,8 @@ export class PurchaseReturnService {
       }
       const debit = debitLines.map((l) => {
         const pl = po.lines.find((x) => x.id === l.poLineId) as (typeof po.lines)[number];
-        return { line: l, pl, quantity: Math.min((parts.get(l.id) as SettlementPart).debit, openOnLine(pl, 0)) };
+        const quantity = Math.min((parts.get(l.id) as SettlementPart).debit, openOnLine(pl, 0));
+        return { line: l, pl, quantity, orderQuantity: orderPartOf(l, quantity) };
       }).filter((d) => d.quantity > 0);
       if (!debit.length) throw new DomainError(`${po.number} has nothing open for these goods any more: nothing to debit`, 409);
       // The proposal: the PO's charges on these goods; whoever raises it may charge another amount, with the reason
@@ -542,12 +562,13 @@ export class PurchaseReturnService {
       const leftOutReason = leaveOut?.reason ?? (amount === 0 && proposed > 0 ? asked.reason : null);
       dn = await this.debitNotes.raise(ctx, {
         returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState,
-        lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.quantity, uom: d.line.uom, unitValue: d.line.unitValue, gstPercent: d.line.gstPercent })),
+        // In the PO's unit at its price (SAP: the debit memo bills the order unit), the stock figure kept with it
+        lines: debit.map((d) => ({ returnLineId: d.line.id, poLineId: d.pl.id, itemId: d.line.itemId, quantity: d.orderQuantity, quantityStock: d.quantity, uom: d.line.orderUom, unitValue: d.line.orderUnitValue, gstPercent: d.line.gstPercent })),
         charges: { proposed, amount, gstPercent, reason: differs || asked.amount !== undefined ? asked.reason : null, leftOutReason },
         handling: asked.handling > 0 ? { amount: asked.handling, gstPercent } : null,
       });
-      for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
-      await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity })), `${pr.number}: settled by debit note ${dn.number}`);
+      for (const d of debit) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`${purchaseReturnLines.debitedStock} + ${d.quantity}`, settledQty: sql`${purchaseReturnLines.settledQty} + ${d.orderQuantity}` }).where(eq(purchaseReturnLines.id, d.line.id));
+      await this.pos.closeShort(ctx, po.id, debit.map((d) => ({ lineId: d.pl.id, quantity: d.quantity, orderQuantity: d.orderQuantity })), `${pr.number}: settled by debit note ${dn.number}`);
       await ctx.tx.update(purchaseReturns).set({ debitNoteId: dn.id }).where(eq(purchaseReturns.id, prId));
       reorderMrs = await this.reorder(ctx, pr, dn.number, debit.map((d) => ({ mrLineId: d.pl.mrLineId, itemId: d.line.itemId, quantity: d.quantity })), po.plantId);
     }
@@ -664,8 +685,14 @@ export class PurchaseReturnService {
     }
     // Exactly what this debit note closed short on each PO line is due again
     const goods = dn.lines.filter((l) => l.kind === 'goods');
-    await this.pos.reopenShort(ctx, po.id, goods.map((l) => ({ lineId: l.poLineId as string, quantity: l.quantity })), `debit note ${dn.number} of ${pr.number} cancelled: ${why}`);
-    for (const l of goods) await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`greatest(0, ${purchaseReturnLines.debitedStock} - ${l.quantity})` }).where(eq(purchaseReturnLines.id, l.returnLineId as string));
+    // A line in the PO's unit gives its quantity back as it is; an older one in stock units, by the PO line's factor
+    const orderQty = (l: (typeof goods)[number]) => (l.uom === po.lines.find((x) => x.id === l.poLineId)?.uom ? l.quantity : undefined);
+    await this.pos.reopenShort(ctx, po.id, goods.map((l) => ({ lineId: l.poLineId as string, quantity: l.quantityStock, orderQuantity: orderQty(l) })), `debit note ${dn.number} of ${pr.number} cancelled: ${why}`);
+    for (const l of goods) {
+      const pl = po.lines.find((x) => x.id === l.poLineId);
+      const back = orderQty(l) ?? (pl && pl.factor > 0 ? inUnitDecimals(l.quantityStock / pl.factor, pl.uom) : l.quantityStock);
+      await ctx.tx.update(purchaseReturnLines).set({ debitedStock: sql`greatest(0, ${purchaseReturnLines.debitedStock} - ${l.quantityStock})`, settledQty: sql`greatest(0, ${purchaseReturnLines.settledQty} - ${back})` }).where(eq(purchaseReturnLines.id, l.returnLineId as string));
+    }
     await this.docs.transition(ctx, { id: pr.id, action: 'reopen_decision', reason: `Debit note ${dn.number} cancelled after a dispute: ${why}` });
     await ctx.tx.update(purchaseReturns).set({ decision: null, decisionAt: null, decisionBy: null, decisionRemarks: null, debitNoteId: null, updatedAt: new Date() }).where(eq(purchaseReturns.id, pr.id));
     return { debitNote: dn, purchaseReturn: await this.get(ctx, pr.id), withdrawn: reorders.map((r) => r.label) };
@@ -716,8 +743,9 @@ export class PurchaseReturnService {
     const [grnDoc, poDoc] = await Promise.all([this.docs.get(ctx, h.grnId), this.docs.get(ctx, h.poId)]);
     const [s] = await ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, h.supplierId));
     const dnDoc = h.debitNoteId ? await this.docs.get(ctx, h.debitNoteId) : null;
-    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, uom: items.stockUom, blockedLocation: storageLocations.name }).from(purchaseReturnLines)
+    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, uom: items.stockUom, blockedLocation: storageLocations.name, orderUom: poLines.uom, poFactor: poLines.factor, poQuantity: poLines.quantity, poQuantityStock: poLines.quantityStock }).from(purchaseReturnLines)
       .innerJoin(items, eq(items.id, purchaseReturnLines.itemId)).innerJoin(storageLocations, eq(storageLocations.id, purchaseReturnLines.blockedLocationId))
+      .innerJoin(poLines, eq(poLines.id, purchaseReturnLines.poLineId))
       .where(eq(purchaseReturnLines.returnId, prId)).orderBy(asc(purchaseReturnLines.lineNo));
     const got = replaced ?? await this.replacements(ctx, h.poId);
     return {
@@ -727,15 +755,22 @@ export class PurchaseReturnService {
       decision: h.decision, decisionAt: h.decisionAt, decisionBy: h.decisionBy, decisionRemarks: h.decisionRemarks, promisedDate: h.promisedDate,
       debitNoteId: h.debitNoteId, debitNoteNumber: dnDoc?.number ?? null, debitNoteStatus: dnDoc?.status ?? null, dispatchDate: h.dispatchDate, dispatchChallanNo: h.dispatchChallanNo, dispatchVehicleNo: h.dispatchVehicleNo,
       dispatchLrNo: h.dispatchLrNo, dispatchDocId: h.dispatchDocId, closedAt: h.closedAt, closeReason: h.closeReason, createdBy: h.createdBy,
-      lines: rows.map(({ l, itemName, uom, blockedLocation }) => {
+      lines: rows.map(({ l, itemName, uom, blockedLocation, orderUom, poFactor, poQuantity, poQuantityStock }) => {
         const state = this.stateOf(l);
         const replacedQty = got.get(l.id) ?? 0;
+        // In the PO line's unit (the order unit): what was rejected at QC, what of it is settled, the unit's value
+        const factor = Number(poFactor) > 0 ? Number(poFactor) : 1;
+        const order = {
+          orderUom, rejectedQty: l.rejectedQty === null ? inUnitDecimals(state.rejected / factor, orderUom) : Number(l.rejectedQty), settledQty: Number(l.settledQty),
+          settledStock: q3(state.kept + state.retestPassed + Number(l.scrapClosedStock) + state.debited),
+          orderUnitValue: Number(poQuantity) > 0 ? roundTo((Number(l.unitValue) * Number(poQuantityStock)) / Number(poQuantity), 4) : Number(l.unitValue),
+        };
         return {
           id: l.id, lineNo: l.lineNo, grnLineId: l.grnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName, uom, rejectionReason: l.rejectionReason,
           rejected: state.rejected, kept: state.kept, retestOpen: state.retestOpen, retestPassed: state.retestPassed, scrapped: state.scrapped, returned: state.returned,
           debited: state.debited, scrapClosed: Number(l.scrapClosedStock), replaced: replacedQty, toReturn: toReturn(state), inBlocked: inBlocked(state), owed: owed(state, replacedQty),
           unitValue: Number(l.unitValue), gstPercent: Number(l.gstPercent), blockedLocationId: l.blockedLocationId, blockedLocation, blockedBatch: l.blockedBatch,
-          keepLocationId: l.keepLocationId, keepBatch: l.keepBatch,
+          keepLocationId: l.keepLocationId, keepBatch: l.keepBatch, ...order,
         };
       }),
     };

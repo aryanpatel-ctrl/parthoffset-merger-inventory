@@ -7,7 +7,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { companies, grnInspectionLines, grnInspections, grnLines, grns, items, purchaseOrders, storageLocations, suppliers } from '../../db/schema';
-import { assertUnitDecimals, UNITS } from '../masters/domain/units';
+import { assertUnitDecimals, inUnitDecimals, UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { BatchService } from '../stock/batch.service';
 import { receivedExpiry, unusableWhy } from '../stock/domain/batch-rules';
@@ -59,6 +59,13 @@ export interface GrnInput {
 export interface QcInput { inspectedOn?: string | null; notes?: string | null; rejectLocationId?: string | null; lines?: QcLineInput[] }
 
 type Po = Awaited<ReturnType<PoService['get']>>;
+
+/** A QC result in the GRN line's unit: as recorded, else (a QC recorded before it was kept) from the stock figures */
+const qcInLineUnit = (l: { quantity: number; receivedStock: number; uom: string }, qc: { acceptedQty: string | null; rejectedQty: string | null; rejectedStock: string }) => {
+  if (qc.acceptedQty !== null && qc.rejectedQty !== null) return { acceptedQty: Number(qc.acceptedQty), rejectedQty: Number(qc.rejectedQty) };
+  const rejectedQty = l.receivedStock > 0 ? inUnitDecimals((l.quantity * Number(qc.rejectedStock)) / l.receivedStock, l.uom) : 0;
+  return { acceptedQty: inUnitDecimals(l.quantity - rejectedQty, l.uom), rejectedQty };
+};
 
 /**
  * Goods receipts, as agreed for the current app (SAP: 101 into quality inspection stock, then the usage decision):
@@ -117,14 +124,14 @@ export class GrnService {
     return loc;
   }
 
-  /** What other GRNs not yet checked claim on each PO line (stock units), with their numbers */
+  /** What other GRNs not yet checked claim on each PO line (stock units, and the PO line's unit), with their numbers */
   private async inOpenGrns(ctx: Ctx, poId: string, exceptGrnId?: string) {
-    const res = await ctx.tx.execute<{ po_line_id: string; q: string; numbers: string }>(sql`
-      select gl.po_line_id, sum(gl.received_stock) as q, string_agg(distinct d.number, ', ') as numbers
+    const res = await ctx.tx.execute<{ po_line_id: string; q: string; oq: string; numbers: string }>(sql`
+      select gl.po_line_id, sum(gl.received_stock) as q, sum(gl.quantity) as oq, string_agg(distinct d.number, ', ') as numbers
       from grn_lines gl join grns g on g.id = gl.grn_id join documents d on d.id = g.id
       where g.po_id = ${poId} and d.status in ${NOT_POSTED} ${exceptGrnId ? sql`and g.id <> ${exceptGrnId}` : sql``}
       group by gl.po_line_id`);
-    return new Map(res.rows.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers }]));
+    return new Map(res.rows.map((r) => [r.po_line_id, { quantity: Number(r.q), orderQuantity: Number(r.oq), numbers: r.numbers }]));
   }
 
   /**
@@ -153,10 +160,11 @@ export class GrnService {
       // In the PO line's own conversion (SAP: the PO item's), not the item's as it may be now
       const receivedStock = roundTo(l.quantity * pl.factor, decimals);
       if (receivedStock <= 0) throw new DomainError(`${at}: ${l.quantity} ${pl.uom} is less than one ${pl.stockUom}`, 422);
+      // In the PO line's own unit (SAP: a receipt is checked against the PO's open quantity in the order unit)
       const other = claimed.get(pl.id);
-      const open = openWithTolerance(pl, other?.quantity ?? 0, over);
-      if (roundTo(receivedStock - open, 3) > 0) {
-        throw new DomainError(`${at}: only ${open} ${pl.stockUom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.quantity} ${pl.stockUom} in ${other.numbers}, not checked yet)` : ''}`, 409);
+      const open = openWithTolerance(pl, other?.orderQuantity ?? 0, over);
+      if (roundTo(l.quantity - open, 3) > 0) {
+        throw new DomainError(`${at}: only ${open} ${pl.uom} ${open === 1 ? 'is' : 'are'} still open on ${po.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.orderQuantity} ${pl.uom} in ${other.numbers}, not checked yet)` : ''}`, 409);
       }
       const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason });
       const countedStock = checkCount(at, { counted: l.countedQuantity, expected: receivedStock, boughtIn: pl.uom, stockUom: pl.stockUom, decimals, tolerancePercent: countTolerance });
@@ -337,7 +345,9 @@ export class GrnService {
     const today = await this.today(ctx, grn.companyId);
     const inspectedOn = this.date(input.inspectedOn, 'The QC date', today) ?? today;
     if (inspectedOn < grn.receiptDate) throw new DomainError(`The QC of ${grn.number} can't be dated ${inspectedOn}: the goods were received on ${grn.receiptDate}`, 422);
-    const results = checkQc(grn.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, receivedStock: l.receivedStock, uom: l.stockUom, decimals: UNITS[l.stockUom].decimals })), input.lines || []);
+    const results = checkQc(grn.lines.map((l) => ({
+      id: l.id, lineNo: l.lineNo, receivedStock: l.receivedStock, uom: l.stockUom, decimals: UNITS[l.stockUom].decimals, quantity: l.quantity, entryUom: l.uom, entryDecimals: UNITS[l.uom]?.decimals ?? 3,
+    })), input.lines || []);
     // Expired goods, or a batch a failed retest blocked, are rejected, never accepted
     for (const l of grn.lines.filter((x) => (results.get(x.id) as { accepted: number }).accepted > 0)) {
       const why = unusableWhy(l.itemName, (await this.batches.record(ctx, grn.companyId, l.itemId, l.batch))?.state ?? null, inspectedOn);
@@ -358,7 +368,10 @@ export class GrnService {
     }).returning({ id: grnInspections.id, seq: grnInspections.seq });
     await ctx.tx.insert(grnInspectionLines).values(grn.lines.map((l) => {
       const r = results.get(l.id) as NonNullable<ReturnType<typeof results.get>>;
-      return { tenantId: ctx.tenantId, inspectionId: inspection.id, grnLineId: l.id, acceptedStock: String(r.accepted), rejectedStock: String(r.rejected), rejectionReason: r.reason, rejectionNote: r.note, remarks: r.remarks };
+      return {
+        tenantId: ctx.tenantId, inspectionId: inspection.id, grnLineId: l.id, acceptedStock: String(r.accepted), rejectedStock: String(r.rejected), acceptedQty: String(r.acceptedQty), rejectedQty: String(r.rejectedQty),
+        rejectionReason: r.reason, rejectionNote: r.note, remarks: r.remarks,
+      };
     }));
     const passed = [...results.values()].some((r) => r.accepted > 0);
     const waits = async (postError: string) => {
@@ -421,7 +434,7 @@ export class GrnService {
     }, { fromDocument: true });
     await ctx.tx.update(grns).set({ postedDocId: posted.id, postedAt: new Date(), postedBy: ctx.userId, updatedAt: new Date() }).where(eq(grns.id, grnId));
     await this.docs.transition(ctx, { id: grnId, action });
-    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: result(l).accepted })).filter((a) => a.quantity > 0);
+    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: result(l).accepted, orderQuantity: result(l).acceptedQty })).filter((a) => a.quantity > 0);
     if (accepted.length) await this.pos.receive(ctx, po.id, accepted, `${grn.number}: accepted at QC`, await this.overReceiptPercent(ctx, po));
     let purchaseReturnId: string | null = null;
     if (grn.lines.some((l) => result(l).rejected > 0)) {
@@ -430,7 +443,7 @@ export class GrnService {
         seq: inspection.seq, rejectLocationId: rejectLocationId as string, blockedBatch,
         lines: grn.lines.filter((l) => result(l).rejected > 0).map((l) => {
           const r = result(l);
-          return { grnLineId: l.id, poLineId: l.poLineId, itemId: l.itemId, rejected: r.rejected, reason: r.reason as string, keepBatch: l.batch };
+          return { grnLineId: l.id, poLineId: l.poLineId, itemId: l.itemId, rejected: r.rejected, rejectedQty: r.rejectedQty, reason: r.reason as string, keepBatch: l.batch };
         }),
       });
     }
@@ -499,7 +512,7 @@ export class GrnService {
     };
     await reverse(grn.postedDocId ?? grn.inspection?.materialDocId);
     await reverse(grn.receiptDocId);
-    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: l.qc?.accepted ?? 0 })).filter((x) => x.quantity > 0);
+    const accepted = grn.lines.map((l) => ({ lineId: l.poLineId, quantity: l.qc?.accepted ?? 0, orderQuantity: l.qc?.acceptedQty })).filter((x) => x.quantity > 0);
     if (accepted.length) await this.pos.unreceive(ctx, po.id, accepted, why);
     if (pr) await this.returns.cancelWithGrn(ctx, pr.id, why);
     await this.docs.transition(ctx, { id: grnId, action: 'cancel_posted', reason });
@@ -557,8 +570,11 @@ export class GrnService {
         countedStock: l.countedStock === null ? null : Number(l.countedStock),
         challanQuantity: l.challanQuantity === null ? null : Number(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
         supplierBatch: l.supplierBatch, batch: l.batch, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
-        // The QC result as recorded (frozen)
-        qc: qc ? { accepted: Number(qc.acceptedStock), rejected: Number(qc.rejectedStock), reason: qc.rejectionReason, note: qc.rejectionNote, remarks: qc.remarks } : null,
+        // The QC result as recorded (frozen): in stock units, and in the line's unit as the inspector gave it
+        qc: qc ? {
+          accepted: Number(qc.acceptedStock), rejected: Number(qc.rejectedStock), reason: qc.rejectionReason, note: qc.rejectionNote, remarks: qc.remarks,
+          ...qcInLineUnit({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock), uom: l.uom }, qc),
+        } : null,
       })),
     };
   }

@@ -233,7 +233,7 @@ describe('the supplier\'s decision', () => {
     await receive(po.id, { lines: [{ poLineId: line.id, quantity: 2 }] }, ([l]) => [{ lineId: l.id, accepted: 1000 }]);
     expect((await get(pr.id))).toMatchObject({ status: 'replacement_pending', lines: [{ replaced: 0, owed: 200 }] });
     expect(await refusal(s.inT(async (ctx) => grns().create(ctx, { poId: po.id, storageLocationId: s.t.store, lines: [{ poLineId: line.id, quantity: 2.6 }] }, await s.who('sunil')), 'sunil')))
-      .toBe(`Line 1: only 1200 Sheets are still open on ${po.number}`);
+      .toBe(`Line 1: only 2.4 Ream are still open on ${po.number}`);
     // 1200: the last 1000 of the normal balance, then the 200 replacement
     const third = await receive(po.id, { lines: [{ poLineId: line.id, quantity: 2.4 }] }, ([l]) => [{ lineId: l.id, accepted: 1200 }]);
     expect(third.replacementsClosed).toEqual([pr.number]);

@@ -398,6 +398,10 @@ export const poLines = pgTable('po_lines', {
   receivedStock: numeric('received_stock', { precision: 18, scale: 3 }).notNull().default('0'),
   // Closed short (stock units: a return's debit note or scrap); the ordered quantity itself is never edited
   closedShortStock: numeric('closed_short_stock', { precision: 18, scale: 3 }).notNull().default('0'),
+  // The same two in the line's own (order) unit, summed as received and typed, never converted back (SAP: the PO
+  // history in the order unit): 120 + 95 + 35 Kg is 250 Kg, whatever the sheets' rounding
+  receivedQty: numeric('received_qty', { precision: 18, scale: 3 }).notNull().default('0'),
+  closedShortQty: numeric('closed_short_qty', { precision: 18, scale: 3 }).notNull().default('0'),
   // open / partially_received / received / closed_short / cancelled
   status: text('status').notNull().default('open'),
 }, (t) => [

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { itemUoms, suppliers } from '../../src/db/schema';
+import { itemUoms, materialRequisitions, mrLines, suppliers } from '../../src/db/schema';
 import { Move } from '../../src/data-move/context';
 import { Doc, Plan, Source } from '../../src/data-move/core';
 import { itemsStep, madePapersPlan, suppliersStep } from '../../src/data-move/steps/items-suppliers';
+import { inventorySteps } from '../../src/data-move/steps/inventory';
 import { paperSheetsPerKg } from '../../src/modules/masters/domain/item-types';
 import { TEST_CONFIG } from './config';
 
@@ -48,13 +49,11 @@ describe('data move: vendors that are one business', () => {
 });
 
 describe('data move: an MR none of whose lines can be moved', () => {
-  it('is not moved (no empty MR under review), and is listed as not moved', async () => {
-    const { inventorySteps } = await import('../../src/data-move/steps/inventory');
+  it('is not moved (no empty MR under review), and is listed as not moved', () => {
     const mrStep = inventorySteps[0];
     const mr = { _id: '6ae33a168421af3055df5c01', requisitionNo: 'MR-2026-0006', mrStatus: 'under_review', urgencyLevel: 'normal', items: [{ _id: '6ae33a168421af3055df5c02', itemType: 'paper', itemName: 'FBB', quantity: 100, unit: 'Sheets' }] };
     const m = moveOf({ materialrequisitions: [mr] });
     const plan = mrStep.plan(m) as Plan;
-    const { materialRequisitions, mrLines } = await import('../../src/db/schema');
     expect(rowsOf(plan, materialRequisitions)).toEqual([]);
     expect(rowsOf(plan, mrLines)).toEqual([]);
     expect(m.isSkipped('materialrequisitions', mr._id)).toBe(true);

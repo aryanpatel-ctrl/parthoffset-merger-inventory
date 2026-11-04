@@ -40,7 +40,7 @@ export const poLabelOf = (number: string | null | undefined) => number || 'Draft
 export interface PlatformPoLine {
   id: string; lineNo: number; itemId: string; itemName: string; stockUom: string; mrLineId: string | null; rfqLineId: string | null; quantity: number; uom: string;
   quantityStock: number; factor: number; rate: number; rateLocked: boolean; discountPercent: number; gstPercent: number; taxableAmount: number; gstAmount: number; amount: number;
-  receivedStock: number; closedShortStock: number; status: string;
+  receivedStock: number; closedShortStock: number; receivedQty?: number; closedShortQty?: number; status: string;
 }
 
 export interface LineItem { itemType: string; code: string; hsnCode?: string | null }
@@ -49,8 +49,9 @@ export interface LineItem { itemType: string; code: string; hsnCode?: string | n
 export const oldPoLine = (l: PlatformPoLine, item: LineItem | undefined, isInterState: boolean) => {
   const factor = l.factor;
   const inLineUnit = (stock: number) => (factor > 0 ? round(stock / factor) : 0);
-  const receivedQty = inLineUnit(l.receivedStock);
-  const shortClosedQty = inLineUnit(l.closedShortStock);
+  // As the PO line keeps them in its own unit (SAP: the PO history in the order unit), else from the stock figures
+  const receivedQty = l.receivedQty ?? inLineUnit(l.receivedStock);
+  const shortClosedQty = l.closedShortQty ?? inLineUnit(l.closedShortStock);
   const half = round2(l.gstAmount / 2);
   const itemType = item?.itemType ?? 'other';
   return {

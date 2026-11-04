@@ -8,13 +8,23 @@ import { roundTo } from '../../../common/numbers';
 
 export type PoLineStatus = 'open' | 'partially_received' | 'received' | 'closed_short' | 'cancelled';
 
+/**
+ * A PO line's progress: in its own (order) unit when the line keeps it (SAP: the PO history in the order unit:
+ * 120 + 95 + 35 Kg is 250 Kg, whatever the sheets' rounding), else in stock units
+ */
+export interface LineProgress { quantityStock: number; receivedStock: number; closedShortStock: number; quantity?: number; receivedQty?: number; closedShortQty?: number }
+const progressOf = (l: LineProgress) => (l.quantity !== undefined && l.receivedQty !== undefined && l.closedShortQty !== undefined
+  ? { ordered: l.quantity, received: l.receivedQty, closedShort: l.closedShortQty }
+  : { ordered: l.quantityStock, received: l.receivedStock, closedShort: l.closedShortStock });
+
 /** A PO line's status from what it received and what was closed short (the ordered quantity is never edited) */
-export const poLineStatus = (l: { status: string; quantityStock: number; receivedStock: number; closedShortStock: number }): PoLineStatus => {
+export const poLineStatus = (l: LineProgress & { status: string }): PoLineStatus => {
   if (l.status === 'cancelled') return 'cancelled';
-  if (roundTo(l.receivedStock + l.closedShortStock - l.quantityStock, 3) >= 0) {
-    return l.closedShortStock > 0 && roundTo(l.receivedStock - l.quantityStock, 3) < 0 ? 'closed_short' : 'received';
+  const p = progressOf(l);
+  if (roundTo(p.received + p.closedShort - p.ordered, 3) >= 0) {
+    return p.closedShort > 0 && roundTo(p.received - p.ordered, 3) < 0 ? 'closed_short' : 'received';
   }
-  return l.receivedStock > 0 || l.closedShortStock > 0 ? 'partially_received' : 'open';
+  return p.received > 0 || p.closedShort > 0 ? 'partially_received' : 'open';
 };
 
 /** The PO's lifecycle action its lines call for now (null: none; it stays as it is) */
@@ -32,10 +42,13 @@ export const openOnLine = (l: { quantityStock: number; receivedStock: number; cl
 
 /**
  * What a PO line may still receive with an over-receipt tolerance (the current app's over_receipt_tolerance_percent):
- * (ordered − closed short) × (1 + % / 100) − received − in open GRNs; 0 % is openOnLine
+ * (ordered − closed short) × (1 + % / 100) − received − in open GRNs, in the line's own unit when it keeps it (see
+ * LineProgress); 0 % is openOnLine
  */
-export const openWithTolerance = (l: { quantityStock: number; receivedStock: number; closedShortStock: number }, inOpenGrns: number, percent: number): number =>
-  Math.max(0, roundTo((l.quantityStock - l.closedShortStock) * (1 + (percent || 0) / 100) - l.receivedStock - inOpenGrns, 3));
+export const openWithTolerance = (l: LineProgress, inOpenGrns: number, percent: number): number => {
+  const p = progressOf(l);
+  return Math.max(0, roundTo((p.ordered - p.closedShort) * (1 + (percent || 0) / 100) - p.received - inOpenGrns, 3));
+};
 
 /** The steps at which a PO is with the supplier (the current app's WITH_SUPPLIER: sent, partly received) */
 export const WITH_SUPPLIER = ['sent', 'partially_received'];
@@ -44,9 +57,13 @@ export const WITH_SUPPLIER = ['sent', 'partially_received'];
  * What a PO still waits for, per line in the line's own unit (ordered less received and closed short), as the current
  * app's delivery reminder lists it; cancelled and finished lines are left out
  */
-export const stillDue = (lines: { itemName: string; status: string; quantity: number; uom: string; quantityStock: number; receivedStock: number; closedShortStock: number }[]) => lines
+export const stillDue = (lines: (LineProgress & { itemName: string; status: string; quantity: number; uom: string })[]) => lines
   .filter((l) => l.status !== 'cancelled' && l.quantityStock > 0)
-  .map((l) => ({ itemName: l.itemName, quantity: roundTo((Math.max(0, l.quantityStock - l.receivedStock - l.closedShortStock) * l.quantity) / l.quantityStock, 3), uom: l.uom }))
+  .map((l) => ({
+    itemName: l.itemName, uom: l.uom,
+    quantity: l.receivedQty !== undefined && l.closedShortQty !== undefined ? Math.max(0, roundTo(l.quantity - l.receivedQty - l.closedShortQty, 3))
+      : roundTo((Math.max(0, l.quantityStock - l.receivedStock - l.closedShortStock) * l.quantity) / l.quantityStock, 3),
+  }))
   .filter((l) => l.quantity > 0);
 
 /**

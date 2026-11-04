@@ -137,6 +137,9 @@ export const grnInspectionLines = pgTable('grn_inspection_lines', {
   grnLineId: uuid('grn_line_id').notNull(),
   acceptedStock: numeric('accepted_stock', { precision: 18, scale: 3 }).notNull(),
   rejectedStock: numeric('rejected_stock', { precision: 18, scale: 3 }).notNull(),
+  // As the inspector gave them, in the GRN line's (the PO's) unit: 95 Kg / 35 Kg; the stock figures come from them
+  acceptedQty: numeric('accepted_qty', { precision: 18, scale: 3 }),
+  rejectedQty: numeric('rejected_qty', { precision: 18, scale: 3 }),
   rejectionReason: text('rejection_reason'),
   rejectionNote: text('rejection_note'),
   remarks: text('remarks'),
@@ -219,6 +222,10 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   poLineId: uuid('po_line_id').notNull(),
   itemId: uuid('item_id').notNull(),
   rejectedStock: numeric('rejected_stock', { precision: 18, scale: 3 }).notNull(),
+  // The same in the PO line's unit, as rejected at QC: a part of the goods takes its share by this line's own ratio
+  rejectedQty: numeric('rejected_qty', { precision: 18, scale: 3 }),
+  // What of it was settled on the PO so far (kept, passed a retest, scrapped, debited), in the PO line's unit
+  settledQty: numeric('settled_qty', { precision: 18, scale: 3 }).notNull().default('0'),
   rejectionReason: text('rejection_reason').notNull(),
   keptStock: numeric('kept_stock', { precision: 18, scale: 3 }).notNull().default('0'),
   retestStock: numeric('retest_stock', { precision: 18, scale: 3 }).notNull().default('0'),
@@ -317,8 +324,11 @@ export const debitNoteLines = pgTable('debit_note_lines', {
   poLineId: uuid('po_line_id'),
   itemId: uuid('item_id'),
   // Stock units (a charges line: 1)
+  // A goods line in the PO's unit at its price (SAP: the debit memo bills the order unit: 50 Kg × the Kg's price);
+  // older lines, in the stock unit, say so in uom. quantity_stock: what it closed short on the PO, in stock units
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   uom: text('uom'),
+  quantityStock: numeric('quantity_stock', { precision: 18, scale: 3 }),
   unitValue: numeric('unit_value', { precision: 18, scale: 6 }).notNull(),
   taxableAmount: numeric('taxable_amount', { precision: 18, scale: 2 }).notNull(),
   gstPercent: numeric('gst_percent', { precision: 5, scale: 2 }).notNull(),

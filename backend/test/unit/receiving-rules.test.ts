@@ -29,7 +29,7 @@ describe('QC', () => {
 
   test('accepted + rejected = received exactly; one of them may be left out; every line once', () => {
     const r = checkQc(lines, [{ lineId: 'a', rejected: 300, reason: 'gsm_not_matching' }, { lineId: 'b', accepted: 5 }]);
-    expect(r.get('a')).toEqual({ accepted: 2700, rejected: 300, reason: 'gsm_not_matching', note: null, remarks: null });
+    expect(r.get('a')).toEqual({ accepted: 2700, rejected: 300, acceptedQty: 2700, rejectedQty: 300, reason: 'gsm_not_matching', note: null, remarks: null });
     expect(r.get('b')).toMatchObject({ accepted: 5, rejected: 0, reason: null });
     expect(() => checkQc(lines, [{ lineId: 'a', accepted: 2000, rejected: 300, reason: 'other' }, { lineId: 'b', accepted: 5 }])).toThrow('Line 1: accepted (2000) + rejected (300) must be the 3000 Sheets received');
     expect(() => checkQc(lines, [{ lineId: 'a', accepted: 3000 }])).toThrow('Every line needs its QC result (line 2 has none)');
