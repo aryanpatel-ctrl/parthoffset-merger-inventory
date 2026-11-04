@@ -65,6 +65,8 @@ test("RFQ: a paper opens in Kg with its sheets beside it, the buyer may ask it i
     await buyer.getByPlaceholder("DD/MM/YYYY").first().pressSequentially(ddmmyyyy(5));
     await buyer.getByRole("button", { name: /Save Draft/ }).dblclick();
     await expect(buyer).toHaveURL(/\/inventory\/vendor-rfq\/[0-9a-f]{24}$/, { timeout: 15_000 });
+    // It opens on the Send step; the lines are on the Draft step
+    await buyer.getByRole("button", { name: /Draft/ }).first().click();
     await expect(buyer.getByTestId("rfq-line-stock")).toHaveText("= 3,000 Sheets", { timeout: 15000 });
   });
 });

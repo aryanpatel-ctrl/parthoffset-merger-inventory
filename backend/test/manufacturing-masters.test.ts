@@ -23,7 +23,7 @@ import { MrService } from '../src/modules/stock/mr.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
 import { SettingsService } from '../src/core/settings/settings.service';
-import { MANUFACTURING, ManufacturingSettingsService, manufacturingOn } from '../src/modules/production/manufacturing-settings';
+import { MANUFACTURING, ManufacturingSettingsService, manufacturingOn } from '../src/modules/production/manufacturing-settings.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';

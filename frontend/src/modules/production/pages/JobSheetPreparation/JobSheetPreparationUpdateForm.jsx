@@ -234,6 +234,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   });
   const [approvalLoading, setApprovalLoading] = useState(null);
   const [fileImages, setFileImages] = useState({});
+  const [presses, setPresses] = useState([]);
   const [inkBusy, setInkBusy] = useState({});
   const [inkErrors, setInkErrors] = useState({});
   const [initialJobSheetPreparation, setInitialJobSheetPreparation] = useState(null);
@@ -546,6 +547,14 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     }
     return false;
   }, [jobSheetPreparation, artWorkDetails]);
+
+  // The machines that print: the job's press is chosen here
+  useEffect(() => {
+    apiClient.get("/machine?status=1&limit=200").then((res) => {
+      const rows = res?.data?.data ?? res?.data ?? [];
+      setPresses(rows.filter((m) => (m.operationKinds || []).includes("printing")).map((m) => m.machineName).filter(Boolean));
+    }).catch(() => setPresses([]));
+  }, []);
 
   useEffect(() => {
     const getAllCategory = async () => {
@@ -2956,6 +2965,19 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               {errors.jobSheetQuantity && (
                 <FormErrorMessage>{errors.jobSheetQuantity}</FormErrorMessage>
               )}
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Machine</CustomFormLabel>
+              <CustomSelect
+                isReadOnly={isReadOnly}
+                aria-label="Machine"
+                value={jobSheetPreparation.machineName || ""}
+                onChange={(e) => setJobSheetPreparation((prev) => ({ ...prev, machineName: e.target.value }))}
+              >
+                <option value="">Select Machine</option>
+                {/* A saved machine stays on show, even one no longer listed */}
+                {[...new Set([...(jobSheetPreparation.machineName ? [jobSheetPreparation.machineName] : []), ...presses])].map((name) => <option key={name} value={name}>{name}</option>)}
+              </CustomSelect>
             </FormControl>
             {id && (
               <FormControl isInvalid={!isReadOnly && (hasJobSheetStatusConflict || !!errors.jobSheetStatus)}>

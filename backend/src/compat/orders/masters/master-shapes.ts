@@ -356,6 +356,7 @@ export const oldMachine = (m: Row) => ({
   machineIdentifier: m.code,
   machineName: m.name,
   machineType: m.machineType ?? '',
+  operationKinds: m.operationKinds ?? [],
   plateType: m.plateType ?? '',
   underDepartment: m.department ?? '',
   plateSizeLength: inchesOf(m.plateLengthMm),

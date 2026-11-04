@@ -32,7 +32,7 @@ import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, 
 import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { JobSheetService } from './job-sheet.service';
-import { ManufacturingSettingsService } from './manufacturing-settings';
+import { ManufacturingSettingsService } from './manufacturing-settings.service';
 import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
 
 export interface JobCardInput {

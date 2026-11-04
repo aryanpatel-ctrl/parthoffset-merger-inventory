@@ -11,6 +11,7 @@ import { Auth, RequirePermission, RightInService } from '../../../modules/auth/a
 import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
+import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
 import { JOB_CARD_RUNNING, JobCardService } from '../../../modules/production/job-card.service';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
@@ -419,7 +420,7 @@ export class CompatJobSheetController extends ProductionBase {
  */
 @CompatController('job-card-generate')
 export class CompatJobCardController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
@@ -460,6 +461,41 @@ export class CompatJobCardController extends ProductionBase {
       return this.cardDoc(ctx, card.id);
     });
     return oldOk('JobCardGenerate created successfully', mongoIds(doc));
+  }
+
+  /** Whether it may go to the floor, and the steps it would run */
+  @Get(':id/ready-check')
+  @RequirePermission(`${CARD}_read`)
+  async readyCheck(@Auth() who: Principal, @Param('id') id: string) {
+    const check = await readAs(this.db, who, async (ctx) => this.release.readyCheck(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    return oldOk('Ready check', mongoIds(check));
+  }
+
+  @Get(':id/operations')
+  @RequirePermission(`${CARD}_read`)
+  async operations(@Auth() who: Principal, @Param('id') id: string) {
+    const steps = await readAs(this.db, who, async (ctx) => this.release.operationsOf(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    return oldOk('Job steps', mongoIds(steps));
+  }
+
+  @Post(':id/release')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async releaseCard(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      await this.release.release(ctx, uuid, { reason: body?.reason });
+      return this.release.operationsOf(ctx, uuid);
+    });
+    return oldOk('Job Card released', mongoIds(done));
+  }
+
+  @Post(':id/unrelease')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async unreleaseCard(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    await runAs(this.db, who, async (ctx) => this.release.unrelease(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND), { reason: body?.reason }));
+    return oldOk('Job Card unreleased', null);
   }
 
   /** What the card's PDFs ask of each ink: none when no PDF was read */

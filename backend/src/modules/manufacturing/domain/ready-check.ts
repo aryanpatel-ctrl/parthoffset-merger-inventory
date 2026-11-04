@@ -1,0 +1,62 @@
+import type { ReadyItem } from '../../../db/schema/manufacturing';
+
+/**
+ * Whether a Job Card may go to the floor (manufacturing spec D1), from what is true of it now. Rules only, no database:
+ * artworks approved; the plates, die and blocks its steps need made or reused; its MR approved and its paper reserved
+ * in full (short paper always refuses: owner); inks and other materials short warn, or refuse by the plant's setting;
+ * nothing missing from its plan (a routing, a machine).
+ */
+export interface ReadyFacts {
+  artworks: { number: string; status: string }[];
+  tools: { label: string; ready: boolean; open: string[] }[];
+  mr: { number: string; status: string } | null;
+  paper: { name: string; needed: number; issued: number; reserved: number; uom: string } | null;
+  /** What the plan gives of each SOB against what the job makes, its last step's figure: the allowed waste comes out of it */
+  output: { sob: string; planned: number; asked: number }[];
+  /** Materials beside the paper that are short */
+  short: { name: string; short: number; uom: string }[];
+  notes: string[];
+  planBlocks: string[];
+  inkShort: 'warn' | 'block';
+}
+
+export const MR_READY = ['approved', 'fulfilled', 'closed'];
+const number = (n: number) => n.toLocaleString('en-IN');
+
+export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: string[]; warnings: string[] } => {
+  const items: ReadyItem[] = [];
+  const add = (key: string, label: string, state: ReadyItem['state'], detail: string) => items.push({ key, label, state, detail });
+
+  const waiting = f.artworks.filter((a) => a.status !== 'approved');
+  add('artworks', 'Artworks approved', waiting.length ? 'block' : 'ok', waiting.length ? `${waiting.map((a) => a.number).join(', ')} not approved yet` : `${f.artworks.length} approved`);
+
+  for (const t of f.tools) add(`tool:${t.label}`, t.label, t.ready ? 'ok' : 'block', t.ready ? 'Ready' : t.open.length ? `Still open: ${t.open.join(', ')}` : 'Not made yet');
+
+  if (!f.mr) add('mr', 'MR approved', 'block', 'No MR raised yet');
+  else add('mr', 'MR approved', MR_READY.includes(f.mr.status) ? 'ok' : 'block', `${f.mr.number} is ${f.mr.status.replace(/_/g, ' ')}`);
+
+  if (f.paper) {
+    const held = f.paper.issued + f.paper.reserved;
+    const short = Math.max(0, f.paper.needed - held);
+    add('paper', 'Paper reserved', short > 0 ? 'block' : 'ok', short > 0
+      ? `${f.paper.name}: ${number(held)} of ${number(f.paper.needed)} ${f.paper.uom} held, ${number(short)} short`
+      : `${number(f.paper.needed)} ${f.paper.uom} held`);
+  }
+
+  const shortWords = f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}`).join(', ');
+  add('materials', 'Inks and other materials', f.short.length ? (f.inkShort === 'block' ? 'block' : 'warn') : 'ok', f.short.length ? `Short: ${shortWords}` : 'In stock');
+  const under = f.output.filter((o) => o.planned < o.asked);
+  add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length
+    ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add wastage on the Job Sheet, or go on knowing it will fall short`
+    : 'The steps give at least what the job makes');
+  for (const [i, note] of f.notes.entries()) add(`note:${i}`, 'To check', 'warn', note);
+
+  if (f.planBlocks.length) for (const [i, b] of f.planBlocks.entries()) add(`plan:${i}`, 'Job steps', 'block', b);
+  else add('plan', 'Job steps', 'ok', 'Every step has its machine');
+
+  return {
+    items,
+    blocks: items.filter((i) => i.state === 'block').map((i) => `${i.label}: ${i.detail}`),
+    warnings: items.filter((i) => i.state === 'warn').map((i) => `${i.label}: ${i.detail}`),
+  };
+};

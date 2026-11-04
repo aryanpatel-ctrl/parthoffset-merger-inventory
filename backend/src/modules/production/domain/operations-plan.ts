@@ -34,6 +34,8 @@ export interface PlanInput {
   process: ProcessAsked;
   rows: PlanRow[];
   workCentres: Map<string, PlanWorkCentre>;
+  /** The press the job is printed on, chosen on its Job Sheet: it runs the printing steps, whatever the routing's default */
+  printingMachineId?: string | null;
   /** The card's plant and the standard values its operations take (its own and every plant's) */
   plantId?: string | null;
   standards?: StandardRow[];
@@ -97,7 +99,10 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   }
 
   const out: PlannedOperation[] = [];
-  const wcOf = (step: PlanStep) => (step.workCentreId ? input.workCentres.get(step.workCentreId) ?? null : null);
+  const wcOf = (step: PlanStep) => {
+    const id = (step.operation === 'printing' && input.printingMachineId) || step.workCentreId;
+    return id ? input.workCentres.get(id) ?? null : null;
+  };
   const figuresOf = (operation: OperationKind, wc: PlanWorkCentre | null) => resolveFigures(operation, wc && {
     speedPerHour: wc.speedPerHour, makeReadyMinutes: wc.makeReadyMinutes, makeReadyWaste: wc.makeReadyWasteSheets, runningWastePct: wc.runningWastePct,
   }, input.plantId ?? null, input.standards ?? []);
@@ -109,7 +114,10 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   });
   const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
-    if (!wc) blocks.push(`${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}: no work centre (give the routing step its machine)`);
+    const named = `${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}`;
+    if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no machine (choose it on the Job Sheet)` : `${named}: no work centre (give the routing step its machine)`);
+    // A routing's machine was checked when it was saved; the Job Sheet's press only here
+    else if (step.operation === 'printing' && wc.id === input.printingMachineId && !wc.operationKinds.includes('printing')) blocks.push(`${named}: ${wc.name} does not run it (add it to the machine's operations)`);
     const figures = figuresOf(step.operation, wc);
     const allowance = allowanceOf(figures, o.plannedIn, o.plates);
     const good = Math.max(0, o.plannedIn - allowance);

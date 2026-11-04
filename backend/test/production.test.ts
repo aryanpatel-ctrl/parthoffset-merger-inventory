@@ -30,6 +30,9 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { MrInput, MrService } from '../src/modules/stock/mr.service';
 import { kgOfGrams } from '../src/modules/production/domain/ink-rules';
 import { InkCalculatorService } from '../src/modules/production/ink-calculator.service';
+import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
+import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
+import { RoutingsService } from '../src/modules/masters/routings.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
@@ -37,7 +40,7 @@ import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
 import { MaterialRulesService } from '../src/modules/masters/material-rules.service';
-import { MANUFACTURING } from '../src/modules/production/manufacturing-settings';
+import { MANUFACTURING } from '../src/modules/production/manufacturing-settings.service';
 import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
@@ -1051,3 +1054,167 @@ describe('the ink of a job, from its PDF (owner 2026-11-04)', () => {
     expect(await refusal(plan([{ artworkId: other.aw, batches: [{ batchId: randomUUID(), ups: 1, productionQty: 1 }] }]))).toMatch(/is not in batches$/);
   });
 });
+
+describe('the release of a Job Card to the floor (M1c)', () => {
+  const release = () => app.get(JobReleaseService);
+  const check = (id: string) => inT((ctx) => release().readyCheck(ctx, id));
+  const switchOn = () => inT(async (ctx) => {
+    await app.get(SettingsService).set(ctx, MANUFACTURING.enabled, true, { plantId: t.ahd });
+    await app.get(SettingsService).set(ctx, MANUFACTURING.startDate, localToday('Asia/Kolkata'), { plantId: t.ahd });
+  });
+  /** A plant ready to run jobs, several presses: a cutter, a pack bench, and a routing that names no press (the Job Sheet does) */
+  const routed = async (admin = 'admin') => {
+    const actor = await who(admin);
+    await owner.query(`update machines set operation_kinds = '{printing}', max_colours = 6, speed_per_hour = 8000, make_ready_minutes = 30, make_ready_waste_sheets = 20, running_waste_pct = 1 where id = $1`, [t.machine]);
+    await inT(async (ctx) => {
+      const machines = app.get(MachinesService);
+      const bench = await machines.create(ctx, { name: 'Packing bench', machineType: 'Packing', operationKinds: ['packing'] } as never);
+      const cutter = await machines.create(ctx, { name: 'Cutter', machineType: 'Cutting', operationKinds: ['sheeting'] } as never);
+      const [{ category_id: categoryId }] = (await owner.query('select category_id from products where id = $1', [t.product])).rows;
+      await app.get(RoutingsService).create(ctx, actor, { categoryId, plantId: t.ahd, steps: [
+        { operation: 'sheeting', workCentreId: cutter.id }, { operation: 'printing' }, { operation: 'packing', workCentreId: bench.id, required: true },
+      ] } as never);
+    });
+  };
+  /** A card on the manufacturing flow whose MR is approved */
+  const jobReady = async () => {
+    await switchOn();
+    await routed();
+    const o = await order();
+    const { card, sheet } = await cardFor(o);
+    const { mr } = await raiseMr(card.id);
+    return { o, card, sheet, mr };
+  };
+  const stock = (itemId: string, quantity: number) => inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [
+    { movementType: 'opening', itemId, storageLocationId: t.store, quantity, rate: 1 },
+  ] }));
+  /** Its printing plate made */
+  const plateDone = async (sheetId: string) => {
+    const made = await inT((ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: sheetId, kind: 'printing_plate' }));
+    await setStatus(made.steps[0].id, 'done');
+  };
+  /** Everything a release asks: plate made, stock in, MR approved */
+  const clear = async (job: Awaited<ReturnType<typeof jobReady>>, { inks = true } = {}) => {
+    await plateDone(job.sheet.id);
+    await stock(t.paper, 5000);
+    if (inks) for (const k of ['c', 'm', 'y', 'k', 'pantone'] as const) await stock(t.inks[k], 10);
+    await approveAll(job.mr.id);
+  };
+
+  test('a classic card is not released; a manufacturing card lists what stands in the way, and is refused until it is clear', async () => {
+    const classic = (await cardFor(await order())).card;
+    expect(await refusal(check(classic.id))).toMatch(/follows the classic flow/);
+    const { card } = await jobReady();
+    const first = await check(card.id);
+    expect(first.operations.map((o) => o.operation)).toEqual(['sheeting', 'printing', 'packing']);
+    const stateOf = (key: string) => first.items.find((i) => i.key === key)?.state;
+    expect(stateOf('artworks')).toBe('ok');
+    expect(stateOf('mr')).toBe('block');
+    expect(stateOf('paper')).toBe('block');
+    expect(first.items.find((i) => i.key === 'tool:Printing Plate')).toMatchObject({ state: 'block', detail: 'Not made yet' });
+    expect(await refusal(inT((ctx) => release().release(ctx, card.id)))).toMatch(new RegExp(`^${card.number} can't be released\\. `));
+    expect((await inT((ctx) => cards().get(ctx, card.id))).status).toBe('open');
+  });
+
+  test('released: the steps made from its routing and frozen as the baseline, the check kept; a later change of the machine leaves them', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await clear(job);
+    const ready = await check(job.card.id);
+    expect(ready.blocks).toEqual([]);
+    // 2,600 sheets less 126 allowed waste, 4 UPS: the steps give 9,896 of the 10,000 pieces
+    expect(ready.warnings).toEqual([expect.stringMatching(/^Enough sheets for the order: SOB-[^ ]+: the steps give 9,896 of 10,000 pieces\./)]);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id)))).toMatch(/^Why release it as it stands\? Enough sheets for the order/);
+    const done = await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+    expect(done.card.status).toBe('released');
+    expect(done.operations.map((o) => [o.baselineSeq, o.liveSeq, o.operation, o.label, o.status])).toEqual([[1, 1, 'sheeting', 'Sheeting', 'planned'], [2, 2, 'printing', 'Printing', 'planned'], [3, 3, 'packing', 'Packing', 'planned']]);
+    const printing = done.operations[1];
+    expect([printing.machineName, printing.side, printing.colours, printing.outside]).toEqual(['Heidelberg CD 102', 'front', 5, false]);
+    expect(printing.plannedIn).toBeGreaterThan(printing.plannedOut);
+    const [row] = (await owner.query('select checks, warning_reason, released_by from job_card_releases where card_id = $1', [job.card.id])).rows;
+    expect(row.checks.find((i: { key: string }) => i.key === 'mr').state).toBe('ok');
+    expect(row.released_by).toBe(t.users.admin.id);
+
+    // Frozen: the machine's waste changes, the released step does not
+    await owner.query('update machines set running_waste_pct = 9 where id = $1', [t.machine]);
+    expect((await inT((ctx) => release().operationsOf(ctx, job.card.id)))[1].allowance).toBe(printing.allowance);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id)))).toMatch(/is released: only an open Job Card is released/);
+  });
+
+  test('inks short warn: a reason is asked and kept; a plant may refuse instead; short paper always refuses', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await clear(job, { inks: false });
+    const first = await check(job.card.id);
+    expect(first.blocks).toEqual([]);
+    expect(first.warnings[0]).toMatch(/^Inks and other materials: Short: /);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id)))).toMatch(/^Why release it as it stands\? Inks and other materials/);
+
+    await inT((ctx) => app.get(SettingsService).set(ctx, MANUFACTURING.inkShort, 'block', { plantId: t.ahd }));
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow' })))).toMatch(/can't be released\. Inks and other materials/);
+    await inT((ctx) => app.get(SettingsService).set(ctx, MANUFACTURING.inkShort, 'warn', { plantId: t.ahd }));
+
+    const done = await inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow' }));
+    expect(done.warnings).toHaveLength(2);
+    expect((await owner.query('select warning_reason from job_card_releases where card_id = $1', [job.card.id])).rows[0].warning_reason).toBe('ink arrives tomorrow');
+  });
+
+  test('unreleased with a reason while nothing is issued: the steps go, the history stays, and it can be released again', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await clear(job);
+    await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+    expect(await refusal(inT((ctx) => release().unrelease(ctx, job.card.id)))).toBeTruthy();
+    expect((await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'plate was wrong' }))).status).toBe('open');
+    expect(await inT((ctx) => release().operationsOf(ctx, job.card.id))).toEqual([]);
+    const [gone] = (await owner.query('select unrelease_reason, unreleased_at from job_card_releases where card_id = $1', [job.card.id])).rows;
+    expect(gone.unrelease_reason).toBe('plate was wrong');
+    expect(gone.unreleased_at).not.toBeNull();
+
+    await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+    expect((await owner.query('select count(*)::int as n from job_card_releases where card_id = $1', [job.card.id])).rows[0].n).toBe(2);
+    expect(await inT((ctx) => release().operationsOf(ctx, job.card.id))).toHaveLength(3);
+  });
+
+  test('the press comes from the Job Sheet: none chosen, or one that does not print, is said and refused', async () => {
+    await switchOn();
+    await routed();
+    const o = await order();
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }], { machineName: null });
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    expect((await check(card.id)).blocks).toContain('Job steps: Printing (front): no machine (choose it on the Job Sheet)');
+
+    await owner.query(`update machines set operation_kinds = '{coating}' where id = $1`, [t.machine]);
+    const b = await order({ productId: t.product2 });
+    const other = await cardFor(b);
+    expect((await check(other.card.id)).blocks).toContain('Job steps: Printing (front): Heidelberg CD 102 does not run it (add it to the machine\'s operations)');
+  });
+
+  test('a job with no routing, or a step with no machine, stays open and says which', async () => {
+    await switchOn();
+    const { card } = await cardFor(await order());
+    const first = await check(card.id);
+    expect(first.blocks.join()).toMatch(/has no active routing at this plant/);
+  });
+
+  test('on the screens: the check for a Job Card reader, release and unrelease for who may change it', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await clear(job);
+    const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
+    expect((await http().get(`${url}/ready-check`).set(as('store'))).status).toBe(403);
+    expect((await http().post(`${url}/release`).set(as('store')).send({})).status).toBe(403);
+    const ready = await http().get(`${url}/ready-check`).set(as('planner'));
+    expect([ready.status, ready.body.data.blocks]).toEqual([200, []]);
+    expect(ready.body.data.operations.map((o: { label: string }) => o.label)).toEqual(['Sheeting', 'Printing', 'Packing']);
+    expect(ready.body.data.operations[1].machineName).toBe('Heidelberg CD 102');
+    const done = await http().post(`${url}/release`).set(as('planner')).send({ reason: 'the client takes what comes' });
+    expect([done.status, done.body.data.map((o: { machineName: string }) => o.machineName)]).toEqual([200, ['Cutter', 'Heidelberg CD 102', 'Packing bench']]);
+    expect((await http().get(`${url}/operations`).set(as('planner'))).body.data).toHaveLength(3);
+    expect((await http().post(`${url}/unrelease`).set(as('planner')).send({ reason: 'moved to next week' })).status).toBe(200);
+    expect((await http().get(`${url}/ready-check`).set(as('planner'))).body.data.status).toBe('open');
+  });
+});
+

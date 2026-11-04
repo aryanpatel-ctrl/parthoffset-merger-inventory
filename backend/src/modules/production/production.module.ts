@@ -17,7 +17,7 @@ import { InkReaderService } from './ink-reader.service';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
-import { MANUFACTURING_SETTINGS, ManufacturingSettingsService } from './manufacturing-settings';
+import { MANUFACTURING_SETTINGS, ManufacturingSettingsService } from './manufacturing-settings.service';
 import { JobCardController, JobSheetController } from './production.controller';
 import { INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
