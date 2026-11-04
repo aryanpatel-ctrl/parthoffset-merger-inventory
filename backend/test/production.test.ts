@@ -32,6 +32,7 @@ import { kgOfGrams } from '../src/modules/production/domain/ink-rules';
 import { InkCalculatorService } from '../src/modules/production/ink-calculator.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
+import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { localToday } from '../src/common/local-dates';
@@ -1284,6 +1285,19 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(await refusal(inT((ctx) => cards().update(ctx, job.card.id, { wastage: 500 })))).toMatch(/unrelease it first/);
       expect(await refusal(inT((ctx) => sheets().reopen(ctx, job.sheet.id, 'change the plan')))).toMatch(/Can't reopen/);
       expect(await refusal(raiseMr(job.card.id))).toMatch(/an MR is raised only on an open Job Card/);
+    });
+
+    test('after release: its artwork can\'t be cancelled; a plate remade leaves the job released, its steps as they were', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await released(job);
+      const steps = await stepsOf(job.card.id);
+      expect(await refusal(inT((ctx) => app.get(ArtworkService).cancel(ctx, job.o.aw, 'design changed')))).toBeTruthy();
+      expect((await owner.query('select status from documents where id = $1', [job.o.aw])).rows[0].status).toBe('approved');
+      const [plate] = (await owner.query(`select id from process_steps where sheet_id = $1 and kind = 'printing_plate'`, [job.sheet.id])).rows;
+      await inT((ctx) => app.get(ProcessStepsService).makeNew(ctx, plate.id, 'plate damaged on the press')).catch(() => null);
+      expect(await statusOf(job.card.id)).toBe('released');
+      expect(await stepsOf(job.card.id)).toEqual(steps);
     });
 
     test('rights go by plant: a Vapi planner can\'t see or release an Ahmedabad job; each step is in the job\'s history', async () => {
