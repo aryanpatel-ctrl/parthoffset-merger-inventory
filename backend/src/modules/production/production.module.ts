@@ -14,6 +14,7 @@ import { DEFAULT_INK_RATES } from './domain/ink-rules';
 import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { InkReaderService } from './ink-reader.service';
+import { JobCardHooks } from './job-card-hooks';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
@@ -29,8 +30,8 @@ import { INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-ty
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService, InkReaderService, InkCalculatorService],
-  exports: [JobSheetService, JobCardService, JobSheetHooks, ManufacturingSettingsService, InkCalculatorService],
+  providers: [JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkReaderService, InkCalculatorService],
+  exports: [JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkCalculatorService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
@@ -109,6 +110,7 @@ export class ProductionModule implements OnModuleInit {
     this.orderFlow.onSobChanged((ctx, e) => this.cards.followSob(ctx, e));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
+    this.mrHooks.onChanging(JC, (ctx, e) => this.cards.mrChanging(ctx, e));
     this.mrHooks.onDescribe(JC, (ctx, ids) => this.cards.describeForMrs(ctx, ids));
   }
 }

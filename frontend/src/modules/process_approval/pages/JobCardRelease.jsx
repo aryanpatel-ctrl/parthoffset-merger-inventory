@@ -47,7 +47,8 @@ export default function JobCardRelease({ jobCardId, onChanged }) {
     }
   };
 
-  if (!check) return null;
+  // A cancelled card has nothing to release, and a revoked one comes back open
+  if (!check || check.status === "cancelled") return null;
   const released = AFTER_RELEASE.includes(check.status);
   const rows = released ? steps : check.operations ?? [];
   const canRelease = check.status === "open" && !check.blocks?.length;

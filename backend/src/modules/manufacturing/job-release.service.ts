@@ -129,6 +129,7 @@ export class JobReleaseService {
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only an open Job Card is released`, 409);
     const check = await this.readyCheck(ctx, id);
     if (check.blocks.length) throw new DomainError(`${card.number} can't be released. ${check.blocks.join('. ')}`, 409);
+    if (!check.operations.length) throw new DomainError(`${card.number} has no steps to run: check its routing`, 409);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (check.warnings.length && reason.length < MIN_REASON) throw new DomainError(`Why release it as it stands? ${check.warnings.join('. ')}`, 422);
     // A card cancelled and revoked comes back open: its old steps go
@@ -142,6 +143,29 @@ export class JobReleaseService {
     })));
     await this.docs.transition(ctx, { id, action: 'release', ...(reason ? { reason } : {}) });
     return { card: await this.cards.get(ctx, id), operations: await this.operationsOf(ctx, id), warnings: check.warnings };
+  }
+
+  /** Cancelled while released (production's hook): its steps go, its release ends with the card's reason */
+  async cardCancelled(ctx: Ctx, cardId: string, reason: string) {
+    await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, cardId));
+    await ctx.tx.update(jobCardReleases).set({ unreleasedBy: ctx.userId, unreleasedAt: new Date(), unreleaseReason: reason }).where(and(eq(jobCardReleases.cardId, cardId), isNull(jobCardReleases.unreleasedAt)));
+  }
+
+  /**
+   * Its sheets changed while released (production's hook, E1): every step's planned quantities follow by what was added
+   * or taken off. The allowance stays the one frozen at release; a cut into pieces and the pieces' steps follow by their UPS
+   */
+  async cardResized(ctx: Ctx, cardId: string, extraSheets: number, extraPaper: number) {
+    const card = await this.cards.get(ctx, cardId);
+    const steps = await ctx.tx.select().from(jobCardOperations).where(eq(jobCardOperations.cardId, cardId));
+    const sheets = steps.some((o) => o.operation === 'sheeting') ? extraPaper * card.paperCut : extraSheets;
+    const upsOf = (sobId: string | null) => card.rows.filter((r) => !sobId || r.sobId === sobId).reduce((t, r) => t + r.ups, 0);
+    for (const o of steps) {
+      const isSheeting = o.operation === 'sheeting';
+      const moreIn = isSheeting ? extraPaper : o.unitIn === 'Sheets' ? sheets : sheets * upsOf(o.sobId);
+      const moreOut = o.unitOut === 'Sheets' ? sheets : sheets * upsOf(o.sobId);
+      await ctx.tx.update(jobCardOperations).set({ plannedIn: String(Number(o.plannedIn) + moreIn), plannedOut: String(Number(o.plannedOut) + moreOut) }).where(eq(jobCardOperations.id, o.id));
+    }
   }
 
   /** Back to open, while nothing has been issued to it */

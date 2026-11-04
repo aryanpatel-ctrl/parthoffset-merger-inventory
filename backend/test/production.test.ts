@@ -1192,6 +1192,120 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     expect((await check(other.card.id)).blocks).toContain('Job steps: Printing (front): Heidelberg CD 102 does not run it (add it to the machine\'s operations)');
   });
 
+  describe('forward and back, one stage at a time', () => {
+    const released = async (job: Awaited<ReturnType<typeof jobReady>>) => { await clear(job); return inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' })); };
+    const stepsOf = async (id: string) => (await inT((ctx) => release().operationsOf(ctx, id))).map((o) => [o.operation, o.plannedIn, o.allowance, o.plannedOut]);
+    const statusOf = async (id: string) => (await inT((ctx) => cards().get(ctx, id))).status;
+
+    test('the ladder: release, unrelease, MR cancelled, card cancelled, revoked, a new MR, released again gives the same steps', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await released(job);
+      const firstSteps = await stepsOf(job.card.id);
+      // Going back past a stage is refused, in words
+      expect(await refusal(inT((ctx) => mrs().cancel(ctx, job.mr.id, 'wrong job entirely')))).toMatch(/can't be cancelled: .+ is released on it \(unrelease it first\)/);
+      const line = (await inT((ctx) => mrs().get(ctx, job.mr.id))).lines[0];
+      expect(await refusal(inT(async (ctx) => mrs().sendBack(ctx, await who('admin'), job.mr.id, { lineIds: [line.id], reason: 'needs another look' })))).toMatch(/can't be sent back: .+unrelease it first/);
+      expect(await refusal(inT(async (ctx) => mrs().changeDecisions(ctx, await who('admin'), job.mr.id, [{ lineId: line.id, decision: 'rejected' as never }])))).toMatch(/can't be changed: .+unrelease it first/);
+      expect(await refusal(inT((ctx) => mrs().close(ctx, job.mr.id, 'nothing more to buy')))).toMatch(/can't be closed: .+unrelease it first/);
+      expect((await inT((ctx) => mrs().get(ctx, job.mr.id))).status).toBe('approved');
+      expect(await refusal(inT((ctx) => cards().cancel(ctx, job.card.id, 'client cancelled')))).toBeTruthy();
+      expect(await statusOf(job.card.id)).toBe('released');
+      // One stage back at a time
+      await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
+      expect([await statusOf(job.card.id), await stepsOf(job.card.id)]).toEqual(['open', []]);
+      await inT((ctx) => mrs().cancel(ctx, job.mr.id, 'wrong job entirely'));
+      await inT((ctx) => cards().cancel(ctx, job.card.id, 'client cancelled'));
+      expect(await statusOf(job.card.id)).toBe('cancelled');
+      // And forward again
+      await inT((ctx) => cards().revoke(ctx, job.card.id, 'client came back'));
+      const again = await raiseMr(job.card.id);
+      await approveAll(again.mr.id);
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      expect(await stepsOf(job.card.id)).toEqual(firstSteps);
+      expect((await owner.query('select count(*)::int as n, count(unreleased_at)::int as ended from job_card_releases where card_id = $1', [job.card.id])).rows[0]).toEqual({ n: 2, ended: 1 });
+    });
+
+    test('cancelled while released: its steps go and its release ends with the reason', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await released(job);
+      // A card with no open MR may be cancelled from released
+      await owner.query(`update documents set status = 'fulfilled' where id = $1`, [job.mr.id]);
+      await inT((ctx) => cards().cancel(ctx, job.card.id, 'client cancelled the job'));
+      expect(await stepsOf(job.card.id)).toEqual([]);
+      const [row] = (await owner.query('select unrelease_reason, unreleased_at from job_card_releases where card_id = $1', [job.card.id])).rows;
+      expect(row.unrelease_reason).toBe('client cancelled the job');
+      expect(row.unreleased_at).not.toBeNull();
+    });
+
+    test('an order increase on a released job grows its steps, its frozen waste kept; undone, every figure comes back', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await released(job);
+      const before = await stepsOf(job.card.id);
+      expect(before.map((s) => s[0])).toEqual(['sheeting', 'printing', 'packing']);
+      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 12000, reason: 'client increased the order' }));
+      const grown = await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), job.card.id));
+      expect(grown.extraSheets).toBe(500);
+      const after = await stepsOf(job.card.id);
+      // 500 more sheets (paper cut 2: 250 paper sheets), the allowance as frozen
+      expect(after[0]).toEqual(['sheeting', Number(before[0][1]) + 250, before[0][2], Number(before[0][3]) + 500]);
+      expect(after[1]).toEqual(['printing', Number(before[1][1]) + 500, before[1][2], Number(before[1][3]) + 500]);
+      // 500 sheets × 4 UPS
+      expect(after[2]).toEqual(['packing', Number(before[2][1]) + 2000, before[2][2], Number(before[2][3]) + 2000]);
+      await inT((ctx) => mrs().cancel(ctx, (grown.mr as { id: string }).id, 'client changed their mind'));
+      expect(await stepsOf(job.card.id)).toEqual(before);
+    });
+
+    test('two clicks at once: one release, one refused; two unreleases: one', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      const go = () => inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      const both = await Promise.allSettled([go(), go()]);
+      expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect((await owner.query('select count(*)::int as n from job_card_releases where card_id = $1', [job.card.id])).rows[0].n).toBe(1);
+      expect(await stepsOf(job.card.id)).toHaveLength(3);
+      const back = () => inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
+      const twice = await Promise.allSettled([back(), back()]);
+      expect(twice.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(await statusOf(job.card.id)).toBe('open');
+    });
+
+    test('material issued: no unrelease until it is returned; a released job stays frozen', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await released(job);
+      const paperLine = (await inT((ctx) => mrs().get(ctx, job.mr.id))).lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string };
+      await owner.query('update mr_lines set issued_qty = 10 where id = $1', [paperLine.id]);
+      expect(await refusal(inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' })))).toMatch(/has material issued \(.+\): return it first/);
+      expect(await statusOf(job.card.id)).toBe('released');
+      expect(await refusal(inT((ctx) => cards().update(ctx, job.card.id, { wastage: 500 })))).toMatch(/unrelease it first/);
+      expect(await refusal(inT((ctx) => sheets().reopen(ctx, job.sheet.id, 'change the plan')))).toMatch(/Can't reopen/);
+      expect(await refusal(raiseMr(job.card.id))).toMatch(/an MR is raised only on an open Job Card/);
+    });
+
+    test('rights go by plant: a Vapi planner can\'t see or release an Ahmedabad job; each step is in the job\'s history', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      const vapi = await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'Vapi planner', $2) returning id`, [t.tenantId, ['jobcardgenerate_read', 'jobcardgenerate_update']]);
+      const hash = await bcrypt.hash('pw', 4);
+      const [{ id: vid }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'vapi', 'vapi', $2) returning id`, [t.tenantId, hash])).rows;
+      await db.inContext({ tenantId: t.tenantId }, (ctx) => app.get(AccessService).assignRole(ctx, { userId: vid, roleId: vapi.rows[0].id, plantId: t.vapi }));
+      const token = (await http().post('/admin/auth/login').send({ userName: 'vapi', password: 'pw', company: 'parth' })).body.accessToken;
+      const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
+      expect((await http().get(`${url}/ready-check`).set({ Authorization: `Bearer ${token}` })).status).toBeGreaterThanOrEqual(403);
+      expect((await http().post(`${url}/release`).set({ Authorization: `Bearer ${token}` }).send({ reason: 'not my plant' })).status).toBeGreaterThanOrEqual(403);
+      expect(await statusOf(job.card.id)).toBe('open');
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
+      const history = (await owner.query(`select reason from change_log where doc_id = $1 and action = 'transition' order by seq`, [job.card.id])).rows.map((r: { reason: string }) => r.reason);
+      expect(history.slice(-2)).toEqual(['the client takes what comes', 'going back']);
+    });
+  });
+
   test('a job with no routing, or a step with no machine, stays open and says which', async () => {
     await switchOn();
     const { card } = await cardFor(await order());

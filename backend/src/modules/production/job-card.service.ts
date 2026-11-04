@@ -31,6 +31,7 @@ import { SobService } from '../sales/sob.service';
 import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, inkLinesOf, paperSheetsOf, positionsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
 import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-rules';
 import { InkCalculatorService } from './ink-calculator.service';
+import { JobCardHooks } from './job-card-hooks';
 import { JobSheetService } from './job-sheet.service';
 import { ManufacturingSettingsService } from './manufacturing-settings.service';
 import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
@@ -90,6 +91,7 @@ export class JobCardService {
     private readonly reservations: ReservationService,
     private readonly manufacturing: ManufacturingSettingsService,
     private readonly ink: InkCalculatorService,
+    private readonly hooks: JobCardHooks,
   ) {}
 
   /** A Job Card from a complete Job Sheet (all its artworks approved, no other open or complete card on it) */
@@ -245,6 +247,7 @@ export class JobCardService {
     if (BEFORE_PRODUCTION.includes(card.status)) await this.assertNotDispatched(ctx, card.number, orderIds);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await this.hooks.cancelled(ctx, { cardId: id, reason: reason.trim() });
     return this.get(ctx, id);
   }
 
@@ -537,6 +540,7 @@ export class JobCardService {
         .filter((c) => c.from !== c.to),
       reason: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity}`,
     });
+    if (card.status === 'released') await this.hooks.resized(ctx, { cardId: id, extraSheets: inc.extraSheets, extraPaper: inc.extraPaper });
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
     const extraInk = inc.extraSheets > 0 ? (await this.readInk(ctx, card, inc.extraSheets, true))?.plan.lines ?? [] : [];
     let mr = null;
@@ -576,7 +580,15 @@ export class JobCardService {
   }
 
   /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */
+  /** Back one stage at a time: a job on the floor keeps the main MR its release checked (inventory's hook) */
+  async mrChanging(ctx: Ctx, e: { mrNumber: string; mrType: string; jobDocId: string; action: string }) {
+    if (e.mrType !== 'job') return;
+    const held = await this.locked(ctx, e.jobDocId);
+    if (['released', 'in_production', 'produced'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be ${e.action}: ${held.number} is ${words(held.status)} on it (unrelease it first)`, 409);
+  }
+
   async mrCancelled(ctx: Ctx, e: MrJobCancelled) {
+    await this.mrChanging(ctx, { ...e, action: 'cancelled' });
     const [inc] = await ctx.tx.select().from(jobCardIncreases).where(and(eq(jobCardIncreases.mrId, e.mrId), isNull(jobCardIncreases.undoneAt))).limit(1);
     if (!inc) return;
     const card = await this.locked(ctx, inc.cardId);
@@ -587,6 +599,7 @@ export class JobCardService {
     await ctx.tx.update(jobCards).set({ sheetQuantity: inc.before.sheetQuantity, paperSheets: inc.before.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, card.id));
     await this.saveRowFigures(ctx, card.id, inc.before.rows);
     await ctx.tx.update(jobCardIncreases).set({ undoneAt: new Date(), undoReason: e.reason }).where(eq(jobCardIncreases.id, inc.id));
+    if (card.status === 'released') await this.hooks.resized(ctx, { cardId: card.id, extraSheets: inc.before.sheetQuantity - card.sheetQuantity, extraPaper: inc.before.paperSheets - card.paperSheets });
     await this.audit.record(ctx, {
       docType: JC, docId: card.id, action: 'update',
       changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.before.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.before.paperSheets }],

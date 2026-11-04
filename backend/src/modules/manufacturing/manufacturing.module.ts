@@ -1,6 +1,7 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { MastersModule } from '../masters/masters.module';
 import { ProcessStepsModule } from '../process-steps/process-steps.module';
+import { JobCardHooks } from '../production/job-card-hooks';
 import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
 import { JobReleaseService } from './job-release.service';
@@ -16,4 +17,11 @@ import { JobReleaseController } from './manufacturing.controller';
   providers: [JobReleaseService],
   exports: [JobReleaseService],
 })
-export class ManufacturingModule {}
+export class ManufacturingModule implements OnModuleInit {
+  constructor(private readonly hooks: JobCardHooks, private readonly release: JobReleaseService) {}
+
+  onModuleInit(): void {
+    this.hooks.onCancelled((ctx, e) => this.release.cardCancelled(ctx, e.cardId, e.reason));
+    this.hooks.onResized((ctx, e) => this.release.cardResized(ctx, e.cardId, e.extraSheets, e.extraPaper));
+  }
+}

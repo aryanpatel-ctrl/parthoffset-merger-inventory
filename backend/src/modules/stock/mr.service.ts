@@ -84,6 +84,13 @@ export class MrService {
     private readonly projected: ProjectedStockService,
   ) {}
 
+  /** The module owning the MR's job document may refuse an approved MR being taken apart (a job on the floor keeps it) */
+  private async jobAllows(ctx: Ctx, mr: { number: string | null; mrType: string; jobDocId: string | null }, action: string) {
+    if (!mr.jobDocId) return;
+    const job = await this.docs.get(ctx, mr.jobDocId);
+    await this.jobHooks.changing(ctx, job.docType, { mrNumber: mr.number as string, mrType: mr.mrType as MrType, jobDocId: mr.jobDocId, action });
+  }
+
   /** The module owning the MR's job document checks the MR (an open Job Card, its paper limit …) */
   private async checkJob(ctx: Ctx, e: { stage: 'create' | 'update' | 'submit'; mrId: string | null; mrType: MrType; plantId: string; jobDocId: string | null; lines: { itemId: string; quantity: number }[]; purposeCategory?: string | null }) {
     if (!e.jobDocId) return;
@@ -425,6 +432,7 @@ export class MrService {
     const why = String(input.reason ?? '').trim();
     if (why.length < 5) throw new DomainError('Give the reason for sending it back (at least 5 characters).', 422);
     const { mr, lines } = await this.backStep(ctx, mrId, input.lineIds, 'Cancel that first, then send it back.');
+    await this.jobAllows(ctx, mr, 'sent back');
     const org = { companyId: mr.companyId, plantId: mr.plantId };
     if (!can(actor, 'rfq_create', org) && !can(actor, 'rfq_send', org)) assertCan(actor, 'rfq_create', org, `send ${mr.number} back to Review`);
     for (const l of lines) {
@@ -508,6 +516,7 @@ export class MrService {
   async changeDecisions(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[]) {
     await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
     const mr = await this.get(ctx, mrId);
+    await this.jobAllows(ctx, mr, 'changed');
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: decisions are changed on an approved, open MR.`, 422);
     const ids = (decisions || []).map((d) => d.lineId);
     const locks = await this.decisionLocks(ctx, mr);
@@ -699,6 +708,7 @@ export class MrService {
   }
 
   async close(ctx: Ctx, mrId: string, reason: string) {
+    await this.jobAllows(ctx, await this.get(ctx, mrId), 'closed');
     await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
     return this.get(ctx, mrId);
   }
