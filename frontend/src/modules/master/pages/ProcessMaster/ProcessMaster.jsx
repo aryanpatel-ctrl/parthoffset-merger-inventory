@@ -51,7 +51,7 @@ function ProcessRow({ row, options, canEdit, onSaved }) {
       <Td fontWeight="medium" whiteSpace="nowrap">{row.label}</Td>
       <Td minW="240px">
         <CustomMultiSelect
-          placeholder="By hand (no machine)"
+          placeholder="No machine"
           value={form.machineIds}
           options={options.machines.map((m) => ({ value: m._id || m.id, label: m.name }))}
           isReadOnly={!canEdit}
