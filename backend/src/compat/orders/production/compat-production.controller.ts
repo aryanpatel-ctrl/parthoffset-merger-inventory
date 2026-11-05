@@ -469,6 +469,18 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('JobCardGenerate created successfully', mongoIds(doc));
   }
 
+  /** How many Job Cards stand at each status, for the lists' status filter; a category narrows them */
+  @Get('status-counts')
+  @RequirePermission(`${CARD}_read`)
+  async statusCounts(@Auth() who: Principal, @Query() query: Body) {
+    const counts = await readAs(this.db, who, async (ctx) => {
+      const ask: Body = {};
+      if (!blank(query.category)) ask.categoryId = await platformId(ctx.tx, categories, query.category, 'Category not found');
+      return this.cards.counts(ctx, ask, scopeOfAny(who, [`${CARD}_read`]));
+    });
+    return oldOk('Job Card counts', counts);
+  }
+
   /** Whether it may go to the floor, and the steps it would run */
   @Get(':id/ready-check')
   @RequirePermission(`${CARD}_read`)

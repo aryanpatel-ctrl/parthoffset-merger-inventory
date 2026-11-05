@@ -61,16 +61,6 @@ const SearchBar = ({
                 <option value="Refund Completed">Refund Completed</option>
                 <option value="all">All</option>
               </>
-            ) : statusItems === "jobCard" ? (
-              <>
-                <option value="all">All</option>
-                <option value="open">Open</option>
-                <option value="released">Released</option>
-                <option value="in_production">In production</option>
-                <option value="produced">Produced</option>
-                <option value="complete">Complete</option>
-                <option value="2">Deleted</option>
-              </>
             ) : (
               <>
                 <option value="1">Active</option>

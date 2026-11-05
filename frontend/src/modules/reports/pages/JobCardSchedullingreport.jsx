@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { Helmet } from "react-helmet";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
+import JobStatusFilter, { useJobStatus } from "../../process_approval/components/JobStatusFilter";
 import { wrapColumnsForReport } from "../reportHelpers";
 import {
   Box,
@@ -34,18 +35,8 @@ export default function JobCardSchedullingreport() {
   const today = getToday();
 
   const [errors, setErrors] = useState({});
-  const [statusTab, setStatusTab] = useState("pending");
-
-  const preFilters = {};
-  if (statusTab === "deleted") {
-    preFilters.status = 2;
-  } else if (statusTab === "pending") {
-    preFilters.status = 1;
-    preFilters.jobCardStatus = { $nin: ["complete"] };
-  } else if (statusTab === "completed") {
-    preFilters.status = 1;
-    preFilters.jobCardStatus = "complete";
-  }
+  const statusFilter = useJobStatus();
+  const preFilters = statusFilter.preFilters;
 
   useEffect(() => {
     if (fromDate || toDate || query) {
@@ -117,7 +108,8 @@ export default function JobCardSchedullingreport() {
       const queryParams = new URLSearchParams();
       if (fromDate) queryParams.append("fromDate", fromDate);
       if (toDate) queryParams.append("toDate", toDate);
-      if (statusTab) queryParams.append("status", statusTab);
+      // The file holds what the list shows: All leaves cancelled cards out, as the list does
+      queryParams.append("status", statusFilter.tab === "all" ? "open,released,in_production,produced,complete" : statusFilter.tab);
 
       const token = localStorage.getItem("admin_accessToken");
       if (!token) {
@@ -317,60 +309,9 @@ export default function JobCardSchedullingreport() {
       {/* Listing Layout */}
       <Box flex="1" minH="0">
         <ListingLayout
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        status={statusFilter.listStatus}
         preFilters={preFilters}
-        extraButtons={
-          <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B">
-            <Button
-              size="xs"
-              variant="ghost"
-              borderRadius="sm"
-              bg={statusTab === "pending" ? "white" : "transparent"}
-              color={statusTab === "pending" ? "#FFA800" : "gray.600"}
-              boxShadow={statusTab === "pending" ? "xs" : "none"}
-              onClick={() => setStatusTab("pending")}
-              _hover={{ bg: statusTab === "pending" ? "white" : "gray.100" }}
-              fontWeight="700"
-              px={2.5}
-              h="22px"
-              fontSize="11px"
-            >
-              Pending
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              borderRadius="sm"
-              bg={statusTab === "completed" ? "white" : "transparent"}
-              color={statusTab === "completed" ? "#1BC5BD" : "gray.600"}
-              boxShadow={statusTab === "completed" ? "xs" : "none"}
-              onClick={() => setStatusTab("completed")}
-              _hover={{ bg: statusTab === "completed" ? "white" : "gray.100" }}
-              fontWeight="700"
-              px={2.5}
-              h="22px"
-              fontSize="11px"
-            >
-              Completed
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              borderRadius="sm"
-              bg={statusTab === "deleted" ? "white" : "transparent"}
-              color={statusTab === "deleted" ? "#E53E3E" : "gray.600"}
-              boxShadow={statusTab === "deleted" ? "xs" : "none"}
-              onClick={() => setStatusTab("deleted")}
-              _hover={{ bg: statusTab === "deleted" ? "white" : "gray.100" }}
-              fontWeight="700"
-              px={2.5}
-              h="22px"
-              fontSize="11px"
-            >
-              Deleted
-            </Button>
-          </HStack>
-        }
+        extraButtons={<JobStatusFilter filter={statusFilter} />}
         columns={wrapColumnsForReport([
           { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
           { name: "Created Date", value: "createdAt", render: (row) => formatDate(row.createdAt) },
@@ -403,16 +344,14 @@ export default function JobCardSchedullingreport() {
           },
           { name: "GSM", value: "gsm" },
           {
-            name: "Status",
+            name: "Job Card Status",
             value: "jobCardStatus",
             render: (row) => {
-              const statusVal = String(row.jobCardStatus || "open").toLowerCase().replace(/_/g, " ");
-              let color = "#FFA800";
-              if (statusVal === "complete") color = "#1BC5BD";
-              return <span style={{ color, fontSize: "12px", fontWeight: 500 }}>{statusVal.charAt(0).toUpperCase() + statusVal.slice(1)}</span>;
+              const s = String(row.jobCardStatus || "open").toLowerCase();
+              const color = s === "complete" ? "#1BC5BD" : s === "cancelled" ? "#F64E60" : "#FFA800";
+              return <span style={{ color, fontSize: "12px", fontWeight: 500, textTransform: "capitalize" }}>{s.replace(/_/g, " ")}</span>;
             }
           },
-          { name: "Status", value: "status" },
         ])}
         url={`${serverUrl}/job-card-generate?join=jobCardNo,category,paperType`}
         actionsShow={false}

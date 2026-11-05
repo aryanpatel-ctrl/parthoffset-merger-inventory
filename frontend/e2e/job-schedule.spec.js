@@ -397,3 +397,31 @@ test("an order shows its delivery date: its date plus its ETC", async ({ page, s
   const words = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" }).format(due);
   await expect(page.getByTestId("order-delivery-date")).toHaveText(`Delivery date ${words}`, { timeout: 30000 });
 });
+
+test("the Job Card list and report: one status filter, the flow's statuses with their counts; refresh and Back keep it", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await seed.seedJobCard();
+  await release(page, job.id);
+
+  for (const path of ["/admin/job-card-generate", "/admin/jobcardschedullingreport"]) {
+    await page.goto(path);
+    const filter = page.getByTestId("job-status-filter");
+    await expect(filter).toContainText("Open 1", { timeout: 30000 });
+    await expect(filter).toContainText("Released 1");
+    await expect(page.getByRole("button", { name: "Pending", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("option", { name: "Stock Shortfall" })).toHaveCount(0);
+    const rows = page.locator("tbody tr");
+    await expect(rows).toHaveCount(2);
+    await page.getByTestId("job-status-released").click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(job.jobCardNo);
+    await expect(rows.first()).toContainText(/released/i);
+    await page.getByTestId("job-status-produced").click();
+    await expect(page.getByText("Showing 1 to", { exact: false })).toHaveCount(0);
+    await page.getByTestId("job-status-released").click();
+    await page.reload();
+    await expect(page.getByTestId("job-status-released")).toHaveAttribute("aria-pressed", "true", { timeout: 30000 });
+    await expect(rows).toHaveCount(1);
+  }
+});
+

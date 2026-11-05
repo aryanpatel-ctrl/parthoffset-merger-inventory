@@ -17,11 +17,13 @@ export default function JobCardFloorLine({ jobCardId }) {
   }, [jobCardId]);
 
   if (!check || check.status === "cancelled") return null;
-  const { label, color } = stageOf(check.status, check.status === "open" ? { ready: !check.blocks?.length } : null);
+  // The flow's own status; an open job also says where it stands on the way to release
+  const waiting = check.status === "open" ? stageOf("open", { ready: !check.blocks?.length }).label : null;
   return (
     <Flex w="100%" align="center" gap={2} my={3} data-testid="job-card-floor-line">
-      <Text fontSize="sm" color="fg.subtle">Manufacturing</Text>
-      <StatusIndicator indicator={{ label, color }} />
+      <Text fontSize="sm" color="fg.subtle">Status</Text>
+      <StatusIndicator indicator={stageOf(check.status)} />
+      {waiting && <Text fontSize="sm" color="fg.subtle">{waiting}</Text>}
       <Link as={RouterLink} to={jobPath(jobCardId)} fontSize="sm" textDecoration="underline">Open in Manufacturing</Link>
     </Flex>
   );

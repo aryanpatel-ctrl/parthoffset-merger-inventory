@@ -225,9 +225,9 @@ export default function PendingListing() {
           name: "Job Card Status",
           value: "jobCardStatus",
           render: (row) => {
-            const s = (row.jobCardStatus || "pending").toLowerCase();
-            const color = s === "pending" ? "#FFA800" : (s === "complete" ? "#1BC5BD" : "#6c757d");
-            return <span style={{ color, fontSize: "11px", fontWeight: "bold" }}>{row.jobCardStatus || "pending"}</span>;
+            const s = (row.jobCardStatus || "open").toLowerCase();
+            const color = s === "complete" ? "#1BC5BD" : "#FFA800";
+            return <span style={{ color, fontSize: "11px", fontWeight: "bold", textTransform: "capitalize" }}>{s.replace(/_/g, " ")}</span>;
           }
         }
       ]

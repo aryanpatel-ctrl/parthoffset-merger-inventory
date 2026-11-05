@@ -12,6 +12,7 @@ import JobCardDetailsPopup from "../components/JobCardDetailsPopup";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 import JobCardForm from "./JobCardGenerateForm";
+import JobStatusFilter, { useJobStatus } from "../components/JobStatusFilter";
 
 // The Job Card's status: the flow sets it, nobody picks it
 const STATUS_CONFIG = {
@@ -110,20 +111,9 @@ export default function JobCardGenerate() {
   const [categories, setCategories] = useState([]);
   const [, setPaperTypes] = useState([]);
   const [categoryId, setCategoryId] = useState("");
-  const [statusTab, setStatusTab] = useState("pending");
-
-  const preFilters = {};
+  const statusFilter = useJobStatus(categoryId);
+  const preFilters = { ...statusFilter.preFilters };
   if (categoryId) preFilters.category = categoryId;
-
-  if (statusTab === "deleted") {
-    preFilters.status = 2;
-  } else if (statusTab === "pending") {
-    preFilters.status = 1;
-    preFilters.jobCardStatus = { $nin: ["complete", "completed", "done", "Done", "Complete", "Completed"] };
-  } else if (statusTab === "completed") {
-    preFilters.status = 1;
-    preFilters.jobCardStatus = { $in: ["complete", "completed", "done", "Done", "Complete", "Completed"] };
-  }
 
   useEffect(() => {
     const fetchFiltersData = async () => {
@@ -323,7 +313,7 @@ export default function JobCardGenerate() {
         filters={filters}
         setFilters={setFilters}
         preFilters={preFilters}
-        status={statusTab === "deleted" ? "deleted" : "all"}
+        status={statusFilter.listStatus}
         extraButtonsLeft={
           <Select 
             size="xs" 
@@ -341,42 +331,7 @@ export default function JobCardGenerate() {
             {categories.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
           </Select>
         }
-        extraButtons={
-          <HStack spacing={0} bg="gray.50" p="2px" borderRadius="md" border="1px solid" borderColor="#4C585B">
-            <Button
-              size="xs"
-              variant="ghost"
-              borderRadius="sm"
-              bg={statusTab === "pending" ? "white" : "transparent"}
-              color={statusTab === "pending" ? "#FFA800" : "gray.600"}
-              boxShadow={statusTab === "pending" ? "xs" : "none"}
-              onClick={() => setStatusTab("pending")}
-              _hover={{ bg: statusTab === "pending" ? "white" : "gray.100" }}
-              fontWeight="700"
-              px={2.5}
-              h="22px"
-              fontSize="11px"
-            >
-              Pending
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              borderRadius="sm"
-              bg={statusTab === "completed" ? "white" : "transparent"}
-              color={statusTab === "completed" ? "#1BC5BD" : "gray.600"}
-              boxShadow={statusTab === "completed" ? "xs" : "none"}
-              onClick={() => setStatusTab("completed")}
-              _hover={{ bg: statusTab === "completed" ? "white" : "gray.100" }}
-              fontWeight="700"
-              px={2.5}
-              h="22px"
-              fontSize="11px"
-            >
-              Completed
-            </Button>
-          </HStack>
-        }
+        extraButtons={<JobStatusFilter filter={statusFilter} />}
         createPermission={false}
         updatePermission={permission?.includes("jobcardgenerate_update")}
         deletePermission={permission?.includes("jobcardgenerate_delete")}
@@ -387,8 +342,6 @@ export default function JobCardGenerate() {
         }
         disableDeleteCondition={() => false}
         moduleName="jobCardGenerate"
-        showStatus={true}
-        statusItems="jobCard"
         renderExtraActions={(row) =>
           isSuperAdmin ? (
             <Tooltip

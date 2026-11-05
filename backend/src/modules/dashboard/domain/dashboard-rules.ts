@@ -9,14 +9,14 @@ export const CHART_DAYS = 30;
 
 /**
  * The order flow's stages: pending (the current app's "not complete") and total (not cancelled). An ArtWork is
- * pending until approved, a Job Card while open
+ * pending until approved, a Job Card until it is complete
  */
 export const PIPELINE = [
   { key: 'orderReceived', docType: 'OR', right: 'orderreceivedreport_read', pending: ['pending'] },
   { key: 'salesOrderBooking', docType: 'SOB', right: 'salesOrderBooking_read', pending: ['pending'] },
   { key: 'artwork', docType: 'AW', right: 'artWork_read', pending: ['pending', 'approval_pending', 'correction_required', 'rejected'] },
   { key: 'jobsheet', docType: 'JS', right: 'jobSheetPreparation_read', pending: ['pending'] },
-  { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: ['open'] },
+  { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: ['open', 'released', 'in_production', 'produced'] },
 ] as const;
 
 /**

@@ -1712,6 +1712,15 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(await warnings(job.card.id)).toEqual([]);
     });
 
+    test('the dashboard counts a Job Card as pending until it is complete, a released one too', async () => {
+      const job = await releasedJob();
+      await cardFor(await order());
+      const pending = (await http().get('/compat/admin/dashboard/summary-counts').set(as('admin'))).body.data.pendingItems.jobcard;
+      expect(pending).toBe(2);
+      await setStatus(job.card.id, 'complete');
+      expect((await http().get('/compat/admin/dashboard/summary-counts').set(as('admin'))).body.data.pendingItems.jobcard).toBe(1);
+    });
+
     test('on the screens: the list of jobs that need attention, by right', async () => {
       const job = await releasedJob();
       await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));

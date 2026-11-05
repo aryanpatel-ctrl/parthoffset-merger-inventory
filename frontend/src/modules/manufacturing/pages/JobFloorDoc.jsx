@@ -21,7 +21,7 @@ import { stageOf } from "../components/floorWords";
 
 const AFTER_RELEASE = ["released", "in_production", "produced", "complete"];
 const PLANNED = ["released", "in_production"];
-const PATH = [["open", "Job Card"], ["released", "Released"], ["in_production", "In production"], ["produced", "Produced"], ["complete", "Complete"]];
+const PATH = [["open", "Open"], ["released", "Released"], ["in_production", "In production"], ["produced", "Produced"], ["complete", "Complete"]];
 const NO_OPTIONS = { machines: [], shifts: [] };
 const DOC_TYPES = {
   OR: ["Order", (id) => `/admin/order-received/view/${id}`], SOB: ["Sales Order Booking", (id) => `/admin/sales-order-booking/view/${id}`], AW: ["ArtWork", (id) => `/admin/art-work/view/${id}`],
