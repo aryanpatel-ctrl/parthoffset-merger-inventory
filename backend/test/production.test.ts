@@ -2063,13 +2063,18 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(history.find((h) => h.changes.some((c) => c.to === 'on hold'))?.reason).toBe('client payment pending');
     });
 
-    test('a hold ends with an unrelease, and only a job on the floor is held; two at the same moment: one', async () => {
+    test('a hold stays through an unrelease; an open job on hold is not released, not even by the right to go on short; resumed it goes; two at the same moment: one', async () => {
       const job = await released();
       const both = await Promise.allSettled([inT((ctx) => release().hold(ctx, job.card.id, { reason: 'first person' })), inT((ctx) => release().hold(ctx, job.card.id, { reason: 'other person' }))]);
       expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
       await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
-      expect(await inT((ctx) => release().holdOf(ctx, job.card.id))).toBeNull();
-      expect(await refusal(inT((ctx) => release().hold(ctx, job.card.id, { reason: 'not on the floor' })))).toMatch(/only a job on the floor is held/);
+      expect(await inT((ctx) => release().holdOf(ctx, job.card.id))).toMatchObject({ reason: expect.stringMatching(/person/) });
+      const go = (mayGoOnShort: boolean) => inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes', mayGoOnShort }));
+      expect((await inT((ctx) => release().readyCheck(ctx, job.card.id))).overridable).toBe(false);
+      expect(await refusal(go(false))).toMatch(/Not on hold: On hold: \w+ person\. Resume it first/);
+      expect(await refusal(go(true))).toMatch(/Not on hold/);
+      await inT((ctx) => release().resume(ctx, job.card.id));
+      expect((await go(false)).card.status).toBe('released');
     });
 
     test('run order: every step of the day once; it shows on the board; a step moved off the day loses its place', async () => {
@@ -2203,7 +2208,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const seqs = (await q('select live_seq from job_card_operations where card_id = $1 order by live_seq')).map((r) => r.live_seq);
       expect(seqs).toEqual(seqs.map((_, i) => i + 1));
       const holds = (await q('select count(*)::int as n from job_card_holds where card_id = $1 and resumed_at is null'))[0].n;
-      expect(holds).toBeLessThanOrEqual(['released', 'in_production'].includes(status) ? 1 : 0);
+      expect(holds).toBeLessThanOrEqual(['open', 'released', 'in_production'].includes(status) ? 1 : 0);
       if (!['released', 'in_production', 'produced'].includes(status)) expect(seqs).toEqual([]);
       const openRelease = (await q('select count(*)::int as n from job_card_releases where card_id = $1 and unreleased_at is null'))[0].n;
       expect(openRelease).toBe(['released', 'in_production', 'produced'].includes(status) ? 1 : 0);
@@ -2228,6 +2233,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       await inT((ctx) => app.get(MaterialIssueService).recordReturn(ctx, slip.id, { lines: [{ lineId: issueLine.id, quantity: 10, reason: 'not used on this job' }] } as never));
       await inT((ctx) => release().hold(ctx, id, { reason: 'client asked to wait' }));
       await inT((ctx) => release().unrelease(ctx, id, { reason: 'going back' }));
+      await inT((ctx) => release().resume(ctx, id));
       await sound(id);
       expect(await statusOf(id)).toBe('open');
       await inT((ctx) => release().release(ctx, id, { reason: 'the client takes what comes' }));

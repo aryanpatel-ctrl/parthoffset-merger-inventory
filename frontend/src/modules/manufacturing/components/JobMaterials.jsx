@@ -27,7 +27,7 @@ export default function JobMaterials({ jobCardId }) {
       <Text fontSize="sm" fontWeight="600" mb={1}>Material for this job</Text>
       <Table size="sm">
         <Thead>
-          <Tr><Th>Item</Th><Th isNumeric>Needed</Th><Th isNumeric>Issued</Th><Th isNumeric>Held For This Job</Th><Th isNumeric>Free In Store</Th><Th isNumeric>Short</Th></Tr>
+          <Tr><Th>Item</Th><Th isNumeric>Needed</Th><Th isNumeric>Issued</Th><Th isNumeric>Held For This Job</Th><Th isNumeric>Free Stock</Th><Th isNumeric>Short</Th></Tr>
         </Thead>
         <Tbody>
           {materials.map((m) => (

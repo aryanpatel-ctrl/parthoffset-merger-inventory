@@ -264,12 +264,12 @@ export default function JobsOnFloor() {
             <Tr>
               {canRelease && <Th w="28px" px={1} aria-label="Choose" />}
               <Th w="24px" px={1} aria-label="Needs attention" />
-              <Th>Job</Th><Th>Customer</Th><Th>Product</Th><Th isNumeric>Sheets</Th>
+              <Th>Job</Th><Th>Customer</Th><Th>Product</Th><Th isNumeric>Paper Sheets</Th><Th isNumeric>Printing Sheets</Th>
               <Th>Stage</Th><Th>Next</Th><Th>Machine</Th><Th>Day</Th><Th>Planned</Th><Th>Delivery</Th>
             </Tr>
           </Thead>
           <Tbody>
-            {list.isLoading && [0, 1, 2, 3, 4].map((i) => <Tr key={i}><Td colSpan={13}><Skeleton h="14px" /></Td></Tr>)}
+            {list.isLoading && [0, 1, 2, 3, 4].map((i) => <Tr key={i}><Td colSpan={14}><Skeleton h="14px" /></Td></Tr>)}
             {!list.isLoading && rows.map((j) => {
               const alerts = [...(j.overdue ? [`Delivery date ${shortDay(j.deliveryDate)} has passed`] : []), ...(j.steps.late ? [`${j.steps.late} step${j.steps.late > 1 ? "s" : ""} past their day`] : []), ...j.warnings];
               return (
@@ -293,6 +293,7 @@ export default function JobsOnFloor() {
                   </Td>
                   <Td maxW="130px" isTruncated title={j.customers.join(", ")}>{inRow(j.customers)}</Td>
                   <Td maxW="150px" isTruncated title={j.products.join(", ")}>{inRow(j.products)}</Td>
+                  <Td isNumeric>{formatNumber(j.paperSheets)}</Td>
                   <Td isNumeric>{formatNumber(j.sheets)}</Td>
                   <Td><StatusIndicator indicator={listStage(j)} /></Td>
                   <Td whiteSpace="nowrap"><NextUp job={j} checking={checking} /></Td>
@@ -304,7 +305,7 @@ export default function JobsOnFloor() {
               );
             })}
             {!list.isLoading && !shown.length && (
-              <Tr><Td colSpan={13} py={6} textAlign="center" color="fg.subtle" data-testid="floor-empty">
+              <Tr><Td colSpan={14} py={6} textAlign="center" color="fg.subtle" data-testid="floor-empty">
                 {q ? `No job matches "${q}".` : unknown && ["ready", "waiting", "attention"].includes(view) ? "Not known: the check could not be read." : NOTHING[view] ?? "No jobs yet."}
               </Td></Tr>
             )}

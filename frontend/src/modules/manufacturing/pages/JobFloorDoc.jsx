@@ -293,7 +293,7 @@ export default function JobFloorDoc() {
         primaryAction={canRelease ? { label: "Release to the floor", onClick: () => (toAccept.length ? setAsking({ kind: "release" }) : releaseNow()) } : undefined}
         secondaryAction={{ label: "Job schedule", onClick: () => navigate("/admin/manufacturing/job-schedule") }}
         extraActions={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/${canChange ? "update" : "view"}/${id}`) }]}
-        actionsMenu={planning ? [
+        actionsMenu={planning || (status === "open" && canChange) ? [
           job.hold ? { label: "Resume", onClick: resume } : { label: "Put on hold", onClick: () => setAsking({ kind: "hold" }) },
           { label: "Unrelease", danger: true, hidden: status !== "released", onClick: () => setAsking({ kind: "unrelease" }) },
         ] : []}
@@ -310,7 +310,7 @@ export default function JobFloorDoc() {
       <JobPrintSheet job={job} steps={steps} />
       <ReasonDialog
         isOpen={asking?.kind === "hold"} title={`Put ${job.number} on hold?`} confirmLabel="Put on hold" closeLabel="Back" colorScheme="blue"
-        placeholder="Why is it on hold?" prompt="Its stock and plan stay. No material goes to it until it is resumed."
+        placeholder="Why is it on hold?" prompt="Its stock and plan stay. Until it is resumed it can't be released and no material goes to it."
         onConfirm={putOnHold} onClose={() => setAsking(null)}
       />
       <ReasonDialog

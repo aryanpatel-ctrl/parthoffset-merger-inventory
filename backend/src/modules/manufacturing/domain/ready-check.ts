@@ -21,6 +21,8 @@ export interface ReadyFacts {
   planBlocks: string[];
   /** Inks and other materials short: stop the release, or only warn (the plant's setting) */
   materialShort: 'block' | 'warn';
+  /** Why it is on hold (client's payment pending): nothing goes to the floor until it is resumed */
+  hold?: string | null;
 }
 
 export const MR_READY = ['approved', 'fulfilled', 'closed'];
@@ -29,6 +31,8 @@ const number = (n: number) => n.toLocaleString('en-IN');
 export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: string[]; warnings: string[]; overridable: boolean } => {
   const items: ReadyItem[] = [];
   const add = (key: string, label: string, state: ReadyItem['state'], detail: string) => items.push({ key, label, state, detail });
+
+  if (f.hold) add('hold', 'Not on hold', 'block', `On hold: ${f.hold}. Resume it first`);
 
   const waiting = f.artworks.filter((a) => a.status !== 'approved');
   add('artworks', 'Artworks approved', waiting.length ? 'block' : 'ok', waiting.length ? `${waiting.map((a) => a.number).join(', ')} not approved yet` : `${f.artworks.length} approved`);

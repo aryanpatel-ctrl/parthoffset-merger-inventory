@@ -9,6 +9,12 @@ const clear: ReadyFacts = {
 const stateOf = (f: Partial<ReadyFacts>, key: string) => readyCheckOf({ ...clear, ...f }).items.find((i) => i.key === key)?.state;
 
 describe('the ready check', () => {
+  test('a job on hold stops, and the right to go on short does not pass it', () => {
+    const r = readyCheckOf({ ...clear, hold: 'client payment pending', short: [{ name: 'Cyan', short: 1, uom: 'Kg' }] });
+    expect(r.blocks).toContain('Not on hold: On hold: client payment pending. Resume it first');
+    expect(r.overridable).toBe(false);
+  });
+
   test('all clear: nothing blocks, nothing warns', () => {
     const { blocks, warnings, items } = readyCheckOf(clear);
     expect([blocks, warnings]).toEqual([[], []]);

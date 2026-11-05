@@ -106,7 +106,7 @@ export class JobReleaseService {
       mr: main ? { number: main.number, status: main.status } : null,
       paper: paper ? { name: paper.itemName, needed: paper.needed, issued: paper.issued, reserved: paper.reserved, uom: paper.uom } : null,
       short: materials.filter((m) => m.itemId !== card.paperItemId && m.short > 0).map((m) => ({ name: m.itemName, short: m.short, uom: m.uom })),
-      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, materialShort: (await this.manufacturing.of(ctx, card.plantId)).materialShort,
+      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, materialShort: (await this.manufacturing.of(ctx, card.plantId)).materialShort, hold: (await this.holdOf(ctx, id))?.reason ?? null,
     };
     return { jobCardId: id, number: card.number, status: card.status, ...readyCheckOf(facts), operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })) };
   }
@@ -199,10 +199,10 @@ export class JobReleaseService {
     return hold ?? null;
   }
 
-  /** Paused with a reason (client's payment pending, a question on the job): its stock and plan stay, no material goes to it */
+  /** Paused with a reason (client's payment pending, a question on the job): its stock and plan stay, no material goes to it, an open job is not released */
   async hold(ctx: Ctx, id: string, input: { reason?: unknown }) {
     const card = await this.cards.locked(ctx, id);
-    if (!['released', 'in_production'].includes(card.status)) throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only a job on the floor is held`, 409);
+    if (!['open', 'released', 'in_production'].includes(card.status)) throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only a job not produced yet is held`, 409);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (reason.length < MIN_REASON) throw new DomainError(`Say why it is on hold (at least ${MIN_REASON} characters)`, 422);
     if (await this.holdOf(ctx, id)) throw new DomainError(`${card.number} is already on hold`, 409);
@@ -238,7 +238,6 @@ export class JobReleaseService {
     await this.cards.assertNothingIssued(ctx, card);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     await this.docs.transition(ctx, { id, action: 'unrelease', reason });
-    await this.endHold(ctx, id);
     await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, id));
     await ctx.tx.update(jobCardReleases).set({ unreleasedBy: ctx.userId, unreleasedAt: new Date(), unreleaseReason: reason }).where(and(eq(jobCardReleases.cardId, id), isNull(jobCardReleases.unreleasedAt)));
     return this.cards.get(ctx, id);
