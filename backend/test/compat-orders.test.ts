@@ -216,6 +216,23 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get('/art-work/batches-for-job-sheet?search=NOTHING-LIKE-IT'))).data).toEqual([]);
   });
 
+  test('an order made with no artwork number: the SOB that asks for it gives it to the order; a number the order has stays the order\'s', async () => {
+    const order = await ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: 'MPPL/PO/NONUM', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
+    }), 201);
+    await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
+    const sob = await ok(api().get(`/sales-order-booking/by-order/${order._id}`));
+    const saved = await ok(api().put(`/sales-order-booking/${sob._id}`, {
+      sizeInMm: '125x60x70', boxStyle: 'Crash Lock Bottom', artWork: 'new', processSide: 'front', printingFrontSide: { ...front, pantoneInkCodes: [ids.p186] }, printingBackSide: back,
+      frontLamination: [], backLamination: [], foilsFrontSide: 'no', foilsBackSide: 'no', dieCut: 'yes', emboss: 'no', artWorkNumber: 'AW-NONUM', salesOrderBookingStatus: 'complete',
+    }));
+    expect(saved).toMatchObject({ artWorkNumber: 'AW-NONUM', salesOrderBookingStatus: 'complete' });
+    expect((await ok(api().get(`/order-received/${order._id}`))).artWorkNumber).toBe('AW-NONUM');
+    expect((await ok(api().get(`/art-work/by-sob/${sob._id}`))).artWorkNumber).toBe('AW-NONUM');
+    expect((await api().put(`/sales-order-booking/${sob._id}`, { artWorkNumber: 'AW-OTHER' })).body.message).toBe(`The artwork number is ${order.orderNo}'s: change it on the order`);
+  });
+
   test('a Job Card\'s status is the flow\'s: no route sets it by hand', async () => {
     expect((await ok(api().get(`/job-card-generate/${ids.card}`))).jobCardStatus).toBe('open');
     // The list's filter: each status with its count, and each status finds its cards

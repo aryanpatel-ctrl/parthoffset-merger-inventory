@@ -270,6 +270,10 @@ export class CompatSobController extends SalesBase {
         await this.sobs.restore(ctx, uuid, reasonOf(body));
       } else {
         if (editFields(body, 'salesOrderBookingStatus').length) {
+          // The artwork number is the order's; an order with none takes it here, where the SOB asks for it
+          const sob = await this.sobs.get(ctx, uuid);
+          const number = typeof body.artWorkNumber === 'string' ? body.artWorkNumber.trim() : '';
+          if (number && !sob.order.artworkNumber) await this.orders.update(ctx, sob.order.id, { artworkNumber: number });
           const input = await sobInputOf(ctx, body, await this.sobs.get(ctx, uuid));
           if (Object.keys(input).length) await this.sobs.update(ctx, uuid, input);
         }
