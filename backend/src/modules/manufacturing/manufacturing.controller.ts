@@ -7,7 +7,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { JobFloorService } from './job-floor.service';
-import { JobReleaseService, RELEASE_SHORT } from './job-release.service';
+import { JobReleaseService } from './job-release.service';
 import { JobScheduleService, StepChange } from './job-schedule.service';
 
 const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -43,10 +43,7 @@ export class JobReleaseController {
   @Post(':id/release')
   @RequirePermission(UPDATE)
   async doRelease(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: unknown }) {
-    return ok('Job Card released', await this.run(who, UPDATE, id, async (ctx) => {
-      const doc = await this.docs.get(ctx, id);
-      return this.release.release(ctx, id, { reason: body?.reason, mayGoOnShort: can(who, RELEASE_SHORT, { companyId: doc.companyId, plantId: doc.plantId }) });
-    }));
+    return ok('Job Card released', await this.run(who, UPDATE, id, (ctx) => this.release.release(ctx, id, { reason: body?.reason })));
   }
 
   @Patch(':id/operations/:stepId')

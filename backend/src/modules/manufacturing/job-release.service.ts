@@ -20,8 +20,6 @@ import { ReadyFacts, readyCheckOf } from './domain/ready-check';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
 const CLOSED_STEP = ['done', 'approved', 'reused'];
-/** The right to release a job with only its material short, with a reason (SAP: the user decides) */
-export const RELEASE_SHORT = 'jobcardgenerate_release_short';
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /**
@@ -106,7 +104,7 @@ export class JobReleaseService {
       mr: main ? { number: main.number, status: main.status } : null,
       paper: paper ? { name: paper.itemName, needed: paper.needed, issued: paper.issued, reserved: paper.reserved, uom: paper.uom } : null,
       short: materials.filter((m) => m.itemId !== card.paperItemId && m.short > 0).map((m) => ({ name: m.itemName, short: m.short, uom: m.uom })),
-      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, materialShort: (await this.manufacturing.of(ctx, card.plantId)).materialShort, hold: (await this.holdOf(ctx, id))?.reason ?? null,
+      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, hold: (await this.holdOf(ctx, id))?.reason ?? null,
     };
     return { jobCardId: id, number: card.number, status: card.status, ...readyCheckOf(facts), operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })) };
   }
@@ -142,15 +140,14 @@ export class JobReleaseService {
     }));
   }
 
-  async release(ctx: Ctx, id: string, input: { reason?: unknown; mayGoOnShort?: boolean } = {}) {
+  async release(ctx: Ctx, id: string, input: { reason?: unknown } = {}) {
     const card = await this.cards.locked(ctx, id);
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only an open Job Card is released`, 409);
     const check = await this.readyCheck(ctx, id);
-    const goesOnShort = check.overridable && !!input.mayGoOnShort;
-    if (check.blocks.length && !goesOnShort) throw new DomainError(`${card.number} can't be released. ${check.blocks.join('. ')}${check.overridable ? '. Only someone with the right to release with material short can go on' : ''}`, 409);
+    if (check.blocks.length) throw new DomainError(`${card.number} can't be released. ${check.blocks.join('. ')}`, 409);
     if (!check.operations.length) throw new DomainError(`${card.number} has no steps to run: check its routing`, 409);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-    const accepted = [...check.blocks, ...check.warnings];
+    const accepted = check.warnings;
     if (accepted.length && reason.length < MIN_REASON) throw new DomainError(`Why release it as it stands? ${accepted.join('. ')}`, 422);
     // A card cancelled and revoked comes back open: its old steps go
     await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, id));

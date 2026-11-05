@@ -98,7 +98,6 @@ export const RIGHTS: RightDef[] = [
     ['jobSheetPreparation_update', 'Edit and complete Job Sheets'], ['jobSheetPreparation_delete', 'Cancel Job Sheets'],
     ['jobcardgenerate_read', 'See Job Cards'], ['jobcardgenerate_create', 'Make Job Cards'],
     ['jobcardgenerate_update', 'Edit and complete Job Cards'], ['jobcardgenerate_delete', 'Cancel and revoke Job Cards'],
-    ['jobcardgenerate_release_short', 'Release a Job Card with material short, giving a reason'],
   ]),
   ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
   ...rights('Inventory', [

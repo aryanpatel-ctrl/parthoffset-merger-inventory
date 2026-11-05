@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Box, Button, Checkbox, CloseButton, Flex, HStack, Icon, IconButton, Input, InputGroup, InputLeftElement, Link, Select, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
+import { Box, Button, Checkbox, CloseButton, Flex, HStack, Icon, IconButton, Input, InputGroup, InputLeftElement, Link, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import { FiAlertTriangle, FiCalendar, FiDownload, FiSearch } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
@@ -71,46 +71,12 @@ const PlanBar = ({ steps }) => {
   );
 };
 
-/** What short inks and materials do at release at this plant: the plant's own rule, changed here */
-const ReleaseRule = ({ plantId }) => {
-  const [rule, setRule] = useState(null);
-  const [error, setError] = useState(null);
-  useEffect(() => {
-    let live = true;
-    apiClient.get(`/job-floor/release-rule${plantId ? `?plantId=${plantId}` : ""}`).then((res) => { if (live) setRule(res?.data?.materialShort ?? null); }).catch((err) => { if (live) setError(err?.message || "Could not read the rule"); });
-    return () => { live = false; };
-  }, [plantId]);
-  const change = async (e) => {
-    const next = e.target.value;
-    const before = rule;
-    setRule(next);
-    setError(null);
-    try {
-      await apiClient.put("/job-floor/release-rule", { plantId, materialShort: next });
-    } catch (err) {
-      setRule(before);
-      setError(err?.message || "The rule could not be changed");
-    }
-  };
-  return (
-    <HStack spacing={1}>
-      <Text fontSize="xs" color="fg.subtle" whiteSpace="nowrap">Ink short at release</Text>
-      <Select size="sm" h="28px" w="150px" aria-label="Ink short at release" value={rule ?? ""} isDisabled={!rule} onChange={change}>
-        <option value="block">Stop the release</option>
-        <option value="warn">Only warn</option>
-      </Select>
-      {error && <Text fontSize="xs" color="indicator.red.fg">{error}</Text>}
-    </HStack>
-  );
-};
-
 export default function JobsOnFloor() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const view = params.get("view") || "";
   const { hasPermission } = usePermission();
   const canRelease = hasPermission("jobcardgenerate_update");
-  const canSetRule = hasPermission("settings_manage") || hasPermission("inventorySettings_update");
   const [typed, setTyped] = useState(params.get("q") || "");
   const [q, setQ] = useState(typed.trim());
   const [page, setPage] = useState(1);
@@ -214,7 +180,6 @@ export default function JobsOnFloor() {
         <Text as="h1" fontSize="lg" fontWeight="semibold" color="fg.heading">Jobs on floor</Text>
         <HStack spacing={2}>
           <PlantPicker plant={plant} />
-          {canSetRule && <ReleaseRule plantId={plant.plantId} />}
           <InputGroup size="sm" w={{ base: "180px", md: "260px" }}>
             <InputLeftElement h="28px" pointerEvents="none" color="fg.placeholder"><FiSearch /></InputLeftElement>
             <Input h="28px" aria-label="Search jobs" placeholder="Job, customer, product, SOB" value={typed} onChange={(e) => setTyped(e.target.value)} />

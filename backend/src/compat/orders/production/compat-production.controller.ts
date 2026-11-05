@@ -2,8 +2,7 @@ import { Body, Get, HttpCode, Param, Patch, Post, Put, Query, Res, UploadedFile,
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { eq, inArray } from 'drizzle-orm';
-import { assertCan, can, Principal } from '../../../core/authz/authz';
-import { SettingsService } from '../../../core/settings/settings.service';
+import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
@@ -14,8 +13,7 @@ import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { assertFresh } from '../../compat-version';
-import { JobReleaseService, RELEASE_SHORT } from '../../../modules/manufacturing/job-release.service';
-import { MANUFACTURING } from '../../../modules/production/manufacturing-settings.service';
+import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
 import { EXPORT_PAGING, parsePaging } from '../../../common/paging';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 import { JobFloorService } from '../../../modules/manufacturing/job-floor.service';
@@ -593,8 +591,7 @@ export class CompatJobCardController extends ProductionBase {
   async releaseCard(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      const doc = await this.docs.get(ctx, uuid);
-      await this.release.release(ctx, uuid, { reason: body?.reason, mayGoOnShort: can(who, RELEASE_SHORT, { companyId: doc.companyId, plantId: doc.plantId }) });
+      await this.release.release(ctx, uuid, { reason: body?.reason });
       return this.release.operationsOf(ctx, uuid);
     });
     return oldOk('Job Card released', mongoIds(done));
@@ -729,27 +726,7 @@ export class CompatJobScheduleController {
 /** Jobs on Floor on the screens: the list first, then what the open jobs wait for */
 @CompatController('job-floor')
 export class CompatJobFloorController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: JobFloorService, private readonly settings: SettingsService) {}
-
-  /** What short inks and materials do at release at this plant: stop it, or only warn. Changed with settings_manage */
-  @Get('release-rule')
-  @RequirePermission(`${CARD}_read`)
-  async releaseRule(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Release rule', await readAs(this.db, who, async (ctx) => {
-      const plantId = await plantFor(ctx, who, `${CARD}_read`, query.plantId);
-      return { materialShort: (await this.settings.get(ctx, MANUFACTURING.materialShort, { plantId })).value };
-    }));
-  }
-
-  @Put('release-rule')
-  @RequirePermission('settings_manage')
-  async setReleaseRule(@Auth() who: Principal, @Body() body: Body) {
-    return oldOk('Release rule changed', await runAs(this.db, who, async (ctx) => {
-      const plantId = await plantFor(ctx, who, 'settings_manage', body?.plantId);
-      await this.settings.set(ctx, MANUFACTURING.materialShort, body?.materialShort, { plantId });
-      return { materialShort: (await this.settings.get(ctx, MANUFACTURING.materialShort, { plantId })).value };
-    }));
-  }
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: JobFloorService) {}
 
   @Get()
   @RequirePermission(`${CARD}_read`)

@@ -201,10 +201,8 @@ export default function JobFloorDoc() {
   const planning = PLANNED.includes(status) && canChange;
   const blocks = check?.blocks ?? [];
   const checkWarnings = check?.warnings ?? [];
-  // Only short material stops it, and this user has the right to go on with a reason
-  const goOnShort = !!check?.overridable && hasPermission("jobcardgenerate_release_short");
-  const canRelease = status === "open" && canChange && (!blocks.length || goOnShort);
-  const toAccept = [...(goOnShort ? blocks : []), ...checkWarnings];
+  const canRelease = status === "open" && canChange && !blocks.length;
+  const toAccept = checkWarnings;
   const stage = stageOf(status, status === "open" && check ? { ready: !blocks.length } : null, job.hold);
   const withoutDay = steps.filter((s) => s.status === "planned" && !s.plannedDay).length;
   const presses = options.machines.filter((m) => m._id === job.pressId || (m.status === 1 && !m.outside && m.operationKinds.includes("printing")));
@@ -215,7 +213,6 @@ export default function JobFloorDoc() {
   const notice = (() => {
     if (error) return { color: "red", text: error };
     if (job.hold) return { color: "yellow", text: `On hold: ${job.hold.reason} (${job.hold.by || "System"}, ${formatDate(job.hold.heldAt)}). No material goes to it until it is resumed.` };
-    if (status === "open" && goOnShort) return { color: "orange", text: `Material is short: ${blocks[0]}. You can release it with a reason.` };
     if (status === "open" && blocks.length) return { color: "orange", text: `Waiting for: ${blocks[0]}${blocks.length > 1 ? ` (and ${blocks.length - 1} more)` : ""}` };
     if (canRelease) return { color: "blue", text: checkWarnings.length ? `Ready to release, with ${checkWarnings.length} warning${checkWarnings.length > 1 ? "s" : ""} to accept.` : "Everything is in place: release it to the floor." };
     if (warnings.length) return { color: "orange", text: `${warnings[0]}${warnings.length > 1 ? ` (and ${warnings.length - 1} more)` : ""}` };

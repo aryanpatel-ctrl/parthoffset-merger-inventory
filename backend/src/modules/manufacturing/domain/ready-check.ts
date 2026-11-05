@@ -3,9 +3,9 @@ import type { ReadyItem } from '../../../db/schema/manufacturing';
 /**
  * Whether a Job Card may go to the floor (manufacturing spec D1), from what is true of it now. Rules only, no database:
  * artworks approved; the plates printing needs made or reused, a tool only a later step needs warns (owner 2026-11-05:
- * printing can start before it is ready); its MR approved and its paper reserved in full (short paper always refuses:
- * owner); every other material held in full, or by the plant's setting only a warning (SAP: no release, or the user
- * decides); nothing missing from its plan (a routing, a machine). Short material alone can be overridden: `overridable`.
+ * printing can start before it is ready); its MR Stock Complete, everything on it held for the job (owner 2026-11-05: no
+ * one releases a job without its material, no right or setting passes it; SAP: no release if parts are missing); nothing
+ * missing from its plan (a routing, a machine).
  */
 export interface ReadyFacts {
   artworks: { number: string; status: string }[];
@@ -19,8 +19,6 @@ export interface ReadyFacts {
   short: { name: string; short: number; uom: string }[];
   notes: string[];
   planBlocks: string[];
-  /** Inks and other materials short: stop the release, or only warn (the plant's setting) */
-  materialShort: 'block' | 'warn';
   /** Why it is on hold (client's payment pending): nothing goes to the floor until it is resumed */
   hold?: string | null;
 }
@@ -28,7 +26,7 @@ export interface ReadyFacts {
 export const MR_READY = ['approved', 'fulfilled', 'closed'];
 const number = (n: number) => n.toLocaleString('en-IN');
 
-export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: string[]; warnings: string[]; overridable: boolean } => {
+export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: string[]; warnings: string[] } => {
   const items: ReadyItem[] = [];
   const add = (key: string, label: string, state: ReadyItem['state'], detail: string) => items.push({ key, label, state, detail });
 
@@ -44,11 +42,11 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
 
   // Owner 2026-11-05: the job goes when its MR is Stock Complete, everything on it held. What is short shows below
   const paperShort = !!f.paper && f.paper.needed - f.paper.issued - f.paper.reserved > 0;
-  const materialStops = f.short.length > 0 && f.materialShort === 'block';
+  const incomplete = paperShort || f.short.length > 0;
   const approved = !!f.mr && MR_READY.includes(f.mr.status);
   if (!f.mr) add('mr', 'MR Stock Complete', 'block', 'No MR raised yet');
   else if (!approved) add('mr', 'MR Stock Complete', 'block', `${f.mr.number} is ${f.mr.status.replace(/_/g, ' ')}`);
-  else add('mr', 'MR Stock Complete', paperShort || materialStops ? 'block' : 'ok', paperShort || materialStops ? `${f.mr.number}: stock not complete` : `${f.mr.number}: all stock held`);
+  else add('mr', 'MR Stock Complete', incomplete ? 'block' : 'ok', incomplete ? `${f.mr.number}: stock not complete` : `${f.mr.number}: all stock held`);
 
   if (f.paper) {
     const held = f.paper.issued + f.paper.reserved;
@@ -59,7 +57,7 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
   }
 
   const shortWords = f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}`).join(', ');
-  add('materials', 'Inks and other materials', f.short.length ? f.materialShort : 'ok', f.short.length ? `Short: ${shortWords}` : 'Held for this job');
+  add('materials', 'Inks and other materials', f.short.length ? 'block' : 'ok', f.short.length ? `Short: ${shortWords}` : 'Held for this job');
   const under = f.output.filter((o) => o.planned < o.asked);
   add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length
     ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add wastage on the Job Sheet, or go on knowing it will fall short`
@@ -72,7 +70,6 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
   const stopped = items.filter((i) => i.state === 'block');
   return {
     items,
-    overridable: stopped.length > 0 && stopped.every((i) => i.key === 'materials' || (i.key === 'mr' && approved && !paperShort)),
     blocks: stopped.map((i) => `${i.label}: ${i.detail}`),
     warnings: items.filter((i) => i.state === 'warn').map((i) => `${i.label}: ${i.detail}`),
   };
