@@ -1,5 +1,6 @@
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { changeLog, documentLinks, documents } from '../db/schema';
+import type { OperationKind } from '../modules/masters/domain/operations';
 import { Doc, IdRow, movedUuid, OBJECT_ID, Op, Plan, Problems, Source, refId, uuidV5 } from './core';
 
 /** What the owner gives on the command line about the platform side (the current app has no companies or plants) */
@@ -111,6 +112,8 @@ export class Move {
 
   /** The supplier each vendor became in the suppliers step (vendor id → supplier id: its own, or the one merged into) */
   readonly vendorSuppliers = new Map<string, string>();
+  /** The job workers among the vendors with the steps they run (rule suppliers.job_workers), by their supplier */
+  readonly jobWorkers = new Map<string, { code: string; name: string; steps: OperationKind[] }>();
 
   /** Departments the move adds (name key → id): MRs name them by text, the current app does not hold them (people step) */
   readonly addedDepartments = new Map<string, string>();

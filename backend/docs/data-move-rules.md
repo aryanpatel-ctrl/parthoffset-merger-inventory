@@ -159,6 +159,15 @@ move, and the list is shown to the owner before it is applied.
 - Tools (offset dies, emboss and foils blocks) are for the product and design number of the orders on the Job Sheet of
   their Job Card No, when there is one; otherwise the move stops (tools.for), the owner says what it is for.
 
+### Job workers (suppliers.job_workers)
+
+- The current app has no job worker mark, so vendors' names say it (owner 2026-11-05, "use that data"): Parth Lamination
+  Works, Nilkanth Lamination & Printing and U.P. Lamination Calender Patti Works run lamination; Max Foil Print and
+  Siddhivinayak Foils foil; Bharat Book Binding Works and Mahalaxmi Printing & Binding binding. Each gets the job work
+  role, a line on the schedule (a machine row of type Job Worker, outside, code JW-<its code>) and its stock place.
+- A vendor named "(Jobwork)" gets the role only: its name does not say the step; the Machine master gives it.
+- Every other step's plain place inside the factory comes with the starting values (`POST manufacturing-baseline`).
+
 ### Order flow (orderflow.*)
 
 - Documents keep their numbers: orders OR-…, SOBs SOB-…, ArtWorks A-…; a Job Sheet takes its Job Card No (it has no

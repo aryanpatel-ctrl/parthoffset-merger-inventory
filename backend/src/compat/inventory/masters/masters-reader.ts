@@ -83,7 +83,7 @@ const containsAll = (haystack: SQL, words: string[]): SQL[] => words.map((w) => 
  * A dropdown search as the current app's (BaseService.wordSearchFilter): every word in one of the searched fields
  * (suppliers and vendors: name, code, mailing name, email, GSTIN), sorted by name
  */
-export const searchSupplierIds = async (ctx: Ctx, words: string[], { status, role, limit }: { status: string | undefined; role: 'material' | 'tooling'; limit: number }) => {
+export const searchSupplierIds = async (ctx: Ctx, words: string[], { status, role, limit }: { status: string | undefined; role: 'material' | 'tooling' | 'job_work'; limit: number }) => {
   const haystack = sql`concat_ws(' ', ${suppliers.name}, ${suppliers.code}, ${suppliers.mailingName}, ${suppliers.email}, ${suppliers.gstin})`;
   const rows = await ctx.tx.select({ id: suppliers.id }).from(suppliers)
     .where(and(statusWhere(suppliers.status, status), arrayContains(suppliers.roles, [role]), ...containsAll(haystack, words)))

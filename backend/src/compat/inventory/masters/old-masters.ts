@@ -233,6 +233,7 @@ export const oldVendor = (r: SupplierRecord, createdBy: PersonRef | null = null)
   // The current Vendor's machine: the platform's suppliers have none
   machineId: null,
   roles: r.roles,
+  jobWorker: r.roles.includes('job_work'),
   status: r.status,
   createdBy: createdBy ?? (r.createdBy ? { _id: r.createdBy, id: r.createdBy, name: null, userName: null } : null),
   createdAt: r.createdAt,
@@ -241,12 +242,19 @@ export const oldVendor = (r: SupplierRecord, createdBy: PersonRef | null = null)
 
 const NEEDS_GSTIN = ['registered', 'composition', 'sez'];
 
+/** A new vendor is a tooling supplier; its Job Worker mark (owner 2026-11-05) adds or takes off the job work role */
+const vendorRoles = (b: Body, before?: { roles?: string[] }) => {
+  if (b.jobWorker === undefined) return before ? undefined : ['tooling'];
+  const others = (before?.roles ?? ['tooling']).filter((r) => r !== 'job_work');
+  return b.jobWorker === true || b.jobWorker === 'true' ? [...others, 'job_work'] : others;
+};
+
 /**
  * A Vendor body as the platform's SupplierInput. The current Vendor master has no GST registration type: a vendor
  * with a GSTIN is registered, one without is unregistered; on an edit a type that still fits the GSTIN is kept.
  * A new vendor is a supplier with the role tooling
  */
-export const vendorInput = (b: Body, before?: { gstRegistrationType: string; gstin: string | null }): SupplierInput => {
+export const vendorInput = (b: Body, before?: { gstRegistrationType: string; gstin: string | null; roles?: string[] }): SupplierInput => {
   const party = partyInput(b);
   if (!party.gstRegistrationType && 'gstin' in party) {
     const has = !!party.gstin;
@@ -258,7 +266,7 @@ export const vendorInput = (b: Body, before?: { gstRegistrationType: string; gst
     ...party,
     code: text(b.vendorCode) ?? undefined,
     name: b.vendorName === undefined ? undefined : String(b.vendorName ?? ''),
-    roles: before ? undefined : ['tooling'],
+    roles: vendorRoles(b, before),
   }) as SupplierInput;
 };
 

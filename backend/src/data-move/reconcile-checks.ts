@@ -29,7 +29,8 @@ export const MASTER_CHECKS: Check[] = [
     name: 'storage locations',
     run: async (c) => {
       const docs = c.src.all('inventorylocations').filter((l) => LOCATION_KIND[String(l.locationType ?? 'warehouse')]);
-      const rows = await presence(c, 'Location', docs, 'storage_locations', (d) => c.id('inventorylocations', d._id));
+      // A job worker's place is the move's own (rule suppliers.job_workers)
+      const rows = await presence(c, 'Location', docs, 'storage_locations', (d) => c.id('inventorylocations', d._id), "kind <> 'vendor'");
       for (const d of docs) {
         const r = rows.get(c.id('inventorylocations', d._id));
         if (r) { same(c, `Location ${d.locationCode}: code`, String(d.locationCode).trim(), r.code); same(c, `Location ${d.locationCode}: kind`, LOCATION_KIND[String(d.locationType ?? 'warehouse')], r.kind); }

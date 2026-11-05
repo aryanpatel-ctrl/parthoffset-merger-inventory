@@ -10,7 +10,7 @@ import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { RoutingsService } from '../masters/routings.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
-import { PlannedOperation, planOperations, PlanRow, PlanWorkCentre } from '../production/domain/operations-plan';
+import { PlannedOperation, placedSteps, planOperations, PlanRow, PlanWorkCentre } from '../production/domain/operations-plan';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
 import { JobSheetService } from '../production/job-sheet.service';
@@ -46,13 +46,15 @@ export class JobReleaseService {
     const orderIds = [...new Set(card.rows.map((r) => r.orderId))];
     const orders = await ctx.tx.select({ id: ordersReceived.id, productId: ordersReceived.productId, categoryId: ordersReceived.categoryId, productName: products.name })
       .from(ordersReceived).leftJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, orderIds));
+    const places = await ctx.tx.select({ id: machines.id, operationKinds: machines.operationKinds, outside: machines.outside }).from(machines)
+      .where(and(eq(machines.plantId, card.plantId), eq(machines.status, 1))).orderBy(asc(machines.name));
     const rows: PlanRow[] = [];
     for (const r of card.rows) {
       const order = orders.find((o) => o.id === r.orderId);
       const routing = order?.categoryId ? await this.routings.forJob(ctx, { plantId: card.plantId, categoryId: order.categoryId, productId: order.productId }) : null;
       rows.push({
         sobId: r.sobId, sobNumber: r.sobNumber, ups: r.ups, productionQty: r.productionQty, routingName: order?.productName ?? r.productName,
-        routing: routing ? { id: routing.id, steps: routing.steps.map((s) => ({ seq: s.seq, operation: s.operation as OperationKind, required: s.required, workCentreId: s.workCentreId, mayRunOutside: s.mayRunOutside })) } : null,
+        routing: routing ? { id: routing.id, steps: placedSteps(routing.steps.map((s) => ({ seq: s.seq, operation: s.operation as OperationKind, required: s.required, workCentreId: s.workCentreId, mayRunOutside: s.mayRunOutside })), places) } : null,
       });
     }
     const ids = [...new Set([card.machineId, ...rows.flatMap((r) => r.routing?.steps.map((s) => s.workCentreId) ?? [])].filter((x): x is string => !!x))];

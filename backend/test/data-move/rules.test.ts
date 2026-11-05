@@ -5,6 +5,7 @@ import { checkConfirm } from '../../src/data-move/run';
 import { mapRights, NOT_CARRIED, PICK_RIGHTS, RENAMED, SCREEN_RIGHTS_DISPATCH, RIGHTS_BY_ROLE_NAME } from '../../src/data-move/rights';
 import { isKnownRight } from '../../src/modules/users/domain/permission-catalogue';
 import { finishedAtMove, finishedReason, jobDateOf, labelsByProduct } from '../../src/data-move/steps/order-flow';
+import { jobWorkerStepsOf } from '../../src/data-move/steps/items-suppliers';
 import { TEST_CONFIG } from './config';
 
 /** The data move's own rules that need no database: ids, the source confirmation, the rights map */
@@ -83,6 +84,18 @@ describe('data move: old Job Cards the factory finished (rule jobcards.finished_
     expect(moved({ status: 3, jobCardStatus: 'pending' })).toBeNull();
     expect(moved({ status: 1, jobCardStatus: 'pending' }, { materialrequisitions: [{ _id: 'x', jobCard: '6ae5d435d30b1c18f96f01f3' }] })).toBeNull();
     expect(moved({ status: 1, jobCardStatus: 'pending' }, {}, ['260305-C'])).toBeNull();
+  });
+});
+
+describe('data move: job workers among the vendors (rule suppliers.job_workers, owner 2026-11-05)', () => {
+  it('their names say the step, spaces and case aside; "(Jobwork)" says only that it is one; anyone else is not', () => {
+    expect(jobWorkerStepsOf('Parth Lamination Works')).toEqual(['lamination']);
+    expect(jobWorkerStepsOf('  MAX FOIL  PRINT ')).toEqual(['foil']);
+    expect(jobWorkerStepsOf('Mahalaxmi Printing & Binding')).toEqual(['binding']);
+    expect(jobWorkerStepsOf('Boxpool LLP (Jobwork)')).toEqual([]);
+    expect(jobWorkerStepsOf('DR Corporation(Jobwork)')).toEqual([]);
+    expect(jobWorkerStepsOf('Boxpool LLP')).toBeNull();
+    expect(jobWorkerStepsOf(undefined)).toBeNull();
   });
 });
 

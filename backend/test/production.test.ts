@@ -1110,6 +1110,29 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     expect((await inT((ctx) => cards().get(ctx, card.id))).status).toBe('open');
   });
 
+  test('a step with no machine of its own runs where the Machine master says; nothing runs it: refused, in words; a job worker\'s step goes outside, and may move to another (owner 2026-11-05)', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await clear(job);
+    await owner.query(`update routing_steps set work_centre_id = null where operation = 'packing'`);
+    await owner.query(`update machines set status = 0 where name = 'Packing bench'`);
+    expect((await check(job.card.id)).blocks).toEqual(['Job steps: Packing: no work centre (give a machine or job worker this step on the Machine master)']);
+
+    const worker = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Shah Packers', gstin: gstin('24AABCS5678C1Z'), roles: ['job_work'] }));
+    await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Shah Packers', machineType: 'Job Worker', operationKinds: ['packing'], supplierId: worker.id } as never));
+    expect((await check(job.card.id)).blocks).toEqual([]);
+    const done = await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+    const packing = done.operations.find((o) => o.operation === 'packing') as (typeof done.operations)[number];
+    expect([packing.machineName, packing.outside, packing.supplierId]).toEqual(['Shah Packers', true, worker.id]);
+    expect((await owner.query(`select may_run_outside from job_card_operations where card_id = $1 and operation = 'packing'`, [job.card.id])).rows).toEqual([{ may_run_outside: true }]);
+
+    // Ours again: a later job takes it, the job on the floor keeps its own
+    await owner.query(`update machines set status = 1 where name = 'Packing bench'`);
+    const { card: next } = await cardFor(await order());
+    await raiseMr(next.id);
+    expect((await check(next.id)).operations.find((o) => o.operation === 'packing')?.machineName).toBe('Packing bench');
+  });
+
   test('released: the steps made from its routing and frozen as the baseline, the check kept; a later change of the machine leaves them', async () => {
     await allProcessInks();
     const job = await jobReady();

@@ -73,6 +73,7 @@ export default function Machine() {
             },
           },
           //   { name: "Plate Type", value: "plateType" },
+          { name: "Steps", value: "stepNames", render: (row) => row?.stepNames || "-" },
           { name: "Under Department", value: "underDepartment" },
           { name: "Machine Speed", value: "machineSpeed" },
           { name: "Hours A Day", value: "capacityHoursPerDay", render: (row) => row?.capacityHoursPerDay || "-" },

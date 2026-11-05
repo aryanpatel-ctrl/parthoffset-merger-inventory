@@ -2,6 +2,7 @@ import { normaliseGstin } from '../core/tax/gstin';
 import { Doc, refId, text } from './core';
 import type { Check, CheckCtx } from './reconcile';
 import { presence } from './reconcile-checks';
+import { jobWorkerStepsOf } from './steps/items-suppliers';
 import {
   categoryCodeOf, clientAddressInputs, CLIENT_CODE_PATTERN, masterStatus, PROCESS_OPTION_SOURCES, PRODUCT_CODE_PATTERN, TOOL_SOURCES,
 } from './steps/order-masters';
@@ -136,7 +137,12 @@ export const orderMastersChecks: Check[] = [
     name: 'order masters: machines and tools',
     run: async (c) => {
       const docs = c.src.all('machines');
-      const rows = await presence(c, 'Machine', docs, 'machines', (d) => c.id('machines', d._id));
+      // A job worker's line on the schedule is the move's own (rule suppliers.job_workers), compared by itself below
+      const rows = await presence(c, 'Machine', docs, 'machines', (d) => c.id('machines', d._id), 'not outside');
+      const workers = await c.q('select id from machines where outside');
+      c.compared();
+      // Vendors of one GSTIN are one supplier
+      same(c, 'Job workers on the schedule', new Set(c.src.all('vendors').filter((v) => jobWorkerStepsOf(v.vendorName)?.length).map((v) => text(v.gstNo) ?? String(v._id))).size, workers.length);
       for (const d of docs) {
         const r = rows.get(c.id('machines', d._id));
         if (!r) continue;

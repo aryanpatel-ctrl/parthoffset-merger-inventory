@@ -107,6 +107,25 @@ export const standardRoutingSteps = (machines: { id: string; operationKinds: str
     return { operation, required: OPERATION_KINDS[operation].stage === 'pack', workCentreId: only?.id ?? null, mayRunOutside: MAY_RUN_OUTSIDE.includes(operation) };
   });
 
+/**
+ * A plain place inside the factory for the steps no machine or job worker runs yet (owner 2026-11-05): the floor renames
+ * them, or adds its real machines, on the Machine master. The press is the job's own
+ */
+export const BASELINE_WORK_AREAS: { name: string; operations: OperationKind[] }[] = [
+  { name: 'Cutting', operations: ['sheeting', 'guillotine'] },
+  { name: 'Coating', operations: ['coating'] },
+  { name: 'Lamination', operations: ['lamination'] },
+  { name: 'Foil Stamping', operations: ['foil'] },
+  { name: 'Spot UV', operations: ['spot_uv'] },
+  { name: 'Emboss', operations: ['emboss'] },
+  { name: 'Die Cutting', operations: ['die_cut', 'die_cut_emboss'] },
+  { name: 'Stripping', operations: ['stripping'] },
+  { name: 'Pasting', operations: ['pasting'] },
+  { name: 'Folding', operations: ['folding'] },
+  { name: 'Binding', operations: ['binding'] },
+  { name: 'Packing', operations: ['packing'] },
+];
+
 /** The starting reasons (the floor renames or adds its own; "Other" needs a note) */
 export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; needsNote: boolean }[] = [
   { kind: 'waste', code: 'MAKE_READY', label: 'Make-ready spoilage', needsNote: false },

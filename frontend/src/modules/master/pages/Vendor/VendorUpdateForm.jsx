@@ -1268,6 +1268,18 @@ export default function VendorUpdateForm({ id: propId, isReadOnly = false, onClo
                     <FormErrorMessage>{errors.machineId}</FormErrorMessage>
                   )}
                 </FormControl>
+                <FormControl>
+                  <CustomFormLabel>Job Worker</CustomFormLabel>
+                  <CustomSelect
+                    value={vendor.jobWorker ? "yes" : "no"}
+                    isReadOnly={isReadOnly}
+                    isDisabled={isReadOnly}
+                    onChange={(e) => setVendor({ ...vendor, jobWorker: e.target.value === "yes" })}
+                  >
+                    <option value="no">No</option>
+                    <option value="yes">Yes: does job steps at their works</option>
+                  </CustomSelect>
+                </FormControl>
                 <StatusSelect
                   formData={vendor}
                   setFormData={setVendor}

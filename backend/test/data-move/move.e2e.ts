@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { MongoClient } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 import { Client } from 'pg';
 import { NestFactory } from '@nestjs/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -259,6 +259,31 @@ describe('data move: old Job Cards the factory finished (rule jobcards.finished_
     const e = await runMove({ ...kept, config: { ...kept.config, keepJobsOpen: ['260101-Z'] } }).catch((x) => x);
     expect(e).toBeInstanceOf(MoveStopped);
     expect((e as MoveStopped).stops).toEqual([expect.objectContaining({ rule: 'jobcards.keep_open', what: expect.stringContaining('260101-Z') })]);
+  });
+});
+
+describe('data move: job workers among the vendors (rule suppliers.job_workers, owner 2026-11-05)', () => {
+  it('a vendor whose name says its step gets the role, its line on the schedule and its stock place; a "(Jobwork)" vendor only the role; reconciled, and a second run adds nothing', async () => {
+    const masters = runs.find((r) => r.id === 'dataMove/order-masters')!;
+    await variant(masters.snapshot, 'dm_job_workers', async (db) => {
+      await db.collection('vendors').updateOne({ vendorCode: 'PARV0201' }, { $set: { vendorName: 'Max Foil Print' } });
+      const [v] = await db.collection('vendors').find({ vendorCode: 'PARV0201' }).toArray();
+      await db.collection('vendors').insertOne({ ...v, _id: new ObjectId(), vendorCode: 'PARV0202', vendorName: 'Boxpool LLP (Jobwork)', gstNo: '', email: 'patelaryan2707+box@gmail.com' });
+    });
+    await pg.truncate();
+    await runMove(opts('dm_job_workers', true));
+    const c = new Client({ connectionString: pg.ownerUrl });
+    await c.connect();
+    try {
+      const roles = (await c.query(`select name, roles from suppliers where 'job_work' = any(roles) order by name`)).rows;
+      expect(roles).toEqual([{ name: 'Boxpool LLP (Jobwork)', roles: ['tooling', 'job_work'] }, { name: 'Max Foil Print', roles: ['tooling', 'job_work'] }]);
+      expect((await c.query(`select m.name, m.code, m.machine_type, m.outside, m.operation_kinds, s.name as worker from machines m join suppliers s on s.id = m.supplier_id`)).rows)
+        .toEqual([{ name: 'Max Foil Print', code: 'JW-PARV0201', machine_type: 'Job Worker', outside: true, operation_kinds: ['foil'], worker: 'Max Foil Print' }]);
+      expect((await c.query(`select l.name, l.code from storage_locations l where l.kind = 'vendor'`)).rows).toEqual([{ name: 'Max Foil Print (job work)', code: 'JW-PARV0201' }]);
+    } finally { await c.end(); }
+    expect((await reconcile(opts('dm_job_workers', true))).differences).toEqual([]);
+    const again = await runMove(opts('dm_job_workers', true));
+    expect(again.written.flatMap((w) => Object.entries(w.tables).filter(([, t]) => t.inserted > 0).map(([n]) => n))).toEqual([]);
   });
 });
 

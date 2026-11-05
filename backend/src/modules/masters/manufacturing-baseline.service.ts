@@ -7,7 +7,8 @@ import { Ctx } from '../../db/db.service';
 import { machines, operationStandards, plants, reasons, routings, shifts } from '../../db/schema';
 import { idOf } from '../../common/fields';
 import { OPERATION_KIND_LIST, OPERATION_KINDS } from './domain/operations';
-import { BASELINE_REASONS, BASELINE_SHIFTS, ESTIMATED_STANDARDS, standardRoutingSteps } from './domain/standard-values';
+import { BASELINE_REASONS, BASELINE_SHIFTS, BASELINE_WORK_AREAS, ESTIMATED_STANDARDS, standardRoutingSteps } from './domain/standard-values';
+import { MachinesService } from './machines.service';
 import { OperationStandardsService } from './operation-standards.service';
 import { ReasonsService } from './reasons.service';
 import { RoutingsService } from './routings.service';
@@ -29,6 +30,7 @@ export class ManufacturingBaselineService {
     private readonly routings: RoutingsService,
     private readonly reasons: ReasonsService,
     private readonly shifts: ShiftsService,
+    private readonly machinesSvc: MachinesService,
   ) {}
 
   async load(ctx: Ctx, actor: Principal, input: { plantId?: string }) {
@@ -38,6 +40,7 @@ export class ManufacturingBaselineService {
     const missing = [
       scopesFor(actor, 'operationStandard_update') === 'all' ? null : 'operationStandard_update (whole tenant)',
       can(actor, 'routing_create', org) ? null : 'routing_create',
+      can(actor, 'machine_create') ? null : 'machine_create',
       can(actor, 'reason_create') ? null : 'reason_create',
       can(actor, 'shift_create', org) ? null : 'shift_create',
     ].filter((r): r is string => r !== null);
@@ -46,6 +49,7 @@ export class ManufacturingBaselineService {
     const report = {
       plant: { id: plant.id, name: plant.name },
       standards: { added: [] as string[], kept: [] as string[] },
+      workAreas: { added: [] as string[], kept: [] as string[] },
       routing: { added: false, id: null as string | null, stepsWithoutMachine: [] as string[] },
       reasons: { added: [] as string[], kept: [] as string[] },
       shifts: { added: [] as string[], kept: [] as string[] },
@@ -63,6 +67,8 @@ export class ManufacturingBaselineService {
       await this.standards.set(ctx, actor, { operation, ...ESTIMATED_STANDARDS[operation], source: 'estimate', notes: ESTIMATE_NOTE, reason: 'Manufacturing baseline' });
       report.standards.added.push(label);
     }
+
+    await this.addWorkAreas(ctx, plant.id, report.workAreas);
 
     const [standard] = await ctx.tx.select({ id: routings.id }).from(routings)
       .where(and(eq(routings.plantId, plant.id), isNull(routings.categoryId), eq(routings.status, 1))).limit(1);
@@ -96,6 +102,21 @@ export class ManufacturingBaselineService {
       }
     }
     return report;
+  }
+
+  /** A plain place for the steps nothing at the plant runs yet; a place of that name stays as it is */
+  private async addWorkAreas(ctx: Ctx, plantId: string, report: { added: string[]; kept: string[] }) {
+    const all = await ctx.tx.select({ name: machines.name, plantId: machines.plantId, status: machines.status, operationKinds: machines.operationKinds }).from(machines);
+    const ofPlant = all.filter((m) => m.plantId === plantId && m.status === 1);
+    for (const area of BASELINE_WORK_AREAS) {
+      const missing = area.operations.filter((o) => !ofPlant.some((m) => m.operationKinds.includes(o)));
+      if (!missing.length || all.some((m) => m.name.toLowerCase() === area.name.toLowerCase())) {
+        report.kept.push(area.name);
+        continue;
+      }
+      await this.machinesSvc.create(ctx, { name: area.name, machineType: 'Work Area', operationKinds: missing, plantId });
+      report.added.push(area.name);
+    }
   }
 
   private async plantOf(ctx: Ctx, given: unknown) {

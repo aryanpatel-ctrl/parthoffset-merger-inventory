@@ -25,6 +25,17 @@ export const timeOf = (f: { makeReadyMinutes: number | null; speedPerHour: numbe
 });
 
 export interface PlanStep { seq: number; operation: OperationKind; required: boolean; workCentreId: string | null; mayRunOutside: boolean }
+
+/**
+ * Where a routing's steps run (D365: a resource found by its capability; the Machine master says what each place does): a
+ * step with no machine of its own takes the plant's place that runs it, ours before a job worker's, and may run outside
+ * when a job worker does it. The press is the job's own, chosen on its page
+ */
+export const placedSteps = (steps: PlanStep[], places: { id: string; operationKinds: string[]; outside: boolean }[]): PlanStep[] => steps.map((s) => {
+  if (s.operation === 'printing') return s;
+  const runs = places.filter((m) => m.operationKinds.includes(s.operation));
+  return { ...s, workCentreId: s.workCentreId ?? (runs.find((m) => !m.outside) ?? runs[0])?.id ?? null, mayRunOutside: s.mayRunOutside || runs.some((m) => m.outside) };
+});
 export interface PlanWorkCentre {
   id: string; name: string; outside: boolean; supplierId: string | null; operationKinds: string[]; maxColours: number | null; speedPerHour: number | null;
   makeReadyMinutes: number | null; makeReadyWasteSheets: number | null; runningWastePct: number | null;
@@ -117,7 +128,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
     const named = `${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}`;
-    if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no press (choose it on the job's page)` : `${named}: no work centre (give the routing step its machine)`);
+    if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no press (choose it on the job's page)` : `${named}: no work centre (give a machine or job worker this step on the Machine master)`);
     // A routing's machine was checked when it was saved; the Job Sheet's press only here
     else if (step.operation === 'printing' && wc.id === input.printingMachineId && !wc.operationKinds.includes('printing')) blocks.push(`${named}: ${wc.name} does not run it (add it to the machine's operations)`);
     const figures = figuresOf(step.operation, wc);

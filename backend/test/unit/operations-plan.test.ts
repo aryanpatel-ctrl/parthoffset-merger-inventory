@@ -1,6 +1,6 @@
 /** A Job Card's operations planned from its routing and its SOBs (no database; M1b) */
 import { describe, expect, test } from 'vitest';
-import { PlanInput, planOperations, PlanStep, PlanWorkCentre } from '../../src/modules/production/domain/operations-plan';
+import { PlanInput, placedSteps, planOperations, PlanStep, PlanWorkCentre } from '../../src/modules/production/domain/operations-plan';
 
 const side = (over: Record<string, unknown> = {}) => ({ colors: { c: false, m: false, y: false, k: false, pantone: false }, pantoneInkIds: [], coatingIds: [], laminationIds: [], foils: false, spotUv: false, ...over });
 const cmyk = { c: true, m: true, y: true, k: true, pantone: true };
@@ -81,7 +81,7 @@ describe('the operations of a Job Card', () => {
     expect(blocks).toEqual([
       'SOB-2: Label has no active routing at this plant',
       "Box's routing has no step for Foil stamping (asked by its SOB): add it to the routing first",
-      'Lamination (back): no work centre (give the routing step its machine)',
+      'Lamination (back): no work centre (give a machine or job worker this step on the Machine master)',
     ]);
   });
 
@@ -126,3 +126,15 @@ describe('the operations of a Job Card', () => {
   });
 });
 
+describe('where a step runs: found from what each place does (owner 2026-11-05)', () => {
+  const places = [{ id: 'laminator', operationKinds: ['lamination'], outside: false }, { id: 'max-foil', operationKinds: ['lamination', 'foil'], outside: true }, { id: 'press', operationKinds: ['printing'], outside: false }];
+
+  test('a step with no machine takes ours before a job worker\'s, may run outside when a job worker does it; nothing runs it: none; its own machine stays; the press is the job\'s', () => {
+    const [lamination, foil, uv, own, press] = placedSteps([step(1, 'lamination'), step(2, 'foil'), step(3, 'spot_uv'), step(4, 'lamination', { workCentreId: 'other' }), step(5, 'printing')], places);
+    expect(lamination).toMatchObject({ workCentreId: 'laminator', mayRunOutside: true });
+    expect(foil).toMatchObject({ workCentreId: 'max-foil', mayRunOutside: true });
+    expect(uv).toMatchObject({ workCentreId: null, mayRunOutside: false });
+    expect(own).toMatchObject({ workCentreId: 'other', mayRunOutside: true });
+    expect(press).toMatchObject({ workCentreId: null, mayRunOutside: false });
+  });
+});

@@ -1,3 +1,4 @@
+import { OPERATION_KINDS, OperationKind } from '../../../modules/masters/domain/operations';
 import { legacyId } from '../../compat-ids';
 import { titleWords } from '../../compat-shapes';
 
@@ -357,6 +358,9 @@ export const oldMachine = (m: Row) => ({
   machineName: m.name,
   machineType: m.machineType ?? '',
   operationKinds: m.operationKinds ?? [],
+  // What it does in words, and the job worker who runs it (a place outside: owner 2026-11-05)
+  stepNames: ((m.operationKinds ?? []) as string[]).map((k) => OPERATION_KINDS[k as OperationKind]?.label ?? k).join(', '),
+  jobWorkerId: m.supplierId ?? '',
   plateType: m.plateType ?? '',
   underDepartment: m.department ?? '',
   plateSizeLength: inchesOf(m.plateLengthMm),
@@ -398,6 +402,7 @@ export const machineInput = (body: Row) => {
   if (has(body, 'machineType')) out.machineType = body.machineType === '' ? null : body.machineType;
   if (has(body, 'plateType')) out.plateType = body.plateType === '' ? null : body.plateType;
   if (has(body, 'underDepartment')) out.department = str(body.underDepartment) || null;
+  if (Array.isArray(body.operationKinds)) out.operationKinds = body.operationKinds;
   if (has(body, 'plateSizeLength')) out.plateLengthMm = mmOfInches(body.plateSizeLength);
   if (has(body, 'plateSizeWidth')) out.plateWidthMm = mmOfInches(body.plateSizeWidth);
   if (has(body, 'gripper')) out.gripperMm = mmOfInches(body.gripper);

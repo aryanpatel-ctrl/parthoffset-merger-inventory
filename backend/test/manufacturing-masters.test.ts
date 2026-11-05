@@ -553,10 +553,14 @@ describe('standard values, the standard routing and the starting values', () => 
     expect([r.standards.added.length, r.standards.kept]).toEqual([14, ['Printing']]);
     // The standard routing: every operation; the one machine of an operation its default (lamination the inside one, not the job worker's)
     expect(r.routing.added).toBe(true);
-    expect(r.routing.stepsWithoutMachine).toEqual(['Sheeting', 'Coating', 'Foil stamping', 'Spot UV', 'Emboss', 'Guillotine cutting', 'Stripping', 'Pasting', 'Folding', 'Binding', 'Packing']);
+    expect(r.routing.stepsWithoutMachine).toEqual([]);
+    // A plain place for each step nothing runs yet; a step a machine runs needs none
+    expect(r.workAreas.added).toEqual(['Cutting', 'Coating', 'Foil Stamping', 'Spot UV', 'Emboss', 'Stripping', 'Pasting', 'Folding', 'Binding', 'Packing']);
+    expect(r.workAreas.kept).toEqual(['Lamination', 'Die Cutting']);
     const routing = (await get('viewer', `/routings/${r.routing.id}`)).body.data;
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
-      .toEqual([['printing', 'Heidelberg CD 102'], ['lamination', 'Thermal Laminator'], ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102']]);
+      .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
+        ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
     expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([23, [], ['Day', 'Night']]);
     expect(r.materialRules).toMatch(/^Not loaded/);
     // The estimates are marked so, the factory's printing figure untouched
@@ -570,7 +574,7 @@ describe('standard values, the standard routing and the starting values', () => 
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;
-    expect([twice.standards.added, twice.routing.added, twice.routing.id, twice.reasons.added, twice.shifts.kept]).toEqual([[], false, r.routing.id, [], ['Day', 'Night']]);
+    expect([twice.standards.added, twice.workAreas.added, twice.routing.added, twice.routing.id, twice.reasons.added, twice.shifts.kept]).toEqual([[], [], false, r.routing.id, [], ['Day', 'Night']]);
     // Vapi: the standards are every plant's already; its own routing; its General shift kept
     const vapi = (await post('head', '/manufacturing-baseline', { plantId: t.vapi })).body.data;
     expect([vapi.standards.added.length, vapi.routing.added, vapi.shifts.added, vapi.shifts.kept]).toEqual([0, true, [], ['General']]);

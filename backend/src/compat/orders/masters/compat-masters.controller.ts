@@ -8,6 +8,7 @@ import { categories, clientAddresses, clients, machines, orderModes, paperTypes,
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CategoriesService } from '../../../modules/masters/categories.service';
 import { ClientsService } from '../../../modules/masters/clients.service';
+import { OPERATION_KIND_LIST, OPERATION_KINDS } from '../../../modules/masters/domain/operations';
 import { MachinesService } from '../../../modules/masters/machines.service';
 import { OrderModesService } from '../../../modules/masters/order-modes.service';
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
@@ -266,12 +267,19 @@ const PRODUCT: MasterSpec = {
   shape: (r, dropdown) => oldProduct(r, { populated: !dropdown }),
 };
 
+/** A machine's fields, its job worker's id read as the platform's */
+const machineBody = async (ctx: Ctx, b: Row) => {
+  const input = machineInput(b);
+  if ('jobWorkerId' in b) input.supplierId = linkedId(b.jobWorkerId) ? await platformId(ctx.tx, suppliers, linkedId(b.jobWorkerId) as string, 'Job worker not found') : null;
+  return input;
+};
+
 const MACHINE: MasterSpec = {
   path: 'machine', right: 'machine', one: 'Machine', many: 'Machines', table: machines, service: MachinesService,
   pick: ['machineName', 'machineIdentifier'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
-  create: (s, ctx, b) => s.create(ctx, machineInput(b)),
-  update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), reason }),
+  create: async (s, ctx, b) => s.create(ctx, await machineBody(ctx, b)),
+  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...(await machineBody(ctx, b)), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
   shape: (r) => oldMachine(r),
 };
@@ -329,6 +337,13 @@ export class CompatMasterExtrasController {
     private readonly clientsSvc: ClientsService,
     private readonly productsSvc: ProductsService,
   ) {}
+
+  /** The steps a job runs through, for the Machine form: a code list like the units */
+  @Get('machine-steps')
+  @RequirePermission('machine_read')
+  machineSteps() {
+    return oldOk('Steps fetched successfully', OPERATION_KIND_LIST.map((code) => ({ code, label: OPERATION_KINDS[code].label })));
+  }
 
   @Get('category/all')
   @RequirePermission('category_read')

@@ -1,4 +1,4 @@
-import { categories, categoryPaperTypes, clientAddresses, clients, machines, masterCodeCounters, orderModes, paperTypes, processOptions, products, settings, tools } from '../../db/schema';
+import { categories, categoryPaperTypes, clientAddresses, clients, machines, masterCodeCounters, orderModes, paperTypes, processOptions, products, settings, storageLocations, tools } from '../../db/schema';
 import { DomainError } from '../../core/domain-error';
 import { normaliseGstin, normalisePan } from '../../core/tax/gstin';
 import { CATEGORY_CODE, categoryCodeFromName, defaultSizeDimensions, paperTypeCode } from '../../modules/masters/domain/categories';
@@ -645,6 +645,16 @@ export const productionMastersStep: Step = {
       b.movedRecord('MACHINE', id, { collection: 'machines', id: String(x._id) }, st.createdBy, x.createdAt ?? null,
         [deletedNote(x), kept.length ? `kept in its extra details: ${kept.join(', ')}` : undefined].filter(Boolean).join('; ') || undefined);
       machineCount += 1;
+    }
+    // A job worker who runs a step has its line on the schedule and its stock place (rule suppliers.job_workers)
+    for (const [supplierId, w] of m.jobWorkers) {
+      if (!w.steps.length || !names(nameKey(w.name), `Job worker ${w.code}`)) continue;
+      const id = m.id('jobworkers.machines', supplierId);
+      b.row(machines, { id, tenantId: m.tenantId, plantId: m.plantId, code: `JW-${w.code}`, name: w.name, machineType: 'Job Worker', outside: true, supplierId, operationKinds: w.steps, speedUnit: 'sheets' });
+      b.map('jobworkers.machines', supplierId, 'machines', id);
+      const place = m.id('jobworkers.places', supplierId);
+      b.row(storageLocations, { id: place, tenantId: m.tenantId, plantId: m.plantId, code: `JW-${w.code}`, name: `${w.name} (job work)`, kind: 'vendor', supplierId });
+      b.map('jobworkers.places', supplierId, 'storage_locations', place);
     }
     let toolCount = 0;
     for (const [coll, kind] of TOOL_SOURCES) {

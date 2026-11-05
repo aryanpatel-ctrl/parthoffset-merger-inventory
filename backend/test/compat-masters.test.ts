@@ -335,3 +335,34 @@ describe('the address forms\' lists from the platform (robustness check 2026-11-
     expect((await as(admin).get('/location/cities/IN/ZZ')).body.data).toEqual([]);
   });
 });
+
+describe('job workers and plain places (owner 2026-11-05)', () => {
+  const vendor = async (vendorName: string, more: Record<string, unknown> = {}) => (await as(admin).post('/vendor', { vendorName, phoneNo: '9876543212', email: 'patelaryan2707+jw@gmail.com', officeAddress: 'Naroda', status: 1, ...more })).body.data;
+
+  test('the Vendor form marks a job worker; the Machine master gives it its steps and its place; a place with no machine needs only its steps', async () => {
+    const worker = await vendor('Max Foil Print', { jobWorker: true });
+    expect(worker).toMatchObject({ roles: ['tooling', 'job_work'], jobWorker: true });
+    const plain = await vendor('Plain Tooling');
+    expect(plain).toMatchObject({ roles: ['tooling'], jobWorker: false });
+    expect((await as(admin).get('/vendor/dropdown?role=job_work')).body.data.map((v: { vendorName: string }) => v.vendorName)).toEqual(['Max Foil Print']);
+    expect((await as(admin).get('/machine-steps')).body.data).toContainEqual({ code: 'foil', label: 'Foil stamping' });
+
+    const place = (await as(admin).post('/machine', { machineName: 'Max Foil Print', machineType: 'Job Worker', operationKinds: ['foil'], jobWorkerId: worker._id })).body.data;
+    expect(place).toMatchObject({ jobWorkerId: worker._id, stepNames: 'Foil stamping', operationKinds: ['foil'] });
+    expect((await as(admin).get(`/machine/${place._id}`)).body.data).toMatchObject({ jobWorkerId: worker._id, machineType: 'Job Worker' });
+    expect((await as(admin).post('/machine', { machineName: 'Not one', machineType: 'Job Worker', operationKinds: ['foil'], jobWorkerId: plain._id })).body.message).toBe('Plain Tooling is not a job worker: give the supplier the job work role first');
+
+    // The mark stays while it runs a place
+    expect((await as(admin).put(`/vendor/${worker._id}`, { jobWorker: false })).body.message).toBe('Max Foil Print runs Max Foil Print: take that off the Machine master first');
+    expect((await as(admin).put(`/machine/${place._id}`, { jobWorkerId: '' })).body.data).toMatchObject({ jobWorkerId: '' });
+    expect((await as(admin).put(`/vendor/${worker._id}`, { jobWorker: false })).body.data).toMatchObject({ roles: ['tooling'], jobWorker: false });
+    // An edit that does not say leaves the mark
+    await as(admin).put(`/vendor/${plain._id}`, { jobWorker: true });
+    expect((await as(admin).put(`/vendor/${plain._id}`, { phoneNo: '9876543213' })).body.data).toMatchObject({ jobWorker: true, roles: ['tooling', 'job_work'] });
+
+    const area = (await as(admin).post('/machine', { machineName: 'Packing', machineType: 'Work Area', operationKinds: ['packing', 'stripping'] })).body.data;
+    expect(area).toMatchObject({ jobWorkerId: '', stepNames: 'Stripping, Packing' });
+    expect((await as(admin).put(`/machine/${area._id}`, { operationKinds: ['packing'] })).body.data).toMatchObject({ stepNames: 'Packing' });
+    expect((await as(admin).put(`/machine/${area._id}`, { machineSpeed: '500' })).body.data).toMatchObject({ stepNames: 'Packing' });
+  });
+});

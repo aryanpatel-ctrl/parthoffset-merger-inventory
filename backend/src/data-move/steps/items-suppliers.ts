@@ -1,6 +1,7 @@
 import { itemReorderRules, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { defaultPurchaseUoms, paperName } from '../../modules/masters/domain/item-types';
+import type { OperationKind } from '../../modules/masters/domain/operations';
 import { UNITS } from '../../modules/masters/domain/units';
 import { Doc, num, optNum, Plan, text } from '../core';
 import { Move, Step } from '../context';
@@ -347,6 +348,37 @@ const placeName = (v: unknown): string | null => (v && typeof v === 'object' ? t
 const PHONE = /^\+?[0-9][0-9 -]{5,19}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * The vendors who run a job's step at their works (rule suppliers.job_workers, owner 2026-11-05): the current app has no
+ * such mark, so their names say it. A "(Jobwork)" vendor is a job worker whose name does not say the step: it comes
+ * off the Machine master
+ */
+const JOB_WORKER_STEPS: Record<string, OperationKind[]> = {
+  'parth lamination works': ['lamination'],
+  'nilkanth lamination & printing': ['lamination'],
+  'u.p. lamination calender patti works': ['lamination'],
+  'max foil print': ['foil'],
+  'siddhivinayak foils': ['foil'],
+  'bharat book binding works': ['binding'],
+  'mahalaxmi printing & binding': ['binding'],
+};
+
+/** The steps a vendor of this name runs; a job worker with none named: []; no job worker: null */
+export const jobWorkerStepsOf = (vendorName: unknown): OperationKind[] | null => {
+  const name = String(vendorName ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return JOB_WORKER_STEPS[name] ?? (/\(\s*job\s*work\s*\)/.test(name) ? [] : null);
+};
+
+/** Its supplier gets the job work role (two vendors of one GSTIN are one supplier: their steps together) */
+const markJobWorker = (m: Move, vendor: Doc, row: Record<string, unknown>) => {
+  const steps = jobWorkerStepsOf(vendor.vendorName);
+  if (!steps) return;
+  const roles = row.roles as string[];
+  if (!roles.includes('job_work')) roles.push('job_work');
+  const had = m.jobWorkers.get(String(row.id))?.steps ?? [];
+  m.jobWorkers.set(String(row.id), { code: String(row.code), name: String(row.name), steps: [...new Set([...had, ...steps])] });
+};
+
 export const suppliersStep: Step = {
   type: 'suppliers',
   label: 'Suppliers (and the Vendor master, as suppliers with the tooling role)',
@@ -434,6 +466,7 @@ export const suppliersStep: Step = {
         // The same business: one supplier with both roles (rule suppliers.vendors)
         // (a second vendor with that GSTIN finds the first vendor's row: the role once)
         if (!(same.roles as string[]).includes('tooling')) (same.roles as string[]).push('tooling');
+        markJobWorker(m, v, same);
         m.src.byId('vendors', v._id);
         b.map('vendors', v._id, 'suppliers', String(same.id));
         m.vendorSuppliers.set(String(v._id), String(same.id));
@@ -450,6 +483,7 @@ export const suppliersStep: Step = {
         id, tenantId: m.tenantId, code, name, ...det, itemTypes: [], roles: ['tooling'], status: v.status === 1 ? 1 : 0,
         createdBy: m.user(v.createdBy, at), createdAt: v.createdAt ?? m.cfg.goLive, updatedAt: v.updatedAt ?? v.createdAt ?? m.cfg.goLive, sourceCollection: 'vendors', sourceId: String(v._id),
       });
+      markJobWorker(m, v, rows.get(id) as Record<string, unknown>);
       b.map('vendors', v._id, 'suppliers', id);
       m.vendorSuppliers.set(String(v._id), id);
     }
