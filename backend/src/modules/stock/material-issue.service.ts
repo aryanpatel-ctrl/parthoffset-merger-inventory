@@ -276,11 +276,11 @@ export class MaterialIssueService {
   /** A draft cancelled as it is; an issued slip with nothing back by reversing its postings (the MR needs the stock again) */
   async cancel(ctx: Ctx, id: string, reason: string, actor?: Principal) {
     const why = String(reason ?? '').trim();
-    if (why.length < MIN_REASON) throw new DomainError(`Give the reason for cancelling (at least ${MIN_REASON} characters)`, 422);
     const mi = await this.locked(ctx, id);
     if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `cancel ${mi.number}`);
     if (mi.status === 'cancelled') throw new DomainError(`${mi.number} is already cancelled`, 409);
     if (mi.status !== 'draft' && mi.status !== 'issued') throw new DomainError(`${mi.number} has stock back from the floor: it can no longer be cancelled`, 409);
+    if (mi.status === 'issued' && why.length < MIN_REASON) throw new DomainError(`Give the reason for cancelling (at least ${MIN_REASON} characters)`, 422);
     if (mi.status === 'issued') {
       await this.mrs.lock(ctx, mi.mrId);
       for (const line of mi.lines) {
@@ -288,7 +288,7 @@ export class MaterialIssueService {
         await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, line.issuedQty);
       }
     }
-    await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+    await this.docs.transition(ctx, { id, action: 'cancel', reason: why || 'Draft cancelled' });
     return this.get(ctx, id);
   }
 

@@ -48,7 +48,8 @@ export class ReservationService {
 
   /** Approved open job MR lines of the items at the plants, in reservation order within each item and plant */
   private async demandRows(ctx: Ctx, itemIds: string[], plantIds: string[]) {
-    // What the line's re-order MRs cover is derived from their lines (the original line is never edited)
+    // What the line's re-order MRs cover is derived from their lines (the original line is never edited), and a job's
+    // re-order line holds in its place: the job's need stays whole, on the two lines together
     const res = await ctx.tx.execute<{ line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
       select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, coalesce(cover.q, 0) as reordered_qty
       from mr_lines l
@@ -60,7 +61,7 @@ export class ReservationService {
         from mr_lines c join material_requisitions cm on cm.id = c.mr_id join documents cd on cd.id = cm.id
         where c.parent_line_id = l.id and cm.mr_type = 'reorder' and cd.status not in ${CLOSED_REORDER} and c.decision <> 'rejected'
       ) cover on true
-      where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and m.mr_type in ('job', 'supplementary')
+      where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and (m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null))
         and d.status in ${RESERVING_STATUSES} and l.decision = 'approved'
       order by case when job.status in ${ON_THE_FLOOR} then 0 else 1 end, m.required_by nulls last, l.decided_at, m.id, l.line_no`);
     const received = await this.procurement.received(ctx, res.rows.map((r) => r.line_id));

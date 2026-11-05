@@ -533,6 +533,8 @@ export class PoService {
     }
     // What open GRNs (a draft or at QC) of this PO are receiving, per line, in stock units
     const open = await this.receipts.inOpenGrns(ctx, poId);
+    // What open returns still owe stays open: the replacement comes on this line, or the debit note closes it
+    const owed = await this.receipts.owedOnReturns(ctx, poId);
     const seen = new Set<string>();
     const stock = [];
     for (const c of lines) {
@@ -543,11 +545,13 @@ export class PoService {
       if (!(typeof c.quantity === 'number' && Number.isFinite(c.quantity) && c.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to close must be more than 0`, 422);
       const perUnit = line.factor;
       const dueStock = Math.max(0, line.quantityStock - line.receivedStock - line.closedShortStock);
-      const closableStock = Math.max(0, dueStock - (open.get(line.id) ?? 0));
+      const onReturns = owed.get(line.id);
+      const closableStock = Math.max(0, dueStock - (open.get(line.id) ?? 0) - (onReturns?.quantity ?? 0));
       const asked = roundTo(c.quantity * perUnit, 3);
       if (asked > closableStock + 1e-6) {
         const parts = [`${roundTo(dueStock / perUnit, 3)} ${line.uom} open`];
         if (open.get(line.id)) parts.push(`${roundTo((open.get(line.id) as number) / perUnit, 3)} ${line.uom} in GRNs not done`);
+        if (onReturns) parts.push(`${roundTo(onReturns.quantity / perUnit, 3)} ${line.uom} waiting on ${onReturns.numbers.join(', ')}`);
         throw new DomainError(`"${line.itemName}": only ${roundTo(closableStock / perUnit, 3)} ${line.uom} can be closed short (${parts.join(', ')}).`, 422);
       }
       stock.push({ lineId: line.id, quantity: asked });

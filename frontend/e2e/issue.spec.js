@@ -94,3 +94,20 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   const rec = await api.reconcile();
   expect(rec.mismatches || rec.data?.mismatches || []).toEqual([]);
 });
+
+test("A draft issue is cancelled with no reason, as its dialog says", async ({ page, api, apiAs, seed }) => {
+  await seed.seedStock({ itemName: "Draft paper", quantity: 60, rate: 10, unit: "Kg", batchNumber: "D1" });
+  const jc = await seed.seedJobCard();
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Draft paper", quantity: 40, unit: "Kg" }] });
+  const mrId = idOf(mr);
+  await api.post(`/inventory/material-requisition/${mrId}/submit`);
+  await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
+  await seed.jobCardStage(jc.id, "released");
+  const me = await api.get("/auth/me").catch(() => null);
+  const slip = await api.post("/inventory/material-issue", { materialRequisition: mrId, issuedTo: me?.data?._id || me?._id || seed.approver.id, items: [{ mrItemIndex: 0, issuedQty: 10, unit: "Kg" }], saveAsDraft: true });
+  await page.goto(`/admin/inventory/material-issue/${idOf(slip)}`);
+  await page.getByRole("button", { name: "Actions" }).click();
+  await page.getByRole("menuitem", { name: "Cancel…" }).click();
+  await page.getByRole("button", { name: "Cancel document" }).click();
+  await expect(pillOf(page)).toHaveText("Cancelled");
+});

@@ -420,8 +420,9 @@ export class GrnService {
       const from = { itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'quality' };
       if (r.accepted > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.accepted, uom: l.stockUom, toStockType: 'unrestricted' });
       if (r.rejected > 0) postings.push({ movementType: 'transfer', ...from, quantity: r.rejected, uom: l.stockUom, toStorageLocationId: rejectLocationId as string, toBatch: blockedBatch, toStockType: 'blocked' });
-      // Counted (catch weight): the accepted goods take the count, quantity only (their value stays the weight's)
-      const difference = l.countedStock === null ? 0 : roundTo(l.countedStock - l.receivedStock, 3);
+      // Counted (catch weight): the accepted goods take the count, quantity only (their value stays the weight's); with
+      // nothing accepted nothing takes it, and the delivery goes back at the weight's figure
+      const difference = l.countedStock === null || r.accepted <= 0 ? 0 : roundTo(l.countedStock - l.receivedStock, 3);
       if (difference !== 0) {
         postings.push({
           movementType: difference > 0 ? 'receipt_count_more' : 'receipt_count_less', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch,
@@ -534,7 +535,7 @@ export class GrnService {
       poId: original.poId, storageLocationId: original.storageLocationId, receiptDate: original.receiptDate, challanNo: original.challanNo, challanDate: original.challanDate,
       vehicleNo: original.vehicleNo, lrNo: original.lrNo, remarks: original.remarks, gateEntryId: original.gateEntryId,
       lines: original.lines.map((l) => ({
-        poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch,
+        poLineId: l.poLineId, quantity: l.quantity, countedQuantity: l.countedStock, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch,
         expiryDate: l.expiryFrom === 'supplier' ? l.expiryDate : null,
       })),
     }, actor);

@@ -293,7 +293,7 @@ export class PurchasingListsService {
       with cand as (
         select l.id as mr_line_id, l.mr_id, l.line_no, l.item_id, l.specification, l.quantity, l.approved_qty, l.issued_qty, l.sent_for_rfq_at, l.parent_line_id,
           m.company_id, m.plant_id, m.mr_type, m.required_by, m.urgency, m.department_id, m.job_doc_id, m.requested_by, d.number as mr_number,
-          i.code as item_code, i.name as item_name, i.item_type, i.stock_uom as uom, ${jobNo} as job_number,
+          i.code as item_code, i.name as item_name, i.item_type, i.stock_section, i.stock_uom as uom, ${jobNo} as job_number,
           greatest(0, coalesce(l.approved_qty, l.quantity) - l.issued_qty - ${cover(sql`l.id`)}) as to_issue
         from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
         where ${filters}
@@ -314,7 +314,7 @@ export class PurchasingListsService {
           greatest(0, (case when l.decision = 'approved' then coalesce(l.approved_qty, l.quantity) else l.quantity end) - l.issued_qty - ${cover(sql`l.id`)}) as q
         from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id
         join keys k on k.item_id = l.item_id and k.plant_id = m.plant_id
-        where m.mr_type in ('job', 'supplementary') and d.status in ('pending_approval', 'under_review', 'approved') and l.decision = 'approved'
+        where (m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null)) and d.status in ('pending_approval', 'under_review', 'approved') and l.decision = 'approved'
       ),
       alloc as (
         select line_id, q, coalesce(sum(q) over (partition by item_id, plant_id order by required_by nulls last, decided_at, mr_id, line_no rows between unbounded preceding and 1 preceding), 0) as before
@@ -334,7 +334,8 @@ export class PurchasingListsService {
       ),
       w as (
         select f.*,
-          case when f.mr_type in ('job', 'supplementary') then greatest(0, greatest(0, f.to_issue - f.reserved - f.free) - f.in_rfq - f.on_order)
+          case when f.mr_type in ('job', 'supplementary') and f.stock_section = 'floor' then 0
+            when f.mr_type in ('job', 'supplementary') then greatest(0, greatest(0, f.to_issue - f.reserved - f.free) - f.in_rfq - f.on_order)
             else greatest(0, f.to_issue - f.in_rfq - f.on_order - f.received) end as to_buy,
           case when f.urgency = 'critical' then 0 when f.urgency = 'high' then 1 else 2 end as urgency_rank
         from fig f

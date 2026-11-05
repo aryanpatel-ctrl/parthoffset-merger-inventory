@@ -1,6 +1,7 @@
 import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { eq as idEq } from 'drizzle-orm';
+import { roundTo } from '../../../common/numbers';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
@@ -8,6 +9,7 @@ import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { departments, documents, materialIssues, materialRequisitions, stockTransfers, storageLocations, users } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { UNITS } from '../../../modules/masters/domain/units';
 import { IssueLineInput, MaterialIssueService } from '../../../modules/stock/material-issue.service';
 import { MrService } from '../../../modules/stock/mr.service';
 import { StockTransferService, TransferLineInput } from '../../../modules/stock/stock-transfer.service';
@@ -15,6 +17,7 @@ import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { dayOf, idIn, L, optionalIdIn, pageOf, people, person, read, refId, run } from '../shared';
+import { inStockUnit } from '../mr/old-mr';
 import { lotIdOf } from './lot-id';
 import { itemModelOf, LOCATION_TYPE_OF_KIND } from './old-stock';
 import { StockViewService } from './stock-view.service';
@@ -232,7 +235,11 @@ export class CompatMaterialIssueController {
         const byId = refId(l?.mrItemId);
         const line = byId ? mr.lines.find((x) => x.id === byId || x.id.replace(/-/g, '').startsWith(byId.toLowerCase())) : mr.lines[Number(l?.mrItemIndex ?? -1)];
         if (!line) throw new CompatError(400, `Line ${i + 1} is not a line of ${mr.number}`);
-        return { mrLineId: line.id, quantity: Number(l?.issuedQty), remarks: text(l?.remarks) ?? null };
+        // The form sends the MR line's unit (5 Ream), a saved slip its own (the stock unit), as the MR fixed the factor
+        const unit = text(l?.unit) ?? line.entryUom;
+        if (unit !== line.uom && unit !== line.entryUom) throw new CompatError(400, `Line ${i + 1}: "${line.itemName}" is issued in ${line.entryUom} or ${line.uom}`);
+        const quantity = unit === line.uom ? Number(l?.issuedQty) : roundTo(inStockUnit(line, Number(l?.issuedQty)), UNITS[line.uom].decimals);
+        return { mrLineId: line.id, quantity, remarks: text(l?.remarks) ?? null };
       });
     }
     return out;

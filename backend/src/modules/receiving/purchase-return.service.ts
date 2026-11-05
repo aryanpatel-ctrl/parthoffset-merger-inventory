@@ -776,6 +776,23 @@ export class PurchaseReturnService {
     };
   }
 
+  /** PO line → what the PO's open returns still owe on it (a return not yet decided, or waiting for its replacement) */
+  async owedOn(ctx: Ctx, poId: string) {
+    const open = await ctx.tx.select({ id: purchaseReturns.id }).from(purchaseReturns).innerJoin(documents, eq(documents.id, purchaseReturns.id))
+      .where(and(eq(purchaseReturns.poId, poId), inArray(documents.status, ['draft', 'sent', 'replacement_pending'])));
+    const out = new Map<string, { quantity: number; numbers: string[] }>();
+    if (!open.length) return out;
+    const replaced = await this.replacements(ctx, poId);
+    for (const { id } of open) {
+      const pr = await this.get(ctx, id, replaced);
+      for (const l of pr.lines.filter((x) => x.owed > 0)) {
+        const was = out.get(l.poLineId) ?? { quantity: 0, numbers: [] };
+        out.set(l.poLineId, { quantity: q3(was.quantity + l.owed), numbers: [...new Set([...was.numbers, pr.number])] });
+      }
+    }
+    return out;
+  }
+
   /**
    * What open purchase returns still hold in a blocked lot (to go back to the supplier, or waiting for its review or
    * retest), in stock units, with their numbers: that stock is dealt with on the return, never adjusted away
