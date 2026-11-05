@@ -253,11 +253,23 @@ export class JobCardService {
     const orderIds = await this.orderIdsOf(ctx, id);
     for (const o of [...orderIds].sort()) await this.orders.lock(ctx, o);
     const card = await this.locked(ctx, id);
-    if (BEFORE_PRODUCTION.includes(card.status)) await this.assertNotDispatched(ctx, card.number, orderIds);
+    if (BEFORE_PRODUCTION.includes(card.status)) {
+      await this.assertNotDispatched(ctx, card.number, orderIds);
+      await this.assertNothingIssued(ctx, card);
+    }
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
     await this.hooks.cancelled(ctx, { cardId: id, reason: reason.trim() });
     return this.get(ctx, id);
+  }
+
+  /** Nothing of any MR of the job (a supplementary one's own items too) is out with it: return it first */
+  async assertNothingIssued(ctx: Ctx, card: { id: string; number: string | null }) {
+    const lines = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.status !== 'cancelled').flatMap((m) => m.lines).filter((l) => l.issuedQty > 0);
+    if (!lines.length) return;
+    const names = [];
+    for (const id of new Set(lines.map((l) => l.itemId))) names.push((await this.items.get(ctx, id)).name);
+    throw new DomainError(`${card.number} has material issued (${names.join(', ')}): return it first`, 409);
   }
 
   /**

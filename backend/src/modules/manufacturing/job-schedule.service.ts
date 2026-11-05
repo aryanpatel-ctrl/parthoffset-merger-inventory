@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { STEP_KINDS, StepKind } from '../process-steps/domain/process-step-rules';
 import { localToday } from '../../common/local-dates';
 import { AuditService } from '../../core/audit/audit.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
@@ -88,7 +89,8 @@ export class JobScheduleService {
         : `${o.number} now asks ${figure(o.now)}, this job still makes ${figure(o.madeFor)}: unrelease it to change the job, or go on knowing`);
     }
     const card = await this.cards.get(ctx, cardId);
-    for (const s of await this.release.toolsInWork(ctx, card.sheetId)) out.push(`${s.number} is being made again (${s.status.replace(/_/g, ' ')}): its step waits for it`);
+    for (const s of await this.release.toolsInWork(ctx, card.sheetId)) out.push(`${STEP_KINDS[s.kind as StepKind].label} ${s.number} is still being made (${s.status.replace(/_/g, ' ')}): its step waits for it`);
+    for (const t of await this.release.toolsUnmade(ctx, card)) out.push(`${t.label}: not made yet, its step waits for it`);
     const { materials } = await this.cards.materials(ctx, cardId);
     for (const m of materials.filter((x) => x.short > 0)) out.push(`${m.itemName}: ${figure(m.short)} ${m.uom} short for this job`);
     return out;

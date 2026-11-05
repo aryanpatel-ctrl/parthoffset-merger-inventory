@@ -14,7 +14,6 @@ import { PlannedOperation, placedSteps, planOperations, PlanRow, PlanWorkCentre 
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
 import { JobSheetService } from '../production/job-sheet.service';
-import { ManufacturingSettingsService } from '../production/manufacturing-settings.service';
 import { MrService } from '../stock/mr.service';
 import { ReadyFacts, readyCheckOf } from './domain/ready-check';
 
@@ -38,7 +37,6 @@ export class JobReleaseService {
     private readonly steps: ProcessStepsService,
     private readonly routings: RoutingsService,
     private readonly standards: OperationStandardsService,
-    private readonly manufacturing: ManufacturingSettingsService,
   ) {}
 
   /** The steps its routing and SOBs ask for what the card prints now, and what is missing from them */
@@ -74,6 +72,7 @@ export class JobReleaseService {
   private async toolsOf(ctx: Ctx, card: Card, operations: PlannedOperation[]): Promise<ReadyFacts['tools']> {
     const kinds = [...new Set(operations.flatMap((o) => o.toolSteps))];
     if (!kinds.length) return [];
+    const printing = Math.min(...operations.filter((o) => o.operation === 'printing').map((o) => o.seq));
     const { needs, steps } = await this.steps.ofSheet(ctx, card.sheetId);
     const out: ReadyFacts['tools'] = [];
     for (const kind of kinds) {
@@ -83,7 +82,8 @@ export class JobReleaseService {
       const mine = steps.filter((s) => s.kind === kind && s.status !== 'cancelled');
       const closed = mine.filter((s) => CLOSED_STEP.includes(s.status));
       const ready = need.artworks ? need.artworks.every((a) => closed.some((s) => s.artworkId === a.artworkId)) : closed.length > 0;
-      out.push({ label: need.label, ready, open: need.open });
+      const first = Math.min(...operations.filter((o) => o.toolSteps.includes(kind)).map((o) => o.seq));
+      out.push({ label: need.label, ready, open: need.open, laterStep: first > printing });
     }
     return out;
   }
@@ -96,14 +96,13 @@ export class JobReleaseService {
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled') ?? null;
     const { materials, skipped } = await this.cards.materials(ctx, id);
     const paper = materials.find((m) => m.itemId === card.paperItemId);
-    const rules = await this.manufacturing.of(ctx, card.plantId);
     const facts: ReadyFacts = {
       artworks: sheet.rows.map((r) => ({ number: r.artworkNumber, status: r.artworkStatus })),
       tools: await this.toolsOf(ctx, card, plan.operations),
       mr: main ? { number: main.number, status: main.status } : null,
       paper: paper ? { name: paper.itemName, needed: paper.needed, issued: paper.issued, reserved: paper.reserved, uom: paper.uom } : null,
       short: materials.filter((m) => m.itemId !== card.paperItemId && m.short > 0).map((m) => ({ name: m.itemName, short: m.short, uom: m.uom })),
-      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, inkShort: rules.inkShort,
+      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks,
     };
     return { jobCardId: id, number: card.number, status: card.status, ...readyCheckOf(facts), operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })) };
   }
@@ -117,7 +116,13 @@ export class JobReleaseService {
     });
   }
 
-  /** Its tools being made again (a plate damaged on the press, a new one asked): the steps wait for them */
+  /** The tools its released steps still lack with nothing being made: a job can go out before a later step's tool is in */
+  async toolsUnmade(ctx: Ctx, card: Card) {
+    const rows = await ctx.tx.select({ seq: jobCardOperations.baselineSeq, operation: jobCardOperations.operation, toolSteps: jobCardOperations.toolSteps }).from(jobCardOperations).where(eq(jobCardOperations.cardId, card.id));
+    return (await this.toolsOf(ctx, card, rows as PlannedOperation[])).filter((t) => !t.ready && !t.open.length);
+  }
+
+  /** Its tools being made (a first die after release, a plate made again): the steps wait for them */
   async toolsInWork(ctx: Ctx, sheetId: string) {
     const { steps } = await this.steps.ofSheet(ctx, sheetId);
     return steps.filter((s) => s.status !== 'cancelled' && !CLOSED_STEP.includes(s.status));
@@ -224,9 +229,7 @@ export class JobReleaseService {
   async unrelease(ctx: Ctx, id: string, input: { reason?: unknown } = {}) {
     const card = await this.cards.locked(ctx, id);
     if (card.status !== 'released') throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only a released Job Card is unreleased`, 409);
-    const { materials } = await this.cards.materials(ctx, id);
-    const issued = materials.filter((m) => m.issued > 0);
-    if (issued.length) throw new DomainError(`${card.number} has material issued (${issued.map((m) => m.itemName).join(', ')}): return it first`, 409);
+    await this.cards.assertNothingIssued(ctx, card);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     await this.docs.transition(ctx, { id, action: 'unrelease', reason });
     await this.endHold(ctx, id);

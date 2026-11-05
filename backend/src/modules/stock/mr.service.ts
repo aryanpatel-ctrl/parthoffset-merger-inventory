@@ -560,6 +560,7 @@ export class MrService {
   }
 
   async cancel(ctx: Ctx, mrId: string, given: string) {
+    await this.lock(ctx, mrId);
     const before = await this.get(ctx, mrId);
     // A draft is cancelled without a reason, as in the current app (only a submitted MR needs one)
     const reason = before.status === 'draft' && !given?.trim() ? 'Cancelled while a draft' : given;
@@ -581,6 +582,7 @@ export class MrService {
    * goods again, so the re-order would buy them twice): while nothing was issued to it and no RFQ / PO buys it
    */
   async withdraw(ctx: Ctx, mrId: string, reason: string) {
+    await this.lock(ctx, mrId);
     const before = await this.get(ctx, mrId);
     if (before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: it can't be withdrawn`, 409);
     await this.docs.transition(ctx, { id: mrId, action: 'withdraw', reason });
@@ -615,8 +617,31 @@ export class MrService {
     return out;
   }
 
+  /**
+   * One change of an MR's issued figures at a time, so each reads what the one before it counted. Always taken before
+   * the job card and the stock, the order of an issue (slip, MR, card, stock), or two of them can deadlock
+   */
+  async lock(ctx: Ctx, mrId: string) {
+    await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
+  }
+
+  /**
+   * A cancelled return puts the stock out again: refused as a new issue would be (only an approved MR, never past what
+   * the line still needs, only to a released job). Before its posting, so the locks keep their order
+   */
+  async assertIssuableAgain(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
+    await this.lock(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: this return can't be cancelled`, 409);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (roundTo(stockQty - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} of ${mr.number} needs only ${line.stillToIssue} ${line.uom} more: this return of ${stockQty} can't be cancelled`, 409);
+    if (mr.jobDocId) await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId });
+  }
+
   /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */
   async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string; referenceDocId?: string; idempotencyKey?: string; reason?: string }, actor?: Principal) {
+    await this.lock(ctx, input.mrId);
     const mr = await this.get(ctx, input.mrId);
     if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
@@ -680,6 +705,7 @@ export class MrService {
    * a job MR's job checks it again (its limits). Only a closed one
    */
   async reopen(ctx: Ctx, mrId: string, reason?: string) {
+    await this.lock(ctx, mrId);
     const mr = await this.get(ctx, mrId);
     if (mr.status !== 'closed') throw new DomainError(`${mr.number} is not closed.`, 422);
     await this.checkJob(ctx, { stage: 'submit', mrId, mrType: mr.mrType as MrType, plantId: mr.plantId, jobDocId: mr.jobDocId, lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })), purposeCategory: mr.purposeCategory });
@@ -709,6 +735,7 @@ export class MrService {
   }
 
   async close(ctx: Ctx, mrId: string, reason: string) {
+    await this.lock(ctx, mrId);
     await this.jobAllows(ctx, await this.get(ctx, mrId), 'closed');
     await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
     return this.get(ctx, mrId);

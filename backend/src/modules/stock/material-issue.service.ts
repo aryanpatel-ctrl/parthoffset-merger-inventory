@@ -204,6 +204,7 @@ export class MaterialIssueService {
   async recordReturn(ctx: Ctx, id: string, input: IssueReturnInput, actor?: Principal) {
     const mi = await this.locked(ctx, id);
     if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `record a return on ${mi.number}`);
+    await this.mrs.lock(ctx, mi.mrId);
     if (mi.status !== 'issued' && mi.status !== 'partially_returned') throw new DomainError(`${mi.number} is ${mi.status.replace(/_/g, ' ')}: only an issued slip takes returns`, 409);
     if (!Array.isArray(input.lines) || !input.lines.filter((l) => Number(l?.quantity) > 0).length) throw new DomainError('Enter what came back', 422);
     const returnDate = await this.day(ctx, mi.companyId, input.returnDate, 'The return date');
@@ -264,6 +265,7 @@ export class MaterialIssueService {
     if (!r) throw new DomainError(`${mi.number} has no return ${returnNo}`, 404);
     if (r.cancelledAt) throw new DomainError(`That return on ${mi.number} is already cancelled`, 409);
     const line = mi.lines.find((l) => l.id === r.lineId) as (typeof mi.lines)[number];
+    await this.mrs.assertIssuableAgain(ctx, mi.mrId, line.mrLineId, r.quantity);
     await this.ledger.reverse(ctx, r.materialDocId, `${mi.number}: return cancelled: ${why}`, { ...(actor ? { actor } : {}), forMrLineId: line.mrLineId });
     await ctx.tx.update(materialIssueReturns).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: why }).where(and(eq(materialIssueReturns.issueId, id), eq(materialIssueReturns.returnNo, returnNo)));
     await this.mrs.takeIssueAgain(ctx, mi.mrId, line.mrLineId, r.quantity);
@@ -280,6 +282,7 @@ export class MaterialIssueService {
     if (mi.status === 'cancelled') throw new DomainError(`${mi.number} is already cancelled`, 409);
     if (mi.status !== 'draft' && mi.status !== 'issued') throw new DomainError(`${mi.number} has stock back from the floor: it can no longer be cancelled`, 409);
     if (mi.status === 'issued') {
+      await this.mrs.lock(ctx, mi.mrId);
       for (const line of mi.lines) {
         for (const lot of line.lots) await this.ledger.reverse(ctx, lot.materialDocId, `${mi.number} cancelled: ${why}`, actor ? { actor } : {});
         await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, line.issuedQty);

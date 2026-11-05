@@ -481,7 +481,7 @@ describe('the manufacturing movements and settings (M0g)', () => {
   test('the settings: the spec\'s defaults, no switch: every plant follows the one flow; a tenant\'s own for its plants', async () => {
     const service = () => app.get(ManufacturingSettingsService);
     const settings = () => app.get(SettingsService);
-    expect(await inT((ctx) => service().of(ctx, t.ahd))).toMatchObject({ inkShort: 'warn', overAllowance: 'warn', stepTolerancePct: 0, fgOverReceiptPct: 0, fgQcSkipCategories: [], consumablesRule: 'at_close' });
+    expect(await inT((ctx) => service().of(ctx, t.ahd))).toMatchObject({ overAllowance: 'warn', stepTolerancePct: 0, fgOverReceiptPct: 0, fgQcSkipCategories: [], consumablesRule: 'at_close' });
     expect(Object.keys(await inT((ctx) => service().of(ctx, t.ahd)))).not.toContain('enabled');
     await inT((ctx) => settings().set(ctx, MANUFACTURING.overAllowance, 'approve', {}));
     expect((await inT((ctx) => service().of(ctx, t.vapi))).overAllowance).toBe('approve');

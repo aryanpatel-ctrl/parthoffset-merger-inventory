@@ -13,9 +13,13 @@ const REFUSALS: Record<string, string> = {
   '22001': 'A text sent is too long',
 };
 
+/** Two people's postings waited on each other and the database stopped one: nothing was saved, and trying again works */
+const DEADLOCK = '40P01';
+
 export const inputRefusal = (error: unknown): DomainError | null => {
   for (let e: unknown = error, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth++) {
     const code = (e as { code?: unknown }).code;
+    if (code === DEADLOCK) return new DomainError('Someone else was changing the same stock at this moment: nothing was saved, try again', 409);
     if (typeof code === 'string' && REFUSALS[code]) return new DomainError(REFUSALS[code], 422);
   }
   return null;

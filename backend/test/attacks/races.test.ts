@@ -89,6 +89,53 @@ describe('material issues at once', () => {
     expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0]).toMatchObject({ issuedQty: 800 });
   });
 
+  test('C3b two issue slips of one MR line at once, together more than the line and well within the stock: only one issues', async () => {
+    await opening('K1', 10000);
+    const mr = await approved();
+    const issues = app.get(MaterialIssueService);
+    const slip = () => s.inT(async (ctx) => issues.create(ctx, { mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[0].id, quantity: 1800 }] }, await s.who('ravi')), 'ravi');
+    const [a, b] = [await slip(), await slip()];
+    const both = await Promise.allSettled([a, b].map((x) => s.inT(async (ctx) => issues.issue(ctx, x.id, await s.who('ravi')), 'ravi')));
+    expect(won(both)).toBe(1);
+    expect(told(both)).toHaveLength(1);
+    expect(await total()).toBe(8200);
+    expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0]).toMatchObject({ issuedQty: 1800, stillToIssue: 1200 });
+  });
+
+  test('C3c a return cancelled after the line was issued again: refused, a line is never issued past what was approved', async () => {
+    await opening('K1', 10000);
+    const mr = await approved();
+    const issues = app.get(MaterialIssueService);
+    const who = () => s.who('ravi');
+    const slip = async () => { const m = await s.inT(async (ctx) => issues.create(ctx, { mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[0].id, quantity: 3000 }] }, await who()), 'ravi'); return s.inT(async (ctx) => issues.issue(ctx, m.id, await who()), 'ravi'); };
+    const a = await slip();
+    await s.inT(async (ctx) => issues.recordReturn(ctx, a.id, { lines: [{ lineId: a.lines[0].id, quantity: 3000, reason: 'came back unused' }] }, await who()), 'ravi');
+    await slip();
+    await expect(s.inT(async (ctx) => issues.cancelReturn(ctx, a.id, 1, 'wrong return', await who()), 'ravi')).rejects.toThrow(/needs only 0 Sheets more/);
+    expect((await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).lines[0]).toMatchObject({ issuedQty: 3000, stillToIssue: 0 });
+    expect(await total()).toBe(7000);
+  });
+
+  test('C3d an MR cancelled while a slip is issuing to it, not yet saved: the cancel waits, sees the stock out and is refused', async () => {
+    await opening('K1', 10000);
+    const issues = app.get(MaterialIssueService);
+    const mr = await approved();
+    const made = await s.inT(async (ctx) => issues.create(ctx, { mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: mr.lines[0].id, quantity: 10 }] }, await s.who('ravi')), 'ravi');
+    let finish = () => {};
+    const held = new Promise<void>((r) => { finish = r; });
+    let started = () => {};
+    const issuing = new Promise<void>((r) => { started = r; });
+    const issue = s.inT(async (ctx) => { await issues.issue(ctx, made.id, await s.who('ravi')); started(); await held; }, 'ravi');
+    await issuing;
+    const cancel = s.inT((ctx) => app.get(MrService).cancel(ctx, mr.id, 'not needed any more'), 'ravi');
+    await new Promise((r) => { setTimeout(r, 300); });
+    finish();
+    const [done, refused] = await Promise.allSettled([issue, cancel]);
+    expect(done.status).toBe('fulfilled');
+    expect(refused.status).toBe('rejected');
+    expect(await s.inT((ctx) => app.get(MrService).get(ctx, mr.id))).toMatchObject({ status: 'approved' });
+  });
+
   test('C4 one issue slip issued twice at once: issued once', async () => {
     await opening('K1', 1000);
     const mr = await approved();

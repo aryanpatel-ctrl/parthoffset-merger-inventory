@@ -189,10 +189,4 @@ export class MrController {
       return this.view(ctx, id);
     }));
   }
-
-  @Post(':id/issue')
-  @RequirePermission('stock_post')
-  async issue(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string }) {
-    return ok('Stock issued', await this.run(who, (ctx) => this.mrs.issue(ctx, { ...body, mrId: id }, who)));
-  }
 }
