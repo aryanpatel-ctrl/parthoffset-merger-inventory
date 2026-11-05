@@ -217,6 +217,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       makeReadyTime: [required("Make Ready Time is required."), numericWithFormat(5, "Make Ready Time")],
       jobChangeOverTime: [required("Job Change Over Time is required."), numericWithFormat(5, "Job Change Over Time")],
       costPerHour: [required("Cost Per Hour is required."), maxLength(10)],
+      capacityHoursPerDay: [required("Hours A Day is required."), custom((value) => (Number(value) > 0 && Number(value) <= 24 ? null : "More than 0 and at most 24 hours"))],
       maximumSheetSizeLength: isPastingMachine 
         ? [numericWithFormat(5, "Maximum Box Size", false)]
         : [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
@@ -622,6 +623,27 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
               />
               {mergedErrors.costPerHour && (
                 <FormErrorMessage>{mergedErrors.costPerHour}</FormErrorMessage>
+              )}
+            </FormControl>
+            <FormControl isRequired isInvalid={mergedErrors.capacityHoursPerDay}>
+              <CustomFormLabel>Hours A Day</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter Hours It Runs A Day"
+                value={machine.capacityHoursPerDay || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/[^0-9.]/g, "");
+                  if (val.length <= 5) {
+                    setMachine({
+                      ...machine,
+                      capacityHoursPerDay: val,
+                    });
+                  }
+                }}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
+              {mergedErrors.capacityHoursPerDay && (
+                <FormErrorMessage>{mergedErrors.capacityHoursPerDay}</FormErrorMessage>
               )}
             </FormControl>
             {isPastingMachine ? (

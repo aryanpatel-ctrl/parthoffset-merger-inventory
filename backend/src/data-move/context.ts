@@ -6,6 +6,8 @@ import { Doc, IdRow, movedUuid, OBJECT_ID, Op, Plan, Problems, Source, refId, uu
 export interface MoveConfig {
   /** Departments the owner says to add when MRs name them and the current app does not hold them (rule mr.department) */
   addDepartments?: string[];
+  /** Job Card numbers the owner says are still running (rule jobcards.finished_at_move does not close them) */
+  keepJobsOpen?: string[];
   tenantCode: string;
   tenantName: string;
   company: { code: string; name: string; legalName?: string | null; gstin?: string | null; stateCode?: string | null };
@@ -34,6 +36,8 @@ export interface MovedDoc {
   updatedAt: Date | null;
   /** The current app's record it came from, and its status there (kept in the change document's reason) */
   source: { collection: string; id: string; status: string };
+  /** Added to the change document's reason: why it moves in another status than it had */
+  note?: string;
   /** Documents it was made from (document flow) */
   from?: { id: string | null; relation: string }[];
 }
@@ -201,7 +205,7 @@ export class Builder {
     this.change({
       docType: d.docType, docId: d.id, action: 'create', userId: d.createdBy, at: d.createdAt,
       changes: [{ field: 'status', from: null, to: d.status }, ...(d.number ? [{ field: 'number', from: null, to: d.number }] : [])],
-      reason: `Moved from the current app (${d.source.collection} ${d.source.id}; status there: ${d.source.status})`,
+      reason: `Moved from the current app (${d.source.collection} ${d.source.id}; status there: ${d.source.status})${d.note ? `; ${d.note}` : ''}`,
     });
     this.map(d.source.collection, d.source.id, 'documents', d.id);
   }

@@ -126,6 +126,18 @@ describe('masters, as the current screens keep them', () => {
     expect(await ok(api().get(`/machine/${made._id}`))).toMatchObject({ machineSpeed: '8000 approx', machineOperator: 'Ramesh' });
   });
 
+  test('the Machine master keeps the hours it runs a day (owner 2026-11-05): the Job Schedule measures its load against them', async () => {
+    const made = await ok(api().post('/machine', { machineIdentifier: 'KM-640', machineName: 'Komori 640', machineType: 'Printing Machine', capacityHoursPerDay: '16' }), 201);
+    expect(made).toMatchObject({ capacityHoursPerDay: '16' });
+    expect(await ok(api().get(`/machine/${made._id}`))).toMatchObject({ capacityHoursPerDay: '16' });
+    expect(await ok(api().put(`/machine/${made._id}`, { capacityHoursPerDay: '8.5' }))).toMatchObject({ capacityHoursPerDay: '8.5' });
+    expect((await owner.query(`select capacity_hours_per_day::float as h from machines where code = 'KM-640'`)).rows[0].h).toBe(8.5);
+    // Saving something else leaves them; cleared, the machine has none (the schedule says so)
+    expect(await ok(api().put(`/machine/${made._id}`, { machineSpeed: '9000' }))).toMatchObject({ capacityHoursPerDay: '8.5' });
+    expect(await ok(api().put(`/machine/${made._id}`, { capacityHoursPerDay: '' }))).toMatchObject({ capacityHoursPerDay: '' });
+    for (const bad of ['25', '0', 'all day']) expect((await api().put(`/machine/${made._id}`, { capacityHoursPerDay: bad })).body.message).toBe('The capacity is a number of hours a day, more than 0 and at most 24');
+  });
+
   test('the list Cancel deactivates, with its reason or the screens\' default one; the GST portal is refused in words', async () => {
     const mode = await ok(api().post('/order-mode', { name: 'Courier Service' }), 201);
     // No reason sent (the current screens send none): deactivated, the change document saying where

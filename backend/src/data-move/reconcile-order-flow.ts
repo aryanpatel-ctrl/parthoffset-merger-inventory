@@ -2,7 +2,7 @@ import { Doc, refId, text } from './core';
 import type { Check, CheckCtx } from './reconcile';
 import { FULLY_DISPATCHED } from './steps/receiving-stock';
 import { presence } from './reconcile-checks';
-import { FLOW, flowNumber, flowStatus, inconsistentChains } from './steps/order-flow';
+import { finishedAtMove, FLOW, flowNumber, flowStatus, inconsistentChains } from './steps/order-flow';
 
 /**
  * The order flow, the current app against the platform: every document there once (registry and its own table) with
@@ -32,7 +32,8 @@ const documentsOf = async (c: CheckCtx, coll: string, table: string) => {
     same(c, `${at}: number`, flowNumber(c.move, coll, d), r.number);
     const s = flowStatus(coll, d);
     // An order dispatched in full is closed at the move (lead, 2026-11-01), as the platform's dispatch closes it
-    const want = coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) ? 'closed' : s.status ?? s.problem;
+    // So is an open Job Card the factory has finished (owner 2026-11-05)
+    const want = (coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) && 'closed') || (coll === 'jobcardgenerates' && finishedAtMove(c.move, d) && 'complete') || (s.status ?? s.problem);
     same(c, `${at}: status`, want, r.status);
     const own = rows.get(c.id(coll, d._id));
     if (own && s.status === 'cancelled' && !text(own.cancel_reason)) c.diff(`${at}: cancel reason`, s.cancelReason, own.cancel_reason);

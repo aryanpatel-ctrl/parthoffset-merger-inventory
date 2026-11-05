@@ -367,6 +367,8 @@ export const oldMachine = (m: Row) => ({
   makeReadyTime: figure(m, m.makeReadyMinutes, 'make-ready time'),
   jobChangeOverTime: figure(m, m.changeOverMinutes, 'job change-over time'),
   costPerHour: figure(m, m.costPerHour, 'cost per hour'),
+  // The hours it runs a day (owner 2026-11-05: set here): what the Job Schedule measures its load against
+  capacityHoursPerDay: figure(m, m.capacityHoursPerDay, 'hours a day'),
   maximumSheetSizeLength: figure(m, m.maxSheetLengthIn, 'maximum sheet length'),
   maximumSheetSizeWidth: figure(m, m.maxSheetWidthIn, 'maximum sheet width'),
   minimumSheetSizeLength: figure(m, m.minSheetLengthIn, 'minimum sheet length'),
@@ -381,7 +383,7 @@ export const oldMachine = (m: Row) => ({
 
 /** The current form's work-centre fields and the platform's (the platform reads the numbers and the text with a unit) */
 const MACHINE_FIGURES: [string, string][] = [['machineSpeed', 'speedPerHour'], ['makeReadyTime', 'makeReadyMinutes'], ['jobChangeOverTime', 'changeOverMinutes'],
-  ['costPerHour', 'costPerHour'], ['maximumSheetSizeLength', 'maxSheetLengthIn'], ['maximumSheetSizeWidth', 'maxSheetWidthIn'],
+  ['costPerHour', 'costPerHour'], ['capacityHoursPerDay', 'capacityHoursPerDay'], ['maximumSheetSizeLength', 'maxSheetLengthIn'], ['maximumSheetSizeWidth', 'maxSheetWidthIn'],
   ['minimumSheetSizeLength', 'minSheetLengthIn'], ['minimumSheetSizeWidth', 'minSheetWidthIn']];
 
 /**

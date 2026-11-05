@@ -164,6 +164,65 @@ const docOf = (m: Move, coll: string, d: Doc, at: string): { status: string; can
   return { status: s.status as string, cancelReason: s.cancelReason ?? null };
 };
 
+/** A job counts as finished this long after its date (rule jobcards.finished_at_move) */
+const OLD_JOB_DAYS = 60;
+/** Labels for this share of a product's order count as all of it: a job ships a little under what was ordered */
+const LABELLED_SHARE = 0.9;
+
+const labelKey = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** The date in a Job Card No (YYMMDD: 260305-C); a ganged job's latest one (260821-E/260908-B); none: null */
+export const jobDateOf = (number: string): Date | null => {
+  const days = [...number.matchAll(/(?<!\d)(\d{2})(\d{2})(\d{2})(?!\d)/g)].flatMap(([, y, mo, d]) => {
+    const at = new Date(Date.UTC(2000 + Number(y), Number(mo) - 1, Number(d)));
+    return at.getUTCMonth() === Number(mo) - 1 && at.getUTCDate() === Number(d) ? [at.getTime()] : [];
+  });
+  return days.length ? new Date(Math.max(...days)) : null;
+};
+
+export type LabelsOf = Map<string, { quantity: number; at: Date }[]>;
+
+/** The shipping labels in force, by product (a label names its product, not its job) */
+export const labelsByProduct = (labels: Doc[]): LabelsOf => {
+  const out: LabelsOf = new Map();
+  for (const l of labels) {
+    if (l.status !== 1 || l.isRevoked) continue;
+    pushTo(out, labelKey(l.productName), { quantity: Number(String(l.quantity ?? '').replace(/[^0-9.]/g, '')) || 0, at: l.createdAt as Date });
+  }
+  return out;
+};
+
+/** Why a job is finished, from its number, rows and the labels (rule jobcards.finished_at_move); not shown to be: null */
+export const finishedReason = (job: { number: string; rows: { productName?: unknown; orderQuantity?: unknown }[] }, labels: LabelsOf, goLive: Date): string | null => {
+  const day = jobDateOf(job.number);
+  if (!day) return null;
+  const age = Math.floor((goLive.getTime() - day.getTime()) / 864e5);
+  if (age > OLD_JOB_DAYS) return `its job date is ${age} days before go-live`;
+  // A label from before the job's date is an earlier order's of the same product
+  const labelled = (r: { productName?: unknown; orderQuantity?: unknown }) => {
+    const got = (labels.get(labelKey(r.productName)) ?? []).filter((l) => l.at >= day).reduce((sum, l) => sum + l.quantity, 0);
+    return got > 0 && got >= LABELLED_SHARE * Number(r.orderQuantity);
+  };
+  return job.rows.length && job.rows.every(labelled) ? 'shipping labels were printed for its quantity' : null;
+};
+
+/**
+ * An open Job Card the factory has already finished (rule jobcards.finished_at_move, owner 2026-11-05): the current app
+ * never records a job's end, so these move as complete and only jobs still running reach Jobs on Floor (a cut-over
+ * moves open orders only). A card with an MR stays open (its buying is live), as does a number the owner keeps open
+ */
+export const finishedAtMove = (m: Move, card: Doc): string | null => {
+  if (flowStatus('jobcardgenerates', card).status !== 'open') return null;
+  const number = flowNumber(m, 'jobcardgenerates', card);
+  if (!number || m.cfg.keepJobsOpen?.includes(number)) return null;
+  const { labels, withMr } = cached(m, 'jobsFinished', () => ({
+    labels: labelsByProduct(m.src.all('shippinglabels')),
+    withMr: new Set(m.src.all('materialrequisitions').map((r) => refId(r.jobCard))),
+  }));
+  if (withMr.has(String(card._id))) return null;
+  return finishedReason({ number, rows: (card.artWorkDetails ?? []) as Doc[] }, labels, m.cfg.goLive);
+};
+
 /** A list of notes of one kind: how many, and the first ones (a factory's data has thousands of documents) */
 const listed = (b: { note: (line: string) => void }, title: string, items: string[], max = 20) => {
   if (!items.length) return;
@@ -799,7 +858,7 @@ export const jobCardsStep: Step = {
     const nums = jobCardNumbers(m);
     nums.problems.forEach((p) => m.problems.stop('orderflow.numbers', p));
     nums.oneOpen.forEach((p) => m.problems.stop('jobcards.one_open', p));
-    const sheetsDiffer: string[] = []; const renumbered: string[] = [];
+    const sheetsDiffer: string[] = []; const renumbered: string[] = []; const closed: string[] = []; const stayOpen: string[] = [];
     const cardRows: Record<string, unknown>[] = [];
     const cardBatches: Record<string, unknown>[] = [];
     for (const card of m.src.all('jobcardgenerates')) {
@@ -868,9 +927,13 @@ export const jobCardsStep: Step = {
       if (rowProblem || !fig || sobs.some((x) => !x)) continue;
       const id = m.id('jobcardgenerates', card._id);
       const createdBy = m.user(card.createdBy, at);
+      const finished = finishedAtMove(m, card);
+      if (finished) closed.push(`${at}: ${finished}`);
+      else if (s.status === 'open') stayOpen.push(at);
       b.doc({
-        id, docType: 'JC', number: flowNumber(m, 'jobcardgenerates', card), status: s.status, createdBy, createdAt: card.createdAt ?? null, updatedAt: card.updatedAt ?? null,
+        id, docType: 'JC', number: flowNumber(m, 'jobcardgenerates', card), status: finished ? 'complete' : s.status, createdBy, createdAt: card.createdAt ?? null, updatedAt: card.updatedAt ?? null,
         source: { collection: 'jobcardgenerates', id: String(card._id), status: sourceStatus('jobcardgenerates', card) },
+        note: finished ? `closed at the move: ${finished}` : undefined,
         from: [{ id: sheetId, relation: 'produced_as' }, ...sobIds.map((sid) => ({ id: sid, relation: 'produced_as' }))],
       });
       b.row(jobCards, {
@@ -900,6 +963,9 @@ export const jobCardsStep: Step = {
     b.rows(jobCardRowBatches, cardBatches);
     listed(b, 'Job Cards whose paper sheets (what their MR asked) the platform\'s ceil((sheets + wastage) ÷ cut) would give otherwise (kept)', sheetsDiffer);
     listed(b, 'Job Cards numbered with /n (cancelled cards of a sheet whose other card keeps its Job Card No)', renumbered);
+    for (const n of m.cfg.keepJobsOpen ?? []) if (!m.src.all('jobcardgenerates').some((c) => flowNumber(m, 'jobcardgenerates', c) === n)) m.problems.stop('jobcards.keep_open', `--keep-job-open ${n}: no Job Card has that number`);
+    listed(b, 'Open Job Cards closed at the move as finished in the factory', closed);
+    listed(b, 'Job Cards that stay open (a job still running: check this list before go-live)', stayOpen, 300);
     b.note(`${m.src.count('jobcardgenerates')} Job Cards (numbered by their sheet's Job Card No; their rows and process as the platform keeps them, from the SOBs)`);
     inconsistentChains(m).forEach((line) => b.note(`Inconsistent chain (review after the move): ${line}`));
     return b.build();

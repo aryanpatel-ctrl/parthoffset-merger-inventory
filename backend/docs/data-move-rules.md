@@ -167,6 +167,12 @@ move, and the list is shown to the owner before it is applied.
 - Statuses: order and SOB pending / complete; ArtWork pending, approval_pending, approved, correction_required,
   rejected (complete → approved), cancelled; Job Sheet pending / complete; Job Card pending, stock_available,
   stock_shortfall → open, complete. Deleted (2) or cancelled (3) → cancelled with its reason. Any other value stops.
+- **An open Job Card the factory has finished** (rule `jobcards.finished_at_move`, owner 2026-11-05): the current app
+  never records a job's end, so an open card moves as complete when its job date (the YYMMDD in its Job Card No; a
+  ganged job's latest) is more than 60 days before go-live, or when shipping labels from that date on cover at least
+  90 % of each product's order quantity. It stays open when it has an MR (its buying is live), when its number holds no
+  date, or when `--keep-job-open <number>` names it. Both lists are in the report, and the reason in the card's change
+  document; give the reconciliation the same `--go-live`. Stock is not touched: only an MR reserves it.
 - The order owns the commercial figures: an SOB or ArtWork whose quantity, GSM, rate, design number, product, client
   or batches differ from its order's stops (orderflow.sob_figures, orderflow.artwork_figures); an order without a rate
   takes its SOB's; an order's batches must add up to its quantity (orderflow.figures: the current app's Update Quantity

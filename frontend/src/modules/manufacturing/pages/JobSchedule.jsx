@@ -180,10 +180,10 @@ export default function JobSchedule() {
   const machines = (board?.machines ?? []).filter((m) => idle || waiting.has(m._id) || m.days.some((d) => d.steps.length));
   const hidden = (board?.machines?.length ?? 0) - machines.length;
   const names = new Map((board?.machines ?? []).map((m) => [m._id, m.name]));
-  const noHours = machines.filter((m) => m.capacityMinutes === null).length;
+  const noHours = (board?.machines ?? []).filter((m) => m.capacityMinutes === null).length;
   const notes = [
     ...(hidden > 0 && !idle ? [`${hidden} idle machine${hidden > 1 ? "s" : ""} hidden`] : []),
-    ...(noHours ? [`${noHours} machine${noHours > 1 ? "s have" : " has"} no hours a day set: load can't be measured against them`] : []),
+    ...(noHours ? [`${noHours} machine${noHours > 1 ? "s have" : " has"} no hours a day set: load can't be measured against them (set them on the Machine master)`] : []),
   ];
   const dayMinutes = (day) => (board?.machines ?? []).reduce((t, m) => t + (m.days.find((d) => d.day === day)?.minutes ?? 0), 0);
 

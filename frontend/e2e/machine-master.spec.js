@@ -25,3 +25,45 @@ test("the Machine form shows the saved speed, make-ready and change-over times, 
   await expect(length.nth(2)).toHaveValue("14");
   await expect(width.nth(2)).toHaveValue("10");
 });
+
+test("hours a day are set on the Machine form: blank and 25 are refused, what is saved reaches the Job Schedule", async ({ page, api }) => {
+  const machine = await api.post("/machine", {
+    machineIdentifier: "KM-640", machineName: "Komori 640 Hours", machineType: "Printing Machine", plateType: "CTP", plateSizeLength: "31.10", plateSizeWidth: "40.55", gripper: "0.39", underDepartment: "Printing",
+    machineSpeed: "14000", makeReadyTime: "30", jobChangeOverTime: "15", costPerHour: "1500", machineOperator: "Ramesh", assistantOperator: "Suresh", userList: "Ramesh",
+    maximumSheetSizeLength: "40", maximumSheetSizeWidth: "28", minimumSheetSizeLength: "14", minimumSheetSizeWidth: "10",
+  });
+
+  // Idle machines are hidden on the board, and still counted
+  await page.goto("/admin/manufacturing/job-schedule");
+  await expect(page.getByText(/no hours a day set/)).toContainText("Machine master", { timeout: 30000 });
+
+  await page.goto(`/admin/machine/update/${idOf(machine)}`);
+  const hours = page.getByPlaceholder("Enter Hours It Runs A Day");
+  await expect(hours).toHaveValue("");
+  await page.getByPlaceholder("Enter Cost Per Hour").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("0", { delay: 30 });
+  await page.getByRole("button", { name: "Update Machine" }).click();
+  await expect(page.getByText("Hours A Day is required.")).toBeVisible();
+
+  await hours.click();
+  await page.keyboard.type("25", { delay: 30 });
+  await page.getByRole("button", { name: "Update Machine" }).click();
+  await expect(page.getByText("More than 0 and at most 24 hours")).toBeVisible();
+
+  await hours.click();
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Meta+A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("16", { delay: 30 });
+  await expect(hours).toHaveValue("16");
+  await page.getByRole("button", { name: "Update Machine" }).click();
+  await expect(page).not.toHaveURL(/update/, { timeout: 30000 });
+
+  const saved = await api.get(`/machine/${idOf(machine)}`);
+  expect(saved?.data?.capacityHoursPerDay ?? saved?.capacityHoursPerDay).toBe("16");
+  await page.goto("/admin/manufacturing/job-schedule");
+  await expect(page.getByTestId("schedule-board")).toBeVisible({ timeout: 30000 });
+  await page.locator('label[for="idle-machines"]').first().click();
+  await expect(page.getByRole("row").filter({ hasText: "Komori 640 Hours" })).toContainText("16 h a day");
+});
