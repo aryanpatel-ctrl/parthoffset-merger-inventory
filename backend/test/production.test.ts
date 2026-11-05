@@ -1299,8 +1299,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const steps = await stepsOf(job.card.id);
       expect(await refusal(inT((ctx) => app.get(ArtworkService).cancel(ctx, job.o.aw, 'design changed')))).toBeTruthy();
       expect((await owner.query('select status from documents where id = $1', [job.o.aw])).rows[0].status).toBe('approved');
-      const [plate] = (await owner.query(`select id from process_steps where sheet_id = $1 and kind = 'printing_plate'`, [job.sheet.id])).rows;
-      await inT((ctx) => app.get(ProcessStepsService).makeNew(ctx, plate.id, 'plate damaged on the press')).catch(() => null);
+      await inT((ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: job.sheet.id, kind: 'printing_plate' }));
       expect(await statusOf(job.card.id)).toBe('released');
       expect(await stepsOf(job.card.id)).toEqual(steps);
     });
@@ -1716,6 +1715,17 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const [a, b] = await steps(job.card.id);
       await expect(owner.query('update job_card_operations set live_seq = $2 where id = $1', [b.id, a.liveSeq])).rejects.toThrow(/job_card_operations_live_seq/);
       await expect(owner.query('update job_card_operations set planned_in = -1 where id = $1', [a.id])).rejects.toThrow(/job_card_operations_quantities/);
+    });
+
+    test('a plate made again after release: the job says so until it is ready, its steps as they were', async () => {
+      const job = await releasedJob();
+      const before = await steps(job.card.id);
+      const again = await inT((ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: job.sheet.id, kind: 'printing_plate' }));
+      expect(await warnings(job.card.id)).toEqual([expect.stringMatching(/is being made again \(pending\): its step waits for it/)]);
+      expect(await statusOf(job.card.id)).toBe('released');
+      expect(await steps(job.card.id)).toEqual(before);
+      await setStatus(again.steps[0].id, 'done');
+      expect(await warnings(job.card.id)).toEqual([]);
     });
 
     test('on the screens: the list of jobs that need attention, by right', async () => {

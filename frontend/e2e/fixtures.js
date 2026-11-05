@@ -21,6 +21,13 @@ export const test = base.extend({
     session.seedJobCard = async (body = {}) => (await ctl.post(`${CONTROL}/seed-job-card`, { data: body })).json();
     session.seedBin = async (body = {}) => (await ctl.post(`${CONTROL}/seed-bin`, { data: body })).json();
     session.seedOrderMasters = async () => (await ctl.post(`${CONTROL}/seed-order-masters`)).json();
+    session.seedFloorJob = async (body = {}) => {
+      const job = await (await ctl.post(`${CONTROL}/seed-floor-job`, { data: body })).json();
+      if (!job.id) throw new Error(`seed-floor-job: ${job.message}`);
+      return job;
+    };
+    session.setMachineStatus = async (name, status) => (await ctl.post(`${CONTROL}/set-machine-status`, { data: { name, status } })).json();
+    session.createUser = async (body) => (await ctl.post(`${CONTROL}/create-user`, { data: body })).json();
     session.agePo = async (poId, days = 3) => (await ctl.post(`${CONTROL}/age-po`, { data: { poId, days } })).json();
     await use(session);
     await ctl.dispose();

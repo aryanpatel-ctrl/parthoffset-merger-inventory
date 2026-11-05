@@ -14,6 +14,7 @@ import { timeOf } from '../production/domain/operations-plan';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
 import { checkOrder, dayWarnings, daysBetween, isDay, minutesOf } from './domain/schedule-rules';
+import { JobReleaseService } from './job-release.service';
 
 /** A job's steps can be planned once released, until its production is over */
 const PLANNABLE = ['released', 'in_production'];
@@ -33,7 +34,7 @@ export interface StepChange { machineId?: string | null; plannedDay?: string | n
  */
 @Injectable()
 export class JobScheduleService {
-  constructor(private readonly cards: JobCardService, private readonly audit: AuditService, private readonly standards: OperationStandardsService) {}
+  constructor(private readonly cards: JobCardService, private readonly audit: AuditService, private readonly standards: OperationStandardsService, private readonly release: JobReleaseService) {}
 
   private async stepsOf(ctx: Ctx, cardId: string) {
     return ctx.tx.select().from(jobCardOperations).where(eq(jobCardOperations.cardId, cardId)).orderBy(asc(jobCardOperations.liveSeq));
@@ -54,6 +55,8 @@ export class JobScheduleService {
         ? `${o.number} now asks ${figure(o.now)}, this job was made for ${figure(o.madeFor)}: use the order increase on its SOB`
         : `${o.number} now asks ${figure(o.now)}, this job still makes ${figure(o.madeFor)}: unrelease it to change the job, or go on knowing`);
     }
+    const card = await this.cards.get(ctx, cardId);
+    for (const s of await this.release.toolsInWork(ctx, card.sheetId)) out.push(`${s.number} is being made again (${s.status.replace(/_/g, ' ')}): its step waits for it`);
     const { materials } = await this.cards.materials(ctx, cardId);
     for (const m of materials.filter((x) => x.short > 0)) out.push(`${m.itemName}: ${figure(m.short)} ${m.uom} short for this job`);
     return out;

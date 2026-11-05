@@ -11,6 +11,10 @@
  *        a real Job Card through the order flow: an order of `sheets` (default 1000) → its SOB (front CMYK) → its
  *        ArtWork approved by us (NVZ No, a design image) → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1:
  *        the card's paper sheets are `sheets`) → complete → the card, numbered JC-E2E-<n> as the current app's
+ *   POST /seed-floor-job { sheets? } → { id, jobCardNo, press, otherPress }
+ *        a plant on the manufacturing flow and an open card ready to release: two presses and a finishing bench, a
+ *        routing of five steps, the Job Sheet on the first press, its plate done, its MR approved, its paper in stock
+ *   POST /set-machine-status { name, status }: a machine taken out of use or back
  *
  * Every id answered is a 24-hex legacy id (src/compat/compat-ids.ts). Only the owner's email addresses.
  */
@@ -32,7 +36,14 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     artworks: get('./dist/modules/artwork/artwork.service.js', 'ArtworkService'),
     sheets: get('./dist/modules/production/job-sheet.service.js', 'JobSheetService'),
     cards: get('./dist/modules/production/job-card.service.js', 'JobCardService'),
+    machines: get('./dist/modules/masters/machines.service.js', 'MachinesService'),
+    routings: get('./dist/modules/masters/routings.service.js', 'RoutingsService'),
+    steps: get('./dist/modules/process-steps/process-steps.service.js', 'ProcessStepsService'),
+    mrs: get('./dist/modules/stock/mr.service.js', 'MrService'),
+    ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
   };
+  const { MANUFACTURING } = requirePlatform('./dist/modules/production/manufacturing-settings.service.js');
+  const { localToday } = requirePlatform('./dist/common/local-dates.js');
   const L = legacyId;
   const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
   const found = async (service, ctx, name, query = {}) => named(await service.list(ctx, { q: name, status: 'all', limit: '200', ...query }), name);
@@ -104,6 +115,48 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
       void who;
       return { id: L(card.id), jobCardNo: card.number, sheetId: L(sheet.id) };
+    }),
+    'POST /seed-floor-job': async ({ sheets } = {}) => asAdmin(async (ctx, who) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const m = await masters(ctx);
+      const quantity = Number(sheets) || 1000;
+      const [{ id: plantId }] = (await ctx.tx.execute(sql`select id from plants order by code limit 1`)).rows;
+      const [{ id: storageLocationId }] = (await ctx.tx.execute(sql`select id from storage_locations where plant_id = ${plantId} and kind = 'store' order by code limit 1`)).rows;
+      await svc.settings.set(ctx, MANUFACTURING.enabled, true, { plantId });
+      await svc.settings.set(ctx, MANUFACTURING.startDate, localToday('Asia/Kolkata'), { plantId });
+      const press = await svc.machines.create(ctx, { name: 'Heidelberg E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 8000, makeReadyMinutes: 30 });
+      const otherPress = await svc.machines.create(ctx, { name: 'Komori E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 4000, makeReadyMinutes: 60 });
+      const bench = await svc.machines.create(ctx, { name: 'Finishing Bench E2E', machineType: 'Finishing', operationKinds: ['guillotine', 'pasting', 'folding', 'packing'], speedPerHour: 6000, makeReadyMinutes: 10 });
+      const step = (operation) => ({ operation, workCentreId: bench.id, required: true });
+      await svc.routings.create(ctx, who, { categoryId: m.box.id, plantId, steps: [{ operation: 'printing' }, step('guillotine'), step('pasting'), step('folding'), step('packing')] });
+      const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AWF-${Date.now() % 100000000}` });
+      const { sob } = await svc.flow.completeOrder(ctx, order.id);
+      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] } });
+      await svc.flow.completeSob(ctx, sob.id);
+      const aw = await svc.artworks.openOfSob(ctx, sob.id);
+      await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
+      await svc.artworks.approveInternal(ctx, aw.id, { imageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-artwork.jpg', note: 'Approved for the browser tests' });
+      const sheet = await svc.sheets.create(ctx, {
+        plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', machineId: press.id, frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
+        rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
+      });
+      await svc.sheets.complete(ctx, sheet.id);
+      cards += 1;
+      const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
+      const plate = await svc.steps.makeFromSheet(ctx, { jobSheetId: sheet.id, kind: 'printing_plate' });
+      await ctx.tx.execute(sql`update documents set status = 'done' where id = ${plate.steps[0].id}`);
+      const { mr } = await svc.cards.raiseMr(ctx, who, card.id);
+      await svc.mrs.submit(ctx, mr.id);
+      const raised = await svc.mrs.get(ctx, mr.id);
+      await svc.mrs.review(ctx, who, mr.id, raised.lines.map((l) => ({ lineId: l.id, decision: 'approve' })));
+      await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: m.paper.id, storageLocationId, quantity: quantity * 2, rate: 1 }] });
+      return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id) };
+    }),
+    'POST /set-machine-status': async ({ name, status }) => asAdmin(async (ctx) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const [{ id }] = (await ctx.tx.execute(sql`select id from machines where name = ${name}`)).rows;
+      await svc.machines.setStatus(ctx, id, status, 'For the browser test');
+      return { ok: true };
     }),
   };
 };

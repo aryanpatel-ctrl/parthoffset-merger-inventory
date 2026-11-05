@@ -29,7 +29,7 @@
  *   POST /create-user    { name, permissions: [the current app's keys] } → { id, name, token, permissions }
  *   POST /grant          { userId, permissions, remove? } → { permissions } (the user's roles' rights, current keys)
  *   POST /set-password   { userId, password, temporary? } → { ok } (platform only: a known password for the sign-in tests)
- *   POST /seed-order-masters, POST /seed-job-card { sheets? }: the order flow's masters and a real Job Card (scripts/e2e-seed-orders.mjs)
+ *   POST /seed-order-masters, POST /seed-job-card { sheets? }, POST /seed-floor-job, POST /set-machine-status: the order flow's masters, a real Job Card, a job ready for the floor (scripts/e2e-seed-orders.mjs)
  *   the inventory ones (/seed-stock, /seed-bin, /age-po, /seed-item-stock, /set-setting, /seed-list-docs: the list
  *   buttons' documents in given statuses): scripts/e2e-s2-control.mjs; one not built answers 501 (docs/compat-routes.md)
  *

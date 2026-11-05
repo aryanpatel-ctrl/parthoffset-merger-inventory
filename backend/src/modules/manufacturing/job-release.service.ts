@@ -115,6 +115,12 @@ export class JobReleaseService {
     });
   }
 
+  /** Its tools being made again (a plate damaged on the press, a new one asked): the steps wait for them */
+  async toolsInWork(ctx: Ctx, sheetId: string) {
+    const { steps } = await this.steps.ofSheet(ctx, sheetId);
+    return steps.filter((s) => s.status !== 'cancelled' && !CLOSED_STEP.includes(s.status));
+  }
+
   /** The card's steps as released, with their machines */
   async operationsOf(ctx: Ctx, id: string) {
     const rows = await ctx.tx.select({ op: jobCardOperations, machineName: machines.name, sobNumber: documents.number, shiftName: shifts.name }).from(jobCardOperations)
