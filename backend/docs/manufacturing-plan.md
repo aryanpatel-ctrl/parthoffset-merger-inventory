@@ -14,7 +14,7 @@ Order Received → SOB (process) → ArtWork → Job Sheet (one ganged sheet, se
 6. Figures frozen at decision time (allowances, rates).
 7. Postings in the document's own transaction; open-period check; idempotency key.
 8. Rights per plant; _own rights.
-9. Per-plant switch `manufacturing.enabled`; plants off keep today's behaviour exactly.
+9. One flow for every Job Card (owner 2026-11-05): no switch, no second flow. Moved open cards stay open and go through Release; complete ones stay complete.
 
 ## Job Card statuses
 open → released (release + ready check) → in_production (first entry) → produced (last op final) → complete (= technical close; word kept so dispatch/reports don't break); cancelled only before any issue/entry. Unrelease only while nothing issued/entered. Reopen after close with reason, before cost settled.
@@ -43,7 +43,7 @@ open → released (release + ready check) → in_production (first entry) → pr
 issue to job (store → WIP, 311), return from job (312/262), used in production (WIP → out, 261), to vendor / used at vendor (541/543), production receipt (→ FG quality, 101), QC result (321/350), delivery (601/602). Old direct 'issue' kept for plants off.
 
 ## Phases
-M0 masters/locations/special stock/settings → M1 release + ops + schedule (lead only; Job Card lifecycle) → M2 issue/return/WIP → M3 production entries + FG receipt → M4 FG QC + dispatch from FG → M5 job work → M6 close → M7 cost + reports → M8 screens + browser journeys (alongside). Go-live: platform cutover first, then per plant for new Job Cards only.
+M0 masters/locations/special stock/settings → M1 release + ops + schedule (lead only; Job Card lifecycle) → M2 issue/return/WIP → M3 production entries + FG receipt → M4 FG QC + dispatch from FG → M5 job work → M6 close → M7 cost + reports → M8 screens + browser journeys (alongside). Go-live: every Job Card on the one flow from the cutover.
 
 ## Exception flows (added in v2)
 - E1 Order qty up after release: card grows (existing ceil(extra/UPS) + supplementary MR) only while its first sheet step has no final entry; ops planned qty grow; else extra goes back to order pending for a new Job Sheet.
@@ -54,7 +54,7 @@ M0 masters/locations/special stock/settings → M1 release + ops + schedule (lea
 - E6 FG value: planned cost per piece frozen at release (standard-cost logic); settlement revalues FG on hand.
 - E7 Night shift: entries take the day the shift started; real timestamps stored; refused in closed period / future / before release.
 - E8 CTP plates: items (Nos); count from printing plate process step; issued by MI, used up at printing; remakes with reason + extra issue.
-- E9 Job Cards before switch: Job Card.flow = classic | manufacturing; classic = made before start date or material issued before it; order with both: produced = classic planned + manufacturing usable FG.
+- E9 (replaced 2026-11-05): no classic flow. A card counts for dispatch once it is produced; a moved complete card counts as made.
 - E10 machine breakdown: actual work centre on entry with reason; allowance stays planned unless changed (change log).
 - E11 concurrency: lock job then operation; idempotency key.
 - E12 back-dated entries allowed while period open and quantities fit at that moment.

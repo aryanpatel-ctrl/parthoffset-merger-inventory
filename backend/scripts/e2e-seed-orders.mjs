@@ -12,7 +12,7 @@
  *        ArtWork approved by us (NVZ No, a design image) → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1:
  *        the card's paper sheets are `sheets`) → complete → the card, numbered JC-E2E-<n> as the current app's
  *   POST /seed-floor-job { sheets? } → { id, jobCardNo, press, otherPress }
- *        a plant on the manufacturing flow and an open card ready to release: two presses and a finishing bench, a
+ *        an open card ready to release: two presses and a finishing bench, a
  *        routing of five steps, the Job Sheet on the first press, its plate done, its MR approved, its paper in stock
  *   POST /set-machine-status { name, status }: a machine taken out of use or back
  *
@@ -41,9 +41,8 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     steps: get('./dist/modules/process-steps/process-steps.service.js', 'ProcessStepsService'),
     mrs: get('./dist/modules/stock/mr.service.js', 'MrService'),
     ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
+    docs: get('./dist/core/documents/documents.service.js', 'DocumentService'),
   };
-  const { MANUFACTURING } = requirePlatform('./dist/modules/production/manufacturing-settings.service.js');
-  const { localToday } = requirePlatform('./dist/common/local-dates.js');
   const L = legacyId;
   const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
   const found = async (service, ctx, name, query = {}) => named(await service.list(ctx, { q: name, status: 'all', limit: '200', ...query }), name);
@@ -122,8 +121,6 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       const quantity = Number(sheets) || 1000;
       const [{ id: plantId }] = (await ctx.tx.execute(sql`select id from plants order by code limit 1`)).rows;
       const [{ id: storageLocationId }] = (await ctx.tx.execute(sql`select id from storage_locations where plant_id = ${plantId} and kind = 'store' order by code limit 1`)).rows;
-      await svc.settings.set(ctx, MANUFACTURING.enabled, true, { plantId });
-      await svc.settings.set(ctx, MANUFACTURING.startDate, localToday('Asia/Kolkata'), { plantId });
       const press = await svc.machines.create(ctx, { name: 'Heidelberg E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 8000, makeReadyMinutes: 30 });
       const otherPress = await svc.machines.create(ctx, { name: 'Komori E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 4000, makeReadyMinutes: 60 });
       const bench = await svc.machines.create(ctx, { name: 'Finishing Bench E2E', machineType: 'Finishing', operationKinds: ['guillotine', 'pasting', 'folding', 'packing'], speedPerHour: 6000, makeReadyMinutes: 10 });
@@ -151,6 +148,15 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       await svc.mrs.review(ctx, who, mr.id, raised.lines.map((l) => ({ lineId: l.id, decision: 'approve' })));
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: m.paper.id, storageLocationId, quantity: quantity * 2, rate: 1 }] });
       return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id) };
+    }),
+    // A job taken to the stage a spec works from, through its real status moves (issue needs it released, dispatch produced)
+    'POST /job-card-stage': async ({ id, stage }) => asAdmin(async (ctx) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
+      const route = { released: ['release'], produced: ['release', 'start', 'finish'] }[stage];
+      if (!route) throw new Error(`No stage ${stage}`);
+      for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
+      return { ok: true };
     }),
     'POST /set-machine-status': async ({ name, status }) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');

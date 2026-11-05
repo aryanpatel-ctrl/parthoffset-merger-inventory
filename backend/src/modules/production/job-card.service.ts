@@ -12,7 +12,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobCardIncreases, jobCardRowBatches, jobCardRows, jobCards, jobCardStockChecks, jobSheets, ordersReceived, paperTypes } from '../../db/schema';
+import { documents, items, jobCardIncreases, jobCardRowBatches, jobCardRows, jobCards, jobSheets, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../../common/numbers';
 import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks';
@@ -33,7 +33,6 @@ import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-ru
 import { InkCalculatorService } from './ink-calculator.service';
 import { JobCardHooks } from './job-card-hooks';
 import { JobSheetService } from './job-sheet.service';
-import { ManufacturingSettingsService } from './manufacturing-settings.service';
 import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
 
 export interface JobCardInput {
@@ -89,7 +88,6 @@ export class JobCardService {
     private readonly orders: OrdersService,
     private readonly mrs: MrService,
     private readonly reservations: ReservationService,
-    private readonly manufacturing: ManufacturingSettingsService,
     private readonly ink: InkCalculatorService,
     private readonly hooks: JobCardHooks,
   ) {}
@@ -133,8 +131,6 @@ export class JobCardService {
       typedNumber: number !== undefined && number !== null, paperItemId: sheet.paperItemId, paperName: sheet.paperName, jobSize: sheet.jobSize,
       machineId: sheet.machineId, machineName: sheet.machineName, sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet),
       process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
-      // Its flow, fixed now (E9): manufacturing when its plant follows it today, else today's classic flow
-      flow: (await this.manufacturing.onToday(ctx, sheet.plantId)) ? 'manufacturing' : 'classic',
     });
     await this.insertRows(ctx, id, rows);
     return this.get(ctx, id);
@@ -224,10 +220,7 @@ export class JobCardService {
   /** Complete: only while no MR made from it is still open */
   async complete(ctx: Ctx, id: string) {
     const card = await this.locked(ctx, id);
-    // A manufacturing card (M1) closes once produced; a classic card from open, as today
-    if (card.flow === 'manufacturing' && card.status !== 'produced') {
-      throw new DomainError(`${card.number} is ${words(card.status)}: a manufacturing Job Card is completed once it is produced (released, its production entered)`, 409);
-    }
+    if (card.status !== 'produced') throw new DomainError(`${card.number} is ${words(card.status)}: a Job Card is completed once it is produced (released, its production entered)`, 409);
     await this.docs.transition(ctx, { id, action: 'complete' });
     await ctx.tx.update(jobCards).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(jobCards.id, id));
     return this.get(ctx, id);
@@ -314,7 +307,7 @@ export class JobCardService {
     // The main MR before release (its ready check asks it approved and reserved); a supplementary one while the job runs
     const allowed = e.mrType === 'job' ? ['open'] : ['open', 'released', 'in_production'];
     if (!allowed.includes(card.status)) {
-      throw new DomainError(`${card.number} is ${words(card.status)}: ${e.mrType === 'job' || card.flow === 'classic' ? 'an MR is raised only on an open Job Card' : 'a supplementary MR is raised only before the Job Card is produced'}`, 409);
+      throw new DomainError(`${card.number} is ${words(card.status)}: ${e.mrType === 'job' ? 'an MR is raised only on an open Job Card' : 'a supplementary MR is raised only before the Job Card is produced'}`, 409);
     }
     if (e.plantId !== card.plantId) throw new DomainError(`${card.number} is made at another plant: its MR is for that plant`, 422);
     const others = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.id !== e.mrId && m.status !== 'cancelled');
@@ -588,12 +581,11 @@ export class JobCardService {
   }
 
   /**
-   * Material goes to a released job (spec D4; SAP: no goods issue before release); a classic card as today. The card is
-   * locked, so an issue and an unrelease are taken one at a time (inventory's hook)
+   * Material goes to a released job (spec D4; SAP: no goods issue before release). The card is locked, so an issue and
+   * an unrelease are taken one at a time (inventory's hook)
    */
   async mrIssuing(ctx: Ctx, e: { mrNumber: string; jobDocId: string }) {
     const held = await this.locked(ctx, e.jobDocId);
-    if (held.flow !== 'manufacturing') return;
     if (!['released', 'in_production'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to a released job`, 409);
     await this.hooks.issuing(ctx, { cardId: held.id, cardNumber: held.number as string, mrNumber: e.mrNumber });
   }
@@ -624,8 +616,8 @@ export class JobCardService {
    * beyond what was produced). Found through the SOB → Job Card links (indexed)
    */
   /**
-   * What these orders' Job Cards produce, for dispatch: a classic card its planned pieces, as today; a manufacturing card
-   * nothing until it is produced (a released job has made nothing yet: nothing goes out on paper)
+   * What these orders' Job Cards produce, for dispatch: a card counts once it is produced (a released job has made nothing
+   * yet: nothing goes out on paper)
    */
   async productionOf(ctx: Ctx, orderIds: string[]) {
     const out = new Map<string, { total: number; batches: Map<string, number>; cards: string[] }>();
@@ -636,7 +628,7 @@ export class JobCardService {
       join document_links l on l.from_id = s.id and l.relation = 'produced_as'
       join job_cards jc on jc.id = l.to_id
       join documents d on d.id = jc.id
-      where s.order_id in ${orderIds} and d.status <> 'cancelled' and (jc.flow <> 'manufacturing' or d.status in ('produced', 'complete'))
+      where s.order_id in ${orderIds} and d.status in ('produced', 'complete')
       order by d.created_at, jc.id`);
     const wanted = new Set(orderIds);
     const rowsOf = await this.rowsOf(ctx, res.rows.map((c) => c.id));
@@ -690,7 +682,7 @@ export class JobCardService {
       .from(jobCardIncreases).where(eq(jobCardIncreases.cardId, id)).orderBy(jobCardIncreases.createdAt);
     const { tenantId: _t, ...rest } = h;
     const rows = (await this.rowsOf(ctx, [id])).get(id) ?? [];
-    return { ...rest, rows, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases, stockCheck: await this.latestStockCheck(ctx, id) };
+    return { ...rest, rows, number: doc.label, status: doc.status, sheetNumber: sheet.label, increases };
   }
 
   /** The cards' rows (job_card_rows with their job_card_row_batches), by card, in line order, each with its id */
@@ -768,40 +760,6 @@ export class JobCardService {
     if (!card) throw new DomainError('Job Card not found', 404);
     const rows = await ctx.tx.select({ orderId: jobCardRows.orderId }).from(jobCardRows).where(eq(jobCardRows.cardId, cardId)).orderBy(jobCardRows.lineNo);
     return [...new Set(rows.map((r) => r.orderId))];
-  }
-
-  /**
-   * A stock check of an open card (the current app's Verify Stock and auto verify): auto works the result out from
-   * the material now (a line short: stock_shortfall, else stock_available); by hand the user says it (stock_available
-   * or stock_shortfall, as the current app). Kept with the material figures of that moment, by whom and when
-   * (point-in-time, owner rule), beside the live material (materials); the latest is the card's stock status.
-   */
-  async checkStock(ctx: Ctx, id: string, input: { method?: unknown; result?: unknown; remarks?: unknown }) {
-    const card = await this.locked(ctx, id);
-    if (!BEFORE_PRODUCTION.includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: its stock is checked before its production starts`, 409);
-    const method = input.method === 'manual' ? 'manual' : 'auto';
-    const figures = await this.materials(ctx, id);
-    const short = figures.materials.some((m) => m.short > 0);
-    let result: string;
-    if (method === 'auto') result = short ? 'stock_shortfall' : 'stock_available';
-    else if (input.result === 'stock_available' || input.result === 'stock_shortfall') result = input.result;
-    else throw new DomainError('Invalid stock status. Must be stock_available or stock_shortfall', 422);
-    const remarks = optionalText(input.remarks, 'Stock remarks', 1000);
-    const [made] = await ctx.tx.insert(jobCardStockChecks).values({
-      tenantId: ctx.tenantId, cardId: id, result, method, remarks, figures: { materials: figures.materials, skipped: figures.skipped }, checkedBy: ctx.userId,
-    }).returning({ id: jobCardStockChecks.id });
-    const before = await this.latestStockCheck(ctx, id, made.id);
-    await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'stockCheck', from: before?.result ?? null, to: result }], reason: remarks ?? undefined });
-    return this.latestStockCheck(ctx, id);
-  }
-
-  /** The card's latest stock check (null: never checked); `except`: the one just made, to read the one before it */
-  async latestStockCheck(ctx: Ctx, id: string, except?: string) {
-    const rows = await ctx.tx.select().from(jobCardStockChecks).where(eq(jobCardStockChecks.cardId, id)).orderBy(desc(jobCardStockChecks.checkedAt), desc(jobCardStockChecks.id)).limit(2);
-    const row = rows.find((r) => r.id !== except);
-    if (!row) return null;
-    const { tenantId: _t, ...rest } = row;
-    return rest;
   }
 
   /**

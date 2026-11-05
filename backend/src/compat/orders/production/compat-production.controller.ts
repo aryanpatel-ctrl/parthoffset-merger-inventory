@@ -32,7 +32,7 @@ import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 import { reasonOf } from '../sales/sales-input';
 import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
-import { oldJobCard, oldJobSheet, oldJobSheetRow, oldStockCheck, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
+import { oldJobCard, oldJobSheet, oldJobSheetRow, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
 
 /** The largest job PDF read (the file is not stored) */
 const INK_PDF_MAX_BYTES = 100 * 1024 * 1024;
@@ -113,7 +113,7 @@ const refsAsked = async (ctx: Ctx, filter: unknown, out: Body, withOrders: boole
 const SHEET_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
 const CARD_WORDS: Record<string, string[]> = {
   // The current screens' pending is every status before complete (M1: released, in production, produced too)
-  pending: [...JOB_CARD_RUNNING], open: [...JOB_CARD_RUNNING], stock_available: [...JOB_CARD_RUNNING], stock_shortfall: [...JOB_CARD_RUNNING], complete: ['complete'], completed: ['complete'],
+  pending: [...JOB_CARD_RUNNING], open: ['open'], released: ['released'], in_production: ['in_production'], produced: ['produced'], complete: ['complete'], completed: ['complete'],
   cancelled: ['cancelled'], deleted: ['cancelled'],
 };
 
@@ -448,7 +448,7 @@ export class CompatJobCardController extends ProductionBase {
         ? await Promise.all(got.data.map((r) => this.cardDoc(ctx, r.id)))
         : got.data.map((r) => ({
           id: r.id, jobCardNo: { _id: r.sheetId, id: r.sheetId, jobCardNo: r.number, jobSheetNo: r.sheetNumber }, jobCardNumber: r.number, number: r.number,
-          paperName: r.paperName, totalSheet: r.paperSheets, sheetQuantity: r.sheetQuantity, jobCardStatus: r.status === 'complete' ? 'complete' : 'pending',
+          paperName: r.paperName, totalSheet: r.paperSheets, sheetQuantity: r.sheetQuantity, jobCardStatus: r.status,
           status: r.status === 'cancelled' ? 3 : 1, createdAt: r.createdAt,
         }));
       return { data, pagination: got.pagination };
@@ -469,13 +469,13 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('JobCardGenerate created successfully', mongoIds(doc));
   }
 
-  /** Whether it may go to the floor, and the steps it would run; a card on the classic flow has neither */
+  /** Whether it may go to the floor, and the steps it would run */
   @Get(':id/ready-check')
   @RequirePermission(`${CARD}_read`)
   async readyCheck(@Auth() who: Principal, @Param('id') id: string) {
     const check = await readAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
-      return (await this.cards.get(ctx, uuid)).flow === 'manufacturing' ? this.release.readyCheck(ctx, uuid) : null;
+      return this.release.readyCheck(ctx, uuid);
     });
     return oldOk('Ready check', mongoIds(check));
   }
@@ -614,54 +614,10 @@ export class CompatJobCardController extends ProductionBase {
         const reason = reasonOf(b);
         if (reason) input.reason = reason;
         if (Object.keys(input).some((k) => k !== 'reason')) await this.cards.update(ctx, uuid, input);
-        if (['complete', 'completed'].includes(textOf(b.jobCardStatus).trim().toLowerCase()) && (await this.cards.get(ctx, uuid)).status === 'open') await this.cards.complete(ctx, uuid);
       }
       return this.cardDoc(ctx, uuid);
     });
     return oldOk(recordAsk(b) === 'cancel' ? 'JobCardGenerate deleted successfully' : 'JobCardGenerate updated successfully', mongoIds(doc));
-  }
-
-  @Put(':id/complete')
-  @RequirePermission(`${CARD}_update`)
-  async complete(@Auth() who: Principal, @Param('id') id: string) {
-    const doc = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      await this.cards.complete(ctx, uuid);
-      return this.cardDoc(ctx, uuid);
-    });
-    return oldOk('Job Card marked complete', mongoIds(doc));
-  }
-
-  /**
-   * The stock check, kept (the current app stores its Verify Stock result): auto works it out from the material now,
-   * verify-stock takes the user's status (jobCardStatus: stock_available / stock_shortfall) and remarks; both keep the
-   * figures of that moment, who and when (JobCardService.checkStock). The card answers with the stored status.
-   */
-  private async stockCheck(who: Principal, id: string, input: { method: 'auto' | 'manual'; result?: unknown; remarks?: unknown }) {
-    const out = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      const check = await this.cards.checkStock(ctx, uuid, input);
-      const lines = (check?.figures.materials ?? []) as unknown as Parameters<typeof oldStockCheck>[0]['materials'];
-      const ids = lines.map((x) => x.itemId);
-      const types = ids.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, ids)) : [];
-      const words = oldStockCheck({ materials: lines, skipped: check?.figures.skipped ?? [] }, new Map(types.map((t) => [t.id, t.itemType])));
-      return { ...(await this.cardDoc(ctx, uuid)), ...words, jobCardStatus: check?.result ?? words.jobCardStatus };
-    });
-    return out;
-  }
-
-  @Put(':id/verify-stock')
-  @RequirePermission(`${CARD}_update`)
-  async verifyStock(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const out = await this.stockCheck(who, id, { method: 'manual', result: body?.jobCardStatus, remarks: body?.stockRemarks });
-    return oldOk('Stock verification updated successfully', mongoIds(out));
-  }
-
-  @Put(':id/auto-verify-stock')
-  @RequirePermission(`${CARD}_update`)
-  async autoVerifyStock(@Auth() who: Principal, @Param('id') id: string) {
-    const out = await this.stockCheck(who, id, { method: 'auto' });
-    return oldOk(out.message, mongoIds(out));
   }
 
   /** The card with its MRs and live material (the current popup's MRs, POs, GRNs and issues are on the inventory screens) */
@@ -673,15 +629,8 @@ export class CompatJobCardController extends ProductionBase {
       const jobCard = await this.cardDoc(ctx, uuid);
       const mrs = await this.mrs.ofJob(ctx, uuid);
       const materials = await this.cards.materials(ctx, uuid);
-      const check = (await this.cards.get(ctx, uuid)).stockCheck;
-      const day = (d: Date) => d.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' });
       return {
         jobCard,
-        // Point-in-time (owner rule): the material at the stock check, as it was decided, beside the material now
-        stock: {
-          atCheck: check ? { label: `At the stock check (${day(check.checkedAt)})`, result: check.result, method: check.method, remarks: check.remarks, checkedAt: check.checkedAt, checkedBy: check.checkedBy, materials: check.figures.materials, skipped: check.figures.skipped } : null,
-          now: { label: 'Now', ...materials },
-        },
         materialRequisitions: mrs.map((m) => ({ _id: m.id, id: m.id, requisitionNo: m.number, mrStatus: m.status, mrType: m.mrType, items: m.lines, purchaseOrders: [] })),
         materialIssues: [],
         materials,

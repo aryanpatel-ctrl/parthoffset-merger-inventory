@@ -13,12 +13,14 @@ import JobCardDetailsPopup from "../components/JobCardDetailsPopup";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 import JobCardForm from "./JobCardGenerateForm";
 
-// Status configuration for colors and labels
+// The Job Card's status: the flow sets it, nobody picks it
 const STATUS_CONFIG = {
-  pending: { color: "orange", label: "Pending", bgColor: "orange.50", textColor: "orange.600" },
-  stock_available: { color: "green", label: "Stock Available", bgColor: "green.50", textColor: "green.600" },
-  stock_shortfall: { color: "red", label: "Stock Shortfall", bgColor: "red.50", textColor: "red.600" },
-  complete: { color: "teal", label: "Complete", bgColor: "teal.50", textColor: "teal.600" },
+  open: { color: "gray", label: "Open" },
+  released: { color: "cyan", label: "Released" },
+  in_production: { color: "purple", label: "In production" },
+  produced: { color: "green", label: "Produced" },
+  complete: { color: "teal", label: "Complete" },
+  cancelled: { color: "red", label: "Cancelled" },
 };
 
 
@@ -274,8 +276,7 @@ export default function JobCardGenerate() {
             value: "jobCardStatus",
             width: "100px",
             render: (row) => {
-              const s = (row.jobCardStatus || "pending").toLowerCase();
-              const config = STATUS_CONFIG[s] || STATUS_CONFIG.pending;
+              const config = STATUS_CONFIG[row.jobCardStatus] || STATUS_CONFIG.open;
               return (
                 <Badge
                   colorScheme={config.color}

@@ -177,23 +177,11 @@ export class JobCardController extends Base {
     return ok('Material for the Job Card', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.materials(ctx, id); }));
   }
 
-  /** A stock check { method: auto | manual, result (manual: stock_available | stock_shortfall), remarks }, kept with its figures */
-  @Post(':id/stock-check')
-  @RequirePermission(`${CARD}_update`)
-  async stockCheck(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { method?: string; result?: string; remarks?: string }) {
-    return ok('Stock checked', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_update`); return this.cards.checkStock(ctx, id, body || {}); }));
-  }
 
   @Patch(':id')
   @RequirePermission(`${CARD}_update`)
   async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: JobCardInput) {
     return ok('Job Card updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_update`); return this.cards.update(ctx, id, body || {}); }));
-  }
-
-  @Post(':id/complete')
-  @RequirePermission(`${CARD}_update`)
-  async complete(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Job Card completed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_update`); return this.cards.complete(ctx, id); }));
   }
 
   @Post(':id/cancel')

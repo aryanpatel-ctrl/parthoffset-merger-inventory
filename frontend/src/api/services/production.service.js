@@ -324,42 +324,6 @@ export const productionService = {
     },
 
     /**
-     * Verify stock for a job card (Store Manager action) - Manual
-     * @param {string} id - Job card ID
-     * @param {Object} data - { jobCardStatus, stockRemarks, shortfallItems }
-     * @returns {Promise<Object>} Updated job card
-     */
-    verifyStock: async (id, data) => {
-      return apiClient.put(ENDPOINTS.JOB_CARD_GENERATE.VERIFY_STOCK(id), data);
-    },
-
-    /**
-     * Auto-verify stock for a job card - Checks actual InventoryStock
-     * @param {string} id - Job card ID
-     * @returns {Promise<Object>} Verification result with updated shortfall items
-     */
-    autoVerifyStock: async (id, data = {}) => {
-      return apiClient.put(ENDPOINTS.JOB_CARD_GENERATE.AUTO_VERIFY_STOCK(id), data);
-    },
-
-    /**
-     * Mark a job card complete (only from Stock Available; the status is not editable through update)
-     * @param {string} id - Job card ID
-     * @returns {Promise<Object>} Updated job card
-     */
-    complete: async (id) => {
-      return apiClient.put(`${ENDPOINTS.JOB_CARD_GENERATE.DETAIL(id)}/complete`);
-    },
-
-    /**
-     * Get stock status statistics
-     * @returns {Promise<Object>} Stock stats counts
-     */
-    getStockStats: async () => {
-      return apiClient.get(ENDPOINTS.JOB_CARD_GENERATE.STOCK_STATS);
-    },
-
-    /**
      * Get full details of a job card including all related documents
      * MRs, POs, GRNs, Material Issues, Financials, Progress
      * @param {string} id - Job card ID

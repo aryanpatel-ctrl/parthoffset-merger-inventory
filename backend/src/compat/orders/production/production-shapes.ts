@@ -174,25 +174,13 @@ export interface PlatformCard {
   paperItemId: string; paperName: string; jobSize: string | null; machineName: string | null; sheetQuantity: number; wastage: number; paperCut: number; paperSheets: number;
   rows: JobCardRow[]; process: JobCardProcess; notes: string | null; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
   increases: unknown[];
-  /** The latest stock check (JobCardService.latestStockCheck): its result, how, remarks, the figures then, who, when */
-  stockCheck?: { id: string; result: string; method: string; remarks: string | null; figures: { materials: StockLine[]; skipped: string[] }; checkedBy: string | null; checkedAt: Date } | null;
 }
-
-/** One material line as JobCardService.materials gives it */
-export interface StockLine { itemId: string; itemName: string; uom: string; for: string; needed: number; issued: number; reserved: number; free: number; short: number }
-
-/** Material lines in the current app's shortfallItems words (each line's required, available, shortfall) */
-export const shortfallItemsOf = (lines: StockLine[], itemTypes?: Map<string, string>) => lines.map((x) => ({
-  itemType: itemTypes?.get(x.itemId) ?? null, item: x.itemId, itemName: x.itemName, required: x.needed, available: Math.round((x.issued + x.reserved + x.free) * 1000) / 1000,
-  shortfall: x.short, unit: x.uom, for: x.for,
-}));
 
 /**
  * The current app's Job Card. jobCardNo is its Job Sheet, populated (the current model's ref), carrying the card's
  * number in its jobCardNo as the current list reads it (row.jobCardNo.jobCardNo); the card's own number is jobCardNumber
- * too. jobCardStatus pending (open) / complete; a cancelled card is status 3. The platform keeps no stock statuses: the
- * material is live (verify-stock routes), so stockVerificationResult stays not_verified. mrCreated: an MR made from it
- * that is not cancelled.
+ * too. jobCardStatus is its status in the flow (open, released, in_production, produced, complete), set by the flow alone; a
+ * cancelled card is status 3. mrCreated: an MR made from it that is not cancelled.
  */
 export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: string; number: string; status: string; mrType: string }[] } = {}) => {
   const masters = mastersOf(c.rows.map((r) => r.orderId), x.orders);
@@ -242,12 +230,7 @@ export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: strin
     printingBackSide: together(c.process.sobs.map((s) => s.back)),
     artWorkDetails: details,
     // The stored stock check (as the current app keeps its Verify Stock result): open cards show its result
-    jobCardStatus: c.status === 'complete' ? 'complete' : c.stockCheck?.result ?? 'pending',
-    stockVerificationResult: c.stockCheck ? (c.stockCheck.result === 'stock_available' ? 'all_available' : 'partial_shortfall') : 'not_verified',
-    shortfallItems: c.stockCheck ? shortfallItemsOf(c.stockCheck.figures.materials).filter((i) => i.shortfall > 0) : [],
-    stockRemarks: c.stockCheck?.remarks ?? '',
-    stockVerifiedAt: c.stockCheck?.checkedAt ?? null,
-    stockVerifiedBy: c.stockCheck?.checkedBy ?? null,
+    jobCardStatus: c.status,
     mrCreated: !!main,
     materialRequisitionId: main?.id ?? null,
     increases: c.increases,
@@ -258,21 +241,5 @@ export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: strin
     createdBy: c.createdBy,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
-  };
-};
-
-/** The live material of a card (JobCardService.materials) as the current app's stock check answer (shortfallItems) */
-export const oldStockCheck = (m: { materials: { itemId: string; itemName: string; uom: string; for: string; needed: number; issued: number; reserved: number; free: number; short: number }[]; skipped: string[] }, itemTypes: Map<string, string>) => {
-  const shortfallItems = shortfallItemsOf(m.materials, itemTypes);
-  const short = shortfallItems.filter((i) => i.shortfall > 0);
-  return {
-    // Words for the moment, worked out from the live figures; nothing is stored (the platform keeps no stock statuses)
-    jobCardStatus: short.length ? 'stock_shortfall' : 'stock_available',
-    stockVerificationResult: short.length ? 'partial_shortfall' : 'all_available',
-    shortfallItems,
-    skipped: m.skipped,
-    message: short.length
-      ? `Stock shortfall: ${short.map((i) => `${i.itemName} short by ${i.shortfall} ${i.unit}`).join('; ')}`
-      : 'All materials are available in stock',
   };
 };

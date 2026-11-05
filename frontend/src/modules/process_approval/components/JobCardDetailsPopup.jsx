@@ -89,8 +89,10 @@ const getJobCardNumber = (jobCard) => {
 // Status colors
 const STATUS_COLORS = {
   pending: { bg: "orange.50", color: "orange.600", label: "Pending" },
-  stock_available: { bg: "green.50", color: "green.600", label: "Stock Available" },
-  stock_shortfall: { bg: "red.50", color: "red.600", label: "Stock Shortfall" },
+  open: { bg: "gray.50", color: "gray.600", label: "Open" },
+  released: { bg: "cyan.50", color: "cyan.700", label: "Released" },
+  in_production: { bg: "purple.50", color: "purple.600", label: "In production" },
+  produced: { bg: "green.50", color: "green.600", label: "Produced" },
   complete: { bg: "teal.50", color: "teal.600", label: "Complete" },
   draft: { bg: "gray.50", color: "gray.600", label: "Draft" },
   pending_approval: { bg: "yellow.50", color: "yellow.600", label: "Pending Approval" },
@@ -695,42 +697,6 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                               return detailText ? `${foils} (${detailText})` : foils;
                             })()}
                           />
-                        </SimpleGrid>
-                      </Box>
-
-                      {/* Stock Verification */}
-                      <Box p={3} bg="white" borderRadius="md" border="1px solid" borderColor="gray.200">
-                        <Text fontSize="12px" fontWeight="semibold" mb={3} color="blue.600">
-                          Stock Verification
-                        </Text>
-                        <SimpleGrid columns={2} spacing={3}>
-                          <InfoField
-                            label="Verification Result"
-                            value={(() => {
-                              // Check jobCardStatus first as it's more reliable
-                              const status = jobCard?.jobCardStatus;
-                              const verificationResult = jobCard?.stockVerificationResult;
-
-                              if (status === "stock_available" || verificationResult === "all_available") {
-                                return <Badge colorScheme="green">Stock Available</Badge>;
-                              } else if (status === "stock_shortfall" || verificationResult === "partial_shortfall") {
-                                return <Badge colorScheme="orange">Stock Shortfall</Badge>;
-                              } else if (status === "complete") {
-                                return <Badge colorScheme="teal">Complete</Badge>;
-                              } else {
-                                return <Badge colorScheme="gray">Not Verified</Badge>;
-                              }
-                            })()}
-                          />
-                          <InfoField
-                            label="Verified By"
-                            value={jobCard?.stockVerifiedBy?.name || jobCard?.stockVerifiedBy?.userName || (jobCard?.jobCardStatus === "stock_available" ? "Via MR Approval" : "-")}
-                          />
-                          <InfoField
-                            label="Verified At"
-                            value={formatDate(jobCard?.stockVerifiedAt) || (jobCard?.jobCardStatus === "stock_available" ? formatDate(jobCard?.updatedAt) : "-")}
-                          />
-                          <InfoField label="Remarks" value={jobCard?.stockRemarks || "-"} />
                         </SimpleGrid>
                       </Box>
 

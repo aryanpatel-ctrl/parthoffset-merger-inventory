@@ -31,6 +31,7 @@ import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
+import { jobProduced } from './fixtures/jobs';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -72,7 +73,11 @@ const card = async (rows: JobSheetInput['rows'], aws: string[], plantId = t.ahd)
   const sheet = await inT((ctx) => app.get(JobSheetService).create(ctx, { plantId, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows }));
   for (const aw of aws) await setStatus(aw, 'approved');
   await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id));
-  return inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
+  return inT(async (ctx) => {
+    const made = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
+    await jobProduced(app, ctx, made.id);
+    return app.get(JobCardService).get(ctx, made.id);
+  });
 };
 /** An order with its Job Card producing `production` pieces */
 const produced = async (input: Partial<OrderInput> = {}, production = 10500) => {
@@ -176,7 +181,7 @@ describe('a draft dispatch', () => {
     const line = (orderId: string, dispatchQty = 100, batchId?: string) => ({ orderId, dispatchQty, ...(batchId ? { batchId } : {}) });
 
     expect(await refusal(draft([line(pending.id)]))).toBe(`Line 1: ${pending.number} is pending: an order is dispatched once it is complete (its SOB made)`);
-    expect(await refusal(draft([line(noCard.order.id)]))).toBe(`Line 1: ${noCard.order.number}: nothing is produced for it yet (no Job Card)`);
+    expect(await refusal(draft([line(noCard.order.id)]))).toBe(`Line 1: ${noCard.order.number}: nothing is produced for it yet`);
     expect(await refusal(draft([line(o.order.id), line(delta.order.id)]))).toBe(`Line 2: ${delta.order.number} is Delta Labs Ltd's, not this dispatch's client's`);
     expect(await refusal(draft([line(o.order.id)], { plantId: t.vapi }))).toBe(`Line 1: ${o.order.number} is made at another plant: it is dispatched from there`);
     expect(await refusal(draft([line(o.order.id), line(o.order.id)]))).toBe('Line 2 repeats line 1 (the same order)');
@@ -304,7 +309,14 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const a = await order();
     const b = await order({ productId: t.product2 });
     const jc = await card([{ artworkId: a.aw, ups: 2, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }], [a.aw, b.aw]);
-    const cancelCard = () => refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')));
+    // A card is cancelled only before it is produced: the check on what went out is met on one taken back to released
+    const cancelCard = async () => {
+      await setStatus(jc.id, 'released');
+      const refused = await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')));
+      if (refused) await setStatus(jc.id, 'produced');
+      return refused;
+    };
+    expect(await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')))).toBe(`Can't cancel ${jc.number}: it is produced`);
     // A draft has not gone out: it never holds the card
     const drafted = await draft([{ orderId: a.order.id, dispatchQty: 500 }]);
     const a1 = await send([{ orderId: a.order.id, dispatchQty: 4000 }]);
@@ -314,9 +326,11 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const both = `Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}; ${b.order.number} is dispatched on ${b1.number}, ${b2.number}. Cancel the dispatches first.`;
     expect(await cancelCard()).toBe(both);
     // Over HTTP: the same words, 409, and nothing changed
+    await setStatus(jc.id, 'released');
     const res = await http().post(`/admin/job-cards/${jc.id}/cancel`).set(as('admin')).send({ reason: 'press broke down' });
     expect([res.status, res.body]).toEqual([409, { status: false, message: both }]);
-    expect((await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).status).toBe('open');
+    expect((await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).status).toBe('released');
+    await setStatus(jc.id, 'produced');
     // A cancelled dispatch gave its pieces back: no longer named
     await inT((ctx) => dispatches().cancel(ctx, b1.id, 'cartons came back'));
     expect(await cancelCard()).toBe(`Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}; ${b.order.number} is dispatched on ${b2.number}. Cancel the dispatches first.`);
@@ -325,24 +339,29 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     // Every dispatch cancelled (the draft left): the card is cancelled, and the draft has nothing produced to go
     expect(await cancelCard()).toBeNull();
     expect((await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).status).toBe('cancelled');
-    expect(await refusal(inT((ctx) => dispatches().dispatch(ctx, drafted.id)))).toBe(`Line 1: ${a.order.number}: nothing is produced for it yet (no Job Card)`);
+    expect(await refusal(inT((ctx) => dispatches().dispatch(ctx, drafted.id)))).toBe(`Line 1: ${a.order.number}: nothing is produced for it yet`);
     // A complete card is refused by its lifecycle, as before
     expect(await refusal(inT((ctx) => app.get(JobCardService).revoke(ctx, jc.id)))).toBeNull();
+    await setStatus(jc.id, 'produced');
     await inT((ctx) => app.get(JobCardService).complete(ctx, jc.id));
-    expect(await cancelCard()).toBe(`Can't cancel ${jc.number}: it is complete`);
+    expect(await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')))).toBe(`Can't cancel ${jc.number}: it is complete`);
   });
 
-  test('a dispatch and the cancel of its Job Card at once: one waits for the other, never both', async () => {
+  test('a dispatch and the cancel of a second Job Card of its order at once: taken one at a time, the order never left wrong', async () => {
     for (let i = 0; i < 3; i += 1) {
-      const o = await produced({}, 10000);
+      const o = await produced({ quantity: 10500 }, 10000);
+      const second = await card([{ artworkId: o.aw, ups: 4, productionQty: 500 }], [o.aw], o.order.plantId);
+      await setStatus(second.id, 'released');
       const d = await draft([{ orderId: o.order.id, dispatchQty: 3000 }]);
       const [sent, cancelled] = await Promise.all([
         refusal(inT((ctx) => dispatches().dispatch(ctx, d.id))),
-        refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, o.card.id, 'moved to another press'))),
+        refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, second.id, 'moved to another press'))),
       ]);
-      const states = [(await inT((ctx) => dispatches().get(ctx, d.id))).status, (await inT((ctx) => app.get(JobCardService).get(ctx, o.card.id))).status];
-      if (sent === null) expect([cancelled, states]).toEqual([`Can't cancel ${o.card.number}: ${o.order.number} is dispatched on ${d.number}. Cancel the dispatch first.`, ['dispatched', 'open']]);
-      else expect([sent, cancelled, states]).toEqual([`Line 1: ${o.order.number}: nothing is produced for it yet (no Job Card)`, null, ['draft', 'cancelled']]);
+      const states = [(await inT((ctx) => dispatches().get(ctx, d.id))).status, (await inT((ctx) => app.get(JobCardService).get(ctx, second.id))).status];
+      expect(sent).toBeNull();
+      // Dispatched first: the cancel is refused; cancelled first: what the first card produced still goes
+      if (cancelled === null) expect(states).toEqual(['dispatched', 'cancelled']);
+      else expect([cancelled, states]).toEqual([`Can't cancel ${second.number}: ${o.order.number} is dispatched on ${d.number}. Cancel the dispatch first.`, ['dispatched', 'released']]);
     }
   });
 
@@ -356,11 +375,12 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const pending = await sheetOf([{ artworkId: other.aw, ups: 2, productionQty: 2000 }]);
     const jc = await card([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], [o.aw]);
     await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
-    // The client asks 2000 more: the card grows with the order, the 2000 go too; closed again, with pieces the sheets
-    // never planned (what the closed order would otherwise still take on a sheet)
+    // The client asks 2000 more: the card is produced, so it stays as it is (E1) and the extra is a card of its own; they
+    // go too, and the order is closed again
     await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 12000, reason: 'client revised the PO' }));
     expect((await orderOf(o.order.id)).status).toBe('complete');
-    await inT((ctx) => app.get(JobCardService).orderIncrease(ctx, undefined, jc.id, {}));
+    expect(await refusal(inT((ctx) => app.get(JobCardService).orderIncrease(ctx, undefined, jc.id, {})))).toMatch(/grows with its order only before its production starts/);
+    await card([{ artworkId: o.aw, ups: 4, productionQty: 2000 }], [o.aw]);
     const d = await send([{ orderId: o.order.id, dispatchQty: 2000 }]);
     expect((await orderOf(o.order.id)).status).toBe('closed');
     const closed = `${o.order.number} is closed (fully dispatched): reopen it for dispatch first ("Reopen for dispatch" on the order)`;
@@ -375,14 +395,15 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const res = await http().post('/admin/job-sheets').set(as('admin')).send({ plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: o.aw, ups: 4, productionQty: 100 }] });
     expect([res.status, res.body]).toEqual([409, { status: false, message: closed }]);
     expect((await inT((ctx) => sheets().get(ctx, pending.id))).rows.map((r) => r.orderNumber)).toEqual([other.order.number]);
-    expect((await owner.query(`select count(*)::int as n from documents where doc_type = 'JS'`)).rows[0].n).toBe(3);
-    // The sheet that had it before it closed is still edited, its row kept (and changed)
-    const kept = await inT((ctx) => sheets().update(ctx, before.id, { notes: 'spare sheets for the client', rows: [{ artworkId: o.aw, ups: 4, productionQty: 400 }] }));
-    expect([kept.notes, kept.rows.map((r) => [r.orderNumber, r.productionQty])]).toEqual(['spare sheets for the client', [[o.order.number, 400]]]);
+    expect((await owner.query(`select count(*)::int as n from documents where doc_type = 'JS'`)).rows[0].n).toBe(4);
+    // The sheet that had it before it closed is still edited, its row kept
+    const kept = await inT((ctx) => sheets().update(ctx, before.id, { notes: 'spare sheets for the client' }));
+    expect([kept.notes, kept.rows.map((r) => [r.orderNumber, r.productionQty])]).toEqual(['spare sheets for the client', [[o.order.number, 500]]]);
 
     // Opened for dispatch again (a dispatch of it cancelled): it may go on a sheet again
     await inT((ctx) => dispatches().cancel(ctx, d.id, 'the extra cartons came back'));
     expect((await orderOf(o.order.id)).status).toBe('complete');
+    await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 13000, reason: 'client revised the PO again' }));
     expect((await inT((ctx) => sheets().update(ctx, pending.id, { rows: [{ artworkId: other.aw, ups: 2, productionQty: 2000 }, { artworkId: o.aw, ups: 4, productionQty: 100 }] }))).rows.map((r) => r.orderNumber))
       .toEqual([other.order.number, o.order.number]);
     expect((await sheetOf([{ artworkId: o.aw, ups: 4, productionQty: 100 }])).rows.map((r) => r.orderNumber)).toEqual([o.order.number]);
@@ -424,13 +445,12 @@ describe('a closed order on a pending Job Sheet (owner decision 2026-10-31)', ()
 
 describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
   test('a closed order back to complete by hand: its right for the order\'s plant and a reason of 5 characters or more; in its change log, its event; it may go on a new Job Sheet again; a dispatch takes only what its Job Cards produced', async () => {
-    // 10000 on a Job Card and dispatched; 2000 more asked: the card grows (the order increase), the 2000 go too and the
-    // order is closed again, with 2000 pieces no Job Sheet planned
+    // 10000 on a Job Card and dispatched; 2000 more asked: a card of their own, they go too and the order is closed again
     const o = await order();
     const jc = await card([{ artworkId: o.aw, ups: 4, productionQty: 10000 }], [o.aw]);
     await send([{ orderId: o.order.id, dispatchQty: 10000 }]);
     await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 12000, reason: 'client revised the PO' }));
-    await inT((ctx) => app.get(JobCardService).orderIncrease(ctx, undefined, jc.id, {}));
+    await card([{ artworkId: o.aw, ups: 4, productionQty: 2000 }], [o.aw]);
     await send([{ orderId: o.order.id, dispatchQty: 2000 }]);
     expect((await orderOf(o.order.id)).status).toBe('closed');
     const sheetOf = () => inT((ctx) => app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: o.aw, ups: 4, productionQty: 2000 }] }));
@@ -456,11 +476,12 @@ describe('Reopen for dispatch (owner decision 2026-10-31)', () => {
     // Only a closed order
     expect((await reopen('admin', { reason })).body).toEqual({ status: false, message: `Can't reopen for dispatch ${o.order.number}: it is complete` });
 
-    // It may go on a new Job Sheet again
+    // It may go on a new Job Sheet again: no longer refused as closed; all it ordered is planned, so what it adds
+    expect(await refusal(sheetOf())).toMatch(/nothing is pending/);
+    await inT((ctx) => flow().updateQuantity(ctx, o.sob.id, { quantity: 14000, reason: 'client wants more again' }));
     expect((await sheetOf()).rows.map((r) => [r.orderNumber, r.productionQty])).toEqual([[o.order.number, 2000]]);
     // Every piece its Job Cards produced went: nothing more goes until the new sheet's Job Card makes more
-    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 100 }])))
-      .toBe(`Line 1: ${o.order.number} is fully dispatched (12000 of 12000) and nothing more is produced for it (12000 produced): more goes once its Job Cards make more`);
+    expect(await refusal(draft([{ orderId: o.order.id, dispatchQty: 100 }]))).toBe(`Line 1: ${o.order.number}: at most 0 more can go (12000 produced, 12000 dispatched)`);
   });
 
   test('extra after reopen (owner decision 2026-10-31): beyond what was ordered, up to what its Job Cards produced (Completed (Extra)); closed again once it went', async () => {

@@ -128,14 +128,8 @@ export const round2Checks: Check[] = [
     },
   },
   {
-    name: 'Job Cards: stock checks; Job Sheets: pending quantities set to 0',
+    name: 'Job Sheets: pending quantities set to 0',
     run: async (c) => {
-      const checks = new Map((await c.q('select card_id, result from job_card_stock_checks')).map((r) => [r.card_id, r.result]));
-      for (const jc of c.src.all('jobcardgenerates')) {
-        c.compared();
-        const want = ['stock_available', 'stock_shortfall'].includes(String(jc.jobCardStatus)) && !isDeleted(jc) ? jc.jobCardStatus : undefined;
-        if ((checks.get(c.id('jobcardgenerates', jc._id)) ?? undefined) !== want) c.diff(`Job Card ${jc._id}: stock check`, want ?? 'none', checks.get(c.id('jobcardgenerates', jc._id)) ?? 'none');
-      }
       const closures = await c.q('select sheet_id, pending_qty from job_sheet_pending_closures');
       for (const sheet of c.src.all('jobsheetpreparations')) {
         const want = ((sheet.artWorkDetails ?? []) as Doc[]).flatMap((r) => [r, ...((r.artWorkBatches ?? []) as Doc[])]).filter((x) => x.pendingQtyManuallyClosed === true || x.setToZeroAt);

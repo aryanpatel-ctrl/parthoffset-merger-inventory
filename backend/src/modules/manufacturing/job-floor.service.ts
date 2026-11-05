@@ -12,7 +12,7 @@ import { JobCardService } from '../production/job-card.service';
 import { JobReleaseService } from './job-release.service';
 import { inBatches, JobScheduleService, ReadOpen } from './job-schedule.service';
 
-/** The stages of a job on the manufacturing flow, in the order it goes through them */
+/** The stages of a job, in the order it goes through them */
 const ACTIVE = ['open', 'released', 'in_production', 'produced'];
 const unique = (list: string[]) => [...new Set(list)];
 /** Every job still on its way comes at once: the figures at the head of the page count them; past this many the page says so */
@@ -21,8 +21,8 @@ const ACTIVE_LIMIT = 2000;
 const RELEASE_AT_ONCE = 50;
 
 /**
- * The Jobs on Floor view (SAP: order information system; Dynamics 365: the production floor workspace): every job on the
- * manufacturing flow at a plant, read from its card and steps. Its list comes first, with fixed queries whatever the number
+ * The Jobs on Floor view (SAP: order information system; Dynamics 365: the production floor workspace): every job at a
+ * plant, read from its card and steps. Its list comes first, with fixed queries whatever the number
  * of jobs; what each open job waits for and what needs a planner's eye is asked apart, so the list stays quick.
  */
 @Injectable()
@@ -35,7 +35,7 @@ export class JobFloorService {
   ) {}
 
   private onFlow(plantId: string) {
-    return and(eq(jobCards.plantId, plantId), eq(jobCards.flow, 'manufacturing'));
+    return eq(jobCards.plantId, plantId);
   }
 
   /** A word of the job's number, customer, product, SOB or order */
@@ -95,8 +95,14 @@ export class JobFloorService {
   async signals(plantId: string, open: ReadOpen) {
     const jobs = await open((ctx) => ctx.tx.select({ id: jobCards.id }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(and(this.onFlow(plantId), eq(documents.status, 'open'))));
     const readiness = await inBatches(jobs, open, async (ctx, { id }) => {
-      const check = await this.release.readyCheck(ctx, id);
-      return { cardId: id, ready: !check.blocks.length, waitingFor: check.items.filter((i) => i.state === 'block').map((i) => ({ label: i.label, detail: i.detail })), warnings: check.warnings.length };
+      try {
+        const check = await this.release.readyCheck(ctx, id);
+        return { cardId: id, ready: !check.blocks.length, waitingFor: check.items.filter((i) => i.state === 'block').map((i) => ({ label: i.label, detail: i.detail })), warnings: check.warnings.length };
+      } catch (e) {
+        // One job that can't be checked stays that job's: the list of the others still comes
+        if (!(e instanceof DomainError)) throw e;
+        return { cardId: id, ready: false, waitingFor: [{ label: 'Could not be checked', detail: e.message }], warnings: 0 };
+      }
     });
     return { readiness, attention: await this.schedule.attention(plantId, open) };
   }
@@ -130,7 +136,6 @@ export class JobFloorService {
   /** One job as Manufacturing shows it: its figures, what it makes, the documents it came from, its release */
   async job(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
-    if (card.flow !== 'manufacturing') throw new DomainError(`${card.number} follows the classic flow: it is not on the floor`, 409);
     const [paper] = await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, card.paperItemId)).limit(1);
     const [press] = card.machineId ? await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, card.machineId)).limit(1) : [];
     const [plant] = await ctx.tx.select({ name: plants.name }).from(plants).where(eq(plants.id, card.plantId)).limit(1);

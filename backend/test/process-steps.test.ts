@@ -34,6 +34,7 @@ import { ToolsService } from '../src/modules/masters/tools.service';
 import { hashOf, newSecret } from '../src/modules/process-steps/domain/tokens';
 import { ProcessStepsService, SendInput, SentLink } from '../src/modules/process-steps/process-steps.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
+import { jobProduced } from './fixtures/jobs';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -456,6 +457,7 @@ describe('the Job Sheet and the Job Card', () => {
     expect((await http().get(`/admin/process-steps/by-sheet/${sheet.id}`).set(as('planner'))).body.data.steps).toHaveLength(2);
     expect((await get(plate.id)).jobCards).toEqual([{ id: card.id, number: card.number, status: 'open' }]);
     // The card completes while the plate is still at the vendor
+    await inT((ctx) => jobProduced(app, ctx, card.id));
     expect((await inT((ctx) => app.get(JobCardService).complete(ctx, card.id))).status).toBe('complete');
     // The sheet goes back or is cancelled only once its open steps are dealt with (the current app deleted them with it)
     const o = await fullOrder({ productId: t.product2 });

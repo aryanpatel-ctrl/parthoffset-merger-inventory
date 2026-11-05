@@ -6,8 +6,7 @@ import { StatusIndicator } from "../../../shared/doc";
 import { jobPath, stageOf } from "../../manufacturing/components/floorWords";
 
 /**
- * A job on the manufacturing flow runs in Manufacturing, not here: one line says where it stands and opens it there. A card
- * on the classic flow shows nothing.
+ * A job runs in Manufacturing, not here: one line says where it stands and opens it there.
  */
 export default function JobCardFloorLine({ jobCardId }) {
   const [check, setCheck] = useState(null);

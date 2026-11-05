@@ -200,9 +200,6 @@ export const jobCards = pgTable('job_cards', {
   // ceil((sheet quantity + wastage) ÷ paper cut): what the MR asks
   paperSheets: integer('paper_sheets').notNull(),
   process: jsonb('process').$type<JobCardProcess>().notNull(),
-  // classic (today's flow: open → complete) or manufacturing (released, produced, then complete): set when the card is
-  // made, by whether its plant follows manufacturing that day (E9); the cards made before stay classic
-  flow: text('flow').notNull().default('classic'),
   notes: text('notes'),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
@@ -219,7 +216,6 @@ export const jobCards = pgTable('job_cards', {
   foreignKey({ name: 'job_cards_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
   foreignKey({ name: 'job_cards_paper_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'job_cards_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
-  check('job_cards_flow', sql`${t.flow} in ('classic', 'manufacturing')`),
 ]);
 
 /**
@@ -286,31 +282,6 @@ export const jobCardRowBatches = pgTable('job_card_row_batches', {
  * printed (0 when the card already prints the extra copies); a supplementary MR asks the extra paper. Undone (the card
  * back as it was) when that MR is cancelled.
  */
-/**
- * A Job Card's stock checks (the current app's Verify Stock / auto verify): the result decided then (stock available /
- * shortfall), how (by hand or worked out from the stock), and the material figures at that moment (point-in-time: kept
- * beside the live ones, owner rule), by whom and when. Append-only: the latest one is the card's stock status.
- */
-export const jobCardStockChecks = pgTable('job_card_stock_checks', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  cardId: uuid('card_id').notNull(),
-  // stock_available / stock_shortfall
-  result: text('result').notNull(),
-  // manual (the user's decision) / auto (worked out from the stock at that moment)
-  method: text('method').notNull(),
-  remarks: text('remarks'),
-  // The material at the check: each line's needed, issued, reserved, free and short, as JobCardService.materials gave them
-  figures: jsonb('figures').$type<{ materials: unknown[]; skipped: string[] }>().notNull(),
-  checkedBy: uuid('checked_by'),
-  checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [
-  unique('job_card_stock_checks_tenant_id').on(t.tenantId, t.id),
-  index('job_card_stock_checks_card').on(t.tenantId, t.cardId, t.checkedAt),
-  check('job_card_stock_checks_result', sql`${t.result} in ('stock_available', 'stock_shortfall')`),
-  check('job_card_stock_checks_method', sql`${t.method} in ('manual', 'auto')`),
-  foreignKey({ name: 'job_card_stock_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
-]);
 
 export const jobCardIncreases = pgTable('job_card_increases', {
   id: uuid('id').primaryKey().defaultRandom(),

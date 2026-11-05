@@ -5,8 +5,7 @@ import _ from "lodash";
 import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
-import { jobCardService, laminationService, inkAndChemicalService, materialRequisitionService, inventoryStockService } from "../../../api/services";
-import { statusActionAfterSave } from "../utils/jobCardStatusAction";
+import { jobCardService, laminationService, inkAndChemicalService, materialRequisitionService } from "../../../api/services";
 import apiClient from "../../../api/client";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { Helmet } from "react-helmet";
@@ -172,42 +171,6 @@ const PaperCutSelector = ({ value, patternId, onChange, isReadOnly, error }) => 
       {error && <Text color="red.500" fontSize="xs" mt={1}>{error}</Text>}
     </FormControl>
   );
-};
-// Shortfall item type options for multi-select dropdown
-const SHORTFALL_TYPE_OPTIONS = [
-  { key: "paper", label: "Paper" },
-  { key: "ink", label: "Ink & Chemicals" },
-];
-
-// Shortfall item type tabs configuration
-const SHORTFALL_TYPE_TABS = [
-  { key: "paper", label: "Paper", Icon: FiFileText },
-  { key: "ink", label: "Ink & Chemicals", Icon: FiDroplet },
-];
-
-// Empty shortfall item templates per type
-// itemModel is required for backend populate to work (refPath: 'shortfallItems.itemModel')
-const emptyShortfallTemplates = {
-  paper: {
-    itemType: "paper",
-    itemModel: "Paper",
-    item: "",
-    itemName: "",
-    required: 0,
-    available: 0,
-    shortfall: 0,
-    unit: "Sheets",
-  },
-  ink: {
-    itemType: "ink",
-    itemModel: "InkAndChemical",
-    item: "",
-    itemName: "",
-    required: 0,
-    available: 0,
-    shortfall: 0,
-    unit: "Kgs",
-  },
 };
 
 function JobCardGenerateHeaderSection({
@@ -753,7 +716,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   const { id: paramId } = useParams();
 
   // Check if user has stock verification permission (uses jobcardgenerate_stock module)
-  const canVerifyStock = permission?.includes('jobcardgenerate_stock_update');
   const id = propId || propJobCardId || paramId;
   const {
     navigate,
@@ -868,14 +830,9 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
     approval: "No",
     productInformation: [],
     artworkDetails: [],
-    jobCardStatus: "pending",
     poDate: "",
     status: "1",
     // Stock verification fields
-    stockVerifiedBy: null,
-    stockVerifiedAt: null,
-    stockRemarks: "",
-    shortfallItems: [],
     // Material Requisition linkage (Phase 1)
     mrCreated: false,
     materialRequisitionId: null,
@@ -885,9 +842,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   const [inkAndChemicals, setInkAndChemicals] = useState([]);
   const [paperItems, setPaperItems] = useState([]);
   const [allUsers, setAllUsers] = useState([]);
-  // Shortfall items tab states
-  const [selectedShortfallTypes, setSelectedShortfallTypes] = useState([]);
-  const [activeShortfallTabIndex, setActiveShortfallTabIndex] = useState(0);
   const [formUpdated, setFormUpdated] = useState(false);
   const [initialJobCard, setInitialJobCard] = useState(null);
   const [jobSizeDimensions, setJobSizeDimensions] = useState({ length: "", width: "" });
@@ -895,7 +849,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
   const [isLaminationOpen, setIsLaminationOpen] = useState(false);
   const [isInkAndChemicalOpen, setIsInkAndChemicalOpen] = useState(false);
-  const [isVerifyingStock, setIsVerifyingStock] = useState(false);
   const isDirty = initialJobCard ? !_.isEqual(jobCard, initialJobCard) : false;
 
   const updateProductField = (productIndex, side, field, value) => {
@@ -1785,7 +1738,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
           { path: 'jobCardNo.artWorkDetails.backCoating', status: 'all' },
           { path: 'printingFrontSide.pantoneInkCodes', status: 'all' },
           { path: 'printingBackSide.pantoneInkCodes', status: 'all' },
-          { path: 'stockVerifiedBy', select: 'name userName email', status: 'all' },
           { path: 'createdBy', select: 'name userName email', status: 'all' }
         ]));
 
@@ -2413,12 +2365,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
               };
             }),
             products: syncedArtworkDetails.map((aw) => ({ ...aw })),
-            jobCardStatus: jobCardData.jobCardStatus || "pending",
             // Stock verification fields
-            stockVerifiedBy: jobCardData.stockVerifiedBy || null,
-            stockVerifiedAt: jobCardData.stockVerifiedAt || null,
-            stockRemarks: jobCardData.stockRemarks || "",
-            shortfallItems: jobCardData.shortfallItems || [],
             // Material Requisition linkage (Phase 1)
             mrCreated: jobCardData.mrCreated || false,
             materialRequisitionId: jobCardData.materialRequisitionId || null,
@@ -2434,14 +2381,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             poDate: jobCardData.poDate || sobMap[uniqueSobNos[0]]?.orderReceivedDate || prev.poDate || "",
           });
           setInitialJobCard(_.cloneDeep(updated));
-
-          // Auto-select shortfall types based on existing items
-          if (jobCardData.shortfallItems && Array.isArray(jobCardData.shortfallItems)) {
-            const types = [...new Set(jobCardData.shortfallItems.map(item => item.itemType).filter(Boolean))];
-            if (types.length > 0) {
-              setSelectedShortfallTypes(types);
-            }
-          }
 
           return updated;
         });
@@ -2488,7 +2427,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
     if (shouldPrint) {
       if (
-        jobCard?.jobCardStatus?.toLowerCase() === "complete" &&
         Number(jobCard?.status) === 1 &&
         initialJobCard // Data is loaded
       ) {
@@ -2500,7 +2438,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         return () => clearTimeout(timer);
       }
     }
-  }, [location.search, jobCard?.jobCardStatus, jobCard?.status, initialJobCard, triggerPrint, onPrintComplete]);
+  }, [location.search, jobCard?.status, initialJobCard, triggerPrint, onPrintComplete]);
 
   // ====================== FINAL QUANTITY CALCULATION LOGIC ======================
   useEffect(() => {
@@ -2599,210 +2537,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
     loadMasterData();
   }, []);
 
-  // ========== SHORTFALL ITEMS HELPER FUNCTIONS ==========
-
-  // Get visible tabs based on selected shortfall types
-  const visibleShortfallTabs = useMemo(() => {
-    if (selectedShortfallTypes.length === 0) return [];
-    return SHORTFALL_TYPE_TABS.filter((tab) => selectedShortfallTypes.includes(tab.key));
-  }, [selectedShortfallTypes]);
-
-  // Get display text for selected shortfall types
-  const getSelectedShortfallTypesText = () => {
-    if (selectedShortfallTypes.length === 0) return "Select Item Types";
-    if (selectedShortfallTypes.length === 1) {
-      return SHORTFALL_TYPE_OPTIONS.find((o) => o.key === selectedShortfallTypes[0])?.label || "";
-    }
-    return `${selectedShortfallTypes.length} types selected`;
-  };
-
-  // Handle shortfall type toggle (for multi-select dropdown)
-  const handleShortfallTypeToggle = (typeKey) => {
-    setSelectedShortfallTypes((prev) => {
-      if (prev.includes(typeKey)) {
-        // Remove type
-        const newTypes = prev.filter((t) => t !== typeKey);
-        // Reset active tab if current tab is being removed
-        const visibleTabs = SHORTFALL_TYPE_TABS.filter((tab) => newTypes.includes(tab.key));
-        if (activeShortfallTabIndex >= visibleTabs.length) {
-          setActiveShortfallTabIndex(Math.max(0, visibleTabs.length - 1));
-        }
-        return newTypes;
-      } else {
-        // Add type and add one default row for this type if none exist
-        const existingItems = (jobCard.shortfallItems || []).filter((item) => item.itemType === typeKey);
-        if (existingItems.length === 0) {
-          const newItem = { ...emptyShortfallTemplates[typeKey] };
-          setJobCard((prevData) => ({
-            ...prevData,
-            shortfallItems: [...(prevData.shortfallItems || []), newItem],
-          }));
-        }
-        return [...prev, typeKey];
-      }
-    });
-  };
-
-  // Get shortfall items by type (for rendering in tabs)
-  const getShortfallItemsByType = (itemType) => {
-    return (jobCard.shortfallItems || []).filter((item) => item.itemType === itemType);
-  };
-
-  // Add new shortfall item row for a specific type
-  const addShortfallRow = (itemType) => {
-    const newItem = { ...emptyShortfallTemplates[itemType] };
-    setJobCard((prev) => ({
-      ...prev,
-      shortfallItems: [...(prev.shortfallItems || []), newItem],
-    }));
-  };
-
-  // Check if can remove shortfall item (must have at least 1 in category)
-  const canRemoveShortfallItem = (itemType) => {
-    return getShortfallItemsByType(itemType).length > 1;
-  };
-
-  // Remove shortfall item row
-  const removeShortfallRow = (itemType, indexInType) => {
-    if (!canRemoveShortfallItem(itemType)) return;
-
-    // Find the actual index in the flat array
-    let count = 0;
-    let actualIndex = -1;
-    for (let i = 0; i < (jobCard.shortfallItems || []).length; i++) {
-      if (jobCard.shortfallItems[i].itemType === itemType) {
-        if (count === indexInType) {
-          actualIndex = i;
-          break;
-        }
-        count++;
-      }
-    }
-
-    if (actualIndex !== -1) {
-      const newItems = [...(jobCard.shortfallItems || [])];
-      newItems.splice(actualIndex, 1);
-      setJobCard((prev) => ({ ...prev, shortfallItems: newItems }));
-    }
-  };
-
-  // Handle shortfall item field change
-  const handleShortfallItemChange = (itemType, indexInType, field, value) => {
-    // Find the actual index in the flat array
-    let count = 0;
-    let actualIndex = -1;
-    for (let i = 0; i < (jobCard.shortfallItems || []).length; i++) {
-      if (jobCard.shortfallItems[i].itemType === itemType) {
-        if (count === indexInType) {
-          actualIndex = i;
-          break;
-        }
-        count++;
-      }
-    }
-
-    if (actualIndex === -1) return;
-
-    const newItems = [...(jobCard.shortfallItems || [])];
-    newItems[actualIndex] = { ...newItems[actualIndex], [field]: value };
-
-    // When item is selected from dropdown, populate related fields and fetch available stock
-    if (field === "item" && value) {
-      if (itemType === "paper") {
-        // Set itemModel for backend populate (refPath: 'shortfallItems.itemModel')
-        newItems[actualIndex].itemModel = "Paper";
-        const selectedPaper = paperItems.find(p => p._id === value);
-        if (selectedPaper) {
-          // Build short item name: Quality - GSM - Mill (no size dimensions - size is stored separately)
-          const parts = [selectedPaper.paperType?.name || selectedPaper.paperTypeName || selectedPaper.quality];
-          if (selectedPaper.gsm) parts.push(`${selectedPaper.gsm} GSM`);
-          if (selectedPaper.mill) parts.push(selectedPaper.mill);
-          newItems[actualIndex].itemName = parts.filter(Boolean).join(" - ");
-          newItems[actualIndex].unit = selectedPaper.unitSymbol || "Sheets";
-
-          // Fetch available stock from InventoryStock API (async)
-          // First set state without stock, then fetch and update
-          setJobCard((prev) => ({ ...prev, shortfallItems: [...newItems] }));
-          fetchAvailableStock("paper", value).then((availableStock) => {
-            setJobCard((prev) => {
-              const updatedItems = [...(prev.shortfallItems || [])];
-              if (updatedItems[actualIndex]) {
-                updatedItems[actualIndex].available = availableStock;
-                updatedItems[actualIndex].shortfall = (updatedItems[actualIndex].required || 0) - availableStock;
-              }
-              return { ...prev, shortfallItems: updatedItems };
-            });
-          });
-          return; // Early return since we already set state
-        }
-      } else if (itemType === "ink") {
-        // Set itemModel for backend populate (refPath: 'shortfallItems.itemModel')
-        newItems[actualIndex].itemModel = "InkAndChemical";
-        const selectedInk = inkAndChemicals.find(i => i._id === value);
-        if (selectedInk) {
-          newItems[actualIndex].itemName = selectedInk.materialName || selectedInk.PANTONENAME || selectedInk.name || "";
-          newItems[actualIndex].unit = selectedInk.unitSymbol || "Kgs";
-
-          // Fetch available stock from InventoryStock API (async)
-          // First set state without stock, then fetch and update
-          setJobCard((prev) => ({ ...prev, shortfallItems: [...newItems] }));
-          fetchAvailableStock("ink", value).then((availableStock) => {
-            setJobCard((prev) => {
-              const updatedItems = [...(prev.shortfallItems || [])];
-              if (updatedItems[actualIndex]) {
-                updatedItems[actualIndex].available = availableStock;
-                updatedItems[actualIndex].shortfall = (updatedItems[actualIndex].required || 0) - availableStock;
-              }
-              return { ...prev, shortfallItems: updatedItems };
-            });
-          });
-          return; // Early return since we already set state
-        }
-      }
-    }
-
-    // Auto-calculate shortfall when required changes (available is now auto-fetched but can be overridden)
-    if (field === "required") {
-      const req = Number(value) || 0;
-      const avail = Number(newItems[actualIndex].available) || 0;
-      newItems[actualIndex].shortfall = req - avail;
-    }
-
-    // If available is manually changed, recalculate shortfall
-    if (field === "available") {
-      const req = Number(newItems[actualIndex].required) || 0;
-      const avail = Number(value) || 0;
-      newItems[actualIndex].shortfall = req - avail;
-    }
-
-    setJobCard((prev) => ({ ...prev, shortfallItems: newItems }));
-  };
-
-  // Get item count for each type (for tab badges)
-  const getShortfallItemCount = (itemType) => getShortfallItemsByType(itemType).length;
-
-  // Fetch available stock from InventoryStock collection
-  // Uses the real inventory stock API to get current stock levels
-  const fetchAvailableStock = async (itemType, itemId) => {
-    try {
-      // Map frontend itemType to backend itemType
-      const backendItemType = itemType === "ink" ? "ink" : itemType;
-      const response = await inventoryStockService.getByItem(backendItemType, itemId);
-
-      // Response contains array of stock records (for different locations/batches)
-      // Sum up all available quantities
-      const stockRecords = response?.data || [];
-      const totalAvailable = stockRecords.reduce((sum, record) => {
-        return sum + (record.availableQty || record.quantity || 0);
-      }, 0);
-
-      return totalAvailable;
-    } catch (error) {
-      console.error("Error fetching available stock:", error);
-      return 0;
-    }
-  };
-
   // ========== END SHORTFALL ITEMS HELPER FUNCTIONS ==========
 
   const calculatePlates = (side) => {
@@ -2869,86 +2603,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
     jobCard.printingBackSide?.pantoneInkCodes,
   ]);
 
-  // Material requirement rows as the API expects them (item id, not the populated item)
-  const materialRowsForApi = (rows = []) =>
-    (rows || [])
-      .filter((row) => row && (row.item || row.required))
-      .map((row) => ({
-        itemType: row.itemType || null,
-        item: (row.item && typeof row.item === "object" ? row.item._id : row.item) || null,
-        itemName: row.itemName || (row.item && typeof row.item === "object" ? row.item.name || row.item.paperName || "" : ""),
-        required: Number(row.required) || 0,
-        available: Number(row.available) || 0,
-        shortfall: Number(row.shortfall) || 0,
-        unit: row.unit || null,
-      }));
-
-  // Status changes are actions, not part of the edit: after saving, verify stock / complete, unless the save already
-  // applied the change (statusActionAfterSave: run twice, Complete answered "This Job Card is already complete")
-  const applyStatusAction = async (savedId, savedStatus) => {
-    const after = jobCard.jobCardStatus || "pending";
-    const action = statusActionAfterSave({
-      before: initialJobCard?.jobCardStatus || "pending",
-      after,
-      savedStatus,
-      stockDetailsChanged:
-        !_.isEqual(jobCard.shortfallItems || [], initialJobCard?.shortfallItems || []) ||
-        (jobCard.stockRemarks || "") !== (initialJobCard?.stockRemarks || ""),
-      canVerifyStock,
-    });
-    if (action === "verify") {
-      await jobCardService.verifyStock(savedId, {
-        jobCardStatus: after,
-        stockRemarks: jobCard.stockRemarks || "",
-        shortfallItems: after === "stock_shortfall" ? materialRowsForApi(jobCard.shortfallItems) : [],
-      });
-    } else if (action === "complete") {
-      await jobCardService.complete(savedId);
-    }
-  };
-
-  // Auto-verify stock from InventoryStock collection
-  const handleAutoVerifyStock = async () => {
-    if (!id) {
-      showError("Please save the job card first before verifying stock.");
-      return;
-    }
-
-    setIsVerifyingStock(true);
-    try {
-      // Check the material rows as they are on screen (saved rows are used when none are entered)
-      const rows = materialRowsForApi(jobCard.shortfallItems);
-      const response = await jobCardService.autoVerifyStock(id, rows.length ? { shortfallItems: rows } : {});
-      // Response format: { status: true, message: "...", data: { jobCardStatus, shortfallItems, ... } }
-      const result = response?.data || response;
-
-      if (result) {
-        // Update local state with verification results
-        setJobCard((prev) => ({
-          ...prev,
-          jobCardStatus: result.jobCardStatus || prev.jobCardStatus,
-          stockVerificationResult: result.stockVerificationResult || prev.stockVerificationResult,
-          shortfallItems: result.shortfallItems || prev.shortfallItems,
-          stockVerifiedBy: result.stockVerifiedBy || prev.stockVerifiedBy,
-          stockVerifiedAt: result.stockVerifiedAt || prev.stockVerifiedAt,
-        }));
-
-        // Update selected shortfall types based on returned items
-        if (result.shortfallItems && result.shortfallItems.length > 0) {
-          const types = [...new Set(result.shortfallItems.map((item) => item.itemType))];
-          setSelectedShortfallTypes(types);
-        }
-
-        showSuccess(response?.message || result.message || "Stock verification completed successfully.");
-      }
-    } catch (error) {
-      console.error("Auto verify stock error:", error);
-      showError(error.data?.message || error.message || "Failed to verify stock. Please try again.");
-    } finally {
-      setIsVerifyingStock(false);
-    }
-  };
-
   const handleSaveJobCard = async () => {
     if (!validateJobCard()) return;
 
@@ -2963,7 +2617,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         : await jobCardService.create(payload); // create new
 
       if (res.status) {
-        await applyStatusAction(id || res.data?._id, res.data?.jobCardStatus);
         showSuccess("Success", "Job Card saved successfully");
         navigate(-1);
       } else {
@@ -2974,18 +2627,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
       alert("Something went wrong");
     }
   };
-
-  {
-    /* PRINT BUTTON CONDITION */
-  }
-  {
-    jobCard.jobCardStatus?.toLowerCase() === "complete" &&
-      Number(jobCard.status) === 1 && (
-        <CustomButton colorScheme="blue" onClick={handlePrint}>
-          Print
-        </CustomButton>
-      );
-  }
 
   const calculateTotals = (batches = []) => {
     if (!Array.isArray(batches) || batches.length === 0) {
@@ -3141,11 +2782,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   const validateJobCard = () => {
     let newErrors = {};
 
-    // Required fields for write-only
-    if (!jobCard.jobCardStatus || jobCard.jobCardStatus.trim() === "") {
-      newErrors.jobCardStatus = "Job Card Status is required.";
-    }
-
     if (
       jobCard.paperSheetQty === undefined ||
       jobCard.paperSheetQty === null ||
@@ -3154,55 +2790,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
       newErrors.paperSheetQty = "Paper Sheet Qty is required";
     } else if (!/^\d+$/.test(String(jobCard.paperSheetQty))) {
       newErrors.paperSheetQty = "Only numbers allowed";
-    }
-
-    if (jobCard.jobCardStatus?.toLowerCase() === "complete") {
-      if (
-        jobCard.status === undefined ||
-        jobCard.status === null ||
-        jobCard.status === "" ||
-        jobCard.status === "0" ||
-        jobCard.status === "2"
-      ) {
-        newErrors.status = "Please select an active status.";
-      }
-    }
-
-    // Stock verification validations
-    if (jobCard.jobCardStatus === "stock_available" || jobCard.jobCardStatus === "stock_shortfall") {
-      // Verified By is required
-      if (!jobCard.stockVerifiedBy) {
-        newErrors.stockVerifiedBy = "Verified By is required.";
-      }
-      // Verified At is required
-      if (!jobCard.stockVerifiedAt) {
-        newErrors.stockVerifiedAt = "Verified At is required.";
-      }
-
-      // Validate each material requirement row - only if user has started filling it
-      // Note: itemType is auto-added when selecting checkbox, so we only validate
-      // rows where user has actually selected an item OR entered a quantity
-      const shortfallItems = jobCard.shortfallItems || [];
-      const incompleteItems = shortfallItems.filter(
-        // Only consider rows where user has actually started filling (item selected OR qty entered)
-        item => item.item || item.required
-      ).filter(
-        // From those, find rows that are incomplete
-        item => !item.itemType || !item.item || !item.required || item.required <= 0 || !item.unit
-      );
-      if (incompleteItems.length > 0) {
-        newErrors.shortfallItems = "All material requirement rows must have Item Type, Item, Required Qty, and Unit filled.";
-      }
-    }
-
-    // Shortfall items validation - at least one item required for stock_shortfall
-    if (jobCard.jobCardStatus === "stock_shortfall") {
-      const validShortfallItems = (jobCard.shortfallItems || []).filter(
-        item => item.itemType && item.item && item.required > 0 && item.unit
-      );
-      if (validShortfallItems.length === 0) {
-        newErrors.shortfallItems = "At least one material requirement with valid item selection, required quantity, and unit is required when status is Stock Shortfall.";
-      }
     }
 
     if (jobCard.sheetSize && String(jobCard.sheetSize).length > 20) {
@@ -3281,14 +2868,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         : await jobCardService.create(payload);
 
       if (res.status) {
-        const savedId = id || res.data?._id;
-        try {
-          await applyStatusAction(savedId, res.data?.jobCardStatus);
-        } catch (actionErr) {
-          showError("Saved, but the status was not changed", actionErr?.data?.message || actionErr?.message || "Status change failed");
-          if (!id && savedId) navigate(`/admin/job-card-generate/update/${savedId}`, { replace: true });
-          return;
-        }
         showSuccess("Success", "Job Card saved successfully");
         navigate("/admin/job-card-generate", { replace: true });
       } else {
@@ -3306,60 +2885,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         errorMessage = err.message;
       }
       showError("Error", errorMessage);
-    }
-  };
-
-  // Handler for creating Material Requisition from Job Card shortfall items (Phase 1 - old method)
-  const handleCreateMR = async () => {
-    if (!id) {
-      showError("Error", "Please save the Job Card first before creating Material Requisition");
-      return;
-    }
-
-    if (jobCard.mrCreated) {
-      showError("Error", "Material Requisition has already been created for this Job Card");
-      return;
-    }
-
-    if (jobCard.jobCardStatus !== "stock_shortfall") {
-      showError("Error", "Material Requisition can only be created for Job Cards with Stock Shortfall status");
-      return;
-    }
-
-    const validShortfallItems = (jobCard.shortfallItems || []).filter(
-      item => item.itemType && item.item && item.required > 0
-    );
-
-    if (validShortfallItems.length === 0) {
-      showError("Error", "No valid shortfall items to create Material Requisition");
-      return;
-    }
-
-    try {
-      const response = await materialRequisitionService.createFromJobCard(id, {
-        urgencyLevel: "high",
-        remarks: `Auto-generated from Job Card stock shortfall`,
-      });
-
-      if (response.status || response.data) {
-        const mrData = response.data?.data || response.data;
-        showSuccess("Success", `Material Requisition ${mrData?.requisitionNo || ""} created successfully`);
-
-        // Update local state to reflect MR created
-        setJobCard(prev => ({
-          ...prev,
-          mrCreated: true,
-          materialRequisitionId: mrData?._id || null,
-        }));
-
-        // Open the newly created MR in edit mode
-        navigate(`/admin/inventory/material-requisition/edit/${mrData?._id}`);
-      } else {
-        showError("Error", "Failed to create Material Requisition");
-      }
-    } catch (err) {
-      console.error("Error creating MR from Job Card:", err);
-      showError("Error", err.response?.data?.message || err.message || "Failed to create Material Requisition");
     }
   };
 
@@ -5089,82 +4614,12 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
 
           {/* Status Section */}
           <SimpleGrid data-print-hide="true" columns={4} spacing={4} mt={6} mb={4}>
-            {/* Job Card Status */}
-            <FormControl isInvalid={!!errors.jobCardStatus}>
-              <CustomFormLabel>Job Card Status</CustomFormLabel>
-              <CustomSelect
-                value={jobCard.jobCardStatus}
-                onChange={(e) => {
-                  const newStatus = e.target.value;
-                  const isStockVerification = newStatus === "stock_available" || newStatus === "stock_shortfall";
-
-                  setJobCard((prev) => ({
-                    ...prev,
-                    jobCardStatus: newStatus,
-                    // Preserve shortfall items for stock_available, stock_shortfall, and complete
-                    // Only clear when going back to pending
-                    shortfallItems: newStatus === "pending" ? [] : prev.shortfallItems,
-                    // Auto-fill stockVerifiedAt with current LOCAL date/time when entering stock verification
-                    stockVerifiedAt: isStockVerification && !prev.stockVerifiedAt
-                      ? (() => {
-                        const now = new Date();
-                        const year = now.getFullYear();
-                        const month = String(now.getMonth() + 1).padStart(2, '0');
-                        const day = String(now.getDate()).padStart(2, '0');
-                        const hours = String(now.getHours()).padStart(2, '0');
-                        const minutes = String(now.getMinutes()).padStart(2, '0');
-                        return `${year}-${month}-${day}T${hours}:${minutes}`;
-                      })()
-                      : (newStatus === "pending" ? null : prev.stockVerifiedAt),
-                    // Clear verification fields when going back to pending
-                    stockVerifiedBy: newStatus === "pending" ? null : prev.stockVerifiedBy,
-                  }));
-                  // Reset selected shortfall types only when going back to pending
-                  if (newStatus === "pending") {
-                    setSelectedShortfallTypes([]);
-                  }
-                }}
-                isReadOnly={isReadOnly}
-                onBlur={() => {
-                  setErrors((prev) => ({
-                    ...prev,
-                    jobCardStatus: jobCard?.jobCardStatus
-                      ? undefined
-                      : "Job Card Status is required",
-                  }));
-                }}
-              >
-                <option value="pending">Pending</option>
-                <option value="stock_available">Stock Available</option>
-                <option value="stock_shortfall">Stock Shortfall</option>
-                <option value="complete">Complete</option>
-              </CustomSelect>
-              {errors.jobCardStatus && (
-                <Text color="red.500" fontSize="sm" mt={1}>
-                  {errors.jobCardStatus}
-                </Text>
-              )}
-            </FormControl>
-
             {/* Status */}
             <StatusSelect
               formData={jobCard}
               setFormData={setJobCard}
               errors={errors}
               isReadOnly={isReadOnly}
-              validate={() => {
-                if (jobCard.jobCardStatus?.toLowerCase() === "complete") {
-                  if (!jobCard.status || Number(jobCard.status) !== 1) {
-                    setErrors((prev) => ({
-                      ...prev,
-                      status: "Please select Active status.",
-                    }));
-                    return false;
-                  }
-                }
-                setErrors((prev) => ({ ...prev, status: undefined }));
-                return true;
-              }}
             />
             {id && (
               <CreatedInfoFields
@@ -5188,9 +4643,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                   {id ? "Update" : "Create"}
                 </CustomButton>
 
-                {/* Show Print button if id exists and status is complete */}
-                {jobCard?.jobCardStatus?.toLowerCase() === "complete" &&
-                  Number(jobCard?.status) === 1 &&
+                {/* A saved card prints at every stage of its flow */}
+                {Number(jobCard?.status) === 1 &&
                   id && (
                     <>
                       <CustomButton
@@ -5235,8 +4689,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
               </>
             ) : (
               <>
-                {jobCard?.jobCardStatus?.toLowerCase() === "complete" &&
-                  Number(jobCard?.status) === 1 &&
+                {Number(jobCard?.status) === 1 &&
                   id && (
                     <>
                       <CustomButton

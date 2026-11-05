@@ -29,6 +29,7 @@ import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
+import { jobProduced } from './fixtures/jobs';
 import { JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -130,6 +131,7 @@ beforeEach(async () => {
     const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 10000 }] });
     await app.get(JobSheetService).complete(ctx, sheet.id);
     const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
+    await jobProduced(app, ctx, card.id);
     await app.get(JobCardService).complete(ctx, card.id);
     return { sheetId: sheet.id, aw };
   });

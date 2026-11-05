@@ -45,7 +45,7 @@ describe('a line against its order', () => {
   test('refused once fully dispatched with nothing more produced, with nothing produced, and beyond what was produced', () => {
     expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 1000, dispatched: 1000 }))).toBe('OR-1 is fully dispatched (1000 of 1000) and nothing more is produced for it (1000 produced): more goes once its Job Cards make more');
     expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 1100, dispatched: 1100 }))).toBe('OR-1 is fully dispatched (1100 of 1000) and nothing more is produced for it (1100 produced): more goes once its Job Cards make more');
-    expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 0, dispatched: 0 }))).toBe('OR-1: nothing is produced for it yet (no Job Card)');
+    expect(refused(() => checkLine('OR-1', 1, { ordered: 1000, produced: 0, dispatched: 0 }))).toBe('OR-1: nothing is produced for it yet');
     expect(refused(() => checkLine('OR-1', 701, { ordered: 1000, produced: 1100, dispatched: 400 }))).toBe('OR-1: at most 700 more can go (1100 produced, 400 dispatched)');
     // Produced less than ordered (the rest on another Job Card later): only what was produced goes
     expect(refused(() => checkLine('OR-1', 600, { ordered: 1000, produced: 500, dispatched: 0 }))).toBe('OR-1: at most 500 more can go (500 produced, 0 dispatched)');

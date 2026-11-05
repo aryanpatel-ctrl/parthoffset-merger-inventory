@@ -24,7 +24,7 @@ const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /**
  * The release of a Job Card to the floor (M1c; manufacturing spec D1, D2): its ready check, and on release the steps its
- * routing and SOBs ask, frozen as the baseline. A card on the classic flow is never released. Unreleased (with a reason)
+ * routing and SOBs ask, frozen as the baseline. Unreleased (with a reason)
  * while nothing has been issued to it: the steps go, the release stays as history.
  */
 @Injectable()
@@ -89,7 +89,6 @@ export class JobReleaseService {
   /** The card now: what stands in the way of its release, what only warns, and the steps it would run */
   async readyCheck(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
-    if (card.flow !== 'manufacturing') throw new DomainError(`${card.number} follows the classic flow: it is not released to the floor`, 409);
     const plan = await this.planOf(ctx, card);
     const sheet = await this.sheets.get(ctx, card.sheetId);
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled') ?? null;

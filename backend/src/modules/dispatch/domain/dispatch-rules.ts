@@ -49,7 +49,7 @@ export interface LineFigures {
  * (Extra)). Returns the figures the line keeps (point in time)
  */
 export const checkLine = (label: string, quantity: number, f: LineFigures) => {
-  if (f.produced <= 0) throw new DomainError(`${label}: nothing is produced for it yet (no Job Card)`, 409);
+  if (f.produced <= 0) throw new DomainError(`${label}: nothing is produced for it yet`, 409);
   if (f.dispatched >= f.ordered && f.dispatched >= f.produced) {
     throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered}) and nothing more is produced for it (${f.produced} produced): more goes once its Job Cards make more`, 409);
   }

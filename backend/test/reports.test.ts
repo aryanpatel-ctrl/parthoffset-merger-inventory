@@ -26,6 +26,7 @@ import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
+import { jobProduced } from './fixtures/jobs';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -315,7 +316,7 @@ describe('Product-Wise Progress', () => {
     const sheet2 = await plan([{ artworkId: atDispatch.aw, ups: 4, productionQty: 4000 }]);
     await complete(sheet2.id);
     const jc = await card(sheet2.id);
-    await inT((ctx) => app.get(JobCardService).complete(ctx, jc.id));
+    await inT(async (ctx) => { await jobProduced(app, ctx, jc.id); await app.get(JobCardService).complete(ctx, jc.id); });
 
     const page = await progress();
     expect(page.status).toBe(true);
@@ -411,7 +412,7 @@ describe('Product-Wise Progress', () => {
     const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 4000 }]);
     await complete(sheet.id);
     const jc = await card(sheet.id);
-    await inT((ctx) => app.get(JobCardService).complete(ctx, jc.id));
+    await inT(async (ctx) => { await jobProduced(app, ctx, jc.id); await app.get(JobCardService).complete(ctx, jc.id); });
     const send = (dispatchQty: number, challanNo: string) => inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo, lines: [{ orderId: a.order.id, dispatchQty }], dispatchNow: true }));
     const stages = async () => (await http().get(`/admin/reports/product-progress/${a.order.id}`).set(as('admin'))).body.data.stages;
     const doc = (d: { id: string; number: string | null }) => ({ id: d.id, number: d.number, status: 'dispatched' });

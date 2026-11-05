@@ -253,7 +253,7 @@ describe('the list buttons\' words and the exports', () => {
       .toEqual(['Ink & chemicals, Paper', 'Write off (damage / loss)', 'Found / recovered']);
     expect([statusOf('purchaseOrder', { stage: 'sent' }), statusOf('purchaseOrder', { stage: 'on_hold' }), statusOf('quotationReview', { stage: 'sent_back' })]).toEqual(['Sent to Vendor', 'On Hold', 'Returned']);
     expect([statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 1 }), statusOf('rfq', { status: 'sent', suppliers: 2, quotes: 1, responses: 2 })]).toEqual(['Partially Received', 'All Received']);
-    expect([statusOf('foils', { kind: 'foils', status: 'done' }), statusOf('printingPlate', { kind: 'printing_plate', status: 'sent', currentRound: 2 }), statusOf('jobCard', { status: 'open' })]).toEqual(['Sent', 'Sent 2', 'Pending']);
+    expect([statusOf('foils', { kind: 'foils', status: 'done' }), statusOf('printingPlate', { kind: 'printing_plate', status: 'sent', currentRound: 2 }), statusOf('jobCard', { status: 'open' })]).toEqual(['Sent', 'Sent 2', 'Open']);
   });
 });
 

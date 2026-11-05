@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { approvalRules, changeLog, gateEntries, gateEntryLines, jobCardStockChecks, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
+import { approvalRules, changeLog, gateEntries, gateEntryLines, materialIssueLines, materialIssueLots, materialIssueReturns, materialIssues, settings, stockTransferLines, stockTransfers } from '../../db/schema';
 import { BATCH_REQUIRED, OVER_RECEIPT_PERCENT } from '../../modules/receiving/grn.service';
 import { Doc, dateOf, dec, localDay, num, optNum, text } from '../core';
 import { isDeleted, Move, Step } from '../context';
@@ -193,29 +193,6 @@ const stockDocumentsStep: Step = {
   },
 };
 
-/** The Job Card's stock check as the current app stored it (jobCardStatus stock_available / stock_shortfall) */
-const stockChecksStep: Step = {
-  type: 'job-card-stock-checks',
-  label: 'Job Card stock checks (as the current app stored them)',
-  plan: (m) => {
-    const b = m.builder('job-card-stock-checks', 'Job Card stock checks (as the current app stored them)');
-    for (const jc of m.src.all('jobcardgenerates')) {
-      if (!['stock_available', 'stock_shortfall'].includes(String(jc.jobCardStatus)) || isDeleted(jc)) continue;
-      b.read += 1;
-      const at = `Job Card ${jc._id}`;
-      b.row(jobCardStockChecks, {
-        id: m.id('jobcardgenerates.stock_check', String(jc._id)), tenantId: m.tenantId, cardId: m.id('jobcardgenerates', jc._id), result: jc.jobCardStatus, method: 'manual', remarks: text(jc.stockRemarks),
-        figures: {
-          movedFrom: 'the current app (its stock verification: the short items it named)', materials: ((jc.shortfallItems ?? []) as Doc[]).map((x) => ({ itemName: text(x.itemName), required: optNum(x.required), available: optNum(x.available), short: optNum(x.shortfall), uom: text(x.unit) })),
-          skipped: [], verification: text(jc.stockVerificationResult),
-        },
-        checkedBy: m.user(jc.stockVerifiedBy ?? jc.updatedBy, `${at} (stock checked by)`), checkedAt: dateOf(jc.stockVerifiedAt) ?? dateOf(jc.updatedAt) ?? m.cfg.goLive,
-      });
-    }
-    return b.build();
-  },
-};
-
 /** Orders the moved dispatches deliver in full (every batch, for an order in batches): what the platform closes */
 export const FULLY_DISPATCHED = `
   with sent as (select l.order_id, l.batch_id, sum(l.quantity) as qty from dispatch_lines l join documents dd on dd.id = l.dispatch_id where dd.status <> 'cancelled' group by 1, 2)
@@ -244,7 +221,7 @@ const ordersClosedStep: Step = {
   },
 };
 
-export { settingsStep, gateStep, stockDocumentsStep, stockChecksStep, ordersClosedStep };
+export { settingsStep, gateStep, stockDocumentsStep, ordersClosedStep };
 
 /** The current app's audit log models → the moved record's collection and the platform's change-document type */
 export const AUDIT_MODELS: Record<string, [string, string]> = {

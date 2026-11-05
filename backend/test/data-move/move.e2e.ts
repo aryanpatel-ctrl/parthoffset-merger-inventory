@@ -192,7 +192,6 @@ describe('data move round 2: the platform\'s newer documents, carried', () => {
     expect(await n(`select 1 from material_requisitions where deleted_at is not null`)).toBe(1);
     expect(await n(`select 1 from document_links where relation = 'amended_as'`)).toBe(1);
     expect(await n(`select 1 from mr_lines where decision = 'pending' and sent_for_rfq_at is null and mr_id in (select mr_id from mr_lines group by mr_id having count(*) = 5)`)).toBeGreaterThanOrEqual(1);
-    expect(await n(`select 1 from job_card_stock_checks where result = 'stock_shortfall'`)).toBe(1);
     expect(await n(`select 1 from job_sheet_pending_closures where pending_qty = 2000`)).toBe(1);
     expect(await n(`select 1 from approval_rules where doc_type = 'ADJ'`)).toBe(2);
     expect(await n(`select 1 from settings where key in ('receiving.over_receipt_percent', 'receiving.batch_required')`)).toBe(2);

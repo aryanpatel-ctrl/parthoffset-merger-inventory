@@ -169,7 +169,7 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(made.jobCard._id).toMatch(HEX24);
     expect(made.jobSheetId).toBe(sheet._id);
     const card = await ok(api().get(`/job-card-generate/${made.jobCard._id}`));
-    expect(card).toMatchObject({ jobCardStatus: 'pending', totalSheet: 1750, jobCardNo: { _id: sheet._id } });
+    expect(card).toMatchObject({ jobCardStatus: 'open', totalSheet: 1750, jobCardNo: { _id: sheet._id } });
     expect(card.artWorkDetails.find((a: { sobNo: string }) => a.sobNo === 'SOB-1')).toMatchObject({ orderQuantity: 10000, ups: 6 });
     ids.sheet = sheet._id;
     ids.card = made.jobCard._id;
@@ -204,30 +204,9 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get('/art-work/batches-for-job-sheet?search=NOTHING-LIKE-IT'))).data).toEqual([]);
   });
 
-  test('the Job Card stock check is kept: its status on the card, the figures of that moment beside the live ones', async () => {
-    const auto = await ok(api().put(`/job-card-generate/${ids.card}/auto-verify-stock`));
-    // Nothing in stock: short of its paper
-    expect(auto).toMatchObject({ jobCardStatus: 'stock_shortfall', stockVerificationResult: 'partial_shortfall' });
-    expect(auto.shortfallItems.length).toBeGreaterThan(0);
-    expect((await ok(api().get(`/job-card-generate/${ids.card}`))).jobCardStatus).toBe('stock_shortfall');
-    const refused = await api().put(`/job-card-generate/${ids.card}/verify-stock`, { jobCardStatus: 'maybe' });
-    expect([refused.status, refused.body.message]).toEqual([400, 'Invalid stock status. Must be stock_available or stock_shortfall']);
-    const manual = await ok(api().put(`/job-card-generate/${ids.card}/verify-stock`, { jobCardStatus: 'stock_available', stockRemarks: 'Paper on the floor, not yet received' }));
-    expect(manual).toMatchObject({ jobCardStatus: 'stock_available', stockRemarks: 'Paper on the floor, not yet received' });
-    const card = await ok(api().get(`/job-card-generate/${ids.card}`));
-    expect(card).toMatchObject({ jobCardStatus: 'stock_available', stockVerificationResult: 'all_available' });
-    expect(card.stockVerifiedAt).toEqual(expect.any(String));
-    const full = await ok(api().get(`/job-card-generate/${ids.card}/full-details`));
-    expect(full.stock.atCheck).toMatchObject({ label: expect.stringMatching(/^At the stock check \(\d{2}\/\d{2}\/\d{4}\)$/), result: 'stock_available', method: 'manual' });
-    expect(full.stock.now.label).toBe('Now');
-    expect(full.stock.atCheck.materials.map((m: { itemId: string }) => m.itemId)).toEqual(full.stock.now.materials.map((m: { itemId: string }) => m.itemId));
-    // Each check is a change document of the card
-    expect((await owner.query(`select count(*)::int as n from change_log where doc_type = 'JC' and changes::text like '%stockCheck%'`)).rows[0].n).toBe(2);
-    // The platform's own route: the same check (auto), kept as the card's latest
-    const [{ id: cardUuid }] = (await owner.query('select id from job_cards')).rows;
-    const own = await http().post(`/admin/job-cards/${cardUuid}/stock-check`).set('Authorization', `Bearer ${token}`).send({ method: 'auto' });
-    expect([own.status, own.body.data.result, own.body.data.method]).toEqual([201, 'stock_shortfall', 'auto']);
-    expect((await http().get(`/admin/job-cards/${cardUuid}`).set('Authorization', `Bearer ${token}`)).body.data.stockCheck).toMatchObject({ result: 'stock_shortfall', method: 'auto' });
+  test('a Job Card\'s status is the flow\'s: no route sets it by hand', async () => {
+    expect((await ok(api().get(`/job-card-generate/${ids.card}`))).jobCardStatus).toBe('open');
+    for (const path of ['verify-stock', 'auto-verify-stock', 'complete']) expect((await api().put(`/job-card-generate/${ids.card}/${path}`, {})).status).toBe(404);
   });
 
   test('a process step from the sheet ("Send to process approval"), its list, its Pending tab cancel and the revoke', async () => {

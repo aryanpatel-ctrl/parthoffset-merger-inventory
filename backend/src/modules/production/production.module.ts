@@ -81,9 +81,9 @@ export class ProductionModule implements OnModuleInit {
         },
       }),
     });
-    // Job Cards. Classic (today's flow): open → complete. Manufacturing (M1, a plant switched on): open → released (its
-    // ready check; unreleased back while nothing is issued or entered) → in production (the first entry) → produced
-    // (the last operation's final entry; back to in production when that is undone) → complete (the technical close).
+    // Job Cards, one flow for all (owner 2026-11-05): open → released (its ready check; unreleased back while nothing is
+    // issued or entered) → in production (the first entry) → produced (the last operation's final entry; back to in
+    // production when that is undone) → complete (the technical close).
     // Cancelled (with a reason) from open or released → revoked back to open. Complete and cancel only while no MR made
     // from it is open
     this.types.register({
@@ -100,7 +100,7 @@ export class ProductionModule implements OnModuleInit {
           start: { from: ['released'], to: 'in_production', label: 'start production' },
           finish: { from: ['in_production'], to: 'produced', label: 'finish production' },
           resume: { from: ['produced'], to: 'in_production', label: 'resume production', requiresReason: true },
-          complete: { from: ['open', 'produced'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
+          complete: { from: ['produced'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
           cancel: { from: ['open', 'released'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
         },

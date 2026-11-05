@@ -1,5 +1,5 @@
 /**
- * Jobs on Floor (manufacturing): every job on the manufacturing flow at the plant, the ones that want a decision first. The
+ * Jobs on Floor (manufacturing): every job at the plant, the ones that want a decision first. The
  * band of figures is also the filter. A job opens on its own page, where it is released and planned. The list reads first;
  * what each open job waits for and what needs a planner's eye follows, so the page stays quick with many jobs.
  */
@@ -103,8 +103,10 @@ export default function JobsOnFloor() {
   const signals = useQuery({
     queryKey: ["job-floor-signals", plant.plantId],
     queryFn: async () => (await apiClient.get(`/job-floor/signals${plant.asked ? `?${plant.asked}` : ""}`))?.data ?? null,
-    refetchInterval: 60000,
-    refetchOnWindowFocus: "always",
+    // This reads every open job: a plant with many checks less often; the page says when it was checked, and a release checks again
+    refetchInterval: (q) => ((q.state.data?.readiness?.length ?? 0) > 100 ? 300000 : 60000),
+    staleTime: 60000,
+    refetchOnWindowFocus: true,
     retry: 1,
   });
   const finished = useQuery({
@@ -268,7 +270,7 @@ export default function JobsOnFloor() {
             })}
             {!list.isLoading && !shown.length && (
               <Tr><Td colSpan={13} py={6} textAlign="center" color="fg.subtle" data-testid="floor-empty">
-                {q ? `No job matches "${q}".` : unknown && ["ready", "waiting", "attention"].includes(view) ? "Not known: the check could not be read." : NOTHING[view] ?? "No jobs on the manufacturing flow yet."}
+                {q ? `No job matches "${q}".` : unknown && ["ready", "waiting", "attention"].includes(view) ? "Not known: the check could not be read." : NOTHING[view] ?? "No jobs yet."}
               </Td></Tr>
             )}
           </Tbody>

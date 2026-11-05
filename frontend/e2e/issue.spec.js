@@ -20,6 +20,7 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   // Approved MRs reach the RFQ page once sent from Inventory › Review (nothing to buy: refused, harmless)
   await approver.post(`/inventory/material-requisition/${mrId}/send-for-rfq`).catch(() => {});
 
+  await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   // The MR page: approved, and its stock is reserved (40 of the 60; 20 free)
   await page.goto(`/admin/inventory/material-requisition/${mrId}`);
   await expect(page.getByRole("heading", { name: mrNumber })).toBeVisible();

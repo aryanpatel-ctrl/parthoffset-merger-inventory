@@ -64,9 +64,10 @@ const SearchBar = ({
             ) : statusItems === "jobCard" ? (
               <>
                 <option value="all">All</option>
-                <option value="pending">Pending</option>
-                <option value="stock_available">Stock Available</option>
-                <option value="stock_shortfall">Stock Shortfall</option>
+                <option value="open">Open</option>
+                <option value="released">Released</option>
+                <option value="in_production">In production</option>
+                <option value="produced">Produced</option>
                 <option value="complete">Complete</option>
                 <option value="2">Deleted</option>
               </>

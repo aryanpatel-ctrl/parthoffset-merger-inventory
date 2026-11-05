@@ -106,9 +106,6 @@ export const ENDPOINTS = {
   JOB_CARD_GENERATE: {
     ...createCrudEndpoints('/job-card-generate'),
     BY_JOB_SHEET: (jobSheetId) => `/job-card-generate/by-job-sheet/${jobSheetId}`,
-    VERIFY_STOCK: (id) => `/job-card-generate/${id}/verify-stock`,
-    AUTO_VERIFY_STOCK: (id) => `/job-card-generate/${id}/auto-verify-stock`,
-    STOCK_STATS: '/job-card-generate/stock-stats',
     FULL_DETAILS: (id) => `/job-card-generate/${id}/full-details`,
   },
 

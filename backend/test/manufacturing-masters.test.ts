@@ -23,7 +23,7 @@ import { MrService } from '../src/modules/stock/mr.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
 import { SettingsService } from '../src/core/settings/settings.service';
-import { MANUFACTURING, ManufacturingSettingsService, manufacturingOn } from '../src/modules/production/manufacturing-settings.service';
+import { MANUFACTURING, ManufacturingSettingsService } from '../src/modules/production/manufacturing-settings.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
@@ -478,26 +478,14 @@ describe('the manufacturing movements and settings (M0g)', () => {
     expect(glueLots.map((l: { location: string; quantity: number }) => [l.location, l.quantity]).sort()).toEqual([['Main store', 35]]);
   });
 
-  test('the settings: off for every plant until switched on with a start date; the spec\'s defaults; a plant\'s own over its company\'s', async () => {
+  test('the settings: the spec\'s defaults, no switch: every plant follows the one flow; a tenant\'s own for its plants', async () => {
     const service = () => app.get(ManufacturingSettingsService);
     const settings = () => app.get(SettingsService);
-    expect(await inT((ctx) => service().of(ctx, t.ahd))).toEqual({
-      enabled: false, startDate: null, inkShort: 'warn', overAllowance: 'warn', stepTolerancePct: 0, fgOverReceiptPct: 0, fgQcSkipCategories: [], consumablesRule: 'at_close', shiftDay: 'shift_start',
-    });
-    expect(await inT((ctx) => service().onFor(ctx, t.ahd, '2026-12-01'))).toBe(false);
-    await inT(async (ctx) => {
-      await settings().set(ctx, MANUFACTURING.enabled, true, { plantId: t.ahd });
-      expect(await service().onFor(ctx, t.ahd, '2026-12-01')).toBe(false);
-      await settings().set(ctx, MANUFACTURING.startDate, '2026-12-01', { plantId: t.ahd });
-      await settings().set(ctx, MANUFACTURING.overAllowance, 'approve', {});
-    });
-    expect(await inT((ctx) => service().onFor(ctx, t.ahd, '2026-11-30'))).toBe(false);
-    expect(await inT((ctx) => service().onFor(ctx, t.ahd, '2026-12-01'))).toBe(true);
-    expect(await inT((ctx) => service().onFor(ctx, t.vapi, '2026-12-01'))).toBe(false);
+    expect(await inT((ctx) => service().of(ctx, t.ahd))).toMatchObject({ inkShort: 'warn', overAllowance: 'warn', stepTolerancePct: 0, fgOverReceiptPct: 0, fgQcSkipCategories: [], consumablesRule: 'at_close' });
+    expect(Object.keys(await inT((ctx) => service().of(ctx, t.ahd)))).not.toContain('enabled');
+    await inT((ctx) => settings().set(ctx, MANUFACTURING.overAllowance, 'approve', {}));
     expect((await inT((ctx) => service().of(ctx, t.vapi))).overAllowance).toBe('approve');
-    expect(await refusal(inT((ctx) => settings().set(ctx, MANUFACTURING.enabled, true, {})))).toMatch(/can't be set for a tenant \(only: plant\)/);
     expect(await refusal(inT((ctx) => settings().set(ctx, MANUFACTURING.overAllowance, 'maybe', {})))).not.toBeNull();
-    expect([manufacturingOn({ enabled: true, startDate: null }, '2026-12-01'), manufacturingOn({ enabled: false, startDate: '2026-01-01' }, '2026-12-01')]).toEqual([false, false]);
   });
 });
 

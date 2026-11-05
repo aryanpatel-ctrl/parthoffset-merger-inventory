@@ -406,7 +406,7 @@ export default function JobCardSchedullingreport() {
             name: "Status",
             value: "jobCardStatus",
             render: (row) => {
-              const statusVal = String(row.jobCardStatus || "pending").toLowerCase();
+              const statusVal = String(row.jobCardStatus || "open").toLowerCase().replace(/_/g, " ");
               let color = "#FFA800";
               if (statusVal === "complete") color = "#1BC5BD";
               return <span style={{ color, fontSize: "12px", fontWeight: 500 }}>{statusVal.charAt(0).toUpperCase() + statusVal.slice(1)}</span>;

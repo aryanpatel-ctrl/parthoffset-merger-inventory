@@ -267,7 +267,7 @@ describe('Job Sheets, Job Cards and process steps', () => {
     expect(await numbers(`${JC}?q=${b.order.number}`)).toEqual([card.number]);
     expect((await rowsOf(JC)).data[0]).toMatchObject({ sobNumbers: [a.sobNumber, b.sobNumber].sort(), referenceIds: ['REF-A1', 'REF-B2'], categoryNames: ['Box'], gsms: [300, 350], createdOn: today() });
     const jc = await expectExportMatchesList(http, JC, as('sales'), 'jobCard');
-    expect(jc.cells[0]).toEqual([card.number, new Date(`${today()}T00:00:00Z`), [a.sobNumber, b.sobNumber].sort().join(', '), 'REF-A1, REF-B2', 'Box', 'Art Card - 300 GSM - ITC', '300, 350', 'Pending']);
+    expect(jc.cells[0]).toEqual([card.number, new Date(`${today()}T00:00:00Z`), [a.sobNumber, b.sobNumber].sort().join(', '), 'REF-A1, REF-B2', 'Box', 'Art Card - 300 GSM - ITC', '300, 350', 'Open']);
     await expectExportMatchesList(http, `${JC}?status=cancelled`, as('admin'), 'jobCard');
     expect(await expectCountsMatchList(http, JC, as('sales'), { tabs: JOB_CARD_TABS })).toEqual({ total: 1, byStatus: { open: 1, released: 0, in_production: 0, produced: 0, complete: 0, cancelled: 0 }, views: {} });
     expect((await expectCountsMatchList(http, JC, as('vapiSales'), { tabs: JOB_CARD_TABS })).total).toBe(0);
