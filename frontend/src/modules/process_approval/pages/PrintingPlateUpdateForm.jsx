@@ -2966,6 +2966,7 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
           id={id}
           words="printing plate"
           plateStatus={printingPlate.plateStatus}
+          vendor={printingPlate.vendorName}
           isReadOnly={isReadOnly}
           onChange={(doc) => setPrintingPlate((prev) => ({ ...prev, plateStatus: doc?.plateStatus, printingPlateStatus: doc?.printingPlateStatus }))}
         />

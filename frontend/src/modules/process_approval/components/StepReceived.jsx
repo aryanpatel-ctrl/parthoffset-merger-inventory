@@ -8,7 +8,7 @@ import apiClient from "../../../api/client";
 
 const WAITING = ["Not Sent", "Sent to Vendor", "Viewed", "Vendor Response Received"];
 
-export default function StepReceived({ path, id, plateStatus, words, onChange, isReadOnly }) {
+export default function StepReceived({ path, id, plateStatus, words, vendor, onChange, isReadOnly }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [undoing, setUndoing] = useState(false);
@@ -33,7 +33,7 @@ export default function StepReceived({ path, id, plateStatus, words, onChange, i
     return (
       <HStack mb={2} data-testid="step-received">
         <Text fontSize="xs" color="fg.subtle">Has the {words} come in?</Text>
-        <Button size="xs" colorScheme="blue" isLoading={busy} onClick={() => call("mark-received", {})}>Mark Received</Button>
+        <Button size="xs" colorScheme="blue" isLoading={busy} onClick={() => call("mark-received", { vendorName: vendor?._id || vendor || undefined })}>Mark Received</Button>
       </HStack>
     );
   }

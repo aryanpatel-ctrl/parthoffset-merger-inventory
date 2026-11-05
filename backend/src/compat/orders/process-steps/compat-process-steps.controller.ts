@@ -211,6 +211,9 @@ const stepController = (kind: StepKind): Type => {
     async markReceived(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
       const doc = await runAs(this.db, who, async (ctx) => {
         const uuid = await this.owned(ctx, who, id, 'update');
+        // The vendor chosen on the page goes with it: a step that is done is not edited after
+        const vendor = idIn((body || {}).vendorName);
+        if (vendor) await this.steps.update(ctx, uuid, { supplierId: await platformId(ctx.tx, suppliers, vendor, 'Vendor not found') });
         await this.steps.markDone(ctx, uuid, { note: reasonIn(body || {}) });
         return this.doc(ctx, uuid);
       });

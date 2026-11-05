@@ -1472,6 +1472,7 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
           id={id}
           words="coating plate"
           plateStatus={coatingPlate.plateStatus}
+          vendor={coatingPlate.vendorName}
           isReadOnly={isReadOnly}
           onChange={(doc) => setCoatingPlate((prev) => ({ ...prev, plateStatus: doc?.plateStatus, coatingPlateStatus: doc?.coatingPlateStatus }))}
         />

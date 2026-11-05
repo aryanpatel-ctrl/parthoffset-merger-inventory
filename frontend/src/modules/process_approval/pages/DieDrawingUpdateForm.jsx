@@ -2208,6 +2208,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
           id={id}
           words="die"
           plateStatus={dieDrawing.plateStatus}
+          vendor={dieDrawing.vendorName}
           isReadOnly={isReadOnly}
           onChange={(doc) => setDieDrawing((prev) => ({ ...prev, plateStatus: doc?.plateStatus, dieDrawingStatus: doc?.dieDrawingStatus }))}
         />

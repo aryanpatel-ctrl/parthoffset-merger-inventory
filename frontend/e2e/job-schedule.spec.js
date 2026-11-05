@@ -442,6 +442,7 @@ test("a job made with no press is not stuck: the press is chosen on its page, wi
 
 test("a plate ordered by phone: Mark Received on its page is what Release waits for; a wrong click is undone with a reason; a job on the floor keeps it", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
+  const vendor = await api.post("/vendor", { vendorCode: "PARV0902", vendorName: "Shreeji Plates", phoneNo: "9876543210", email: "patelaryan2707+plates@gmail.com", officeAddress: "Naroda", status: 1 });
   const list = await api.get("/printing-plate?limit=20");
   const plate = (list?.data ?? list).find((p) => (p.jobCardNo?._id || p.jobCardNo) === job.sheetId) ?? (list?.data ?? list)[0];
   await page.goto(`/admin/printing-plate/update/${plate._id}`);
@@ -459,9 +460,16 @@ test("a plate ordered by phone: Mark Received on its page is what Release waits 
   await expect(page.getByText(/Still open: PS-/).first()).toBeVisible({ timeout: 30000 });
   await expect(page.getByRole("button", { name: "Release to the floor" })).toHaveCount(0);
 
+  // The vendor chosen on the page goes with Mark Received
   await page.goto(`/admin/printing-plate/update/${plate._id}`);
+  await page.getByText("Select Vendor Name").first().click({ force: true });
+  await page.keyboard.type("Shreeji", { delay: 25 });
+  await page.getByRole("menuitem", { name: /Shreeji Plates/ }).click();
   await box.getByRole("button", { name: "Mark Received" }).click();
   await expect(box).toContainText("Received: printing plate.");
+  const saved = await api.get(`/printing-plate/${plate._id}`);
+  const named = (saved?.data ?? saved).vendorName;
+  expect(named?._id || named).toBe(vendor?.data?._id || vendor?._id);
 
   await release(page, job.id);
   await page.goto(`/admin/printing-plate/update/${plate._id}`);

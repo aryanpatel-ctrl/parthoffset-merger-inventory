@@ -2974,6 +2974,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
           id={id}
           words="foil block"
           plateStatus={foils.plateStatus}
+          vendor={foils.vendorName}
           isReadOnly={isReadOnly}
           onChange={(doc) => setFoils((prev) => ({ ...prev, plateStatus: doc?.plateStatus, foilsStatus: doc?.foilsStatus }))}
         />
