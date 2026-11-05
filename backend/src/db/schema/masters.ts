@@ -27,6 +27,9 @@ export const items = pgTable('items', {
   // 2026-11-02, the Reorder Levels page is what the store watches)
   // How many days a delivery keeps from its receipt, when the supplier gives no expiry date (null: it does not expire)
   shelfLifeDays: integer('shelf_life_days'),
+  // Store Inventory or Floor Inventory (owner 2026-11-05): floor material is bought in big packs for many jobs and may
+  // sit on the production floor; the rest stays in the store until it is issued to its job
+  stockSection: text('stock_section').notNull().default('store'),
   attributes: jsonb('attributes').notNull().default(sql`'{}'::jsonb`),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
@@ -39,6 +42,7 @@ export const items = pgTable('items', {
   // A product's finished goods item: one per product, naming it (M0e)
   uniqueIndex('items_finished_per_product').on(t.tenantId, sql`(${t.attributes}->>'productId')`).where(sql`${t.itemType} = 'finished'`),
   check('items_finished_product', sql`${t.itemType} <> 'finished' or ${t.attributes} ? 'productId'`),
+  check('items_stock_section', sql`${t.stockSection} in ('store', 'floor')`),
 ]);
 
 /** The units an item is bought in, besides its stock unit: 1 <uom> = factor × stock unit (1 Ream = 500 Sheets) */

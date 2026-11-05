@@ -8,7 +8,7 @@ import { describe, expect, test } from 'vitest';
 import { lotIdOf } from '../../src/compat/inventory/stock/lot-id';
 import { inventoryEnums } from '../../src/compat/inventory/stock/old-enums';
 import {
-  adjustmentActivity, itemStatusOf, lotStateOf, oldItemRow, oldMovementType, oldProjection, oldReorderRule, PlatformAdjustment, PlatformRule, shareReservations, ViewLot,
+  adjustmentActivity, Holder, holdersOfSection, itemStatusOf, lotStateOf, oldItemRow, oldMovementType, oldProjection, oldReorderRule, oldSectionRow, PlatformAdjustment, PlatformRule, shareReservations, ViewLot,
 } from '../../src/compat/inventory/stock/old-stock';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES } from '../../src/modules/stock/domain/adjustment-rules';
 import { PURCHASED_ITEM_TYPES } from '../../src/modules/masters/domain/item-types';
@@ -17,7 +17,7 @@ import { UNITS } from '../../src/modules/masters/domain/units';
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`;
 
 const lot = (over: Partial<ViewLot>): ViewLot => ({
-  lotId: 'x', itemId: U(1), itemCode: 'OTH00001', itemName: 'Gum', itemType: 'other', uom: 'Kg', minStock: 0, storageLocationId: U(2), locationName: 'Main Store',
+  lotId: 'x', itemId: U(1), itemCode: 'OTH00001', itemName: 'Gum', itemType: 'other', stockSection: 'store', uom: 'Kg', minStock: 0, storageLocationId: U(2), locationName: 'Main Store',
   locationCode: 'STORE', locationKind: 'store', plantId: U(3), plantName: 'Main Plant', companyId: U(4), batch: 'G1', stockType: 'unrestricted', quantity: 10, value: 50,
   rate: 5, expiryDate: null, batchStatus: null, expired: false, state: 'usable', firstIn: null, lastIn: null, lastOut: null, lastAt: null, reserved: 0, available: 0, ...over,
 });
@@ -51,9 +51,54 @@ describe('a lot', () => {
   });
 });
 
+describe('Store Inventory and Floor Inventory', () => {
+  const floorLot = (over: Partial<ViewLot>) => lot({ lotId: 'f', locationName: 'Production Floor', locationKind: 'production', storageLocationId: U(7), ...over });
+  const storeLot = (over: Partial<ViewLot>) => lot({ lotId: 's', ...over });
+  const holder = (n: string, reserved: number): Holder => ({ mrId: U(5), requisitionNo: n, lineId: U(6), reserved });
+  const key = `${U(1)}|${U(3)}`;
+
+  test('a floor item is held on the floor first, then in the store; a store item the other way round, whatever is older', () => {
+    const older = new Date('2026-01-01'); const newer = new Date('2026-06-01');
+    const floor = shareReservations([storeLot({ stockSection: 'floor', firstIn: older }), floorLot({ stockSection: 'floor', quantity: 5, firstIn: newer })], new Map([[key, 8]]));
+    expect(floor.map((l) => [l.lotId, l.reserved, l.available])).toEqual([['s', 3, 7], ['f', 5, 0]]);
+    const store = shareReservations([floorLot({ firstIn: older }), storeLot({ quantity: 5, firstIn: newer })], new Map([[key, 8]]));
+    expect(store.map((l) => [l.lotId, l.reserved, l.available])).toEqual([['f', 3, 7], ['s', 5, 0]]);
+  });
+
+  test("the holders' share: the first holders stand in the item's own inventory, one split over both shows in both", () => {
+    const holders = [holder('MR-1', 4), holder('MR-2', 3), holder('MR-3', 2)];
+    expect(holdersOfSection(holders, 5, true).map((h) => [h.requisitionNo, h.reserved])).toEqual([['MR-1', 4], ['MR-2', 1]]);
+    expect(holdersOfSection(holders, 5, false).map((h) => [h.requisitionNo, h.reserved])).toEqual([['MR-2', 2], ['MR-3', 2]]);
+    expect(holdersOfSection(holders, 0, true)).toEqual([]);
+    expect(holdersOfSection(holders, 9, false)).toEqual([]);
+  });
+
+  const facts = (over: object = {}) => ({ itemId: U(1), itemType: 'ink', stockSection: 'floor', itemName: 'Cyan', itemCode: 'INK1', uom: 'Kg', minStock: 0, reserved: 8, free: 7, holders: [holder('MR-1', 8)], lastMovementAt: null, ...over });
+
+  test('each section keeps its own quantity, value and hold; Item total and the reorder level stay the whole item', () => {
+    const lots = shareReservations([storeLot({ stockSection: 'floor', value: 50 }), floorLot({ stockSection: 'floor', quantity: 5, value: 25 })], new Map([[key, 8]]));
+    const row = (section: string, over: object = {}) => oldSectionRow(facts(over), lots, section, () => [holder('MR-1', 8)]);
+    expect(row('floor')).toMatchObject({ quantity: 5, value: 25, reserved: 5, free: 0, sectionTotal: 5, itemTotal: 15, allQuantity: 15, lots: 1, rate: 5, status: 'in_stock' });
+    expect(row('floor').reservedFor.map((h) => [h.requisitionNo, h.reserved])).toEqual([['MR-1', 5]]);
+    expect(row('store')).toMatchObject({ quantity: 10, value: 50, reserved: 3, free: 7, sectionTotal: 10, itemTotal: 15, allQuantity: 15 });
+    expect(row('store').reservedFor.map((h) => [h.requisitionNo, h.reserved])).toEqual([['MR-1', 3]]);
+    // 5 on the floor is under a level of 12, but the item has 15
+    expect(row('floor', { minStock: 12 }).status).toBe('in_stock');
+    expect(row('floor', { minStock: 15 }).status).toBe('low_stock');
+  });
+
+  test('an item with none in a section says where its stock is', () => {
+    const lots = [storeLot({ stockSection: 'floor' })];
+    expect(oldSectionRow(facts(), lots, 'floor', () => []).status).toBe('only_in_store');
+    expect(oldSectionRow(facts(), [floorLot({ stockSection: 'floor' })], 'store', () => []).status).toBe('only_on_floor');
+    expect(oldSectionRow(facts(), [storeLot({ stockSection: 'floor', state: 'quarantine' })], 'store', () => []).status).toBe('not_usable');
+    expect(oldSectionRow(facts(), [], 'floor', () => []).status).toBe('out_of_stock');
+  });
+});
+
 describe('Stock Balance and the item page', () => {
   test('one row per item: usable, quarantine and expired apart, value over all, the current status words', () => {
-    const facts = { itemId: U(1), itemType: 'other', itemName: 'Gum', itemCode: 'OTH00001', uom: 'Kg', minStock: 0, reserved: 0, free: 10, holders: [], lastMovementAt: null };
+    const facts = { itemId: U(1), itemType: 'other', stockSection: 'store', itemName: 'Gum', itemCode: 'OTH00001', uom: 'Kg', minStock: 0, reserved: 0, free: 10, holders: [], lastMovementAt: null };
     const row = oldItemRow(facts, [lot({ quantity: 10, value: 50 }), lot({ quantity: 5, value: 25, state: 'quarantine', storageLocationId: U(9) })]);
     expect(row).toMatchObject({ _id: `other/${U(1).replace(/-/g, '').slice(0, 24)}`, quantity: 10, quarantine: 5, itemTotal: 15, value: 75, rate: 5, lots: 2, bins: 2, status: 'in_stock' });
     expect(itemStatusOf({ quantity: 0, itemTotal: 5, minLevel: 0, maxLevel: 0 })).toBe('not_usable');

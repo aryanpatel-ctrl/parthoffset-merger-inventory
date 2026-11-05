@@ -70,6 +70,19 @@ export const ITEM_TYPES = {
 
 /** The types bought (MRs, RFQs, POs, suppliers, reorder levels): every type but finished goods */
 export const PURCHASED_ITEM_TYPES = ['paper', 'ink', 'films', 'packing', 'other'] as const;
+
+/**
+ * Which inventory an item belongs to (owner 2026-11-05; SAP: a component kept in a production supply area): floor
+ * material is bought in big packs for many jobs (ink) and may sit on the production floor; the rest stays in the store
+ */
+export const STOCK_SECTIONS = ['store', 'floor'] as const;
+export type StockSection = (typeof STOCK_SECTIONS)[number];
+export const STOCK_SECTION_LABELS: Record<StockSection, string> = { store: 'Store Inventory', floor: 'Floor Inventory' };
+export const defaultStockSection = (type: string): StockSection => (type === 'ink' ? 'floor' : 'store');
+export const stockSectionOf = (value: unknown): StockSection => {
+  if (!STOCK_SECTIONS.includes(value as StockSection)) throw new DomainError(`Inventory is one of: ${STOCK_SECTIONS.join(', ')}`, 422);
+  return value as StockSection;
+};
 export type PurchasedItemType = (typeof PURCHASED_ITEM_TYPES)[number];
 
 export type ItemType = keyof typeof ITEM_TYPES;

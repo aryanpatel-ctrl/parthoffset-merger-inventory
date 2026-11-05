@@ -347,6 +347,7 @@ export const oldInk = (r: ItemRecord, createdBy: PersonRef | null = null) => {
     materialQuality: textOut(a.materialQuality),
     packing: textOut(a.packing),
     density: textOut(a.density),
+    stockSection: r.stockSection,
     unitSymbol: r.stockUom,
     // The unit the rate is for (the current app's purchase unit); the supplier and estimated rate are not kept
     purchaseUnit: r.rateUom,
@@ -429,6 +430,7 @@ export const inkInput = (b: Body, before?: Record<string, unknown>): ItemInput =
     code: text(b.itemCode) ?? undefined,
     name: b.materialName === undefined ? undefined : String(b.materialName ?? ''),
     stockUom: text(b.stockUom) ?? text(b.unitSymbol) ?? undefined,
+    stockSection: text(b.stockSection) ?? undefined,
     attributes: attributes ?? (before ? undefined : {}),
   }) as ItemInput;
 };

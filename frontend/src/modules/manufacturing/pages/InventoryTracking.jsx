@@ -36,6 +36,7 @@ import { formatDateForDisplay, getTodayForInput } from "../../../utils/dateHelpe
 import { KPIGrid } from "../../inventory/components";
 import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
 import { formatMoney, formatNumber, formatQty, formatRate, formatDateTime, timeAgo } from "../../../shared/doc/format";
+import { STOCK_SECTIONS } from "../../inventory/stockSections";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
@@ -49,14 +50,16 @@ const ITEM_STATUS = {
   low_stock: { label: "Low stock", color: "red" },
   overstocked: { label: "Overstocked", color: "blue" },
   not_usable: { label: "Only in quarantine", color: "purple" },
+  only_in_store: { label: "Only in store", color: "orange" },
+  only_on_floor: { label: "Only on floor", color: "orange" },
   out_of_stock: { label: "Out of stock", color: "red" },
 };
 /**
  * Stock Balance "as on" a past day: the stock at the end of that day, worked out from the stock ledger
  * (reports/stock-summary with asOf, one row per item). Quantities include every bin the item was in then.
  */
-const AsOfTable = ({ asOf, itemType, labelOf }) => {
-  const params = { groupBy: "item", asOf, limit: 100, ...(itemType ? { itemType } : {}) };
+const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
+  const params = { groupBy: "item", asOf, section, limit: 100, ...(itemType ? { itemType } : {}) };
   const report = useQuery({
     queryKey: [...qk.inventory.stock.all, "summary-as-of", params],
     queryFn: async () => (await inventoryReportsService.getStockSummary(params))?.data ?? null,
@@ -127,6 +130,9 @@ export default function InventoryTracking() {
     { columnName: "", searchType: "", searchValue: "" },
   ]);
   const [activeTab, setActiveTab] = useState(0);
+  // Store Inventory or Floor Inventory: each shows what stands there, its value and what it holds for jobs
+  const [sectionTab, setSectionTab] = useState(0);
+  const section = STOCK_SECTIONS[sectionTab].value;
   const [selectedCategory, setSelectedCategory] = useState("all");
   // Rows that hold nothing (emptied bins, cleared quarantine) are hidden unless asked for
   const [showZero, setShowZero] = useState(false);
@@ -145,7 +151,7 @@ export default function InventoryTracking() {
     const loadSummary = async () => {
       try {
         setSummaryLoading(true);
-        const response = await inventoryStockService.getSummary();
+        const response = await inventoryStockService.getSummary({ section });
         if (response?.status) setSummary(response.data);
       } catch (error) {
         console.error("Failed to load summary:", error);
@@ -154,7 +160,7 @@ export default function InventoryTracking() {
       }
     };
     loadSummary();
-  }, [reload]);
+  }, [reload, section]);
 
   // Counted per item: an item kept in two bins or batches is one item. In stock / low / out of stock count usable stock
   // only: goods in quarantine, scrap, at a job worker or in transit, and expired lots, are left out (the item list's rule)
@@ -190,7 +196,7 @@ export default function InventoryTracking() {
       },
     },
     {
-      // Usable stock in every bin (quarantine / expired lots are not usable)
+      // Usable stock of this inventory (quarantine / expired lots are not usable)
       name: "Quantity",
       value: "quantity",
       render: (row) => (
@@ -208,7 +214,7 @@ export default function InventoryTracking() {
       render: (row) => <Text as="span" fontWeight={Number(row.free) > 0 ? "medium" : undefined} color={Number(row.free) > 0 ? "green.600" : "gray.500"}>{formatNumber(row.free || 0)}</Text>,
     },
     {
-      // Everything the item holds: usable + quarantine (+ expired)
+      // Everything the item holds, store and floor together: usable + quarantine (+ expired)
       name: "Item total",
       value: "itemTotal",
       render: (row) => (
@@ -245,6 +251,7 @@ export default function InventoryTracking() {
   ];
 
   const params = new URLSearchParams();
+  params.set("section", section);
   if (activeTab === 1) params.set("low", "1");
   if (activeTab === 2 && selectedCategory !== "all") params.set("itemType", selectedCategory);
   if (!showZero && activeTab !== 1) params.set("zero", "hide");
@@ -255,6 +262,14 @@ export default function InventoryTracking() {
       <Helmet>
         <title>Stock Balance | Parthoffset</title>
       </Helmet>
+
+      <Box flexShrink={0} mb={3}>
+        <Tabs index={sectionTab} onChange={setSectionTab} colorScheme="brand" variant="enclosed">
+          <TabList>
+            {STOCK_SECTIONS.map((s) => <Tab key={s.value} fontWeight="semibold">{s.label}</Tab>)}
+          </TabList>
+        </Tabs>
+      </Box>
 
       <Box flexShrink={0} mb={2}>
         <KPIGrid kpis={kpiData} loading={summaryLoading} />
@@ -316,7 +331,7 @@ export default function InventoryTracking() {
 
       <Box flex="1" minH={0}>
         {asOf ? (
-          <AsOfTable asOf={asOf} itemType={activeTab === 2 && selectedCategory !== "all" ? selectedCategory : ""} labelOf={labelOf} />
+          <AsOfTable asOf={asOf} itemType={activeTab === 2 && selectedCategory !== "all" ? selectedCategory : ""} section={section} labelOf={labelOf} />
         ) : (
         <ListingLayout
           columns={columns}

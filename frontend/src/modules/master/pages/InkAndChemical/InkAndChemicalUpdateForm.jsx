@@ -1,22 +1,20 @@
 import { inkAndChemicalService } from "../../../../api/services";
-import { useEffect, useState, useRef, useMemo } from "react";
-import { useMultipleDropdowns } from "../../../../hooks/useDropdownData";
+import { useState } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import { FormControl, FormErrorMessage, SimpleGrid, Menu, MenuButton, MenuList, MenuItem, Button, Input, Portal, Text, Box, Spinner, Flex, HStack } from "@chakra-ui/react";
+import { FormControl, FormErrorMessage, SimpleGrid, Button, HStack } from "@chakra-ui/react";
 import { CustomFormLabel, CustomInput, CustomButton, CustomSelect, CreatedInfoFields } from "../../../../shared/components/forms";
+import { STOCK_SECTIONS } from "../../../inventory/stockSections";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
-import CustomModal from "../../../../shared/components/modals/CustomModel";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
-import CustomSupplierModel from "../../../../shared/components/modals/CustomSupplierModel";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
-import { required, maxLength, minLength, alphanumeric, number, custom } from "../../../../utils/validationRules";
+import { required, maxLength, custom } from "../../../../utils/validationRules";
 
 export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const {
@@ -27,88 +25,42 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
     showSuccess, showError,
   } = useFormState({ propId, isReadOnly });
 
-  // Fetch dropdowns using centralized hook
-  const { data: dropdowns, loading: dropdownsLoading } = useMultipleDropdowns({
-    rawSuppliers: { endpoint: "/supplier", params: { status: 1, limit: 500 } },
-  });
-  const { rawSuppliers = [] } = dropdowns;
-
-  // Track locally added suppliers
-  const [addedSuppliers, setAddedSuppliers] = useState([]);
-  const suppliers = useMemo(() => [...rawSuppliers, ...addedSuppliers], [rawSuppliers, addedSuppliers]);
 
   const [inkAndChemical, setInkAndChemical] = useState({
     status: "1",
-    supplierLabel: "",
+    stockSection: "floor",
   });
   const [initialInkAndChemical, setInitialInkAndChemical] = useState(null);
-  const [isSupplierOpen, setIsSupplierOpen] = useState(false);
-  const [supplierMenuOpen, setSupplierMenuOpen] = useState(false);
-  const [supplierSearch, setSupplierSearch] = useState("");
-  const searchInputRef = useRef(null);
-  const itemRefs = useRef([]);
 
   // Use centralized form data loading hook
   useFormData({
     id,
     fetchFn: inkAndChemicalService.getById,
     setFormData: (data) => {
-      const normalized = {
-        ...data,
-        supplierName: data.supplierName && typeof data.supplierName === "object" ? data.supplierName._id : data.supplierName,
-        supplierLabel: data.supplierName?.supplierName || ""
-      };
-      setInkAndChemical(cloneDeep(normalized));
-      setInitialInkAndChemical(cloneDeep(normalized));
+      setInkAndChemical(cloneDeep(data));
+      setInitialInkAndChemical(cloneDeep(data));
     },
     enabled: !!id,
   });
 
-  const filteredSuppliers = suppliers.filter((o) =>
-    (o.supplierName || "").toLowerCase().includes(supplierSearch.toLowerCase())
-  );
-
-  useEffect(() => {
-    if (supplierMenuOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 0);
-    }
-  }, [supplierMenuOpen]);
-
   // Custom validator for decimal numbers
-  const decimalNumber = (maxDigits, fieldLabel) => custom((value) => {
-    if (!value) return `${fieldLabel} is required.`;
+  const decimalNumber = (maxDigits) => custom((value) => {
+    if (!value) return null; // Optional field
     if (!/^\d+(\.\d+)?$/.test(value)) return "Only numbers allowed";
     if (String(value).length > maxDigits) return `Maximum ${maxDigits} digits allowed`;
-    return null;
-  });
-
-  // Custom validator for optional alphanumeric with length constraints
-  const optionalAlphanumericRange = (minLen, maxLen) => custom((value) => {
-    if (!value) return null; // Optional field
-    if (!/^[a-zA-Z0-9]+$/.test(value)) return "Only letters and numbers allowed.";
-    if (value.length < minLen) return `Minimum ${minLen} characters required.`;
-    if (value.length > maxLen) return `Maximum ${maxLen} characters allowed.`;
     return null;
   });
 
   // Centralized validation using useFormValidation hook
   const { validate, errors: validationErrors } = useFormValidation({
     rules: {
+      // Only what the master needs and keeps: the rest is optional, so an ink moved from the old app can be saved
       materialName: [required("Material Name is required.")],
-      materialQuality: [required("Material Quality is required."), alphanumeric("Only letters and numbers allowed."), maxLength(25)],
-      packing: [required("Packing is required.")],
+      materialQuality: [maxLength(25)],
       unitSymbol: [required("Unit Symbol is required.")],
-      supplierName: [required("Supplier Name is required.")],
-      density: [decimalNumber(9, "Density")],
+      density: [decimalNumber(9)],
       itemCode: [required("Item Code is required.")],
-      purchaseRate: [required("Purchase Rate is required.")],
-      purchaseUnit: [required("Purchase Unit is required.")],
-      estimatedRate: [required("Estimated Rate is required.")],
       // reOrderQuantity and minimumStockLevel: the item's reorder level (the one place for its minimum), optional
-      productGroupName: [required("Product Group Name is required.")],
-      otherStockCode: [optionalAlphanumericRange(3, 20)],
       status: [required("Status is required.")],
     },
     data: inkAndChemical,
@@ -180,7 +132,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
               )}
             </FormControl>
 
-            <FormControl isRequired isInvalid={mergedErrors.materialQuality}>
+            <FormControl isInvalid={mergedErrors.materialQuality}>
               <CustomFormLabel>Material Quality</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Material Quality"
@@ -259,7 +211,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <Button size="xs" variant="outline" onClick={() => setInkAndChemical({ ...inkAndChemical, purchaseUoms: [...(inkAndChemical.purchaseUoms || []), { uom: "", conversionFactor: "" }] })}>Add purchase unit</Button>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.packing}>
+            <FormControl isInvalid={mergedErrors.packing}>
               <CustomFormLabel>Packing</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Packing"
@@ -286,7 +238,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.unitSymbol}>
               <CustomFormLabel>Unit Symbol</CustomFormLabel>
-              <CustomSelect isLoading={dropdownsLoading}
+              <CustomSelect
                 placeholder="Select Unit Symbol"
                 value={inkAndChemical.unitSymbol || ""}
                 isReadOnly={isReadOnly}
@@ -311,227 +263,17 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <FormErrorMessage>{mergedErrors.unitSymbol}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.supplierName}>
-              <CustomFormLabel>Supplier Name</CustomFormLabel>
-              {/* Inline searchable supplier dropdown */}
-              <Menu
-                isOpen={supplierMenuOpen}
-                onClose={() => {
-                  setSupplierMenuOpen(false);
-                  setSupplierSearch("");
-                }}
-                isLazy
-                matchWidth
+            <FormControl>
+              <CustomFormLabel>Inventory</CustomFormLabel>
+              <CustomSelect
+                value={inkAndChemical.stockSection || "floor"}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setInkAndChemical({ ...inkAndChemical, stockSection: e.target.value })}
               >
-                <MenuButton
-                  as={Button}
-                  isDisabled={isReadOnly}
-                  width="100%"
-                  bg="transparent"
-                  _hover={{ bg: "transparent" }}
-                  _active={{ bg: "transparent" }}
-                  _expanded={{ bg: "transparent" }}
-                  _disabled={{
-                    opacity: 1,
-                    color: "black",
-                    bg: "gray.50",
-                    cursor: "not-allowed",
-                    borderColor: "#e2e8f0",
-                  }}
-                  rightIcon={<span style={{ fontSize: "0.6rem" }}>▼</span>}
-                  onClick={() => !isReadOnly && setSupplierMenuOpen((p) => !p)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSupplierMenuOpen(true);
-                    }
-                  }}
-                  borderRadius="md"
-                  size="xs"
-                  border={mergedErrors.supplierName ? "1px solid red" : "1px solid #e2e8f0"}
-                  boxShadow={mergedErrors.supplierName ? "0px 0px 0px 1px #E53E3E" : ""}
-                  h="1.5rem"
-                  textAlign="left"
-                  justifyContent="flex-start"
-                  fontWeight="normal"
-                  fontSize="0.75rem"
-                  color={inkAndChemical.supplierName ? "black" : "#A0AEC0"}
-                  px={3}
-                >
-                  <Text noOfLines={1} flex={1} textAlign="left">
-                    {suppliers.find((o) => o._id === inkAndChemical.supplierName)?.supplierName ||
-                      inkAndChemical.supplierLabel ||
-                      "Select Supplier Name"}
-                  </Text>
-                </MenuButton>
-                <Portal>
-                  <MenuList
-                    p={2}
-                    zIndex={1600}
-                    maxH="300px"
-                    overflowY="auto"
-                    minW="260px"
-                    sx={{
-                      "&::-webkit-scrollbar": { width: "4px" },
-                      "&::-webkit-scrollbar-thumb": {
-                        background: "#CBD5E0",
-                        borderRadius: "10px",
-                      },
-                    }}
-                  >
-                    {dropdownsLoading ? (
-                      <Flex justify="center" align="center" py={4}>
-                        <Spinner size="xs" color="#275B9B" me={2} />
-                        <Text fontSize="xs" color="gray.500">Loading...</Text>
-                      </Flex>
-                    ) : (
-                      <>
-                    <Input
-                      ref={searchInputRef}
-                      placeholder="Search supplier..."
-                      size="xs"
-                      mb={2}
-                      borderRadius="md"
-                      value={supplierSearch}
-                      autoFocus
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setSupplierSearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (filteredSuppliers.length > 0) {
-                            itemRefs.current[0]?.focus();
-                          }
-                        } else if (e.key === "Enter") {
-                          if (filteredSuppliers.length > 0) {
-                            setInkAndChemical({
-                              ...inkAndChemical,
-                              supplierName: filteredSuppliers[0]._id,
-                            });
-                            setSupplierMenuOpen(false);
-                            setSupplierSearch("");
-                          }
-                        }
-                      }}
-                    />
-                    <MenuItem
-                      fontSize="xs"
-                      color="blue.500"
-                      fontWeight="medium"
-                      onClick={() => {
-                        setSupplierMenuOpen(false);
-                        setIsSupplierOpen(true);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSupplierMenuOpen(false);
-                          setIsSupplierOpen(true);
-                        }
-                      }}
-                    >
-                      ➕ Add New Supplier
-                    </MenuItem>
-                    {filteredSuppliers.length === 0 && supplierSearch && (
-                      <Box p={2} textAlign="center">
-                        <Text fontSize="xs" color="gray.500">
-                          No results found
-                        </Text>
-                      </Box>
-                    )}
-                    {filteredSuppliers.map((o, index) => (
-                      <MenuItem
-                        key={o._id}
-                        ref={(el) => (itemRefs.current[index] = el)}
-                        fontSize="xs"
-                        borderRadius="sm"
-                        bg={o._id === inkAndChemical.supplierName ? "blue.50" : undefined}
-                        fontWeight={o._id === inkAndChemical.supplierName ? "semibold" : "normal"}
-                        color={o._id === inkAndChemical.supplierName ? "blue.700" : "inherit"}
-                        _hover={{ bg: "#275B9B", color: "white" }}
-                        _focus={{ bg: "#275B9B", color: "white" }}
-                        onClick={() => {
-                          setInkAndChemical({ ...inkAndChemical, supplierName: o._id });
-                          setSupplierMenuOpen(false);
-                          setSupplierSearch("");
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setInkAndChemical({ ...inkAndChemical, supplierName: o._id });
-                            setSupplierMenuOpen(false);
-                            setSupplierSearch("");
-                          } else if (e.key === "ArrowDown") {
-                            e.preventDefault();
-                            if (index < filteredSuppliers.length - 1) {
-                              itemRefs.current[index + 1]?.focus();
-                            }
-                          } else if (e.key === "ArrowUp") {
-                            e.preventDefault();
-                            if (index === 0) {
-                              searchInputRef.current?.focus();
-                            } else {
-                              itemRefs.current[index - 1]?.focus();
-                            }
-                          }
-                        }}
-                      >
-                        {o.supplierName}
-                      </MenuItem>
-                    ))}
-                      </>
-                    )}
-                  </MenuList>
-                </Portal>
-              </Menu>
-              {mergedErrors.supplierName && (
-                <FormErrorMessage>{mergedErrors.supplierName}</FormErrorMessage>
-              )}
+                {STOCK_SECTIONS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </CustomSelect>
             </FormControl>
-            <CustomSupplierModel
-              isOpen={isSupplierOpen}
-              onClose={() => setIsSupplierOpen(false)}
-              initialValues={{ itemTypes: ["ink"] }}
-              onSuccess={(newSupplier) => {
-                // Add newly created supplier to local state
-                if (newSupplier && newSupplier._id) {
-                  setAddedSuppliers((prev) => [...prev, newSupplier]);
-                }
-                setIsSupplierOpen(false);
-              }}
-            />
-            {/* <CustomModal
-              isOpen={isSupplierOpen}
-              onClose={() => setIsSupplierOpen(false)}
-              onSubmit={async (name) => {
-                try {
-                  // 1. Send POST request to backend to create department
-                  const response = await CREATESUPPLIER({
-                    name,
-                    status: 1,
-                  });
-
-                  if (response.status === true) {
-                    const newSupplier = response.data.data;
-
-                    // 2. Append the new department to local state
-                    setSuppliers((prev) => [...prev, newSupplier]);
-
-                    // 3. Close the modal
-                    setIsSupplierOpen(false);
-                  } else {
-                    console.error("Failed to create supplier");
-                  }
-                } catch (error) {
-                  console.error("Error adding supplier:", error);
-                }
-              }}
-              modelName="Supplier"
-              textLabel="Supplier Name"
-              placeHolder="Enter Supplier Name"
-            /> */}
-            <FormControl isRequired isInvalid={mergedErrors.density}>
+            <FormControl isInvalid={mergedErrors.density}>
               <CustomFormLabel>Density</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Density"
@@ -578,7 +320,7 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 <FormErrorMessage>{mergedErrors.itemCode}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.purchaseRate}>
+            <FormControl isInvalid={mergedErrors.purchaseRate}>
               <CustomFormLabel>Purchase Rate</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Purchase Rate"
@@ -616,56 +358,6 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
                 {[...new Set([inkAndChemical.stockUom || inkAndChemical.unitSymbol || "Kg", ...(inkAndChemical.purchaseUoms || []).map((r) => r.uom).filter(Boolean)])]
                   .map((u) => <option key={u} value={u}>{u}</option>)}
               </CustomSelect>
-            </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.purchaseUnit}>
-              <CustomFormLabel>Purchase Unit</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Purchase Unit"
-                value={inkAndChemical.purchaseUnit}
-                isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.replace(".", "").length <= 9) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      purchaseUnit: val,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"purchaseUnit"}
-                validationValue={inkAndChemical.purchaseUnit}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.purchaseUnit && (
-                <FormErrorMessage>{mergedErrors.purchaseUnit}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.estimatedRate}>
-              <CustomFormLabel>Estimated Rate</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Estimated Rate"
-                value={inkAndChemical.estimatedRate}
-                isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.replace(".", "").length <= 10) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      estimatedRate: val,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"estimatedRate"}
-                validationValue={inkAndChemical.estimatedRate}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.estimatedRate && (
-                <FormErrorMessage>{mergedErrors.estimatedRate}</FormErrorMessage>
-              )}
             </FormControl>
             <FormControl isInvalid={mergedErrors.reOrderQuantity}>
               <CustomFormLabel>Reorder Quantity</CustomFormLabel>
@@ -715,53 +407,6 @@ export default function InkAndChemicalUpdateForm({ id: propId, isReadOnly = fals
               />
               {mergedErrors.minimumStockLevel && (
                 <FormErrorMessage>{mergedErrors.minimumStockLevel}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.productGroupName}>
-              <CustomFormLabel>Product Group Name</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Product Group Name"
-                value={inkAndChemical.productGroupName}
-                isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setInkAndChemical({
-                    ...inkAndChemical,
-                    productGroupName: e.target.value,
-                  })
-                }
-                collection={"inkAndChemical"}
-                validationField={"productGroupName"}
-                validationValue={inkAndChemical.productGroupName}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.productGroupName && (
-                <FormErrorMessage>{mergedErrors.productGroupName}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isInvalid={mergedErrors.otherStockCode}>
-              <CustomFormLabel>Other Stock Code</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Other Stock Code"
-                value={inkAndChemical.otherStockCode || ""}
-                isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^a-zA-Z0-9]/g, "");
-                  if (val.length <= 20) {
-                    setInkAndChemical({
-                      ...inkAndChemical,
-                      otherStockCode: val,
-                    });
-                  }
-                }}
-                collection={"inkAndChemical"}
-                validationField={"otherStockCode"}
-                validationValue={inkAndChemical.otherStockCode}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.otherStockCode && (
-                <FormErrorMessage>{mergedErrors.otherStockCode}</FormErrorMessage>
               )}
             </FormControl>
             <StatusSelect

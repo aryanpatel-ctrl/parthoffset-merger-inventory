@@ -645,6 +645,13 @@
       "when": 1793856854792,
       "tag": "0091_one_job_flow",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1793879107888,
+      "tag": "0092_stock_section",
+      "breakpoints": true
     }
   ]
 }

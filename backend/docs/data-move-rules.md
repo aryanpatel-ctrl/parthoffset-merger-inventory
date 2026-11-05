@@ -114,7 +114,8 @@ move, and the list is shown to the owner before it is applied.
 - **Items (items.*).** Paper and Ink & Chemical masters become items of type paper and ink (paper named "<quality> -
   <GSM> GSM - <mill>", its sizes in inches); films, packing and other goods the current app keeps without a master become
   one item per type and name (spaces and case aside) in the unit their lines use; a paper or ink line without its
-  master stops the move. Codes: the master's own when valid and unique, else the type's pattern (PAP00001 …) in the order
+  master stops the move. Every ink is marked Floor Inventory and every other item Store Inventory (owner 2026-11-05: the
+  master can change it). Codes: the master's own when valid and unique, else the type's pattern (PAP00001 …) in the order
   they were made; the counters continue after them. Units: the master's purchase units and every unit a document line
   used with its conversion factor (one factor per unit, else a stop); an HSN code that is not 4, 6 or 8 digits stops.
 - **Reorder levels (items.reorder; owner 2026-11-02: the Reorder Levels page is the one place for an item's minimum).**

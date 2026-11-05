@@ -1,6 +1,6 @@
 import { itemReorderRules, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
-import { defaultPurchaseUoms, paperName } from '../../modules/masters/domain/item-types';
+import { defaultPurchaseUoms, defaultStockSection, paperName } from '../../modules/masters/domain/item-types';
 import type { OperationKind } from '../../modules/masters/domain/operations';
 import { UNITS } from '../../modules/masters/domain/units';
 import { Doc, num, optNum, Plan, text } from '../core';
@@ -202,7 +202,7 @@ export const itemsStep: Step = {
       const attributes: Record<string, unknown> = {};
       for (const [k, v] of [['materialQuality', i.materialQuality], ['density', i.density], ['packing', i.packing]] as const) if (text(v)) attributes[k] = text(v);
       const row = {
-        id: it.id, tenantId: m.tenantId, code: codeOf('ink', i.itemCode, at), itemType: 'ink', name: it.name, stockUom: it.stockUom, hsnCode: hsnOf(i.hsnCode, at),
+        id: it.id, tenantId: m.tenantId, code: codeOf('ink', i.itemCode, at), itemType: 'ink', stockSection: 'floor', name: it.name, stockUom: it.stockUom, hsnCode: hsnOf(i.hsnCode, at),
         rate: optNum(i.purchaseRate), rateUom: optNum(i.purchaseRate) !== null ? unitName(i.purchaseRateUom) ?? it.stockUom : null,
         attributes, status: statusOf(i.status),
         createdBy: m.user(i.createdBy, at), createdAt: i.createdAt ?? m.cfg.goLive, updatedAt: i.updatedAt ?? i.createdAt ?? m.cfg.goLive,
@@ -213,7 +213,7 @@ export const itemsStep: Step = {
     }
     for (const [k, it] of idx.byFreeText) {
       b.read += 1;
-      pending.push({ row: { id: it.id, tenantId: m.tenantId, code: null, itemType: it.type, name: it.name, stockUom: it.stockUom, attributes: it.attributes ?? {}, status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive }, type: it.type, at: m.cfg.goLive, source: { collection: 'document lines', id: k } });
+      pending.push({ row: { id: it.id, tenantId: m.tenantId, code: null, itemType: it.type, stockSection: defaultStockSection(it.type), name: it.name, stockUom: it.stockUom, attributes: it.attributes ?? {}, status: 1, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive }, type: it.type, at: m.cfg.goLive, source: { collection: 'document lines', id: k } });
       b.map('freeitem', k, 'items', it.id);
       b.note(`Item made for the ${it.type} "${it.name}" the current app keeps without a master (${it.stockUom})`);
     }

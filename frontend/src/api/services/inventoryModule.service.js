@@ -72,7 +72,7 @@ export const inventoryStockService = {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.LOW_STOCK}${queryString}`);
   },
-  getSummary: async () => apiClient.get(ENDPOINTS.INVENTORY_STOCK.SUMMARY),
+  getSummary: async (params = {}) => apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.SUMMARY}${buildQueryParams(params)}`),
   // Stock per item (Stock Balance) and one item's page: lots, reservations, coming in, movements
   getItem: async (itemType, ref, options) => apiClient.get(`/inventory/stock/items/${itemType}/${encodeURIComponent(ref)}`, options),
   // Batch trace: one batch both ways ({ itemType, ref, batch }), the search, backward from a job

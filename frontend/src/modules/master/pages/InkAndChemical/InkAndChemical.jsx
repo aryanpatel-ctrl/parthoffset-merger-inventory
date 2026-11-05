@@ -5,6 +5,7 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import PageHeader from "../../../../Admin/components/PageHeader";
 import { Helmet } from "react-helmet";
 import InkAndChemicalUpdateForm from "./InkAndChemicalUpdateForm";
+import { stockSectionLabel } from "../../../inventory/stockSections";
 const serverUrl = import.meta.env.VITE_SERVER_URL;
 
 export default function InkAndChemical() {
@@ -50,6 +51,7 @@ export default function InkAndChemical() {
         columns={[
           { name: "Material Name", value: "materialName" },
           { name: "Supplier Name", value: ["supplierName", "supplierName"] },
+          { name: "Inventory", value: "stockSection", render: (row) => stockSectionLabel(row.stockSection) },
           { name: "Status", value: "status" },
         ]}
         url={`${serverUrl}/ink-and-chemical/?join=supplierName`}

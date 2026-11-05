@@ -43,7 +43,7 @@ export const lotStateOf = (l: { stockType: string; locationKind: string; batchSt
 };
 
 export interface ViewLot {
-  lotId: string; itemId: string; itemCode: string; itemName: string; itemType: string; uom: string; minStock: number;
+  lotId: string; itemId: string; itemCode: string; itemName: string; itemType: string; stockSection: string; uom: string; minStock: number;
   storageLocationId: string; locationName: string; locationCode: string; locationKind: string; plantId: string; plantName: string; companyId: string;
   batch: string; stockType: string; quantity: number; value: number; rate: number; expiryDate: string | null; batchStatus: string | null; expired: boolean;
   state: LotState; firstIn: Date | null; lastIn: Date | null; lastOut: Date | null; lastAt: Date | null; reserved: number; available: number;
@@ -51,13 +51,18 @@ export interface ViewLot {
 
 export interface Holder { mrId: string; requisitionNo: string; reserved: number; lineId: string }
 
+/** Which inventory a lot stands in: the production floor's, or the store's (quarantine included) */
+export const sectionOfLot = (l: { locationKind: string }) => (l.locationKind === 'production' ? 'floor' : 'store');
+
 /**
- * Each item's reservation at a plant (key item|plant) spread over its usable lots in issue order; held and expired
+ * Each item's reservation at a plant (key item|plant) spread over its usable lots, its own inventory first (owner
+ * 2026-11-05: a floor item's jobs are served from the floor, then the store), then in issue order; held and expired
  * lots hold none and have nothing available (the current app's decorateRows)
  */
 export const shareReservations = (lots: ViewLot[], reservedByKey: Map<string, number>): ViewLot[] => {
   const left = new Map(reservedByKey);
-  const order = (a: ViewLot, b: ViewLot) => (a.expiryDate ?? '9999-12-31').localeCompare(b.expiryDate ?? '9999-12-31')
+  const otherPlace = (l: ViewLot) => (sectionOfLot(l) === (l.stockSection ?? 'store') ? 0 : 1);
+  const order = (a: ViewLot, b: ViewLot) => otherPlace(a) - otherPlace(b) || (a.expiryDate ?? '9999-12-31').localeCompare(b.expiryDate ?? '9999-12-31')
     || (a.firstIn?.getTime() ?? 0) - (b.firstIn?.getTime() ?? 0) || a.lotId.localeCompare(b.lotId);
   for (const lot of [...lots].sort(order)) {
     if (lot.state !== 'usable') { lot.reserved = 0; lot.available = 0; continue; }
@@ -106,7 +111,7 @@ export const itemStatusOf = (it: { quantity: number; itemTotal: number; minLevel
 };
 
 export interface ItemFacts {
-  itemId: string; itemType: string; itemName: string; itemCode: string; uom: string; minStock: number;
+  itemId: string; itemType: string; stockSection: string; itemName: string; itemCode: string; uom: string; minStock: number;
   reserved: number; free: number; holders: Holder[]; lastMovementAt: Date | null;
 }
 
@@ -131,9 +136,52 @@ export const oldItemRow = (facts: ItemFacts, lots: ViewLot[]) => {
     minLevel: facts.minStock || 0, maxLevel: 0, lots: count, bins: bins.size,
     reserved: round3(facts.reserved), free: round3(facts.free), reservedFor: facts.holders.map(holderOut),
     rate: itemTotal > 1e-9 ? round2(value / itemTotal) : 0, lastMovementAt: iso(facts.lastMovementAt), status: '',
+    // Over the whole item: what a Stock Balance section (oldSectionRow) keeps beside its own figures
+    stockSection: facts.stockSection, sectionTotal: round3(itemTotal), allQuantity: round3(quantity),
   };
   out.status = itemStatusOf(out);
   return out;
+};
+
+/**
+ * The holders' share of one inventory, in reservation order: `firstHeld` is what the item's own inventory holds, so the
+ * first holders stand there and the rest in the other one
+ */
+export const holdersOfSection = (holders: Holder[], firstHeld: number, ownInventory: boolean): Holder[] => {
+  let left = firstHeld;
+  const out: Holder[] = [];
+  for (const h of holders) {
+    const there = Math.min(left, h.reserved);
+    left = round3(left - there);
+    const share = round3(ownInventory ? there : h.reserved - there);
+    if (share > 0) out.push({ ...h, reserved: share });
+  }
+  return out;
+};
+
+/**
+ * One row of a Stock Balance section (Store Inventory or Floor Inventory; owner 2026-11-05): the item's quantities,
+ * value and hold in that inventory; itemTotal and allQuantity stay the whole item's, and its reorder level is judged on
+ * the whole item. An item with none here says where its stock is. `holdersAt` gives a plant's holders.
+ */
+export const oldSectionRow = (facts: ItemFacts, lots: ViewLot[], section: string, holdersAt: (plantId: string) => Holder[]) => {
+  const whole = oldItemRow(facts, lots);
+  const here = lots.filter((l) => sectionOfLot(l) === section);
+  const row = oldItemRow(facts, here);
+  const own = section === facts.stockSection;
+  const holders = [...new Set(lots.map((l) => l.plantId))].flatMap((plantId) => {
+    const firstHeld = lots.filter((l) => l.plantId === plantId && sectionOfLot(l) === facts.stockSection).reduce((t, l) => t + l.reserved, 0);
+    return holdersOfSection(holdersAt(plantId), round3(firstHeld), own);
+  });
+  const EPS = 1e-9;
+  const status = row.quantity > EPS ? whole.status
+    : row.quarantine + row.expired > EPS ? 'not_usable'
+      : whole.quantity > EPS ? (section === 'floor' ? 'only_in_store' : 'only_on_floor')
+        : 'out_of_stock';
+  return {
+    ...row, reserved: round3(here.reduce((t, l) => t + l.reserved, 0)), free: round3(here.reduce((t, l) => t + l.available, 0)), reservedFor: holders.map(holderOut),
+    itemTotal: whole.itemTotal, sectionTotal: row.itemTotal, allQuantity: whole.quantity, status,
+  };
 };
 
 /** A lot on the item page (stockItems.service detail: lots) */

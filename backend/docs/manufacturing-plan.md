@@ -24,6 +24,7 @@ open → released (release + ready check) → in_production (first entry) → pr
 - Operation kinds (code list): cutting, printing, coating, lamination, foil, emboss, spot_uv, die_cut, stripping, pasting, folding, binding, packing; unit in/out; sheet-level or piece-level; SOB field that switches it on; tool needed.
 - Routing rule per category (product override): ordered ops, required, default work centre.
 - Reasons: waste, downtime, QC reject, close short.
+- Inventory mark on every item (owner 2026-11-05): Store Inventory or Floor Inventory, set on the master (ink starts as floor). See Floor material below.
 - Shifts; shop-floor people (no login); FG item type (one per product, auto-made); location kinds wip / fg / vendor; settings (enabled + date, waste over allowance warn/approve/block, tolerance between steps, FG QC per category, FG over-receipt %, ink/glue rule); number ranges MI-, MRT-, PE-, JWO-, JWI-, FQC-.
 
 ## Documents
@@ -36,8 +37,18 @@ open → released (release + ready check) → in_production (first entry) → pr
 - D7 Job work JWO-/JWI- (if used): Rule 55 challan, vehicle, e-way bill, expected return, HSN/value; supplied material WIP → vendor; inward = that op's entry; 1-year alert; ITC-04 data.
 - D8 Final QC FQC- (from FG receipt): sample, checks, photos, inspector, accepted/rejected/rework; quality → usable / blocked.
 - D9 Dispatch (plants on): only QC-passed FG; lines pick FG lots; dispatched posts delivery; cancel reverses.
-- D10 Close: all ops final/skipped, no job work out, FG QC decided, job WIP 0 (return or write off with approval); inks/glue posted as used = issued − returned; frozen reconciliation; dispatch continues after close.
+- D10 Close: all ops final/skipped, no job work out, FG QC decided, job WIP 0 (return or write off with approval), no usage waiting for floor stock; frozen reconciliation; dispatch continues after close.
 - D11 Job cost: planned frozen at release; actual from ledger + entries; sheet cost split by UPS share; variance; FG on hand revalued.
+
+## Floor material (owner 2026-11-05)
+Floor material is bought in big packs for many jobs (ink, about 200 Kg a tin; a small job takes 1 Kg). Paper and sheets are bought to the job's need and are not floor material. One item, two places (Main Store, Production Floor), never two stock books.
+- Buying: the big buy is an advance purchase MR (300 Kg, however the supplier packs it). It lands in the store through GRN and QC. A job's MR stays the exact need: its RFQ can't exceed that, so it never replaces the big buy. A short line a PO already covers is put on Hold, not sent to RFQ.
+- Holding: every job's ink is on its MR and held by quantity, on no particular tin, floor first, then store (built: approved MR lines hold; the split is worked out from them).
+- Moving: Stock Transfer sends any quantity to the floor at any time, and the hold does not change. Only Floor Inventory items go to the floor. To build: a Send To Floor list (what jobs hold minus what the floor has).
+- Release: ink held in the store counts. Short ink at Release: the owner decides stop or warn.
+- Using (M3): usage is typed at the process step, pre-filled from the ink calculator and material rules. It comes off the floor, counts as issued on the MR line so the hold falls, and the step's final entry frees what was not used. New movement Used From Floor (261 from the production location); `used_by_job` stays WIP only. The store's issue screen skips floor material. The `at_close` consumables option goes, because floor stock is never issued to a job.
+- Short on the floor: the entry always saves; the line waits on a Usage Waiting list until stock arrives (SAP COGI). Stock never goes negative.
+- A new status Material Ready must stay among the MR statuses that hold stock (RESERVING_STATUSES), or every hold vanishes.
 
 ## Movements to add
 issue to job (store → WIP, 311), return from job (312/262), used in production (WIP → out, 261), to vendor / used at vendor (541/543), production receipt (→ FG quality, 101), QC result (321/350), delivery (601/602). Old direct 'issue' kept for plants off.

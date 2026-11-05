@@ -78,7 +78,7 @@ export class CompatInventoryReportsController {
     const itemId = await optionalIdIn(ctx.tx, items, t(q.itemId) ?? t(q.item) ?? null, 'Item not found');
     const plantId = await optionalIdIn(ctx.tx, plants, t(q.plantId) ?? null, 'Plant not found');
     return {
-      asOf: t(q.asOf), itemType: t(q.itemType), itemId: itemId ?? undefined, storageLocationId: location ?? undefined, plantId: plantId ?? undefined,
+      asOf: t(q.asOf), itemType: t(q.itemType), section: t(q.section), itemId: itemId ?? undefined, storageLocationId: location ?? undefined, plantId: plantId ?? undefined,
       stockType: t(q.stockType), bucket: t(q.bucket), groupBy: t(q.groupBy), page: t(q.page), limit: t(q.limit),
     };
   }

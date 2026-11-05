@@ -24,7 +24,7 @@ const supplier = (over: Partial<SupplierRecord> = {}): SupplierRecord => ({
 
 const item = (over: Partial<ItemRecord> = {}): ItemRecord => ({
   id: SUP, tenantId: USER, code: 'PAP00001', itemType: 'paper', name: 'Art Card - 300 GSM - ITC', description: null, stockUom: 'Sheets', hsnCode: '4810',
-  gstRate: '12.00', rate: '8.5000', rateUom: 'Sheets', shelfLifeDays: null,
+  gstRate: '12.00', rate: '8.5000', rateUom: 'Sheets', shelfLifeDays: null, stockSection: 'store',
   attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true }, status: 1, createdBy: USER,
   createdAt: AT, updatedAt: AT, purchaseUoms: [{ uom: 'Ream', factor: 500 }], stockLevel: { reorderLevel: 50, reorderQty: 100 }, ...over,
 });

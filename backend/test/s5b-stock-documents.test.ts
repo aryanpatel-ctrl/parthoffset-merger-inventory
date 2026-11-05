@@ -8,6 +8,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { OrgService } from '../src/core/org/org.service';
+import { ItemsService } from '../src/modules/masters/items.service';
 import { GrnService } from '../src/modules/receiving/grn.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
@@ -56,6 +57,23 @@ describe('stock transfers', () => {
     expect(await lots()).toEqual([['Main store', 'K1', 'unrestricted', 600, 6000]]);
     expect((await http().get(`${T}/counts`).set(as('ravi'))).body.data).toEqual({ total: 1, byStatus: { draft: 0, submitted: 0, cancelled: 1 } });
     expect((await http().get(`${T}?status=cancelled`).set(as('ravi'))).body.data.data.map((t: { id: string }) => t.id)).toEqual([id]);
+  });
+
+  test('only Floor Inventory items go to the production floor; a Store Inventory item stays in the store, and coming back is always allowed', async () => {
+    await opening('K1', 100);
+    const floor = await s.inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: s.t.ahd, code: 'FLOOR', name: 'Production Floor', kind: 'production' }));
+    const T = '/admin/stock-transfers';
+    const move = (fromLoc: string, toLoc: string) => http().post(T).set(as('ravi')).send({ purpose: 'transfer', toLocationId: toLoc, lines: [{ itemId: s.t.paper, storageLocationId: fromLoc, batch: 'K1', quantity: 40 }] });
+    const refused = await move(s.t.store, floor.id);
+    expect([refused.status, refused.body.message]).toEqual([422, '"Art Card - 300 GSM - ITC" is Store Inventory: it stays in the store until it is issued to its job. Only Floor Inventory items go to Production Floor.']);
+    await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.paper, { stockSection: 'floor' }));
+    const made = await move(s.t.store, floor.id);
+    expect(made.status).toBe(201);
+    expect((await http().post(`${T}/${made.body.data.id}/submit`).set(as('ravi'))).status).toBe(201);
+    await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.paper, { stockSection: 'store' }));
+    const back = await move(floor.id, s.t.store);
+    expect(back.status).toBe(201);
+    expect((await http().post(`${T}/${back.body.data.id}/submit`).set(as('ravi'))).status).toBe(201);
   });
 
   test('nothing moves into a quarantine or scrap location; usable stock is not "released"; a draft deleted is kept cancelled; stock_post needed', async () => {

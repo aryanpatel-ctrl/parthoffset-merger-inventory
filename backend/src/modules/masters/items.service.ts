@@ -9,7 +9,7 @@ import { assertGstRate } from '../../core/tax/gst-rates';
 import { Ctx } from '../../db/db.service';
 import { clients, items, itemUoms, products } from '../../db/schema';
 import { shelfLifeOf } from './domain/fields';
-import { defaultPurchaseUoms, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes } from './domain/item-types';
+import { defaultPurchaseUoms, defaultStockSection, ITEM_TYPES, ItemType, itemTypeOf, PaperAttributes, paperName, parseAttributes, stockSectionOf } from './domain/item-types';
 import { unitOf } from './domain/units';
 import { ItemUsageHooks } from './item-usage-hooks';
 import { MasterCodesService } from './master-codes.service';
@@ -26,6 +26,8 @@ export interface ItemInput {
   rateUom?: string | null;
   /** Days a delivery keeps from its receipt when the supplier gives no expiry date (null: it does not expire) */
   shelfLifeDays?: number | null;
+  /** Store Inventory or Floor Inventory; not given: the type's usual one (ink: floor) */
+  stockSection?: string;
   attributes?: Record<string, unknown>;
   purchaseUoms?: { uom: string; factor: number }[];
   /** Why it was made, kept on its first change document (an item typed on a document line: where it was typed) */
@@ -53,7 +55,7 @@ export class ItemsService {
   ) {}
 
   /** The checked, complete values of an item of this type (input over what it had) */
-  private values(type: ItemType, input: ItemInput, before?: { name: string; attributes: Record<string, unknown> }) {
+  private values(type: ItemType, input: ItemInput, before?: { name: string; attributes: Record<string, unknown>; stockSection?: string }) {
     const attributes = parseAttributes(type, input.attributes ?? before?.attributes ?? {});
     const stockUom = unitOf(input.stockUom ?? ITEM_TYPES[type].stockUom);
     // Paper names itself from its details, and follows them, unless someone gave it a name of its own
@@ -77,7 +79,7 @@ export class ItemsService {
     if (rateUom && rateUom !== stockUom && !uoms.some((u) => u.uom === rateUom)) throw new DomainError(`The rate's unit ${rateUom} is not one of this item's units`, 422);
     return {
       name, description: input.description?.trim() || null, stockUom, hsnCode, gstRate, rate, rateUom,
-      shelfLifeDays: shelfLifeOf(input.shelfLifeDays), attributes, uoms,
+      shelfLifeDays: shelfLifeOf(input.shelfLifeDays), stockSection: stockSectionOf(input.stockSection ?? before?.stockSection ?? defaultStockSection(type)), attributes, uoms,
     };
   }
 
@@ -142,7 +144,7 @@ export class ItemsService {
     }
     const [row] = await ctx.tx.insert(items).values({
       tenantId: ctx.tenantId, code, itemType: type, name: v.name, description: v.description, stockUom: v.stockUom, hsnCode: v.hsnCode,
-      gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom, shelfLifeDays: v.shelfLifeDays, attributes: v.attributes, createdBy: ctx.userId,
+      gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom, shelfLifeDays: v.shelfLifeDays, stockSection: v.stockSection, attributes: v.attributes, createdBy: ctx.userId,
     }).returning({ id: items.id });
     if (v.uoms.length) await ctx.tx.insert(itemUoms).values(v.uoms.map((u) => ({ tenantId: ctx.tenantId, itemId: row.id, uom: u.uom, factor: String(u.factor) })));
     await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, { field: 'itemType', from: null, to: type }], reason: input.reason?.trim() || null });
@@ -175,11 +177,11 @@ export class ItemsService {
       if (used.length) throw new DomainError(`${before.name}'s stock unit stays ${before.stockUom}: its ${used.join(', ')} keep quantities in it. Make a new item for ${v.stockUom}`, 422);
     }
     const changes = diff(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>,
-      ['name', 'description', 'stockUom', 'hsnCode', 'gstRate', 'rate', 'rateUom', 'shelfLifeDays', 'attributes', 'purchaseUoms']);
+      ['name', 'description', 'stockUom', 'hsnCode', 'gstRate', 'rate', 'rateUom', 'shelfLifeDays', 'stockSection', 'attributes', 'purchaseUoms']);
     if (!changes.length) return before;
     await ctx.tx.update(items).set({
       name: v.name, description: v.description, stockUom: v.stockUom, hsnCode: v.hsnCode, gstRate: s(v.gstRate), rate: s(v.rate), rateUom: v.rateUom,
-      shelfLifeDays: v.shelfLifeDays, attributes: v.attributes, updatedAt: new Date(),
+      shelfLifeDays: v.shelfLifeDays, stockSection: v.stockSection, attributes: v.attributes, updatedAt: new Date(),
     }).where(eq(items.id, id));
     if (changes.some((c) => c.field === 'purchaseUoms')) {
       await ctx.tx.delete(itemUoms).where(eq(itemUoms.itemId, id));
@@ -206,7 +208,7 @@ export class ItemsService {
     const uoms = await ctx.tx.select({ uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(eq(itemUoms.itemId, id)).orderBy(asc(itemUoms.uom));
     return {
       id: row.id, code: row.code, itemType: row.itemType, name: row.name, description: row.description, stockUom: row.stockUom,
-      hsnCode: row.hsnCode, gstRate: n(row.gstRate), rate: n(row.rate), rateUom: row.rateUom, shelfLifeDays: row.shelfLifeDays,
+      hsnCode: row.hsnCode, gstRate: n(row.gstRate), rate: n(row.rate), rateUom: row.rateUom, shelfLifeDays: row.shelfLifeDays, stockSection: row.stockSection,
       attributes: row.attributes as Record<string, unknown>, purchaseUoms: uoms.map((u) => ({ uom: u.uom, factor: Number(u.factor) })),
       status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
       ...(row.itemType === 'finished' ? { finished: await this.productOf(ctx, (row.attributes as { productId: string }).productId) } : {}),

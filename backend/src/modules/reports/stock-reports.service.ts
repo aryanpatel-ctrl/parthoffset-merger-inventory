@@ -6,7 +6,7 @@ import { Paging, parsePaging } from '../../common/paging';
 import { SettingsService } from '../../core/settings/settings.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { ITEM_TYPES } from '../masters/domain/item-types';
+import { ITEM_TYPES, stockSectionOf } from '../masters/domain/item-types';
 import { STOCK_TYPES, stockTypeOf } from '../stock/domain/movement-types';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
@@ -24,6 +24,8 @@ export const AGING_RETEST_DAYS = 'reports.stock_aging_retest_days';
 export type StockReportQuery = {
   asOf?: string; itemType?: string; itemId?: string; location?: string; storageLocationId?: string; plantId?: string; stockType?: string; bucket?: string;
   groupBy?: string; page?: string; limit?: string;
+  /** store or floor: the stock of that inventory only */
+  section?: string;
 };
 
 const GROUP_BY = ['itemType', 'location', 'item', 'lot'] as const;
@@ -61,6 +63,7 @@ export class StockReportsService {
     const itemType = typeof query.itemType === 'string' && query.itemType.trim() ? query.itemType.trim() : null;
     if (itemType && !Object.keys(ITEM_TYPES).includes(itemType)) throw new DomainError(`Item type is one of: ${Object.keys(ITEM_TYPES).join(', ')}`, 422);
     const stockType = query.stockType ? stockTypeOf(query.stockType) : null;
+    const section = query.section ? stockSectionOf(query.section) : null;
     return [
       inScope(scope, sql`${a}.company_id`, sql`${a}.plant_id`),
       itemIds.length ? sql`${a}.item_id in ${itemIds}` : undefined,
@@ -68,6 +71,7 @@ export class StockReportsService {
       plantIds.length ? sql`${a}.plant_id in ${plantIds}` : undefined,
       itemType ? sql`${a}.item_id in (select i.id from items i where i.item_type = ${itemType})` : undefined,
       stockType ? sql`${a}.stock_type = ${stockType}` : undefined,
+      section ? sql`${a}.storage_location_id ${section === 'floor' ? sql`in` : sql`not in`} (select l.id from storage_locations l where l.kind = 'production')` : undefined,
     ].filter((w): w is SQL => !!w);
   }
 

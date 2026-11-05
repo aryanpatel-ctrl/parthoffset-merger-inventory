@@ -13,7 +13,7 @@ import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
-import { required, maxLength, minLength, lettersOnly, alphanumeric, number, custom, noSpecialChars } from "../../../../utils/validationRules";
+import { required, maxLength, number, custom, noSpecialChars } from "../../../../utils/validationRules";
 
 /**
  * The sheet size's unit (owner 2026-11-03: some papers come in cm): the size is typed and shown in it, with the other
@@ -77,34 +77,23 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   });
 
   // Custom validator for decimal numbers
-  const decimalNumber = (maxDigits, fieldLabel) => custom((value) => {
-    if (!value) return `${fieldLabel} is required.`;
-    if (!/^\d+(\.\d+)?$/.test(value)) return "Only numbers allowed";
-    if (String(value).length > maxDigits) return `Maximum ${maxDigits} digits allowed`;
-    return null;
-  });
-
   // Centralized validation using useFormValidation hook
   const { validate, errors: validationErrors } = useFormValidation({
     rules: {
+      // Only what the master needs and keeps: the rest is optional, so a paper moved from the old app can be saved
       quality: [required("Quality is required."), maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
       gsm: [required("GSM is required."), number("Only numbers allowed"), maxLength(3, "Maximum 3 digits allowed")],
-      mill: [required("Mill is required."), maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      finish: [required("Finish is required."), maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
+      mill: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
+      finish: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
       sizeWidth: [numericWithFormat(10, "Size Width")],
       sizeLength: [numericWithFormat(10, "Size Length")],
       caliper: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      packing: [required("Packing is required."), maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
-      unitPerPacking: [required("Unit Per Packing is required."), maxLength(7, "Maximum 7 digits allowed")],
-      purchaseRate: [required("Purchase Rate is required."), number("Only numbers allowed"), maxLength(9, "Maximum 9 digits allowed")],
-      purchaseRateUom: [required("Choose the unit the purchase rate is for.")],
-      rateToCharge: [decimalNumber(9, "Rate To Charge")],
-      otherStockCode: [required("Other Stock Code is required.")],
+      packing: [maxLength(50), noSpecialChars("Only alphanumeric and spaces allowed")],
+      unitPerPacking: [maxLength(7, "Maximum 7 digits allowed")],
+      purchaseRate: [number("Only numbers allowed"), maxLength(9, "Maximum 9 digits allowed")],
       // The item's reorder level (the one place for its minimum): optional, as a reorder point is
       reOrderQty: [number("Only numbers allowed")],
-      isStandardPaper: [required("Is Standard Paper is required.")],
       minimumStockLevel: [number("Only numbers allowed")],
-      productGroupName: [required("Product Group Name is required.")],
       status: [required("Status is required.")],
     },
     data: paper,
@@ -305,7 +294,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <Button size="xs" variant="outline" onClick={() => setPaper({ ...paper, purchaseUoms: [...(paper.purchaseUoms || []), { uom: "", conversionFactor: "" }] })}>Add purchase unit</Button>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.mill}>
+            <FormControl isInvalid={mergedErrors.mill}>
               <CustomFormLabel>Mill</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Mill"
@@ -330,7 +319,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.mill}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.finish}>
+            <FormControl isInvalid={mergedErrors.finish}>
               <CustomFormLabel>Finish</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Finish"
@@ -441,7 +430,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.caliper}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.packing}>
+            <FormControl isInvalid={mergedErrors.packing}>
               <CustomFormLabel>Packing</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Packing"
@@ -466,7 +455,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.packing}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.unitPerPacking}>
+            <FormControl isInvalid={mergedErrors.unitPerPacking}>
               <CustomFormLabel>Unit Per Packing</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Unit Per Packing"
@@ -497,7 +486,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.unitPerPacking}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.purchaseRate}>
+            <FormControl isInvalid={mergedErrors.purchaseRate}>
               <CustomFormLabel>Purchase Rate</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Purchase Rate"
@@ -521,7 +510,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.purchaseRate}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.purchaseRateUom}>
+            <FormControl isInvalid={mergedErrors.purchaseRateUom}>
               {/* The unit the purchase rate is for: one of this paper's own units. A PO made from an MR uses this
                   unit (locked) and this rate; quantities convert through the factors above */}
               <CustomFormLabel>Purchase Rate per</CustomFormLabel>
@@ -535,53 +524,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               </CustomSelect>
               {mergedErrors.purchaseRateUom && (
                 <FormErrorMessage>{mergedErrors.purchaseRateUom}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.rateToCharge}>
-              <CustomFormLabel>Rate To Charge</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Rate To Charge"
-                value={paper.rateToCharge}
-                isReadOnly={isReadOnly}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9.]/g, "");
-                  if (val.length <= 9) {
-                    setPaper({
-                      ...paper,
-                      rateToCharge: val,
-                    });
-                  }
-                }}
-                collection={"paper"}
-                validationField={"rateToCharge"}
-                validationValue={paper.rateToCharge}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.rateToCharge && (
-                <FormErrorMessage>{mergedErrors.rateToCharge}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.otherStockCode}>
-              <CustomFormLabel>Other Stock Code</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Other Stock Code"
-                value={paper.otherStockCode}
-                isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setPaper({
-                    ...paper,
-                    otherStockCode: e.target.value,
-                  })
-                }
-                collection={"paper"}
-                validationField={"otherStockCode"}
-                validationValue={paper.otherStockCode}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.otherStockCode && (
-                <FormErrorMessage>{mergedErrors.otherStockCode}</FormErrorMessage>
               )}
             </FormControl>
             <FormControl isInvalid={mergedErrors.reOrderQty}>
@@ -615,7 +557,7 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
                 <FormErrorMessage>{mergedErrors.reOrderQty}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.isStandardPaper}>
+            <FormControl isInvalid={mergedErrors.isStandardPaper}>
               <CustomFormLabel>Is Standard Paper</CustomFormLabel>
               <CustomSelect
                 placeholder="Select"
@@ -664,28 +606,6 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               />
               {mergedErrors.minimumStockLevel && (
                 <FormErrorMessage>{mergedErrors.minimumStockLevel}</FormErrorMessage>
-              )}
-            </FormControl>
-            <FormControl isRequired isInvalid={mergedErrors.productGroupName}>
-              <CustomFormLabel>Product Group Name</CustomFormLabel>
-              <CustomInput
-                placeholder="Enter Product Group Name"
-                value={paper.productGroupName}
-                isReadOnly={isReadOnly}
-                onChange={(e) =>
-                  setPaper({
-                    ...paper,
-                    productGroupName: e.target.value,
-                  })
-                }
-                collection={"paper"}
-                validationField={"productGroupName"}
-                validationValue={paper.productGroupName}
-                objectId={id}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              />
-              {mergedErrors.productGroupName && (
-                <FormErrorMessage>{mergedErrors.productGroupName}</FormErrorMessage>
               )}
             </FormControl>
             <StatusSelect

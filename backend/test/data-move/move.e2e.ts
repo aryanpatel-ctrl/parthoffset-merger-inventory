@@ -167,6 +167,10 @@ describe('reorder levels: the one place for an item\'s minimum (owner 2026-11-02
       ]);
       // Each with its company and its change history
       expect(Number((await c.query(`select count(*) n from item_reorder_rules r join companies co on co.id = r.company_id`)).rows[0].n)).toBe(4);
+      // Every ink is Floor Inventory, every other item Store Inventory
+      const marks = (await c.query(`select item_type, stock_section, count(*)::int n from items group by 1, 2 order by 1, 2`)).rows;
+      expect(marks.filter((m) => (m.item_type === 'ink') !== (m.stock_section === 'floor'))).toEqual([]);
+      expect(marks.some((m) => m.item_type === 'ink')).toBe(true);
     } finally { await c.end(); }
     expect(moved.plans.flatMap((p) => p.summary).some((l) => l.includes('3 reorder levels moved; 1 made from an item\'s minimum stock level'))).toBe(true);
   });

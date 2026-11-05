@@ -20,8 +20,9 @@ import { mongoIds } from '../../compat-shapes';
 import { defaultOrg, idIn, itemByName, L, optionalIdIn, people, person, read, run } from '../shared';
 import { lotIdOf } from './lot-id';
 import {
-  matches, oldItemLot, oldItemRow, oldLocation, oldMovementType, oldStockRow, pageOfRows, REFERENCE_TYPE, round2, round3, ViewLot,
+  matches, oldItemLot, oldItemRow, oldLocation, oldMovementType, oldSectionRow, oldStockRow, pageOfRows, REFERENCE_TYPE, round2, round3, sectionOfLot, ViewLot,
 } from './old-stock';
+import { StockSection, stockSectionOf } from '../../../modules/masters/domain/item-types';
 import { StockViewService } from './stock-view.service';
 
 const STOCK_READ = 'stock_read';
@@ -35,6 +36,8 @@ const traceLine = (l: TraceLine) => ({
 });
 const NO_STOCK_EVER = 'No stock has ever been recorded for this item.';
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
+/** The Stock Balance section asked for: Store Inventory, Floor Inventory, or (none) the whole item */
+const sectionAsked = (v: unknown): StockSection | undefined => (text(v) ? stockSectionOf(text(v)) : undefined);
 const days = (since: Date | null) => (since ? Math.floor((Date.now() - since.getTime()) / 864e5) : null);
 
 /**
@@ -181,15 +184,15 @@ export class CompatStockController {
     return out;
   }
 
-  /** Stock Balance: one row per item. ?search, itemType, zero=hide, low=1, sort, page, limit */
+  /** Stock Balance: one row per item. ?search, itemType, section (store or floor: that inventory only), zero=hide, low=1, sort, page, limit */
   @Get('items')
   @RequirePermission(STOCK_READ)
   async items(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
     const page = await read(this.db, who, async (ctx) => {
-      const rows = await this.itemRows(ctx, who, { itemType: text(q.itemType), withEmpty: text(q.zero) !== 'hide' });
+      const rows = await this.itemRows(ctx, who, { itemType: text(q.itemType), withEmpty: text(q.zero) !== 'hide', section: sectionAsked(q.section) });
       let list = rows.filter((r) => matches(r, ['itemName', 'itemCode'], text(q.search)));
-      if (text(q.zero) === 'hide') list = list.filter((r) => r.itemTotal > 1e-9 || r.reserved > 1e-9);
-      if (text(q.low) === '1' || text(q.low) === 'true') list = list.filter((r) => r.minLevel > 0 && r.quantity <= r.minLevel + 1e-9);
+      if (text(q.zero) === 'hide') list = list.filter((r) => r.sectionTotal > 1e-9 || r.reserved > 1e-9);
+      if (text(q.low) === '1' || text(q.low) === 'true') list = list.filter((r) => r.minLevel > 0 && r.allQuantity <= r.minLevel + 1e-9);
       const first = text(q.sort).split(',')[0] || 'itemName';
       const desc = first.startsWith('-');
       const field = first.replace(/^-/, '');
@@ -208,7 +211,7 @@ export class CompatStockController {
     return oldOk('Stock per item', page);
   }
 
-  private async itemRows(ctx: Parameters<StockViewService['lots']>[0], who: Principal, f: { itemType?: string; withEmpty?: boolean; itemIds?: string[] }) {
+  private async itemRows(ctx: Parameters<StockViewService['lots']>[0], who: Principal, f: { itemType?: string; withEmpty?: boolean; itemIds?: string[]; section?: StockSection }) {
     const scope = scopesFor(who, STOCK_READ);
     const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: f.itemIds });
     const type = f.itemType && f.itemType !== 'all' ? f.itemType : '';
@@ -221,7 +224,12 @@ export class CompatStockController {
       ids.push(...(await this.view.emptyItems(ctx, scope, type || undefined)).filter((id) => !lotsOf.has(id) && (!asked || asked.has(id))));
     }
     const facts = await this.view.itemFacts(ctx, ids, allocations);
-    return ids.filter((id) => facts.has(id)).map((id) => oldItemRow(facts.get(id)!, lotsOf.get(id) ?? []));
+    const known = ids.filter((id) => facts.has(id));
+    if (!f.section) return known.map((id) => oldItemRow(facts.get(id)!, lotsOf.get(id) ?? []));
+    const { section, withEmpty } = f;
+    // A section lists the items standing in it; with the empty ones, the store's every item and the floor's its floor items
+    const listed = known.filter((id) => (lotsOf.get(id) ?? []).some((l) => sectionOfLot(l) === section) || (withEmpty && (section === 'store' || facts.get(id)!.stockSection === 'floor')));
+    return listed.map((id) => oldSectionRow(facts.get(id)!, lotsOf.get(id) ?? [], section, (plantId) => allocations.get(`${id}|${plantId}`)?.holders ?? []));
   }
 
   /** The item page: ref is the item's id (24 hex) or ~ + its name (an older link) */
@@ -341,14 +349,14 @@ export class CompatStockController {
   /** The Stock Balance KPIs: items with usable stock, the value, low and out of stock (counted per item) */
   @Get('summary')
   @RequirePermission(STOCK_READ)
-  async summary(@Auth() who: Principal, @Query('itemType') itemType?: string) {
+  async summary(@Auth() who: Principal, @Query('itemType') itemType?: string, @Query('section') section?: string) {
     const data = await read(this.db, who, async (ctx) => {
-      const rows = await this.itemRows(ctx, who, { itemType, withEmpty: true });
+      const rows = await this.itemRows(ctx, who, { itemType, withEmpty: true, section: sectionAsked(section) });
       return {
         totalItems: rows.filter((r) => r.quantity > 1e-9).length,
         totalValue: round2(rows.reduce((t, r) => t + r.value, 0)),
-        lowStockCount: rows.filter((r) => r.quantity > 1e-9 && r.minLevel > 0 && r.quantity <= r.minLevel).length,
-        outOfStockCount: rows.filter((r) => r.quantity <= 1e-9).length,
+        lowStockCount: rows.filter((r) => r.allQuantity > 1e-9 && r.minLevel > 0 && r.allQuantity <= r.minLevel).length,
+        outOfStockCount: rows.filter((r) => r.allQuantity <= 1e-9).length,
       };
     });
     return oldOk('Stock summary fetched', data);

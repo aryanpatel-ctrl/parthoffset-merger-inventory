@@ -229,6 +229,13 @@ describe('paper and ink & chemical (the item master)', () => {
     expect(res.body.message).toBe('Ink and chemical created successfully');
     expect(res.body.data).toMatchObject({ materialName: 'Process Cyan', itemCode: 'INK001', materialQuality: 'Premium', unitSymbol: 'Kg', stockUom: 'Kg', purchaseRate: 450, reOrderQuantity: 5, supplierName: null });
     ink = res.body.data._id;
+    // Ink is Floor Inventory unless the master says otherwise; the mark is kept, and only its two words pass
+    expect(res.body.data.stockSection).toBe('floor');
+    expect((await as(admin).put(`/ink-and-chemical/${ink}`, { stockSection: 'store' })).body.data.stockSection).toBe('store');
+    expect((await as(admin).get(`/ink-and-chemical/${ink}`)).body.data.stockSection).toBe('store');
+    const wrong = await as(admin).put(`/ink-and-chemical/${ink}`, { stockSection: 'shelf' });
+    expect([wrong.status, wrong.body.message]).toEqual([400, 'Inventory is one of: store, floor']);
+    expect((await as(admin).put(`/ink-and-chemical/${ink}`, { stockSection: 'floor' })).body.data.stockSection).toBe('floor');
     const list = (await as(admin).get('/ink-and-chemical?status=1&limit=20000')).body.data;
     expect(list.pagination).toMatchObject({ total: 1, limit: 20000 });
     expect((await as(admin).get('/ink-and-chemical/dropdown?search=cyan%20premium&limit=20')).body.data.map((i: { _id: string }) => i._id)).toEqual([ink]);

@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { NO_PERMISSION } from '../src/compat/compat-http';
+import { OrgService } from '../src/core/org/org.service';
 import { DbService } from '../src/db/db.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { ItemsService } from '../src/modules/masters/items.service';
@@ -197,6 +198,45 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
     const mr = (await as(ravi.token).get(`${MR}/${id}`)).body.data;
     return { id, mr, lineOf: (n: string) => mr.items.find((l: { itemName: string }) => l.itemName === n)._id as string };
   };
+
+  test('Stock Balance: an approved job MR holds a floor item from the floor first, then the store, shown in each inventory', async () => {
+    await seedStock('Cyan tin', 200);
+    const db = app.get(DbService);
+    const floorId = await db.inContext({ tenantId, userId: session.user.id }, async (ctx) => {
+      const [{ id }] = (await ctx.tx.execute<{ id: string }>(sql`select id from items where name = 'Cyan tin'`)).rows;
+      await app.get(ItemsService).update(ctx, id, { stockSection: 'floor' });
+      const floor = await app.get(OrgService).createStorageLocation(ctx, { plantId: session.org.plantId, code: 'FLOOR', name: 'Production Floor', kind: 'production' });
+      await app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'transfer', itemId: id, storageLocationId: session.org.storeId, quantity: 5, toStorageLocationId: floor.id }] });
+      return floor.id;
+    });
+    const { id, mr, lineOf } = await submittedJobMr([other('Cyan tin', 8)]);
+    const approver = as(session.approver.token);
+    expect((await approver.post(`${MR}/${id}/review-lines`, { comment: 'held', reviewVersion: mr.reviewHistory.length, lines: [{ lineId: lineOf('Cyan tin'), decision: 'approved' }] })).status).toBe(200);
+    const admin = as(session.token);
+    const row = async (section: string) => (await admin.get('/inventory/stock/items', { section, zero: 'hide' })).body.data.data.find((r: { itemName: string }) => r.itemName === 'Cyan tin');
+    expect(await row('floor')).toMatchObject({ quantity: 5, reserved: 5, free: 0, itemTotal: 200, status: 'in_stock', stockSection: 'floor' });
+    expect(await row('store')).toMatchObject({ quantity: 195, reserved: 3, free: 192, itemTotal: 200 });
+    expect((await row('floor')).reservedFor).toEqual([expect.objectContaining({ requisitionNo: mr.requisitionNo, reserved: 5 })]);
+    expect((await row('store')).reservedFor).toEqual([expect.objectContaining({ requisitionNo: mr.requisitionNo, reserved: 3 })]);
+    // Each section's money; the whole item still adds up to them
+    const summary = async (query: Record<string, unknown>) => (await admin.get('/inventory/stock/summary', query)).body.data;
+    expect(await summary({ section: 'floor' })).toMatchObject({ totalItems: 1, totalValue: 500 });
+    expect(await summary({ section: 'store' })).toMatchObject({ totalItems: 1, totalValue: 19500 });
+    expect(await summary({})).toMatchObject({ totalItems: 1, totalValue: 20000 });
+    // Asked for no section, the list is the whole item as before
+    expect((await admin.get('/inventory/stock/items', { zero: 'hide' })).body.data.data.find((r: { itemName: string }) => r.itemName === 'Cyan tin')).toMatchObject({ quantity: 200, reserved: 8, free: 192 });
+    expect((await admin.get('/inventory/stock/items', { section: 'shelf' })).status).toBe(400);
+
+    // All of it back in the store: the floor shows the item only when empty rows are asked for, and says where it is
+    await db.inContext({ tenantId, userId: session.user.id }, async (ctx) => {
+      const [{ id: itemId }] = (await ctx.tx.execute<{ id: string }>(sql`select id from items where name = 'Cyan tin'`)).rows;
+      await app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'transfer', itemId, storageLocationId: floorId, quantity: 5, toStorageLocationId: session.org.storeId }] });
+    });
+    expect(await row('floor')).toBeUndefined();
+    const withEmpty = (await admin.get('/inventory/stock/items', { section: 'floor' })).body.data.data;
+    expect(withEmpty.map((r: { itemName: string; status: string; quantity: number }) => [r.itemName, r.status, r.quantity])).toEqual([['Cyan tin', 'only_in_store', 0]]);
+    expect(await row('store')).toMatchObject({ quantity: 200, reserved: 8, free: 192 });
+  });
 
   test('per line: plan "now", approve / approve less / hold / reject, the figures at review, the plan after, the activity', async () => {
     await seedStock('Review glue', 30);

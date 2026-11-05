@@ -46,7 +46,7 @@ export class StockViewService {
     const locIds = uniq(rows.map((r) => r.storageLocationId));
     if (!rows.length) return { lots: [] as ViewLot[], allocations: new Map() };
     const [itemInfo, locInfo, dates, minimums] = await Promise.all([
-      ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, itemIds)),
+      ctx.tx.select({ id: items.id, itemType: items.itemType, stockSection: items.stockSection }).from(items).where(inArray(items.id, itemIds)),
       ctx.tx.select({ id: storageLocations.id, code: storageLocations.code, kind: storageLocations.kind, plantName: plants.name }).from(storageLocations)
         .innerJoin(plants, sql`${plants.id} = ${storageLocations.plantId}`).where(inArray(storageLocations.id, locIds)),
       this.lotDates(ctx, itemIds),
@@ -59,7 +59,7 @@ export class StockViewService {
       const key = lotIdOf(r);
       const at = dates.get(key);
       const lot: ViewLot = {
-        lotId: key, itemId: r.itemId, itemCode: r.itemCode, itemName: r.itemName, itemType: itemOf.get(r.itemId)?.itemType ?? 'other', uom: r.uom,
+        lotId: key, itemId: r.itemId, itemCode: r.itemCode, itemName: r.itemName, itemType: itemOf.get(r.itemId)?.itemType ?? 'other', stockSection: itemOf.get(r.itemId)?.stockSection ?? 'store', uom: r.uom,
         minStock: minimums.byCompany.get(`${r.companyId}|${r.itemId}`) ?? 0, storageLocationId: r.storageLocationId, locationName: r.location, locationCode: loc?.code ?? '',
         locationKind: loc?.kind ?? 'store', plantId: r.plantId, plantName: loc?.plantName ?? '', companyId: r.companyId, batch: r.batch, stockType: r.stockType,
         quantity: r.quantity, value: r.value, rate: r.rate, expiryDate: r.expiryDate ?? null, batchStatus: r.batchStatus ?? null, expired: !!r.expired,
@@ -125,7 +125,7 @@ export class StockViewService {
     const out = new Map<string, ItemFacts>();
     if (!itemIds.length) return out;
     const [rows, last, minimums] = await Promise.all([
-      ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, name: items.name, stockUom: items.stockUom }).from(items).where(inArray(items.id, itemIds)),
+      ctx.tx.select({ id: items.id, code: items.code, itemType: items.itemType, stockSection: items.stockSection, name: items.name, stockUom: items.stockUom }).from(items).where(inArray(items.id, itemIds)),
       ctx.tx.execute<{ item_id: string; at: string }>(sql`select item_id, max(created_at) as at from stock_movements where item_id in ${itemIds} group by item_id`),
       this.minimumsOf(ctx, itemIds),
     ]);
@@ -136,7 +136,7 @@ export class StockViewService {
     for (const r of rows) {
       let reserved = 0; let free = 0; const holders: Holder[] = [];
       for (const a of plantsOf.get(r.id) ?? []) { reserved += a.reserved; free += a.free; holders.push(...a.holders); }
-      out.set(r.id, { itemId: r.id, itemType: r.itemType, itemName: r.name, itemCode: r.code, uom: r.stockUom, minStock: minimums.byItem.get(r.id) ?? 0, reserved: round3(reserved), free: round3(free), holders, lastMovementAt: lastOf.get(r.id) ?? null });
+      out.set(r.id, { itemId: r.id, itemType: r.itemType, stockSection: r.stockSection, itemName: r.name, itemCode: r.code, uom: r.stockUom, minStock: minimums.byItem.get(r.id) ?? 0, reserved: round3(reserved), free: round3(free), holders, lastMovementAt: lastOf.get(r.id) ?? null });
     }
     return out;
   }

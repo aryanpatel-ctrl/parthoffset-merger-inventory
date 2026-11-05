@@ -49,6 +49,8 @@ export interface TransferListQuery { q?: string; status?: string; purpose?: stri
  *   - scrap: out of stock (usable or blocked), never what an open purchase return holds (the ledger keeps stock reserved
  *     for jobs: only free stock leaves)
  *   - nothing moves into a quarantine, scrap or transit location (rejected goods get there through their own documents)
+ *   - only Floor Inventory items go to the production floor: a Store Inventory item stays in the store until it is
+ *     issued to its job (owner 2026-11-05)
  *   - stock in quality inspection is moved only by its GRN's QC
  * Rights: stock_read to see, stock_post to make, submit and cancel (the current keys read in by rights-map.ts).
  */
@@ -96,6 +98,7 @@ export class StockTransferService {
       const at = `Line ${i + 1}`;
       if (!l?.itemId || !l.storageLocationId) throw new DomainError(`${at}: choose the lot to move`, 422);
       const item = await this.items.get(ctx, l.itemId);
+      if (to?.kind === 'production' && item.stockSection !== 'floor') throw new DomainError(`"${item.name}" is Store Inventory: it stays in the store until it is issued to its job. Only Floor Inventory items go to ${to.name}.`, 422);
       const lot = await this.location(ctx, l.storageLocationId, `${at}: the lot's location`) as NonNullable<Awaited<ReturnType<StockTransferService['location']>>>;
       const batch = (l.batch || '').trim();
       const stockType = l.stockType || 'unrestricted';
