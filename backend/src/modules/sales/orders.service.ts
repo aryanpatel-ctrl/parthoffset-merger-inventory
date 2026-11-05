@@ -323,6 +323,9 @@ export class OrdersService {
   /** Fully dispatched (the dispatch module asks, in its own step): closed, nothing more goes against it */
   async close(ctx: Ctx, id: string, reason: string) {
     await this.lock(ctx, id);
+    // Back one stage at a time: its job comes off the floor first
+    const floor = (await this.docs.openSuccessors(ctx, id)).filter((o) => ['released', 'in_production'].includes(o.status));
+    if (floor.length) throw new DomainError(`Can't close this order: ${floor.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} is on the floor. Unrelease it first`, 409);
     await this.docs.transition(ctx, { id, action: 'close', reason });
     return this.get(ctx, id);
   }

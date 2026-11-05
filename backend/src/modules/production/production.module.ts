@@ -111,6 +111,7 @@ export class ProductionModule implements OnModuleInit {
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
     this.mrHooks.onChanging(JC, (ctx, e) => this.cards.mrChanging(ctx, e));
+    this.mrHooks.onIssuing(JC, (ctx, e) => this.cards.mrIssuing(ctx, e));
     this.mrHooks.onDescribe(JC, (ctx, ids) => this.cards.describeForMrs(ctx, ids));
   }
 }

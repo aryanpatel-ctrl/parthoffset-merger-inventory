@@ -630,6 +630,7 @@ export class MrService {
     assertUnitDecimals(input.quantity, unitOf(input.uom || line.uom), `Line ${line.lineNo}`);
     const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
     if (roundTo(asked - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more (${asked} asked)`, 422);
+    if (mr.jobDocId) await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId });
     // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)
     const posted = await this.ledger.post(ctx, {
       postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,

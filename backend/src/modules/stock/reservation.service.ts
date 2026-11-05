@@ -10,13 +10,16 @@ import { CLOSED_REORDER } from './domain/mr-rules';
 export const USABLE_KINDS = ['store', 'production'];
 /** MR statuses whose approved job lines hold a reservation (an MR still in review may have some lines approved) */
 const RESERVING_STATUSES = ['pending_approval', 'under_review', 'approved'];
+/** A job on the floor: what it holds stays its own */
+const ON_THE_FLOOR = ['released', 'in_production'];
 
 /**
  * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant (not of
  * an expired batch, nor of one a failed retest blocked: such stock covers no MR until a retest releases it) goes
- * to the approved, open job MR lines by the date the job needs it (the MR's required-by; none: after the dated ones),
- * then by approval time, as SAP / Dynamics 365 allocate by requirement date; a line not approved (pending, held,
- * rejected) reserves nothing. The rest is free. Anything that takes usable stock out (scrap,
+ * to the approved, open job MR lines of the jobs on the floor first (a released job's stock is firm: a newer, more urgent
+ * job waits for it, as a confirmed quantity stays confirmed in SAP / Dynamics 365), then by the date the job needs it (the
+ * MR's required-by; none: after the dated ones), then by approval time, as SAP / Dynamics 365 allocate by requirement
+ * date; a line not approved (pending, held, rejected) reserves nothing. The rest is free. Anything that takes usable stock out (scrap,
  * a transfer to quarantine, a count difference, an issue without an MR) may take only free stock; an issue for an MR
  * line may also take that line's own reservation (as agreed for the current app on 2026-10-24).
  */
@@ -48,6 +51,7 @@ export class ReservationService {
       from mr_lines l
       join material_requisitions m on m.id = l.mr_id
       join documents d on d.id = m.id
+      left join documents job on job.id = m.job_doc_id
       left join lateral (
         select sum(case when c.decision = 'approved' then coalesce(c.approved_qty, c.quantity) else c.quantity end) as q
         from mr_lines c join material_requisitions cm on cm.id = c.mr_id join documents cd on cd.id = cm.id
@@ -55,7 +59,7 @@ export class ReservationService {
       ) cover on true
       where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and m.mr_type in ('job', 'supplementary')
         and d.status in ${RESERVING_STATUSES} and l.decision = 'approved'
-      order by m.required_by nulls last, l.decided_at, m.id, l.line_no`);
+      order by case when job.status in ${ON_THE_FLOOR} then 0 else 1 end, m.required_by nulls last, l.decided_at, m.id, l.line_no`);
     return res.rows.map((r) => ({
       lineId: r.line_id,
       key: `${r.item_id}|${r.plant_id}`,
@@ -75,7 +79,8 @@ export class ReservationService {
   }
 
   async allocation(ctx: Ctx, itemId: string, plantId: string) {
-    const [onHand, demands] = await Promise.all([this.usableOnHand(ctx, itemId, plantId), this.demands(ctx, itemId, plantId)]);
+    const onHand = await this.usableOnHand(ctx, itemId, plantId);
+    const demands = await this.demands(ctx, itemId, plantId);
     const { reserved, free } = allocate(onHand, demands);
     return { onHand, reserved, free, demands };
   }
@@ -87,7 +92,8 @@ export class ReservationService {
   async allocations(ctx: Ctx, itemIds: string[], plantIds: string[]) {
     const out = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
     if (!itemIds.length || !plantIds.length) return out;
-    const [onHand, rows] = await Promise.all([this.onHandRows(ctx, itemIds, plantIds), this.demandRows(ctx, itemIds, plantIds)]);
+    const onHand = await this.onHandRows(ctx, itemIds, plantIds);
+    const rows = await this.demandRows(ctx, itemIds, plantIds);
     for (const itemId of itemIds) {
       for (const plantId of plantIds) {
         const key = `${itemId}|${plantId}`;

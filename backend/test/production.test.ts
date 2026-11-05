@@ -32,6 +32,8 @@ import { kgOfGrams } from '../src/modules/production/domain/ink-rules';
 import { InkCalculatorService } from '../src/modules/production/ink-calculator.service';
 import { ShiftsService } from '../src/modules/masters/shifts.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
+import { DispatchService } from '../src/modules/dispatch/dispatch.service';
+import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
 import { JobScheduleService, StepChange } from '../src/modules/manufacturing/job-schedule.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
@@ -1559,6 +1561,169 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect((await http().get('/admin/job-schedule').query({ plantId: t.vapi, from: dayAfter(0), to: dayAfter(6) }).set(as('planner'))).status).toBe(403);
       expect((await http().get('/admin/job-schedule').query({ plantId: 'junk', from: dayAfter(0), to: dayAfter(6) }).set(as('planner'))).status).toBe(404);
       expect((await http().get('/admin/job-schedule').query({ plantId: t.ahd, from: dayAfter(0), to: dayAfter(90) }).set(as('planner'))).status).toBe(422);
+    });
+  });
+
+  describe('what the floor does to a released job (attacks 2026-11-05)', () => {
+    const schedule = () => app.get(JobScheduleService);
+    const releasedJob = async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      return job;
+    };
+    const steps = (id: string) => inT((ctx) => release().operationsOf(ctx, id));
+    const warnings = (id: string) => inT((ctx) => schedule().warningsOf(ctx, id));
+    const dayAfter = (n: number) => new Date(new Date(`${localToday('Asia/Kolkata')}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
+    const statusOf = async (id: string) => (await owner.query('select status from documents where id = $1', [id])).rows[0].status;
+    const paperOf = async (cardId: string) => (await inT((ctx) => cards().materials(ctx, cardId))).materials.find((m) => m.itemId === t.paper) as { needed: number; reserved: number; issued: number; short: number };
+    const paperLine = async (mrId: string) => (await inT((ctx) => mrs().get(ctx, mrId))).lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string };
+    const issue = (mrId: string, lineId: string, quantity: number) => inT(async (ctx) => {
+      const slips = app.get(MaterialIssueService);
+      const slip = await slips.create(ctx, { mrId, issuedTo: t.users.admin.id, lines: [{ mrLineId: lineId, quantity }] } as never);
+      return slips.issue(ctx, slip.id);
+    });
+
+    test('its stock is firm: a newer, more urgent job can\'t take it; that job reads short and stays open; off the floor, the dates decide again', async () => {
+      await allProcessInks();
+      const a = await jobReady();
+      await plateDone(a.sheet.id);
+      const { needed } = await paperOf(a.card.id);
+      await stock(t.paper, needed);
+      for (const k of ['c', 'm', 'y', 'k', 'pantone'] as const) await stock(t.inks[k], 10);
+      await approveAll(a.mr.id);
+      await inT((ctx) => release().release(ctx, a.card.id, { reason: 'the client takes what comes' }));
+      expect((await paperOf(a.card.id)).reserved).toBe(needed);
+      const { card: urgent } = await cardFor(await order());
+      const b = await inT(async (ctx) => cards().raiseMr(ctx, await who('admin'), urgent.id, { requiredBy: dayAfter(1) } as never));
+      await approveAll(b.mr.id);
+      expect((await paperOf(a.card.id)).reserved).toBe(needed);
+      expect((await paperOf(urgent.id)).reserved).toBe(0);
+      expect((await inT((ctx) => release().readyCheck(ctx, urgent.id))).blocks.join()).toMatch(/Paper reserved: .+ short/);
+      await inT((ctx) => release().unrelease(ctx, a.card.id, { reason: 'going back' }));
+      expect((await paperOf(urgent.id)).reserved).toBe(needed);
+      expect((await paperOf(a.card.id)).reserved).toBe(0);
+    });
+
+    test('material goes to a released job: refused before, taken after; a classic card as today', async () => {
+      await allProcessInks();
+      const classic = await cardFor(await order());
+      const job = await jobReady();
+      await clear(job);
+      const line = await paperLine(job.mr.id);
+      expect(await refusal(issue(job.mr.id, line.id, 10))).toMatch(/can't be issued: .+ is open, material goes to a released job/);
+      expect((await paperOf(job.card.id)).issued).toBe(0);
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      await issue(job.mr.id, line.id, 10);
+      expect((await paperOf(job.card.id)).issued).toBe(10);
+      const { mr } = await raiseMr(classic.card.id);
+      await approveAll(mr.id);
+      await issue(mr.id, (await paperLine(mr.id)).id, 10);
+      expect((await paperOf(classic.card.id)).issued).toBe(10);
+    });
+
+    test('an issue and an unrelease at the same moment: never an open job holding issued material', async () => {
+      const job = await releasedJob();
+      const line = await paperLine(job.mr.id);
+      const both = await Promise.allSettled([issue(job.mr.id, line.id, 10), inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }))]);
+      expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const status = await statusOf(job.card.id);
+      expect([status, (await paperOf(job.card.id)).issued]).toEqual(status === 'open' ? ['open', 0] : ['released', 10]);
+    });
+
+    test('dispatch counts what was made: nothing on a released job; a classic card its planned pieces', async () => {
+      const figures = (id: string) => inT((ctx) => app.get(DispatchService).figures(ctx, [id]));
+      const classic = await order();
+      await cardFor(classic);
+      const job = await releasedJob();
+      expect((await figures(job.o.order.id)).produced(job.o.order.id, null)).toBe(0);
+      expect((await figures(classic.order.id)).produced(classic.order.id, null)).toBe(10000);
+      await setStatus(job.card.id, 'produced');
+      expect((await figures(job.o.order.id)).produced(job.o.order.id, null)).toBe(10000);
+    });
+
+    test('an order isn\'t closed under a job on the floor; off the floor it may be', async () => {
+      const job = await releasedJob();
+      const close = () => inT((ctx) => app.get(OrdersService).close(ctx, job.o.order.id, 'closing it short'));
+      expect(await refusal(close())).toMatch(/Can't close this order: .+ \(released\) is on the floor/);
+      expect(await statusOf(job.o.order.id)).toBe('complete');
+      await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
+      expect(await refusal(close())).toBeNull();
+    });
+
+    test('the order changes under it: said on the job, both ways, until it is dealt with', async () => {
+      const job = await releasedJob();
+      expect(await warnings(job.card.id)).toEqual([]);
+      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));
+      expect(await warnings(job.card.id)).toEqual([expect.stringMatching(/now asks 6,000, this job still makes 10,000: unrelease it/)]);
+      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 12000, reason: 'client wants more now' }));
+      expect(await warnings(job.card.id)).toEqual([expect.stringMatching(/now asks 12,000, this job was made for 10,000: use the order increase/)]);
+      await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), job.card.id));
+      expect((await warnings(job.card.id)).filter((w) => /now asks/.test(w))).toEqual([]);
+    });
+
+    test('paper lost after release, a machine or shift taken out of use: said on the job and the plant\'s list; the shift keeps its name', async () => {
+      const job = await releasedJob();
+      const [first] = await steps(job.card.id);
+      const morning = await inT(async (ctx) => app.get(ShiftsService).create(ctx, await who('admin'), { plantId: t.ahd, name: 'Morning', startsAt: '06:00', endsAt: '14:00' } as never));
+      await inT((ctx) => schedule().changeStep(ctx, job.card.id, first.id, { plannedDay: dayAfter(1), plannedShiftId: morning.id }));
+      await owner.query('update stock_balances set quantity = 100 where item_id = $1', [t.paper]);
+      await owner.query('update shifts set status = 0 where id = $1', [morning.id]);
+      await inT((ctx) => app.get(MachinesService).setStatus(ctx, t.machine, 0, 'sold it off'));
+      const said = await warnings(job.card.id);
+      expect(said).toEqual(expect.arrayContaining([expect.stringMatching(/Art Card.+1,200 Sheets short for this job/), expect.stringMatching(/Printing is on Heidelberg CD 102, which is not in use/), expect.stringMatching(/on the Morning shift, which is not in use/)]));
+      expect(await inT((ctx) => schedule().attention(ctx, t.ahd))).toEqual([{ cardId: job.card.id, job: job.card.number, warnings: said }]);
+      const [planned] = await steps(job.card.id);
+      expect(planned.shiftName).toBe('Morning');
+      const board = await inT((ctx) => schedule().board(ctx, { plantId: t.ahd, from: dayAfter(0), to: dayAfter(6) }));
+      expect(board.machines.flatMap((m) => m.days.flatMap((d) => d.steps)).map((s) => s.shift)).toEqual(['Morning']);
+      expect(board.machines.find((m) => m.id === t.machine)).toMatchObject({ active: false });
+    });
+
+    test('a stale screen is refused: a second planner\'s change is never overwritten unseen', async () => {
+      const job = await releasedJob();
+      const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
+      const list = (await http().get(`${url}/operations`).set(as('planner'))).body.data as { _id: string }[];
+      const opened = (await http().get(`${url}/plan-options`).set(as('planner'))).body.data.__v;
+      const first = await http().patch(`${url}/operations/${list[0]._id}`).set(as('planner')).send({ plannedDay: dayAfter(1), __v: opened });
+      expect(first.status).toBe(200);
+      expect(first.body.data.__v).toBeGreaterThan(opened);
+      // The second planner still holds the plan as it was when both opened it
+      const stale = await http().patch(`${url}/operations/${list[1]._id}`).set(as('planner')).send({ plannedDay: dayAfter(2), __v: opened });
+      expect([stale.status, stale.body.errorCode]).toEqual([409, 'ERR_3004']);
+      expect((await steps(job.card.id))[1].plannedDay).toBeNull();
+      const staleOrder = await http().post(`${url}/operations/order`).set(as('planner')).send({ order: list.map((o) => o._id), __v: opened });
+      expect(staleOrder.status).toBe(409);
+      // With the latest copy it goes through; a script that sends no version is not checked
+      expect((await http().patch(`${url}/operations/${list[1]._id}`).set(as('planner')).send({ plannedDay: dayAfter(2), __v: first.body.data.__v })).status).toBe(200);
+      expect((await http().patch(`${url}/operations/${list[1]._id}`).set(as('planner')).send({ plannedDay: dayAfter(3) })).status).toBe(200);
+    });
+
+    test('the plan\'s history says who, when and why, in names', async () => {
+      const job = await releasedJob();
+      const printing = (await steps(job.card.id)).find((o) => o.operation === 'printing') as { id: string };
+      const komori = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Komori 2', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6 } as never));
+      await inT((ctx) => schedule().changeStep(ctx, job.card.id, printing.id, { machineId: komori.id, reason: 'Heidelberg breakdown' }));
+      const [last, ...older] = await inT((ctx) => schedule().historyOf(ctx, job.card.id));
+      expect(last).toMatchObject({ reason: 'Heidelberg breakdown', by: 'admin' });
+      expect(last.changes).toEqual([{ field: 'Step 2 Printing: machine', from: 'Heidelberg CD 102', to: 'Komori 2' }]);
+      expect(older.some((h) => h.changes.some((c) => c.field === 'status' && c.to === 'released'))).toBe(true);
+    });
+
+    test('the database itself refuses two steps at one place in the order, and a negative quantity', async () => {
+      const job = await releasedJob();
+      const [a, b] = await steps(job.card.id);
+      await expect(owner.query('update job_card_operations set live_seq = $2 where id = $1', [b.id, a.liveSeq])).rejects.toThrow(/job_card_operations_live_seq/);
+      await expect(owner.query('update job_card_operations set planned_in = -1 where id = $1', [a.id])).rejects.toThrow(/job_card_operations_quantities/);
+    });
+
+    test('on the screens: the list of jobs that need attention, by right', async () => {
+      const job = await releasedJob();
+      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));
+      const res = await http().get('/compat/admin/job-schedule/attention').set(as('planner'));
+      expect([res.status, res.body.data.map((j: { job: string }) => j.job)]).toEqual([200, [job.card.number]]);
+      expect((await http().get('/compat/admin/job-schedule/attention').set(as('store'))).status).toBe(403);
     });
   });
 });

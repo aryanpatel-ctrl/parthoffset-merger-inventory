@@ -1,0 +1,3 @@
+CREATE UNIQUE INDEX "job_card_operations_live_seq" ON "job_card_operations" USING btree ("card_id","live_seq");--> statement-breakpoint
+ALTER TABLE "job_card_operations" ADD CONSTRAINT "job_card_operations_quantities" CHECK ("job_card_operations"."planned_in" >= 0 and "job_card_operations"."planned_out" >= 0 and "job_card_operations"."allowance" >= 0 and "job_card_operations"."live_seq" > 0);--> statement-breakpoint
+ALTER TABLE "job_card_operations" ADD CONSTRAINT "job_card_operations_outside" CHECK ("job_card_operations"."outside" = ("job_card_operations"."supplier_id" is not null));

@@ -7,8 +7,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Badge, Box, Button, Flex, HStack, Input, Select, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Badge, Box, Button, Flex, HStack, Select, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
+import DayInput from "../components/DayInput";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatDateForDisplay as formatDate, getTodayForInput } from "../../../utils/dateHelpers";
 
@@ -37,7 +38,7 @@ function StepList({ title, steps, shifts, plan, canPlan, testId }) {
               <Td px={2} fontSize="xs" isNumeric>{time(s.minutes)}</Td>
               <Td px={2} fontSize="xs">
                 {canPlan ? (
-                  <Input size="xs" type="date" w="130px" aria-label={`Day for ${s.job} step ${s.seq}`} min={getTodayForInput()} value={s.plannedDay ?? ""} onChange={(e) => plan(s, { plannedDay: e.target.value || null })} />
+                  <DayInput label={`Day for ${s.job} step ${s.seq}`} min={getTodayForInput()} value={s.plannedDay} onCommit={(plannedDay) => plan(s, { plannedDay })} />
                 ) : s.plannedDay ?? "-"}
               </Td>
               <Td px={2} fontSize="xs">
@@ -70,15 +71,21 @@ export default function JobSchedule() {
     keepPreviousData: true,
   });
   const board = query.data;
+  // Asked apart from the board, so the board stays quick
+  const attention = useQuery({
+    queryKey: ["job-schedule-attention"],
+    queryFn: async () => (await apiClient.get("/job-schedule/attention"))?.data ?? [],
+  });
 
   const plan = async (step, body) => {
     setError(null);
     try {
-      await apiClient.patch(`/job-card-generate/${step.cardId}/operations/${step._id}`, body);
+      await apiClient.patch(`/job-card-generate/${step.cardId}/operations/${step._id}`, { ...body, __v: step.version });
     } catch (err) {
       setError(err?.message || "That could not be done");
     }
-    query.refetch();
+    await query.refetch();
+    attention.refetch();
   };
   const dropOn = (machineId, day) => {
     if (dragged && dragged.machineId === machineId && dragged.plannedDay !== day) plan(dragged, { plannedDay: day });
@@ -102,6 +109,18 @@ export default function JobSchedule() {
       {error && <Text fontSize="xs" color="red.600" mb={2} data-testid="schedule-error">{error}</Text>}
       {query.isError && <Text fontSize="xs" color="red.600" mb={2}>{query.error?.message || "The schedule could not be read"}</Text>}
       {query.isLoading && <Text fontSize="xs" color="fg.subtle">Reading the schedule…</Text>}
+
+      {(attention.data ?? []).length > 0 && (
+        <Box mb={3} p={2} border="1px solid #F6AD55" borderRadius="md" data-testid="schedule-attention">
+          <Text fontSize="sm" fontWeight="semibold" mb={1}>Jobs that need attention</Text>
+          {attention.data.map((j) => (
+            <Box key={j._id ?? j.cardId} mb={1}>
+              <JobName step={j} canPlan={canPlan} />
+              {j.warnings.map((w) => <Text key={w} fontSize="xs" color="orange.700">{w}</Text>)}
+            </Box>
+          ))}
+        </Box>
+      )}
 
       {board && (
         <>

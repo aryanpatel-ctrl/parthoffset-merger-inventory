@@ -463,8 +463,8 @@ export class JobCardService {
     const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled');
     const needs = [
       { itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for, specification: l.specification })),
-      ...await Promise.all(rules.lines.map(async (l) => ({ itemId: l.itemId, needed: roundTo(await this.items.toStockUnits(ctx, l.itemId, l.quantity, l.uom), 3), for: l.for }))),
     ];
+    for (const l of rules.lines) needs.push({ itemId: l.itemId, needed: roundTo(await this.items.toStockUnits(ctx, l.itemId, l.quantity, l.uom), 3), for: l.for });
     const out = [];
     for (const n of needs) {
       const item = await this.items.get(ctx, n.itemId);
@@ -587,6 +587,15 @@ export class JobCardService {
     if (['released', 'in_production', 'produced'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be ${e.action}: ${held.number} is ${words(held.status)} on it (unrelease it first)`, 409);
   }
 
+  /**
+   * Material goes to a released job (spec D4; SAP: no goods issue before release); a classic card as today. The card is
+   * locked, so an issue and an unrelease are taken one at a time (inventory's hook)
+   */
+  async mrIssuing(ctx: Ctx, e: { mrNumber: string; jobDocId: string }) {
+    const held = await this.locked(ctx, e.jobDocId);
+    if (held.flow === 'manufacturing' && !['released', 'in_production'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to a released job`, 409);
+  }
+
   async mrCancelled(ctx: Ctx, e: MrJobCancelled) {
     await this.mrChanging(ctx, { ...e, action: 'cancelled' });
     const [inc] = await ctx.tx.select().from(jobCardIncreases).where(and(eq(jobCardIncreases.mrId, e.mrId), isNull(jobCardIncreases.undoneAt))).limit(1);
@@ -612,6 +621,10 @@ export class JobCardService {
    * grown by an order increase): per order, and per batch for an order in batches. Read by dispatch (nothing goes
    * beyond what was produced). Found through the SOB → Job Card links (indexed)
    */
+  /**
+   * What these orders' Job Cards produce, for dispatch: a classic card its planned pieces, as today; a manufacturing card
+   * nothing until it is produced (a released job has made nothing yet: nothing goes out on paper)
+   */
   async productionOf(ctx: Ctx, orderIds: string[]) {
     const out = new Map<string, { total: number; batches: Map<string, number>; cards: string[] }>();
     if (!orderIds.length) return out;
@@ -621,7 +634,7 @@ export class JobCardService {
       join document_links l on l.from_id = s.id and l.relation = 'produced_as'
       join job_cards jc on jc.id = l.to_id
       join documents d on d.id = jc.id
-      where s.order_id in ${orderIds} and d.status <> 'cancelled'
+      where s.order_id in ${orderIds} and d.status <> 'cancelled' and (jc.flow <> 'manufacturing' or d.status in ('produced', 'complete'))
       order by d.created_at, jc.id`);
     const wanted = new Set(orderIds);
     const rowsOf = await this.rowsOf(ctx, res.rows.map((c) => c.id));
@@ -635,6 +648,21 @@ export class JobCardService {
       }
     }
     return out;
+  }
+
+  /** The orders that moved after the card was made for them (each row keeps the order's quantity it was made for) */
+  async orderChanges(ctx: Ctx, id: string) {
+    const out: { number: string; madeFor: number; now: number }[] = [];
+    for (const r of (await this.get(ctx, id)).rows) {
+      const order = await this.orders.get(ctx, r.orderId);
+      if (order.quantity !== r.orderQuantity) out.push({ number: order.number as string, madeFor: r.orderQuantity, now: order.quantity });
+    }
+    return out;
+  }
+
+  /** Its plan changed (manufacturing's steps): a screen holding the older plan is told to reload */
+  async planChanged(ctx: Ctx, id: string) {
+    await ctx.tx.update(jobCards).set({ updatedAt: new Date() }).where(eq(jobCards.id, id));
   }
 
   async get(ctx: Ctx, id: string) {

@@ -11,6 +11,7 @@ import { Auth, RequirePermission, RightInService } from '../../../modules/auth/a
 import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
+import { assertFresh } from '../../compat-version';
 import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
 import { JobScheduleService, StepChange } from '../../../modules/manufacturing/job-schedule.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
@@ -482,13 +483,14 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job steps', mongoIds(steps));
   }
 
-  /** The machines and shifts of the job's plant, to plan its steps with, and what its plan warns of */
+  /** The machines and shifts of the job's plant, to plan its steps with; what its plan warns of, its version and history */
   @Get(':id/plan-options')
   @RequirePermission(`${CARD}_read`)
   async planOptions(@Auth() who: Principal, @Param('id') id: string) {
     const options = await readAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
-      return { ...await this.schedule.options(ctx, (await this.docs.get(ctx, uuid)).plantId as string), warnings: await this.schedule.warningsOf(ctx, uuid) };
+      const { warnings, version } = await this.schedule.planOf(ctx, uuid);
+      return { ...await this.schedule.options(ctx, (await this.docs.get(ctx, uuid)).plantId as string), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
     });
     return oldOk('Plan options', mongoIds(options));
   }
@@ -504,8 +506,9 @@ export class CompatJobCardController extends ProductionBase {
       if (body?.machineId !== undefined) change.machineId = blank(body.machineId) ? null : await platformId(ctx.tx, machines, body.machineId, 'Machine not found');
       if (body?.plannedDay !== undefined) change.plannedDay = blank(body.plannedDay) ? null : String(body.plannedDay);
       if (body?.plannedShiftId !== undefined) change.plannedShiftId = blank(body.plannedShiftId) ? null : await platformId(ctx.tx, shifts, body.plannedShiftId, 'Shift not found');
-      const { warnings } = await this.schedule.changeStep(ctx, uuid, step, change);
-      return { steps: await this.release.operationsOf(ctx, uuid), warnings };
+      await assertFresh(ctx, 'job_cards', uuid, body, 'This job');
+      const { warnings, version } = await this.schedule.changeStep(ctx, uuid, step, change);
+      return { steps: await this.release.operationsOf(ctx, uuid), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
     });
     return oldOk('Step changed', mongoIds(done));
   }
@@ -517,8 +520,9 @@ export class CompatJobCardController extends ProductionBase {
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
       const order = await platformIds(ctx.tx, jobCardOperations, Array.isArray(body?.order) ? body.order : [], 'That step is not on this job');
-      const { warnings } = await this.schedule.reorder(ctx, uuid, order);
-      return { steps: await this.release.operationsOf(ctx, uuid), warnings };
+      await assertFresh(ctx, 'job_cards', uuid, body, 'This job');
+      const { warnings, version } = await this.schedule.reorder(ctx, uuid, order);
+      return { steps: await this.release.operationsOf(ctx, uuid), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
     });
     return oldOk('Step order changed', mongoIds(done));
   }
@@ -666,5 +670,13 @@ export class CompatJobScheduleController {
   async board(@Auth() who: Principal, @Query() query: Body) {
     const board = await readAs(this.db, who, async (ctx) => this.schedule.board(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), from: textOf(query.from), to: textOf(query.to) }));
     return oldOk('Schedule', mongoIds(board));
+  }
+
+  /** The released jobs that need a planner's eye: asked apart, so the board itself stays quick */
+  @Get('attention')
+  @RequirePermission(`${CARD}_read`)
+  async attention(@Auth() who: Principal, @Query() query: Body) {
+    const jobs = await readAs(this.db, who, async (ctx) => this.schedule.attention(ctx, await plantFor(ctx, who, `${CARD}_read`, query.plantId)));
+    return oldOk('Jobs needing attention', mongoIds(jobs));
   }
 }

@@ -26,6 +26,9 @@ export interface MrJobSummary { sobNumbers: string[]; customers: string[] }
 /** An approved MR about to be taken apart (sent back, its decisions changed, closed): its job may refuse */
 export interface MrJobChanging { mrNumber: string; mrType: MrType; jobDocId: string; action: string }
 
+/** Stock about to be issued to an MR's job: its job may refuse (material goes to a released job) */
+export interface MrJobIssuing { mrNumber: string; jobDocId: string }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 type Describer = (ctx: Ctx, jobDocIds: string[]) => Promise<Map<string, MrJobSummary>>;
 
@@ -40,6 +43,7 @@ export class MrJobHooks {
   private readonly checks = new Map<string, Handler<MrJobCheck>>();
   private readonly cancels = new Map<string, Handler<MrJobCancelled>>();
   private readonly changes = new Map<string, Handler<MrJobChanging>>();
+  private readonly issues = new Map<string, Handler<MrJobIssuing>>();
   private readonly describers = new Map<string, Describer>();
 
   /** The check for MRs whose job is a document of this type (one per type) */
@@ -60,6 +64,15 @@ export class MrJobHooks {
 
   async changing(ctx: Ctx, docType: string, event: MrJobChanging): Promise<void> {
     await this.changes.get(docType)?.(ctx, event);
+  }
+
+  onIssuing(docType: string, handler: Handler<MrJobIssuing>): void {
+    if (this.issues.has(docType)) throw new Error(`MR job issue hook for ${docType} is registered twice`);
+    this.issues.set(docType, handler);
+  }
+
+  async issuing(ctx: Ctx, docType: string, event: MrJobIssuing): Promise<void> {
+    await this.issues.get(docType)?.(ctx, event);
   }
 
   /** What MR lists show of jobs of this type (one per type): their SOBs and customers, for many jobs at once */

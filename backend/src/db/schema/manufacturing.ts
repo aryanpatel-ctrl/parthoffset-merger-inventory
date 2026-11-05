@@ -76,9 +76,12 @@ export const jobCardOperations = pgTable('job_card_operations', {
 }, (t) => [
   unique('job_card_operations_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('job_card_operations_seq').on(t.cardId, t.baselineSeq),
+  uniqueIndex('job_card_operations_live_seq').on(t.cardId, t.liveSeq),
   index('job_card_operations_card').on(t.tenantId, t.cardId),
   index('job_card_operations_schedule').on(t.tenantId, t.machineId, t.plannedDay),
   check('job_card_operations_status', sql`${t.status} in ('planned', 'in_progress', 'done', 'skipped')`),
+  check('job_card_operations_quantities', sql`${t.plannedIn} >= 0 and ${t.plannedOut} >= 0 and ${t.allowance} >= 0 and ${t.liveSeq} > 0`),
+  check('job_card_operations_outside', sql`${t.outside} = (${t.supplierId} is not null)`),
   check('job_card_operations_side', sql`${t.side} is null or ${t.side} in ('front', 'back')`),
   foreignKey({ name: 'job_card_operations_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
   foreignKey({ name: 'job_card_operations_release_fk', columns: [t.tenantId, t.releaseId], foreignColumns: [jobCardReleases.tenantId, jobCardReleases.id] }),

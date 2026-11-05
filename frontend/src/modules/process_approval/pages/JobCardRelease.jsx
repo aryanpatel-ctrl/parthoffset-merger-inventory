@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Box, Button, HStack, Input, Select, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr } from "@chakra-ui/react";
+import { Box, Button, HStack, Select, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
-import { getTodayForInput } from "../../../utils/dateHelpers";
+import { formatDateForDisplay as formatDate, getTodayForInput } from "../../../utils/dateHelpers";
+import DayInput from "../../manufacturing/components/DayInput";
 
 const MARK = { ok: { sign: "✓", color: "green.600" }, warn: { sign: "!", color: "orange.600" }, block: { sign: "✕", color: "red.600" } };
 const AFTER_RELEASE = ["released", "in_production", "produced", "complete"];
@@ -25,6 +26,9 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
   const [error, setError] = useState(null);
   const [options, setOptions] = useState({ machines: [], shifts: [] });
   const [warnings, setWarnings] = useState([]);
+  const [history, setHistory] = useState([]);
+  // The plan's version as this screen holds it: a change from an older copy is refused
+  const [version, setVersion] = useState(null);
   // A machine chosen for a step, waiting for its reason
   const [moving, setMoving] = useState(null);
   const { hasPermission } = usePermission();
@@ -39,6 +43,8 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
         const plan = (await apiClient.get(`/job-card-generate/${jobCardId}/plan-options`))?.data;
         setOptions(plan ?? { machines: [], shifts: [] });
         setWarnings(plan?.warnings ?? []);
+        setHistory(plan?.history ?? []);
+        setVersion(plan?.__v ?? null);
       } else setWarnings([]);
     } catch { setCheck(null); }
   }, [jobCardId]);
@@ -68,6 +74,8 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
       const res = await work();
       setSteps(res?.data?.steps ?? []);
       setWarnings(res?.data?.warnings ?? []);
+      setHistory(res?.data?.history ?? []);
+      setVersion(res?.data?.__v ?? null);
       setMoving(null);
     } catch (err) {
       setError(err?.message || "That could not be done");
@@ -75,11 +83,11 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
       setBusy(false);
     }
   };
-  const change = (op, body) => planned(() => apiClient.patch(`/job-card-generate/${jobCardId}/operations/${op._id}`, body));
+  const change = (op, body) => planned(() => apiClient.patch(`/job-card-generate/${jobCardId}/operations/${op._id}`, { ...body, __v: version }));
   const shiftStep = (index, by) => {
     const ids = steps.map((s) => s._id);
     [ids[index], ids[index + by]] = [ids[index + by], ids[index]];
-    planned(() => apiClient.post(`/job-card-generate/${jobCardId}/operations/order`, { order: ids }));
+    planned(() => apiClient.post(`/job-card-generate/${jobCardId}/operations/order`, { order: ids, __v: version }));
   };
   const machinesFor = (op) => options.machines.filter((m) => m._id === op.machineId
     || (m.status === 1 && m.operationKinds.includes(op.operation) && (!m.outside || op.mayRunOutside)));
@@ -150,10 +158,7 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
                     <>
                       <Td px={2} fontSize="xs">
                         {editable(op) ? (
-                          <Input
-                            size="xs" type="date" w="130px" aria-label={`Day for step ${op.liveSeq}`} min={getTodayForInput()} isDisabled={busy}
-                            value={op.plannedDay ?? ""} onChange={(e) => change(op, { plannedDay: e.target.value || null })}
-                          />
+                          <DayInput label={`Day for step ${op.liveSeq}`} min={getTodayForInput()} isDisabled={busy} value={op.plannedDay} onCommit={(plannedDay) => change(op, { plannedDay })} />
                         ) : op.plannedDay ?? "-"}
                       </Td>
                       <Td px={2} fontSize="xs">
@@ -162,9 +167,10 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
                             size="xs" minW="100px" aria-label={`Shift for step ${op.liveSeq}`} placeholder="Any" isDisabled={busy || !op.plannedDay}
                             value={op.plannedShiftId ?? ""} onChange={(e) => change(op, { plannedShiftId: e.target.value || null })}
                           >
+                            {op.plannedShiftId && !options.shifts.some((s) => s._id === op.plannedShiftId) && <option value={op.plannedShiftId}>{op.shiftName}</option>}
                             {options.shifts.map((s) => <option key={s._id} value={s._id}>{s.name}</option>)}
                           </Select>
-                        ) : options.shifts.find((s) => s._id === op.plannedShiftId)?.name ?? "-"}
+                        ) : op.shiftName ?? "-"}
                       </Td>
                     </>
                   )}
@@ -200,6 +206,19 @@ export default function JobCardRelease({ jobCardId, onChanged, isReadOnly }) {
           mt={2} size="sm" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Reason"
           placeholder={asking ? "Why is it coming back from the floor? Its planned days and step changes go with it." : "Why release it with these warnings?"}
         />
+      )}
+
+      {history.length > 0 && (
+        <Box as="details" mt={2} data-testid="plan-history">
+          <Box as="summary" fontSize="xs" color="gray.600" cursor="pointer">History of this job's plan</Box>
+          {history.map((h) => (
+            <Box key={`${h.at}-${h.changes[0]?.field}`} mt={1}>
+              <Text fontSize="xs" color="gray.600">{formatDate(h.at)} {new Date(h.at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}, {h.by || "System"}</Text>
+              {h.changes.map((c) => <Text key={c.field} fontSize="xs">{c.field === "status" ? "Status" : c.field}: {Array.isArray(c.from) ? c.from.join(", ") : words(c.from) || "none"} → {Array.isArray(c.to) ? c.to.join(", ") : words(c.to) || "none"}</Text>)}
+              {h.reason && <Text fontSize="xs" color="gray.600">Reason: {h.reason}</Text>}
+            </Box>
+          ))}
+        </Box>
       )}
 
       <HStack mt={2} spacing={2}>

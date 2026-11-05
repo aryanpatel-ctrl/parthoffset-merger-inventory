@@ -5,7 +5,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { documents, jobCardOperations, jobCardReleases, machines, ordersReceived, products } from '../../db/schema';
+import { documents, jobCardOperations, jobCardReleases, machines, ordersReceived, products, shifts } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { RoutingsService } from '../masters/routings.service';
@@ -117,10 +117,11 @@ export class JobReleaseService {
 
   /** The card's steps as released, with their machines */
   async operationsOf(ctx: Ctx, id: string) {
-    const rows = await ctx.tx.select({ op: jobCardOperations, machineName: machines.name, sobNumber: documents.number }).from(jobCardOperations)
-      .leftJoin(machines, eq(machines.id, jobCardOperations.machineId)).leftJoin(documents, eq(documents.id, jobCardOperations.sobId)).where(eq(jobCardOperations.cardId, id)).orderBy(asc(jobCardOperations.liveSeq));
-    return rows.map(({ op, machineName, sobNumber }) => ({
-      ...op, label: OPERATION_KINDS[op.operation as OperationKind].label, machineName, sobNumber, plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
+    const rows = await ctx.tx.select({ op: jobCardOperations, machineName: machines.name, sobNumber: documents.number, shiftName: shifts.name }).from(jobCardOperations)
+      .leftJoin(machines, eq(machines.id, jobCardOperations.machineId)).leftJoin(documents, eq(documents.id, jobCardOperations.sobId)).leftJoin(shifts, eq(shifts.id, jobCardOperations.plannedShiftId))
+      .where(eq(jobCardOperations.cardId, id)).orderBy(asc(jobCardOperations.liveSeq));
+    return rows.map(({ op, machineName, sobNumber, shiftName }) => ({
+      ...op, label: OPERATION_KINDS[op.operation as OperationKind].label, machineName, sobNumber, shiftName, plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
     }));
   }
 
