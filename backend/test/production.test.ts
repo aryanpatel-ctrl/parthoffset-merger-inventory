@@ -1125,6 +1125,9 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     const packing = done.operations.find((o) => o.operation === 'packing') as (typeof done.operations)[number];
     expect([packing.machineName, packing.outside, packing.supplierId]).toEqual(['Shah Packers', true, worker.id]);
     expect((await owner.query(`select may_run_outside from job_card_operations where card_id = $1 and operation = 'packing'`, [job.card.id])).rows).toEqual([{ may_run_outside: true }]);
+    // Its plate stays received while the job is on the floor (owner 2026-11-05)
+    const [{ id: plate }] = (await owner.query(`select id from process_steps where sheet_id = $1 and kind = 'printing_plate'`, [job.sheet.id])).rows;
+    expect(await refusal(inT((ctx) => app.get(ProcessStepsService).undoDone(ctx, plate, 'trying to go back')))).toMatch(new RegExp(`^Can't take back PS-.+: Job Card ${job.card.number} is released$`));
 
     // Ours again: a later job takes it, the job on the floor keeps its own
     await owner.query(`update machines set status = 1 where name = 'Packing bench'`);

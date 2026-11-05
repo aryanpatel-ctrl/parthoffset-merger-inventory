@@ -55,6 +55,7 @@ import InputMask from "react-input-mask";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
+import StepReceived from "../components/StepReceived";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -2968,6 +2969,14 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
         )}
 
         {/* Buttons */}
+        <StepReceived
+          path="foils"
+          id={id}
+          words="foil block"
+          plateStatus={foils.plateStatus}
+          isReadOnly={isReadOnly}
+          onChange={(doc) => setFoils((prev) => ({ ...prev, plateStatus: doc?.plateStatus, foilsStatus: doc?.foilsStatus }))}
+        />
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

@@ -204,6 +204,32 @@ const stepController = (kind: StepKind): Type => {
     }
 
     /** Send Plate { vendorName, emailRecipients: { sendToVendor, sendToManual, manualEmail }, plateFileUrl, plateRequirements } */
+    /** The plate or block came in (owner 2026-11-05): what Release waits for */
+    @Post(':id/mark-received')
+    @RequirePermission(`${right}_update`)
+    @HttpCode(200)
+    async markReceived(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, 'update');
+        await this.steps.markDone(ctx, uuid, { note: reasonIn(body || {}) });
+        return this.doc(ctx, uuid);
+      });
+      return oldOk(`${k.model} marked received`, mongoIds(doc));
+    }
+
+    /** A wrong Received taken back, with its reason */
+    @Post(':id/undo-received')
+    @RequirePermission(`${right}_update`)
+    @HttpCode(200)
+    async undoReceived(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, 'update');
+        await this.steps.undoDone(ctx, uuid, reasonIn(body || {}) ?? '');
+        return this.doc(ctx, uuid);
+      });
+      return oldOk(`${k.model} no longer marked received`, mongoIds(doc));
+    }
+
     @Post(':id/send-plate')
     @RequirePermission(`${right}_update`)
     @HttpCode(200)

@@ -38,6 +38,7 @@ import CustomVendorModel from "../../../shared/components/modals/CustomVendorMod
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
+import StepReceived from "../components/StepReceived";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -1466,6 +1467,14 @@ export default function CoatingPlateForm({ id: propId, isReadOnly = false, initi
         )}
 
         {/* Buttons */}
+        <StepReceived
+          path="coating-plate"
+          id={id}
+          words="coating plate"
+          plateStatus={coatingPlate.plateStatus}
+          isReadOnly={isReadOnly}
+          onChange={(doc) => setCoatingPlate((prev) => ({ ...prev, plateStatus: doc?.plateStatus, coatingPlateStatus: doc?.coatingPlateStatus }))}
+        />
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

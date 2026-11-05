@@ -49,6 +49,7 @@ import InputMask from "react-input-mask";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
+import StepReceived from "../components/StepReceived";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -2960,6 +2961,14 @@ export default function PrintingPlateForm({ id: propId, isReadOnly = false, init
         )}
 
         {/* Buttons */}
+        <StepReceived
+          path="printing-plate"
+          id={id}
+          words="printing plate"
+          plateStatus={printingPlate.plateStatus}
+          isReadOnly={isReadOnly}
+          onChange={(doc) => setPrintingPlate((prev) => ({ ...prev, plateStatus: doc?.plateStatus, printingPlateStatus: doc?.printingPlateStatus }))}
+        />
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

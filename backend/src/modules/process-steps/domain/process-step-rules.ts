@@ -383,9 +383,8 @@ export const reviewOf = (value: unknown): ReviewDecision => {
 };
 
 /** What the kind allows of an action (the one lifecycle serves the five kinds): refused, saying why */
-export const assertKindAllows = (kind: StepKind, action: 'review' | 'mark_done' | 'tool', label: string) => {
+export const assertKindAllows = (kind: StepKind, action: 'review' | 'tool', label: string) => {
   if (action === 'review' && kind !== 'die_drawing') throw new DomainError(`Only a die drawing is approved by the designer: mark ${label} done instead`, 422);
-  if (action === 'mark_done' && kind === 'die_drawing') throw new DomainError(`A die drawing is finished by the designer's approval after the vendor's response, not marked done (${label})`, 422);
   if (action === 'tool' && !STEP_KINDS[kind].tool) throw new DomainError(`A ${STEP_KINDS[kind].label.toLowerCase()} has no reusable tool (${label})`, 422);
 };
 

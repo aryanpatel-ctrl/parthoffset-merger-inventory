@@ -454,12 +454,23 @@ export class ProcessStepsService {
     return { step: await this.get(ctx, id), links };
   }
 
-  /** Finished (the plate or block came in): a step other than a die drawing, once it was sent */
+  /** Finished (the plate, block or die came in), sent through the app or ordered by phone */
   async markDone(ctx: Ctx, id: string, input: { note?: string | null }) {
-    const { row, doc } = await this.locked(ctx, id);
-    assertKindAllows(row.kind, 'mark_done', doc.label);
+    await this.locked(ctx, id);
     const note = optionalText(input.note, 'Note', 500);
     await this.docs.transition(ctx, { id, action: 'mark_done', reason: note ?? undefined });
+    await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
+    return this.get(ctx, id);
+  }
+
+  /** A wrong Received taken back, with a reason: not once a job went to the floor with it, nor once its tool is kept */
+  async undoDone(ctx: Ctx, id: string, reason: string) {
+    const { row, doc } = await this.locked(ctx, id);
+    const [job] = await ctx.tx.select({ number: documents.number, status: documents.status }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
+      .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['released', 'in_production', 'produced', 'complete']))).limit(1);
+    if (job) throw new DomainError(`Can't take back ${doc.label}: Job Card ${job.number} is ${label(job.status)}`, 409);
+    if (row.toolId) throw new DomainError(`Can't take back ${doc.label}: its tool is registered`, 409);
+    await this.docs.transition(ctx, { id, action: row.currentRound ? 'undo_done' : 'undo_done_unsent', reason });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
     return this.get(ctx, id);
   }
@@ -608,7 +619,7 @@ export class ProcessStepsService {
     const { row, doc, current } = await this.locked(ctx, id);
     assertKindAllows(row.kind, 'tool', doc.label);
     const finished = row.kind === 'die_drawing' ? 'approved' : 'done';
-    if (doc.status !== finished) throw new DomainError(`${doc.label} is ${label(doc.status)}: its tool is registered once it is ${finished}`, 409);
+    if (doc.status !== finished && doc.status !== 'done') throw new DomainError(`${doc.label} is ${label(doc.status)}: its tool is registered once it is ${finished}`, 409);
     if (row.toolId) {
       const [t] = await ctx.tx.select({ code: tools.code }).from(tools).where(eq(tools.id, row.toolId));
       throw new DomainError(`${doc.label} already has its tool ${t.code}`, 409);

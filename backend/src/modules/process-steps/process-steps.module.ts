@@ -59,7 +59,10 @@ export class ProcessStepsModule implements OnModuleInit {
           approve: { from: ['responded'], to: 'approved', label: 'approve' },
           request_correction: { from: ['responded'], to: 'correction_required', label: 'ask for corrections on', requiresReason: true },
           reject: { from: ['responded'], to: 'rejected', label: 'reject', requiresReason: true },
-          mark_done: { from: ['sent', 'viewed', 'responded'], to: 'done', label: 'mark done' },
+          // Plates and blocks are ordered by phone too (no vendor has an email; 1 of 245 finished plates went through the app)
+          mark_done: { from: ['pending', 'draft', 'sent', 'viewed', 'responded'], to: 'done', label: 'mark done' },
+          undo_done: { from: ['done'], to: 'sent', label: 'take back the receipt of', requiresReason: true },
+          undo_done_unsent: { from: ['done'], to: 'pending', label: 'take back the receipt of', requiresReason: true },
           reuse: { from: ['pending', 'draft'], to: 'reused', label: 'reuse a tool for' },
           make_new: { from: ['reused'], to: 'pending', label: 'take back the tool reused for' },
           discard_draft: { from: ['draft'], to: 'pending', label: 'throw away the draft of', requiresReason: true },

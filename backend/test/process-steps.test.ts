@@ -384,12 +384,26 @@ describe('the vendor\'s tracking page', () => {
 });
 
 describe('done, the designer\'s decision, cancel', () => {
+  test('a die ordered by phone (no vendor has an email): marked received though never sent, as the old data shows; ready for its job', async () => {
+    const b = await fullOrder();
+    const sheet = await plan([{ artworkId: b.aw, ups: 6, productionQty: 10000 }]);
+    const die = await one(sheet.id, 'die_drawing');
+    const done = await inT((ctx) => steps().markDone(ctx, die.id, { note: 'came from Satyam' }));
+    expect([done.status, done.plateStatus]).toEqual(['done', 'Done']);
+  });
+
   test('marked done once sent (not a die drawing); a die drawing decided by the designer only after the response; a correction sent again; approved', async () => {
     const b = await fullOrder();
     const sheet = await plan([{ artworkId: b.aw, ups: 6, productionQty: 10000 }]);
     const plate = await one(sheet.id, 'printing_plate');
-    expect(await refusal(inT((ctx) => steps().markDone(ctx, plate.id, {})))).toBe(`Can't mark done ${plate.number}: it is pending`);
+    // Ordered by phone: received though never sent (owner 2026-11-05: no vendor has an email); taken back, it is pending again
+    expect((await inT((ctx) => steps().markDone(ctx, plate.id, { note: 'came by hand' }))).status).toBe('done');
+    expect((await inT((ctx) => steps().undoDone(ctx, plate.id, 'wrong job, not in yet'))).status).toBe('pending');
     await send(plate.id);
+    expect((await inT((ctx) => steps().markDone(ctx, plate.id, {}))).status).toBe('done');
+    // A wrong click taken back, with a reason (owner 2026-11-05)
+    expect(await refusal(inT((ctx) => steps().undoDone(ctx, plate.id, '')))).toMatch(/reason/i);
+    expect((await inT((ctx) => steps().undoDone(ctx, plate.id, 'came in short, sent back'))).status).toBe('sent');
     expect((await inT((ctx) => steps().markDone(ctx, plate.id, {}))).status).toBe('done');
     expect(await refusal(inT((ctx) => steps().review(ctx, plate.id, { action: 'Approved' })))).toBe(`Only a die drawing is approved by the designer: mark ${plate.number} done instead`);
 
@@ -397,7 +411,6 @@ describe('done, the designer\'s decision, cancel', () => {
     const decide = (input: Record<string, unknown>) => inT((ctx) => steps().review(ctx, die.id, input), 'designer');
     const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: DRIVE, fileName: 'die.cdr', emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+cc-parthoffset-in@gmail.com' } }), 'designer');
     expect(await refusal(decide({ action: 'Approved' }))).toBe(`The designer decides on ${die.number} only after the vendor's response (it is sent)`);
-    expect(await refusal(inT((ctx) => steps().markDone(ctx, die.id, {})))).toBe(`A die drawing is finished by the designer's approval after the vendor's response, not marked done (${die.number})`);
     await respond(tokenOf(sent.links), { answer: 'ready', message: 'Drawing attached', attachmentUrl: 'https://files.example/die-v1.pdf' });
     expect(await refusal(decide({ action: 'Need Corrections' }))).toBe(`A reason is required to ask for corrections on ${die.number}`);
     const corrected = await decide({ action: 'Need Corrections', comments: 'Tuck flap 2 mm longer', fileUrl: 'https://files.example/die-marked.pdf' });

@@ -440,3 +440,36 @@ test("a job made with no press is not stuck: the press is chosen on its page, wi
   await expect(page.getByTestId("job-press")).toHaveCount(0);
 });
 
+test("a plate ordered by phone: Mark Received on its page is what Release waits for; a wrong click is undone with a reason; a job on the floor keeps it", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  const list = await api.get("/printing-plate?limit=20");
+  const plate = (list?.data ?? list).find((p) => (p.jobCardNo?._id || p.jobCardNo) === job.sheetId) ?? (list?.data ?? list)[0];
+  await page.goto(`/admin/printing-plate/update/${plate._id}`);
+  const box = page.getByTestId("step-received");
+  await expect(box).toContainText("Received: printing plate.", { timeout: 30000 });
+
+  await box.getByRole("button", { name: "Undo" }).click();
+  await expect(box.getByRole("button", { name: "Take Back" })).toBeDisabled();
+  await box.getByRole("textbox").click();
+  await page.keyboard.type("marked by mistake", { delay: 20 });
+  await box.getByRole("button", { name: "Take Back" }).click();
+  await expect(box).toContainText("Has the printing plate come in?");
+
+  await page.goto(jobTab(job.id, "release"));
+  await expect(page.getByText(/Still open: PS-/).first()).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole("button", { name: "Release to the floor" })).toHaveCount(0);
+
+  await page.goto(`/admin/printing-plate/update/${plate._id}`);
+  await box.getByRole("button", { name: "Mark Received" }).click();
+  await expect(box).toContainText("Received: printing plate.");
+
+  await release(page, job.id);
+  await page.goto(`/admin/printing-plate/update/${plate._id}`);
+  await box.getByRole("button", { name: "Undo" }).click();
+  await box.getByRole("textbox").click();
+  await page.keyboard.type("trying to go back", { delay: 20 });
+  await box.getByRole("button", { name: "Take Back" }).click();
+  await expect(page.getByText(/Can't take back PS-.* is released/).first()).toBeVisible();
+  await expect(box).toContainText("Received: printing plate.");
+});
+

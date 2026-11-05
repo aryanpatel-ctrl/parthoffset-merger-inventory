@@ -55,6 +55,7 @@ import { ChevronDownIcon, AttachmentIcon, DownloadIcon, WarningIcon } from "@cha
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
+import StepReceived from "../components/StepReceived";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -2202,6 +2203,14 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
           </>
         )}
 
+        <StepReceived
+          path="die-drawing"
+          id={id}
+          words="die"
+          plateStatus={dieDrawing.plateStatus}
+          isReadOnly={isReadOnly}
+          onChange={(doc) => setDieDrawing((prev) => ({ ...prev, plateStatus: doc?.plateStatus, dieDrawingStatus: doc?.dieDrawingStatus }))}
+        />
         <ButtonsLayout>
           {!isReadOnly ? (
             <>
