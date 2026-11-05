@@ -95,8 +95,15 @@ test("Stock Balance has two sections; a floor item moves to the floor, a store i
   await expect(page.getByText(/Stock value \(now\)\s*₹56,850\.00/).first()).toBeVisible();
   await section(page, "Floor Inventory");
   await expect(cyan).toContainText("75");
-  await expect(cyan).toContainText("200");
+  await expect(cyan).toContainText("125");
   await expect(cyan).toContainText("In stock");
+  // The floor keeps what it uses: no Item Total or Value per row, no Low stock or By type tabs; the store keeps them
+  const headers = page.getByRole("columnheader");
+  await expect(headers.filter({ hasText: "In Store" })).toHaveCount(1);
+  await expect(headers.filter({ hasText: "Item Total" })).toHaveCount(0);
+  await expect(headers.filter({ hasText: /^Value/ })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Low stock" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "By type" })).toHaveCount(0);
   await expect(page.getByText("Kraft board")).toHaveCount(0);
   await expect(page.getByText(/Items in stock\s*1\s*Items with/).first()).toBeVisible();
   await expect(page.getByText(/Stock value \(now\)\s*₹33,750\.00/).first()).toBeVisible();
@@ -106,6 +113,7 @@ test("Stock Balance has two sections; a floor item moves to the floor, a store i
   await expect(page.getByRole("row", { name: /Process Cyan/ })).toContainText("75");
   await expect(page.getByText("Kraft board")).toHaveCount(0);
   await section(page, "Store Inventory");
+  await expect(page.getByRole("tab", { name: "Low stock" })).toBeVisible();
   await expect(page.getByRole("row", { name: /Process Cyan/ })).toContainText("125");
   await expect(page.getByRole("row", { name: /Kraft board/ })).toContainText("60");
 

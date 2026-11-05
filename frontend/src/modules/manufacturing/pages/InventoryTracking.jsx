@@ -59,6 +59,7 @@ const ITEM_STATUS = {
  * (reports/stock-summary with asOf, one row per item). Quantities include every bin the item was in then.
  */
 const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
+  const onFloor = section === "floor";
   const params = { groupBy: "item", asOf, section, limit: 100, ...(itemType ? { itemType } : {}) };
   const report = useQuery({
     queryKey: [...qk.inventory.stock.all, "summary-as-of", params],
@@ -75,11 +76,11 @@ const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
       {report.isError && <Text color="red.600" fontSize="sm" mb={2}>{getErrorMessage(report.error, "Could not load the stock on that date")}</Text>}
       <Table size="sm" variant="simple">
         <Thead>
-          <Tr><Th>Item</Th><Th>Type</Th><Th isNumeric>Quantity</Th><Th isNumeric>Value</Th><Th>Bins then</Th></Tr>
+          <Tr><Th>Item</Th><Th>Type</Th><Th isNumeric>Quantity</Th>{!onFloor && <Th isNumeric>Value</Th>}<Th>Bins then</Th></Tr>
         </Thead>
         <Tbody>
           {!report.isLoading && rows.length === 0 && (
-            <Tr><Td colSpan={5}><Text fontSize="sm" color="gray.500" py={4} textAlign="center">No stock on {formatDateForDisplay(asOf)}.</Text></Td></Tr>
+            <Tr><Td colSpan={onFloor ? 4 : 5}><Text fontSize="sm" color="gray.500" py={4} textAlign="center">No stock on {formatDateForDisplay(asOf)}.</Text></Td></Tr>
           )}
           {rows.map((r) => (
             <Tr key={`${r.itemType}|${r.itemName}`}>
@@ -89,7 +90,7 @@ const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
                 <Text>{formatQty(r.totalQuantity || 0, r.unit) || "0"}</Text>
                 {r.batches > 1 && <Text fontSize="xs" color="gray.500">{r.batches} lots</Text>}
               </Td>
-              <Td isNumeric><Text>{formatMoney(r.totalValue || 0)}</Text><Text fontSize="xs" color="gray.500">avg {formatRate(r.avgRate)}</Text></Td>
+              {!onFloor && <Td isNumeric><Text>{formatMoney(r.totalValue || 0)}</Text><Text fontSize="xs" color="gray.500">avg {formatRate(r.avgRate)}</Text></Td>}
               <Td><Text fontSize="sm">{(r.locations || []).join(", ") || "—"}</Text></Td>
             </Tr>
           ))}
@@ -133,6 +134,7 @@ export default function InventoryTracking() {
   // Store Inventory or Floor Inventory: each shows what stands there, its value and what it holds for jobs
   const [sectionTab, setSectionTab] = useState(0);
   const section = STOCK_SECTIONS[sectionTab].value;
+  const onFloor = section === "floor";
   const [selectedCategory, setSelectedCategory] = useState("all");
   // Rows that hold nothing (emptied bins, cleared quarantine) are hidden unless asked for
   const [showZero, setShowZero] = useState(false);
@@ -143,6 +145,14 @@ export default function InventoryTracking() {
 
   const handleTabChange = (index) => {
     setActiveTab(index);
+    setSelectedCategory("all");
+    setReload((prev) => prev + 1);
+  };
+
+  // The floor has one list: low stock and item types are the store's buying questions
+  const handleSectionChange = (index) => {
+    setSectionTab(index);
+    setActiveTab(0);
     setSelectedCategory("all");
     setReload((prev) => prev + 1);
   };
@@ -250,6 +260,13 @@ export default function InventoryTracking() {
     { name: "Status", render: (row) => <StatusBadge status={row.status} /> },
   ];
 
+  // The floor shows what stands there and what is left in the store; item total and value per row are the store's
+  const shownColumns = onFloor
+    ? columns.filter((c) => !["itemTotal", "value"].includes(c.value)).flatMap((c) => (c.value === "free"
+      ? [c, { name: "In Store", value: "inStore", render: (row) => <Text>{formatQty(row.inStore || 0, row.unit) || "0"}</Text> }]
+      : [c]))
+    : columns;
+
   const params = new URLSearchParams();
   params.set("section", section);
   if (activeTab === 1) params.set("low", "1");
@@ -264,7 +281,7 @@ export default function InventoryTracking() {
       </Helmet>
 
       <Box flexShrink={0} mb={3}>
-        <Tabs index={sectionTab} onChange={setSectionTab} colorScheme="brand" variant="enclosed">
+        <Tabs index={sectionTab} onChange={handleSectionChange} colorScheme="brand" variant="enclosed">
           <TabList>
             {STOCK_SECTIONS.map((s) => <Tab key={s.value} fontWeight="semibold">{s.label}</Tab>)}
           </TabList>
@@ -277,13 +294,15 @@ export default function InventoryTracking() {
 
       <Box flexShrink={0}>
         <HStack spacing={4} mb={4} alignItems="center" flexWrap="wrap">
-          <Tabs index={activeTab} onChange={handleTabChange} colorScheme="brand">
-            <TabList>
-              <Tab>All stock</Tab>
-              <Tab>Low stock</Tab>
-              <Tab>By type</Tab>
-            </TabList>
-          </Tabs>
+          {!onFloor && (
+            <Tabs index={activeTab} onChange={handleTabChange} colorScheme="brand">
+              <TabList>
+                <Tab>All stock</Tab>
+                <Tab>Low stock</Tab>
+                <Tab>By type</Tab>
+              </TabList>
+            </Tabs>
+          )}
 
           {activeTab === 2 && (
             <Select
@@ -334,7 +353,7 @@ export default function InventoryTracking() {
           <AsOfTable asOf={asOf} itemType={activeTab === 2 && selectedCategory !== "all" ? selectedCategory : ""} section={section} labelOf={labelOf} />
         ) : (
         <ListingLayout
-          columns={columns}
+          columns={shownColumns}
           url={listUrl}
           // A→Z by item; the server sorts the item rows (column headers sort them too)
           defaultSort="itemName"

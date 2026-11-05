@@ -180,7 +180,7 @@ export const oldSectionRow = (facts: ItemFacts, lots: ViewLot[], section: string
         : 'out_of_stock';
   return {
     ...row, reserved: round3(here.reduce((t, l) => t + l.reserved, 0)), free: round3(here.reduce((t, l) => t + l.available, 0)), reservedFor: holders.map(holderOut),
-    itemTotal: whole.itemTotal, sectionTotal: row.itemTotal, allQuantity: whole.quantity, status,
+    itemTotal: whole.itemTotal, sectionTotal: row.itemTotal, allQuantity: whole.quantity, inStore: section === 'floor' ? round3(whole.quantity - row.quantity) : row.quantity, status,
   };
 };
 

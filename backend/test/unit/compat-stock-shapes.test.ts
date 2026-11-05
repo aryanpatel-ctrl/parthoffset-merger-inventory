@@ -78,7 +78,7 @@ describe('Store Inventory and Floor Inventory', () => {
   test('each section keeps its own quantity, value and hold; Item total and the reorder level stay the whole item', () => {
     const lots = shareReservations([storeLot({ stockSection: 'floor', value: 50 }), floorLot({ stockSection: 'floor', quantity: 5, value: 25 })], new Map([[key, 8]]));
     const row = (section: string, over: object = {}) => oldSectionRow(facts(over), lots, section, () => [holder('MR-1', 8)]);
-    expect(row('floor')).toMatchObject({ quantity: 5, value: 25, reserved: 5, free: 0, sectionTotal: 5, itemTotal: 15, allQuantity: 15, lots: 1, rate: 5, status: 'in_stock' });
+    expect(row('floor')).toMatchObject({ quantity: 5, value: 25, reserved: 5, free: 0, sectionTotal: 5, itemTotal: 15, allQuantity: 15, inStore: 10, lots: 1, rate: 5, status: 'in_stock' });
     expect(row('floor').reservedFor.map((h) => [h.requisitionNo, h.reserved])).toEqual([['MR-1', 5]]);
     expect(row('store')).toMatchObject({ quantity: 10, value: 50, reserved: 3, free: 7, sectionTotal: 10, itemTotal: 15, allQuantity: 15 });
     expect(row('store').reservedFor.map((h) => [h.requisitionNo, h.reserved])).toEqual([['MR-1', 3]]);
