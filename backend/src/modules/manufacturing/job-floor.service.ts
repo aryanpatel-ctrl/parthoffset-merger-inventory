@@ -148,7 +148,7 @@ export class JobFloorService {
     const dayOf = new Map(orders.rows.map((o) => [o.id, o.day]));
     return {
       hold, deliveryDate: (await this.cards.deliveryOf(ctx, [id])).get(id) ?? null,
-      id, number: card.number, status: card.status, plant: plant?.name ?? null, sheets: card.sheetQuantity, wastage: card.wastage, paperSheets: card.paperSheets, paperCut: card.paperCut, paper: paper?.name ?? null, press: press?.name ?? null,
+      id, number: card.number, status: card.status, plant: plant?.name ?? null, sheets: card.sheetQuantity, wastage: card.wastage, paperSheets: card.paperSheets, paperCut: card.paperCut, paper: paper?.name ?? null, press: press?.name ?? null, pressId: card.machineId,
       sheetId: card.sheetId, sheetNumber: card.sheetNumber, createdAt: card.createdAt,
       rows: card.rows.map((r) => ({ sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, client: r.clientName, product: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty, deliveryDate: dayOf.get(r.orderId) ?? null })),
       documents: flow.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map((f) => ({ id: f.id, docType: f.docType, label: f.label, status: f.status, depth: f.depth })),

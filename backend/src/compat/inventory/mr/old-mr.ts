@@ -144,13 +144,13 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
   };
 };
 
-export interface JobRef { id: string; number: string | null; rows: { sobNumber?: string; clientName?: string }[] }
+export interface JobRef { id: string; number: string | null; status?: string; rows: { sobNumber?: string; clientName?: string }[] }
 
 /** The Job Card as the current app populates it on an MR: jobCard → jobCardNo (its Job Sheet) → jobCardNo, artWorkDetails */
 export const oldJobCard = (job: JobRef | null) => {
   if (!job) return null;
   const artWorkDetails = job.rows.map((r) => ({ sobNo: r.sobNumber ?? null, clientName: r.clientName ?? null }));
-  return { _id: L(job.id), id: L(job.id), jobCardNo: { _id: L(job.id), jobCardNo: job.number, artWorkDetails }, artWorkDetails };
+  return { _id: L(job.id), id: L(job.id), jobCardNo: { _id: L(job.id), jobCardNo: job.number, artWorkDetails }, artWorkDetails, jobCardStatus: job.status };
 };
 
 // ---------------------------------------------------------------------------------------------- the change documents

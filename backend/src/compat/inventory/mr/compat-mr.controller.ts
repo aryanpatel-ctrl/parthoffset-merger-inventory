@@ -86,9 +86,9 @@ export class CompatMrController {
 
   private async jobOf(ctx: Ctx, jobDocId: string | null): Promise<JobRef | null> {
     if (!jobDocId) return null;
-    const [d] = await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(eq(documents.id, jobDocId)).limit(1);
+    const [d] = await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, jobDocId)).limit(1);
     if (!d) return null;
-    return { id: d.id, number: d.number, rows: (await this.cards.rowsOfCard(ctx, jobDocId)) as JobRef['rows'] };
+    return { id: d.id, number: d.number, status: d.status, rows: (await this.cards.rowsOfCard(ctx, jobDocId)) as JobRef['rows'] };
   }
 
   /** The MR a supplementary MR adds to (its job's main MR) or a re-order MR replaces goods for */

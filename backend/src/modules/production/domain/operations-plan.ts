@@ -117,7 +117,7 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
   const push = (step: PlanStep, o: { side: Side | null; pass: number; sobId: string | null; plannedIn: number; plates: number; colours: number | null; unitOut?: 'Sheets' | 'Pcs'; outOf?: (good: number) => number }) => {
     const wc = wcOf(step);
     const named = `${OPERATION_KINDS[step.operation].label}${o.side ? ` (${o.side})` : ''}`;
-    if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no machine (choose it on the Job Sheet)` : `${named}: no work centre (give the routing step its machine)`);
+    if (!wc) blocks.push(step.operation === 'printing' ? `${named}: no press (choose it on the job's page)` : `${named}: no work centre (give the routing step its machine)`);
     // A routing's machine was checked when it was saved; the Job Sheet's press only here
     else if (step.operation === 'printing' && wc.id === input.printingMachineId && !wc.operationKinds.includes('printing')) blocks.push(`${named}: ${wc.name} does not run it (add it to the machine's operations)`);
     const figures = figuresOf(step.operation, wc);

@@ -85,6 +85,7 @@ const buildAll = async ({ team, admin, seed }) => {
   const jmr = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Walk kraft", quantity: 40, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${jmr}/submit`);
   await asha.post(`/inventory/material-requisition/${jmr}/approve`, { comment: "approved for the walk" });
+  await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   const issue = await admin.post("/inventory/material-issue", { issueDate: day(0), issuedTo: seed.user.id, materialRequisition: jmr, items: [{ itemType: "other", itemName: "Walk kraft", issuedQty: 30, unit: "Kg", mrItemIndex: 0 }] });
   await admin.post(`/inventory/material-issue/${idOf(issue)}/issue`);
   await admin.post(`/inventory/material-issue/${idOf(issue)}/return`, { itemIndex: 0, returnedQty: 5, reason: "left over after the run" });

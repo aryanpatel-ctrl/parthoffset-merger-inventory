@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
-import { Box, Button, Flex, HStack, Input, Link, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Box, Button, Flex, HStack, Input, Link, Select, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { FiCheck } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
@@ -129,6 +129,18 @@ export default function JobFloorDoc() {
       setBusy(false);
     }
   };
+  const choosePress = async (machineId) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiClient.post(`/job-card-generate/${id}/press`, { machineId });
+      await load();
+    } catch (err) {
+      setError(err?.message || "That could not be done");
+    } finally {
+      setBusy(false);
+    }
+  };
   const planDays = () => planned(() => apiClient.post(`/job-card-generate/${id}/operations/plan-forward`, { from: planFrom, __v: version }));
   const putOnHold = async (reason) => {
     await apiClient.post(`/job-card-generate/${id}/hold`, { reason });
@@ -191,6 +203,7 @@ export default function JobFloorDoc() {
   const canRelease = status === "open" && canChange && !blocks.length;
   const stage = stageOf(status, status === "open" && check ? { ready: !blocks.length } : null, job.hold);
   const withoutDay = steps.filter((s) => s.status === "planned" && !s.plannedDay).length;
+  const presses = options.machines.filter((m) => m._id === job.pressId || (m.status === 1 && !m.outside && m.operationKinds.includes("printing")));
   const customers = [...new Set(job.rows.map((r) => r.client))];
   const products = [...new Set(job.rows.map((r) => r.product))];
   const withDay = steps.filter((s) => s.plannedDay).length;
@@ -237,6 +250,14 @@ export default function JobFloorDoc() {
       key: "steps", label: "Steps & Schedule", content: (
         <FieldSection>
           {!released && <Text fontSize="xs" color="fg.subtle" mb={2}>The steps it would run. Machine, day and order open once it is released.</Text>}
+          {status === "open" && canChange && (
+            <HStack mb={2} spacing={2} data-testid="job-press">
+              <Text fontSize="xs" color="fg.subtle">Press</Text>
+              <Select size="xs" w="220px" aria-label="Press" placeholder="Choose the press" isDisabled={busy} value={job.pressId ?? ""} onChange={(e) => e.target.value && choosePress(e.target.value)}>
+                {presses.map((m) => <option key={m._id} value={m._id}>{m.name}</option>)}
+              </Select>
+            </HStack>
+          )}
           {planning && withoutDay > 0 && (
             <HStack mb={2} spacing={2} data-testid="plan-forward">
               <Text fontSize="xs" color="fg.subtle">{withoutDay} step{withoutDay > 1 ? "s" : ""} with no day: plan from</Text>

@@ -425,3 +425,18 @@ test("the Job Card list and report: one status filter, the flow's statuses with 
   }
 });
 
+test("a job made with no press is not stuck: the press is chosen on its page, with its MR open, and it goes", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob({ noPress: true });
+  await page.goto(jobTab(job.id, "steps"));
+  await expect(page.getByRole("status")).toContainText("no press", { timeout: 30000 });
+  await expect(page.getByRole("button", { name: "Release to the floor" })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Press" }).selectOption({ label: "Heidelberg E2E" });
+  await expect(page.getByRole("button", { name: "Release to the floor" })).toBeVisible();
+  await expect(stepsTable(page).locator("tbody tr").first()).toContainText("Heidelberg E2E");
+  await page.getByRole("button", { name: "Release to the floor" }).click();
+  await page.getByPlaceholder("Why release it as it stands?").fill("Inks are not set up on this test plant");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Release to the floor" }).click();
+  await expect(stage(page)).toHaveText(/Released/);
+  await expect(page.getByTestId("job-press")).toHaveCount(0);
+});
+

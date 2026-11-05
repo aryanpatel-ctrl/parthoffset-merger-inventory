@@ -115,7 +115,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       void who;
       return { id: L(card.id), jobCardNo: card.number, sheetId: L(sheet.id) };
     }),
-    'POST /seed-floor-job': async ({ sheets } = {}) => asAdmin(async (ctx, who) => {
+    'POST /seed-floor-job': async ({ sheets, noPress } = {}) => asAdmin(async (ctx, who) => {
       const { sql } = requirePlatform('drizzle-orm');
       const m = await masters(ctx);
       const quantity = Number(sheets) || 1000;
@@ -134,7 +134,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
       await svc.artworks.approveInternal(ctx, aw.id, { imageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-artwork.jpg', note: 'Approved for the browser tests' });
       const sheet = await svc.sheets.create(ctx, {
-        plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', machineId: press.id, frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
+        plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', machineId: noPress ? undefined : press.id, frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
         rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
       });
       await svc.sheets.complete(ctx, sheet.id);

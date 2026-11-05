@@ -20,6 +20,12 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   // Approved MRs reach the RFQ page once sent from Inventory › Review (nothing to buy: refused, harmless)
   await approver.post(`/inventory/material-requisition/${mrId}/send-for-rfq`).catch(() => {});
 
+  // Not released yet: the Material Issue form doesn't offer it, and says why
+  await page.goto("/admin/inventory/material-issue/new");
+  await expect(page.getByTestId("issue-not-released")).toContainText("1 more job has an approved MR", { timeout: 30000 });
+  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: jc.jobCardNo })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   // The MR page: approved, and its stock is reserved (40 of the 60; 20 free)
   await page.goto(`/admin/inventory/material-requisition/${mrId}`);

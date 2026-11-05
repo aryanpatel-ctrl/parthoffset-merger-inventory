@@ -1177,7 +1177,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     await setStatus(o.aw, 'approved');
     await inT((ctx) => sheets().complete(ctx, sheet.id));
     const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
-    expect((await check(card.id)).blocks).toContain('Job steps: Printing (front): no machine (choose it on the Job Sheet)');
+    expect((await check(card.id)).blocks).toContain(`Job steps: Printing (front): no press (choose it on the job's page)`);
 
     await owner.query(`update machines set operation_kinds = '{coating}' where id = $1`, [t.machine]);
     const b = await order({ productId: t.product2 });
@@ -2003,6 +2003,140 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect((await http().get('/compat/admin/job-floor/plants').set(as('admin'))).body.data).toHaveLength(2);
       expect((await http().post(`/admin/job-cards/${job.card.id}/hold`).set(as('planner')).send({ reason: 'client payment pending' })).status).toBe(201);
       expect((await http().post(`/admin/job-cards/${job.card.id}/resume`).set(as('planner')).send({})).status).toBe(201);
+    });
+  });
+
+  describe('forward and back with everything on it (attacks 2026-11-05)', () => {
+    const schedule = () => app.get(JobScheduleService);
+    const steps = (id: string) => inT((ctx) => release().operationsOf(ctx, id));
+    const dayAfter = (n: number) => new Date(new Date(`${localToday('Asia/Kolkata')}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
+    const statusOf = async (id: string) => (await owner.query('select status from documents where id = $1', [id])).rows[0].status;
+    const released = async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      return job;
+    };
+    const issue = (mrId: string, lineId: string, quantity: number) => inT(async (ctx) => {
+      const slips = app.get(MaterialIssueService);
+      const slip = await slips.create(ctx, { mrId, issuedTo: t.users.admin.id, lines: [{ mrLineId: lineId, quantity }] } as never);
+      return { slip: await slips.issue(ctx, slip.id), lines: slip.lines };
+    });
+    /** What must hold at any moment, whatever was done */
+    const sound = async (cardId: string) => {
+      const q = async (sql: string) => (await owner.query(sql, [cardId])).rows;
+      const [{ status }] = await q('select status from documents where id = $1');
+      const seqs = (await q('select live_seq from job_card_operations where card_id = $1 order by live_seq')).map((r) => r.live_seq);
+      expect(seqs).toEqual(seqs.map((_, i) => i + 1));
+      const holds = (await q('select count(*)::int as n from job_card_holds where card_id = $1 and resumed_at is null'))[0].n;
+      expect(holds).toBeLessThanOrEqual(['released', 'in_production'].includes(status) ? 1 : 0);
+      if (!['released', 'in_production', 'produced'].includes(status)) expect(seqs).toEqual([]);
+      const openRelease = (await q('select count(*)::int as n from job_card_releases where card_id = $1 and unreleased_at is null'))[0].n;
+      expect(openRelease).toBe(['released', 'in_production', 'produced'].includes(status) ? 1 : 0);
+    };
+
+    test('the whole ladder: planned, ordered, held, issued, returned, back to open and forward again: nothing left behind', async () => {
+      const job = await released();
+      const id = job.card.id;
+      await inT((ctx) => schedule().autoPlan(ctx, id, { from: dayAfter(1) }));
+      const [first] = await steps(id);
+      await inT((ctx) => schedule().runOrder(ctx, t.ahd, { machineId: first.machineId, day: dayAfter(1), order: [first.id] }));
+      expect((await steps(id))[0].runPosition).toBe(1);
+      await inT((ctx) => release().hold(ctx, id, { reason: 'client payment pending' }));
+      await sound(id);
+      const line = (await inT((ctx) => mrs().get(ctx, job.mr.id))).lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string };
+      expect(await refusal(issue(job.mr.id, line.id, 10))).toMatch(/is on hold/);
+      await inT((ctx) => release().resume(ctx, id));
+      const { slip } = await issue(job.mr.id, line.id, 10);
+      expect(await refusal(inT((ctx) => release().unrelease(ctx, id, { reason: 'going back' })))).toMatch(/has material issued/);
+      expect(await refusal(inT((ctx) => release().hold(ctx, id, { reason: 'no' })))).toMatch(/Say why/);
+      const issueLine = (await inT((ctx) => app.get(MaterialIssueService).get(ctx, slip.id))).lines[0] as { id: string };
+      await inT((ctx) => app.get(MaterialIssueService).recordReturn(ctx, slip.id, { lines: [{ lineId: issueLine.id, quantity: 10, reason: 'not used on this job' }] } as never));
+      await inT((ctx) => release().hold(ctx, id, { reason: 'client asked to wait' }));
+      await inT((ctx) => release().unrelease(ctx, id, { reason: 'going back' }));
+      await sound(id);
+      expect(await statusOf(id)).toBe('open');
+      await inT((ctx) => release().release(ctx, id, { reason: 'the client takes what comes' }));
+      await sound(id);
+      const again = await steps(id);
+      expect(again.every((s) => s.plannedDay === null && s.runPosition === null)).toBe(true);
+      expect(await inT((ctx) => release().holdOf(ctx, id))).toBeNull();
+    });
+
+    test('everything at the same moment: the same job held, unreleased, planned and reordered: one at a time, and it stays sound', async () => {
+      for (let round = 0; round < 3; round += 1) {
+        const job = await (round === 0 ? released() : (async () => {
+          const o = await order();
+          const made = await cardFor(o);
+          const { mr } = await raiseMr(made.card.id);
+          await plateDone(made.sheet.id);
+          await approveAll(mr.id);
+          await inT((ctx) => release().release(ctx, made.card.id, { reason: 'the client takes what comes' }));
+          return { card: made.card };
+        })());
+        const id = job.card.id;
+        const list = await steps(id);
+        await Promise.allSettled([
+          inT((ctx) => release().hold(ctx, id, { reason: 'first planner holds' })),
+          inT((ctx) => release().unrelease(ctx, id, { reason: 'second planner goes back' })),
+          inT((ctx) => schedule().autoPlan(ctx, id, { from: dayAfter(1) })),
+          inT((ctx) => schedule().changeStep(ctx, id, list[0].id, { plannedDay: dayAfter(3) })),
+          inT((ctx) => schedule().reorder(ctx, id, list.map((s) => s.id))),
+          inT((ctx) => release().resume(ctx, id)),
+        ]);
+        await sound(id);
+      }
+    });
+
+    test('two people release the same job in one go, and a release beside its MR being cancelled: never a released job without its MR', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      const ids = [legacyId(job.card.id)];
+      const send = () => http().post('/compat/admin/job-floor/release').set(as('planner')).send({ ids, reason: 'the client takes what comes' });
+      const [a, b] = await Promise.all([send(), send()]);
+      expect([...a.body.data, ...b.body.data].filter((r: { released: boolean }) => r.released)).toHaveLength(1);
+      await sound(job.card.id);
+      await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
+      await Promise.allSettled([
+        inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' })),
+        inT((ctx) => mrs().cancel(ctx, job.mr.id, 'wrong job entirely')),
+      ]);
+      const [card, mrStatus] = [await statusOf(job.card.id), await statusOf(job.mr.id)];
+      expect(card === 'released' && mrStatus === 'cancelled').toBe(false);
+      await sound(job.card.id);
+    });
+
+    test('a job made with no press: stuck until the press is chosen on it, then it can go; a press can\'t be changed once released; a reader can\'t', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      await owner.query('update job_cards set machine_id = null, machine_name = null where id = $1', [job.card.id]);
+      expect((await check(job.card.id)).blocks.join()).toMatch(/no press \(choose it on the job's page\)/);
+      const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
+      const machine = legacyId(t.machine);
+      expect((await http().post(`${url}/press`).set(as('store')).send({ machineId: machine })).status).toBe(403);
+      expect((await http().post(`${url}/press`).set(as('planner')).send({ machineId: 'junk' })).status).toBeGreaterThanOrEqual(400);
+      const cutter = (await owner.query(`select id from machines where name = 'Cutter'`)).rows[0].id;
+      expect((await http().post(`${url}/press`).set(as('planner')).send({ machineId: legacyId(cutter) })).body.message).toMatch(/does not print/);
+      // Its MR is approved and open: the press doesn't change what it asks
+      const chosen = await http().post(`${url}/press`).set(as('planner')).send({ machineId: machine });
+      expect(chosen.status).toBe(200);
+      expect((await check(job.card.id)).blocks).toEqual([]);
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      expect((await http().post(`${url}/press`).set(as('planner')).send({ machineId: machine })).status).toBeGreaterThanOrEqual(400);
+    });
+
+    test('a reader of Job Cards can open everything and change nothing', async () => {
+      const job = await released();
+      const reader = 'store';
+      const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
+      const [step] = (await http().get(`${url}/operations`).set(as('planner'))).body.data as { _id: string }[];
+      for (const [how, path] of [['post', `${url}/hold`], ['post', `${url}/resume`], ['post', `${url}/unrelease`], ['post', `${url}/operations/plan-forward`], ['post', `${url}/operations/order`], ['patch', `${url}/operations/${step._id}`], ['post', '/compat/admin/job-schedule/run-order'], ['post', '/compat/admin/job-floor/release']] as const) {
+        expect((await http()[how](path).set(as(reader)).send({ reason: 'not mine to do', ids: [] })).status, path).toBe(403);
+      }
+      await sound(job.card.id);
     });
   });
 });

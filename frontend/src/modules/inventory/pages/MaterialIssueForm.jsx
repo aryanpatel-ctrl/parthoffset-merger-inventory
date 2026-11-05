@@ -174,15 +174,18 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       params: { limit: 500 },
     },
     users: { endpoint: "/user", params: { status: 1, limit: 500 } },
-  });
+    // Live, not a master's list: an MR just approved or a job just released shows at once
+  }, { useCache: false });
 
   const { materialRequisitions = [], users = [] } = dropdowns;
   const [selectedMR, setSelectedMR] = useState(null);
   const [selectedJobCard, setSelectedJobCard] = useState("");
 
-  // Extract unique Job Cards from approved MRs (exclude fully issued ones)
-  const jobCardsWithMR = useMemo(() => {
+  // Extract unique Job Cards from approved MRs (exclude fully issued ones). Material goes to a released job: one not yet
+  // released isn't offered, and the form says how many wait for that
+  const { jobCardsWithMR, notReleased } = useMemo(() => {
     const jobCardMap = new Map();
+    const waiting = new Set();
     (Array.isArray(materialRequisitions) ? materialRequisitions : []).forEach((mr) => {
       if (mr.jobCard && mr.jobCard._id) {
         // Check if this MR has any items with remaining quantity to issue
@@ -192,8 +195,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
           return quantity > issuedQty;
         });
 
-        // Only add Job Card if it has remaining items to issue
-        if (hasRemainingItems) {
+        if (hasRemainingItems && mr.jobCard.jobCardStatus && !["released", "in_production"].includes(mr.jobCard.jobCardStatus)) {
+          waiting.add(mr.jobCard._id);
+        } else if (hasRemainingItems) {
           const jobCardNo = getJobCardNumber(mr.jobCard);
           if (!jobCardMap.has(mr.jobCard._id)) {
             jobCardMap.set(mr.jobCard._id, {
@@ -205,7 +209,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         }
       }
     });
-    return Array.from(jobCardMap.values());
+    return { jobCardsWithMR: Array.from(jobCardMap.values()), notReleased: waiting.size };
   }, [materialRequisitions]);
 
   // Filter MRs based on selected Job Card
@@ -741,6 +745,11 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                       </option>
                     ))}
                   </CustomSelect>
+                )}
+                {!id && notReleased > 0 && (
+                  <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="issue-not-released">
+                    {notReleased} more {notReleased > 1 ? "jobs have" : "job has"} an approved MR but {notReleased > 1 ? "are" : "is"} not released yet: release in Manufacturing first.
+                  </Text>
                 )}
                 {errors.jobCard && (
                   <FormErrorMessage fontSize="xs">{errors.jobCard}</FormErrorMessage>

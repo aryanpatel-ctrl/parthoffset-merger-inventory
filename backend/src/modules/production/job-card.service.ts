@@ -217,6 +217,22 @@ export class JobCardService {
     return this.get(ctx, id);
   }
 
+  /**
+   * The press of a job not yet released: a card made with none (every moved card) gets it here. It changes nothing an MR
+   * asks, so an open MR doesn't stop it
+   */
+  async setPress(ctx: Ctx, id: string, machineId: string) {
+    const card = await this.locked(ctx, id);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: its press changes while it is open${card.status === 'released' ? ' (unrelease it first, or move the step)' : ''}`, 409);
+    const chosen = await this.machines.forDocument(ctx, card.plantId, { machineId }, card);
+    const machine = await this.machines.get(ctx, chosen.machineId as string);
+    if (!machine.operationKinds.includes('printing')) throw new DomainError(`${machine.name} does not print`, 422);
+    if (chosen.machineId === card.machineId) return card;
+    await ctx.tx.update(jobCards).set({ ...chosen, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'Step press', from: card.machineName, to: chosen.machineName }] });
+    return this.get(ctx, id);
+  }
+
   /** Complete: only while no MR made from it is still open */
   async complete(ctx: Ctx, id: string) {
     const card = await this.locked(ctx, id);

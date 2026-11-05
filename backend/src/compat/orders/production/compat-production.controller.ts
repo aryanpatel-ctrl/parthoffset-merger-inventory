@@ -543,6 +543,18 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Step order changed', mongoIds(done));
   }
 
+  /** The press of a job not yet released: the Job Sheet's, or chosen here for a card made without one */
+  @Post(':id/press')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async setPress(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      await this.cards.setPress(ctx, uuid, await platformId(ctx.tx, machines, body?.machineId, 'Machine not found'));
+    });
+    return oldOk('Press chosen', null);
+  }
+
   /** The days of the steps with none, planned forward from a day */
   @Post(':id/operations/plan-forward')
   @HttpCode(200)
