@@ -42,8 +42,13 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
     add(`tool:${t.label}`, t.label, t.ready ? 'ok' : t.laterStep ? 'warn' : 'block', t.ready ? 'Ready' : t.laterStep ? `${missing}. Needed after printing` : missing);
   }
 
-  if (!f.mr) add('mr', 'MR approved', 'block', 'No MR raised yet');
-  else add('mr', 'MR approved', MR_READY.includes(f.mr.status) ? 'ok' : 'block', `${f.mr.number} is ${f.mr.status.replace(/_/g, ' ')}`);
+  // Owner 2026-11-05: the job goes when its MR is Stock Complete, everything on it held. What is short shows below
+  const paperShort = !!f.paper && f.paper.needed - f.paper.issued - f.paper.reserved > 0;
+  const materialStops = f.short.length > 0 && f.materialShort === 'block';
+  const approved = !!f.mr && MR_READY.includes(f.mr.status);
+  if (!f.mr) add('mr', 'MR Stock Complete', 'block', 'No MR raised yet');
+  else if (!approved) add('mr', 'MR Stock Complete', 'block', `${f.mr.number} is ${f.mr.status.replace(/_/g, ' ')}`);
+  else add('mr', 'MR Stock Complete', paperShort || materialStops ? 'block' : 'ok', paperShort || materialStops ? `${f.mr.number}: stock not complete` : `${f.mr.number}: all stock held`);
 
   if (f.paper) {
     const held = f.paper.issued + f.paper.reserved;
@@ -54,7 +59,7 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
   }
 
   const shortWords = f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}`).join(', ');
-  add('materials', 'Inks and other materials', f.short.length ? f.materialShort : 'ok', f.short.length ? `Short: ${shortWords}` : 'In stock');
+  add('materials', 'Inks and other materials', f.short.length ? f.materialShort : 'ok', f.short.length ? `Short: ${shortWords}` : 'Held for this job');
   const under = f.output.filter((o) => o.planned < o.asked);
   add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length
     ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add wastage on the Job Sheet, or go on knowing it will fall short`
@@ -67,7 +72,7 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
   const stopped = items.filter((i) => i.state === 'block');
   return {
     items,
-    overridable: stopped.length > 0 && stopped.every((i) => i.key === 'materials'),
+    overridable: stopped.length > 0 && stopped.every((i) => i.key === 'materials' || (i.key === 'mr' && approved && !paperShort)),
     blocks: stopped.map((i) => `${i.label}: ${i.detail}`),
     warnings: items.filter((i) => i.state === 'warn').map((i) => `${i.label}: ${i.detail}`),
   };

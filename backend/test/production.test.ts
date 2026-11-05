@@ -579,7 +579,7 @@ describe('Job Cards', () => {
     await approveAll((await mr({ mrType: 'job', jobDocId: otherJob, lines: [{ itemId: t.paper, quantity: 300 }] })).id);
     const before = await inT((ctx) => cards().materials(ctx, card.id));
     expect(before.materials.map((m) => [m.for, m.needed, m.requested, m.onHand, m.reserved, m.reservedForOthers, m.free, m.short])).toEqual([
-      ['Paper', 1300, 0, 1000, 0, 300, 700, 600], ['Cyan (C)', 1, 0, 5, 0, 0, 5, 0], ['Magenta (M)', 1, 0, 0, 0, 0, 0, 1], ['Yellow (Y)', 1, 0, 0, 0, 0, 0, 1], ['Pantone', 1, 0, 0, 0, 0, 0, 1],
+      ['Paper', 1300, 0, 1000, 0, 300, 700, 1300], ['Cyan (C)', 1, 0, 5, 0, 0, 5, 1], ['Magenta (M)', 1, 0, 0, 0, 0, 0, 1], ['Yellow (Y)', 1, 0, 0, 0, 0, 0, 1], ['Pantone', 1, 0, 0, 0, 0, 0, 1],
     ]);
     expect(before.skipped).toHaveLength(1);
     const { mr: main } = await raiseMr(card.id);
@@ -1102,6 +1102,34 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     await approveAll(job.mr.id);
   };
 
+  test('every line on the MR must be held for the job: an extra item with no stock stops Release, the short right can go on', async () => {
+    await allProcessInks();
+    const a = await jobReady();
+    const m = await inT((ctx) => mrs().get(ctx, a.mr.id));
+    await inT((ctx) => mrs().update(ctx, a.mr.id, { lines: [...m.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined })), { itemId: t.board, quantity: 50 }] } as never));
+    await clear(a);
+    const check = await inT((ctx) => release().readyCheck(ctx, a.card.id));
+    expect(check.blocks.join()).toMatch(/Corrugated board 50/);
+    expect(check.overridable).toBe(true);
+    await stock(t.board, 50);
+    expect((await inT((ctx) => release().readyCheck(ctx, a.card.id))).blocks).toEqual([]);
+  });
+
+  test('free stock is not this job\'s: an ink on Hold stops Release though the stock is there; approved, it is held and the job goes', async () => {
+    await allProcessInks();
+    const b = await jobReady();
+    await plateDone(b.sheet.id);
+    await stock(t.paper, 5000);
+    for (const k of ['c', 'm', 'y', 'k', 'pantone'] as const) await stock(t.inks[k], 10);
+    await inT((ctx) => mrs().submit(ctx, b.mr.id));
+    const m = await inT((ctx) => mrs().get(ctx, b.mr.id));
+    const ink = m.lines.find((l) => l.itemId !== t.paper) as (typeof m.lines)[number];
+    await inT(async (ctx) => mrs().review(ctx, await who('admin'), b.mr.id, m.lines.map((l) => (l.id === ink.id ? { lineId: l.id, decision: 'hold' as const } : { lineId: l.id, decision: 'approve' as const }))));
+    expect((await inT((ctx) => release().readyCheck(ctx, b.card.id))).blocks.join()).toMatch(/Inks and other materials: Short: Process Cyan/);
+    await inT(async (ctx) => mrs().review(ctx, await who('admin'), b.mr.id, [{ lineId: ink.id, decision: 'approve' as const }]));
+    expect((await inT((ctx) => release().readyCheck(ctx, b.card.id))).blocks).toEqual([]);
+  });
+
   test('a die only a step after printing needs warns: released with a reason, its step finished after; the printing plate still refuses', async () => {
     await allProcessInks();
     await routed('admin', true);
@@ -1205,10 +1233,11 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     const job = await jobReady();
     await clear(job, { inks: false });
     const first = await check(job.card.id);
-    expect(first.blocks[0]).toMatch(/^Inks and other materials: Short: /);
+    expect(first.blocks[0]).toMatch(/^MR Stock Complete: .+ stock not complete$/);
+    expect(first.blocks[1]).toMatch(/^Inks and other materials: Short: /);
     expect(first.overridable).toBe(true);
-    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow' })))).toMatch(/can't be released\. Inks and other materials: .+Only someone with the right to release with material short can go on$/);
-    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { mayGoOnShort: true })))).toMatch(/^Why release it as it stands\? Inks and other materials/);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow' })))).toMatch(/can't be released\. MR Stock Complete: .+Inks and other materials: .+Only someone with the right to release with material short can go on$/);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { mayGoOnShort: true })))).toMatch(/^Why release it as it stands\? MR Stock Complete: .+Inks and other materials/);
     expect((await inT((ctx) => cards().get(ctx, job.card.id))).status).toBe('open');
 
     // The plant's setting makes it a warning: a reason is enough, no right asked
@@ -1217,7 +1246,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     await inT((ctx) => app.get(SettingsService).set(ctx, MANUFACTURING.materialShort, 'block', { plantId: t.ahd }));
 
     const done = await inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow', mayGoOnShort: true }));
-    expect(done.warnings[0]).toMatch(/^Inks and other materials: Short: /);
+    expect(done.warnings.join()).toMatch(/Inks and other materials: Short: /);
     expect((await owner.query('select warning_reason from job_card_releases where card_id = $1', [job.card.id])).rows[0].warning_reason).toBe('ink arrives tomorrow');
   });
 
@@ -1249,7 +1278,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     await approveAll(job.mr.id);
     const first = await check(job.card.id);
     expect(first.overridable).toBe(false);
-    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'paper arrives tomorrow', mayGoOnShort: true })))).toMatch(/can't be released\. Paper reserved/);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'paper arrives tomorrow', mayGoOnShort: true })))).toMatch(/can't be released\. MR Stock Complete: .+Paper reserved/);
   });
 
   test('unreleased with a reason while nothing is issued: the steps go, the history stays, and it can be released again', async () => {
@@ -1968,7 +1997,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const waiting = await signals();
       expect(waiting.readiness).toHaveLength(1);
       expect(waiting.readiness[0]).toMatchObject({ cardId: job.card.id, ready: false });
-      expect(waiting.readiness[0].waitingFor.map((w) => w.label)).toEqual(expect.arrayContaining(['MR approved']));
+      expect(waiting.readiness[0].waitingFor.map((w) => w.label)).toEqual(expect.arrayContaining(['MR Stock Complete']));
       await clear(job);
       expect((await signals()).readiness[0]).toMatchObject({ ready: true, waitingFor: [] });
       await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));

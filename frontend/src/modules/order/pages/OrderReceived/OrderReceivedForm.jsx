@@ -72,7 +72,7 @@ import CustomIconButton from "../../../../shared/components/forms/CustomIconButt
 import _ from "lodash";
 import { useTheme } from "../../../../Admin/context/ThemeContext";
 import { useUser } from "../../../../Admin/context/UserContext";
-import { toDisplayDate, toStateDate, getToday } from "../../../../utils/dateUtils";
+import { toDisplayDate, toStateDate, getToday, dayInIndia } from "../../../../utils/dateUtils";
 import { formatDate } from "../../../../shared/doc/format.js";
 
 /** An order is due its date plus its ETC days: worked out, on the server too, never kept */
@@ -429,7 +429,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   const today = getToday();
   const threeMonthsAgoDate = new Date();
   threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - 3);
-  const threeMonthsAgoStr = threeMonthsAgoDate.toISOString().split("T")[0];
+  const threeMonthsAgoStr = dayInIndia(threeMonthsAgoDate);
   const sixDaysAgoDate = new Date();
   sixDaysAgoDate.setDate(sixDaysAgoDate.getDate() - 5);
   const sixDaysAgoStr = `${sixDaysAgoDate.getFullYear()}-${String(sixDaysAgoDate.getMonth() + 1).padStart(2, "0")}-${String(sixDaysAgoDate.getDate()).padStart(2, "0")}`;

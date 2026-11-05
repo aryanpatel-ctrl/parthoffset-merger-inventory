@@ -1,5 +1,5 @@
 import { inWholePacks } from '../../../modules/masters/domain/item-types';
-import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
+import { LineFigures, MrType, reservesStock } from '../../../modules/stock/domain/mr-rules';
 import type { StockProjection } from '../../../modules/stock/domain/reorder-rules';
 import type { MrService } from '../../../modules/stock/mr.service';
 import type { ItemProjection } from '../../../modules/stock/projected-stock.service';
@@ -352,6 +352,19 @@ export const isOrderIncrease = (mr: { mrType: string; purposeCategory?: string |
 export const oldMrStatus = (mr: PlatformMr) => (mr.status === 'approved' && mr.lines.some((l) => l.issuedQty > 0) ? 'partially_fulfilled' : mr.status);
 
 /** The current app's MR document */
+/**
+ * Every line decided and all a job's MR still needs held in stock for it (owner 2026-11-05; SAP: an order's material
+ * status, worked out and never typed): worked out here, so it can't go stale when stock moves
+ */
+const stockCompleteOf = (mr: PlatformMr, figures: Map<string, LineFigures> | undefined) => {
+  if (!figures || mr.status !== 'approved' || !(reservesStock(mr.mrType as MrType) || (mr.mrType === 'reorder' && !!mr.jobDocId))) return false;
+  const lines = mr.lines.filter((l) => l.decision !== 'rejected');
+  return lines.length > 0 && lines.every((l) => {
+    const f = figures.get(l.id);
+    return l.decision === 'approved' && !!f && f.stillToIssue - f.reserved <= EPS;
+  });
+};
+
 export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const status = oldMrStatus(mr);
   const type = oldTypeOf(mr.mrType, !!mr.jobDocId);
@@ -386,6 +399,7 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const supplementary = type.mrType === 'supplementary';
   return {
     _id: L(mr.id), id: L(mr.id), requisitionNo: mr.number, mrStatus: status, status: 1,
+    stockComplete: stockCompleteOf(mr, x.figures),
     ...type,
     jobCard: oldJobCard(x.job),
     sobNo: null,

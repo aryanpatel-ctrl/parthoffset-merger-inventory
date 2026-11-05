@@ -74,12 +74,17 @@ export const formatToMonthYear = (dateString) => {
 };
 
 /**
+ * A moment's day in the factory's time (India), YYYY-MM-DD. toISOString gives the UTC day, which is yesterday's until 5:30 AM
+ * @param {Date} [at] The moment (now)
+ * @returns {string} The day
+ */
+export const dayInIndia = (at = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(at);
+
+/**
  * Get today's date in YYYY-MM-DD format
  * @returns {string} Today's date
  */
-export const getToday = () => {
-  return new Date().toISOString().split("T")[0];
-};
+export const getToday = () => dayInIndia();
 
 /**
  * Get today's date in DD/MM/YYYY format

@@ -1,3 +1,4 @@
+import { getToday } from "../../../utils/dateUtils";
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate, Navigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
@@ -727,7 +728,7 @@ export default function DetailedProductWiseProgressReport() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `Product_Wise_Progress_Report_${new Date().toISOString().slice(0, 10)}.csv`);
+      link.setAttribute("download", `Product_Wise_Progress_Report_${getToday()}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);

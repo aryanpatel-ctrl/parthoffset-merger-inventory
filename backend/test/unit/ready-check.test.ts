@@ -25,15 +25,15 @@ describe('the ready check', () => {
     expect(readyCheckOf({ ...clear, artworks: [{ number: 'A-1', status: 'sent' }] }).blocks).toEqual(['Artworks approved: A-1 not approved yet']);
     expect(readyCheckOf({ ...clear, tools: [{ label: 'Die Drawing', ready: false, open: ['DD-1'] }] }).blocks).toEqual(['Die Drawing: Still open: DD-1']);
     expect(readyCheckOf({ ...clear, tools: [{ label: 'Die Drawing', ready: false, open: [] }] }).blocks).toEqual(['Die Drawing: Not made yet']);
-    expect(readyCheckOf({ ...clear, mr: null }).blocks).toEqual(['MR approved: No MR raised yet']);
-    expect(readyCheckOf({ ...clear, mr: { number: 'MR-1', status: 'under_review' } }).blocks).toEqual(['MR approved: MR-1 is under review']);
+    expect(readyCheckOf({ ...clear, mr: null }).blocks).toEqual(['MR Stock Complete: No MR raised yet']);
+    expect(readyCheckOf({ ...clear, mr: { number: 'MR-1', status: 'under_review' } }).blocks).toEqual(['MR Stock Complete: MR-1 is under review']);
     expect(readyCheckOf({ ...clear, planBlocks: ['Printing (front): no machine'] }).blocks).toEqual(['Job steps: Printing (front): no machine']);
   });
 
   test('paper held counts what is issued and what is reserved; a sheet short refuses', () => {
     expect(stateOf({ paper: { ...clear.paper!, issued: 1000, reserved: 500 } }, 'paper')).toBe('ok');
     const { blocks } = readyCheckOf({ ...clear, paper: { ...clear.paper!, reserved: 1499 } });
-    expect(blocks).toEqual(['Paper reserved: FBB: 1,499 of 1,500 Sheets held, 1 short']);
+    expect(blocks).toEqual(['MR Stock Complete: MR-1: stock not complete', 'Paper reserved: FBB: 1,499 of 1,500 Sheets held, 1 short']);
   });
 
   test('a closed or fulfilled MR is ready too', () => {
@@ -42,7 +42,7 @@ describe('the ready check', () => {
 
   test('materials short stop it and can be overridden, or only warn by the plant; a tool only a later step needs warns, one printing needs refuses', () => {
     const short = [{ name: 'Cyan', short: 0.022, uom: 'Kg' }];
-    expect(readyCheckOf({ ...clear, short })).toMatchObject({ blocks: ['Inks and other materials: Short: Cyan 0.022 Kg'], warnings: [], overridable: true });
+    expect(readyCheckOf({ ...clear, short })).toMatchObject({ blocks: ['MR Stock Complete: MR-1: stock not complete', 'Inks and other materials: Short: Cyan 0.022 Kg'], warnings: [], overridable: true });
     expect(readyCheckOf({ ...clear, short, materialShort: 'warn' })).toMatchObject({ blocks: [], warnings: ['Inks and other materials: Short: Cyan 0.022 Kg'], overridable: false });
     // Anything else stopping it too: no override
     expect(readyCheckOf({ ...clear, short, mr: null }).overridable).toBe(false);

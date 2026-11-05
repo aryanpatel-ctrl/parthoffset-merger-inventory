@@ -213,6 +213,7 @@ export const getIndicator = (docType, doc, { dirty = false, isNew = false } = {}
  *   Submitted for approval: not approved yet (also every item on hold)
  *   Partly approved: approved, but an item still waits for the approver (on hold, resubmitted or sent back)
  *   Approved: every item decided and approved (also while it is being bought and issued)
+ *   Stock Complete: approved and all a job's MR still needs held in stock for it (the server works it out): the job can go
  *   Partly rejected: a rejected item waits for the requester (resubmit or accept)
  *   Fulfilled: everything issued (an advance purchase: everything received)
  *   Draft / Rejected / Closed / Cancelled: their own words
@@ -221,6 +222,7 @@ const MR_PAGE_WORDS = {
   submitted: { key: "submitted", label: "Submitted for approval", color: "orange" },
   partly_approved: { key: "partly_approved", label: "Partly approved", color: "yellow" },
   approved: { key: "approved", label: "Approved", color: "blue" },
+  stock_complete: { key: "stock_complete", label: "Stock Complete", color: "green" },
   partly_rejected: { key: "partly_rejected", label: "Partly rejected", color: "red" },
   fulfilled: { key: "fulfilled", label: "Fulfilled", color: "green" },
 };
@@ -234,7 +236,8 @@ export const mrPageIndicator = (doc, opts) => {
   if (!doc.approvedAt) return word("submitted");
   if (status === "fulfilled") return word("fulfilled");
   const waiting = Number(doc.linesInReview) > 0 || (doc.items || []).some((l) => l?.review?.decision === "hold");
-  return word(waiting ? "partly_approved" : "approved");
+  if (waiting) return word("partly_approved");
+  return word(doc.stockComplete ? "stock_complete" : "approved");
 };
 
 /**

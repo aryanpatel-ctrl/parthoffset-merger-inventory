@@ -1,5 +1,6 @@
 //DispatchForm.jsx//
 
+import { getToday } from "../../../utils/dateUtils";
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { Helmet } from "react-helmet";
 import { useNavigate } from "react-router-dom";
@@ -267,7 +268,7 @@ export default function DispatchForm() {
   const createEmptyFileData = () => ({
     headerData: {
       challanNo: "",
-      challanDate: new Date().toISOString().split("T")[0],
+      challanDate: getToday(),
       dispatchType: "",
       client: "",
       poNo: "",
@@ -1100,7 +1101,7 @@ export default function DispatchForm() {
           updatedEntries[fileItem.id] = {
             headerData: {
               challanNo: parsed.header.challanNo || "",
-              challanDate: parsed.header.challanDate || new Date().toISOString().split("T")[0],
+              challanDate: parsed.header.challanDate || getToday(),
               dispatchType: "",
               client: parsed.header.client || "",
               poNo: parsed.header.poNo || "",

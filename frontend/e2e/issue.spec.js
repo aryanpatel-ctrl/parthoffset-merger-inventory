@@ -31,7 +31,7 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   await page.goto(`/admin/inventory/material-requisition/${mrId}`);
   await expect(page.getByRole("heading", { name: mrNumber })).toBeVisible();
   // The MR page shows the outcome to the requester (user decision 2026-10-26; approval itself lives in Inventory › Review)
-  await expect(pill).toHaveText("Approved"); // the requester sees the outcome (user decision 2026-10-26)
+  await expect(pill).toHaveText("Stock Complete"); // all 40 held: the requester sees it is ready
   expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 60, reservedQty: 40, availableQty: 20 });
 
   // The Material Issue form: job card → its MR → who gets it → quantity
@@ -110,4 +110,22 @@ test("A draft issue is cancelled with no reason, as its dialog says", async ({ p
   await page.getByRole("menuitem", { name: "Cancel…" }).click();
   await page.getByRole("button", { name: "Cancel document" }).click();
   await expect(pillOf(page)).toHaveText("Cancelled");
+});
+
+test("An MR reads Stock Complete once all it needs is held in stock, and Approved again when the stock goes", async ({ page, api, apiAs, seed }) => {
+  await seed.seedStock({ itemName: "Ready paper", quantity: 30, rate: 10, unit: "Kg", batchNumber: "RP1" });
+  const jc = await seed.seedJobCard();
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Ready paper", quantity: 40, unit: "Kg" }] });
+  const mrId = idOf(mr);
+  await api.post(`/inventory/material-requisition/${mrId}/submit`);
+  await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
+
+  // 30 of the 40 held: approved, not ready
+  await page.goto(`/admin/inventory/material-requisition/${mrId}`);
+  await expect(pillOf(page)).toHaveText("Approved", { timeout: 30000 });
+
+  // The last 10 come in
+  await seed.seedStock({ itemName: "Ready paper", quantity: 10, rate: 10, unit: "Kg", batchNumber: "RP2" });
+  await page.reload();
+  await expect(pillOf(page)).toHaveText("Stock Complete", { timeout: 30000 });
 });

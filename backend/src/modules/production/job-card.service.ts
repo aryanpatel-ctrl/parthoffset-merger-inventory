@@ -474,8 +474,9 @@ export class JobCardService {
 
   /**
    * The material the card needs, live (never a stored status): per material (its paper; its inks as its MR asks
-   * them) what it needs, what its MRs ask and were issued, the plant's usable stock, what is reserved for this card's
-   * MRs and for others, what is free, and what is short (needed − issued − reserved for it − free)
+   * them; anything else its MRs ask) what it needs, what its MRs ask and were issued, the plant's usable stock, what is
+   * reserved for this card's MRs and for others, what is free, and what is short: needed − issued − reserved for it
+   * (owner 2026-11-05: free stock another job can take is not this job's, so a line on Hold or not decided is short)
    */
   async materials(ctx: Ctx, id: string) {
     const card = await this.get(ctx, id);
@@ -486,6 +487,11 @@ export class JobCardService {
       { itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for, specification: l.specification })),
     ];
     for (const l of rules.lines) needs.push({ itemId: l.itemId, needed: roundTo(await this.items.toStockUnits(ctx, l.itemId, l.quantity, l.uom), 3), for: l.for });
+    // What its MRs ask beyond the plan (a re-order MR only replaces a line, it asks nothing more)
+    const asking = mrs.filter((m) => m.mrType !== 'reorder').flatMap((m) => m.lines.map((l) => ({ l, closed: ['closed', 'fulfilled'].includes(m.status) })));
+    for (const itemId of new Set(asking.map((x) => x.l.itemId))) {
+      if (!needs.some((n) => n.itemId === itemId)) needs.push({ itemId, needed: roundTo(asking.filter((x) => x.l.itemId === itemId).reduce((t, x) => t + askedOf(x.l, x.closed), 0), 3), for: ['MR'] });
+    }
     const out = [];
     for (const n of needs) {
       const item = await this.items.get(ctx, n.itemId);
@@ -497,7 +503,7 @@ export class JobCardService {
       out.push({
         itemId: item.id, itemCode: item.code, itemName: item.name, uom: item.stockUom, for: n.for.join(', '), specification: 'specification' in n ? n.specification : undefined, needed: n.needed, requested, issued,
         onHand: roundTo(a.onHand, 3), reserved, reservedForOthers: roundTo(Math.max(0, a.onHand - a.free - reserved), 3), free: roundTo(a.free, 3),
-        short: roundTo(Math.max(0, n.needed - issued - reserved - a.free), 3),
+        short: roundTo(Math.max(0, n.needed - issued - reserved), 3),
       });
     }
     return { jobCardId: card.id, number: card.number, status: card.status, paperSheets: card.paperSheets, materials: out, skipped: [...skipped, ...rules.skipped] };

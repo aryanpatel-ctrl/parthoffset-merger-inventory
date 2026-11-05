@@ -1,3 +1,4 @@
+import { getToday } from "../../../utils/dateUtils";
 import { useState, useEffect, useMemo } from "react";
 import { Helmet } from "react-helmet";
 import {
@@ -150,7 +151,7 @@ export default function JobWorkChallanForm({ id: propId, isReadOnly, onClose }) 
     process: "",
     processType: "",
     processDescription: "",
-    challanDate: new Date().toISOString().split("T")[0],
+    challanDate: getToday(),
     expectedReturnDate: "",
     wastagePercent: 0, // Expected wastage percentage for outward
     jobWorkCharges: 0, // Charges for job work processing

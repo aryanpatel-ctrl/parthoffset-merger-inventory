@@ -398,6 +398,13 @@ test("an order shows its delivery date: its date plus its ETC", async ({ page, s
   await expect(page.getByTestId("order-delivery-date")).toHaveText(`Delivery date ${words}`, { timeout: 30000 });
 });
 
+test("at 1 AM a new order is today's, not yesterday's (the day in India, not in UTC)", async ({ page, seed }) => {
+  await seed.seedOrderMasters();
+  await page.clock.setFixedTime(new Date("2026-03-10T19:30:00Z")); // 11 Mar, 1:00 AM in India; still 10 Mar in UTC
+  await page.goto("/admin/order-received/create");
+  await expect(page.getByTestId("order-delivery-date")).toHaveText("Delivery date 26 Mar 2026", { timeout: 30000 });
+});
+
 test("the Job Card list and report: one status filter, the flow's statuses with their counts; refresh and Back keep it", async ({ page, seed }) => {
   const job = await seed.seedFloorJob();
   await seed.seedJobCard();

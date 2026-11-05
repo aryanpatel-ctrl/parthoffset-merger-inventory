@@ -570,7 +570,7 @@ export default function RepeatJobSetupModal({ isOpen, onClose, onProceed }) {
   useEffect(() => {
     if (!isOpen) return;
 
-    setDate(new Date().toISOString().split("T")[0]);
+    setDate(getToday());
     setSelectedProductId("");
     setSelectedCategoryId("");
     setSelectedClientId("");
