@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useUser } from "../../../Admin/context/UserContext";
+import { usePermission } from "../../../hooks/usePermission";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
 import { Badge, Tooltip, IconButton, Link, useDisclosure, HStack, Select, Button, Text } from "@chakra-ui/react";
@@ -94,6 +95,9 @@ const resolveJobCardPaperTypes = (row) => {
 
 export default function JobCardGenerate() {
   const { permission, isSuperAdmin } = useUser();
+  // Whoever may raise an MR raises a Job Card's (owner's step-by-step 2026-11-05: it was Super Admin's only)
+  const { hasPermission } = usePermission();
+  const canRaiseMr = hasPermission("materialRequisition_create");
   const navigate = useNavigate();
   const { showSuccess, showError } = useCustomToast();
   const [selectedRows, setSelectedRows] = useState([]);
@@ -343,7 +347,7 @@ export default function JobCardGenerate() {
         disableDeleteCondition={() => false}
         moduleName="jobCardGenerate"
         renderExtraActions={(row) =>
-          isSuperAdmin ? (
+          canRaiseMr ? (
             <Tooltip
               label={row.mrCreated ? "MR already exists" : "Create Material Requisition"}
               placement="top"

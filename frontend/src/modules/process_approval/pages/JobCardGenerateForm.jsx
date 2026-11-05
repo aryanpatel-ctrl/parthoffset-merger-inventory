@@ -72,6 +72,7 @@ import CustomDateTimePicker from "../../../shared/components/forms/CustomDateTim
 import CustomModal from "../../../shared/components/modals/CustomModel";
 import StatusSelect from "../../../Admin/components/StatusSelect";
 import { useUser } from "../../../Admin/context/UserContext";
+import { usePermission } from "../../../hooks/usePermission";
 import defaultLogo from "../../../assets/defualtLogo.png";
 import { toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 import { normalizeId } from "../../../utils/dataUtils";
@@ -713,6 +714,8 @@ const CompactReadOnlyField = ({ value, minW, color, bg, border, textAlign, white
 
 export default function JobCardForm({ id: propId, isReadOnly = false, onClose, salesOrderId, jobCardId: propJobCardId, triggerPrint = false, onPrintComplete }) {
   const { permission, isSuperAdmin } = useUser();
+  const { hasPermission } = usePermission();
+  const canRaiseMr = hasPermission("materialRequisition_create");
   const { id: paramId } = useParams();
 
   // Check if user has stock verification permission (uses jobcardgenerate_stock module)
@@ -4667,13 +4670,12 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                   )}
 
                 {/* Create MR button - Shows when MR not yet created and job card saved */}
-                {isSuperAdmin && !jobCard?.mrCreated && id && (
+                {canRaiseMr && !jobCard?.mrCreated && id && (
                   <CustomButton
                     designType={2}
                     type="button"
                     onClick={handleCreateSimpleMR}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                    isDisabled={true}
                   >
                     Create Requisition
                   </CustomButton>
@@ -4712,13 +4714,12 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                   )}
 
                 {/* Create MR button - Read Only View */}
-                {isSuperAdmin && !jobCard?.mrCreated && id && (
+                {canRaiseMr && !jobCard?.mrCreated && id && (
                   <CustomButton
                     designType={2}
                     type="button"
                     onClick={handleCreateSimpleMR}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                    isDisabled={true}
                   >
                     Create Requisition
                   </CustomButton>
