@@ -359,7 +359,7 @@ export class MrService {
     const figures = await this.figures(ctx, mrId);
     const candidates = mr.lines.filter((l) => l.decision === 'approved' && !l.sentForRfqAt && (!lineIds || lineIds.includes(l.id)));
     const toSend = candidates.filter((l) => (figures.find((f) => f.lineId === l.id)?.figures.toRfq ?? 0) > 0);
-    if (!toSend.length) throw new DomainError(`Nothing to buy on ${mr.number}: ${candidates.length ? 'stock covers the approved lines' : 'no approved line is waiting to be sent'}`, 409);
+    if (!toSend.length) throw new DomainError(`Nothing to buy on ${mr.number}: ${candidates.length ? 'stock, a purchase coming or the Buying List covers the approved lines' : 'no approved line is waiting to be sent'}`, 409);
     await ctx.tx.update(mrLines).set({ sentForRfqAt: new Date() }).where(inArray(mrLines.id, toSend.map((l) => l.id)));
     await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes: toSend.map((l) => ({ field: `line ${l.lineNo}`, from: 'approved', to: 'sent for RFQ' })) });
     return this.get(ctx, mrId);
@@ -807,7 +807,9 @@ export class MrService {
     const received = await this.procurement.received(ctx, mr.lines.map((l) => l.id));
     const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
     // A job's lines count what is already coming for the item; an advance MR buys what it asks
-    const cover = reservesStock(mr.mrType as MrType) ? await this.coverOf(ctx, mr.plantId, [...new Set(mr.lines.map((l) => l.itemId))]) : null;
+    const itemIds = [...new Set(mr.lines.map((l) => l.itemId))];
+    const cover = reservesStock(mr.mrType as MrType) ? await this.coverOf(ctx, mr.plantId, itemIds) : null;
+    const onFloor = new Set((await ctx.tx.select({ id: items.id }).from(items).where(and(inArray(items.id, itemIds), eq(items.stockSection, 'floor')))).map((i) => i.id));
     const out = [];
     for (const l of mr.lines) {
       if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
@@ -821,7 +823,7 @@ export class MrService {
         return { coming, comingOn: coming > 0 ? c?.on ?? [] : [] };
       };
       const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
-      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, ...comingFor(l.id, l.itemId), inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
+      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, ...comingFor(l.id, l.itemId), floor: onFloor.has(l.itemId), inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
     }
     return out;
   }

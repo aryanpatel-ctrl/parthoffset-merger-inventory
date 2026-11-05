@@ -84,7 +84,7 @@ function ReorderTab({ item }) {
             <Text fontSize="sm" data-testid="reorder-rule-summary">
               Reorder at {q(rule.reorderLevel)}, buy {q(rule.reorderQty)}, lead time {rule.leadTimeDays} days.{" "}
               <Text as="span" color={rule.isLow ? "indicator.red.fg" : "indicator.green.fg"} fontWeight="medium">
-                {rule.isLow ? `Below level: suggested ${q(rule.suggestedQty)} (Stock › Low stock).` : "Above the level."}
+                {rule.isLow ? `Below level: suggested ${q(rule.suggestedQty)} (Stock › Buying List).` : "Above the level."}
               </Text>
             </Text>
           ) : <Text fontSize="sm" color="fg.muted">No reorder level: the item is not watched on Low stock.</Text>}
@@ -362,7 +362,7 @@ export default function StockItemPage() {
       ),
     },
     { key: "coming", label: `Coming in (${incomingCount})`, content: comingInContent },
-    // Reorder level and projected stock (Stock › Low stock)
+    // Reorder level and projected stock (Stock › Buying List)
     { key: "reorder", label: "Reorder level", content: <ReorderTab item={item} /> },
     {
       key: "movements", label: `Movements (${movements.length})`,

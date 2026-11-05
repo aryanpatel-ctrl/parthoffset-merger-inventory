@@ -119,7 +119,7 @@ export default function InventoryDashboard() {
   const { hasPermission } = usePermission();
   // Review is the approvers' page (route permission materialRequisition_approve)
   const mrApprovalsUrl = hasPermission("materialRequisition_approve") ? REVIEW_URL : "/admin/inventory/material-requisition";
-  // Stock › Low stock needs the stock read right (routesRegistry): a dashboard-only user sees the count, no link
+  // Stock › Buying List needs the stock read right (routesRegistry): a dashboard-only user sees the count, no link
   const openLowStock = hasPermission("inventoryStock_read") ? () => navigate("/admin/inventory/low-stock") : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -204,11 +204,11 @@ export default function InventoryDashboard() {
           />
           <KPICard
             icon={FiAlertTriangle}
-            label="Low Stock Alerts"
+            label="Buying List"
             value={lowStockCount.total || 0}
             subLabel={`${lowStockCount.critical || 0} critical items`}
             color={lowStockCount.critical > 0 ? "red" : "orange"}
-            // Items whose projected stock is at or below their reorder level (Stock › Low stock)
+            // Items whose projected stock is at or below their reorder level (Stock › Buying List)
             onClick={openLowStock}
           />
           <KPICard
@@ -402,10 +402,10 @@ export default function InventoryDashboard() {
               </VStack>
             </Box>
 
-            {/* Low Stock Alerts */}
+            {/* Buying List */}
             <Box bg={cardBg} borderRadius="md" p={3} boxShadow="sm">
               <SectionHeader
-                title="Low Stock Alerts"
+                title="Buying List"
                 actionLabel={openLowStock ? "View All" : undefined}
                 onAction={openLowStock}
               />

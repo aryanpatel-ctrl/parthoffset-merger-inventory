@@ -65,7 +65,8 @@ export const buyingSetup = async (app: INestApplication, owner: Pool, http: () =
     return {
       companyId: c.id, ahd: ahd.id, vapi: vapi.id, store: store.id, qc: qc.id,
       paper: (await items.create(ctx, { itemType: 'paper', hsnCode: '4810', gstRate: 12, attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id,
-      ink: (await items.create(ctx, { itemType: 'ink', name: 'Process Cyan', hsnCode: '3215', gstRate: 18 })).id,
+      // Store Inventory here: these tests buy it from its job's MR, as paper. A floor item goes through the Buying List
+      ink: (await items.create(ctx, { itemType: 'ink', name: 'Process Cyan', hsnCode: '3215', gstRate: 18, stockSection: 'store' })).id,
       mumbai: (await sup.create(ctx, { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', city: 'Mumbai', itemTypes: ['paper'] })).id,
       local: (await sup.create(ctx, { name: 'Gujarat Board House', gstin: gstin('24AABCG1234B1Z'), city: 'Ahmedabad', itemTypes: ['paper', 'ink'] })).id,
     };

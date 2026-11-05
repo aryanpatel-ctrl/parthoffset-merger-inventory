@@ -50,10 +50,12 @@ export interface LineFigures {
   /** What open POs and RFQs of this item, not this line's own, cover of it, and which ones */
   coming: number;
   comingOn: string[];
+  /** A floor item's shortage: bought from the Buying List, not from this MR */
+  onBuyingList: number;
   toRfq: number;
 }
 
-export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number; received?: number; coming?: number; comingOn?: string[] }): LineFigures => {
+export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number; received?: number; coming?: number; comingOn?: string[]; floor?: boolean }): LineFigures => {
   const toIssue = stillToIssue(l);
   // An advance MR shows the free stock (for information, as the current app) but buys its full quantity
   const available = reservesStock(type) ? f.reserved + f.free : f.free;
@@ -65,8 +67,10 @@ export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; f
   // A held line still needs what it asks, but nothing is bought for it until it is decided (the current app)
   // What is already coming for this item covers it first (coverFromSupply): only the rest is bought
   const coming = f.coming ?? 0;
-  const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - bought - coming);
-  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, received, coming, comingOn: f.comingOn ?? [], toRfq };
+  const open = l.decision === 'held' ? 0 : Math.max(0, short - bought - coming);
+  // Floor material is bought by the factory (SAP: collective requirements): the job's line goes to the Buying List, never to RFQ
+  const floor = !!f.floor && reservesStock(type);
+  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, received, coming, comingOn: f.comingOn ?? [], onBuyingList: floor ? open : 0, toRfq: floor ? 0 : open };
 };
 
 /**
@@ -86,13 +90,22 @@ export const coverFromSupply = (lines: { lineId: string; short: number; own: num
   return { coming, left };
 };
 
-/** Usable stock given to the open demands in order (oldest submission first); what is left is free */
-export const allocate = (onHand: number, demands: { lineId: string; quantity: number }[]) => {
+/**
+ * Usable stock given to the open demands in order; what is left is free. What a line bought and received comes to it
+ * first (`own`; SAP: individual requirements, D365: marking): a job's own paper is not taken by another job in the queue
+ */
+export const allocate = (onHand: number, demands: { lineId: string; quantity: number; own?: number }[]) => {
   let left = Math.max(0, onHand);
   const reserved = new Map<string, number>();
   for (const d of demands) {
-    const r = Math.min(left, Math.max(0, d.quantity));
+    const r = Math.min(left, Math.max(0, Math.min(d.own ?? 0, d.quantity)));
     reserved.set(d.lineId, r);
+    left -= r;
+  }
+  for (const d of demands) {
+    const has = reserved.get(d.lineId) ?? 0;
+    const r = Math.min(left, Math.max(0, d.quantity - has));
+    reserved.set(d.lineId, has + r);
     left -= r;
   }
   return { reserved, free: left };

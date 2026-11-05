@@ -237,7 +237,7 @@ describe('low stock', () => {
     const mr = made.body.data;
     expect(mr).toMatchObject({
       status: 'draft', mrType: 'advance', plantId: s.t.ahd, purposeCategory: 'reorder_level', purpose: 'Reorder: below reorder level', requiredBy: inDays(10),
-      remarks: 'Raised from the low-stock list: 2 items at or below the reorder level', requestedBy: s.t.users.ravi.id,
+      remarks: 'Raised from the Buying List: 2 items short for jobs or at or below the reorder level', requestedBy: s.t.users.ravi.id,
     });
     expect(mr.lines.map((l: { itemName: string; quantity: number; uom: string }) => [l.itemName, l.quantity, l.uom])).toEqual([['Art Card - 300 GSM - ITC', 3000, 'Sheets'], ['Process Cyan', 25, 'Kg']]);
 

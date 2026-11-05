@@ -8,11 +8,11 @@ import { Ctx } from '../../db/db.service';
 import { companies, itemReorderRules, items, plants } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { assertBought } from '../masters/domain/item-types';
+import { assertBought, buyLot } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { addDays } from '../../common/local-dates';
-import { checkRuleValues, isLow, lowStockOrder, MAX_REORDER_QUANTITY, severityOf, suggestedQty } from './domain/reorder-rules';
+import { checkRuleValues, DEFAULT_LEAD_TIME_DAYS, isLow, lowStockOrder, MAX_REORDER_QUANTITY, severityOf, suggestedQty } from './domain/reorder-rules';
 import { MrService } from './mr.service';
 import { ItemProjection, ProjectedStockService } from './projected-stock.service';
 
@@ -30,7 +30,7 @@ export const PROJECTED_READERS = [STOCK_READ, 'materialRequisition_read', 'mater
 
 export interface ReorderRuleInput { companyId?: string; itemId?: string; reorderLevel?: number; reorderQty?: number; leadTimeDays?: number }
 /** departmentId: the requesting department of the MR (the current app raises them for its Store department) */
-export interface ReorderMrInput { plantId?: string; departmentId?: string | null; lines?: { ruleId: string; quantity?: number }[] }
+export interface ReorderMrInput { plantId?: string; departmentId?: string | null; lines?: { ruleId?: string; itemId?: string; quantity?: number }[] }
 
 /**
  * The companies whose reorder levels a user sees: wherever they hold one of the rights. A rule is for the whole
@@ -181,6 +181,41 @@ export class ReorderService {
     });
   }
 
+  /**
+   * The floor items with no reorder level that approved jobs need more of than stock and what is coming can give (SAP: the
+   * planning run's shortage, collective requirements): one row per item, however many jobs, worked out fresh. An item
+   * with a level is on the list by its level
+   */
+  private async jobShortages(ctx: Ctx, scope: 'all' | string[], q?: { companyId?: string; search?: string }) {
+    if (scope !== 'all' && !scope.length) return [];
+    const text = q?.search?.trim();
+    const res = await ctx.tx.execute<{ item_id: string; company_id: string; code: string | null; name: string; item_type: string; uom: string }>(sql`
+      select distinct l.item_id, m.company_id, i.code, i.name, i.item_type, i.stock_uom as uom
+      from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
+      where m.mr_type in ('job', 'supplementary') and l.decision = 'approved' and d.status in ('pending_approval', 'under_review', 'approved') and i.stock_section = 'floor'
+        ${scope === 'all' ? sql`` : sql`and m.company_id in ${scope}`} ${q?.companyId ? sql`and m.company_id = ${q.companyId}` : sql``}
+        ${text ? sql`and (i.name ilike ${likeText(text)} or i.code ilike ${likeText(text)})` : sql``}
+        and not exists (select 1 from item_reorder_rules r where r.item_id = l.item_id and r.company_id = m.company_id and r.status = 'active')
+      order by i.name`);
+    const out = [];
+    for (const companyId of new Set(res.rows.map((r) => r.company_id))) {
+      const rows = res.rows.filter((r) => r.company_id === companyId);
+      const projections = await this.projected.projectedFor(ctx, companyId, rows.map((r) => r.item_id));
+      for (const r of rows) {
+        const p = projections.get(r.item_id) as ItemProjection;
+        if (p.projected >= 0) continue;
+        const { openReorderMrs, ...projected } = p;
+        const lot = await this.mrs.lotOf(ctx, companyId, r.item_id);
+        const f = 10 ** UNITS[r.uom].decimals;
+        out.push({
+          id: r.item_id, companyId, itemId: r.item_id, itemCode: r.code, itemName: r.name, itemType: r.item_type, uom: r.uom, reorderLevel: 0, reorderQty: 0, leadTimeDays: DEFAULT_LEAD_TIME_DAYS,
+          projected, isLow: true, severity: 'critical' as const, suggestedQty: Math.ceil(roundTo(buyLot(-p.projected, lot) * f, 6)) / f, openReorderMrs, fromJobs: true,
+        });
+      }
+    }
+    return out;
+  }
+
   async get(ctx: Ctx, id: string) {
     const rows = await this.live(ctx, 'all', { ids: [id] });
     if (!rows.length) throw new DomainError('Reorder level not found (removed in the meantime?): reload the list', 404);
@@ -196,7 +231,8 @@ export class ReorderService {
   /** The items at or below their reorder level, furthest below first, each with every figure and what to buy */
   async low(ctx: Ctx, scope: 'all' | string[], q: { companyId?: string; search?: string } = {}) {
     const rows = await this.decorate(ctx, await this.live(ctx, scope, q));
-    const below = rows.filter((r) => r.isLow)
+    const jobs = await this.jobShortages(ctx, scope, q);
+    const below = [...rows.filter((r) => r.isLow), ...jobs]
       .sort((a, b) => lowStockOrder({ ...a, projected: a.projected.projected }, { ...b, projected: b.projected.projected }));
     return { rows: below, counts: { below: below.length, all: rows.length } };
   }
@@ -205,7 +241,7 @@ export class ReorderService {
   async count(ctx: Ctx, scope: 'all' | string[], q: { companyId?: string } = {}) {
     const rows = await this.decorate(ctx, await this.live(ctx, scope, q));
     const counts = { total: 0, critical: 0, high: 0, medium: 0 };
-    for (const r of rows.filter((x) => x.isLow)) {
+    for (const r of [...rows.filter((x) => x.isLow), ...await this.jobShortages(ctx, scope, q)]) {
       counts.total += 1;
       counts[r.severity as 'critical' | 'high' | 'medium'] += 1;
     }
@@ -242,7 +278,9 @@ export class ReorderService {
     if (!plant || plant.status !== 1) throw new DomainError('Plant not found', 404);
     if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Tick at least one item', 422);
     if (input.lines.length > 500) throw new DomainError('At most 500 items on one MR: tick fewer', 422);
-    const lines = input.lines.map((l) => ({ ruleId: String(l?.ruleId || ''), quantity: l?.quantity }));
+    // A floor item no level watches comes by its item (jobShortages); the others by their reorder level
+    const fromJobs = input.lines.filter((l) => l?.itemId);
+    const lines = input.lines.filter((l) => !l?.itemId).map((l) => ({ ruleId: String(l?.ruleId || ''), quantity: l?.quantity }));
     const ids = lines.map((l) => l.ruleId);
     const twice = ids.find((id, i) => ids.indexOf(id) !== i);
     // One at a time per rule, in a fixed order (two buyers ticking the same items never wait on each other in a circle)
@@ -266,6 +304,14 @@ export class ReorderService {
         return `${p.itemName} is no longer at or below its reorder level (projected ${fmt(pr.projected, p.uom)}, level ${fmt(Number(p.rule.reorderLevel), p.uom)}${asked.length ? `; already asked on ${asked.join(', ')}` : ''}).`;
       }).join(' ')} Reload the list.`, 409);
     }
+    for (const id of fromJobs.map((l) => String(l.itemId)).sort()) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`reorder-mr:${ctx.tenantId}:${id}`}, 0))`);
+    const short = await this.jobShortages(ctx, 'all', { companyId: plant.companyId });
+    const shortLines = fromJobs.map((l) => {
+      const r = short.find((x) => x.itemId === l.itemId);
+      if (!r) throw new DomainError('An item is no longer short for any job (stock or a purchase covers it now): reload the list', 409);
+      return { itemId: r.itemId, uom: r.uom, itemName: r.itemName, quantity: l.quantity ?? r.suggestedQty };
+    });
+    for (const l of shortLines) if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && roundTo(l.quantity, UNITS[l.uom].decimals) > 0)) throw new DomainError(`${l.itemName}: the quantity must be more than 0 ${l.uom}`, 422);
     const mrLines = picked.map((p) => {
       const decimals = UNITS[p.uom].decimals;
       let quantity = suggestedQty(this.values(p.rule), (projections.get(p.rule.itemId) as ItemProjection).projected, decimals);
@@ -276,12 +322,12 @@ export class ReorderService {
       }
       return { itemId: p.rule.itemId, quantity, uom: p.uom };
     });
-    const lead = Math.max(0, ...picked.map((p) => p.rule.leadTimeDays));
+    const lead = Math.max(0, ...picked.map((p) => p.rule.leadTimeDays), ...(shortLines.length ? [DEFAULT_LEAD_TIME_DAYS] : []));
     return this.mrs.create(ctx, {
-      mrType: 'advance', plantId: plant.id, purposeCategory: 'reorder_level', purpose: 'Reorder: below reorder level',
+      mrType: 'advance', plantId: plant.id, purposeCategory: 'reorder_level', purpose: picked.length ? 'Reorder: below reorder level' : 'Reorder: short for jobs',
       requiredBy: addDays(localToday(plant.timeZone), lead),
-      remarks: `Raised from the low-stock list: ${picked.length} item${picked.length === 1 ? '' : 's'} at or below the reorder level`,
-      lines: mrLines,
+      remarks: `Raised from the Buying List: ${picked.length + shortLines.length} item${picked.length + shortLines.length === 1 ? '' : 's'} short for jobs or at or below the reorder level`,
+      lines: [...mrLines, ...shortLines.map((l) => ({ itemId: l.itemId, quantity: roundTo(l.quantity as number, UNITS[l.uom].decimals), uom: l.uom }))],
       ...(input.departmentId ? { departmentId: input.departmentId } : {}),
     }, actor);
   }

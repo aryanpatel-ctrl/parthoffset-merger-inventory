@@ -188,7 +188,7 @@ export const FALLBACK_DEPARTMENTS = [
   { value: "post-press", label: "Post-Press" },
   { value: "packing", label: "Packing" },
   { value: "production", label: "Production" },
-  // MRs raised from Stock › Low stock (reorder levels)
+  // MRs raised from Stock › Buying List
   { value: "store", label: "Store" },
   { value: "other", label: "Other" },
 ];

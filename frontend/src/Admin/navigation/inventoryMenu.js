@@ -63,7 +63,7 @@ export const INVENTORY_SECTIONS = [
     items: [
       { link: "/manufacturing/tracking", name: "Stock Balance", icon: FiLayers },
       // Items at or below their reorder level; the badge is their number (no e-mails, owner's choice 2026-10-26)
-      { link: "/inventory/low-stock", name: "Low stock", icon: FiTrendingDown, badge: "lowStock" },
+      { link: "/inventory/low-stock", name: "Buying List", icon: FiTrendingDown, badge: "lowStock" },
       { link: "/inventory/stock-aging", name: "Stock Aging", icon: FiClock },
       { link: "/inventory/batch-trace", name: "Batch Trace", icon: FiGitBranch },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },

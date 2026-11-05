@@ -67,7 +67,7 @@ beforeEach(async () => {
     return {
       companyId: c.id, ahd: ahd.id, vapi: vapi.id,
       paper: (await items.create(ctx, { itemType: 'paper', attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36 } })).id,
-      ink: (await items.create(ctx, { itemType: 'ink', name: 'Process Cyan' })).id,
+      ink: (await items.create(ctx, { itemType: 'ink', name: 'Process Cyan', stockSection: 'store' })).id,
       mumbai: (await sup.create(ctx, { name: 'Shree Paper Mart', gstin: '27AAPFU0939F1ZV', itemTypes: ['paper'] })).id, // Maharashtra
       local: (await sup.create(ctx, { name: 'Gujarat Board House', gstin: gstin('24AABCG1234B1Z'), itemTypes: ['paper'] })).id,
       third: (await sup.create(ctx, { name: 'Late Comer Papers', gstin: gstin('24AABCL1234C1Z') })).id,

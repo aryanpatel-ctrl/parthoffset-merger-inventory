@@ -1,5 +1,5 @@
 /**
- * Add / edit one item's reorder level (Stock › Low stock › All reorder levels, the item stock page). The item is picked
+ * Add / edit one item's reorder level (Stock › Buying List › All reorder levels, the item stock page). The item is picked
  * as on the MR form: paper and ink / chemicals from their masters (searched on the server), other items by name with
  * the unit their stock is kept in. Quantities are in the item's STOCK unit (the server checks it: paper in Sheets, an
  * ink in its unit); one rule per item for the whole factory (a second one is refused with the level it already has).

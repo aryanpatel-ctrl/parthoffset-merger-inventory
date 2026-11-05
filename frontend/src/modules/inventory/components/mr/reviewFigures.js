@@ -35,7 +35,7 @@ export const isCutAtDecision = (row) => row?.review?.decision === "approved" && 
  *  - kind "substitute": a substitute line's own figures, saved when the substitute was accepted
  *  - kind "now": not decided yet (or decided before the figures were saved): from the stock now, what the line
  *    counts for less what was issued, less the usable stock and what is already coming (an advance purchase buys
- *    its full quantity)
+ *    its full quantity; a floor item's shortage is on the Buying List, never to RFQ)
  * RFQs and POs raised later do not lower them.
  * @returns {{ available: number|null, toRfq: number|null, kind: "review"|"substitute"|"now", at: string|null }}
  */
@@ -48,7 +48,7 @@ export const reviewFigures = (r, advance) => {
   if (r.availableStock === undefined || r.availableStock === null) return { available: null, toRfq: null, kind: "now", at: null };
   const open = Math.max(0, allowedNow(r) - (Number(r.issuedQty) || 0));
   const available = Math.max(0, Number(r.availableStock) || 0);
-  return { available, toRfq: advance ? open : Math.max(0, open - available - (Number(r.comingQty) || 0)), kind: "now", at: null };
+  return { available, toRfq: advance ? open : Number(r.onBuyingList) > 0 ? 0 : Math.max(0, open - available - (Number(r.comingQty) || 0)), kind: "now", at: null };
 };
 
 /** "at review · 23 Oct 2026, 10:15 am" / "at substitute · …" / "now" */

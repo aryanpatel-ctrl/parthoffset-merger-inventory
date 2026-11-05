@@ -215,7 +215,7 @@ export const ROUTES = [
   }),
   { path: "/inventory/quarantine", component: P.Quarantine, permission: "inventoryStock_read", title: "Quarantine", module: STOCK },
   // Items whose projected stock is at or below their reorder level; the reorder levels (changing one: inventoryStock_update)
-  { path: "/inventory/low-stock", component: P.LowStock, permission: "inventoryStock_read", title: "Low Stock", module: STOCK },
+  { path: "/inventory/low-stock", component: P.LowStock, permission: "inventoryStock_read", title: "Buying List", module: STOCK },
   // Stock aging report (lot age buckets, locked value, expiry / re-test flags): the reports permission, like the API
   { path: "/inventory/stock-aging", component: P.StockAging, permission: "inventoryReport_read", title: "Stock Aging", module: STOCK },
 

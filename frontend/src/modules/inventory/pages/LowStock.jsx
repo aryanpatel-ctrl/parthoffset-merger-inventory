@@ -1,14 +1,15 @@
 /**
- * Stock › Low stock (ERPNext "auto reorder" without the automatic submit, user decision 2026-10-26): the items whose
- * PROJECTED stock is at or below their reorder level, and the reorder levels themselves.
+ * Stock › Buying List (ERPNext "auto reorder" without the automatic submit, user decision 2026-10-26): the items whose
+ * PROJECTED stock is at or below their reorder level, floor items jobs are short of (one row per item however many
+ * jobs; decided 2026-11-05: a job's ink never goes to RFQ), and the reorder levels themselves.
  *
  *   projected = on hand + on order + in RFQ + requested − wanted by approved MRs
  *   (requested: what MRs still buy: advance MRs, and approved Job Card MRs' shortfall not held / ordered / in an RFQ)
  *   (MRs waiting for approval are shown, not subtracted; every figure's documents on hover)
  *
  * List standard (docs/ui-standard.md): the search, then one filter button per view with its count, kept in ?view=;
- * the first one ("Below level") is chosen when nothing is, and clicking the chosen one again shows all reorder levels.
- *   Below level        tick the items, adjust the suggested quantity, "Create MR (n items)": ONE draft advance-purchase
+ * the first one ("To buy") is chosen when nothing is, and clicking the chosen one again shows all reorder levels.
+ *   To buy             tick the items, adjust the suggested quantity, "Create MR (n items)": ONE draft advance-purchase
  *                      MR (purpose Reorder level) opens on the MR page in edit mode; the approval stays as for any MR
  *   All reorder levels add / edit / delete an item's level (one per item for the whole factory)
  * The sidebar link carries the number of low items; nobody is e-mailed (owner's choice).
@@ -33,7 +34,7 @@ import { FigureWithDocs, ProjectedBreakdown } from "../components/reorder/Projec
 import { docLabel } from "../components/reorder/projectedQuery";
 
 const VIEWS = [
-  { key: "below", label: "Below level", count: "below" },
+  { key: "below", label: "To buy", count: "below" },
   { key: "all", label: "All reorder levels", count: "all" },
 ];
 const unwrap = (res) => res?.data ?? null;
@@ -115,7 +116,7 @@ export default function LowStock() {
   const rows = useMemo(() => query.data?.data || [], [query.data]);
   const counts = query.data?.counts;
 
-  // Below level: ticked items and the quantity to buy of each (the suggestion until changed)
+  // To buy: ticked items and the quantity to buy of each (the suggestion until changed)
   const [ticked, setTicked] = useState(() => new Set());
   const [qty, setQty] = useState({});
   const toggle = (id) => setTicked((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
@@ -132,7 +133,7 @@ export default function LowStock() {
   const handleCreateMr = async () => {
     setCreating(true);
     try {
-      const res = await createMr({ lines: tickedRows.map((r) => ({ ruleId: String(r._id), quantity: Number(qtyOf(r)) })) });
+      const res = await createMr({ lines: tickedRows.map((r) => ({ ...(r.fromJobs ? { itemId: r.item } : { ruleId: String(r._id) }), quantity: Number(qtyOf(r)) })) });
       const mr = res?.data;
       showSuccess("Draft MR made", `${mr?.requisitionNo || "The MR"}: check it and submit it for approval.`);
       setTicked(new Set());
@@ -206,7 +207,7 @@ export default function LowStock() {
         <Td isNumeric><FigureWithDocs value={p.wantedByApproved} unit={r.unit} docs={p.docs?.wanted} /></Td>
         <Td isNumeric><FigureWithDocs value={p.waitingApproval} unit={r.unit} docs={p.docs?.waiting} note="Shown only: not subtracted until approved" color="fg.subtle" /></Td>
         <Td isNumeric><ProjectedValue r={r} /></Td>
-        <Td isNumeric {...num}>{formatNumber(r.reorderLevel)}</Td>
+        <Td isNumeric {...num}>{r.fromJobs ? <Text as="span" color="fg.subtle" fontSize="xs" data-testid="short-for-jobs">Short for jobs</Text> : formatNumber(r.reorderLevel)}</Td>
         <Td isNumeric>
           <Input
             size="xs"
@@ -258,16 +259,16 @@ export default function LowStock() {
   );
 
   const emptyText = view === "below"
-    ? (counts?.all ? "No item is at or below its reorder level." : "No reorder levels yet. Add them under All reorder levels.")
+    ? (counts?.all ? "Nothing to buy: no item is short for a job or at or below its reorder level." : "Nothing to buy: no item is short for a job, and no reorder levels yet (add them under All reorder levels).")
     : search ? "No reorder level matches the search." : "No reorder levels yet.";
 
   return (
     <Box p={4}>
       <Flex justify="space-between" align="flex-start" mb={3} wrap="wrap" gap={2}>
         <Box>
-          <Text as="h1" fontSize="lg" fontWeight="medium" color="fg.heading">Low stock</Text>
+          <Text as="h1" fontSize="lg" fontWeight="medium" color="fg.heading">Buying List</Text>
           <Text fontSize="xs" color="fg.subtle" maxW="760px">
-            Items whose projected stock (on hand + on order + in RFQ + requested − wanted by approved MRs) is at or below their reorder level. Requested is what MRs will still buy: advance MRs, and the shortfall of approved MRs, so nothing is bought twice. Tick items to make one draft MR; it goes for approval like any MR.
+            Floor items jobs are short of, one row per item however many jobs, and items whose projected stock (on hand + on order + in RFQ + requested − wanted by approved MRs) is at or below their reorder level. Requested is what MRs will still buy: advance MRs, and the shortfall of approved MRs, so nothing is bought twice. Tick items to make one draft MR; it goes for approval like any MR.
           </Text>
         </Box>
         <HStack spacing={2}>
@@ -293,7 +294,7 @@ export default function LowStock() {
           <InputLeftElement pointerEvents="none"><FiSearch /></InputLeftElement>
           <Input placeholder="Search item or code" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Search" />
         </InputGroup>
-        <HStack spacing={1.5} role="group" aria-label="Low stock views" flexWrap="wrap" rowGap={1.5}>
+        <HStack spacing={1.5} role="group" aria-label="Buying List views" flexWrap="wrap" rowGap={1.5}>
           {VIEWS.map((v) => (
             <Button key={v.key} size="xs" colorScheme="blue" variant={view === v.key ? "solid" : "outline"} aria-pressed={view === v.key} onClick={() => changeView(v.key)}>
               {v.label}{counts ? ` (${counts[v.count] ?? 0})` : ""}
@@ -328,7 +329,7 @@ export default function LowStock() {
         <ModalOverlay />
         <ModalContent>
           <ModalHeader fontSize="md">Remove the reorder level of {deleting?.itemName}?</ModalHeader>
-          <ModalBody><Text fontSize="sm">The item is no longer watched on Low stock. Its MRs and stock are not changed.</Text></ModalBody>
+          <ModalBody><Text fontSize="sm">The item is no longer watched on the Buying List. Its MRs and stock are not changed.</Text></ModalBody>
           <ModalFooter>
             <HStack spacing={2}>
               <Button size="sm" variant="ghost" onClick={() => setDeleting(null)}>Keep</Button>

@@ -5,6 +5,7 @@ import { Ctx } from '../../db/db.service';
 import { allocate, stillToIssue } from './domain/mr-rules';
 import { roundTo } from '../../common/numbers';
 import { CLOSED_REORDER } from './domain/mr-rules';
+import { ProcurementHooks } from './procurement-hooks';
 
 /** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */
 export const USABLE_KINDS = ['store', 'production'];
@@ -25,6 +26,8 @@ const ON_THE_FLOOR = ['released', 'in_production'];
  */
 @Injectable()
 export class ReservationService {
+  constructor(private readonly procurement: ProcurementHooks) {}
+
   /**
    * Usable stock per item and plant (key `item|plant`): unrestricted, in a usable kind of location, of a batch that
    * is usable and not expired (a batch made from another one follows it: its expiry date and status are the other's)
@@ -60,12 +63,15 @@ export class ReservationService {
       where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and m.mr_type in ('job', 'supplementary')
         and d.status in ${RESERVING_STATUSES} and l.decision = 'approved'
       order by case when job.status in ${ON_THE_FLOOR} then 0 else 1 end, m.required_by nulls last, l.decided_at, m.id, l.line_no`);
+    const received = await this.procurement.received(ctx, res.rows.map((r) => r.line_id));
     return res.rows.map((r) => ({
       lineId: r.line_id,
       key: `${r.item_id}|${r.plant_id}`,
       mrId: r.mr_id,
       number: r.number,
       quantity: stillToIssue({ quantity: Number(r.quantity), decision: r.decision as never, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: Number(r.reordered_qty) }),
+      // What it bought and received and has not taken yet comes to it first (allocate)
+      own: Math.max(0, (received.get(r.line_id) ?? 0) - Number(r.issued_qty)),
     }));
   }
 

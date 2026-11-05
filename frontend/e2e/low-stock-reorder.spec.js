@@ -1,6 +1,6 @@
 /**
- * Stock › Low stock and projected stock (user decision 2026-10-26), in the browser:
- *   1. a reorder level set on the page → the item is listed under "Below level" with the sidebar badge → ticked →
+ * Stock › Buying List and projected stock (user decision 2026-10-26), in the browser:
+ *   1. a reorder level set on the page → the item is listed under "To buy" with the sidebar badge → ticked →
  *      Create MR → ONE draft advance MR opens on the MR page in edit mode with the line; its quantity hint (Free ·
  *      Coming · Projected, without the MR itself); the item is no longer low (the MR's quantity is "requested")
  *   2. the same item twice on the MR page and on the new-MR form: the later line says where the item already is,
@@ -20,14 +20,14 @@ const shot = async (page, name) => {
 };
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 
-test("Low stock: a reorder level → listed with the badge → tick → Create MR → the MR page shows the line and its hint", async ({ page, api, seed }) => {
+test("Buying List: a reorder level → listed with the badge → tick → Create MR → the MR page shows the line and its hint", async ({ page, api, seed }) => {
   await seed.seedStock({ itemName: "Reorder tape", quantity: 5, rate: 10, unit: "Pcs", batchNumber: "RT1" });
 
   await test.step("All reorder levels: add one for the tape (20 Pcs, buy 50, 4 days)", async () => {
     await page.goto("/admin/inventory/low-stock");
     // The first view is chosen when nothing is
-    await expect(page.getByRole("button", { name: /^Below level/ })).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByText("No reorder levels yet. Add them under All reorder levels.")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^To buy/ })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("Nothing to buy: no item is short for a job, and no reorder levels yet (add them under All reorder levels).")).toBeVisible();
     await page.getByRole("button", { name: /^All reorder levels/ }).click();
     await expect(page).toHaveURL(/view=all/);
     await button(page, "Add reorder level").click();
@@ -55,8 +55,8 @@ test("Low stock: a reorder level → listed with the badge → tick → Create M
     await dialog.getByRole("button", { name: "Cancel" }).click();
   });
 
-  await test.step("Below level: the tape with its figures, the suggested 50 and the sidebar badge 1", async () => {
-    await page.getByRole("button", { name: "Below level (1)" }).click();
+  await test.step("To buy: the tape with its figures, the suggested 50 and the sidebar badge 1", async () => {
+    await page.getByRole("button", { name: "To buy (1)" }).click();
     const row = page.getByTestId("low-stock-row").filter({ hasText: "Reorder tape" });
     await expect(row.getByTestId("projected-value")).toHaveText("5");
     await expect(row.getByRole("spinbutton", { name: "Quantity Reorder tape" })).toHaveValue("50");
@@ -97,12 +97,12 @@ test("Low stock: a reorder level → listed with the badge → tick → Create M
     await button(page, "Cancel").click();
   });
 
-  await test.step("Back on Low stock: the draft MR's 50 is requested, so the tape is no longer low and the badge is gone", async () => {
+  await test.step("Back on the Buying List: the draft MR's 50 is requested, so the tape is no longer low and the badge is gone", async () => {
     await page.goto("/admin/inventory/low-stock");
-    await expect(page.getByRole("button", { name: "Below level (0)" })).toBeVisible();
-    await expect(page.getByText("No item is at or below its reorder level.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "To buy (0)" })).toBeVisible();
+    await expect(page.getByText("Nothing to buy: no item is short for a job or at or below its reorder level.")).toBeVisible();
     await expect(page.getByTestId("nav-badge-lowStock")).toHaveCount(0);
-    await page.getByRole("button", { name: "Below level (0)" }).click(); // the chosen one again: all reorder levels
+    await page.getByRole("button", { name: "To buy (0)" }).click(); // the chosen one again: all reorder levels
     const rule = page.getByTestId("reorder-rule-row").filter({ hasText: "Reorder tape" });
     await expect(rule).toContainText("Enough");
     await expect(rule.getByTestId("projected-value")).toHaveText("55");

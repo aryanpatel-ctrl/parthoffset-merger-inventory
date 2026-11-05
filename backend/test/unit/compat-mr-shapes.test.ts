@@ -27,7 +27,7 @@ const mrOf = (over: Partial<PlatformMr> = {}, lines: PlatformMrLine[] = [line()]
 } as PlatformMr);
 
 const personOf = (id: string | null | undefined) => (id ? { _id: L(id), id: L(id), name: id === U(7) ? 'Asha Approver' : 'Ravi Requester' } : null);
-const figures = (over: Record<string, number> = {}) => ({ stillToIssue: 100, reserved: 30, free: 0, available: 30, short: 70, inRfq: 0, onOrder: 0, received: 0, coming: 0, comingOn: [], toRfq: 70, ...over });
+const figures = (over: Record<string, number> = {}) => ({ stillToIssue: 100, reserved: 30, free: 0, available: 30, short: 70, inRfq: 0, onOrder: 0, received: 0, coming: 0, comingOn: [], onBuyingList: 0, toRfq: 70, ...over });
 
 describe('types and bodies', () => {
   test('platform MR types ↔ the current origin / mrType / isReorder', () => {

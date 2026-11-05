@@ -1,4 +1,4 @@
-import type { BuyLot } from '../../../modules/masters/domain/item-types';
+import { packSizeOf } from '../../../modules/masters/domain/item-types';
 import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
@@ -155,18 +155,17 @@ export class CompatMrController {
     return out;
   }
 
-  /** How its items are bought: pack, a floor item's Reorder Quantity */
-  private async lotsOf(ctx: Ctx, mr: PlatformMr) {
-    const out = new Map<string, BuyLot>();
-    for (const itemId of new Set(mr.lines.map((l) => l.itemId))) out.set(itemId, await this.mrs.lotOf(ctx, mr.companyId, itemId));
-    return out;
+  /** The packs its inks are bought in */
+  private async packsOf(ctx: Ctx, mr: PlatformMr) {
+    const rows = mr.lines.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType, attributes: items.attributes }).from(items).where(inArray(items.id, mr.lines.map((l) => l.itemId))) : [];
+    return new Map(rows.flatMap((r) => { const pack = packSizeOf(r); return pack ? [[r.id, pack] as const] : []; }));
   }
 
   private async planOf(ctx: Ctx, mr: PlatformMr) {
     const figures = await this.figuresOf(ctx, mr.id);
     const projected = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mr.id });
     const rfqs = (await this.buyingDocsOf(ctx, mr.id, 'rfq')).filter((r) => ['draft', 'sent', 'sent_for_review'].includes(r.status));
-    return oldRfqPlan(mr, { lots: await this.lotsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
+    return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
   }
 
   /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are) */

@@ -5,11 +5,15 @@
  */
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { MrService } from '../src/modules/stock/mr.service';
+import { ProcurementHooks } from '../src/modules/stock/procurement-hooks';
+import { ProjectedStockService } from '../src/modules/stock/projected-stock.service';
+import { ReorderService } from '../src/modules/stock/reorder.service';
+import { ReservationService } from '../src/modules/stock/reservation.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
@@ -98,21 +102,91 @@ describe('what a job MR line asks to buy', () => {
     await expect(s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: job.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita')).rejects.toThrow(/nothing left to ask/);
   });
 
-  test("a floor item is asked in its lot, its Reorder Quantity; the rest of that buy covers the next job's line", async () => {
-    await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.ink, { stockSection: 'floor' }));
-    await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
-    const a = await jobMr(5);
-    const made = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: a.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
-    expect(made.lines[0].quantity).toBe(20);
-    expect(await figures(a.id)).toMatchObject({ inRfq: 20, toRfq: 0 });
-    expect(await figures((await jobMr(5)).id)).toMatchObject({ coming: 5, toRfq: 0 });
-  });
-
   test('a Store Inventory item stays at the exact shortage, whatever its Reorder Quantity', async () => {
     await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.ink, { stockSection: 'store' }));
     await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
     const a = await jobMr(5);
     const made = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: a.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
     expect(made.lines[0].quantity).toBe(5);
+  });
+});
+
+describe('floor material: the factory owns the purchase, the job only states its need', () => {
+  const floor = () => s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.ink, { stockSection: 'floor' }));
+  const list = async () => (await s.inT((ctx) => app.get(ReorderService).low(ctx, 'all', {}))).rows.filter((r) => r.itemId === s.t.ink);
+  const raise = (lines: { itemId?: string; ruleId?: string; quantity?: number }[]) => s.inT(async (ctx) => app.get(ReorderService).createMr(ctx, await s.who('ravi'), { plantId: s.t.ahd, lines }), 'ravi');
+
+  test('a job line never goes to RFQ: it says what is on the Buying List; ten jobs are one row there', async () => {
+    await floor();
+    const a = await jobMr(5); const b = await jobMr(3);
+    expect(await figures(a.id)).toMatchObject({ short: 5, toRfq: 0, onBuyingList: 5 });
+    expect(await figures(b.id)).toMatchObject({ short: 3, toRfq: 0, onBuyingList: 3 });
+    await expect(s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: a.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita')).rejects.toThrow(/has not been sent for RFQ|nothing left/);
+    const rows = await list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ fromJobs: true, suggestedQty: 8, isLow: true });
+  });
+
+  test('the Buying List makes one Advance MR; the row goes, the job lines say what covers them, nothing is asked twice', async () => {
+    await floor();
+    const a = await jobMr(5);
+    const mr = await raise([{ itemId: s.t.ink }]);
+    expect(mr).toMatchObject({ mrType: 'advance', status: 'draft' });
+    expect(mr.lines[0]).toMatchObject({ itemId: s.t.ink, quantity: 5 });
+    expect(await list()).toEqual([]);
+    await expect(raise([{ itemId: s.t.ink }])).rejects.toThrow(/no longer short/);
+    await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+    await review(mr.id);
+    await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), mr.id), 'meena');
+    const rfq = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: mr.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
+    const f = await figures(a.id);
+    expect(f).toMatchObject({ coming: 5, onBuyingList: 0, toRfq: 0 });
+    expect(f.comingOn).toEqual([rfq.number]);
+  });
+
+  test('with a Reorder Quantity the row asks that lot, and an item with a rule shows once', async () => {
+    await floor();
+    await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
+    await jobMr(5);
+    const rows = await list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].suggestedQty).toBeGreaterThanOrEqual(20);
+  });
+
+  test('a job cancelled in the middle touches nothing: its MR goes, the Advance MR and its RFQ stay for the others', async () => {
+    await floor();
+    const a = await jobMr(5); const b = await jobMr(5);
+    const rfq = await advanceOnRfq(50);
+    await s.inT((ctx) => mrs().cancel(ctx, a.id, 'job cancelled by the client'), 'ravi');
+    expect((await s.inT((ctx) => rfqs().get(ctx, rfq.id))).status).toBe('draft');
+    expect(await figures(b.id)).toMatchObject({ coming: 5, onBuyingList: 0 });
+  });
+
+  test('stock in hand on the floor item: held, nothing on the list', async () => {
+    await floor();
+    await stock(10);
+    const a = await jobMr(5);
+    expect(await figures(a.id)).toMatchObject({ reserved: 5, onBuyingList: 0 });
+    expect(await list()).toEqual([]);
+  });
+});
+
+describe('store material: the job owns what it bought', () => {
+  test('an advance purchase coming is not counted twice in the projected stock: on its RFQ, not also as the job line\'s shortage', async () => {
+    await advanceOnRfq(10);
+    await jobMr(4);
+    const p = (await s.inT((ctx) => app.get(ProjectedStockService).projectedFor(ctx, s.t.companyId, [s.t.ink]))).get(s.t.ink);
+    expect(p).toMatchObject({ inRfq: 10, requested: 0, wanted: 4, projected: 6 });
+  });
+
+  test('goods received on a job line go to that line first, before an earlier-dated job in the queue', async () => {
+    await stock(100);
+    const first = await jobMr(100); const second = await jobMr(100);
+    const hooks = app.get(ProcurementHooks);
+    const spy = vi.spyOn(hooks, 'received').mockImplementation(async (_ctx, ids) => new Map(ids.filter((id) => id === second.lines[0].id).map((id) => [id, 100])));
+    try {
+      const a = await s.inT((ctx) => app.get(ReservationService).allocation(ctx, s.t.ink, s.t.ahd));
+      expect([a.reserved.get(second.lines[0].id), a.reserved.get(first.lines[0].id)]).toEqual([100, 0]);
+    } finally { spy.mockRestore(); }
   });
 });

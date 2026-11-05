@@ -215,6 +215,8 @@ export const oldProjection = (p: PlatformProjection, openReorderMrs: { docId: st
 export interface PlatformRule {
   id: string; companyId: string; itemId: string; itemCode: string; itemName: string; itemType: string; uom: string; reorderLevel: number; reorderQty: number; leadTimeDays: number;
   projected: PlatformProjection; isLow: boolean; severity: string | null; suggestedQty: number; openReorderMrs: { docId: string; number: string }[]; createdAt?: Date; updatedAt?: Date;
+  /** On the Buying List for jobs' shortage, with no reorder level of its own */
+  fromJobs?: boolean;
 }
 
 /** A reorder level as the current app's ItemReorderRule row with its projected stock (reorder.service decorate) */
@@ -222,7 +224,7 @@ export const oldReorderRule = (r: PlatformRule) => ({
   _id: L(r.id), id: L(r.id), itemType: r.itemType, item: L(r.itemId), itemModel: itemModelOf(r.itemType), itemName: r.itemName, itemCode: r.itemCode, unit: r.uom,
   reorderLevel: r.reorderLevel, reorderQty: r.reorderQty, leadTimeDays: r.leadTimeDays, status: 'active',
   projected: { itemType: r.itemType, item: L(r.itemId), itemName: r.itemName, unit: r.uom, ...oldProjection(r.projected, r.openReorderMrs) },
-  isLow: r.isLow, severity: r.severity, suggestedQty: r.suggestedQty, openReorderMrs: r.openReorderMrs.map((m) => ({ _id: L(m.docId), number: m.number })),
+  isLow: r.isLow, severity: r.severity, suggestedQty: r.suggestedQty, fromJobs: !!r.fromJobs, openReorderMrs: r.openReorderMrs.map((m) => ({ _id: L(m.docId), number: m.number })),
   createdAt: iso(r.createdAt ?? null), updatedAt: iso(r.updatedAt ?? null),
 });
 

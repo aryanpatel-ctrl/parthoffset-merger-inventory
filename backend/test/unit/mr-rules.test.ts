@@ -22,6 +22,10 @@ describe('allocation', () => {
     expect(a.free).toBe(0);
     expect(allocate(100, [{ lineId: 'a', quantity: 30 }]).free).toBe(70);
     expect(allocate(-5, [{ lineId: 'a', quantity: 30 }]).reserved.get('a')).toBe(0);
+    // What a line bought and received comes to it first, whatever its place in the queue
+    const own = allocate(100, [{ lineId: 'a', quantity: 100 }, { lineId: 'b', quantity: 80, own: 80 }]);
+    expect(own.reserved.get('b')).toBe(80);
+    expect(own.reserved.get('a')).toBe(20);
   });
 });
 
@@ -38,7 +42,7 @@ describe('outcome and figures', () => {
     expect(stillToIssue(base)).toBe(350);
     expect(stillToIssue({ ...base, decision: 'pending', approvedQty: null })).toBe(550);
     expect(stillToIssue({ ...base, decision: 'rejected' })).toBe(0);
-    expect(lineFigures(base, 'job', { reserved: 200, free: 50, inRfq: 40, onOrder: 10 })).toEqual({ stillToIssue: 350, reserved: 200, free: 50, available: 250, short: 100, inRfq: 40, onOrder: 10, received: 0, coming: 0, comingOn: [], toRfq: 50 });
+    expect(lineFigures(base, 'job', { reserved: 200, free: 50, inRfq: 40, onOrder: 10 })).toEqual({ stillToIssue: 350, reserved: 200, free: 50, available: 250, short: 100, inRfq: 40, onOrder: 10, received: 0, coming: 0, comingOn: [], onBuyingList: 0, toRfq: 50 });
     // An advance MR shows the free stock (for information) but buys its full quantity
     expect(lineFigures(base, 'advance', { reserved: 0, free: 50, inRfq: 0, onOrder: 0 })).toMatchObject({ available: 50, toRfq: 350 });
     // What was received for an advance or re-order line is free stock now: not bought again; a job line's is in its reservation

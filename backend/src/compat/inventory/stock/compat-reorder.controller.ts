@@ -143,11 +143,12 @@ export class CompatReorderController {
   /** { lines: [{ ruleId, quantity }] } → ONE draft advance-purchase MR at the default plant */
   @Post('create-mr')
   @RequirePermission('materialRequisition_create')
-  async createMr(@Auth() who: Principal, @Body() body: { lines?: { ruleId?: unknown; quantity?: unknown }[] }) {
+  async createMr(@Auth() who: Principal, @Body() body: { lines?: { ruleId?: unknown; itemId?: unknown; quantity?: unknown }[] }) {
     const mr = await run(this.db, who, async (ctx) => {
       const { plantId } = await defaultOrg(ctx);
       const lines = [];
       for (const l of Array.isArray(body?.lines) ? body.lines : []) {
+        if (l?.itemId) { lines.push({ itemId: await platformId(ctx.tx, items, refId(l.itemId) ?? '', 'An item was removed in the meantime. Reload the page.'), quantity: l?.quantity === undefined ? undefined : Number(l.quantity) }); continue; }
         lines.push({ ruleId: await platformId(ctx.tx, itemReorderRules, refId(l?.ruleId) ?? '', 'A reorder level was deleted in the meantime. Reload the page.'), quantity: l?.quantity === undefined || l?.quantity === null ? undefined : Number(l.quantity) });
       }
       // The current app raises a low-stock MR for its Store department ('store'): the Department of that name, if any
