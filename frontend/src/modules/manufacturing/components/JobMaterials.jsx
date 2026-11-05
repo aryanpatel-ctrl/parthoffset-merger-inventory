@@ -1,0 +1,47 @@
+import { useEffect, useState } from "react";
+import { Box, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import apiClient from "../../../api/client";
+import { formatNumber } from "../../../shared/doc/format.js";
+
+const figure = (n, uom) => `${formatNumber(n)} ${uom}`;
+
+/**
+ * What a job needs from the store, live (owner 2026-11-05): needed, issued, held for it, free in the store, and what is
+ * short. Paper, inks and whatever a material rule names; nothing here is worked out on the screen.
+ */
+export default function JobMaterials({ jobCardId }) {
+  const [materials, setMaterials] = useState(null);
+
+  useEffect(() => {
+    if (!jobCardId) return undefined;
+    let live = true;
+    apiClient.get(`/job-card-generate/${jobCardId}/full-details`)
+      .then((res) => { if (live) setMaterials(res?.data?.materials?.materials ?? []); })
+      .catch(() => { if (live) setMaterials([]); });
+    return () => { live = false; };
+  }, [jobCardId]);
+
+  if (!materials?.length) return null;
+  return (
+    <Box w="100%" border="1px solid #CBD5E0" borderRadius="md" p={3} my={4} overflowX="auto" data-testid="job-materials">
+      <Text fontSize="sm" fontWeight="600" mb={1}>Material for this job</Text>
+      <Table size="sm">
+        <Thead>
+          <Tr><Th>Item</Th><Th isNumeric>Needed</Th><Th isNumeric>Issued</Th><Th isNumeric>Held For This Job</Th><Th isNumeric>Free In Store</Th><Th isNumeric>Short</Th></Tr>
+        </Thead>
+        <Tbody>
+          {materials.map((m) => (
+            <Tr key={m.itemId} data-testid="job-material">
+              <Td>{m.itemName}<Text as="span" fontSize="xs" color="fg.subtle"> · {m.itemCode}</Text></Td>
+              <Td isNumeric>{figure(m.needed, m.uom)}</Td>
+              <Td isNumeric>{figure(m.issued, m.uom)}</Td>
+              <Td isNumeric>{figure(m.reserved, m.uom)}</Td>
+              <Td isNumeric>{figure(m.free, m.uom)}</Td>
+              <Td isNumeric color={m.short > 0 ? "indicator.red.fg" : undefined} fontWeight={m.short > 0 ? "semibold" : undefined}>{m.short > 0 ? figure(m.short, m.uom) : "-"}</Td>
+            </Tr>
+          ))}
+        </Tbody>
+      </Table>
+    </Box>
+  );
+}

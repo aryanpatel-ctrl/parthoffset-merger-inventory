@@ -507,3 +507,13 @@ test("whoever may raise an MR raises a Job Card's, from the list: not the Super 
   await expect(page).toHaveURL(/material-requisition/, { timeout: 30000 });
 });
 
+test("what a job needs from the store shows on its Manufacturing page and its Job Card: needed, held, short", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(jobTab(job.id));
+  const table = page.getByTestId("job-materials");
+  await expect(table).toContainText("Material for this job", { timeout: 30000 });
+  await expect(table.getByTestId("job-material").first()).toContainText("Sheets");
+  await page.goto(`/admin/job-card-generate/update/${job.id}`);
+  await expect(page.getByTestId("job-materials").getByTestId("job-material").first()).toContainText("Sheets", { timeout: 30000 });
+});
+

@@ -60,6 +60,7 @@ import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import JobCardInk from "./JobCardInk";
+import JobMaterials from "../../manufacturing/components/JobMaterials";
 import JobCardFloorLine from "./JobCardFloorLine";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
@@ -4044,6 +4045,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
           )}
           <JobCardFloorLine jobCardId={id} />
           <JobCardInk jobCardId={id} />
+          <JobMaterials jobCardId={id} />
           {/* Printing Front/Back */}
           <SectionLayout>
             <SimpleGrid spacing={0} w="100%">

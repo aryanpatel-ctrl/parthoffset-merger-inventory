@@ -13,6 +13,7 @@ import { DocPage, FieldGrid, FieldSection, StatusIndicator } from "../../../shar
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { getTodayForInput } from "../../../utils/dateHelpers";
 import ReasonDialog from "../../inventory/components/ReasonDialog";
+import JobMaterials from "../components/JobMaterials";
 import JobPlanHistory from "../components/JobPlanHistory";
 import JobPrintSheet from "../components/JobPrintSheet";
 import JobReadyCheck from "../components/JobReadyCheck";
@@ -229,6 +230,7 @@ export default function JobFloorDoc() {
               [{ name: "press", label: "Press on the Job Sheet", value: job.press }, { name: "plant", label: "Plant", value: job.plant }],
             ]} />
           </FieldSection>
+          <JobMaterials jobCardId={id} />
           <FieldSection label="What it makes">
             <Box overflowX="auto">
               <Table size="sm" data-testid="job-rows">
