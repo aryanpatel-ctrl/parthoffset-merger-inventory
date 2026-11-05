@@ -1,5 +1,4 @@
 import { machineService, departmentService, userService } from "../../../../api/services";
-import apiClient from "../../../../api/client";
 import { useState, useEffect } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
@@ -14,7 +13,7 @@ import {
   FormErrorMessage,
   SimpleGrid,
 } from "@chakra-ui/react";
-import { CustomFormLabel, CustomInput, CustomSelect, CustomMultiSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
+import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useFormState } from "../../../../hooks/useFormState";
@@ -41,8 +40,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
   ]);
   const [departments, setDepartments] = useState([]);
   const [users, setUsers] = useState([]);
-  const [stepOptions, setStepOptions] = useState([]);
-  const [jobWorkers, setJobWorkers] = useState([]);
 
   // Check machine types for conditional fields
   const machineTypeValue = machine.machineType?.toLowerCase();
@@ -51,9 +48,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
   const isPrintingOrCoating = isPrintingMachine || isCoatingMachine;
   const isPastingMachine = ["pasting machine", "pesting machine"].includes(machineTypeValue);
   const isPlateMakingMachine = machineTypeValue === "plate making machine";
-  // A place with no machine of ours (owner 2026-11-05): only what it does matters
-  const isJobWorker = machineTypeValue === "job worker";
-  const isPlainPlace = isJobWorker || machineTypeValue === "work area";
   const hidePlateTypeAndGripper = [
     "plate making machine",
     "die cutting machine",
@@ -96,17 +90,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
     fetchUsers();
   }, []);
 
-  useEffect(() => {
-    apiClient.get("/machine-steps").then((res) => {
-      const rows = res?.data?.data || res?.data || [];
-      setStepOptions(Array.isArray(rows) ? rows.map((s) => ({ value: s.code, label: s.label })) : []);
-    }).catch((error) => console.error("Error fetching steps:", error));
-    apiClient.get("/vendor/dropdown?role=job_work").then((res) => {
-      const rows = res?.data?.data || res?.data || [];
-      setJobWorkers(Array.isArray(rows) ? rows : []);
-    }).catch((error) => console.error("Error fetching job workers:", error));
-  }, []);
-
   // Use centralized form data loading hook
   useFormData({
     id,
@@ -121,9 +104,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
           "Die Cutting Machine", 
           "Lamination Machine", 
           "Pesting Machine", 
-          "Coating Machine",
-          "Work Area",
-          "Job Worker"
+          "Coating Machine"
         ];
         
         // Handle common typos and legacy values
@@ -219,39 +200,35 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       machineIdentifier: [maxLength(100)],
       machineName: id ? [maxLength(100)] : [required("Machine Name is required."), minLength(2), maxLength(100)],
       machineType: [required("Machine Type is required.")],
-      operationKinds: isPlainPlace ? [custom((value) => (value?.length ? null : "Say which steps it does."))] : [],
-      jobWorkerId: isJobWorker ? [required("Job Worker is required.")] : [],
-      capacityHoursPerDay: isJobWorker ? [] : [required("Hours A Day is required."), custom((value) => (Number(value) > 0 && Number(value) <= 24 ? null : "More than 0 and at most 24 hours"))],
-      ...(isPlainPlace ? {} : {
-        underDepartment: [required("Department List is required."), noEmojis],
-        machineSpeed: [required("Machine Speed is required."), maxLength(25)],
-        // User List and Assistant Operator are dropdowns for all machine types
-        userList: [required("User List is required."), noEmojis, maxLength(100)],
-        assistantOperator: [required("Assistant Operator is required."), noEmojis, maxLength(100)],
-        // For Printing and Coating machines: plate size fields are required
-        ...(isPrintingOrCoating ? {
-          plateSizeLength: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Length")],
-          plateSizeWidth: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Width")],
-        } : {}),
-        // Gripper - not required for Plate making, die cutting, lamination, pasting machines
-        ...(!hidePlateTypeAndGripper ? {
-          gripper: [required("Gripper is required."), numericWithFormat(5, "Gripper")],
-        } : {}),
-        makeReadyTime: [required("Make Ready Time is required."), numericWithFormat(5, "Make Ready Time")],
-        jobChangeOverTime: [required("Job Change Over Time is required."), numericWithFormat(5, "Job Change Over Time")],
-        costPerHour: [required("Cost Per Hour is required."), maxLength(10)],
-        maximumSheetSizeLength: isPastingMachine 
-          ? [numericWithFormat(5, "Maximum Box Size", false)]
-          : [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
-        ...(isPastingMachine ? {} : {
-          maximumSheetSizeWidth: [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Width`)]
-        }),
-        minimumSheetSizeLength: isPastingMachine
-          ? [numericWithFormat(5, "Minimum Box Size", false)]
-          : [required(`Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
-        ...(isPastingMachine ? {} : {
-          minimumSheetSizeWidth: [required(`Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size Width`)]
-        }),
+      underDepartment: [required("Department List is required."), noEmojis],
+      machineSpeed: [required("Machine Speed is required."), maxLength(25)],
+      // User List and Assistant Operator are dropdowns for all machine types
+      userList: [required("User List is required."), noEmojis, maxLength(100)],
+      assistantOperator: [required("Assistant Operator is required."), noEmojis, maxLength(100)],
+      // For Printing and Coating machines: plate size fields are required
+      ...(isPrintingOrCoating ? {
+        plateSizeLength: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Length")],
+        plateSizeWidth: [required("Plate Size is required."), numericWithFormat(5, "Plate Size Width")],
+      } : {}),
+      // Gripper - not required for Plate making, die cutting, lamination, pasting machines
+      ...(!hidePlateTypeAndGripper ? {
+        gripper: [required("Gripper is required."), numericWithFormat(5, "Gripper")],
+      } : {}),
+      makeReadyTime: [required("Make Ready Time is required."), numericWithFormat(5, "Make Ready Time")],
+      jobChangeOverTime: [required("Job Change Over Time is required."), numericWithFormat(5, "Job Change Over Time")],
+      costPerHour: [required("Cost Per Hour is required."), maxLength(10)],
+      capacityHoursPerDay: [required("Hours A Day is required."), custom((value) => (Number(value) > 0 && Number(value) <= 24 ? null : "More than 0 and at most 24 hours"))],
+      maximumSheetSizeLength: isPastingMachine 
+        ? [numericWithFormat(5, "Maximum Box Size", false)]
+        : [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
+      ...(isPastingMachine ? {} : {
+        maximumSheetSizeWidth: [required(`Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Maximum ${isPlateMakingMachine ? "Plate" : "Box"} Size Width`)]
+      }),
+      minimumSheetSizeLength: isPastingMachine
+        ? [numericWithFormat(5, "Minimum Box Size", false)]
+        : [required(`Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size Length`)],
+      ...(isPastingMachine ? {} : {
+        minimumSheetSizeWidth: [required(`Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size is required.`), numericWithFormat(5, `Minimum ${isPlateMakingMachine ? "Plate" : "Box"} Size Width`)]
       }),
       status: [required("Status is required.")],
     },
@@ -321,7 +298,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       machineIdentifier: data.machineIdentifier || undefined,
       status: Number(data.status),
       costPerHour: String(data.costPerHour || ""),
-      jobWorkerId: isJobWorker ? data.jobWorkerId : "",
     }),
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
@@ -385,47 +361,12 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <option value="Lamination Machine">Lamination Machine</option>
                 <option value="Pesting Machine">Pesting Machine</option>
                 <option value="Coating Machine">Coating Machine</option>
-                <option value="Work Area">Work Area (no machine)</option>
-                <option value="Job Worker">Job Worker (outside)</option>
               </CustomSelect>
               {mergedErrors.machineType && (
                 <FormErrorMessage>{mergedErrors.machineType}</FormErrorMessage>
               )}
             </FormControl>
-            <FormControl isRequired={isPlainPlace} isInvalid={mergedErrors.operationKinds}>
-              <CustomFormLabel>Steps It Does</CustomFormLabel>
-              <CustomMultiSelect
-                placeholder="Select Steps"
-                value={machine.operationKinds || []}
-                options={stepOptions}
-                isReadOnly={isReadOnly}
-                hideSelectAll
-                onChange={(e) => setMachine((prev) => ({ ...prev, operationKinds: Array.isArray(e) ? e.filter(Boolean) : [] }))}
-              />
-              {mergedErrors.operationKinds && (
-                <FormErrorMessage>{mergedErrors.operationKinds}</FormErrorMessage>
-              )}
-            </FormControl>
-            {isJobWorker && (
-              <FormControl isRequired isInvalid={mergedErrors.jobWorkerId}>
-                <CustomFormLabel>Job Worker</CustomFormLabel>
-                <CustomSelect
-                  placeholder="Select Job Worker"
-                  value={machine.jobWorkerId || ""}
-                  isReadOnly={isReadOnly}
-                  onChange={(e) => setMachine((prev) => ({ ...prev, jobWorkerId: e.target.value }))}
-                >
-                  {jobWorkers.map((v) => (
-                    <option key={v._id} value={v._id}>{v.vendorName}</option>
-                  ))}
-                </CustomSelect>
-                {mergedErrors.jobWorkerId && (
-                  <FormErrorMessage>{mergedErrors.jobWorkerId}</FormErrorMessage>
-                )}
-              </FormControl>
-            )}
 
-            {!isPlainPlace && (<>
             {/* Plate Size (Length × Width) - For Printing and Coating machines */}
             {isPrintingOrCoating && (
               <FormControl isRequired isInvalid={mergedErrors.plateSizeLength || mergedErrors.plateSizeWidth}>
@@ -685,8 +626,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <FormErrorMessage>{mergedErrors.costPerHour}</FormErrorMessage>
               )}
             </FormControl>
-            </>)}
-            <FormControl isRequired={!isJobWorker} isInvalid={mergedErrors.capacityHoursPerDay}>
+            <FormControl isRequired isInvalid={mergedErrors.capacityHoursPerDay}>
               <CustomFormLabel>Hours A Day</CustomFormLabel>
               <CustomInput
                 placeholder="Enter Hours It Runs A Day"
@@ -707,7 +647,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <FormErrorMessage>{mergedErrors.capacityHoursPerDay}</FormErrorMessage>
               )}
             </FormControl>
-            {isPlainPlace ? null : isPastingMachine ? (
+            {isPastingMachine ? (
               <>
                 {/* Maximum Box Size (Single Input) */}
                 <FormControl isInvalid={mergedErrors.maximumSheetSizeLength}>

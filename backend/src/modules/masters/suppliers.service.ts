@@ -8,7 +8,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { Ctx } from '../../db/db.service';
-import { machines, suppliers } from '../../db/schema';
+import { suppliers } from '../../db/schema';
 import { itemTypeOf, purchasedItemTypeOf } from './domain/item-types';
 import { rolesOf, SupplierRole } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
@@ -134,14 +134,19 @@ export class SuppliersService {
     if (input.code && input.code.trim().toUpperCase() !== before.code) throw new DomainError('A supplier\'s code can\'t change', 422);
     const v = this.values({ ...before, ...input });
     await this.assertGstinFree(ctx, v.gstin, id);
-    if (before.roles.includes('job_work') && !v.roles.includes('job_work')) {
-      const [place] = await ctx.tx.select({ name: machines.name }).from(machines).where(and(eq(machines.supplierId, id), eq(machines.status, 1))).limit(1);
-      if (place) throw new DomainError(`${before.name} runs ${place.name}: take that off the Machine master first`, 409);
-    }
     const changes = diff(before as unknown as Record<string, unknown>, v as unknown as Record<string, unknown>, [...FIELDS]);
     if (!changes.length) return before;
     await ctx.tx.update(suppliers).set({ ...v, updatedAt: new Date() }).where(eq(suppliers.id, id));
     await this.audit.record(ctx, { docType: 'SUPPLIER', docId: id, action: 'update', changes });
+    return this.get(ctx, id);
+  }
+
+  /** One role more, nothing else of the supplier read or checked (an old record may not pass today's form) */
+  async addRole(ctx: Ctx, id: string, role: SupplierRole) {
+    const before = await this.get(ctx, id);
+    if (before.roles.includes(role)) return before;
+    await ctx.tx.update(suppliers).set({ roles: [...before.roles, role], updatedAt: new Date() }).where(eq(suppliers.id, id));
+    await this.audit.record(ctx, { docType: 'SUPPLIER', docId: id, action: 'update', changes: [{ field: 'roles', from: before.roles, to: [...before.roles, role] }] });
     return this.get(ctx, id);
   }
 

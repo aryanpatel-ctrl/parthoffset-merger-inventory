@@ -91,6 +91,7 @@ export const ROUTES = [
   ...crud("vendor", P.Vendor, P.VendorUpdateForm, "vendor"),
   ...crud("client", P.Client, P.ClientUpdateForm, "client"),
   ...crud("machine", P.Machine, P.MachineUpdateForm, "machine"),
+  { path: "/process-master", component: P.ProcessMaster, permission: "machine_read", title: "Process Master" },
 
   { path: "/order-received", component: P.OrderReceived, permission: ["orderreceivedreport_read", "orderReceived_read"] },
   { path: "/order-received/create", component: P.OrderReceivedForm, permission: ["orderreceivedreport_read", "orderReceived_read", "orderreceivedreport_create", "orderReceived_create"] },

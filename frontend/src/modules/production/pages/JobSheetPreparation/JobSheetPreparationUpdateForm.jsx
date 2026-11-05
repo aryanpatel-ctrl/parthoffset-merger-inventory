@@ -550,7 +550,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
 
   // The machines that print: the job's press is chosen here
   useEffect(() => {
-    apiClient.get("/machine?status=1&limit=200").then((res) => {
+    apiClient.get("/machine?status=1&limit=200&withOutside=1").then((res) => {
       const rows = res?.data?.data ?? res?.data ?? [];
       setPresses(rows.filter((m) => (m.operationKinds || []).includes("printing")).map((m) => m.machineName).filter(Boolean));
     }).catch(() => setPresses([]));

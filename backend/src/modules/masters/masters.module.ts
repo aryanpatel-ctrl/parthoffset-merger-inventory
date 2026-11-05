@@ -11,6 +11,7 @@ import { ITEM_TYPES, ItemType } from './domain/item-types';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
 import { ItemsService } from './items.service';
 import { MachinesService } from './machines.service';
+import { ProcessMasterService } from './process-master.service';
 import { MasterCodesService } from './master-codes.service';
 import { ManufacturingBaselineService } from './manufacturing-baseline.service';
 import { AddressUsageHooks } from './address-usage-hooks';
@@ -43,8 +44,8 @@ const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, Reas
  */
 @Module({
   controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController, RoutingsController, FloorMastersController],
-  providers: [MasterCodesService, ItemUsageHooks, AddressUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
-  exports: [ItemUsageHooks, AddressUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
+  providers: [ProcessMasterService, MasterCodesService, ItemUsageHooks, AddressUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
+  exports: [ProcessMasterService, ItemUsageHooks, AddressUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
 })
 export class MastersModule implements OnModuleInit {
   constructor(

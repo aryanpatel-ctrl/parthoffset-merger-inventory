@@ -7,7 +7,7 @@ import { Ctx } from '../../db/db.service';
 import { machines, operationStandards, plants, reasons, routings, shifts } from '../../db/schema';
 import { idOf } from '../../common/fields';
 import { OPERATION_KIND_LIST, OPERATION_KINDS } from './domain/operations';
-import { BASELINE_REASONS, BASELINE_SHIFTS, BASELINE_WORK_AREAS, ESTIMATED_STANDARDS, standardRoutingSteps } from './domain/standard-values';
+import { BASELINE_REASONS, BASELINE_SHIFTS, BASELINE_WORK_AREAS, ESTIMATED_STANDARDS, standardRoutingSteps, WORK_AREA_TYPE } from './domain/standard-values';
 import { MachinesService } from './machines.service';
 import { OperationStandardsService } from './operation-standards.service';
 import { ReasonsService } from './reasons.service';
@@ -114,7 +114,7 @@ export class ManufacturingBaselineService {
         report.kept.push(area.name);
         continue;
       }
-      await this.machinesSvc.create(ctx, { name: area.name, machineType: 'Work Area', operationKinds: missing, plantId });
+      await this.machinesSvc.create(ctx, { name: area.name, machineType: WORK_AREA_TYPE, operationKinds: missing, plantId });
       report.added.push(area.name);
     }
   }

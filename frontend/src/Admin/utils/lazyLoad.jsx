@@ -229,3 +229,4 @@ export const PurchaseReturnDoc = lazyPage(() => import("../../modules/inventory/
 export const DebitNote = lazyPage(() => import("../../modules/inventory/pages/DebitNote"));
 export const DebitNoteDoc = lazyPage(() => import("../../modules/inventory/pages/DebitNoteDoc"));
 export const StockReconcile = lazyPage(() => import("../../modules/inventory/pages/StockReconcile"));
+export const ProcessMaster = lazyPage(() => import("../../modules/master/pages/ProcessMaster/ProcessMaster"));

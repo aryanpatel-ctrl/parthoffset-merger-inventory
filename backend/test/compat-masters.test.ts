@@ -336,33 +336,55 @@ describe('the address forms\' lists from the platform (robustness check 2026-11-
   });
 });
 
-describe('job workers and plain places (owner 2026-11-05)', () => {
-  const vendor = async (vendorName: string, more: Record<string, unknown> = {}) => (await as(admin).post('/vendor', { vendorName, phoneNo: '9876543212', email: 'patelaryan2707+jw@gmail.com', officeAddress: 'Naroda', status: 1, ...more })).body.data;
+describe('the Process Master (owner 2026-11-05)', () => {
+  const vendor = async (vendorName: string) => (await as(admin).post('/vendor', { vendorName, phoneNo: '9876543212', email: 'patelaryan2707+jw@gmail.com', officeAddress: 'Naroda', status: 1 })).body.data;
+  const machine = async (machineName: string, machineType: string) => (await as(admin).post('/machine', { machineName, machineType })).body.data;
+  const processes = async () => (await as(admin).get('/process-master')).body.data;
+  const rowOf = async (code: string) => (await processes()).rows.find((r: { code: string }) => r.code === code);
+  const save = (code: string, body: Record<string, unknown>) => as(admin).put(`/process-master/${code}`, body);
 
-  test('the Vendor form marks a job worker; the Machine master gives it its steps and its place; a place with no machine needs only its steps', async () => {
-    const worker = await vendor('Max Foil Print', { jobWorker: true });
-    expect(worker).toMatchObject({ roles: ['tooling', 'job_work'], jobWorker: true });
-    const plain = await vendor('Plain Tooling');
-    expect(plain).toMatchObject({ roles: ['tooling'], jobWorker: false });
-    expect((await as(admin).get('/vendor/dropdown?role=job_work')).body.data.map((v: { vendorName: string }) => v.vendorName)).toEqual(['Max Foil Print']);
-    expect((await as(admin).get('/machine-steps')).body.data).toContainEqual({ code: 'foil', label: 'Foil stamping' });
+  test('one row per process: outsourced to job workers, inside on machines, by hand with neither; a vendor with a machine\'s name; the Machine master stays real machines', async () => {
+    const press = await machine('Komori 640', 'Printing Machine');
+    const laminator = await machine('Art Effect', 'Lamination Machine');
+    const parth = await vendor('Parth Lamination Works');
+    const nilkanth = await vendor('Nilkanth Lamination');
+    const artEffect = await vendor('Art Effect');
 
-    const place = (await as(admin).post('/machine', { machineName: 'Max Foil Print', machineType: 'Job Worker', operationKinds: ['foil'], jobWorkerId: worker._id })).body.data;
-    expect(place).toMatchObject({ jobWorkerId: worker._id, stepNames: 'Foil stamping', operationKinds: ['foil'] });
-    expect((await as(admin).get(`/machine/${place._id}`)).body.data).toMatchObject({ jobWorkerId: worker._id, machineType: 'Job Worker' });
-    expect((await as(admin).post('/machine', { machineName: 'Not one', machineType: 'Job Worker', operationKinds: ['foil'], jobWorkerId: plain._id })).body.message).toBe('Plain Tooling is not a job worker: give the supplier the job work role first');
+    const start = await processes();
+    expect(start.rows.map((r: { label: string }) => r.label)).toContain('Foil stamping');
+    expect((await rowOf('printing')).machines.map((m: { name: string }) => m.name)).toContain('Komori 640');
+    expect((await rowOf('printing')).normallyAt).toMatchObject({ kind: 'job' });
 
-    // The mark stays while it runs a place
-    expect((await as(admin).put(`/vendor/${worker._id}`, { jobWorker: false })).body.message).toBe('Max Foil Print runs Max Foil Print: take that off the Machine master first');
-    expect((await as(admin).put(`/machine/${place._id}`, { jobWorkerId: '' })).body.data).toMatchObject({ jobWorkerId: '' });
-    expect((await as(admin).put(`/vendor/${worker._id}`, { jobWorker: false })).body.data).toMatchObject({ roles: ['tooling'], jobWorker: false });
-    // An edit that does not say leaves the mark
-    await as(admin).put(`/vendor/${plain._id}`, { jobWorker: true });
-    expect((await as(admin).put(`/vendor/${plain._id}`, { phoneNo: '9876543213' })).body.data).toMatchObject({ jobWorker: true, roles: ['tooling', 'job_work'] });
+    // Lamination: our machine, outsourced too, normally to Nilkanth
+    const lam = (await save('lamination', { machineIds: [laminator._id], jobWorkerIds: [parth._id, nilkanth._id], normallyAt: { kind: 'jobWorker', id: nilkanth._id } })).body.data;
+    expect(lam).toMatchObject({ outsource: true, normallyAt: { kind: 'jobWorker', id: nilkanth._id } });
+    expect(lam.machines.map((m: { name: string }) => m.name)).toEqual(['Art Effect']);
+    expect(lam.jobWorkers.map((v: { name: string }) => v.name)).toEqual(['Nilkanth Lamination', 'Parth Lamination Works']);
 
-    const area = (await as(admin).post('/machine', { machineName: 'Packing', machineType: 'Work Area', operationKinds: ['packing', 'stripping'] })).body.data;
-    expect(area).toMatchObject({ jobWorkerId: '', stepNames: 'Stripping, Packing' });
-    expect((await as(admin).put(`/machine/${area._id}`, { operationKinds: ['packing'] })).body.data).toMatchObject({ stepNames: 'Packing' });
-    expect((await as(admin).put(`/machine/${area._id}`, { machineSpeed: '500' })).body.data).toMatchObject({ stepNames: 'Packing' });
+    // A vendor with a machine's name takes the line "(outside)"; the one row says both
+    const foil = (await save('foil', { jobWorkerIds: [artEffect._id], normallyAt: { kind: 'jobWorker', id: artEffect._id } })).body.data;
+    expect(foil.jobWorkers).toEqual([expect.objectContaining({ name: 'Art Effect' })]);
+
+    // Nothing named: done by hand in the factory, its plain place never on the Machine master
+    const packing = (await save('packing', { normallyAt: { kind: 'factory' } })).body.data;
+    expect(packing).toMatchObject({ outsource: false, machines: [], jobWorkers: [], normallyAt: { kind: 'factory' } });
+    const list = (await as(admin).get('/machine?status=1&limit=100')).body.data;
+    expect((list.data ?? list).map((m: { machineName: string }) => m.machineName).sort()).toEqual(['Art Effect', 'Komori 640']);
+    const allPlaces = (await as(admin).get('/machine?status=1&limit=100&withOutside=1')).body.data;
+    expect((allPlaces.data ?? allPlaces).map((m: { machineName: string }) => m.machineName).sort()).toEqual(['Art Effect', 'Art Effect (outside)', 'Komori 640', 'Nilkanth Lamination', 'Packing', 'Parth Lamination Works']);
+
+    // Outsource taken off: back to the machine, the job worker's line gone
+    const back = (await save('lamination', { machineIds: [laminator._id], jobWorkerIds: [], normallyAt: { kind: 'machine', id: laminator._id } })).body.data;
+    expect(back).toMatchObject({ outsource: false, jobWorkers: [], normallyAt: { kind: 'machine', id: laminator._id } });
+    // Given to a job worker later: the packing place stays only while it is used
+    const outside = (await save('packing', { jobWorkerIds: [parth._id], normallyAt: { kind: 'jobWorker', id: parth._id } })).body.data;
+    expect(outside).toMatchObject({ outsource: true, normallyAt: { kind: 'jobWorker', id: parth._id } });
+    const after = (await as(admin).get('/machine?status=1&limit=100&withOutside=1')).body.data;
+    expect((after.data ?? after).map((m: { machineName: string }) => m.machineName)).not.toContain('Packing');
+
+    // Refused in words
+    expect((await save('foil', { jobWorkerIds: [artEffect._id], normallyAt: { kind: 'jobWorker', id: parth._id } })).body.message).toBe('Foil stamping: it normally goes to a job worker of this process');
+    expect((await save('dancing', {})).status).toBeGreaterThanOrEqual(400);
+    expect((await as(admin).get('/vendor/' + parth._id)).body.data.roles).toEqual(['tooling', 'job_work']);
   });
 });

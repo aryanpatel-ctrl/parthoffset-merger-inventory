@@ -50,7 +50,7 @@ export const partyPage = async (ctx: Ctx, svc: SuppliersService, query: Row, rol
   });
 };
 
-export const partyDropdown = async (ctx: Ctx, svc: SuppliersService, query: Row, role: 'material' | 'tooling' | 'job_work', map: MapSupplier): Promise<Row[]> => {
+export const partyDropdown = async (ctx: Ctx, svc: SuppliersService, query: Row, role: 'material' | 'tooling', map: MapSupplier): Promise<Row[]> => {
   const status = dropdownStatus(query.status);
   const limit = dropdownLimit(query.limit);
   const ids = idList(query.ids);

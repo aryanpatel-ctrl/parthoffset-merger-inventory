@@ -38,7 +38,7 @@ export class CompatVendorController {
   @Get('dropdown')
   @RequirePermission(PARTY_PICKERS)
   async dropdown(@Auth() who: Principal, @Query() query: Body) {
-    return oldOk('Vendors fetched for dropdown', pickedParties(who, await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, query.role === 'job_work' ? 'job_work' : 'tooling', oldVendor))));
+    return oldOk('Vendors fetched for dropdown', pickedParties(who, await read(this.db, who, (ctx) => partyDropdown(ctx, this.suppliers, query, 'tooling', oldVendor))));
   }
 
   @Get('next-code')

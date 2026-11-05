@@ -107,10 +107,11 @@ export const standardRoutingSteps = (machines: { id: string; operationKinds: str
     return { operation, required: OPERATION_KINDS[operation].stage === 'pack', workCentreId: only?.id ?? null, mayRunOutside: MAY_RUN_OUTSIDE.includes(operation) };
   });
 
-/**
- * A plain place inside the factory for the steps no machine or job worker runs yet (owner 2026-11-05): the floor renames
- * them, or adds its real machines, on the Machine master. The press is the job's own
- */
+/** The rows of the machines table that are no machine: what the Process Master keeps behind its screen */
+export const WORK_AREA_TYPE = 'Work Area';
+export const JOB_WORKER_TYPE = 'Job Worker';
+
+/** A plain place inside the factory for a process no machine or job worker runs (owner 2026-11-05). The press is the job's own */
 export const BASELINE_WORK_AREAS: { name: string; operations: OperationKind[] }[] = [
   { name: 'Cutting', operations: ['sheeting', 'guillotine'] },
   { name: 'Coating', operations: ['coating'] },

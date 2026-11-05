@@ -1116,7 +1116,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     await clear(job);
     await owner.query(`update routing_steps set work_centre_id = null where operation = 'packing'`);
     await owner.query(`update machines set status = 0 where name = 'Packing bench'`);
-    expect((await check(job.card.id)).blocks).toEqual(['Job steps: Packing: no work centre (give a machine or job worker this step on the Machine master)']);
+    expect((await check(job.card.id)).blocks).toEqual(['Job steps: Packing: no machine or job worker (set it on the Process Master)']);
 
     const worker = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Shah Packers', gstin: gstin('24AABCS5678C1Z'), roles: ['job_work'] }));
     await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Shah Packers', machineType: 'Job Worker', operationKinds: ['packing'], supplierId: worker.id } as never));

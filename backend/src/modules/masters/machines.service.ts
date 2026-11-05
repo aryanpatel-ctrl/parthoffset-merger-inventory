@@ -12,6 +12,7 @@ import { machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { kindsForMachineType, operationKindOf, operationKindsOf } from './domain/operations';
+import { JOB_WORKER_TYPE, WORK_AREA_TYPE } from './domain/standard-values';
 import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, rupeesPerHourOf, sheetSizesOf, speedOf, speedUnitOf, wholeOf } from './domain/production-masters';
 import { MasterCodesService } from './master-codes.service';
 
@@ -249,7 +250,7 @@ export class MachinesService {
     return { machineId: machine.id, machineName: machine.name };
   }
 
-  async list(ctx: Ctx, query: { q?: string; machineType?: string; plantId?: string; operation?: string; status?: string; page?: string; limit?: string }) {
+  async list(ctx: Ctx, query: { q?: string; machineType?: string; plantId?: string; operation?: string; status?: string; page?: string; limit?: string; realOnly?: boolean }) {
     const paging = parsePaging(query);
     const q = textOf(query.q);
     const where = and(
@@ -257,6 +258,8 @@ export class MachinesService {
       textOf(query.plantId) ? eq(machines.plantId, idOf(query.plantId, 'plant')) : undefined,
       textOf(query.operation) ? sql`${operationKindOf(query.operation)} = any(${machines.operationKinds})` : undefined,
       textOf(query.machineType) ? sql`lower(${machines.machineType}) = lower(${textOf(query.machineType)})` : undefined,
+      // The Machine master's own list: what the Process Master keeps behind its screen is no machine
+      query.realOnly ? sql`coalesce(${machines.machineType}, '') not in (${WORK_AREA_TYPE}, ${JOB_WORKER_TYPE})` : undefined,
       q ? or(ilike(machines.code, likeText(q)), ilike(machines.name, likeText(q)), ilike(machines.department, likeText(q))) : undefined,
     );
     const rows = await ctx.tx.select({

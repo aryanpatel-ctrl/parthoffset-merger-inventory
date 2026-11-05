@@ -81,7 +81,7 @@ describe('the operations of a Job Card', () => {
     expect(blocks).toEqual([
       'SOB-2: Label has no active routing at this plant',
       "Box's routing has no step for Foil stamping (asked by its SOB): add it to the routing first",
-      'Lamination (back): no work centre (give a machine or job worker this step on the Machine master)',
+      'Lamination (back): no machine or job worker (set it on the Process Master)',
     ]);
   });
 

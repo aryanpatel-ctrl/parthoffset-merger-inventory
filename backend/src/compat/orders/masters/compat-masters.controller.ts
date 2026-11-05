@@ -8,10 +8,10 @@ import { categories, clientAddresses, clients, machines, orderModes, paperTypes,
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CategoriesService } from '../../../modules/masters/categories.service';
 import { ClientsService } from '../../../modules/masters/clients.service';
-import { OPERATION_KIND_LIST, OPERATION_KINDS } from '../../../modules/masters/domain/operations';
 import { MachinesService } from '../../../modules/masters/machines.service';
 import { OrderModesService } from '../../../modules/masters/order-modes.service';
 import { PaperTypesService } from '../../../modules/masters/paper-types.service';
+import { ProcessMasterService } from '../../../modules/masters/process-master.service';
 import { ProcessOptionsService } from '../../../modules/masters/process-options.service';
 import { ProductsService } from '../../../modules/masters/products.service';
 import { ToolsService } from '../../../modules/masters/tools.service';
@@ -267,19 +267,14 @@ const PRODUCT: MasterSpec = {
   shape: (r, dropdown) => oldProduct(r, { populated: !dropdown }),
 };
 
-/** A machine's fields, its job worker's id read as the platform's */
-const machineBody = async (ctx: Ctx, b: Row) => {
-  const input = machineInput(b);
-  if ('jobWorkerId' in b) input.supplierId = linkedId(b.jobWorkerId) ? await platformId(ctx.tx, suppliers, linkedId(b.jobWorkerId) as string, 'Job worker not found') : null;
-  return input;
-};
-
 const MACHINE: MasterSpec = {
   path: 'machine', right: 'machine', one: 'Machine', many: 'Machines', table: machines, service: MachinesService,
   pick: ['machineName', 'machineIdentifier'],
   list: (s, ctx, q) => s.list(ctx, q), get: (s, ctx, id) => s.get(ctx, id),
-  create: async (s, ctx, b) => s.create(ctx, await machineBody(ctx, b)),
-  update: async (s, ctx, id, b, reason) => s.update(ctx, id, { ...(await machineBody(ctx, b)), reason }),
+  // A press at a job worker is chosen on the Job Sheet too; the others list real machines only
+  extra: async (_ctx, query) => (query.withOutside ? {} : { realOnly: true }),
+  create: (s, ctx, b) => s.create(ctx, machineInput(b)),
+  update: (s, ctx, id, b, reason) => s.update(ctx, id, { ...machineInput(b), reason }),
   setStatus: (s, ctx, id, st, reason) => s.setStatus(ctx, id, st, reason),
   shape: (r) => oldMachine(r),
 };
@@ -336,13 +331,28 @@ export class CompatMasterExtrasController {
     private readonly categoriesSvc: CategoriesService,
     private readonly clientsSvc: ClientsService,
     private readonly productsSvc: ProductsService,
+    private readonly processes: ProcessMasterService,
   ) {}
 
-  /** The steps a job runs through, for the Machine form: a code list like the units */
-  @Get('machine-steps')
+  /** The Process Master: one row per process, what runs it, whether it is outsourced and to whom */
+  @Get('process-master')
   @RequirePermission('machine_read')
-  machineSteps() {
-    return oldOk('Steps fetched successfully', OPERATION_KIND_LIST.map((code) => ({ code, label: OPERATION_KINDS[code].label })));
+  async processMaster(@Auth() who: Principal) {
+    return oldOk('Processes fetched successfully', mongoIds(await readAs(this.db, who, (ctx) => this.processes.list(ctx))));
+  }
+
+  @Put('process-master/:code')
+  @RequirePermission('machine_update')
+  async setProcess(@Auth() who: Principal, @Param('code') code: string, @Body() body: Row) {
+    const row = await runAs(this.db, who, async (ctx) => {
+      const at = (body?.normallyAt ?? {}) as Row;
+      return this.processes.set(ctx, code, {
+        machineIds: await platformIds(ctx.tx, machines, body?.machineIds, 'Machine not found'),
+        jobWorkerIds: await platformIds(ctx.tx, suppliers, body?.jobWorkerIds, 'Job worker not found'),
+        normallyAt: { kind: at.kind as string, id: !at.id ? null : await platformId(ctx.tx, at.kind === 'machine' ? machines : suppliers, at.id, 'Not found') },
+      });
+    });
+    return oldOk('Process saved', mongoIds(row));
   }
 
   @Get('category/all')

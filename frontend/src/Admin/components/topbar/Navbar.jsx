@@ -279,6 +279,11 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               icon: TbTools,
               link: "/machine",
             },
+            {
+              name: "Process Master",
+              icon: TbTools,
+              link: "/process-master",
+            },
           ]
           : []),
         ...(checkPerms("category")
