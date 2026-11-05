@@ -757,15 +757,6 @@ export default function ListingLayout({
           <HStack w={{ base: "100%", md: "auto" }} spacing={2} flex={1} wrap="wrap">
             {extraButtonsLeft && <Box>{extraButtonsLeft}</Box>}
             <SearchBar
-              status={status}
-              setStatus={setStatus}
-              query={searchText}
-              setQuery={changeQuery}
-              showStatus={showStatus && statusItems === "jobCard"}
-              statusItems={statusItems}
-              onlyStatus={true}
-            />
-            <SearchBar
               query={searchText}
               setQuery={changeQuery}
               showStatus={false}
