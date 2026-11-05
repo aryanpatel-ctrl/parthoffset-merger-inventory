@@ -36,7 +36,7 @@ import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { JobFloorService } from '../src/modules/manufacturing/job-floor.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
-import { JobScheduleService, StepChange } from '../src/modules/manufacturing/job-schedule.service';
+import { inBatches, JobScheduleService, StepChange } from '../src/modules/manufacturing/job-schedule.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
@@ -1673,7 +1673,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       await inT((ctx) => app.get(MachinesService).setStatus(ctx, t.machine, 0, 'sold it off'));
       const said = await warnings(job.card.id);
       expect(said).toEqual(expect.arrayContaining([expect.stringMatching(/Art Card.+1,200 Sheets short for this job/), expect.stringMatching(/Printing is on Heidelberg CD 102, which is not in use/), expect.stringMatching(/on the Morning shift, which is not in use/)]));
-      expect(await inT((ctx) => schedule().attention(ctx, t.ahd))).toEqual([{ cardId: job.card.id, job: job.card.number, warnings: said }]);
+      expect(await schedule().attention(t.ahd, inT)).toEqual([{ cardId: job.card.id, job: job.card.number, warnings: said }]);
       const [planned] = await steps(job.card.id);
       expect(planned.shiftName).toBe('Morning');
       const board = await inT((ctx) => schedule().board(ctx, { plantId: t.ahd, from: dayAfter(0), to: dayAfter(6) }));
@@ -1741,7 +1741,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
   describe('Jobs on Floor', () => {
     const floor = () => app.get(JobFloorService);
     const list = (input: { q?: string; finished?: boolean } = {}) => inT((ctx) => floor().list(ctx, { plantId: t.ahd, ...input }, { page: 1, limit: 200, offset: 0 }));
-    const signals = () => inT((ctx) => floor().signals(ctx, t.ahd));
+    const signals = () => floor().signals(t.ahd, inT);
     const released = async () => {
       await allProcessInks();
       const job = await jobReady();
@@ -1763,6 +1763,23 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const steps = await inT((ctx) => release().operationsOf(ctx, job.card.id));
       await owner.query(`update job_card_operations set planned_day = current_date - 2 where id = $1`, [steps[0].id]);
       expect((await list()).data[0].steps).toMatchObject({ planned: 1, late: 1 });
+    });
+
+    test('every job on its way comes, whatever page size is asked: the figures must count them all', async () => {
+      await released();
+      const second = await cardFor(await order());
+      const seen = await inT((ctx) => floor().list(ctx, { plantId: t.ahd }, { page: 1, limit: 1, offset: 0 }));
+      expect([seen.data.length, seen.pagination.total]).toEqual([2, 2]);
+      expect(seen.data.map((j) => j.number)).toContain(second.card.number);
+    });
+
+    test('checked in batches, side by side, in the order of the jobs: nothing lost, nothing twice', async () => {
+      const opened: number[] = [];
+      const open = ((work: never) => { opened.push(1); return inT(work); }) as never;
+      const seen = await inBatches(Array.from({ length: 55 }, (_, i) => i), open, async (_ctx, n) => n * 2);
+      expect(seen).toEqual(Array.from({ length: 55 }, (_, i) => i * 2));
+      expect(opened).toHaveLength(3);
+      expect(await inBatches([], open, async () => 1)).toEqual([]);
     });
 
     test('the search takes a job, customer, SOB or product, a wildcard as itself; finished jobs apart', async () => {

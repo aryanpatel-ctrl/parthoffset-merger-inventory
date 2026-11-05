@@ -100,7 +100,8 @@ export class JobFloorController {
   @Get('signals')
   @RequirePermission(READ)
   async signals(@Auth() who: Principal, @Query() query: { plantId: string }) {
-    return ok('Job signals', await this.atPlant(who, query.plantId, (ctx, plantId) => this.floor.signals(ctx, plantId)));
+    const plantId = await this.atPlant(who, query.plantId, async (_ctx, id) => id);
+    return ok('Job signals', await this.floor.signals(plantId, (work) => this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work)));
   }
 
   @Get(':id')

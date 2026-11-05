@@ -102,6 +102,12 @@ export default function JobFloorDoc() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+  // Back to this page after another window: what others did since shows
+  useEffect(() => {
+    const again = () => { if (!document.hidden) load(); };
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [load]);
 
   const applied = (res) => {
     setSteps(res?.data?.steps ?? []);
@@ -133,6 +139,15 @@ export default function JobFloorDoc() {
     setAsking(null);
     await load();
   };
+  // No warnings to accept: released at once, and a refusal still has to reach the person
+  const releaseNow = async () => {
+    try {
+      await act("release", "");
+    } catch (err) {
+      setError(err?.message || "That could not be done");
+      await load();
+    }
+  };
   const moveMachine = async (reason) => {
     applied(await apiClient.patch(stepUrl(asking.op), { machineId: asking.machineId, reason, __v: version }));
     setError(null);
@@ -162,6 +177,7 @@ export default function JobFloorDoc() {
   const withDay = steps.filter((s) => s.plannedDay).length;
 
   const notice = (() => {
+    if (error) return { color: "red", text: error };
     if (status === "open" && blocks.length) return { color: "orange", text: `Waiting for: ${blocks[0]}${blocks.length > 1 ? ` (and ${blocks.length - 1} more)` : ""}` };
     if (canRelease) return { color: "blue", text: checkWarnings.length ? `Ready to release, with ${checkWarnings.length} warning${checkWarnings.length > 1 ? "s" : ""} to accept.` : "Everything is in place: release it to the floor." };
     if (warnings.length) return { color: "orange", text: `${warnings[0]}${warnings.length > 1 ? ` (and ${warnings.length - 1} more)` : ""}` };
@@ -185,8 +201,8 @@ export default function JobFloorDoc() {
               <Table size="sm" data-testid="job-rows">
                 <Thead><Tr><Th>Order</Th><Th>SOB</Th><Th>Customer</Th><Th>Product</Th><Th isNumeric>UPS</Th><Th isNumeric>Pieces</Th></Tr></Thead>
                 <Tbody>
-                  {job.rows.map((r) => (
-                    <Tr key={r.sobId}><Td>{r.orderNumber}</Td><Td>{r.sobNumber}</Td><Td>{r.client}</Td><Td>{r.product}</Td><Td isNumeric>{r.ups}</Td><Td isNumeric>{formatNumber(r.productionQty)}</Td></Tr>
+                  {job.rows.map((r, i) => (
+                    <Tr key={`${r.sobId}-${i}`}><Td>{r.orderNumber}</Td><Td>{r.sobNumber}</Td><Td>{r.client}</Td><Td>{r.product}</Td><Td isNumeric>{r.ups}</Td><Td isNumeric>{formatNumber(r.productionQty)}</Td></Tr>
                   ))}
                 </Tbody>
               </Table>
@@ -207,7 +223,6 @@ export default function JobFloorDoc() {
             onMachine={(op, machineId) => (machineId === op.machineId ? setAsking(null) : setAsking({ kind: "machine", op, machineId }))}
           />
           {warnings.map((w) => <Text key={w} fontSize="xs" color="indicator.orange.fg" mt={1} data-testid="plan-warning">{w}</Text>)}
-          {error && <Text fontSize="xs" color="indicator.red.fg" mt={2} data-testid="release-error">{error}</Text>}
         </FieldSection>
       ),
     },
@@ -221,7 +236,7 @@ export default function JobFloorDoc() {
         title={job.number}
         subtitle={[customers.join(", "), products.length > 1 ? `${products.length} products` : products[0]].filter(Boolean).join(" · ")}
         indicator={<span data-testid="job-floor-stage"><StatusIndicator size="md" indicator={stage} /></span>}
-        primaryAction={canRelease ? { label: "Release to the floor", onClick: () => (checkWarnings.length ? setAsking({ kind: "release" }) : act("release", "")) } : undefined}
+        primaryAction={canRelease ? { label: "Release to the floor", onClick: () => (checkWarnings.length ? setAsking({ kind: "release" }) : releaseNow()) } : undefined}
         secondaryAction={{ label: "Job schedule", onClick: () => navigate("/admin/manufacturing/job-schedule") }}
         extraActions={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/${canChange ? "update" : "view"}/${id}`) }]}
         actionsMenu={status === "released" && canChange ? [{ label: "Unrelease", danger: true, onClick: () => setAsking({ kind: "unrelease" }) }] : []}

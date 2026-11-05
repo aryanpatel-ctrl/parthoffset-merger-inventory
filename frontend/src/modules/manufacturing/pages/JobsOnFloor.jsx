@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Box, Button, Flex, HStack, Icon, Input, InputGroup, InputLeftElement, Link, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import { FiAlertTriangle, FiCalendar, FiSearch } from "react-icons/fi";
 import apiClient from "../../../api/client";
@@ -14,6 +14,7 @@ import { formatNumber } from "../../../shared/doc/format.js";
 import StatTiles from "../components/StatTiles";
 import { jobPath, stageOf, stepWords } from "../components/floorWords";
 
+const clock = (at) => new Date(at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
 const shortDay = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
 // In the list's narrow column "Ready" says it: the Next column says what to do
 const listStage = (j) => { const s = stageOf(j.status, j.readiness); return j.readiness?.ready ? { ...s, label: "Ready" } : s; };
@@ -21,6 +22,7 @@ const inRow = (list) => (list.length > 1 ? `${list[0]} +${list.length - 1}` : li
 // What wants a decision comes first
 const urgency = (j) => (j.warnings.length || j.steps.late ? 0 : j.readiness && !j.readiness.ready ? 1 : j.readiness?.ready ? 2 : j.status === "released" ? 3 : 4);
 
+const PAGE = 100;
 const FILTERS = {
   ready: (j) => j.status === "open" && j.readiness?.ready,
   waiting: (j) => j.status === "open" && j.readiness && !j.readiness.ready,
@@ -39,6 +41,7 @@ const NOTHING = {
 const NextUp = ({ job, checking }) => {
   if (job.status === "open") {
     if (checking) return <Text as="span" color="fg.subtle">Checking…</Text>;
+    if (!job.readiness) return <Text as="span" color="fg.subtle">Not checked</Text>;
     if (job.readiness?.ready) return <Text as="span">Release it</Text>;
     const [first, ...more] = job.readiness?.waitingFor ?? [];
     if (!first) return "-";
@@ -79,15 +82,23 @@ export default function JobsOnFloor() {
   const asked = q ? `&q=${encodeURIComponent(q)}` : "";
   const list = useQuery({
     queryKey: ["job-floor", q],
-    queryFn: async () => (await apiClient.get(`/job-floor?limit=200${asked}`))?.data ?? null,
-    keepPreviousData: true,
+    queryFn: async () => (await apiClient.get(`/job-floor${q ? `?q=${encodeURIComponent(q)}` : ""}`))?.data ?? null,
+    placeholderData: keepPreviousData,
+    refetchInterval: 30000,
+    refetchOnWindowFocus: "always",
   });
-  const signals = useQuery({ queryKey: ["job-floor-signals"], queryFn: async () => (await apiClient.get("/job-floor/signals"))?.data ?? null });
+  const signals = useQuery({
+    queryKey: ["job-floor-signals"],
+    queryFn: async () => (await apiClient.get("/job-floor/signals"))?.data ?? null,
+    refetchInterval: 60000,
+    refetchOnWindowFocus: "always",
+    retry: 1,
+  });
   const finished = useQuery({
     queryKey: ["job-floor-finished", q, page],
     queryFn: async () => (await apiClient.get(`/job-floor?finished=true&limit=50&page=${page}${asked}`))?.data ?? null,
     enabled: view === "complete",
-    keepPreviousData: true,
+    placeholderData: keepPreviousData,
   });
 
   const jobs = useMemo(() => {
@@ -97,8 +108,10 @@ export default function JobsOnFloor() {
   }, [list.data, signals.data]);
 
   const checking = signals.isLoading;
+  // What could not be read is shown as unknown, never as a nought
+  const unknown = signals.isError && !signals.data;
   const count = (key) => jobs.filter(FILTERS[key]).length;
-  const known = (n) => (checking ? "…" : n);
+  const known = (n) => (checking ? "…" : unknown ? "-" : n);
   const tiles = [
     { key: "ready", label: "Ready to release", value: known(count("ready")) },
     { key: "waiting", label: "Waiting", value: known(count("waiting")), tone: "warn" },
@@ -119,7 +132,10 @@ export default function JobsOnFloor() {
   const shown = view === "complete"
     ? (finished.data?.data ?? []).map((j) => ({ ...j, warnings: [] }))
     : [...(FILTERS[view] ? jobs.filter(FILTERS[view]) : jobs)].sort((a, b) => urgency(a) - urgency(b));
-  const paging = view === "complete" ? finished.data?.pagination : null;
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE));
+  const paging = view === "complete" ? finished.data?.pagination : { page, totalPages: pages, hasPrevPage: page > 1, hasNextPage: page < pages };
+  const rows = view === "complete" ? shown : shown.slice((page - 1) * PAGE, page * PAGE);
+  const beyond = (list.data?.pagination?.total ?? 0) - (list.data?.data?.length ?? 0);
   const failed = list.isError || (view === "complete" && finished.isError);
 
   return (
@@ -136,7 +152,15 @@ export default function JobsOnFloor() {
       </Flex>
 
       <StatTiles tiles={tiles} active={view} onSelect={select} />
+      {signals.dataUpdatedAt > 0 && <Text mt={-2} mb={2} fontSize="2xs" color="fg.subtle" textAlign="right" data-testid="floor-checked">Checked {clock(signals.dataUpdatedAt)}</Text>}
 
+      {unknown && (
+        <HStack mb={2} spacing={2} data-testid="floor-unknown">
+          <Text fontSize="sm" color="indicator.red.fg">What the open jobs wait for could not be checked.</Text>
+          <Button size="xs" variant="outline" onClick={() => signals.refetch()}>Try again</Button>
+        </HStack>
+      )}
+      {beyond > 0 && <Text mb={2} fontSize="xs" color="indicator.orange.fg">Showing the latest {formatNumber(list.data.data.length)} jobs; {formatNumber(beyond)} older ones are not counted here. Search to find one.</Text>}
       {failed && (
         <HStack mb={2} spacing={2}>
           <Text fontSize="sm" color="indicator.red.fg">The jobs could not be read.</Text>
@@ -155,7 +179,7 @@ export default function JobsOnFloor() {
           </Thead>
           <Tbody>
             {list.isLoading && [0, 1, 2, 3, 4].map((i) => <Tr key={i}><Td colSpan={11}><Skeleton h="14px" /></Td></Tr>)}
-            {!list.isLoading && shown.map((j) => {
+            {!list.isLoading && rows.map((j) => {
               const alerts = [...(j.steps.late ? [`${j.steps.late} step${j.steps.late > 1 ? "s" : ""} past their day`] : []), ...j.warnings];
               return (
                 <Tr key={j._id} data-testid="floor-job" cursor="pointer" _hover={{ bg: "bg.subtle" }} onClick={() => navigate(jobPath(j._id))}>
@@ -185,7 +209,7 @@ export default function JobsOnFloor() {
             })}
             {!list.isLoading && !shown.length && (
               <Tr><Td colSpan={11} py={6} textAlign="center" color="fg.subtle" data-testid="floor-empty">
-                {q ? `No job matches "${q}".` : NOTHING[view] ?? "No jobs on the manufacturing flow yet."}
+                {q ? `No job matches "${q}".` : unknown && ["ready", "waiting", "attention"].includes(view) ? "Not known: the check could not be read." : NOTHING[view] ?? "No jobs on the manufacturing flow yet."}
               </Td></Tr>
             )}
           </Tbody>

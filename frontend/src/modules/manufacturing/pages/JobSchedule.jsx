@@ -4,9 +4,9 @@
  * Drag a step onto a day of its own machine, from the pool or from another day; its machine and order change on the job.
  * Over a machine's hours is shown, not refused: the planner knows the floor (SAP: planning board, capacity shown).
  */
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Badge, Box, Button, ButtonGroup, Flex, FormControl, FormLabel, HStack, IconButton, Link, Select, Skeleton, Switch, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import { FiChevronLeft, FiChevronRight, FiList } from "react-icons/fi";
 import apiClient from "../../../api/client";
@@ -79,25 +79,43 @@ export default function JobSchedule() {
   const query = useQuery({
     queryKey: ["job-schedule", monday, to],
     queryFn: async () => (await apiClient.get(`/job-schedule?from=${monday}&to=${to}`))?.data ?? null,
-    keepPreviousData: true,
+    placeholderData: keepPreviousData,
+    // The board stays current for whoever keeps it open; a step in the hand is not moved under the mouse
+    refetchInterval: dragged ? false : 30000,
+    refetchOnWindowFocus: dragged ? false : "always",
   });
   // Asked apart from the board, so the board stays quick
   const attention = useQuery({
     queryKey: ["job-schedule-attention"],
     queryFn: async () => (await apiClient.get("/job-schedule/attention"))?.data ?? [],
+    refetchInterval: 60000,
+    refetchOnWindowFocus: "always",
+    retry: 1,
   });
   const board = query.data;
   const flagged = attention.data ?? [];
+  // What could not be read is shown as unknown, never as a nought
+  const unknown = attention.isError && !attention.data;
 
-  const plan = async (step, body) => {
-    setError(null);
-    try {
-      await apiClient.patch(`/job-card-generate/${step.cardId}/operations/${step._id}`, { ...body, __v: step.version });
-    } catch (err) {
-      setError(err?.message || "That could not be done");
-    }
-    await query.refetch();
-    attention.refetch();
+  // One change at a time, each on the job's latest version: a planner's own quick changes never read as someone else's
+  const running = useRef(Promise.resolve());
+  const versions = useRef(new Map());
+  const plan = (step, body) => {
+    const send = async () => {
+      setError(null);
+      try {
+        const version = Math.max(versions.current.get(step.cardId) ?? 0, step.version);
+        const res = await apiClient.patch(`/job-card-generate/${step.cardId}/operations/${step._id}`, { ...body, __v: version });
+        versions.current.set(step.cardId, res?.data?.__v ?? version);
+      } catch (err) {
+        setError(err?.message || "That could not be done");
+      }
+    };
+    running.current = running.current.then(send);
+    return running.current.then(async () => {
+      await query.refetch();
+      attention.refetch();
+    });
   };
   const canDrop = (machineId, day) => dragged?.machineId === machineId && day >= (board?.today ?? "") && dragged.plannedDay !== day;
   const dropOn = (machineId, day) => {
@@ -126,9 +144,9 @@ export default function JobSchedule() {
     { key: "over", label: "Machines over hours", value: figures.over, tone: "alert", plain: true },
     { key: "unplanned", label: "Not planned", value: board?.unscheduled?.length ?? 0, tone: "warn" },
     { key: "late", label: "Late", value: board?.late?.length ?? 0, tone: "alert" },
-    { key: "attention", label: "Need attention", value: flagged.length, tone: "warn" },
+    { key: "attention", label: "Need attention", value: unknown ? "-" : flagged.length, tone: "warn" },
   ];
-  const poolTabs = [["unplanned", "Not planned", board?.unscheduled?.length ?? 0], ["late", "Late", board?.late?.length ?? 0], ["attention", "Attention", flagged.length]];
+  const poolTabs = [["unplanned", "Not planned", board?.unscheduled?.length ?? 0], ["late", "Late", board?.late?.length ?? 0], ["attention", "Attention", unknown ? "-" : flagged.length]];
   const dragProps = { canPlan, onDragStart: setDragged, onDragEnd: () => setDragged(null) };
   const poolSteps = pool === "late" ? board?.late ?? [] : board?.unscheduled ?? [];
 
@@ -145,6 +163,7 @@ export default function JobSchedule() {
           <Text fontSize="sm" color="fg.muted" whiteSpace="nowrap" data-testid="schedule-range">{dayNumber(monday)} – {formatDate(to)}</Text>
         </HStack>
         <HStack spacing={3}>
+          {query.dataUpdatedAt > 0 && <Text fontSize="2xs" color="fg.subtle" whiteSpace="nowrap" data-testid="schedule-updated">Updated {new Date(query.dataUpdatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</Text>}
           <FormControl display="flex" alignItems="center" w="auto">
             <FormLabel htmlFor="idle-machines" mb={0} mr={2} fontSize="xs" fontWeight="normal" color="fg.subtle">Idle machines</FormLabel>
             <Switch id="idle-machines" size="sm" isChecked={idle} onChange={(e) => setIdle(e.target.checked)} />
@@ -235,7 +254,13 @@ export default function JobSchedule() {
                       {j.warnings.map((w) => <Text key={w} fontSize="2xs" lineHeight="15px" color="indicator.orange.fg">{w}</Text>)}
                     </Box>
                   ))}
-                  {!flagged.length && <Text p={3} fontSize="xs" color="fg.subtle">No job needs attention.</Text>}
+                  {unknown && (
+                    <HStack p={3} spacing={2}>
+                      <Text fontSize="xs" color="indicator.red.fg">This could not be read.</Text>
+                      <Button size="xs" variant="outline" onClick={() => attention.refetch()}>Try again</Button>
+                    </HStack>
+                  )}
+                  {!flagged.length && !unknown && <Text p={3} fontSize="xs" color="fg.subtle">No job needs attention.</Text>}
                 </Box>
               ) : (
                 <Box data-testid={pool === "late" ? "schedule-late" : "schedule-unplanned"}>

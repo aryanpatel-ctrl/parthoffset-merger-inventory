@@ -76,7 +76,7 @@ test("a day typed by keyboard: nothing sent until it is done, kept after a refre
   await clickAway(page);
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].plannedDay).toBe(ahead(5).iso);
-  await expect(page.getByTestId("release-error")).toHaveCount(0);
+  await expect(page.getByText(/has passed/)).toHaveCount(0);
 
   sent.length = 0;
   await typeKeys(page, dayField(page, 2), ahead(5).keys.slice(0, 6));
@@ -87,7 +87,7 @@ test("a day typed by keyboard: nothing sent until it is done, kept after a refre
 
   await typeKeys(page, dayField(page, 2), "01012020");
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("release-error")).toContainText("has passed");
+  await expect(page.getByRole("status")).toContainText("has passed");
   await expect(dayField(page, 2)).toHaveValue("");
 
   await page.reload();
@@ -115,7 +115,7 @@ test("a machine moved needs a reason, its time follows; the order follows the jo
 
   // Guillotine can't go above printing; pasting and folding are the planner's choice
   await page.getByRole("button", { name: "Move step 2 up" }).click();
-  await expect(page.getByTestId("release-error")).toContainText("can't run before Printing");
+  await expect(page.getByRole("status")).toContainText("can't run before Printing");
   await page.getByRole("button", { name: "Move step 4 up" }).click();
   await expect(rows.nth(2)).toContainText("Folding");
   await expect(rows.nth(3)).toContainText("Pasting");
@@ -224,4 +224,58 @@ test("who only reads sees the plan and changes nothing", async ({ page, seed, pa
   await expect(view).toHaveURL(new RegExp(`/manufacturing/jobs/${job.id}`));
   await expect(stepsTable(view)).toBeVisible({ timeout: 30000 });
   await expect(stepsTable(view).locator("input,select,button")).toHaveCount(0);
+});
+
+test("two quick changes of one job on the board are the planner's own: both land, nobody is told someone else changed it", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await release(page, job.id);
+  await page.goto("/admin/manufacturing/job-schedule");
+  const pool = page.getByTestId("schedule-unplanned");
+  await expect(pool.getByTestId("pool-step")).toHaveCount(5, { timeout: 30000 });
+  await pool.getByRole("textbox", { name: `Day for ${job.jobCardNo} step 1` }).fill(ahead(2).iso);
+  await pool.getByRole("textbox", { name: `Day for ${job.jobCardNo} step 2` }).fill(ahead(3).iso);
+  await expect(pool.getByTestId("pool-step")).toHaveCount(3);
+  await expect(page.getByText(/changed by someone else/i)).toHaveCount(0);
+  const steps = await api.get(`/job-card-generate/${job.id}/operations`);
+  expect(steps.slice(0, 2).map((s) => s.plannedDay)).toEqual([ahead(2).iso, ahead(3).iso]);
+});
+
+test("an open board shows what another person did, once it is looked at again", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await release(page, job.id);
+  await page.goto("/admin/manufacturing/job-schedule");
+  const pool = page.getByTestId("schedule-unplanned");
+  await expect(pool.getByTestId("pool-step")).toHaveCount(5, { timeout: 30000 });
+  const steps = await api.get(`/job-card-generate/${job.id}/operations`);
+  await api.patch(`/job-card-generate/${job.id}/operations/${steps[0]._id}`, { plannedDay: ahead(2).iso });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(pool.getByTestId("pool-step")).toHaveCount(4);
+  await expect(page.getByTestId("schedule-updated")).toBeVisible();
+});
+
+test("what could not be checked reads as not known, never as a nought", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.route("**/job-floor/signals*", (r) => r.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+  await page.route("**/job-schedule/attention*", (r) => r.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+  await page.goto("/admin/manufacturing/jobs");
+  await expect(page.getByTestId("floor-unknown")).toBeVisible({ timeout: 30000 });
+  await expect(page.getByTestId("tile-waiting")).toContainText("-");
+  await expect(page.getByTestId("tile-waiting")).not.toContainText("0");
+  await expect(page.getByTestId("floor-job").filter({ hasText: job.jobCardNo })).toContainText("Not checked");
+
+  await page.goto("/admin/manufacturing/job-schedule");
+  await page.getByTestId("tile-attention").click();
+  await expect(page.getByTestId("schedule-attention")).toContainText("could not be read", { timeout: 30000 });
+});
+
+test("a release the server refuses says why on the page, whatever tab is open", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(stage(page)).toBeVisible({ timeout: 30000 });
+  await page.route("**/release", (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ status: false, message: "Paper reserved: 900 short" }) }));
+  await page.getByRole("button", { name: "Release to the floor" }).click();
+  await page.getByPlaceholder("Why release it as it stands?").fill("Inks are not set up here");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Release to the floor" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("Paper reserved: 900 short");
+  await expect(stage(page)).not.toHaveText(/Released/);
 });

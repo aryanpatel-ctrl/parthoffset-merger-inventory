@@ -21,7 +21,34 @@ const PLANNABLE = ['released', 'in_production'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const label = (operation: string) => OPERATION_KINDS[operation as OperationKind].label;
 const num = (v: string | null) => (v === null ? null : Number(v));
+/** How much of a job's plan history a screen shows, newest first */
+export const HISTORY = 500;
 const figure = (n: number) => n.toLocaleString('en-IN');
+/** A short read transaction, as the caller opens it */
+export type ReadOpen = <T>(work: (ctx: Ctx) => Promise<T>) => Promise<T>;
+const BATCH = 20;
+const SIDE_BY_SIDE = 4;
+
+/** Much reading job by job: in short transactions side by side, so a busy plant's check holds no connection for long */
+export const inBatches = async <T, R>(list: T[], open: ReadOpen, work: (ctx: Ctx, item: T) => Promise<R>): Promise<R[]> => {
+  const batches: T[][] = [];
+  for (let i = 0; i < list.length; i += BATCH) batches.push(list.slice(i, i + BATCH));
+  const out: R[][] = new Array(batches.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(SIDE_BY_SIDE, batches.length) }, async () => {
+    while (next < batches.length) {
+      const at = next;
+      next += 1;
+      out[at] = await open(async (ctx) => {
+        const done: R[] = [];
+        for (const item of batches[at]) done.push(await work(ctx, item));
+        return done;
+      });
+    }
+  }));
+  return out.flat();
+};
+
 export interface StepChange { machineId?: string | null; plannedDay?: string | null; plannedShiftId?: string | null; reason?: unknown }
 
 /**
@@ -71,21 +98,17 @@ export class JobScheduleService {
   /** Who changed the job's plan and released it, newest first */
   async historyOf(ctx: Ctx, cardId: string) {
     const rows = await ctx.tx.select({ action: changeLog.action, changes: changeLog.changes, reason: changeLog.reason, at: changeLog.at, by: users.name }).from(changeLog)
-      .leftJoin(users, eq(users.id, changeLog.userId)).where(and(eq(changeLog.docId, cardId), inArray(changeLog.action, ['update', 'transition']))).orderBy(desc(changeLog.seq)).limit(50);
+      .leftJoin(users, eq(users.id, changeLog.userId)).where(and(eq(changeLog.docId, cardId), inArray(changeLog.action, ['update', 'transition']))).orderBy(desc(changeLog.seq)).limit(HISTORY);
     const planned = (c: unknown) => /^(Step |status)/.test((c as { field: string }).field);
     return rows.map((r) => ({ ...r, changes: (r.changes as { field: string; from: unknown; to: unknown }[]).filter(planned) })).filter((r) => r.changes.length);
   }
 
   /** The released jobs of a plant that need a planner's eye */
-  async attention(ctx: Ctx, plantId: string) {
-    const jobs = await ctx.tx.select({ id: jobCards.id, job: documents.number }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
-      .where(and(eq(jobCards.plantId, plantId), inArray(documents.status, PLANNABLE))).orderBy(asc(documents.number));
-    const out = [];
-    for (const j of jobs) {
-      const warnings = await this.warningsOf(ctx, j.id);
-      if (warnings.length) out.push({ cardId: j.id, job: j.job, warnings });
-    }
-    return out;
+  async attention(plantId: string, open: ReadOpen) {
+    const jobs = await open((ctx) => ctx.tx.select({ id: jobCards.id, job: documents.number }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
+      .where(and(eq(jobCards.plantId, plantId), inArray(documents.status, PLANNABLE))).orderBy(asc(documents.number)));
+    const seen = await inBatches(jobs, open, async (ctx, j) => ({ cardId: j.id, job: j.job, warnings: await this.warningsOf(ctx, j.id) }));
+    return seen.filter((j) => j.warnings.length);
   }
 
   private async changed(ctx: Ctx, cardId: string) {

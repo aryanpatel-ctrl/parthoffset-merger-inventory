@@ -678,7 +678,8 @@ export class CompatJobScheduleController {
   @Get('attention')
   @RequirePermission(`${CARD}_read`)
   async attention(@Auth() who: Principal, @Query() query: Body) {
-    const jobs = await readAs(this.db, who, async (ctx) => this.schedule.attention(ctx, await plantFor(ctx, who, `${CARD}_read`, query.plantId)));
+    const plantId = await readAs(this.db, who, (ctx) => plantFor(ctx, who, `${CARD}_read`, query.plantId));
+    const jobs = await this.schedule.attention(plantId, (work) => readAs(this.db, who, work));
     return oldOk('Jobs needing attention', mongoIds(jobs));
   }
 }
@@ -698,7 +699,8 @@ export class CompatJobFloorController {
   @Get('signals')
   @RequirePermission(`${CARD}_read`)
   async signals(@Auth() who: Principal, @Query() query: Body) {
-    const signals = await readAs(this.db, who, async (ctx) => this.floor.signals(ctx, await plantFor(ctx, who, `${CARD}_read`, query.plantId)));
+    const plantId = await readAs(this.db, who, (ctx) => plantFor(ctx, who, `${CARD}_read`, query.plantId));
+    const signals = await this.floor.signals(plantId, (work) => readAs(this.db, who, work));
     return oldOk('Job signals', mongoIds(signals));
   }
 

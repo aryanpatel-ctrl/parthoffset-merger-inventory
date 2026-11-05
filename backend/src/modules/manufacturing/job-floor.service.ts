@@ -10,11 +10,13 @@ import { companies, documents, items, jobCardOperations, jobCardReleases, jobCar
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
 import { JobReleaseService } from './job-release.service';
-import { JobScheduleService } from './job-schedule.service';
+import { inBatches, JobScheduleService, ReadOpen } from './job-schedule.service';
 
 /** The stages of a job on the manufacturing flow, in the order it goes through them */
 const ACTIVE = ['open', 'released', 'in_production', 'produced'];
 const unique = (list: string[]) => [...new Set(list)];
+/** Every job still on its way comes at once: the figures at the head of the page count them; past this many the page says so */
+const ACTIVE_LIMIT = 2000;
 
 /**
  * The Jobs on Floor view (SAP: order information system; Dynamics 365: the production floor workspace): every job on the
@@ -49,7 +51,8 @@ export class JobFloorService {
   }
 
   /** The jobs still on their way, all of them (their number is small), or the finished ones a page at a time */
-  async list(ctx: Ctx, input: { plantId: string; finished?: boolean; q?: string }, paging: Paging) {
+  async list(ctx: Ctx, input: { plantId: string; finished?: boolean; q?: string }, asked: Paging) {
+    const paging = input.finished ? asked : { page: 1, limit: ACTIVE_LIMIT, offset: 0 };
     const term = typeof input.q === 'string' ? input.q.trim().slice(0, 100) : '';
     const where = and(this.onFlow(input.plantId), inArray(documents.status, input.finished ? ['complete'] : ACTIVE), term ? this.search(term) : undefined);
     const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
@@ -79,15 +82,17 @@ export class JobFloorService {
     };
   }
 
-  /** What each open job waits for, and the released jobs that need a planner's eye */
-  async signals(ctx: Ctx, plantId: string) {
-    const open = await ctx.tx.select({ id: jobCards.id }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(and(this.onFlow(plantId), eq(documents.status, 'open')));
-    const readiness = [];
-    for (const { id } of open) {
+  /**
+   * What each open job waits for, and the released jobs that need a planner's eye, as of now (SAP: an order's missing-parts
+   * status, from its last check). The screens say when it was checked; a job's own page and a release itself check again
+   */
+  async signals(plantId: string, open: ReadOpen) {
+    const jobs = await open((ctx) => ctx.tx.select({ id: jobCards.id }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(and(this.onFlow(plantId), eq(documents.status, 'open'))));
+    const readiness = await inBatches(jobs, open, async (ctx, { id }) => {
       const check = await this.release.readyCheck(ctx, id);
-      readiness.push({ cardId: id, ready: !check.blocks.length, waitingFor: check.items.filter((i) => i.state === 'block').map((i) => ({ label: i.label, detail: i.detail })), warnings: check.warnings.length });
-    }
-    return { readiness, attention: await this.schedule.attention(ctx, plantId) };
+      return { cardId: id, ready: !check.blocks.length, waitingFor: check.items.filter((i) => i.state === 'block').map((i) => ({ label: i.label, detail: i.detail })), warnings: check.warnings.length };
+    });
+    return { readiness, attention: await this.schedule.attention(plantId, open) };
   }
 
   /** One job as Manufacturing shows it: its figures, what it makes, the documents it came from, its release */
