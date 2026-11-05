@@ -27,7 +27,7 @@ import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInter
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
 import { loadMasters, reasonOf, SalesMasters } from '../sales/sales-input';
-import { oldSob, PlatformSob, sobMasterIds } from '../sales/sales-shapes';
+import { oldSob, PlatformSob, sobMasterIds, userRef } from '../sales/sales-shapes';
 import { oldArtwork, oldPublicPage, PlatformArtwork, PublicPage } from './artwork-shapes';
 
 const RIGHT = 'artWork';
@@ -83,8 +83,10 @@ export class CompatArtworkController {
   private async doc(ctx: Ctx, id: string) {
     const a = await this.artworks.get(ctx, id) as PlatformArtwork;
     const sob = await this.sobs.get(ctx, a.sobId) as PlatformSob;
-    const m = await loadMasters(ctx, this.masters, [sobMasterIds(sob)]);
-    return oldArtwork(a, oldSob(sob, m));
+    const ids = sobMasterIds(sob);
+    if (a.createdBy) ids.users.push(a.createdBy);
+    const m = await loadMasters(ctx, this.masters, [ids]);
+    return { ...oldArtwork(a, oldSob(sob, m)), createdBy: userRef(m, a.createdBy) };
   }
 
   /** The current form's details as the platform's (only what is sent) */

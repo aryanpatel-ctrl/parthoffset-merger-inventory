@@ -72,7 +72,7 @@ const orderModeRef = (m: Masters, id: string | null) => {
   return o ? { _id: o.id, name: o.name } : id;
 };
 
-const userRef = (m: Masters, id: string | null) => {
+export const userRef = (m: Masters, id: string | null) => {
   if (!id) return null;
   const u = m.users.get(id);
   return u ? { _id: u.id, name: u.name, userName: u.userName, email: u.email } : id;

@@ -2625,10 +2625,12 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                 </Thead>
                 <Tbody>
                   {artWork.versions.map((v, index) => {
-                    const isClientDecisionMade = v.clientDecision && !["Pending", "pending", ""].includes(v.clientDecision) && !v.clientDecision.startsWith("Reminder #");
-                    const isSent = !!v.sentAt;
+                    const isClientDecisionMade = v.kind !== "internal" && v.clientDecision && !["Pending", "pending", ""].includes(v.clientDecision) && !v.clientDecision.startsWith("Reminder #");
+                    // Approved here, never sent: no client saw or decided it
+                    const isInternal = v.kind === "internal";
+                    const isSent = !!v.sentAt && !isInternal;
 
-                    if (!isSent && !isClientDecisionMade) return null;
+                    if (!isSent && !isClientDecisionMade && !isInternal) return null;
 
                     const sameVersionIndices = artWork.versions
                       .map((ver, i) => ({ ver, i }))
@@ -2674,6 +2676,26 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                     const hasViewers = viewers.length > 0;
 
                     const actionRows = [];
+
+                    if (isInternal) {
+                      actionRows.push({
+                        timestamp: v.sentAt ? new Date(v.sentAt).getTime() : 0,
+                        priority: 1,
+                        element: (
+                          <Tr key={`internal-${v._id || index}`}>
+                            <Td fontWeight="bold">{versionDisplay}</Td>
+                            <Td>{formatDateTimeForDisplay(v.sentAt)}</Td>
+                            <Td>{getDesignerDisplayName(v.actualDesignerName || v.designerName)}</Td>
+                            <Td />
+                            <Td><Badge variant="subtle">Completed</Badge></Td>
+                            <Td><Badge colorScheme="green" variant="subtle" data-testid="artwork-approved-internally">Approved internally</Badge></Td>
+                            <Td>-</Td>
+                            <Td>-</Td>
+                            <Td>-</Td>
+                          </Tr>
+                        ),
+                      });
+                    }
 
                     // 1. Sent to Client Row
                     if (isSent) {

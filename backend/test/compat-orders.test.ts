@@ -247,6 +247,11 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(await ok(api().get(`/art-work/${artWork._id}`))).toMatchObject({ artworkImage: path, artWorkStatus: 'approved' });
     const file = await http().get(`/admin/${path}`).set('Authorization', `Bearer ${token}`);
     expect([file.status, file.headers['content-type']]).toEqual([200, 'image/jpeg']);
+    // Approved here: never sent, so the record says so, with its date and who made it
+    const saved = await ok(api().get(`/art-work/${artWork._id}`));
+    expect(saved.versions.map((v: { kind: string }) => v.kind)).toEqual(['internal']);
+    expect(saved.sendForApproval).toMatchObject({ status: 'no', dateAndTime: expect.any(String) });
+    expect(saved.createdBy).toMatchObject({ name: expect.any(String) });
   });
 
   test('a Job Card\'s status is the flow\'s: no route sets it by hand', async () => {
