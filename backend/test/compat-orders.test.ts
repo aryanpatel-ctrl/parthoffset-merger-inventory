@@ -4,6 +4,9 @@
  * Received → SOB → ArtWork → Job Sheet → Job Card as the browser test order-increase.spec.js drives them, Update
  * Quantity, a process step from the sheet, the client's public approval page, the rights and the ids.
  */
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, test } from 'vitest';
@@ -57,7 +60,7 @@ const orderToArtwork = async (tag: string, quantity = 10000) => {
 };
 
 beforeAll(async () => {
-  ({ app, http } = await startApp());
+  ({ app, http } = await startApp({ FILE_STORAGE: 'disk', FILE_STORAGE_DIR: mkdtempSync(path.join(tmpdir(), 'platform-orders-')) }));
   owner = new Pool({ connectionString: inject('ownerUrl') });
   const reset = await http().post('/__test/reset');
   token = reset.body.token;
@@ -231,6 +234,19 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get(`/order-received/${order._id}`))).artWorkNumber).toBe('AW-NONUM');
     expect((await ok(api().get(`/art-work/by-sob/${sob._id}`))).artWorkNumber).toBe('AW-NONUM');
     expect((await api().put(`/sales-order-booking/${sob._id}`, { artWorkNumber: 'AW-OTHER' })).body.message).toBe(`The artwork number is ${order.orderNo}'s: change it on the order`);
+  });
+
+  test('an ArtWork approved with an image uploaded here: the upload is kept on it and comes back to its reader', async () => {
+    const { artWork } = await orderToArtwork('UPLOADED');
+    const uploaded = await http().post('/compat/admin/upload?folderName=artWork').set('Authorization', `Bearer ${token}`).attach('files', Buffer.from('\xff\xd8\xff', 'latin1'), { filename: 'final.jpg', contentType: 'image/jpeg' });
+    const path = uploaded.body.files[0] as string;
+    expect(path).toMatch(/^files\//);
+    const refused = await api().patch(`/art-work/${artWork._id}`, { nvz: ['No'], artworkImage: 'not a link', artWorkStatus: 'complete', sendForApproval: { status: 'no' }, correctionInformation: { correctionRequire: 'no', markAsFinalRevision: true } });
+    expect(refused.body.message).toBe('The design image is not a web address: not a link');
+    await ok(api().patch(`/art-work/${artWork._id}`, { nvz: ['No'], artworkImage: path, artWorkStatus: 'complete', sendForApproval: { status: 'no' }, correctionInformation: { correctionRequire: 'no', markAsFinalRevision: true } }));
+    expect(await ok(api().get(`/art-work/${artWork._id}`))).toMatchObject({ artworkImage: path, artWorkStatus: 'approved' });
+    const file = await http().get(`/admin/${path}`).set('Authorization', `Bearer ${token}`);
+    expect([file.status, file.headers['content-type']]).toEqual([200, 'image/jpeg']);
   });
 
   test('a Job Card\'s status is the flow\'s: no route sets it by hand', async () => {

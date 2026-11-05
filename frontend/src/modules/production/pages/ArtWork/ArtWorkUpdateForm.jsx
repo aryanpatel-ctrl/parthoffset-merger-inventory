@@ -48,6 +48,7 @@ import {
 import { CloseIcon, DeleteIcon, InfoOutlineIcon, AddIcon, MinusIcon } from "@chakra-ui/icons";
 import { FaUndo, FaExclamationTriangle, FaExternalLinkAlt, FaSync, FaFont, FaChevronLeft, FaChevronRight, FaSearch } from "react-icons/fa";
 import { fileUpload } from "../../../../Admin/utils/fileUpload";
+import { useStoredFile } from "../../../../hooks/useStoredFile";
 import noImage from "../../../../assets/noimage.png";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
@@ -332,6 +333,8 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
     { value: "Text Matter corrction", label: "Text Matter corrction" },
     { value: "Other", label: "Other" },
   ];
+
+  const artworkSrc = useStoredFile(artWork.artworkImage);
 
   const NVZ_OPTIONS = [
     { value: "No", label: "No" },
@@ -3500,7 +3503,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                             title={artWork.artworkImage ? "Click to preview" : "Click to select image"}
                           >
                             <Image
-                              src={artWork.artworkImage ? `${photoUrl}/${artWork.artworkImage}` : noImage}
+                              src={artworkSrc || noImage}
                               fallbackSrc={noImage}
                               alt="Artwork Image"
                               objectFit="cover"
@@ -3695,7 +3698,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
               colorScheme="blue"
               onClick={async () => {
                 if (!artWork.artworkImage) return;
-                const imageUrl = `${photoUrl}/${artWork.artworkImage}`;
+                const imageUrl = artworkSrc;
                 const fileName = artWork.artworkImage.split("/").pop()?.replace(/\.[^/.]+$/, "") || "artwork";
                 try {
                   const { jsPDF } = await import("jspdf");
@@ -3741,7 +3744,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
               size="sm"
               colorScheme="blue"
               onClick={() => {
-                const imageUrl = `${photoUrl}/${artWork.artworkImage}`;
+                const imageUrl = artworkSrc;
                 const printWindow = window.open('', '_blank');
                 printWindow.document.write(`
                   <html>
@@ -3798,7 +3801,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                 position="relative"
               >
                 <Image
-                  src={artWork.artworkImage ? `${photoUrl}/${artWork.artworkImage}` : noImage}
+                  src={artworkSrc || noImage}
                   fallbackSrc={noImage}
                   alt="Artwork Image Preview"
                   objectFit="contain"

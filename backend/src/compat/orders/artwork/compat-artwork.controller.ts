@@ -20,6 +20,8 @@ import { scopeOfAny } from '../../../core/authz/data-scope';
 import { SOB } from '../../../modules/sales/order-flow-hooks';
 import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';
+import { FilesService } from '../../../integration/files/files.service';
+import { attachUploads } from '../../admin/compat-upload.controller';
 import { legacyId, LEGACY_ID, platformId, UUID } from '../../compat-ids';
 import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInterceptor, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
@@ -71,6 +73,7 @@ export class CompatArtworkController {
     private readonly artworks: ArtworkService,
     private readonly sobs: SobService,
     private readonly pending: PendingQtyService,
+    private readonly files: FilesService,
     clients: ClientsService, products: ProductsService, categories: CategoriesService, paperTypes: PaperTypesService,
     orderModes: OrderModesService, options: ProcessOptionsService, items: ItemsService, usersService: UsersService,
   ) {
@@ -308,6 +311,7 @@ export class CompatArtworkController {
       const now = (await this.artworks.get(ctx, uuid)).status;
       if (approveNow && now !== 'approved') {
         const links = Array.isArray(send.googleDriveLinks) ? send.googleDriveLinks : blank(send.googleDriveLink) ? [] : [send.googleDriveLink];
+        await attachUploads(this.files, ctx, who, uuid, body.artworkImage);
         await this.artworks.approveInternal(ctx, uuid, {
           driveLinks: links, pages: Array.isArray(send.artworkPages) ? send.artworkPages : [], imageUrl: blank(body.artworkImage) ? null : body.artworkImage,
           note: reasonOf(body) ?? null,

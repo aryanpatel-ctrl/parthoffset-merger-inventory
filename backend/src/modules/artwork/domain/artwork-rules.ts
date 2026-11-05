@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DomainError } from '../../../core/domain-error';
 import type { ArtworkPage, CorrectionRevision } from '../../../db/schema/artwork';
-import { urlOf } from '../../../common/fields';
+import { fileOrUrlOf, urlOf } from '../../../common/fields';
 
 /**
  * ArtWork rules (domain: no database), as the current app's ArtWork form, send-link, reminder and client approval
@@ -82,11 +82,11 @@ export const checkDesign = (input: { driveLinks?: unknown; pages?: unknown; imag
     if (!(typeof pageNumber === 'number' && Number.isInteger(pageNumber) && pageNumber > 0)) throw new DomainError(`Page ${i + 1}: the page number is a whole number from 1`, 422);
     if (seen.has(pageNumber)) throw new DomainError(`Page ${pageNumber} is given twice`, 422);
     seen.add(pageNumber);
-    const imageUrl = urlOf(p.imageUrl, `Page ${pageNumber}'s image`);
+    const imageUrl = fileOrUrlOf(p.imageUrl, `Page ${pageNumber}'s image`);
     if (!imageUrl) throw new DomainError(`Page ${pageNumber} needs its image`, 422);
     return { pageNumber, imageUrl };
   }).sort((a, b) => a.pageNumber - b.pageNumber);
-  return { driveLinks, pages, imageUrl: urlOf(input.imageUrl, 'The design image') };
+  return { driveLinks, pages, imageUrl: fileOrUrlOf(input.imageUrl, 'The design image') };
 };
 
 export const hasDesign = (d: { driveLinks: string[]; pages: ArtworkPage[]; imageUrl: string | null }) => d.driveLinks.length > 0 || d.pages.length > 0 || !!d.imageUrl;

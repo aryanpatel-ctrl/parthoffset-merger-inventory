@@ -31,7 +31,7 @@ export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: st
  * GRN's (its challan, the QC's photos and reports: the current GRN and QC pages upload them, S5b) and a Job Sheet's
  * (its front and back images)
  */
-export const FILE_DOC_TYPES = ['MR', 'RFQ', 'PO', 'GRN', 'JS'];
+export const FILE_DOC_TYPES = ['MR', 'RFQ', 'PO', 'GRN', 'JS', 'AW'];
 
 export type DocRow = typeof documents.$inferSelect;
 

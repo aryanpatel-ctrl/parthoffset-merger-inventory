@@ -82,6 +82,12 @@ export const urlOf = (value: unknown, what: string): string | null => {
   return t;
 };
 
+/** A web address, or a file uploaded to the platform (the path the upload answered: files/<id>) */
+export const fileOrUrlOf = (value: unknown, what: string): string | null => {
+  const t = strictText(value, what, 2000);
+  return t && /^files\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t) ? t : urlOf(value, what);
+};
+
 /** An email given as text (a number is refused), lower case */
 export const emailOf = (value: unknown, what: string): string | null => {
   const t = strictText(value, what, 200);
