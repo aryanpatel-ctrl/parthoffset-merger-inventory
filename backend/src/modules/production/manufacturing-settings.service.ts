@@ -8,6 +8,7 @@ import { Ctx } from '../../db/db.service';
  * follows the one flow (release, issue to work in process, production entries, finished goods): no switch, no second flow
  */
 export const MANUFACTURING = {
+  materialShort: 'manufacturing.release.material_short',
   overAllowance: 'manufacturing.waste.over_allowance',
   stepTolerancePct: 'manufacturing.step_tolerance_pct',
   fgOverReceiptPct: 'manufacturing.fg_over_receipt_pct',
@@ -19,6 +20,8 @@ export const MANUFACTURING = {
 const ALL = ['tenant', 'company', 'plant'] as const;
 
 export const MANUFACTURING_SETTINGS: SettingDefinition[] = [
+  // Short paper always refuses the release. Owner 2026-11-05: the others stop it too, and that can be changed (SAP: per order type and plant)
+  { key: MANUFACTURING.materialShort, label: 'Inks and other materials short at release: stop it, or only warn (a reason to go on)', schema: z.enum(['block', 'warn']), default: 'block', scopes: [...ALL] },
   // Decision 3: warn and ask a reason
   { key: MANUFACTURING.overAllowance, label: 'Waste above the allowance: warn (a reason), approve (a second person) or block', schema: z.enum(['warn', 'approve', 'block']), default: 'warn', scopes: [...ALL] },
   { key: MANUFACTURING.stepTolerancePct, label: 'How much an operation may take above what the step before gave (%)', schema: z.number().min(0).max(100), default: 0, scopes: [...ALL] },
@@ -33,6 +36,7 @@ export const MANUFACTURING_SETTINGS: SettingDefinition[] = [
 ];
 
 export interface ManufacturingSettings {
+  materialShort: 'block' | 'warn';
   overAllowance: 'warn' | 'approve' | 'block';
   stepTolerancePct: number;
   fgOverReceiptPct: number;

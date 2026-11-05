@@ -4,8 +4,8 @@ import type { ReadyItem } from '../../../db/schema/manufacturing';
  * Whether a Job Card may go to the floor (manufacturing spec D1), from what is true of it now. Rules only, no database:
  * artworks approved; the plates printing needs made or reused, a tool only a later step needs warns (owner 2026-11-05:
  * printing can start before it is ready); its MR approved and its paper reserved in full (short paper always refuses:
- * owner); inks and other materials short warn with a reason (owner 2026-11-05); nothing missing from its plan (a
- * routing, a machine).
+ * owner); every other material held in full, or by the plant's setting only a warning (SAP: no release, or the user
+ * decides); nothing missing from its plan (a routing, a machine). Short material alone can be overridden: `overridable`.
  */
 export interface ReadyFacts {
   artworks: { number: string; status: string }[];
@@ -19,12 +19,14 @@ export interface ReadyFacts {
   short: { name: string; short: number; uom: string }[];
   notes: string[];
   planBlocks: string[];
+  /** Inks and other materials short: stop the release, or only warn (the plant's setting) */
+  materialShort: 'block' | 'warn';
 }
 
 export const MR_READY = ['approved', 'fulfilled', 'closed'];
 const number = (n: number) => n.toLocaleString('en-IN');
 
-export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: string[]; warnings: string[] } => {
+export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: string[]; warnings: string[]; overridable: boolean } => {
   const items: ReadyItem[] = [];
   const add = (key: string, label: string, state: ReadyItem['state'], detail: string) => items.push({ key, label, state, detail });
 
@@ -48,7 +50,7 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
   }
 
   const shortWords = f.short.map((s) => `${s.name} ${number(s.short)} ${s.uom}`).join(', ');
-  add('materials', 'Inks and other materials', f.short.length ? 'warn' : 'ok', f.short.length ? `Short: ${shortWords}` : 'In stock');
+  add('materials', 'Inks and other materials', f.short.length ? f.materialShort : 'ok', f.short.length ? `Short: ${shortWords}` : 'In stock');
   const under = f.output.filter((o) => o.planned < o.asked);
   add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length
     ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add wastage on the Job Sheet, or go on knowing it will fall short`
@@ -58,9 +60,11 @@ export const readyCheckOf = (f: ReadyFacts): { items: ReadyItem[]; blocks: strin
   if (f.planBlocks.length) for (const [i, b] of f.planBlocks.entries()) add(`plan:${i}`, 'Job steps', 'block', b);
   else add('plan', 'Job steps', 'ok', 'Every step has its machine');
 
+  const stopped = items.filter((i) => i.state === 'block');
   return {
     items,
-    blocks: items.filter((i) => i.state === 'block').map((i) => `${i.label}: ${i.detail}`),
+    overridable: stopped.length > 0 && stopped.every((i) => i.key === 'materials'),
+    blocks: stopped.map((i) => `${i.label}: ${i.detail}`),
     warnings: items.filter((i) => i.state === 'warn').map((i) => `${i.label}: ${i.detail}`),
   };
 };

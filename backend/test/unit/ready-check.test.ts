@@ -4,7 +4,7 @@ import { ReadyFacts, readyCheckOf } from '../../src/modules/manufacturing/domain
 
 const clear: ReadyFacts = {
   artworks: [{ number: 'A-1', status: 'approved' }], tools: [{ label: 'Printing Plate', ready: true, open: [] }], mr: { number: 'MR-1', status: 'approved' },
-  paper: { name: 'FBB', needed: 1500, issued: 0, reserved: 1500, uom: 'Sheets' }, output: [{ sob: 'SOB-1', planned: 3000, asked: 3000 }], short: [], notes: [], planBlocks: [],
+  paper: { name: 'FBB', needed: 1500, issued: 0, reserved: 1500, uom: 'Sheets' }, output: [{ sob: 'SOB-1', planned: 3000, asked: 3000 }], short: [], notes: [], planBlocks: [], materialShort: 'block',
 };
 const stateOf = (f: Partial<ReadyFacts>, key: string) => readyCheckOf({ ...clear, ...f }).items.find((i) => i.key === key)?.state;
 
@@ -34,10 +34,14 @@ describe('the ready check', () => {
     for (const status of ['approved', 'fulfilled', 'closed']) expect(stateOf({ mr: { number: 'MR-1', status } }, 'mr')).toBe('ok');
   });
 
-  test('materials short warn, never block; a tool only a later step needs warns, one printing needs refuses', () => {
+  test('materials short stop it and can be overridden, or only warn by the plant; a tool only a later step needs warns, one printing needs refuses', () => {
     const short = [{ name: 'Cyan', short: 0.022, uom: 'Kg' }];
-    const shortCheck = readyCheckOf({ ...clear, short });
-    expect([shortCheck.blocks, shortCheck.warnings]).toEqual([[], ['Inks and other materials: Short: Cyan 0.022 Kg']]);
+    expect(readyCheckOf({ ...clear, short })).toMatchObject({ blocks: ['Inks and other materials: Short: Cyan 0.022 Kg'], warnings: [], overridable: true });
+    expect(readyCheckOf({ ...clear, short, materialShort: 'warn' })).toMatchObject({ blocks: [], warnings: ['Inks and other materials: Short: Cyan 0.022 Kg'], overridable: false });
+    // Anything else stopping it too: no override
+    expect(readyCheckOf({ ...clear, short, mr: null }).overridable).toBe(false);
+    expect(readyCheckOf({ ...clear, short, paper: { ...clear.paper!, reserved: 1 } }).overridable).toBe(false);
+    expect(readyCheckOf(clear).overridable).toBe(false);
     const tool = { label: 'Die Drawing', ready: false, open: ['DD-1'], laterStep: true };
     const later = readyCheckOf({ ...clear, tools: [tool] });
     expect([later.blocks, later.warnings]).toEqual([[], ['Die Drawing: Still open: DD-1. Needed after printing']]);

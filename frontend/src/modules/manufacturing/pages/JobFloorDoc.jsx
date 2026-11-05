@@ -201,7 +201,10 @@ export default function JobFloorDoc() {
   const planning = PLANNED.includes(status) && canChange;
   const blocks = check?.blocks ?? [];
   const checkWarnings = check?.warnings ?? [];
-  const canRelease = status === "open" && canChange && !blocks.length;
+  // Only short material stops it, and this user has the right to go on with a reason
+  const goOnShort = !!check?.overridable && hasPermission("jobcardgenerate_release_short");
+  const canRelease = status === "open" && canChange && (!blocks.length || goOnShort);
+  const toAccept = [...(goOnShort ? blocks : []), ...checkWarnings];
   const stage = stageOf(status, status === "open" && check ? { ready: !blocks.length } : null, job.hold);
   const withoutDay = steps.filter((s) => s.status === "planned" && !s.plannedDay).length;
   const presses = options.machines.filter((m) => m._id === job.pressId || (m.status === 1 && !m.outside && m.operationKinds.includes("printing")));
@@ -212,6 +215,7 @@ export default function JobFloorDoc() {
   const notice = (() => {
     if (error) return { color: "red", text: error };
     if (job.hold) return { color: "yellow", text: `On hold: ${job.hold.reason} (${job.hold.by || "System"}, ${formatDate(job.hold.heldAt)}). No material goes to it until it is resumed.` };
+    if (status === "open" && goOnShort) return { color: "orange", text: `Material is short: ${blocks[0]}. You can release it with a reason.` };
     if (status === "open" && blocks.length) return { color: "orange", text: `Waiting for: ${blocks[0]}${blocks.length > 1 ? ` (and ${blocks.length - 1} more)` : ""}` };
     if (canRelease) return { color: "blue", text: checkWarnings.length ? `Ready to release, with ${checkWarnings.length} warning${checkWarnings.length > 1 ? "s" : ""} to accept.` : "Everything is in place: release it to the floor." };
     if (warnings.length) return { color: "orange", text: `${warnings[0]}${warnings.length > 1 ? ` (and ${warnings.length - 1} more)` : ""}` };
@@ -286,7 +290,7 @@ export default function JobFloorDoc() {
         title={job.number}
         subtitle={[customers.join(", "), products.length > 1 ? `${products.length} products` : products[0]].filter(Boolean).join(" · ")}
         indicator={<span data-testid="job-floor-stage"><StatusIndicator size="md" indicator={stage} /></span>}
-        primaryAction={canRelease ? { label: "Release to the floor", onClick: () => (checkWarnings.length ? setAsking({ kind: "release" }) : releaseNow()) } : undefined}
+        primaryAction={canRelease ? { label: "Release to the floor", onClick: () => (toAccept.length ? setAsking({ kind: "release" }) : releaseNow()) } : undefined}
         secondaryAction={{ label: "Job schedule", onClick: () => navigate("/admin/manufacturing/job-schedule") }}
         extraActions={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/${canChange ? "update" : "view"}/${id}`) }]}
         actionsMenu={planning ? [
@@ -311,7 +315,7 @@ export default function JobFloorDoc() {
       />
       <ReasonDialog
         isOpen={asking?.kind === "release"} title={`Release ${job.number} with warnings?`} confirmLabel="Release to the floor" closeLabel="Back" colorScheme="blue"
-        placeholder="Why release it as it stands?" prompt={<Box as="ul" pl={4}>{checkWarnings.map((w) => <li key={w}>{w}</li>)}</Box>}
+        placeholder="Why release it as it stands?" prompt={<Box as="ul" pl={4}>{toAccept.map((w) => <li key={w}>{w}</li>)}</Box>}
         onConfirm={(reason) => act("release", reason)} onClose={() => setAsking(null)}
       />
       <ReasonDialog

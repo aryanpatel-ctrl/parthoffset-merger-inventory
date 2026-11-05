@@ -517,3 +517,31 @@ test("what a job needs from the store shows on its Manufacturing page and its Jo
   await expect(page.getByTestId("job-materials").getByTestId("job-material").first()).toContainText("Sheets", { timeout: 30000 });
 });
 
+test("short ink stops a release; with the right to go on it asks why; the plant's rule is changed on Jobs on Floor", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  // This test plant has no process inks, so the short ink comes from the check as the server gives it
+  const short = "Inks and other materials: Short: Cyan 0.02 Kg";
+  await page.route(`**/job-card-generate/${job.id}/ready-check`, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    await route.fulfill({ response: res, json: { ...body, data: { ...body.data, blocks: [short], warnings: [], overridable: true } } });
+  });
+  await page.goto(jobTab(job.id));
+  await expect(page.getByRole("status")).toContainText("You can release it with a reason", { timeout: 30000 });
+  await page.getByRole("button", { name: "Release to the floor" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText(short);
+  await dialog.getByPlaceholder("Why release it as it stands?").pressSequentially("Ink arrives tomorrow morning");
+  await dialog.getByRole("button", { name: "Release to the floor" }).click();
+  await expect(stage(page)).toHaveText(/Released/);
+
+  await page.goto("/admin/manufacturing/jobs");
+  const rule = page.getByRole("combobox", { name: "Ink short at release" });
+  await expect(rule).toHaveValue("block", { timeout: 30000 });
+  await rule.selectOption({ label: "Only warn" });
+  await expect.poll(async () => (await api.get("/job-floor/release-rule")).materialShort).toBe("warn");
+  await page.reload();
+  await expect(rule).toHaveValue("warn", { timeout: 30000 });
+  await rule.selectOption({ label: "Stop the release" });
+  await expect.poll(async () => (await api.get("/job-floor/release-rule")).materialShort).toBe("block");
+});

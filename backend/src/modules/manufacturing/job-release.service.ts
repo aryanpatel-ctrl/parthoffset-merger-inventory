@@ -10,6 +10,7 @@ import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { RoutingsService } from '../masters/routings.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
+import { ManufacturingSettingsService } from '../production/manufacturing-settings.service';
 import { PlannedOperation, placedSteps, planOperations, PlanRow, PlanWorkCentre } from '../production/domain/operations-plan';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
@@ -19,6 +20,8 @@ import { ReadyFacts, readyCheckOf } from './domain/ready-check';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
 const CLOSED_STEP = ['done', 'approved', 'reused'];
+/** The right to release a job with only its material short, with a reason (SAP: the user decides) */
+export const RELEASE_SHORT = 'jobcardgenerate_release_short';
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /**
@@ -37,6 +40,7 @@ export class JobReleaseService {
     private readonly steps: ProcessStepsService,
     private readonly routings: RoutingsService,
     private readonly standards: OperationStandardsService,
+    private readonly manufacturing: ManufacturingSettingsService,
   ) {}
 
   /** The steps its routing and SOBs ask for what the card prints now, and what is missing from them */
@@ -102,7 +106,7 @@ export class JobReleaseService {
       mr: main ? { number: main.number, status: main.status } : null,
       paper: paper ? { name: paper.itemName, needed: paper.needed, issued: paper.issued, reserved: paper.reserved, uom: paper.uom } : null,
       short: materials.filter((m) => m.itemId !== card.paperItemId && m.short > 0).map((m) => ({ name: m.itemName, short: m.short, uom: m.uom })),
-      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks,
+      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, materialShort: (await this.manufacturing.of(ctx, card.plantId)).materialShort,
     };
     return { jobCardId: id, number: card.number, status: card.status, ...readyCheckOf(facts), operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })) };
   }
@@ -138,14 +142,16 @@ export class JobReleaseService {
     }));
   }
 
-  async release(ctx: Ctx, id: string, input: { reason?: unknown } = {}) {
+  async release(ctx: Ctx, id: string, input: { reason?: unknown; mayGoOnShort?: boolean } = {}) {
     const card = await this.cards.locked(ctx, id);
     if (card.status !== 'open') throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only an open Job Card is released`, 409);
     const check = await this.readyCheck(ctx, id);
-    if (check.blocks.length) throw new DomainError(`${card.number} can't be released. ${check.blocks.join('. ')}`, 409);
+    const goesOnShort = check.overridable && !!input.mayGoOnShort;
+    if (check.blocks.length && !goesOnShort) throw new DomainError(`${card.number} can't be released. ${check.blocks.join('. ')}${check.overridable ? '. Only someone with the right to release with material short can go on' : ''}`, 409);
     if (!check.operations.length) throw new DomainError(`${card.number} has no steps to run: check its routing`, 409);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
-    if (check.warnings.length && reason.length < MIN_REASON) throw new DomainError(`Why release it as it stands? ${check.warnings.join('. ')}`, 422);
+    const accepted = [...check.blocks, ...check.warnings];
+    if (accepted.length && reason.length < MIN_REASON) throw new DomainError(`Why release it as it stands? ${accepted.join('. ')}`, 422);
     // A card cancelled and revoked comes back open: its old steps go
     await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, id));
     const [release] = await ctx.tx.insert(jobCardReleases).values({ tenantId: ctx.tenantId, cardId: id, checks: check.items, warningReason: reason || null, releasedBy: ctx.userId }).returning();
@@ -156,7 +162,7 @@ export class JobReleaseService {
       setupMinutes: o.setupMinutes === null ? null : String(o.setupMinutes), runMinutes: o.runMinutes === null ? null : String(o.runMinutes), toolSteps: o.toolSteps, estimates: o.estimates,
     })));
     await this.docs.transition(ctx, { id, action: 'release', ...(reason ? { reason } : {}) });
-    return { card: await this.cards.get(ctx, id), operations: await this.operationsOf(ctx, id), warnings: check.warnings };
+    return { card: await this.cards.get(ctx, id), operations: await this.operationsOf(ctx, id), warnings: accepted };
   }
 
   /** Cancelled while released (production's hook): its steps go, its release ends with the card's reason */

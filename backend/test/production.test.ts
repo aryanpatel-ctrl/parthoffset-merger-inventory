@@ -35,6 +35,7 @@ import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { JobFloorService } from '../src/modules/manufacturing/job-floor.service';
+import { MANUFACTURING } from '../src/modules/production/manufacturing-settings.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
 import { inBatches, JobScheduleService, StepChange } from '../src/modules/manufacturing/job-schedule.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
@@ -1199,18 +1200,56 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     expect(await refusal(inT((ctx) => release().release(ctx, job.card.id)))).toMatch(/is released: only an open Job Card is released/);
   });
 
-  test('inks short warn: a reason is asked and kept; a plant may refuse instead; short paper always refuses', async () => {
+  test('inks short stop the release: only the right to go on, with a reason, passes it; the plant can make it a warning; paper short never passes', async () => {
     await allProcessInks();
     const job = await jobReady();
     await clear(job, { inks: false });
     const first = await check(job.card.id);
-    expect(first.blocks).toEqual([]);
-    expect(first.warnings[0]).toMatch(/^Inks and other materials: Short: /);
-    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id)))).toMatch(/^Why release it as it stands\? Inks and other materials/);
+    expect(first.blocks[0]).toMatch(/^Inks and other materials: Short: /);
+    expect(first.overridable).toBe(true);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow' })))).toMatch(/can't be released\. Inks and other materials: .+Only someone with the right to release with material short can go on$/);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { mayGoOnShort: true })))).toMatch(/^Why release it as it stands\? Inks and other materials/);
+    expect((await inT((ctx) => cards().get(ctx, job.card.id))).status).toBe('open');
 
-    const done = await inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow' }));
-    expect(done.warnings).toHaveLength(2);
+    // The plant's setting makes it a warning: a reason is enough, no right asked
+    await inT((ctx) => app.get(SettingsService).set(ctx, MANUFACTURING.materialShort, 'warn', { plantId: t.ahd }));
+    expect(await check(job.card.id)).toMatchObject({ blocks: [], overridable: false });
+    await inT((ctx) => app.get(SettingsService).set(ctx, MANUFACTURING.materialShort, 'block', { plantId: t.ahd }));
+
+    const done = await inT((ctx) => release().release(ctx, job.card.id, { reason: 'ink arrives tomorrow', mayGoOnShort: true }));
+    expect(done.warnings[0]).toMatch(/^Inks and other materials: Short: /);
     expect((await owner.query('select warning_reason from job_card_releases where card_id = $1', [job.card.id])).rows[0].warning_reason).toBe('ink arrives tomorrow');
+  });
+
+  test('over the screens: a planner is told to find who may go on, the right passes it; only settings_manage changes the rule', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await clear(job, { inks: false });
+    const url = `/compat/admin/job-card-generate/${job.card.id.replace(/-/g, '').slice(0, 24)}/release`;
+    const refused = await http().post(url).set(as('planner')).send({ reason: 'ink arrives tomorrow' });
+    expect(refused.body.status).toBe(false);
+    expect(refused.body.message).toMatch(/Only someone with the right to release with material short can go on$/);
+    const rule = '/compat/admin/job-floor/release-rule';
+    expect((await http().get(rule).query({ plantId: t.ahd.replace(/-/g, '').slice(0, 24) }).set(as('planner'))).body.data).toEqual({ materialShort: 'block' });
+    expect((await http().put(rule).set(as('planner')).send({ materialShort: 'warn' })).status).toBe(403);
+    const plantId = t.ahd.replace(/-/g, '').slice(0, 24);
+    expect((await http().put(rule).set(as('admin')).send({ plantId, materialShort: 'never' })).body.status).toBe(false);
+    expect((await http().put(rule).set(as('admin')).send({ plantId, materialShort: 'warn' })).body.data).toEqual({ materialShort: 'warn' });
+    await inT((ctx) => app.get(SettingsService).set(ctx, MANUFACTURING.materialShort, 'block', { plantId: t.ahd }));
+    const passed = await http().post(url).set(as('admin')).send({ reason: 'ink arrives tomorrow' });
+    expect(passed.body.status).toBe(true);
+    expect(await inT(async (ctx) => (await cards().get(ctx, job.card.id)).status)).toBe('released');
+  });
+
+  test('paper short: the right to go on does not pass it', async () => {
+    await allProcessInks();
+    const job = await jobReady();
+    await plateDone(job.sheet.id);
+    for (const k of ['c', 'm', 'y', 'k', 'pantone'] as const) await stock(t.inks[k], 10);
+    await approveAll(job.mr.id);
+    const first = await check(job.card.id);
+    expect(first.overridable).toBe(false);
+    expect(await refusal(inT((ctx) => release().release(ctx, job.card.id, { reason: 'paper arrives tomorrow', mayGoOnShort: true })))).toMatch(/can't be released\. Paper reserved/);
   });
 
   test('unreleased with a reason while nothing is issued: the steps go, the history stays, and it can be released again', async () => {
