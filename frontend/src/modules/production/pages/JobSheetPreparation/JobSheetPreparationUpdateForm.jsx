@@ -3202,6 +3202,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               paperItemId={jobSheetPreparation.paperItemId}
               plantId={jobSheetPreparation.plantId}
               pantones={jobPantones}
+              rows={artWorkDetails}
             />
             </Flex>
             {id && (

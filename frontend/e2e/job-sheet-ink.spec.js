@@ -63,6 +63,8 @@ test("a side takes only a PDF; the result shows beside the images, stays after a
   await page.locator("#front").setInputFiles({ name: "job.pdf", mimeType: "application/pdf", buffer: jobPdf() });
   await expect(page.getByTestId("ink-table")).toContainText("PANTONE 289 C", { timeout: 30000 });
   await expect(page.getByTestId("ink-table")).toContainText("Black");
+  // The PDF and the SOB are compared: what differs is said, so wrong plates and ink are caught here
+  await expect(page.getByTestId("ink-sob-differs").first()).toContainText(/Front: .*(PDF prints|asks for)/);
   await expect(page.getByTestId("ink-total")).toBeVisible();
   await expect(page.getByAltText("Front Image")).toHaveJSProperty("complete", true);
 
