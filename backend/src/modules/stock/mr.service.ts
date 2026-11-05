@@ -8,14 +8,14 @@ import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
-import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
+import { approvalRequests, companies, departments, itemReorderRules, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
-import { assertBought } from '../masters/domain/item-types';
+import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import {
-  assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
+  assertNoRepeatedLine, reservesStock, checkAcceptRejection, checkPurpose, checkReview, coverFromSupply, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
   ReviewDecision, reviewNote, stillToIssue, urgencyOf,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
@@ -776,6 +776,29 @@ export class MrService {
     };
   }
 
+  /** Each item's cover from what is coming, for the job lines of a plant (coverFromSupply), worked out from the documents */
+  private async coverOf(ctx: Ctx, plantId: string, itemIds: string[]) {
+    const out = new Map<string, { coming: Map<string, number>; left: number; on: string[] }>();
+    const allocations = await this.reservations.allocations(ctx, itemIds, [plantId]);
+    const lineIds = [...allocations.values()].flatMap((a) => a.demands.map((d) => d.lineId));
+    const [inRfq, onOrder, spare] = await Promise.all([this.procurement.inRfq(ctx, lineIds), this.procurement.onOrder(ctx, lineIds), this.procurement.spareSupply(ctx, plantId, itemIds)]);
+    for (const itemId of itemIds) {
+      const a = allocations.get(`${itemId}|${plantId}`);
+      const docs = spare.filter((s) => s.itemId === itemId);
+      const lines = (a?.demands ?? []).map((d) => ({ lineId: d.lineId, short: Math.max(0, d.quantity - (a?.reserved.get(d.lineId) ?? 0)), own: (inRfq.get(d.lineId) ?? 0) + (onOrder.get(d.lineId) ?? 0) }));
+      out.set(itemId, { ...coverFromSupply(lines, docs.reduce((t, s) => t + s.q, 0)), on: [...new Set(docs.map((s) => s.number))] });
+    }
+    return out;
+  }
+
+  /** How an item is bought (buyLot): its pack, its company's Reorder Quantity, whether it is floor material */
+  async lotOf(ctx: Ctx, companyId: string, itemId: string): Promise<BuyLot> {
+    const [item] = await ctx.tx.select({ itemType: items.itemType, attributes: items.attributes, stockSection: items.stockSection }).from(items).where(eq(items.id, itemId));
+    const [rule] = await ctx.tx.select({ reorderQty: itemReorderRules.reorderQty }).from(itemReorderRules)
+      .where(and(eq(itemReorderRules.companyId, companyId), eq(itemReorderRules.itemId, itemId), eq(itemReorderRules.status, 'active'))).limit(1);
+    return { pack: packSizeOf(item), reorderQty: rule ? Number(rule.reorderQty) : null, floor: item.stockSection === 'floor' };
+  }
+
   /** Each line's figures now (live; the ones a decision was made on are in atReview) */
   async figures(ctx: Ctx, mrId: string, options: { exceptRfqId?: string } = {}) {
     const mr = await this.get(ctx, mrId);
@@ -783,14 +806,22 @@ export class MrService {
     const onOrder = await this.procurement.onOrder(ctx, mr.lines.map((l) => l.id));
     const received = await this.procurement.received(ctx, mr.lines.map((l) => l.id));
     const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
+    // A job's lines count what is already coming for the item; an advance MR buys what it asks
+    const cover = reservesStock(mr.mrType as MrType) ? await this.coverOf(ctx, mr.plantId, [...new Set(mr.lines.map((l) => l.itemId))]) : null;
     const out = [];
     for (const l of mr.lines) {
       if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
       const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
       // A cancelled, closed, fulfilled or rejected MR needs nothing more
       const decision = (['cancelled', 'closed', 'fulfilled', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
+      const comingFor = (lineId: string, itemId: string) => {
+        const c = cover?.get(itemId);
+        // A line not approved yet is not in the queue: it can count what the queue leaves
+        const coming = c ? c.coming.get(lineId) ?? (l.decision === 'approved' ? 0 : c.left) : 0;
+        return { coming, comingOn: coming > 0 ? c?.on ?? [] : [] };
+      };
       const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
-      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
+      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, ...comingFor(l.id, l.itemId), inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
     }
     return out;
   }

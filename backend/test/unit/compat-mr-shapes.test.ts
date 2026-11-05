@@ -2,6 +2,8 @@
  * The MR compat mappings (src/compat/inventory/mr/old-mr.ts), pure: the platform's MR, figures and change documents in
  * the current app's shapes and words (materialRequisition.model.js, mrPlanning getRfqPlan, activity.service buildMR).
  */
+import { buyLot } from '../../src/modules/masters/domain/item-types';
+import { coverFromSupply } from '../../src/modules/stock/domain/mr-rules';
 import { describe, expect, test } from 'vitest';
 import {
   cannotSubmit, changedInMeantime, decisionCounts, inLineUnit, inStockUnit, mrListStatus, mrSteps, oldMr, oldMrMessage, oldMrStats, oldReview, oldReviewHistory, oldReviewStats,
@@ -25,7 +27,7 @@ const mrOf = (over: Partial<PlatformMr> = {}, lines: PlatformMrLine[] = [line()]
 } as PlatformMr);
 
 const personOf = (id: string | null | undefined) => (id ? { _id: L(id), id: L(id), name: id === U(7) ? 'Asha Approver' : 'Ravi Requester' } : null);
-const figures = (over: Record<string, number> = {}) => ({ stillToIssue: 100, reserved: 30, free: 0, available: 30, short: 70, inRfq: 0, onOrder: 0, received: 0, toRfq: 70, ...over });
+const figures = (over: Record<string, number> = {}) => ({ stillToIssue: 100, reserved: 30, free: 0, available: 30, short: 70, inRfq: 0, onOrder: 0, received: 0, coming: 0, comingOn: [], toRfq: 70, ...over });
 
 describe('types and bodies', () => {
   test('platform MR types ↔ the current origin / mrType / isReorder', () => {
@@ -194,5 +196,27 @@ describe('words and lists', () => {
     expect(reviewLinesMessage('held', { approved: 0, hold: 2, rejected: 0 }, 0)).toBe('Every item is on hold: the MR stays in review until they are released (2 on hold).');
     expect(reviewLinesMessage('rejected', { approved: 0, hold: 0, rejected: 1 }, 0)).toBe('Every item was rejected: the MR went back to the requester.');
     expect(reviewLinesMessage('released', { approved: 1, hold: 0, rejected: 0 }, 0)).toBe('Held items decided (1 approved).');
+  });
+});
+
+describe('the net requirement and the lot', () => {
+  test('a line takes what is coming in queue order; what a line brings beyond its shortage is spare; a line of its own covers itself first', () => {
+    const a = coverFromSupply([{ lineId: 'a', short: 5, own: 0 }, { lineId: 'b', short: 5, own: 0 }], 7);
+    expect([a.coming.get('a'), a.coming.get('b'), a.left]).toEqual([5, 2, 0]);
+    const b = coverFromSupply([{ lineId: 'a', short: 5, own: 20 }, { lineId: 'b', short: 5, own: 0 }], 0);
+    expect([b.coming.get('a'), b.coming.get('b'), b.left]).toEqual([0, 5, 10]);
+    const c = coverFromSupply([{ lineId: 'a', short: 5, own: 2 }], 1);
+    expect([c.coming.get('a'), c.left]).toEqual([1, 0]);
+    expect(coverFromSupply([], 4).left).toBe(4);
+  });
+
+  test('a shortage is bought as: a floor item at least its Reorder Quantity, then whole packs; nothing short, nothing bought', () => {
+    expect(buyLot(0.06, { pack: null, reorderQty: 50, floor: true })).toBe(50);
+    expect(buyLot(60, { pack: null, reorderQty: 50, floor: true })).toBe(60);
+    expect(buyLot(0.06, { pack: 1, reorderQty: null, floor: true })).toBe(1);
+    expect(buyLot(51, { pack: 20, reorderQty: 50, floor: true })).toBe(60);
+    expect(buyLot(0.06, { pack: null, reorderQty: null, floor: true })).toBe(0.06);
+    expect(buyLot(5, { pack: null, reorderQty: 50, floor: false })).toBe(5);
+    expect(buyLot(0, { pack: 1, reorderQty: 50, floor: true })).toBe(0);
   });
 });

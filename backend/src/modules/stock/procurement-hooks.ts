@@ -18,6 +18,8 @@ export interface ProcurementFigures {
   reorderCover(ctx: Ctx, mrLineIds: string[]): Promise<Map<string, number>>;
   onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
   inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
+  /** What open POs and RFQs of a plant bring with no job line behind them (an advance purchase, a direct PO) */
+  spareSupply(ctx: Ctx, plantId: string, itemIds: string[]): Promise<ItemOnDoc[]>;
 }
 
 /**
@@ -42,4 +44,5 @@ export class ProcurementHooks implements ProcurementFigures {
   reorderCover(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.reorderCover(ctx, mrLineIds) : Promise.resolve(new Map<string, number>()); }
   onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) { return this.source ? this.source.onOrderOfItems(ctx, companyId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }
   inRfqOfItems(ctx: Ctx, companyId: string, itemIds: string[]) { return this.source ? this.source.inRfqOfItems(ctx, companyId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }
+  spareSupply(ctx: Ctx, plantId: string, itemIds: string[]) { return this.source ? this.source.spareSupply(ctx, plantId, itemIds) : Promise.resolve([] as ItemOnDoc[]); }
 }

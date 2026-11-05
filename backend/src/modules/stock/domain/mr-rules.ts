@@ -47,10 +47,13 @@ export interface LineFigures {
   onOrder: number;
   /** Received on its PO lines (stock units) */
   received: number;
+  /** What open POs and RFQs of this item, not this line's own, cover of it, and which ones */
+  coming: number;
+  comingOn: string[];
   toRfq: number;
 }
 
-export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number; received?: number }): LineFigures => {
+export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; free: number; inRfq: number; onOrder: number; received?: number; coming?: number; comingOn?: string[] }): LineFigures => {
   const toIssue = stillToIssue(l);
   // An advance MR shows the free stock (for information, as the current app) but buys its full quantity
   const available = reservesStock(type) ? f.reserved + f.free : f.free;
@@ -60,8 +63,27 @@ export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; f
   const received = f.received ?? 0;
   const bought = f.inRfq + f.onOrder + (reservesStock(type) ? 0 : received);
   // A held line still needs what it asks, but nothing is bought for it until it is decided (the current app)
-  const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - bought);
-  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, received, toRfq };
+  // What is already coming for this item covers it first (coverFromSupply): only the rest is bought
+  const coming = f.coming ?? 0;
+  const toRfq = l.decision === 'held' ? 0 : Math.max(0, short - bought - coming);
+  return { stillToIssue: toIssue, reserved: f.reserved, free: f.free, available, short, inRfq: f.inRfq, onOrder: f.onOrder, received, coming, comingOn: f.comingOn ?? [], toRfq };
+};
+
+/**
+ * The net requirement of an item's job lines (SAP: stock, then receipts, then a proposal for the shortage): `spare` is what
+ * open POs and RFQs bring with no job line behind them (an advance purchase, a direct PO). A line's own RFQ or PO covers it
+ * first and what it brings beyond its shortage is spare too (a whole tin for a few grams). The rest goes down the lines
+ * in the holds' order; what is left stays for a line not approved yet.
+ */
+export const coverFromSupply = (lines: { lineId: string; short: number; own: number }[], spare: number) => {
+  let left = lines.reduce((t, l) => t + Math.max(0, l.own - l.short), Math.max(0, spare));
+  const coming = new Map<string, number>();
+  for (const l of lines) {
+    const take = Math.min(left, Math.max(0, l.short - l.own));
+    coming.set(l.lineId, take);
+    left -= take;
+  }
+  return { coming, left };
 };
 
 /** Usable stock given to the open demands in order (oldest submission first); what is left is free */

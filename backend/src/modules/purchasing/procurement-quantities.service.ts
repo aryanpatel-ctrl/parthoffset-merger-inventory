@@ -127,6 +127,34 @@ export class ProcurementQuantitiesService {
   }
 
   /**
+   * What is coming to a plant that no job line waits for: open PO and RFQ lines of an advance MR, of a re-order MR with no
+   * line behind it, or of no MR at all. A job's own lines count as that line's; a re-order line's goods are owed to its line
+   */
+  async spareSupply(ctx: Ctx, plantId: string, itemIds: string[]) {
+    if (!itemIds.length) return [];
+    const spare = sql`(ml.id is null or m.mr_type = 'advance' or (m.mr_type = 'reorder' and ml.parent_line_id is null))`;
+    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string }>(sql`
+      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q
+      from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
+      left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
+      where p.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short') and ${spare}
+      group by l.item_id, d.id, d.number
+      union all
+      select l.item_id, d.id as doc_id, d.number, sum(l.quantity) as q
+      from rfq_lines l join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id
+      left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
+      where r.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_RFQ} and ${spare}
+      group by l.item_id, d.id, d.number
+      union all
+      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, a.quantity - ${awardOrderedSql('a')})) as q
+      from review_awards a join rfq_lines l on l.id = a.rfq_line_id join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id join documents rd on rd.id = a.review_id
+      left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
+      where r.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status = 'closed' and rd.status in ('pending', 'sent_for_po') and ${spare}
+      group by l.item_id, d.id, d.number having sum(greatest(0, a.quantity - ${awardOrderedSql('a')})) > 0`);
+    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Number(r.q) })).filter((r) => r.q > 0);
+  }
+
+  /**
    * MR line → the part its re-order MRs cover (stock units). The original MR is never edited after a debit note:
    * what a re-order covers is read from the re-order MR lines that point at it (a cancelled or rejected re-order
    * MR covers nothing, a rejected line nothing, a line approved for less only that)

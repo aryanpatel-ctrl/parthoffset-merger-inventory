@@ -227,6 +227,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
             {f.toRfq > 0
               ? <Text as="span" color="indicator.orange.fg" fontWeight="medium">{num(f.toRfq)}</Text>
               : <Text as="span" color="fg.subtle">0</Text>}
+            {Number(r.comingQty) > 0 && r.comingOn?.length > 0 && <Text fontSize="2xs" color="fg.subtle" data-testid="coming-on">Coming on {r.comingOn.join(", ")}</Text>}
           </FigureWithWhen>
         );
       },

@@ -156,3 +156,16 @@ export const packSizeOf = (item: { itemType: string; attributes?: unknown }): nu
 
 /** Up to the next whole pack: a tin can't be bought in part. The MR keeps the exact need; what is left over stays free stock */
 export const inWholePacks = (quantity: number, pack: number) => roundTo(Math.ceil(roundTo(quantity / pack, 6)) * pack, 3);
+
+/** How an item is bought beyond its shortage: its pack, and a floor item's Reorder Quantity */
+export interface BuyLot { pack: number | null; reorderQty: number | null; floor: boolean }
+
+/**
+ * What a shortage is bought as (SAP: net requirement first, then the lot size, rounding last): a floor item, bought in
+ * big packs for many jobs, at least its Reorder Quantity; then whole packs. What is more than the shortage goes to stock
+ */
+export const buyLot = (short: number, lot: BuyLot) => {
+  if (short <= 0) return 0;
+  const wanted = lot.floor && lot.reorderQty ? Math.max(short, lot.reorderQty) : short;
+  return lot.pack ? inWholePacks(wanted, lot.pack) : wanted;
+};

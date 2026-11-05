@@ -1,4 +1,4 @@
-import { inWholePacks } from '../../../modules/masters/domain/item-types';
+import { BuyLot, buyLot } from '../../../modules/masters/domain/item-types';
 import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
 import type { StockProjection } from '../../../modules/stock/domain/reorder-rules';
 import type { MrService } from '../../../modules/stock/mr.service';
@@ -133,7 +133,7 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
     quantity: l.entryQuantity, unit: l.entryUom, stockUom: l.uom, conversionFactor: l.entryQuantity > 0 ? r6(l.quantity / l.entryQuantity) : 1,
     issuedQty: inLineUnit(l, l.issuedQty), reorderedQty: inLineUnit(l, l.reorderedQty), replacedQty: inLineUnit(l, l.reorderedQty),
     poQty: f ? inLineUnit(l, f.onOrder + f.received) : 0,
-    ...(f ? { availableStock: inLineUnit(l, f.available) } : {}),
+    ...(f ? { availableStock: inLineUnit(l, f.available), comingQty: inLineUnit(l, f.coming), comingOn: f.comingOn } : {}),
     review: oldReview(l, c.personOf),
     rejectionLog: l.rejectionLog.map((e) => ({ event: e.event, at: iso(e.at), by: c.personOf(e.by), ...(e.reason ? { reason: e.reason } : {}) })),
     rfqSendPending: sendPendingOf(l, c.mrStatus, f),
@@ -426,7 +426,7 @@ const TYPE_ORDER = ['paper', 'ink', 'films', 'packing', 'other'];
 
 /** The current app's RFQ plan (GET /:id/rfq-plan) from the line figures and the items' projected stock */
 export const oldRfqPlan = (
-  mr: PlatformMr, x: { packs?: Map<string, number>; buyUnits?: Map<string, { unit: string; perUnit: number }[]>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
+  mr: PlatformMr, x: { lots?: Map<string, BuyLot>; buyUnits?: Map<string, { unit: string; perUnit: number }[]>; itemTypes: Map<string, string>; figures: Map<string, LineFigures>; projected: Map<string, ItemProjection>; personOf: PersonOf; rfqs: { id: string; number: string | null; status: string; createdAt: Date | string }[] },
 ) => {
   const isAdvancePurchase = mr.mrType === 'advance' || mr.mrType === 'reorder';
   const items = mr.lines.map((l, index) => {
@@ -447,8 +447,11 @@ export const oldRfqPlan = (
       required,
       toBuy,
       toRfq: line.rfqSendPending ? 0 : toBuy,
-      // What an RFQ asks for it: an ink in whole packs
-      rfqQuantity: x.packs?.has(l.itemId) ? inWholePacks(toBuy, x.packs.get(l.itemId) as number) : toBuy,
+      // What is already coming for it, so nothing is bought twice (an advance purchase's PO), and which documents
+      comingQty: f ? inLineUnit(l, f.coming) : 0,
+      comingOn: f?.comingOn ?? [],
+      // What an RFQ asks for it: its lot (a floor item's Reorder Quantity, whole packs)
+      rfqQuantity: x.lots?.has(l.itemId) ? buyLot(toBuy, x.lots.get(l.itemId) as BuyLot) : toBuy,
       // A paper is counted in sheets and bought by the Kg: the units an RFQ may ask it in
       buyUnits: x.buyUnits?.get(l.itemId) ?? [],
       sendPending: line.rfqSendPending,
