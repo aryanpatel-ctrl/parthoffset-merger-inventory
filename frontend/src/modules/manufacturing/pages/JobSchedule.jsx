@@ -8,12 +8,16 @@ import { Fragment, useMemo, useRef, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Badge, Box, Button, ButtonGroup, Flex, FormControl, FormLabel, HStack, IconButton, Link, Select, Skeleton, Switch, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
-import { FiChevronLeft, FiChevronRight, FiList } from "react-icons/fi";
+import { FiChevronLeft, FiChevronRight, FiDownload, FiList, FiMoreHorizontal } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { getTodayForInput } from "../../../utils/dateHelpers";
+import ReasonDialog from "../../inventory/components/ReasonDialog";
 import DayInput from "../components/DayInput";
+import PlantPicker, { usePlant } from "../components/PlantPicker";
+import RunOrderDialog from "../components/RunOrderDialog";
+import downloadFile from "../components/downloadFile";
 import StatTiles from "../components/StatTiles";
 import { jobPath, stepWords, timeShort, timeText } from "../components/floorWords";
 
@@ -22,22 +26,26 @@ const shiftDay = (day, by) => new Date(new Date(`${day}T00:00:00Z`).getTime() + 
 const mondayOf = (day) => shiftDay(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
 const dayName = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", timeZone: "UTC" });
 const dayNumber = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
-const stepHint = (s) => [s.sobNumber, `${formatNumber(s.plannedIn)} ${s.unitIn}`, timeText(s.minutes), s.shift].filter(Boolean).join(" · ");
+const stepHint = (s) => [s.onHold ? "On hold" : null, s.sobNumber, `${formatNumber(s.plannedIn)} ${s.unitIn}`, timeText(s.totalMinutes ?? s.minutes), s.part ? `day ${s.part.at} of ${s.part.of}` : null, s.shift, s.deliveryDate ? `Delivery ${formatDate(s.deliveryDate)}` : null].filter(Boolean).join(" · ");
+// Can this machine take this step? The server judges; this only lights the rows a step may go to
+const canRun = (m, s) => m.active && m.operationKinds.includes(s.operation) && (!m.outside || s.mayRunOutside) && (s.colours === null || s.colours === undefined || m.maxColours === null || s.colours <= m.maxColours);
 
 /** A step on the board: its job, what it is, how long; the job opens from its number */
-const StepChip = ({ step, late, canPlan, onDragStart, onDragEnd }) => (
+const StepChip = ({ step, late, canPlan, onDragStart, onDragEnd, onDropBefore }) => (
   <Tooltip label={stepHint(step)} placement="top-start" openDelay={300}>
     <Box
       mb="4px" px="6px" py="3px" bg="bg.page" border="1px solid" borderColor="border.default" borderLeft="3px solid"
-      borderLeftColor={late ? "indicator.red.fg" : "brand.500"} borderRadius="sm" fontSize="2xs" lineHeight="15px" cursor={canPlan ? "grab" : "default"}
-      draggable={canPlan} onDragStart={() => onDragStart(step)} onDragEnd={onDragEnd} data-testid="schedule-step"
+      borderLeftColor={step.onHold ? "indicator.yellow.fg" : late ? "indicator.red.fg" : "brand.500"} borderRadius="sm" fontSize="2xs" lineHeight="15px"
+      opacity={step.onHold ? 0.7 : 1} cursor={canPlan && !(step.part?.at > 1) ? "grab" : "default"}
+      draggable={canPlan && !(step.part?.at > 1)} onDragStart={() => onDragStart(step)} onDragEnd={onDragEnd} data-testid="schedule-step"
+      onDrop={onDropBefore} onDragOver={(e) => { if (onDropBefore) e.preventDefault(); }}
     >
       <Flex justify="space-between" gap={1}>
         <Link as={RouterLink} to={jobPath(step.cardId, "steps")} flexShrink={0} fontWeight="semibold" color="fg.heading" whiteSpace="nowrap" onClick={(e) => e.stopPropagation()}>{step.job}</Link>
         {step.shift && <Text color="fg.subtle" minW={0} whiteSpace="nowrap" overflow="hidden" textOverflow="ellipsis">{step.shift}</Text>}
       </Flex>
       <Flex justify="space-between" gap={1}>
-        <Text color="fg.muted" minW={0} whiteSpace="nowrap" overflow="hidden" textOverflow="ellipsis">{stepWords(step)}</Text>
+        <Text color="fg.muted" minW={0} whiteSpace="nowrap" overflow="hidden" textOverflow="ellipsis">{stepWords(step)}{step.part ? ` ${step.part.at}/${step.part.of}` : ""}</Text>
         <Text color="fg.subtle" whiteSpace="nowrap" flexShrink={0}>{timeShort(step.minutes)}</Text>
       </Flex>
     </Box>
@@ -72,13 +80,17 @@ export default function JobSchedule() {
   const [dragged, setDragged] = useState(null);
   const [idle, setIdle] = useState(false);
   const [pool, setPool] = useState("unplanned");
+  // A step dropped on another machine, waiting for its reason; a day's order being set
+  const [moving, setMoving] = useState(null);
+  const [ordering, setOrdering] = useState(null);
+  const plantOf = usePlant();
   const { hasPermission } = usePermission();
   const canPlan = hasPermission("jobcardgenerate_update");
   const to = shiftDay(monday, 6);
 
   const query = useQuery({
-    queryKey: ["job-schedule", monday, to],
-    queryFn: async () => (await apiClient.get(`/job-schedule?from=${monday}&to=${to}`))?.data ?? null,
+    queryKey: ["job-schedule", monday, to, plantOf.plantId],
+    queryFn: async () => (await apiClient.get(`/job-schedule?from=${monday}&to=${to}${plantOf.asked ? `&${plantOf.asked}` : ""}`))?.data ?? null,
     placeholderData: keepPreviousData,
     // The board stays current for whoever keeps it open; a step in the hand is not moved under the mouse
     refetchInterval: dragged ? false : 30000,
@@ -86,8 +98,8 @@ export default function JobSchedule() {
   });
   // Asked apart from the board, so the board stays quick
   const attention = useQuery({
-    queryKey: ["job-schedule-attention"],
-    queryFn: async () => (await apiClient.get("/job-schedule/attention"))?.data ?? [],
+    queryKey: ["job-schedule-attention", plantOf.plantId],
+    queryFn: async () => (await apiClient.get(`/job-schedule/attention${plantOf.asked ? `?${plantOf.asked}` : ""}`))?.data ?? [],
     refetchInterval: 60000,
     refetchOnWindowFocus: "always",
     retry: 1,
@@ -117,10 +129,47 @@ export default function JobSchedule() {
       attention.refetch();
     });
   };
-  const canDrop = (machineId, day) => dragged?.machineId === machineId && day >= (board?.today ?? "") && dragged.plannedDay !== day;
-  const dropOn = (machineId, day) => {
-    if (canDrop(machineId, day)) plan(dragged, { plannedDay: day });
+  // A step may go to any day from today on, of its machine or of one that can run it (that asks why)
+  const canDrop = (m, day) => !!dragged && day >= (board?.today ?? "") && (dragged.machineId === m._id ? dragged.plannedDay !== day : canRun(m, dragged));
+  const dropOn = (m, day) => {
+    if (canDrop(m, day)) {
+      if (dragged.machineId === m._id) plan(dragged, { plannedDay: day });
+      else setMoving({ step: dragged, machine: m, day });
+    }
     setDragged(null);
+  };
+  const moveMachine = async (reason) => {
+    const { step, machine, day } = moving;
+    const version = Math.max(versions.current.get(step.cardId) ?? 0, step.version);
+    const res = await apiClient.patch(`/job-card-generate/${step.cardId}/operations/${step._id}`, { machineId: machine._id, plannedDay: day, reason, __v: version });
+    versions.current.set(step.cardId, res?.data?.__v ?? version);
+    setMoving(null);
+    await query.refetch();
+    attention.refetch();
+  };
+  const startsOn = (d) => d.steps.filter((s) => !(s.part?.at > 1));
+  const saveOrder = async (machine, day, list) => {
+    await apiClient.post("/job-schedule/run-order", { machineId: machine, day, order: list.map((s) => s._id), plantId: plantOf.plantId || undefined });
+    setError(null);
+    await query.refetch();
+  };
+  // Dropped on a step of the same day and machine: it runs before that one
+  const dropBefore = (m, d, target) => (e) => {
+    const s = dragged;
+    if (!s || s.machineId !== m._id || s.plannedDay !== d.day || s._id === target._id) return;
+    e.stopPropagation();
+    const list = startsOn(d).filter((x) => x._id !== s._id);
+    list.splice(list.findIndex((x) => x._id === target._id), 0, s);
+    setDragged(null);
+    saveOrder(m._id, d.day, list).catch((err) => setError(err?.message || "That could not be done"));
+  };
+  const toExcel = async () => {
+    setError(null);
+    try {
+      await downloadFile(`/job-schedule/export?from=${monday}&to=${to}${plantOf.asked ? `&${plantOf.asked}` : ""}`, `job-schedule-${monday}.xlsx`);
+    } catch (err) {
+      setError(err?.message || "The file could not be made");
+    }
   };
 
   const figures = useMemo(() => {
@@ -164,10 +213,12 @@ export default function JobSchedule() {
         </HStack>
         <HStack spacing={3}>
           {query.dataUpdatedAt > 0 && <Text fontSize="2xs" color="fg.subtle" whiteSpace="nowrap" data-testid="schedule-updated">Updated {new Date(query.dataUpdatedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</Text>}
+          <PlantPicker plant={plantOf} />
           <FormControl display="flex" alignItems="center" w="auto">
             <FormLabel htmlFor="idle-machines" mb={0} mr={2} fontSize="xs" fontWeight="normal" color="fg.subtle">Idle machines</FormLabel>
             <Switch id="idle-machines" size="sm" isChecked={idle} onChange={(e) => setIdle(e.target.checked)} />
           </FormControl>
+          <Tooltip label="Download as Excel"><IconButton size="sm" variant="outline" aria-label="Download as Excel" icon={<FiDownload />} onClick={toExcel} /></Tooltip>
           <Button size="sm" variant="outline" leftIcon={<FiList />} onClick={() => navigate("/admin/manufacturing/jobs")}>Jobs on floor</Button>
         </HStack>
       </Flex>
@@ -209,14 +260,25 @@ export default function JobSchedule() {
                         </HStack>
                       </Td>
                       {m.days.map((d) => {
-                        const open = canDrop(m._id, d.day);
+                        const open = canDrop(m, d.day);
+                        const starts = startsOn(d);
                         return (
                           <Td
                             key={d.day} px="4px" py="4px" verticalAlign="top" bg={open ? "notice.blue.bg" : d.day === board.today ? "bg.subtle" : undefined}
                             borderLeft="1px solid" borderLeftColor="border.default" data-testid={`schedule-cell-${m.name}-${d.day}`}
-                            onDragOver={(e) => { if (open) e.preventDefault(); }} onDrop={() => dropOn(m._id, d.day)}
+                            onDragOver={(e) => { if (open) e.preventDefault(); }} onDrop={() => dropOn(m, d.day)}
                           >
-                            {d.steps.map((s) => <StepChip key={s._id} step={s} late={d.day < board.today} {...dragProps} />)}
+                            {d.steps.map((s) => (
+                              <StepChip
+                                key={`${s._id}-${d.day}`} step={s} late={s.plannedDay < board.today} {...dragProps}
+                                onDropBefore={canPlan && dragged?.machineId === m._id && dragged.plannedDay === d.day && !(s.part?.at > 1) ? dropBefore(m, d, s) : undefined}
+                              />
+                            ))}
+                            {canPlan && starts.length > 1 && (
+                              <Box textAlign="right">
+                                <Tooltip label="Set the run order"><IconButton size="xs" h="14px" minW="20px" variant="ghost" aria-label={`Run order ${m.name} ${d.day}`} icon={<FiMoreHorizontal />} onClick={() => setOrdering({ machineId: m._id, machine: m.name, day: d.day, steps: starts })} /></Tooltip>
+                              </Box>
+                            )}
                             {d.minutes > 0 && m.capacityMinutes !== null && (
                               <Box h="3px" mt="2px" bg="bg.muted" borderRadius="full" overflow="hidden" title={`${timeText(d.minutes)} of ${timeText(m.capacityMinutes)}`}>
                                 <Box h="100%" w={`${Math.min(100, (d.minutes / m.capacityMinutes) * 100)}%`} bg={d.over ? "indicator.red.fg" : "brand.500"} />
@@ -272,6 +334,13 @@ export default function JobSchedule() {
           </Box>
         </Flex>
       )}
+
+      <RunOrderDialog cell={ordering} onClose={() => setOrdering(null)} onSave={async (list) => { await saveOrder(ordering.machineId, ordering.day, list); setOrdering(null); }} />
+      <ReasonDialog
+        isOpen={!!moving} title={`Move ${moving?.step?.label ?? "this step"} to ${moving?.machine?.name ?? ""}?`} confirmLabel="Move it" closeLabel="Keep it where it is" colorScheme="blue"
+        placeholder="Why does the machine change?" prompt={moving ? `${moving.step.job} on ${formatDate(moving.day)}. Its time follows the new machine; its quantities stay.` : ""}
+        onConfirm={moveMachine} onClose={() => setMoving(null)}
+      />
     </Box>
   );
 }

@@ -25,5 +25,6 @@ export class ManufacturingModule implements OnModuleInit {
   onModuleInit(): void {
     this.hooks.onCancelled((ctx, e) => this.release.cardCancelled(ctx, e.cardId, e.reason));
     this.hooks.onResized((ctx, e) => this.release.cardResized(ctx, e.cardId, e.extraSheets, e.extraPaper));
+    this.hooks.onIssuing((ctx, e) => this.release.refuseIfHeld(ctx, e));
   }
 }

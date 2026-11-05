@@ -37,6 +37,25 @@ export const jobCardReleases = pgTable('job_card_releases', {
  * routing and its SOBs. The baseline (its order, machine and planned figures) is frozen then; the live order and machine
  * may change after it. Quantities between steps are operation figures, not stock.
  */
+/**
+ * A job on hold (SAP: order status LKD): paused with a reason, its stock and plan kept, no material issued while it lasts.
+ * It stays released: a hold sits beside the status, and the row is its history
+ */
+export const jobCardHolds = pgTable('job_card_holds', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  reason: text('reason').notNull(),
+  heldBy: uuid('held_by'),
+  heldAt: timestamp('held_at', { withTimezone: true }).notNull().defaultNow(),
+  resumedBy: uuid('resumed_by'),
+  resumedAt: timestamp('resumed_at', { withTimezone: true }),
+}, (t) => [
+  index('job_card_holds_card').on(t.tenantId, t.cardId),
+  uniqueIndex('job_card_holds_one_open').on(t.cardId).where(sql`${t.resumedAt} is null`),
+  foreignKey({ name: 'job_card_holds_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+]);
+
 export const jobCardOperations = pgTable('job_card_operations', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
@@ -72,6 +91,8 @@ export const jobCardOperations = pgTable('job_card_operations', {
   // The schedule: the day and shift it is planned for (none: not scheduled yet)
   plannedDay: date('planned_day'),
   plannedShiftId: uuid('planned_shift_id'),
+  // Its place among the steps that start on its machine that day (none: after the ones that have one)
+  runPosition: integer('run_position'),
   status: text('status').notNull().default('planned'),
 }, (t) => [
   unique('job_card_operations_tenant_id').on(t.tenantId, t.id),

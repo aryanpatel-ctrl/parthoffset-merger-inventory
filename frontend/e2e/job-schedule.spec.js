@@ -151,7 +151,7 @@ test("unrelease asks why, says what goes, and puts the job back; who only sees t
   await expect(view.getByRole("button", { name: "Actions" })).toHaveCount(0);
 });
 
-test("the board: machines in the order of the work; a step planned from the pool, dragged to another day; over another machine's row it stays; a machine out of use needs attention", async ({ page, seed }) => {
+test("the board: machines in the order of the work; dragged from the pool, to another day; a machine that can't run it stays dark; one that can asks why; a machine out of use needs attention", async ({ page, seed }) => {
   const job = await seed.seedFloorJob();
   await release(page, job.id);
   // Days of next week, whatever today is
@@ -176,13 +176,27 @@ test("the board: machines in the order of the work; a step planned from the pool
   await expect(moved).toBeVisible();
   await page.getByTestId("schedule-pool").getByRole("button", { name: /Attention/ }).click();
   await expect(page.getByTestId("schedule-attention")).toContainText("No job needs attention");
-  await page.getByRole("switch", { name: "Idle machines" }).or(page.getByLabel("Idle machines")).first().check({ force: true });
-  await moved.dragTo(page.getByTestId(`schedule-cell-Komori E2E-${tuesday}`));
-  await page.waitForTimeout(400);
+  await page.getByLabel("Idle machines").check({ force: true });
+
+  // A finishing bench can't print: nothing happens
+  await moved.dragTo(page.getByTestId(`schedule-cell-Finishing Bench E2E-${tuesday}`));
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect(moved).toBeVisible();
 
-  await seed.setMachineStatus("Heidelberg E2E", 0);
+  // The other press can: it asks why, and may be backed out of
+  await moved.dragTo(page.getByTestId(`schedule-cell-Komori E2E-${tuesday}`));
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Keep it where it is" }).click();
+  await expect(moved).toBeVisible();
+  await moved.dragTo(page.getByTestId(`schedule-cell-Komori E2E-${tuesday}`));
+  await dialog.getByPlaceholder("Why does the machine change?").fill("Heidelberg down for service");
+  await dialog.getByRole("button", { name: "Move it" }).click();
+  await expect(page.getByTestId(`schedule-cell-Komori E2E-${tuesday}`).getByTestId("schedule-step")).toContainText(job.jobCardNo);
+
+  await seed.setMachineStatus("Komori E2E", 0);
   await page.reload();
+  await page.getByRole("button", { name: "Next week" }).click();
   await page.getByTestId("tile-attention").click();
   await expect(page.getByTestId("schedule-attention")).toContainText("which is not in use", { timeout: 30000 });
 });
@@ -278,4 +292,108 @@ test("a release the server refuses says why on the page, whatever tab is open", 
   await page.getByRole("alertdialog").getByRole("button", { name: "Release to the floor" }).click();
   await expect(page.getByRole("alertdialog")).toContainText("Paper reserved: 900 short");
   await expect(stage(page)).not.toHaveText(/Released/);
+});
+
+test("hold: a reason, the page and the list say so, the board marks it; resume clears it", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await release(page, job.id);
+  await page.getByRole("button", { name: "Actions" }).click();
+  await page.getByRole("menuitem", { name: "Put on hold" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByPlaceholder("Why is it on hold?").fill("Client payment pending");
+  await dialog.getByRole("button", { name: "Put on hold" }).click();
+  await expect(stage(page)).toHaveText(/On hold/);
+  await expect(page.getByRole("status")).toContainText("Client payment pending");
+
+  await page.goto("/admin/manufacturing/jobs");
+  await expect(page.getByTestId("tile-hold")).toContainText("1", { timeout: 30000 });
+  const row = page.getByTestId("floor-job").filter({ hasText: job.jobCardNo });
+  await expect(row).toContainText("Client payment pending");
+  await row.click();
+  await expect(stage(page)).toHaveText(/On hold/);
+  await page.getByRole("button", { name: "Actions" }).click();
+  await page.getByRole("menuitem", { name: "Resume" }).click();
+  await expect(stage(page)).toHaveText(/Released/);
+  await page.getByRole("tab", { name: "History" }).click();
+  await expect(page.getByTestId("plan-history")).toContainText("Hold: on hold → running");
+});
+
+test("several ready jobs chosen and released at one go; the answer says what became of each", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto("/admin/manufacturing/jobs");
+  const row = page.getByTestId("floor-job").filter({ hasText: job.jobCardNo });
+  await expect(row).toContainText("Release it", { timeout: 30000 });
+  await row.getByRole("checkbox").check({ force: true });
+  await expect(page).toHaveURL(/manufacturing\/jobs$/);
+  await page.getByTestId("release-bar").getByRole("button", { name: "Release selected" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByPlaceholder("Why release them as they stand?").fill("Inks are not set up on this test plant");
+  await dialog.getByRole("button", { name: "Release" }).click();
+  await expect(page.getByTestId("release-result")).toContainText("1 released, 0 refused");
+  await expect(row).toContainText("Released");
+});
+
+test("the order of a day: set in its dialog and by dragging; the days planned forward; the delivery date; the paper; the file", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await release(page, job.id);
+  await openSteps(page, job.id);
+  await page.getByRole("textbox", { name: "Plan from" }).fill(ahead(1).iso);
+  await page.getByTestId("plan-forward").getByRole("button", { name: "Plan the days" }).click();
+  await expect(page.getByTestId("plan-forward")).toHaveCount(0);
+  await expect(dayField(page, 5)).toHaveValue(ahead(1).iso);
+  await expect(page.getByTestId("job-print-sheet")).toBeHidden();
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByTestId("job-print-sheet")).toBeVisible();
+  await expect(page.getByTestId("job-print-sheet")).toContainText("Heidelberg E2E");
+  await page.emulateMedia({ media: "screen" });
+
+  await page.getByRole("tab", { name: "Flow" }).click();
+  await expect(page.getByTestId("job-rows")).toContainText(/\d{2} [A-Z][a-z]{2} \d{4}/);
+
+  await page.goto("/admin/manufacturing/job-schedule");
+  await expect(page.getByTestId("schedule-board")).toBeVisible({ timeout: 30000 });
+  const open = page.getByRole("button", { name: new RegExp(`Run order Finishing Bench E2E ${ahead(1).iso}`) });
+  await expect(open).toBeVisible();
+  await open.click();
+  const dialog = page.getByTestId("run-order");
+  await expect(dialog.getByTestId("run-order-step")).toHaveCount(4);
+  await expect(dialog.getByTestId("run-order-step").first()).toContainText("Guillotine");
+  await dialog.getByRole("button", { name: `Move ${job.jobCardNo} later` }).first().click();
+  await expect(dialog.getByTestId("run-order-step").first()).toContainText("Pasting");
+  await dialog.getByRole("button", { name: "Save the order" }).click();
+  await expect(dialog).toHaveCount(0);
+  const cell = page.getByTestId(`schedule-cell-Finishing Bench E2E-${ahead(1).iso}`).getByTestId("schedule-step");
+  await expect(cell.first()).toContainText("Pasting");
+  await cell.nth(2).dragTo(cell.first());
+  await expect(cell.first()).toContainText("Folding");
+  await page.reload();
+  await expect(cell.first()).toContainText("Folding", { timeout: 30000 });
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download as Excel" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^job-schedule-.*\.xlsx$/);
+});
+
+test("someone with several plants chooses one, and the page asks for that plant; someone with one sees no choice", async ({ page, seed }) => {
+  await seed.seedFloorJob();
+  await page.goto("/admin/manufacturing/jobs");
+  await expect(page.getByTestId("floor-job")).toHaveCount(1, { timeout: 30000 });
+  await expect(page.getByRole("combobox", { name: "Plant" })).toHaveCount(0);
+
+  const other = "bbbbbbbbbbbbbbbbbbbbbbbb";
+  await page.route("**/job-floor/plants", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: true, data: [{ _id: "aaaaaaaaaaaaaaaaaaaaaaaa", name: "Ahmedabad" }, { _id: other, name: "Vapi" }] }) }));
+  await page.goto("/admin/manufacturing/jobs");
+  const asked = page.waitForRequest((r) => r.url().includes("/job-floor?") && r.url().includes(`plantId=${other}`));
+  await page.getByRole("combobox", { name: "Plant" }).selectOption({ label: "Vapi" });
+  await asked;
+  await expect(page).toHaveURL(new RegExp(`plant=${other}`));
+});
+
+test("an order shows its delivery date: its date plus its ETC", async ({ page, seed }) => {
+  await seed.seedOrderMasters();
+  await page.goto("/admin/order-received/create");
+  const today = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
+  const due = new Date(new Date(`${today}T00:00:00Z`).getTime() + 15 * 864e5);
+  const words = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" }).format(due);
+  await expect(page.getByTestId("order-delivery-date")).toHaveText(`Delivery date ${words}`, { timeout: 30000 });
 });

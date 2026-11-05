@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkOrder, dayWarnings, daysBetween, isDay, machineGroupOf, minutesOf, OrderedStep } from '../../src/modules/manufacturing/domain/schedule-rules';
+import { checkOrder, dayWarnings, daysBetween, daysOfStep, ForwardStep, isDay, lastDayOf, machineGroupOf, minutesOf, OrderedStep, planForward } from '../../src/modules/manufacturing/domain/schedule-rules';
 
 const LABEL: Record<string, string> = { sheeting: 'Sheeting', printing: 'Printing', coating: 'Coating', foil: 'Foil', emboss: 'Emboss', die_cut: 'Die-cut', pasting: 'Pasting', stripping: 'Stripping', packing: 'Packing' };
 const step = (operation: string, baselineSeq: number, over: Partial<OrderedStep> = {}): OrderedStep => ({ operation, label: LABEL[operation], side: null, passNo: 1, sobId: null, baselineSeq, ...over });
@@ -65,3 +65,53 @@ describe('where a machine sits on the board', () => {
     expect(machineGroupOf({ operationKinds: [], outside: false }).rank).toBeLessThan(machineGroupOf({ operationKinds: ['printing'], outside: true }).rank);
   });
 });
+
+describe('a long step over several days', () => {
+  test('what a day does not hold runs on; a machine with no hours takes it all; nothing is lost', () => {
+    expect(daysOfStep('2026-11-30', 1200, 480)).toEqual([{ day: '2026-11-30', minutes: 480 }, { day: '2026-12-01', minutes: 480 }, { day: '2026-12-02', minutes: 240 }]);
+    expect(daysOfStep('2026-11-30', 480, 480)).toHaveLength(1);
+    expect(daysOfStep('2026-11-30', 1200, null)).toEqual([{ day: '2026-11-30', minutes: 1200 }]);
+    expect(daysOfStep('2026-11-30', 1200, 0)).toEqual([{ day: '2026-11-30', minutes: 1200 }]);
+    expect(daysOfStep('2026-11-30', 0, 480)).toEqual([{ day: '2026-11-30', minutes: 0 }]);
+    expect(lastDayOf('2026-11-30', 1200, 480)).toBe('2026-12-02');
+    const split = daysOfStep('2026-11-30', 1234, 77);
+    expect(split.reduce((t, p) => t + p.minutes, 0)).toBe(1234);
+  });
+  test('a step waits for the end of the one before, not its start', () => {
+    const s = (label: string, liveSeq: number, plannedDay: string, endDay: string) => ({ operation: 'printing', label, sobId: null, liveSeq, plannedDay, endDay });
+    expect(dayWarnings([s('Printing', 1, '2026-11-09', '2026-11-11'), s('Die-cut', 2, '2026-11-10', '2026-11-10')])).toEqual(['Die-cut is planned on 2026-11-10, before Printing ends on 2026-11-11']);
+    expect(dayWarnings([s('Printing', 1, '2026-11-09', '2026-11-11'), s('Die-cut', 2, '2026-11-11', '2026-11-11')])).toEqual([]);
+  });
+});
+
+describe('planned forward from a day', () => {
+  const step = (id: string, minutes: number, over: Partial<ForwardStep> = {}): ForwardStep => ({ id, sobId: null, machineId: id, minutes, plannedDay: null, open: true, ...over });
+  const days = (c: Map<string, string>) => Object.fromEntries(c);
+  const plan = (steps: ForwardStep[], load: [string, number][] = [], hours: number | null = 480) => planForward(steps, { from: '2026-11-09', capacityOf: () => hours, load: new Map(load) });
+
+  test('each after the one before, the next may start the day it ends', () => {
+    expect(days(plan([step('a', 100), step('b', 100)]))).toEqual({ a: '2026-11-09', b: '2026-11-09' });
+    expect(days(plan([step('a', 1000), step('b', 100)]))).toEqual({ a: '2026-11-09', b: '2026-11-11' });
+  });
+  test('a machine full that day: the first day it has room; no hours set: not limited', () => {
+    expect(days(plan([step('a', 100)], [['a|2026-11-09', 400]]))).toEqual({ a: '2026-11-10' });
+    expect(days(plan([step('a', 100)], [['a|2026-11-09', 300]]))).toEqual({ a: '2026-11-09' });
+    expect(days(plan([step('a', 100)], [['a|2026-11-09', 900]], null))).toEqual({ a: '2026-11-09' });
+  });
+  test('two steps of the job on one machine take the room in turn', () => {
+    expect(days(plan([step('a', 300, { machineId: 'm' }), step('b', 300, { machineId: 'm' })]))).toEqual({ a: '2026-11-09', b: '2026-11-10' });
+  });
+  test('a day already chosen stays and the next waits for it; a started step gets no day', () => {
+    expect(days(plan([step('a', 100, { plannedDay: '2026-11-20' }), step('b', 100)]))).toEqual({ b: '2026-11-20' });
+    expect(days(plan([step('a', 100, { open: false }), step('b', 100)]))).toEqual({ b: '2026-11-09' });
+  });
+  test('the pieces of one order wait for the sheet and their own steps, not another order\'s', () => {
+    const out = plan([step('sheet', 1000), step('p1', 1000, { sobId: 'x' }), step('p2', 100, { sobId: 'y' }), step('pack1', 100, { sobId: 'x' })]);
+    expect(days(out)).toEqual({ sheet: '2026-11-09', p1: '2026-11-11', p2: '2026-11-11', pack1: '2026-11-13' });
+  });
+  test('nothing fits in reach: the first day it could start, never lost', () => {
+    const full: [string, number][] = Array.from({ length: 130 }, (_, i) => [`a|${new Date(Date.UTC(2026, 10, 9 + i)).toISOString().slice(0, 10)}`, 480]);
+    expect(days(plan([step('a', 100)], full))).toEqual({ a: '2026-11-09' });
+  });
+});
+

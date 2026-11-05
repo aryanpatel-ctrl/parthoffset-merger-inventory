@@ -6,7 +6,7 @@ import { paged, Paging } from '../../common/paging';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { companies, documents, items, jobCardOperations, jobCardReleases, jobCardRows, jobCards, machines, plants, users } from '../../db/schema';
+import { companies, documents, items, jobCardHolds, jobCardOperations, jobCardReleases, jobCardRows, jobCards, machines, plants, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
 import { JobReleaseService } from './job-release.service';
@@ -17,6 +17,8 @@ const ACTIVE = ['open', 'released', 'in_production', 'produced'];
 const unique = (list: string[]) => [...new Set(list)];
 /** Every job still on its way comes at once: the figures at the head of the page count them; past this many the page says so */
 const ACTIVE_LIMIT = 2000;
+/** The most jobs one collective release takes */
+const RELEASE_AT_ONCE = 50;
 
 /**
  * The Jobs on Floor view (SAP: order information system; Dynamics 365: the production floor workspace): every job on the
@@ -52,7 +54,8 @@ export class JobFloorService {
 
   /** The jobs still on their way, all of them (their number is small), or the finished ones a page at a time */
   async list(ctx: Ctx, input: { plantId: string; finished?: boolean; q?: string }, asked: Paging) {
-    const paging = input.finished ? asked : { page: 1, limit: ACTIVE_LIMIT, offset: 0 };
+    // An export asks for everything: it is never cut to what a screen holds
+    const paging = input.finished || asked.limit > ACTIVE_LIMIT ? asked : { page: 1, limit: ACTIVE_LIMIT, offset: 0 };
     const term = typeof input.q === 'string' ? input.q.trim().slice(0, 100) : '';
     const where = and(this.onFlow(input.plantId), inArray(documents.status, input.finished ? ['complete'] : ACTIVE), term ? this.search(term) : undefined);
     const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
@@ -65,6 +68,8 @@ export class JobFloorService {
       .where(inArray(jobCardOperations.cardId, ids)).orderBy(asc(jobCardOperations.liveSeq)) : [];
     const [company] = heads.length ? await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, heads[0].companyId)) : [];
     const today = company ? localToday(company.timeZone) : '';
+    const due = await this.cards.deliveryOf(ctx, ids);
+    const holds = ids.length ? await ctx.tx.select({ cardId: jobCardHolds.cardId, reason: jobCardHolds.reason }).from(jobCardHolds).where(and(inArray(jobCardHolds.cardId, ids), isNull(jobCardHolds.resumedAt))) : [];
     return {
       counts: await this.counts(ctx, input.plantId),
       ...paged(heads.map(({ companyId: _c, ...h }) => {
@@ -72,8 +77,9 @@ export class JobFloorService {
         const ops = steps.filter((s) => s.op.cardId === h.id);
         const left = ops.filter((s) => ['planned', 'in_progress'].includes(s.op.status));
         const next = left[0];
+        const deliveryDate = due.get(h.id) ?? null;
         return {
-          ...h, customers: unique(own.map((r) => r.clientName)), products: unique(own.map((r) => r.productName)), sobs: unique(own.map((r) => r.sobNumber)), orders: unique(own.map((r) => r.orderNumber)),
+          ...h, deliveryDate, overdue: !!deliveryDate && deliveryDate < today && ACTIVE.slice(0, 3).includes(h.status), hold: holds.find((x) => x.cardId === h.id)?.reason ?? null, customers: unique(own.map((r) => r.clientName)), products: unique(own.map((r) => r.productName)), sobs: unique(own.map((r) => r.sobNumber)), orders: unique(own.map((r) => r.orderNumber)),
           pieces: own.reduce((t, r) => t + r.productionQty, 0),
           steps: { total: ops.length, planned: ops.filter((s) => s.op.plannedDay).length, done: ops.filter((s) => s.op.status === 'done').length, late: left.filter((s) => s.op.plannedDay && s.op.plannedDay < today).length },
           next: next ? { label: OPERATION_KINDS[next.op.operation as OperationKind].label, side: next.op.side, machine: next.machine, day: next.op.plannedDay } : null,
@@ -95,6 +101,32 @@ export class JobFloorService {
     return { readiness, attention: await this.schedule.attention(plantId, open) };
   }
 
+  /**
+   * Several jobs released at one go (SAP: collective release), each on its own: its own check, its own transaction, so one
+   * refused leaves the others released; the answer says what became of each. `open` opens a write transaction.
+   */
+  async releaseMany(input: { ids: unknown; reason?: unknown }, open: ReadOpen, idOf: (ctx: Ctx, id: string) => Promise<string>) {
+    const ids = Array.isArray(input.ids) ? [...new Set(input.ids as string[])] : [];
+    if (!ids.length) throw new DomainError('Choose the jobs to release', 422);
+    if (ids.length > RELEASE_AT_ONCE) throw new DomainError(`At most ${RELEASE_AT_ONCE} jobs at one go`, 422);
+    const out: { id: string; number: string | null; released: boolean; message: string | null }[] = [];
+    for (const id of ids) {
+      try {
+        const number = await open(async (ctx) => {
+          const uuid = await idOf(ctx, id);
+          await this.release.release(ctx, uuid, { reason: input.reason });
+          return (await this.cards.get(ctx, uuid)).number as string;
+        });
+        out.push({ id, number, released: true, message: null });
+      } catch (e) {
+        // A refusal stays this job's; anything else is a fault, not an answer
+        if (!(e instanceof DomainError)) throw e;
+        out.push({ id, number: null, released: false, message: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
   /** One job as Manufacturing shows it: its figures, what it makes, the documents it came from, its release */
   async job(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
@@ -106,10 +138,14 @@ export class JobFloorService {
       .leftJoin(users, eq(users.id, jobCardReleases.releasedBy)).where(and(eq(jobCardReleases.cardId, id), isNull(jobCardReleases.unreleasedAt))).orderBy(desc(jobCardReleases.releasedAt)).limit(1);
     const flow = await this.docs.flow(ctx, id);
     const seen = new Set<string>();
+    const hold = await this.release.holdOf(ctx, id);
+    const orders = await ctx.tx.execute<{ id: string; day: string }>(sql`select id, to_char(order_date + etc_days, 'YYYY-MM-DD') as day from orders_received where id in ${[...new Set(card.rows.map((r) => r.orderId))]}`);
+    const dayOf = new Map(orders.rows.map((o) => [o.id, o.day]));
     return {
+      hold, deliveryDate: (await this.cards.deliveryOf(ctx, [id])).get(id) ?? null,
       id, number: card.number, status: card.status, plant: plant?.name ?? null, sheets: card.sheetQuantity, wastage: card.wastage, paperSheets: card.paperSheets, paperCut: card.paperCut, paper: paper?.name ?? null, press: press?.name ?? null,
       sheetId: card.sheetId, sheetNumber: card.sheetNumber, createdAt: card.createdAt,
-      rows: card.rows.map((r) => ({ sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, client: r.clientName, product: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty })),
+      rows: card.rows.map((r) => ({ sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, client: r.clientName, product: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty, deliveryDate: dayOf.get(r.orderId) ?? null })),
       documents: flow.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map((f) => ({ id: f.id, docType: f.docType, label: f.label, status: f.status, depth: f.depth })),
       release: release ?? null,
     };

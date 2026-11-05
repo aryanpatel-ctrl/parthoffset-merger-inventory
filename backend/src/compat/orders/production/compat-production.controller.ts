@@ -1,5 +1,6 @@
-import { Body, Get, HttpCode, Param, Patch, Post, Put, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Patch, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { eq, inArray } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
@@ -13,7 +14,8 @@ import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-step
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { assertFresh } from '../../compat-version';
 import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
-import { parsePaging } from '../../../common/paging';
+import { EXPORT_PAGING, parsePaging } from '../../../common/paging';
+import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 import { JobFloorService } from '../../../modules/manufacturing/job-floor.service';
 import { JobScheduleService, StepChange } from '../../../modules/manufacturing/job-schedule.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
@@ -27,7 +29,7 @@ import { attachUploads, uploadIdsOf, uploadPathOf } from '../../admin/compat-upl
 import { LEGACY_ID, platformId, platformIds, UUID } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
-import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, textOf } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
 import { reasonOf } from '../sales/sales-input';
 import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
 import { oldJobCard, oldJobSheet, oldJobSheetRow, oldStockCheck, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
@@ -529,6 +531,36 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Step order changed', mongoIds(done));
   }
 
+  /** The days of the steps with none, planned forward from a day */
+  @Post(':id/operations/plan-forward')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async planForward(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      await assertFresh(ctx, 'job_cards', uuid, body, 'This job');
+      const { warnings, version } = await this.schedule.autoPlan(ctx, uuid, { from: body?.from });
+      return { steps: await this.release.operationsOf(ctx, uuid), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
+    });
+    return oldOk('Steps planned', mongoIds(done));
+  }
+
+  @Post(':id/hold')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async hold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.release.hold(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND), { reason: body?.reason }));
+    return oldOk('Job on hold', mongoIds(done));
+  }
+
+  @Post(':id/resume')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async resume(@Auth() who: Principal, @Param('id') id: string) {
+    await runAs(this.db, who, async (ctx) => this.release.resume(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
+    return oldOk('Job resumed', null);
+  }
+
   @Post(':id/release')
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
@@ -662,10 +694,44 @@ export class CompatJobCardController extends ProductionBase {
   }
 }
 
+const DAY_COLUMNS: XlsxColumn<Body>[] = [
+  { header: 'Machine', value: 'machine' }, { header: 'Group', value: 'group' }, { header: 'Day', value: 'day', type: 'date' }, { header: 'Job', value: 'job' }, { header: 'Step', value: 'step' },
+  { header: 'SOB', value: 'sobNumber' }, { header: 'Shift', value: 'shift' }, { header: 'Minutes', value: 'minutes', type: 'number' }, { header: 'On hold', value: 'onHold' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
+];
+type FloorJob = Awaited<ReturnType<JobFloorService['list']>>['data'][number];
+const JOB_COLUMNS: XlsxColumn<FloorJob>[] = [
+  { header: 'Job', value: 'number' }, { header: 'Customer', value: (j) => j.customers.join(', ') }, { header: 'Product', value: (j) => j.products.join(', ') }, { header: 'SOB', value: (j) => j.sobs.join(', ') },
+  { header: 'Sheets', value: 'sheets', type: 'number' }, { header: 'Pieces', value: 'pieces', type: 'number' }, { header: 'Status', value: (j) => String(j.status).replace(/_/g, ' ') }, { header: 'On hold', value: 'hold' },
+  { header: 'Next step', value: (j) => j.next?.label ?? '' }, { header: 'Machine', value: (j) => j.next?.machine ?? j.press ?? '' }, { header: 'Day', value: (j) => j.next?.day ?? '', type: 'date' },
+  { header: 'Steps planned', value: (j) => j.steps.planned, type: 'number' }, { header: 'Steps', value: (j) => j.steps.total, type: 'number' }, { header: 'Late steps', value: (j) => j.steps.late, type: 'number' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
+];
+
 /** The schedule board on the screens: GET /job-schedule?from&to */
 @CompatController('job-schedule')
 export class CompatJobScheduleController {
   constructor(private readonly db: DbService, private readonly schedule: JobScheduleService) {}
+
+  /** The board as a file: one row for each step on each day it runs */
+  @Get('export')
+  @RequirePermission(`${CARD}_read`)
+  async exportBoard(@Auth() who: Principal, @Query() query: Body, @Res() res: Response) {
+    const board = await readAs(this.db, who, async (ctx) => this.schedule.board(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), from: textOf(query.from), to: textOf(query.to) }));
+    const rows = board.machines.flatMap((m) => m.days.flatMap((d) => d.steps.map((s) => ({ machine: m.name, group: m.group, day: d.day, job: s.job, step: `${s.label}${s.side ? ` (${s.side})` : ''}`, sobNumber: s.sobNumber, shift: s.shift, minutes: s.minutes, onHold: s.onHold, deliveryDate: s.deliveryDate }))));
+    await sendXlsx(res, `job-schedule-${board.from}`, DAY_COLUMNS, rows, { sheetName: 'Job schedule' });
+  }
+
+  @Post('run-order')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async runOrder(@Auth() who: Principal, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const plantId = await plantFor(ctx, who, `${CARD}_update`, body?.plantId);
+      const machineId = await platformId(ctx.tx, machines, body?.machineId, 'Machine not found');
+      const order = await platformIds(ctx.tx, jobCardOperations, Array.isArray(body?.order) ? body.order : [], 'That step is not on this day');
+      return this.schedule.runOrder(ctx, plantId, { machineId, day: body?.day, order });
+    });
+    return oldOk('Run order set', mongoIds(done));
+  }
 
   @Get()
   @RequirePermission(`${CARD}_read`)
@@ -694,6 +760,41 @@ export class CompatJobFloorController {
   async list(@Auth() who: Principal, @Query() query: Body) {
     const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished: query.finished === 'true', q: textOf(query.q) }, parsePaging(query)));
     return oldOk('Jobs on floor', mongoIds(jobs));
+  }
+
+  /** The plants this user may see: the page offers a choice only when there are several */
+  @Get('plants')
+  @RequirePermission(`${CARD}_read`)
+  async plants(@Auth() who: Principal) {
+    return oldOk('Plants', mongoIds(await readAs(this.db, who, (ctx) => plantsFor(ctx, who, `${CARD}_read`))));
+  }
+
+  /** The list as a file */
+  @Get('export')
+  @RequirePermission(`${CARD}_read`)
+  async exportJobs(@Auth() who: Principal, @Query() query: Body, @Res() res: Response) {
+    const finished = query.finished === 'true';
+    const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished, q: textOf(query.q) }, EXPORT_PAGING));
+    await sendXlsx(res, finished ? 'jobs-complete' : 'jobs-on-floor', JOB_COLUMNS, jobs.data, { sheetName: 'Jobs on floor' });
+  }
+
+  /** Several ready jobs released at one go, each on its own */
+  @Post('release')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async releaseMany(@Auth() who: Principal, @Body() body: Body) {
+    const idOf = async (ctx: Ctx, id: string) => {
+      if (typeof id !== 'string') throw new DomainError('That is not a job', 404);
+      try {
+        return await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      } catch (e) {
+        // This job's answer, not the whole call's
+        if (e instanceof CompatError) throw new DomainError(e.message, e.httpStatus as 404);
+        throw e;
+      }
+    };
+    const done = await this.floor.releaseMany({ ids: body?.ids, reason: body?.reason }, (work) => runAs(this.db, who, work), idOf);
+    return oldOk('Jobs released', done);
   }
 
   @Get('signals')

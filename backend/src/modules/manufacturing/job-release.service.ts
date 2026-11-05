@@ -5,12 +5,13 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { documents, jobCardOperations, jobCardReleases, machines, ordersReceived, products, shifts } from '../../db/schema';
+import { documents, jobCardHolds, jobCardOperations, jobCardReleases, machines, ordersReceived, products, shifts, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { RoutingsService } from '../masters/routings.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PlannedOperation, planOperations, PlanRow, PlanWorkCentre } from '../production/domain/operations-plan';
+import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
 import { JobSheetService } from '../production/job-sheet.service';
 import { ManufacturingSettingsService } from '../production/manufacturing-settings.service';
@@ -154,6 +155,7 @@ export class JobReleaseService {
 
   /** Cancelled while released (production's hook): its steps go, its release ends with the card's reason */
   async cardCancelled(ctx: Ctx, cardId: string, reason: string) {
+    await this.endHold(ctx, cardId);
     await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, cardId));
     await ctx.tx.update(jobCardReleases).set({ unreleasedBy: ctx.userId, unreleasedAt: new Date(), unreleaseReason: reason }).where(and(eq(jobCardReleases.cardId, cardId), isNull(jobCardReleases.unreleasedAt)));
   }
@@ -178,6 +180,45 @@ export class JobReleaseService {
     }
   }
 
+  /** Its open hold, with who set it */
+  async holdOf(ctx: Ctx, cardId: string) {
+    const [hold] = await ctx.tx.select({ id: jobCardHolds.id, reason: jobCardHolds.reason, heldAt: jobCardHolds.heldAt, by: users.name }).from(jobCardHolds)
+      .leftJoin(users, eq(users.id, jobCardHolds.heldBy)).where(and(eq(jobCardHolds.cardId, cardId), isNull(jobCardHolds.resumedAt))).limit(1);
+    return hold ?? null;
+  }
+
+  /** Paused with a reason (client's payment pending, a question on the job): its stock and plan stay, no material goes to it */
+  async hold(ctx: Ctx, id: string, input: { reason?: unknown }) {
+    const card = await this.cards.locked(ctx, id);
+    if (!['released', 'in_production'].includes(card.status)) throw new DomainError(`${card.number} is ${card.status.replace(/_/g, ' ')}: only a job on the floor is held`, 409);
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (reason.length < MIN_REASON) throw new DomainError(`Say why it is on hold (at least ${MIN_REASON} characters)`, 422);
+    if (await this.holdOf(ctx, id)) throw new DomainError(`${card.number} is already on hold`, 409);
+    await ctx.tx.insert(jobCardHolds).values({ tenantId: ctx.tenantId, cardId: id, reason, heldBy: ctx.userId });
+    await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'Hold', from: 'running', to: 'on hold' }], reason });
+    await this.cards.planChanged(ctx, id);
+    return this.holdOf(ctx, id);
+  }
+
+  async resume(ctx: Ctx, id: string) {
+    const card = await this.cards.locked(ctx, id);
+    if (!await this.holdOf(ctx, id)) throw new DomainError(`${card.number} is not on hold`, 409);
+    await this.endHold(ctx, id);
+    await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'Hold', from: 'on hold', to: 'running' }] });
+    await this.cards.planChanged(ctx, id);
+    return null;
+  }
+
+  private async endHold(ctx: Ctx, id: string) {
+    await ctx.tx.update(jobCardHolds).set({ resumedBy: ctx.userId, resumedAt: new Date() }).where(and(eq(jobCardHolds.cardId, id), isNull(jobCardHolds.resumedAt)));
+  }
+
+  /** A job on hold takes no material (production's hook) */
+  async refuseIfHeld(ctx: Ctx, e: { cardId: string; cardNumber: string; mrNumber: string }) {
+    const hold = await this.holdOf(ctx, e.cardId);
+    if (hold) throw new DomainError(`${e.mrNumber} can't be issued: ${e.cardNumber} is on hold (${hold.reason})`, 409);
+  }
+
   /** Back to open, while nothing has been issued to it */
   async unrelease(ctx: Ctx, id: string, input: { reason?: unknown } = {}) {
     const card = await this.cards.locked(ctx, id);
@@ -187,6 +228,7 @@ export class JobReleaseService {
     if (issued.length) throw new DomainError(`${card.number} has material issued (${issued.map((m) => m.itemName).join(', ')}): return it first`, 409);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     await this.docs.transition(ctx, { id, action: 'unrelease', reason });
+    await this.endHold(ctx, id);
     await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, id));
     await ctx.tx.update(jobCardReleases).set({ unreleasedBy: ctx.userId, unreleasedAt: new Date(), unreleaseReason: reason }).where(and(eq(jobCardReleases.cardId, id), isNull(jobCardReleases.unreleasedAt)));
     return this.cards.get(ctx, id);

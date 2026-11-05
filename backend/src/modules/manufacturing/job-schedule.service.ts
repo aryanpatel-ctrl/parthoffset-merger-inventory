@@ -1,19 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { localToday } from '../../common/local-dates';
 import { AuditService } from '../../core/audit/audit.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { changeLog, companies, documents, jobCardOperations, jobCards, machines, plants, shifts, users } from '../../db/schema';
+import { changeLog, companies, documents, jobCardHolds, jobCardOperations, jobCards, machines, plants, shifts, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { resolveFigures } from '../masters/domain/standard-values';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { timeOf } from '../production/domain/operations-plan';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
-import { checkOrder, dayWarnings, daysBetween, isDay, machineGroupOf, minutesOf } from './domain/schedule-rules';
+import { checkOrder, dayWarnings, daysBetween, daysOfStep, isDay, lastDayOf, machineGroupOf, minutesOf, planForward } from './domain/schedule-rules';
 import { JobReleaseService } from './job-release.service';
 
 /** A job's steps can be planned once released, until its production is over */
@@ -69,10 +69,14 @@ export class JobScheduleService {
 
   /** What needs a planner's eye on this job, now: read fresh each time, so it clears itself once dealt with */
   async warningsOf(ctx: Ctx, cardId: string) {
-    const rows = await ctx.tx.select({ op: jobCardOperations, machine: machines.name, machineStatus: machines.status, shift: shifts.name, shiftStatus: shifts.status }).from(jobCardOperations)
+    const rows = await ctx.tx.select({ op: jobCardOperations, machine: machines.name, machineStatus: machines.status, hours: machines.capacityHoursPerDay, shift: shifts.name, shiftStatus: shifts.status }).from(jobCardOperations)
       .leftJoin(machines, eq(machines.id, jobCardOperations.machineId)).leftJoin(shifts, eq(shifts.id, jobCardOperations.plannedShiftId))
       .where(eq(jobCardOperations.cardId, cardId)).orderBy(asc(jobCardOperations.liveSeq));
-    const out = dayWarnings(rows.map(({ op }) => ({ operation: op.operation, label: label(op.operation), sobId: op.sobId, liveSeq: op.liveSeq, plannedDay: op.plannedDay })));
+    const ends = (r: (typeof rows)[number]) => (r.op.plannedDay ? lastDayOf(r.op.plannedDay, minutesOf(r.op), r.hours === null ? null : Math.round(Number(r.hours) * 60)) : null);
+    const out = dayWarnings(rows.map((r) => ({ operation: r.op.operation, label: label(r.op.operation), sobId: r.op.sobId, liveSeq: r.op.liveSeq, plannedDay: r.op.plannedDay, endDay: ends(r) })));
+    const due = (await this.cards.deliveryOf(ctx, [cardId])).get(cardId);
+    const finish = rows.map(ends).filter((d): d is string => !!d).sort().at(-1);
+    if (due && finish && finish > due) out.push(`Its last step ends on ${finish}, after its delivery date ${due}`);
     for (const { op, machine, machineStatus, shift, shiftStatus } of rows.filter((r) => r.op.status === 'planned')) {
       if (machine && machineStatus !== 1) out.push(`Step ${op.liveSeq} ${label(op.operation)} is on ${machine}, which is not in use: move it to another machine`);
       if (shift && shiftStatus !== 1) out.push(`Step ${op.liveSeq} ${label(op.operation)} is on the ${shift} shift, which is not in use`);
@@ -99,7 +103,7 @@ export class JobScheduleService {
   async historyOf(ctx: Ctx, cardId: string) {
     const rows = await ctx.tx.select({ action: changeLog.action, changes: changeLog.changes, reason: changeLog.reason, at: changeLog.at, by: users.name }).from(changeLog)
       .leftJoin(users, eq(users.id, changeLog.userId)).where(and(eq(changeLog.docId, cardId), inArray(changeLog.action, ['update', 'transition']))).orderBy(desc(changeLog.seq)).limit(HISTORY);
-    const planned = (c: unknown) => /^(Step |status)/.test((c as { field: string }).field);
+    const planned = (c: unknown) => /^(Step |status|Hold)/.test((c as { field: string }).field);
     return rows.map((r) => ({ ...r, changes: (r.changes as { field: string; from: unknown; to: unknown }[]).filter(planned) })).filter((r) => r.changes.length);
   }
 
@@ -149,7 +153,7 @@ export class JobScheduleService {
       if (step.colours !== null && m.maxColours !== null && step.colours > m.maxColours) throw new DomainError(`${at}: ${m.name} prints ${m.maxColours} colours at once, this pass has ${step.colours}`, 422);
       const figures = resolveFigures(step.operation as OperationKind, { speedPerHour: m.speedPerHour, makeReadyMinutes: num(m.makeReadyMinutes), makeReadyWaste: m.makeReadyWasteSheets, runningWastePct: num(m.runningWastePct) }, card.plantId, await this.standards.forPlant(ctx, card.plantId));
       const time = timeOf(figures, Number(step.plannedIn));
-      Object.assign(set, { machineId: m.id, outside: m.outside, supplierId: m.supplierId, setupMinutes: time.setupMinutes === null ? null : String(time.setupMinutes), runMinutes: time.runMinutes === null ? null : String(time.runMinutes) });
+      Object.assign(set, { runPosition: null, machineId: m.id, outside: m.outside, supplierId: m.supplierId, setupMinutes: time.setupMinutes === null ? null : String(time.setupMinutes), runMinutes: time.runMinutes === null ? null : String(time.runMinutes) });
       const [was] = step.machineId ? await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, step.machineId)).limit(1) : [];
       changes.push({ field: `${at}: machine`, from: was?.name ?? null, to: m.name });
     }
@@ -160,6 +164,7 @@ export class JobScheduleService {
         if (day < await this.todayAt(ctx, card.companyId)) throw new DomainError(`${at}: ${day} has passed`, 422);
       }
       set.plannedDay = day;
+      set.runPosition = null;
       changes.push({ field: `${at}: day`, from: step.plannedDay, to: day });
     }
     // A shift belongs to a day: no day, no shift
@@ -199,6 +204,55 @@ export class JobScheduleService {
     return this.changed(ctx, cardId);
   }
 
+  /** The days of the job's steps that have none, planned forward from a day (today if none is given) */
+  async autoPlan(ctx: Ctx, cardId: string, input: { from?: unknown }) {
+    const card = await this.plannable(ctx, cardId);
+    const today = await this.todayAt(ctx, card.companyId);
+    const from = input.from === undefined || input.from === null || input.from === '' ? today : input.from;
+    if (!isDay(from)) throw new DomainError('The day to plan from is a date (YYYY-MM-DD)', 422);
+    if (from < today) throw new DomainError(`${from} has passed`, 422);
+    const steps = await this.stepsOf(ctx, cardId);
+    const ids = [...new Set(steps.map((s) => s.machineId).filter((m): m is string => !!m))];
+    const hours = ids.length ? await ctx.tx.select({ id: machines.id, hours: machines.capacityHoursPerDay }).from(machines).where(inArray(machines.id, ids)) : [];
+    const capacityOf = (machineId: string | null) => { const h = hours.find((m) => m.id === machineId)?.hours; return h === null || h === undefined ? null : Math.round(Number(h) * 60); };
+    // What other jobs already hold on these machines
+    const planned = ids.length ? await ctx.tx.select({ op: jobCardOperations }).from(jobCardOperations).innerJoin(documents, eq(documents.id, jobCardOperations.cardId))
+      .where(and(inArray(jobCardOperations.machineId, ids), inArray(documents.status, PLANNABLE), inArray(jobCardOperations.status, ['planned', 'in_progress']))) : [];
+    const load = new Map<string, number>();
+    for (const { op } of planned) {
+      if (!op.plannedDay || op.cardId === cardId) continue;
+      for (const p of daysOfStep(op.plannedDay, minutesOf(op), capacityOf(op.machineId))) load.set(`${op.machineId}|${p.day}`, (load.get(`${op.machineId}|${p.day}`) ?? 0) + p.minutes);
+    }
+    const chosen = planForward(steps.map((s) => ({ id: s.id, sobId: s.sobId, machineId: s.machineId, minutes: minutesOf(s), plannedDay: s.plannedDay, open: s.status === 'planned' })), { from, capacityOf, load });
+    if (!chosen.size) return { steps, ...await this.planOf(ctx, cardId) };
+    for (const [id, day] of chosen) await ctx.tx.update(jobCardOperations).set({ plannedDay: day, runPosition: null }).where(eq(jobCardOperations.id, id));
+    await this.audit.record(ctx, { docType: JC, docId: cardId, action: 'update', changes: steps.filter((s) => chosen.has(s.id)).map((s) => ({ field: `Step ${s.liveSeq} ${label(s.operation)}: day`, from: null, to: chosen.get(s.id) })), reason: `Planned forward from ${from}` });
+    return this.changed(ctx, cardId);
+  }
+
+  /** The order the steps starting on a machine that day run in (SAP: the dispatch sequence), every one of them given */
+  async runOrder(ctx: Ctx, plantId: string, input: { machineId?: unknown; day?: unknown; order?: unknown }) {
+    if (typeof input.machineId !== 'string' || !UUID.test(input.machineId) || !isDay(input.day)) throw new DomainError('Say which machine and day', 422);
+    const ids = Array.isArray(input.order) ? (input.order as string[]) : [];
+    const [m] = await ctx.tx.select({ name: machines.name, plantId: machines.plantId }).from(machines).where(eq(machines.id, input.machineId)).limit(1);
+    if (!m || m.plantId !== plantId) throw new DomainError('That machine is not at this plant', 404);
+    const find = () => ctx.tx.select({ op: jobCardOperations }).from(jobCardOperations).innerJoin(documents, eq(documents.id, jobCardOperations.cardId))
+      .where(and(eq(jobCardOperations.machineId, input.machineId as string), eq(jobCardOperations.plannedDay, input.day as string), inArray(documents.status, PLANNABLE), inArray(jobCardOperations.status, ['planned', 'in_progress'])));
+    // Their cards one at a time, in one order: two planners can't lock each other out
+    const cardIds = [...new Set((await find()).map((r) => r.op.cardId))].sort();
+    for (const id of cardIds) await this.cards.locked(ctx, id);
+    const steps = (await find()).map((r) => r.op);
+    if (ids.length !== steps.length || new Set(ids).size !== steps.length || !steps.every((s) => ids.includes(s.id))) throw new DomainError('This day\'s plan changed: look again and set the order', 409);
+    for (const [i, id] of ids.entries()) {
+      const s = steps.find((x) => x.id === id) as (typeof steps)[number];
+      if (s.runPosition === i + 1) continue;
+      await ctx.tx.update(jobCardOperations).set({ runPosition: i + 1 }).where(eq(jobCardOperations.id, id));
+      await this.audit.record(ctx, { docType: JC, docId: s.cardId, action: 'update', changes: [{ field: `Step ${s.liveSeq} ${label(s.operation)}: place on ${m.name} on ${input.day}`, from: s.runPosition, to: i + 1 }] });
+      await this.cards.planChanged(ctx, s.cardId);
+    }
+    return { machineId: input.machineId, day: input.day, order: ids };
+  }
+
   /** The plant, to check who may see it */
   async plantOf(ctx: Ctx, plantId: unknown) {
     const [plant] = typeof plantId === 'string' && UUID.test(plantId) ? await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants).where(eq(plants.id, plantId)).limit(1) : [];
@@ -223,22 +277,29 @@ export class JobScheduleService {
     const today = await this.todayAt(ctx, plant.companyId);
     const { machines: ms, shifts: ss } = await this.options(ctx, input.plantId);
     const sob = alias(documents, 'sob');
-    const rows = await ctx.tx.select({ op: jobCardOperations, number: documents.number, sobNumber: sob.number, shift: shifts.name, cardChanged: jobCards.updatedAt }).from(jobCardOperations)
+    const rows = await ctx.tx.select({ op: jobCardOperations, number: documents.number, sobNumber: sob.number, shift: shifts.name, cardChanged: jobCards.updatedAt, held: jobCardHolds.id }).from(jobCardOperations)
       .innerJoin(jobCards, eq(jobCards.id, jobCardOperations.cardId)).innerJoin(documents, eq(documents.id, jobCards.id)).leftJoin(sob, eq(sob.id, jobCardOperations.sobId)).leftJoin(shifts, eq(shifts.id, jobCardOperations.plannedShiftId))
+      .leftJoin(jobCardHolds, and(eq(jobCardHolds.cardId, jobCards.id), isNull(jobCardHolds.resumedAt)))
       .where(and(eq(jobCards.plantId, input.plantId), inArray(documents.status, PLANNABLE), inArray(jobCardOperations.status, ['planned', 'in_progress']))).orderBy(asc(documents.number), asc(jobCardOperations.liveSeq));
-    const shown = rows.map(({ op, number, sobNumber, shift, cardChanged }) => ({
-      id: op.id, cardId: op.cardId, version: cardChanged.getTime(), job: number, seq: op.liveSeq, operation: op.operation, label: label(op.operation), side: op.side, sobNumber, machineId: op.machineId, plannedDay: op.plannedDay,
+    const due = await this.cards.deliveryOf(ctx, [...new Set(rows.map((r) => r.op.cardId))]);
+    const shown = rows.map(({ op, number, sobNumber, shift, cardChanged, held }) => ({
+      id: op.id, cardId: op.cardId, version: cardChanged.getTime(), job: number, seq: op.liveSeq, colours: op.colours, mayRunOutside: op.mayRunOutside, runPosition: op.runPosition, onHold: !!held, deliveryDate: due.get(op.cardId) ?? null, operation: op.operation, label: label(op.operation), side: op.side, sobNumber, machineId: op.machineId, plannedDay: op.plannedDay,
       plannedShiftId: op.plannedShiftId, shift, minutes: minutesOf(op), plannedIn: Number(op.plannedIn), unitIn: op.unitIn,
     }));
+    const hoursOf = new Map(ms.map((m) => [m.id, m.capacityHoursPerDay === null ? null : Math.round(m.capacityHoursPerDay * 60)]));
+    // A long step shows on each day it runs, with that day's share of its time
+    const placed = shown.flatMap((s) => (s.plannedDay ? daysOfStep(s.plannedDay, s.minutes, hoursOf.get(s.machineId as string) ?? null).map((p, i, all) => ({ ...s, day: p.day, totalMinutes: s.minutes, minutes: p.minutes, part: all.length > 1 ? { at: i + 1, of: all.length } : null })) : []));
+    const running = (s: (typeof placed)[number]) => (s.part && s.part.at > 1 ? 0 : 1);
+    const inOrder = (a: (typeof placed)[number], b: (typeof placed)[number]) => running(a) - running(b) || (a.runPosition ?? 1e9) - (b.runPosition ?? 1e9) || String(a.job).localeCompare(String(b.job)) || a.seq - b.seq;
     return {
       from: input.from, to: input.to, today, days, shifts: ss,
       // A machine taken out of use still shows while a job's step sits on it
       machines: ms.filter((m) => m.status === 1 || shown.some((s) => s.machineId === m.id)).map((m) => {
         const capacity = m.capacityHoursPerDay === null ? null : Math.round(m.capacityHoursPerDay * 60);
         return {
-          id: m.id, name: m.name, outside: m.outside, active: m.status === 1, capacityMinutes: capacity, ...machineGroupOf(m),
+          id: m.id, name: m.name, outside: m.outside, active: m.status === 1, capacityMinutes: capacity, operationKinds: m.operationKinds, maxColours: m.maxColours, ...machineGroupOf(m),
           days: days.map((day) => {
-            const steps = shown.filter((s) => s.machineId === m.id && s.plannedDay === day);
+            const steps = placed.filter((s) => s.machineId === m.id && s.day === day).sort(inOrder);
             const minutes = steps.reduce((t, s) => t + s.minutes, 0);
             return { day, minutes, over: capacity !== null && minutes > capacity, steps };
           }),

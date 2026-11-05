@@ -51,6 +51,13 @@ export const ownedDoc = async (docs: DocumentService, ctx: Ctx, who: Principal, 
  * may do it. Assumption for the owner (docs/compat-routes.md): a tenant with several plants takes its screens' new
  * documents at its first plant until the screens choose one.
  */
+/** The plants this user may work at with this right, in the order plantFor chooses from */
+export const plantsFor = async (ctx: Ctx, who: Principal, permission: string) => {
+  const rows = await ctx.tx.select({ id: plants.id, name: plants.name, companyId: plants.companyId }).from(plants)
+    .innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.status, 1)).orderBy(asc(companies.code), asc(plants.code));
+  return rows.filter((p) => can(who, permission, { companyId: p.companyId, plantId: p.id })).map(({ id, name }) => ({ id, name }));
+};
+
 export const plantFor = async (ctx: Ctx, who: Principal, permission: string, given?: unknown): Promise<string> => {
   if (given !== undefined && given !== null && given !== '') return platformId(ctx.tx, plants, given, 'Plant not found');
   const rows = await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants)

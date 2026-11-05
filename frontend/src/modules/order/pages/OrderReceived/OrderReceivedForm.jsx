@@ -73,6 +73,15 @@ import _ from "lodash";
 import { useTheme } from "../../../../Admin/context/ThemeContext";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { toDisplayDate, toStateDate, getToday } from "../../../../utils/dateUtils";
+import { formatDate } from "../../../../shared/doc/format.js";
+
+/** An order is due its date plus its ETC days: worked out, on the server too, never kept */
+const deliveryDayOf = (date, etc) => {
+  const day = String(date || "").slice(0, 10);
+  const days = Number(etc);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !days) return null;
+  return new Date(new Date(`${day}T00:00:00Z`).getTime() + days * 864e5).toISOString().slice(0, 10);
+};
 import { cleanNum } from "../../../../utils/numberUtils";
 
 const serverUrlForJobCardCheck = import.meta.env.VITE_SERVER_URL;
@@ -2460,6 +2469,7 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
                 isDisabled={isReadOnlyProp || !isSuperAdmin}
               />
               {errors.etc && <FormErrorMessage>{errors.etc}</FormErrorMessage>}
+              {deliveryDayOf(orderReceived.date, orderReceived.etc) && <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="order-delivery-date">Delivery date {formatDate(deliveryDayOf(orderReceived.date, orderReceived.etc))}</Text>}
             </FormControl> 
 
             {id && (

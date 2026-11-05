@@ -593,7 +593,9 @@ export class JobCardService {
    */
   async mrIssuing(ctx: Ctx, e: { mrNumber: string; jobDocId: string }) {
     const held = await this.locked(ctx, e.jobDocId);
-    if (held.flow === 'manufacturing' && !['released', 'in_production'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to a released job`, 409);
+    if (held.flow !== 'manufacturing') return;
+    if (!['released', 'in_production'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to a released job`, 409);
+    await this.hooks.issuing(ctx, { cardId: held.id, cardNumber: held.number as string, mrNumber: e.mrNumber });
   }
 
   async mrCancelled(ctx: Ctx, e: MrJobCancelled) {
@@ -658,6 +660,19 @@ export class JobCardService {
       if (order.quantity !== r.orderQuantity) out.push({ number: order.number as string, madeFor: r.orderQuantity, now: order.quantity });
     }
     return out;
+  }
+
+  /**
+   * The day each card is due: the earliest of its orders' delivery dates. An order's delivery date is its date plus its ETC
+   * days (Estimated Time of Completion, 15 by default), worked out and never stored, so it follows both
+   */
+  async deliveryOf(ctx: Ctx, ids: string[]): Promise<Map<string, string>> {
+    if (!ids.length) return new Map();
+    const res = await ctx.tx.execute<{ card_id: string; day: string }>(sql`
+      select r.card_id, to_char(min(o.order_date + o.etc_days), 'YYYY-MM-DD') as day
+      from job_card_rows r join orders_received o on o.id = r.order_id
+      where r.card_id in ${ids} group by r.card_id`);
+    return new Map(res.rows.map((r) => [r.card_id, r.day]));
   }
 
   /** Its plan changed (manufacturing's steps): a screen holding the older plan is told to reload */
