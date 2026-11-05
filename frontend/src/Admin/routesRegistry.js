@@ -37,7 +37,7 @@ const INVENTORY = { name: "Inventory", path: "/inventory/dashboard" };
 // The Stores and Stock sections of the sidebar (inventoryMenu.js): the breadcrumb names the section a page is in
 const STORES = { name: "Stores", path: "/inventory/material-issue" };
 const STOCK = { name: "Stock", path: "/manufacturing/tracking" };
-const MANUFACTURING = { name: "Manufacturing", path: "/manufacturing/job-work-outward" };
+const MANUFACTURING = { name: "Manufacturing", path: "/manufacturing/jobs" };
 
 /**
  * list + create + edit(/view) routes of an inventory document.
@@ -244,6 +244,8 @@ export const ROUTES = [
   { path: "/inventory/debit-note/:id", component: P.DebitNoteDoc, permission: "debitNote_read", title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note", doc: docOf(I.debitNote, "debitNoteNumber"), docPage: true },
 
   // ---------------- Manufacturing ----------------
+  { path: "/manufacturing/jobs", component: P.JobsOnFloor, permission: "jobcardgenerate_read", title: "Jobs on Floor", module: MANUFACTURING },
+  { path: "/manufacturing/jobs/:id", component: P.JobFloorDoc, permission: "jobcardgenerate_read", title: "Job on Floor", module: MANUFACTURING, parent: "/manufacturing/jobs" },
   { path: "/manufacturing/job-schedule", component: P.JobSchedule, permission: "jobcardgenerate_read", title: "Job Schedule", module: MANUFACTURING },
   { path: "/manufacturing/job-work-outward", component: P.JobWorkOutward, permission: "jobWorkOutward_read", title: "Job Work Outward", module: MANUFACTURING },
   { path: "/manufacturing/job-work-outward/create", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_create"], title: "New Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },

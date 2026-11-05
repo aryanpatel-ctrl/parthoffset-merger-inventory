@@ -13,7 +13,7 @@ import { OperationStandardsService } from '../masters/operation-standards.servic
 import { timeOf } from '../production/domain/operations-plan';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
-import { checkOrder, dayWarnings, daysBetween, isDay, minutesOf } from './domain/schedule-rules';
+import { checkOrder, dayWarnings, daysBetween, isDay, machineGroupOf, minutesOf } from './domain/schedule-rules';
 import { JobReleaseService } from './job-release.service';
 
 /** A job's steps can be planned once released, until its production is over */
@@ -166,10 +166,13 @@ export class JobScheduleService {
     asked.forEach((s, i) => { if (s.status !== 'planned' && s.liveSeq !== i + 1) throw new DomainError(`${label(s.operation)} has started: it stays where it is`, 409); });
     checkOrder(asked.map((s) => ({ operation: s.operation, label: label(s.operation), side: s.side, passNo: s.passNo, sobId: s.sobId, baselineSeq: s.baselineSeq })));
     if (!asked.some((s, i) => s.liveSeq !== i + 1)) return { steps, ...await this.planOf(ctx, cardId) };
+    // What moved, by name and order, so two steps of one name can be told apart
+    const named = new Map((await this.release.operationsOf(ctx, cardId)).map((o) => [o.id, [o.label, o.sobNumber].filter(Boolean).join(' ')]));
+    const moved = asked.flatMap((s, i) => (s.liveSeq === i + 1 ? [] : [{ field: `Step order: ${named.get(s.id)}`, from: s.liveSeq, to: i + 1 }]));
     // One number per step at every moment: first out of the way, then into place
     await ctx.tx.update(jobCardOperations).set({ liveSeq: sql`${jobCardOperations.liveSeq} + 1000` }).where(eq(jobCardOperations.cardId, cardId));
     for (const [i, s] of asked.entries()) await ctx.tx.update(jobCardOperations).set({ liveSeq: i + 1 }).where(eq(jobCardOperations.id, s.id));
-    await this.audit.record(ctx, { docType: JC, docId: cardId, action: 'update', changes: [{ field: 'Step order', from: steps.map((s) => label(s.operation)), to: asked.map((s) => label(s.operation)) }] });
+    await this.audit.record(ctx, { docType: JC, docId: cardId, action: 'update', changes: moved });
     return this.changed(ctx, cardId);
   }
 
@@ -210,14 +213,14 @@ export class JobScheduleService {
       machines: ms.filter((m) => m.status === 1 || shown.some((s) => s.machineId === m.id)).map((m) => {
         const capacity = m.capacityHoursPerDay === null ? null : Math.round(m.capacityHoursPerDay * 60);
         return {
-          id: m.id, name: m.name, outside: m.outside, active: m.status === 1, capacityMinutes: capacity,
+          id: m.id, name: m.name, outside: m.outside, active: m.status === 1, capacityMinutes: capacity, ...machineGroupOf(m),
           days: days.map((day) => {
             const steps = shown.filter((s) => s.machineId === m.id && s.plannedDay === day);
             const minutes = steps.reduce((t, s) => t + s.minutes, 0);
             return { day, minutes, over: capacity !== null && minutes > capacity, steps };
           }),
         };
-      }),
+      }).sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name)),
       unscheduled: shown.filter((s) => !s.plannedDay),
       late: shown.filter((s) => s.plannedDay && s.plannedDay < today),
     };

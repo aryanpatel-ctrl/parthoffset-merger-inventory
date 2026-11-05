@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkOrder, dayWarnings, daysBetween, isDay, minutesOf, OrderedStep } from '../../src/modules/manufacturing/domain/schedule-rules';
+import { checkOrder, dayWarnings, daysBetween, isDay, machineGroupOf, minutesOf, OrderedStep } from '../../src/modules/manufacturing/domain/schedule-rules';
 
 const LABEL: Record<string, string> = { sheeting: 'Sheeting', printing: 'Printing', coating: 'Coating', foil: 'Foil', emboss: 'Emboss', die_cut: 'Die-cut', pasting: 'Pasting', stripping: 'Stripping', packing: 'Packing' };
 const step = (operation: string, baselineSeq: number, over: Partial<OrderedStep> = {}): OrderedStep => ({ operation, label: LABEL[operation], side: null, passNo: 1, sobId: null, baselineSeq, ...over });
@@ -52,5 +52,16 @@ describe('the days', () => {
     expect(daysBetween('2026-11-29', '2026-12-01')).toEqual(['2026-11-29', '2026-11-30', '2026-12-01']);
     expect(minutesOf({ setupMinutes: '30.00', runMinutes: 45.5 })).toBe(76);
     expect(minutesOf({ setupMinutes: null, runMinutes: null })).toBe(0);
+  });
+});
+
+describe('where a machine sits on the board', () => {
+  const group = (operationKinds: string[], outside = false) => machineGroupOf({ operationKinds, outside }).group;
+  test('in the order of the work; a job worker\'s after the plant\'s own; a machine with no operations last of those', () => {
+    expect([group(['sheeting']), group(['printing']), group(['coating', 'lamination']), group(['die_cut']), group(['stripping', 'pasting']), group(['packing']), group([])])
+      .toEqual(['Cutting', 'Printing', 'Sheet finishing', 'Die-cutting', 'Finishing', 'Packing', 'Other']);
+    expect(group(['lamination'], true)).toBe('Job workers');
+    expect(machineGroupOf({ operationKinds: ['printing'], outside: false }).rank).toBeLessThan(machineGroupOf({ operationKinds: ['packing'], outside: false }).rank);
+    expect(machineGroupOf({ operationKinds: [], outside: false }).rank).toBeLessThan(machineGroupOf({ operationKinds: ['printing'], outside: true }).rank);
   });
 });

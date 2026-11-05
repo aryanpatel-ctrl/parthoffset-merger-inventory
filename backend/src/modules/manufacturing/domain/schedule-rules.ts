@@ -48,6 +48,21 @@ export const dayWarnings = (steps: ScheduledStep[]): string[] => {
   return out;
 };
 
+const GROUPS: [string, (kinds: string[]) => boolean][] = [
+  ['Cutting', (k) => k.includes('sheeting')],
+  ['Printing', (k) => k.includes('printing')],
+  ['Sheet finishing', (k) => k.some((o) => OPERATION_KINDS[o as OperationKind]?.stage === 'sheet')],
+  ['Die-cutting', (k) => k.some((o) => OPERATION_KINDS[o as OperationKind]?.stage === 'convert')],
+  ['Finishing', (k) => k.some((o) => OPERATION_KINDS[o as OperationKind]?.stage === 'piece')],
+  ['Packing', (k) => k.includes('packing')],
+];
+/** Where a machine sits on the board, in the order of the work; a job worker's after the plant's own */
+export const machineGroupOf = (m: { operationKinds: string[]; outside: boolean }) => {
+  if (m.outside) return { rank: GROUPS.length + 1, group: 'Job workers' };
+  const at = GROUPS.findIndex(([, has]) => has(m.operationKinds));
+  return at < 0 ? { rank: GROUPS.length, group: 'Other' } : { rank: at, group: GROUPS[at][0] };
+};
+
 /** The minutes a step takes on its machine */
 export const minutesOf = (s: { setupMinutes: unknown; runMinutes: unknown }) => Math.round((Number(s.setupMinutes) || 0) + (Number(s.runMinutes) || 0));
 

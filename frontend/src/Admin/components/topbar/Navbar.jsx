@@ -491,6 +491,10 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
       subComponents: [
         ...(checkPerms("jobcardgenerate")
           ? [{
+              name: "Jobs on Floor",
+              icon: FiActivity,
+              link: "/manufacturing/jobs",
+            }, {
               name: "Job Schedule",
               icon: FiCalendar,
               link: "/manufacturing/job-schedule",

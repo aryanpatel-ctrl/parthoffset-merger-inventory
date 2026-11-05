@@ -1,9 +1,11 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ok } from '../../common/http';
+import { parsePaging } from '../../common/paging';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
+import { JobFloorService } from './job-floor.service';
 import { JobReleaseService } from './job-release.service';
 import { JobScheduleService, StepChange } from './job-schedule.service';
 
@@ -72,6 +74,42 @@ export class JobScheduleController {
       const plant = await this.schedule.plantOf(ctx, query.plantId);
       assertCan(who, READ, { companyId: plant.companyId, plantId: plant.id }, 'see this plant\'s schedule');
       return this.schedule.board(ctx, query);
+    }));
+  }
+}
+
+/** Jobs on Floor: every job on the manufacturing flow at a plant, for who may read Job Cards */
+@Controller('admin/job-floor')
+export class JobFloorController {
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly schedule: JobScheduleService, private readonly floor: JobFloorService) {}
+
+  private atPlant<T>(who: Principal, plantId: unknown, work: (ctx: Ctx, plantId: string) => Promise<T>) {
+    return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
+      const plant = await this.schedule.plantOf(ctx, plantId);
+      assertCan(who, READ, { companyId: plant.companyId, plantId: plant.id }, 'see this plant\'s jobs');
+      return work(ctx, plant.id);
+    });
+  }
+
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() query: { plantId: string; finished?: string; q?: string; page?: string; limit?: string }) {
+    return ok('Jobs on floor', await this.atPlant(who, query.plantId, (ctx, plantId) => this.floor.list(ctx, { plantId, finished: query.finished === 'true', q: query.q }, parsePaging(query))));
+  }
+
+  @Get('signals')
+  @RequirePermission(READ)
+  async signals(@Auth() who: Principal, @Query() query: { plantId: string }) {
+    return ok('Job signals', await this.atPlant(who, query.plantId, (ctx, plantId) => this.floor.signals(ctx, plantId)));
+  }
+
+  @Get(':id')
+  @RequirePermission(READ)
+  async job(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Job', await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
+      const doc = await this.docs.get(ctx, id);
+      assertCan(who, READ, { companyId: doc.companyId, plantId: doc.plantId }, `see ${doc.label}`);
+      return this.floor.job(ctx, id);
     }));
   }
 }

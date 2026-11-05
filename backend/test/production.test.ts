@@ -34,6 +34,7 @@ import { ShiftsService } from '../src/modules/masters/shifts.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
+import { JobFloorService } from '../src/modules/manufacturing/job-floor.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
 import { JobScheduleService, StepChange } from '../src/modules/manufacturing/job-schedule.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
@@ -1734,6 +1735,90 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const res = await http().get('/compat/admin/job-schedule/attention').set(as('planner'));
       expect([res.status, res.body.data.map((j: { job: string }) => j.job)]).toEqual([200, [job.card.number]]);
       expect((await http().get('/compat/admin/job-schedule/attention').set(as('store'))).status).toBe(403);
+    });
+  });
+
+  describe('Jobs on Floor', () => {
+    const floor = () => app.get(JobFloorService);
+    const list = (input: { q?: string; finished?: boolean } = {}) => inT((ctx) => floor().list(ctx, { plantId: t.ahd, ...input }, { page: 1, limit: 200, offset: 0 }));
+    const signals = () => inT((ctx) => floor().signals(ctx, t.ahd));
+    const released = async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      await clear(job);
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      return job;
+    };
+
+    test('only the manufacturing flow; each job with its people, figures, next step and how much of it is planned', async () => {
+      const classic = await cardFor(await order());
+      const job = await released();
+      const seen = await list();
+      expect(seen.data.map((j) => j.number)).toEqual([job.card.number]);
+      expect(seen.data.map((j) => j.number)).not.toContain(classic.card.number);
+      expect(seen.counts).toMatchObject({ open: 0, released: 1, complete: 0 });
+      const [row] = seen.data;
+      expect(row).toMatchObject({ status: 'released', customers: ['Sun Pharma Ltd'], sobs: [job.o.sob.number], pieces: 10000, press: 'Heidelberg CD 102', steps: { total: 3, planned: 0, done: 0, late: 0 } });
+      expect(row.next).toMatchObject({ label: 'Sheeting', machine: 'Cutter', day: null });
+      const steps = await inT((ctx) => release().operationsOf(ctx, job.card.id));
+      await owner.query(`update job_card_operations set planned_day = current_date - 2 where id = $1`, [steps[0].id]);
+      expect((await list()).data[0].steps).toMatchObject({ planned: 1, late: 1 });
+    });
+
+    test('the search takes a job, customer, SOB or product, a wildcard as itself; finished jobs apart', async () => {
+      const job = await released();
+      for (const q of [job.card.number, 'sun pharma', job.o.sob.number]) expect((await list({ q })).pagination.total).toBe(1);
+      expect((await list({ q: '%' })).pagination.total).toBe(0);
+      expect((await list({ finished: true })).data).toEqual([]);
+      await setStatus(job.card.id, 'complete');
+      expect((await list()).data).toEqual([]);
+      expect((await list({ finished: true })).data.map((j) => j.number)).toEqual([job.card.number]);
+    });
+
+    test('what an open job waits for, and whether it is ready; a released job needing attention', async () => {
+      await allProcessInks();
+      const job = await jobReady();
+      const waiting = await signals();
+      expect(waiting.readiness).toHaveLength(1);
+      expect(waiting.readiness[0]).toMatchObject({ cardId: job.card.id, ready: false });
+      expect(waiting.readiness[0].waitingFor.map((w) => w.label)).toEqual(expect.arrayContaining(['MR approved']));
+      await clear(job);
+      expect((await signals()).readiness[0]).toMatchObject({ ready: true, waitingFor: [] });
+      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
+      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));
+      const after = await signals();
+      expect([after.readiness, after.attention.map((a) => a.job)]).toEqual([[], [job.card.number]]);
+    });
+
+    test('one job: what it makes, the documents it came from, its release as it stood; a classic card is not on the floor', async () => {
+      const classic = await cardFor(await order());
+      const job = await released();
+      const seen = await inT((ctx) => floor().job(ctx, job.card.id));
+      expect(seen).toMatchObject({ number: job.card.number, status: 'released', press: 'Heidelberg CD 102', plant: 'Ahmedabad' });
+      expect(seen.rows).toEqual([expect.objectContaining({ sobNumber: job.o.sob.number, client: 'Sun Pharma Ltd', productionQty: 10000 })]);
+      expect(seen.documents.map((d) => d.docType)).toEqual(expect.arrayContaining(['OR', 'SOB', 'AW', 'JS', 'MR']));
+      expect(new Set(seen.documents.map((d) => d.id)).size).toBe(seen.documents.length);
+      expect(seen.release).toMatchObject({ warningReason: 'the client takes what comes', by: 'admin' });
+      expect(await refusal(inT((ctx) => floor().job(ctx, classic.card.id)))).toMatch(/follows the classic flow/);
+    });
+
+    test('on the screens and the API: by right and plant', async () => {
+      const job = await released();
+      const res = await http().get('/compat/admin/job-floor').query({ limit: 200 }).set(as('planner'));
+      expect([res.status, res.body.data.data.map((j: { _id: string }) => j._id)]).toEqual([200, [legacyId(job.card.id)]]);
+      expect(res.body.data.counts.released).toBe(1);
+      expect((await http().get('/compat/admin/job-floor').set(as('store'))).status).toBe(403);
+      const signal = await http().get('/compat/admin/job-floor/signals').set(as('planner'));
+      expect([signal.status, signal.body.data.readiness]).toEqual([200, []]);
+      const one = await http().get(`/compat/admin/job-floor/${legacyId(job.card.id)}`).set(as('planner'));
+      expect([one.status, one.body.data.number]).toEqual([200, job.card.number]);
+      expect((await http().get(`/compat/admin/job-floor/${legacyId(job.card.id)}`).set(as('store'))).status).toBe(403);
+      expect((await http().get('/admin/job-floor').query({ plantId: t.ahd }).set(as('planner'))).status).toBe(200);
+      expect((await http().get('/admin/job-floor').query({ plantId: t.vapi }).set(as('planner'))).status).toBe(403);
+      expect((await http().get('/admin/job-floor').query({ plantId: 'junk' }).set(as('planner'))).status).toBe(404);
+      expect((await http().get(`/admin/job-floor/${job.card.id}`).set(as('planner'))).status).toBe(200);
+      const board = await http().get('/compat/admin/job-schedule').query({ from: localToday('Asia/Kolkata'), to: localToday('Asia/Kolkata') }).set(as('planner'));
+      expect(board.body.data.machines.map((m: { group: string }) => m.group).slice(0, 2)).toEqual(['Cutting', 'Printing']);
     });
   });
 });

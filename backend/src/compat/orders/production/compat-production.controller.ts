@@ -13,6 +13,8 @@ import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-step
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { assertFresh } from '../../compat-version';
 import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
+import { parsePaging } from '../../../common/paging';
+import { JobFloorService } from '../../../modules/manufacturing/job-floor.service';
 import { JobScheduleService, StepChange } from '../../../modules/manufacturing/job-schedule.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
 import { JOB_CARD_RUNNING, JobCardService } from '../../../modules/production/job-card.service';
@@ -678,5 +680,32 @@ export class CompatJobScheduleController {
   async attention(@Auth() who: Principal, @Query() query: Body) {
     const jobs = await readAs(this.db, who, async (ctx) => this.schedule.attention(ctx, await plantFor(ctx, who, `${CARD}_read`, query.plantId)));
     return oldOk('Jobs needing attention', mongoIds(jobs));
+  }
+}
+
+/** Jobs on Floor on the screens: the list first, then what the open jobs wait for */
+@CompatController('job-floor')
+export class CompatJobFloorController {
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: JobFloorService) {}
+
+  @Get()
+  @RequirePermission(`${CARD}_read`)
+  async list(@Auth() who: Principal, @Query() query: Body) {
+    const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished: query.finished === 'true', q: textOf(query.q) }, parsePaging(query)));
+    return oldOk('Jobs on floor', mongoIds(jobs));
+  }
+
+  @Get('signals')
+  @RequirePermission(`${CARD}_read`)
+  async signals(@Auth() who: Principal, @Query() query: Body) {
+    const signals = await readAs(this.db, who, async (ctx) => this.floor.signals(ctx, await plantFor(ctx, who, `${CARD}_read`, query.plantId)));
+    return oldOk('Job signals', mongoIds(signals));
+  }
+
+  @Get(':id')
+  @RequirePermission(`${CARD}_read`)
+  async job(@Auth() who: Principal, @Param('id') id: string) {
+    const job = await readAs(this.db, who, async (ctx) => this.floor.job(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
+    return oldOk('Job', mongoIds(job));
   }
 }

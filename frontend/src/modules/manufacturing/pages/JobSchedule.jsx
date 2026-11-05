@@ -1,81 +1,93 @@
 /**
- * The job schedule (manufacturing M1d): each machine's steps by day for a week, its load against its hours, the steps of
- * released jobs with no day yet, and the ones whose day went by. A step planned here is the Job Card's own step: drag it to
- * another day on its machine, or open the job to change its machine or order. Over a machine's hours is shown, not
- * refused: the planner knows the floor.
+ * The job schedule (manufacturing M1d): the plant's machines in the order of the work, a week of their planned steps and
+ * load against their hours, and beside them the pool of steps with no day, the late ones and the jobs that need attention.
+ * Drag a step onto a day of its own machine, from the pool or from another day; its machine and order change on the job.
+ * Over a machine's hours is shown, not refused: the planner knows the floor (SAP: planning board, capacity shown).
  */
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Fragment, useMemo, useState } from "react";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Badge, Box, Button, Flex, HStack, Select, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Badge, Box, Button, ButtonGroup, Flex, FormControl, FormLabel, HStack, IconButton, Link, Select, Skeleton, Switch, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
+import { FiChevronLeft, FiChevronRight, FiList } from "react-icons/fi";
 import apiClient from "../../../api/client";
-import DayInput from "../components/DayInput";
 import { usePermission } from "../../../hooks/usePermission";
-import { formatDateForDisplay as formatDate, getTodayForInput } from "../../../utils/dateHelpers";
+import { formatDate, formatNumber } from "../../../shared/doc/format.js";
+import { getTodayForInput } from "../../../utils/dateHelpers";
+import DayInput from "../components/DayInput";
+import StatTiles from "../components/StatTiles";
+import { jobPath, stepWords, timeShort, timeText } from "../components/floorWords";
 
 const DAY_MS = 864e5;
 const shiftDay = (day, by) => new Date(new Date(`${day}T00:00:00Z`).getTime() + by * DAY_MS).toISOString().slice(0, 10);
 const mondayOf = (day) => shiftDay(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
-const weekday = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", timeZone: "UTC" });
-const time = (minutes) => (minutes >= 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}` : `${minutes} min`);
-const stepWords = (s) => `${s.label}${s.side ? ` (${s.side})` : ""}${s.sobNumber ? ` ${s.sobNumber}` : ""}`;
-// Who may change the job opens it to change, anyone else to read
-const JobName = ({ step, canPlan }) => <Link to={`/admin/job-card-generate/${canPlan ? "update" : "view"}/${step.cardId}`} style={{ textDecoration: "underline" }}>{step.job}</Link>;
+const dayName = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", timeZone: "UTC" });
+const dayNumber = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
+const stepHint = (s) => [s.sobNumber, `${formatNumber(s.plannedIn)} ${s.unitIn}`, timeText(s.minutes), s.shift].filter(Boolean).join(" · ");
 
-function StepList({ title, steps, shifts, plan, canPlan, testId }) {
-  if (!steps.length) return null;
-  return (
-    <Box mt={4} data-testid={testId}>
-      <Text fontSize="sm" fontWeight="semibold" mb={1}>{title}</Text>
-      <Table size="sm">
-        <Thead><Tr><Th px={2}>Job</Th><Th px={2}>Step</Th><Th px={2} isNumeric>Quantity</Th><Th px={2} isNumeric>Time</Th><Th px={2}>Day</Th><Th px={2}>Shift</Th></Tr></Thead>
-        <Tbody>
-          {steps.map((s) => (
-            <Tr key={s._id}>
-              <Td px={2} fontSize="xs"><JobName step={s} canPlan={canPlan} /></Td>
-              <Td px={2} fontSize="xs">{s.seq}. {stepWords(s)}</Td>
-              <Td px={2} fontSize="xs" isNumeric>{s.plannedIn.toLocaleString("en-IN")} {s.unitIn}</Td>
-              <Td px={2} fontSize="xs" isNumeric>{time(s.minutes)}</Td>
-              <Td px={2} fontSize="xs">
-                {canPlan ? (
-                  <DayInput label={`Day for ${s.job} step ${s.seq}`} min={getTodayForInput()} value={s.plannedDay} onCommit={(plannedDay) => plan(s, { plannedDay })} />
-                ) : s.plannedDay ?? "-"}
-              </Td>
-              <Td px={2} fontSize="xs">
-                {canPlan ? (
-                  <Select size="xs" w="110px" aria-label={`Shift for ${s.job} step ${s.seq}`} placeholder="Any" isDisabled={!s.plannedDay} value={s.plannedShiftId ?? ""} onChange={(e) => plan(s, { plannedShiftId: e.target.value || null })}>
-                    {shifts.map((x) => <option key={x._id} value={x._id}>{x.name}</option>)}
-                  </Select>
-                ) : s.shift ?? "-"}
-              </Td>
-            </Tr>
-          ))}
-        </Tbody>
-      </Table>
+/** A step on the board: its job, what it is, how long; the job opens from its number */
+const StepChip = ({ step, late, canPlan, onDragStart, onDragEnd }) => (
+  <Tooltip label={stepHint(step)} placement="top-start" openDelay={300}>
+    <Box
+      mb="4px" px="6px" py="3px" bg="bg.page" border="1px solid" borderColor="border.default" borderLeft="3px solid"
+      borderLeftColor={late ? "indicator.red.fg" : "brand.500"} borderRadius="sm" fontSize="2xs" lineHeight="15px" cursor={canPlan ? "grab" : "default"}
+      draggable={canPlan} onDragStart={() => onDragStart(step)} onDragEnd={onDragEnd} data-testid="schedule-step"
+    >
+      <Flex justify="space-between" gap={1}>
+        <Link as={RouterLink} to={jobPath(step.cardId, "steps")} flexShrink={0} fontWeight="semibold" color="fg.heading" whiteSpace="nowrap" onClick={(e) => e.stopPropagation()}>{step.job}</Link>
+        {step.shift && <Text color="fg.subtle" minW={0} whiteSpace="nowrap" overflow="hidden" textOverflow="ellipsis">{step.shift}</Text>}
+      </Flex>
+      <Flex justify="space-between" gap={1}>
+        <Text color="fg.muted" minW={0} whiteSpace="nowrap" overflow="hidden" textOverflow="ellipsis">{stepWords(step)}</Text>
+        <Text color="fg.subtle" whiteSpace="nowrap" flexShrink={0}>{timeShort(step.minutes)}</Text>
+      </Flex>
     </Box>
-  );
-}
+  </Tooltip>
+);
+
+/** A step in the pool: planned here by its day and shift, or dragged onto its machine's row */
+const PoolStep = ({ step, machine, shifts, canPlan, plan, onDragStart, onDragEnd }) => (
+  <Box px={2} py="6px" borderBottom="1px solid" borderColor="border.default" draggable={canPlan} onDragStart={() => onDragStart(step)} onDragEnd={onDragEnd} cursor={canPlan ? "grab" : "default"} data-testid="pool-step">
+    <Flex justify="space-between" gap={2} fontSize="xs">
+      <Link as={RouterLink} to={jobPath(step.cardId, "steps")} fontWeight="semibold" color="fg.heading">{step.job}</Link>
+      <Text color="fg.subtle" whiteSpace="nowrap">{timeText(step.minutes)}</Text>
+    </Flex>
+    <Text fontSize="xs" color="fg.muted" noOfLines={1}>{step.seq}. {stepWords(step)} on {machine ?? "-"}</Text>
+    {step.sobNumber && <Text fontSize="2xs" color="fg.subtle">{step.sobNumber}</Text>}
+    {step.plannedDay && !canPlan && <Text fontSize="2xs" color="indicator.red.fg">Was due {formatDate(step.plannedDay)}</Text>}
+    {canPlan && (
+      <HStack spacing={1} mt={1}>
+        <DayInput label={`Day for ${step.job} step ${step.seq}`} min={getTodayForInput()} value={step.plannedDay} onCommit={(plannedDay) => plan(step, { plannedDay })} />
+        <Select size="xs" flex="1" aria-label={`Shift for ${step.job} step ${step.seq}`} placeholder="Any shift" isDisabled={!step.plannedDay} value={step.plannedShiftId ?? ""} onChange={(e) => plan(step, { plannedShiftId: e.target.value || null })}>
+          {shifts.map((x) => <option key={x._id} value={x._id}>{x.name}</option>)}
+        </Select>
+      </HStack>
+    )}
+  </Box>
+);
 
 export default function JobSchedule() {
+  const navigate = useNavigate();
   const [monday, setMonday] = useState(() => mondayOf(getTodayForInput()));
   const [error, setError] = useState(null);
   const [dragged, setDragged] = useState(null);
+  const [idle, setIdle] = useState(false);
+  const [pool, setPool] = useState("unplanned");
   const { hasPermission } = usePermission();
   const canPlan = hasPermission("jobcardgenerate_update");
-  const from = monday;
   const to = shiftDay(monday, 6);
 
   const query = useQuery({
-    queryKey: ["job-schedule", from, to],
-    queryFn: async () => (await apiClient.get(`/job-schedule?from=${from}&to=${to}`))?.data ?? null,
+    queryKey: ["job-schedule", monday, to],
+    queryFn: async () => (await apiClient.get(`/job-schedule?from=${monday}&to=${to}`))?.data ?? null,
     keepPreviousData: true,
   });
-  const board = query.data;
   // Asked apart from the board, so the board stays quick
   const attention = useQuery({
     queryKey: ["job-schedule-attention"],
     queryFn: async () => (await apiClient.get("/job-schedule/attention"))?.data ?? [],
   });
+  const board = query.data;
+  const flagged = attention.data ?? [];
 
   const plan = async (step, body) => {
     setError(null);
@@ -87,93 +99,153 @@ export default function JobSchedule() {
     await query.refetch();
     attention.refetch();
   };
+  const canDrop = (machineId, day) => dragged?.machineId === machineId && day >= (board?.today ?? "") && dragged.plannedDay !== day;
   const dropOn = (machineId, day) => {
-    if (dragged && dragged.machineId === machineId && dragged.plannedDay !== day) plan(dragged, { plannedDay: day });
+    if (canDrop(machineId, day)) plan(dragged, { plannedDay: day });
     setDragged(null);
   };
+
+  const figures = useMemo(() => {
+    const placed = (board?.machines ?? []).flatMap((m) => m.days.flatMap((d) => d.steps));
+    return { steps: placed.length, minutes: placed.reduce((t, s) => t + s.minutes, 0), over: (board?.machines ?? []).filter((m) => m.days.some((d) => d.over)).length };
+  }, [board]);
+  const waiting = useMemo(() => new Set([...(board?.unscheduled ?? []), ...(board?.late ?? [])].map((s) => s.machineId)), [board]);
+  const machines = (board?.machines ?? []).filter((m) => idle || waiting.has(m._id) || m.days.some((d) => d.steps.length));
+  const hidden = (board?.machines?.length ?? 0) - machines.length;
+  const names = new Map((board?.machines ?? []).map((m) => [m._id, m.name]));
+  const noHours = machines.filter((m) => m.capacityMinutes === null).length;
+  const notes = [
+    ...(hidden > 0 && !idle ? [`${hidden} idle machine${hidden > 1 ? "s" : ""} hidden`] : []),
+    ...(noHours ? [`${noHours} machine${noHours > 1 ? "s have" : " has"} no hours a day set: load can't be measured against them`] : []),
+  ];
+  const dayMinutes = (day) => (board?.machines ?? []).reduce((t, m) => t + (m.days.find((d) => d.day === day)?.minutes ?? 0), 0);
+
+  const tiles = [
+    { key: "steps", label: "Steps this week", value: figures.steps, plain: true },
+    { key: "time", label: "Time planned", value: figures.minutes ? timeText(figures.minutes) : 0, plain: true },
+    { key: "over", label: "Machines over hours", value: figures.over, tone: "alert", plain: true },
+    { key: "unplanned", label: "Not planned", value: board?.unscheduled?.length ?? 0, tone: "warn" },
+    { key: "late", label: "Late", value: board?.late?.length ?? 0, tone: "alert" },
+    { key: "attention", label: "Need attention", value: flagged.length, tone: "warn" },
+  ];
+  const poolTabs = [["unplanned", "Not planned", board?.unscheduled?.length ?? 0], ["late", "Late", board?.late?.length ?? 0], ["attention", "Attention", flagged.length]];
+  const dragProps = { canPlan, onDragStart: setDragged, onDragEnd: () => setDragged(null) };
+  const poolSteps = pool === "late" ? board?.late ?? [] : board?.unscheduled ?? [];
 
   return (
     <Box p={4}>
       <Flex justify="space-between" align="center" mb={3} wrap="wrap" gap={2}>
-        <Box>
-          <Text fontSize="lg" fontWeight="semibold">Job schedule</Text>
-          <Text fontSize="xs" color="fg.subtle">Each machine's planned steps by day. Drag a step to another day; open the job to change its machine or order.</Text>
-        </Box>
-        <HStack spacing={2}>
-          <Button size="xs" variant="outline" onClick={() => setMonday(shiftDay(monday, -7))}>Previous week</Button>
-          <Button size="xs" variant="ghost" onClick={() => setMonday(mondayOf(getTodayForInput()))}>This week</Button>
-          <Button size="xs" variant="outline" onClick={() => setMonday(shiftDay(monday, 7))}>Next week</Button>
+        <HStack spacing={3}>
+          <Text as="h1" fontSize="lg" fontWeight="semibold" color="fg.heading">Job schedule</Text>
+          <ButtonGroup size="sm" variant="outline" isAttached>
+            <IconButton aria-label="Previous week" icon={<FiChevronLeft />} onClick={() => setMonday(shiftDay(monday, -7))} />
+            <Button onClick={() => setMonday(mondayOf(getTodayForInput()))} fontWeight="normal">This week</Button>
+            <IconButton aria-label="Next week" icon={<FiChevronRight />} onClick={() => setMonday(shiftDay(monday, 7))} />
+          </ButtonGroup>
+          <Text fontSize="sm" color="fg.muted" whiteSpace="nowrap" data-testid="schedule-range">{dayNumber(monday)} – {formatDate(to)}</Text>
+        </HStack>
+        <HStack spacing={3}>
+          <FormControl display="flex" alignItems="center" w="auto">
+            <FormLabel htmlFor="idle-machines" mb={0} mr={2} fontSize="xs" fontWeight="normal" color="fg.subtle">Idle machines</FormLabel>
+            <Switch id="idle-machines" size="sm" isChecked={idle} onChange={(e) => setIdle(e.target.checked)} />
+          </FormControl>
+          <Button size="sm" variant="outline" leftIcon={<FiList />} onClick={() => navigate("/admin/manufacturing/jobs")}>Jobs on floor</Button>
         </HStack>
       </Flex>
 
-      {error && <Text fontSize="xs" color="red.600" mb={2} data-testid="schedule-error">{error}</Text>}
-      {query.isError && <Text fontSize="xs" color="red.600" mb={2}>{query.error?.message || "The schedule could not be read"}</Text>}
-      {query.isLoading && <Text fontSize="xs" color="fg.subtle">Reading the schedule…</Text>}
+      <StatTiles tiles={tiles} columns={{ base: 2, sm: 3, lg: 6 }} active={pool} onSelect={(key) => key && setPool(key)} />
 
-      {(attention.data ?? []).length > 0 && (
-        <Box mb={3} p={2} border="1px solid #F6AD55" borderRadius="md" data-testid="schedule-attention">
-          <Text fontSize="sm" fontWeight="semibold" mb={1}>Jobs that need attention</Text>
-          {attention.data.map((j) => (
-            <Box key={j._id ?? j.cardId} mb={1}>
-              <JobName step={j} canPlan={canPlan} />
-              {j.warnings.map((w) => <Text key={w} fontSize="xs" color="orange.700">{w}</Text>)}
-            </Box>
-          ))}
-        </Box>
-      )}
+      {error && <Text fontSize="sm" color="indicator.red.fg" mb={2} data-testid="schedule-error">{error}</Text>}
+      {query.isError && <Text fontSize="sm" color="indicator.red.fg" mb={2}>{query.error?.message || "The schedule could not be read"}</Text>}
+      {query.isLoading && <Skeleton h="240px" borderRadius="md" />}
 
       {board && (
-        <>
-          <Box overflowX="auto">
-            <Table size="sm" data-testid="schedule-board">
+        <Flex gap={3} align="flex-start" direction={{ base: "column", xl: "row" }}>
+          <Box flex="1" minW={0} w="100%" overflow="auto" maxH={{ base: "70vh", xl: "calc(100vh - 262px)" }} border="1px solid" borderColor="border.default" borderRadius="md">
+            <Table size="sm" sx={{ tableLayout: "fixed" }} minW="820px" data-testid="schedule-board">
               <Thead>
                 <Tr>
-                  <Th px={2} minW="140px">Machine</Th>
+                  <Th w="128px" position="sticky" left={0} top={0} zIndex={3}>Machine</Th>
                   {board.days.map((day) => (
-                    <Th key={day} px={2} minW="140px" textTransform="none" bg={day === board.today ? "blue.50" : undefined}>{weekday(day)} {formatDate(day)}</Th>
+                    <Th key={day} py="4px" px="6px" position="sticky" top={0} zIndex={2} bg={day === board.today ? "notice.blue.bg" : undefined}>
+                      <Text color="fg.default" fontWeight="semibold" whiteSpace="nowrap" lineHeight="16px">{dayName(day)} <Text as="span" fontWeight="normal" color="fg.subtle">{dayNumber(day)}</Text></Text>
+                      <Text fontSize="2xs" fontWeight="normal" color="fg.subtle" textTransform="none" lineHeight="14px" minH="14px">{dayMinutes(day) > 0 ? timeText(dayMinutes(day)) : ""}</Text>
+                    </Th>
                   ))}
                 </Tr>
               </Thead>
               <Tbody>
-                {board.machines.map((m) => (
-                  <Tr key={m._id} data-testid={`schedule-machine-${m.name}`}>
-                    <Td px={2} fontSize="xs" verticalAlign="top">
-                      <Text fontWeight="500">{m.name}</Text>
-                      {m.outside && <Badge fontSize="9px">Outside</Badge>}
-                      {!m.active && <Badge fontSize="9px" colorScheme="orange">Not in use</Badge>}
-                      {m.capacityMinutes !== null && <Text fontSize="10px" color="fg.subtle">{time(m.capacityMinutes)} a day</Text>}
-                    </Td>
-                    {m.days.map((d) => (
-                      <Td
-                        key={d.day} px={2} verticalAlign="top" bg={d.day === board.today ? "blue.50" : undefined} data-testid={`schedule-cell-${m.name}-${d.day}`}
-                        onDragOver={(e) => { if (dragged?.machineId === m._id) e.preventDefault(); }} onDrop={() => dropOn(m._id, d.day)}
-                      >
-                        {d.steps.map((s) => (
-                          <Box
-                            key={s._id} mb={1} p={1} borderRadius="sm" border="1px solid #CBD5E0" fontSize="10px" cursor={canPlan ? "grab" : undefined}
-                            draggable={canPlan} onDragStart={() => setDragged(s)} onDragEnd={() => setDragged(null)} data-testid="schedule-step"
-                          >
-                            <JobName step={s} canPlan={canPlan} />
-                            <Text>{stepWords(s)}{s.shift ? `, ${s.shift}` : ""}</Text>
-                            <Text color="fg.subtle">{time(s.minutes)}</Text>
-                          </Box>
-                        ))}
-                        {d.minutes > 0 && (
-                          <Text fontSize="10px" fontWeight="600" color={d.over ? "red.600" : "fg.subtle"} data-testid={d.over ? "schedule-over" : undefined}>
-                            {d.over ? `Over by ${time(d.minutes - m.capacityMinutes)}` : `${time(d.minutes)} in all`}
-                          </Text>
-                        )}
+                {machines.map((m, i) => (
+                  <Fragment key={m._id}>
+                    {machines[i - 1]?.group !== m.group && (
+                      <Tr><Td colSpan={8} py="3px" bg="bg.subtle" fontSize="2xs" fontWeight="semibold" color="fg.subtle" data-testid="schedule-group">{m.group}</Td></Tr>
+                    )}
+                    <Tr data-testid={`schedule-machine-${m.name}`}>
+                      <Td position="sticky" left={0} zIndex={1} bg="bg.page" verticalAlign="top" borderRight="1px solid" borderRightColor="border.default">
+                        <Text fontSize="xs" fontWeight="medium" color="fg.default" noOfLines={1} title={m.name}>{m.name}</Text>
+                        <HStack spacing={1}>
+                          {m.capacityMinutes !== null && <Text fontSize="2xs" color="fg.subtle">{timeText(m.capacityMinutes)} a day</Text>}
+                          {!m.active && <Badge colorScheme="orange" fontSize="2xs">Not in use</Badge>}
+                          {m.outside && <Badge fontSize="2xs">Outside</Badge>}
+                        </HStack>
                       </Td>
-                    ))}
-                  </Tr>
+                      {m.days.map((d) => {
+                        const open = canDrop(m._id, d.day);
+                        return (
+                          <Td
+                            key={d.day} px="4px" py="4px" verticalAlign="top" bg={open ? "notice.blue.bg" : d.day === board.today ? "bg.subtle" : undefined}
+                            borderLeft="1px solid" borderLeftColor="border.default" data-testid={`schedule-cell-${m.name}-${d.day}`}
+                            onDragOver={(e) => { if (open) e.preventDefault(); }} onDrop={() => dropOn(m._id, d.day)}
+                          >
+                            {d.steps.map((s) => <StepChip key={s._id} step={s} late={d.day < board.today} {...dragProps} />)}
+                            {d.minutes > 0 && m.capacityMinutes !== null && (
+                              <Box h="3px" mt="2px" bg="bg.muted" borderRadius="full" overflow="hidden" title={`${timeText(d.minutes)} of ${timeText(m.capacityMinutes)}`}>
+                                <Box h="100%" w={`${Math.min(100, (d.minutes / m.capacityMinutes) * 100)}%`} bg={d.over ? "indicator.red.fg" : "brand.500"} />
+                              </Box>
+                            )}
+                            {d.over && <Text fontSize="2xs" fontWeight="semibold" color="indicator.red.fg" whiteSpace="nowrap" data-testid="schedule-over">Over {timeShort(d.minutes - m.capacityMinutes)}</Text>}
+                          </Td>
+                        );
+                      })}
+                    </Tr>
+                  </Fragment>
                 ))}
-                {!board.machines.length && <Tr><Td colSpan={8} fontSize="xs" color="fg.subtle">No machines are set up at this plant.</Td></Tr>}
+                {!machines.length && <Tr><Td colSpan={8} py={6} textAlign="center" color="fg.subtle">No planned work this week. Turn on idle machines to see the whole plant.</Td></Tr>}
               </Tbody>
             </Table>
+            {notes.length > 0 && <Text px={3} py={1} fontSize="2xs" color="fg.subtle" borderTop="1px solid" borderColor="border.default" data-testid="schedule-notes">{notes.join(" · ")}</Text>}
           </Box>
-          <StepList title="Their day has gone by" steps={board.late} shifts={board.shifts} plan={plan} canPlan={canPlan} testId="schedule-late" />
-          <StepList title="Not planned yet" steps={board.unscheduled} shifts={board.shifts} plan={plan} canPlan={canPlan} testId="schedule-unplanned" />
-        </>
+
+          <Box w={{ base: "100%", xl: "290px" }} flexShrink={0} border="1px solid" borderColor="border.default" borderRadius="md" data-testid="schedule-pool">
+            <HStack spacing={0} borderBottom="1px solid" borderColor="border.default">
+              {poolTabs.map(([key, label, n]) => (
+                <Box key={key} as="button" type="button" flex="1" py="6px" fontSize="xs" aria-pressed={pool === key} onClick={() => setPool(key)}
+                  color={pool === key ? "fg.heading" : "fg.subtle"} fontWeight={pool === key ? "semibold" : "normal"}
+                  boxShadow={pool === key ? "inset 0 -2px 0 0 var(--chakra-colors-brand-500)" : undefined}>
+                  {label} {n}
+                </Box>
+              ))}
+            </HStack>
+            <Box maxH={{ base: "60vh", xl: "calc(100vh - 296px)" }} overflowY="auto">
+              {pool === "attention" ? (
+                <Box data-testid="schedule-attention">
+                  {flagged.map((j) => (
+                    <Box key={j.cardId} px={2} py="6px" borderBottom="1px solid" borderColor="border.default">
+                      <Link as={RouterLink} to={jobPath(j.cardId, "steps")} fontSize="xs" fontWeight="semibold" color="fg.heading">{j.job}</Link>
+                      {j.warnings.map((w) => <Text key={w} fontSize="2xs" lineHeight="15px" color="indicator.orange.fg">{w}</Text>)}
+                    </Box>
+                  ))}
+                  {!flagged.length && <Text p={3} fontSize="xs" color="fg.subtle">No job needs attention.</Text>}
+                </Box>
+              ) : (
+                <Box data-testid={pool === "late" ? "schedule-late" : "schedule-unplanned"}>
+                  {poolSteps.map((s) => <PoolStep key={s._id} step={s} machine={names.get(s.machineId)} shifts={board.shifts} plan={plan} {...dragProps} />)}
+                  {!poolSteps.length && <Text p={3} fontSize="xs" color="fg.subtle">{pool === "late" ? "No step is late." : "Every step has a day."}</Text>}
+                </Box>
+              )}
+            </Box>
+          </Box>
+        </Flex>
       )}
     </Box>
   );
