@@ -80,7 +80,7 @@ import JobCardPrintView from "../components/JobCardPrintView";
 const PaperCutSelector = ({ value, patternId, onChange, isReadOnly, error }) => {
   const patterns = [
     {
-      id: "1x1", cutValue: 0, label: "1/1 (No cut)",
+      id: "1x1", cutValue: 1, label: "1/1 (No cut)",
       render: () => <Flex h="100%" w="100%" border="1px solid" borderColor="inherit" borderRadius="sm" overflow="hidden"><Box flex={1} /></Flex>
     },
     {

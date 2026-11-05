@@ -473,3 +473,19 @@ test("a plate ordered by phone: Mark Received on its page is what Release waits 
   await expect(box).toContainText("Received: printing plate.");
 });
 
+test("a Job Card's Extra Sheet with No cut: saved, and the paper sheets follow", async ({ page, seed, api }) => {
+  const card = await seed.seedJobCard();
+  const before = await api.get(`/job-card-generate/${card.id}`);
+  const sheets = Number((before?.data ?? before).jobSheetQuantity);
+  await page.goto(`/admin/job-card-generate/update/${card.id}`);
+  await page.locator(".chakra-switch").first().click();
+  const extra = page.getByText("Extra Sheet", { exact: false }).first().locator('xpath=ancestor::div[contains(@class,"chakra-form-control")][1]').locator("input[type=number]");
+  await extra.click();
+  await page.keyboard.type("100", { delay: 30 });
+  await page.getByText("1/1 (No cut)").locator("xpath=..").click();
+  await page.getByRole("button", { name: "Update", exact: true }).click();
+  await expect(page).not.toHaveURL(/update/, { timeout: 30000 });
+  const after = await api.get(`/job-card-generate/${card.id}`);
+  expect((after?.data ?? after)).toMatchObject({ wastage: 100, paperCut: 1, paperSheetQty: sheets + 100 });
+});
+
