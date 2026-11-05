@@ -264,7 +264,7 @@ export default function JobsOnFloor() {
             <Tr>
               {canRelease && <Th w="28px" px={1} aria-label="Choose" />}
               <Th w="24px" px={1} aria-label="Needs attention" />
-              <Th>Job</Th><Th>Customer</Th><Th>Product</Th><Th isNumeric>Paper Sheets</Th><Th isNumeric>Printing Sheets</Th>
+              <Th>Job</Th><Th>Customer</Th><Th>Product</Th><Th isNumeric>Sheets From Store</Th><Th isNumeric>Good Sheets Needed</Th>
               <Th>Stage</Th><Th>Next</Th><Th>Machine</Th><Th>Day</Th><Th>Planned</Th><Th>Delivery</Th>
             </Tr>
           </Thead>

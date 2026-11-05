@@ -677,7 +677,7 @@ const DAY_COLUMNS: XlsxColumn<Body>[] = [
 type FloorJob = Awaited<ReturnType<JobFloorService['list']>>['data'][number];
 const JOB_COLUMNS: XlsxColumn<FloorJob>[] = [
   { header: 'Job', value: 'number' }, { header: 'Customer', value: (j) => j.customers.join(', ') }, { header: 'Product', value: (j) => j.products.join(', ') }, { header: 'SOB', value: (j) => j.sobs.join(', ') },
-  { header: 'Paper Sheets', value: 'paperSheets', type: 'number' }, { header: 'Printing Sheets', value: 'sheets', type: 'number' }, { header: 'Pieces', value: 'pieces', type: 'number' }, { header: 'Status', value: (j) => String(j.status).replace(/_/g, ' ') }, { header: 'On hold', value: 'hold' },
+  { header: 'Sheets From Store', value: 'paperSheets', type: 'number' }, { header: 'Good Sheets Needed', value: 'sheets', type: 'number' }, { header: 'Pieces', value: 'pieces', type: 'number' }, { header: 'Status', value: (j) => String(j.status).replace(/_/g, ' ') }, { header: 'On hold', value: 'hold' },
   { header: 'Next step', value: (j) => j.next?.label ?? '' }, { header: 'Machine', value: (j) => j.next?.machine ?? j.press ?? '' }, { header: 'Day', value: (j) => j.next?.day ?? '', type: 'date' },
   { header: 'Steps planned', value: (j) => j.steps.planned, type: 'number' }, { header: 'Steps', value: (j) => j.steps.total, type: 'number' }, { header: 'Late steps', value: (j) => j.steps.late, type: 'number' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
 ];

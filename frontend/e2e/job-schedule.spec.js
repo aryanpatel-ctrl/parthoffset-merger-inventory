@@ -507,7 +507,7 @@ test("whoever may raise an MR raises a Job Card's, from the list: not the Super 
   await expect(page).toHaveURL(/material-requisition/, { timeout: 30000 });
 });
 
-test("an open job on hold can't be released until it is resumed; Jobs on Floor shows paper and printing sheets", async ({ page, seed }) => {
+test("an open job on hold can't be released until it is resumed; Jobs on Floor shows the sheets from the store and the good sheets needed", async ({ page, seed }) => {
   const job = await seed.seedFloorJob();
   await page.goto(jobTab(job.id));
   await expect(page.getByRole("button", { name: "Release to the floor" })).toBeVisible({ timeout: 30000 });
@@ -522,8 +522,8 @@ test("an open job on hold can't be released until it is resumed; Jobs on Floor s
 
   await page.goto("/admin/manufacturing/jobs");
   const table = page.getByTestId("jobs-on-floor");
-  await expect(table.getByRole("columnheader", { name: "Paper Sheets" })).toBeVisible({ timeout: 30000 });
-  await expect(table.getByRole("columnheader", { name: "Printing Sheets" })).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "Sheets From Store" })).toBeVisible({ timeout: 30000 });
+  await expect(table.getByRole("columnheader", { name: "Good Sheets Needed" })).toBeVisible();
 
   await page.goto(jobTab(job.id));
   await page.getByRole("button", { name: "Actions" }).click();

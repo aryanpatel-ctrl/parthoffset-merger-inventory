@@ -229,8 +229,8 @@ export default function JobFloorDoc() {
         <>
           <FieldSection>
             <FieldGrid mode="read" columns={[
-              [{ name: "delivery", label: "Delivery date", value: job.deliveryDate ? formatDate(job.deliveryDate) : null }, { name: "sheets", label: "Printing sheets", value: formatNumber(job.sheets) }, { name: "wastage", label: "Wastage sheets", value: formatNumber(job.wastage) }],
-              [{ name: "paper", label: "Paper", value: job.paper }, { name: "paperSheets", label: "Paper sheets", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` }],
+              [{ name: "delivery", label: "Delivery date", value: job.deliveryDate ? formatDate(job.deliveryDate) : null }, { name: "sheets", label: "Good Sheets Needed", value: formatNumber(job.sheets) }, { name: "wastage", label: "Wastage sheets", value: formatNumber(job.wastage) }],
+              [{ name: "paper", label: "Paper", value: job.paper }, { name: "paperSheets", label: "Sheets From Store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` }],
               [{ name: "press", label: "Press on the Job Sheet", value: job.press }, { name: "plant", label: "Plant", value: job.plant }],
             ]} />
           </FieldSection>
