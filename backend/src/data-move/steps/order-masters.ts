@@ -600,6 +600,8 @@ const machineFigures = (x: Doc) => {
   };
 };
 
+const STARTING_MACHINE_HOURS = '12';
+
 /** Machines and tools (offset dies, emboss blocks, foils blocks) */
 export const productionMastersStep: Step = {
   type: 'production-masters',
@@ -636,6 +638,8 @@ export const productionMastersStep: Step = {
         plateLengthMm: plate.plateLengthMm === null ? null : String(plate.plateLengthMm), plateWidthMm: plate.plateWidthMm === null ? null : String(plate.plateWidthMm),
         gripperMm: gripper === null ? null : String(gripper), department: text(x.underDepartment), status, ...st,
         ...figures, speedUnit: speedUnitOf(undefined, text(x.machineType)),
+        // The Day shift's 12 hours, a starting value the factory corrects on the Machine master (rule machines.hours)
+        capacityHoursPerDay: STARTING_MACHINE_HOURS,
         // The operations its type usually runs, a first guess (the production head checks them; listed below)
         operationKinds: kindsForMachineType(text(x.machineType)),
         extraDetails: Object.keys(extraDetails).length ? extraDetails : null,

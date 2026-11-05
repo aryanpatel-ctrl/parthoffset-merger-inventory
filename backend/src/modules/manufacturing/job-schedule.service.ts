@@ -13,6 +13,7 @@ import { OperationStandardsService } from '../masters/operation-standards.servic
 import { timeOf } from '../production/domain/operations-plan';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
+import { WORK_AREA_TYPE } from '../masters/domain/standard-values';
 import { checkOrder, dayWarnings, daysBetween, daysOfStep, isDay, lastDayOf, machineGroupOf, minutesOf, planForward } from './domain/schedule-rules';
 import { JobReleaseService } from './job-release.service';
 
@@ -262,7 +263,7 @@ export class JobScheduleService {
 
   /** The machines and shifts a plant plans with */
   async options(ctx: Ctx, plantId: string) {
-    const ms = await ctx.tx.select({ id: machines.id, name: machines.name, operationKinds: machines.operationKinds, outside: machines.outside, maxColours: machines.maxColours, capacityHoursPerDay: machines.capacityHoursPerDay, status: machines.status })
+    const ms = await ctx.tx.select({ id: machines.id, name: machines.name, machineType: machines.machineType, operationKinds: machines.operationKinds, outside: machines.outside, maxColours: machines.maxColours, capacityHoursPerDay: machines.capacityHoursPerDay, status: machines.status })
       .from(machines).where(eq(machines.plantId, plantId)).orderBy(asc(machines.name));
     const ss = await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))).orderBy(asc(shifts.startsAt));
     return { machines: ms.map((m) => ({ ...m, capacityHoursPerDay: num(m.capacityHoursPerDay) })), shifts: ss };
@@ -297,7 +298,7 @@ export class JobScheduleService {
       machines: ms.filter((m) => m.status === 1 || shown.some((s) => s.machineId === m.id)).map((m) => {
         const capacity = m.capacityHoursPerDay === null ? null : Math.round(m.capacityHoursPerDay * 60);
         return {
-          id: m.id, name: m.name, outside: m.outside, active: m.status === 1, capacityMinutes: capacity, operationKinds: m.operationKinds, maxColours: m.maxColours, ...machineGroupOf(m),
+          id: m.id, name: m.name, outside: m.outside, plain: m.machineType === WORK_AREA_TYPE, active: m.status === 1, capacityMinutes: capacity, operationKinds: m.operationKinds, maxColours: m.maxColours, ...machineGroupOf(m),
           days: days.map((day) => {
             const steps = placed.filter((s) => s.machineId === m.id && s.day === day).sort(inOrder);
             const minutes = steps.reduce((t, s) => t + s.minutes, 0);

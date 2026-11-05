@@ -268,7 +268,7 @@ describe('data move: job workers among the vendors (rule suppliers.job_workers, 
     await variant(masters.snapshot, 'dm_job_workers', async (db) => {
       await db.collection('vendors').updateOne({ vendorCode: 'PARV0201' }, { $set: { vendorName: 'Max Foil Print' } });
       const [v] = await db.collection('vendors').find({ vendorCode: 'PARV0201' }).toArray();
-      await db.collection('vendors').insertOne({ ...v, _id: new ObjectId(), vendorCode: 'PARV0202', vendorName: 'Boxpool LLP (Jobwork)', gstNo: '', email: 'patelaryan2707+box@gmail.com' });
+      await db.collection('vendors').insertOne({ ...v, _id: new ObjectId(), vendorCode: 'PARV0202', vendorName: 'Shreeji Corporation (Jobwork)', gstNo: '', email: 'patelaryan2707+box@gmail.com' });
     });
     await pg.truncate();
     await runMove(opts('dm_job_workers', true));
@@ -276,7 +276,7 @@ describe('data move: job workers among the vendors (rule suppliers.job_workers, 
     await c.connect();
     try {
       const roles = (await c.query(`select name, roles from suppliers where 'job_work' = any(roles) order by name`)).rows;
-      expect(roles).toEqual([{ name: 'Boxpool LLP (Jobwork)', roles: ['tooling', 'job_work'] }, { name: 'Max Foil Print', roles: ['tooling', 'job_work'] }]);
+      expect(roles).toEqual([{ name: 'Max Foil Print', roles: ['tooling', 'job_work'] }, { name: 'Shreeji Corporation (Jobwork)', roles: ['tooling', 'job_work'] }]);
       expect((await c.query(`select m.name, m.code, m.machine_type, m.outside, m.operation_kinds, s.name as worker from machines m join suppliers s on s.id = m.supplier_id`)).rows)
         .toEqual([{ name: 'Max Foil Print', code: 'JW-PARV0201', machine_type: 'Job Worker', outside: true, operation_kinds: ['foil'], worker: 'Max Foil Print' }]);
       expect((await c.query(`select l.name, l.code from storage_locations l where l.kind = 'vendor'`)).rows).toEqual([{ name: 'Max Foil Print (job work)', code: 'JW-PARV0201' }]);

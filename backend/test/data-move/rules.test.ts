@@ -92,7 +92,7 @@ describe('data move: job workers among the vendors (rule suppliers.job_workers, 
     expect(jobWorkerStepsOf('Parth Lamination Works')).toEqual(['lamination']);
     expect(jobWorkerStepsOf('  MAX FOIL  PRINT ')).toEqual(['foil']);
     expect(jobWorkerStepsOf('Mahalaxmi Printing & Binding')).toEqual(['binding']);
-    expect(jobWorkerStepsOf('Boxpool LLP (Jobwork)')).toEqual([]);
+    expect(jobWorkerStepsOf('Boxpool LLP (Jobwork)')).toEqual(['die_cut', 'die_cut_emboss']);
     expect(jobWorkerStepsOf('DR Corporation(Jobwork)')).toEqual([]);
     expect(jobWorkerStepsOf('Boxpool LLP')).toBeNull();
     expect(jobWorkerStepsOf(undefined)).toBeNull();

@@ -165,8 +165,14 @@ move, and the list is shown to the owner before it is applied.
   Works, Nilkanth Lamination & Printing and U.P. Lamination Calender Patti Works run lamination; Max Foil Print and
   Siddhivinayak Foils foil; Bharat Book Binding Works and Mahalaxmi Printing & Binding binding. Each gets the job work
   role, a line on the schedule (a machine row of type Job Worker, outside, code JW-<its code>) and its stock place.
-- A vendor named "(Jobwork)" gets the role only: its name does not say the step; the Machine master gives it.
-- Every other step's plain place inside the factory comes with the starting values (`POST manufacturing-baseline`).
+- Boxpool LLP (Jobwork) and Dhrashti Corporation (Jobwork) run die cutting (with and without emboss): both are job workers
+  by name and box makers, and die cutting is the owner's third outside process. A best reading, corrected on the
+  Process Master. Any other vendor named "(Jobwork)" gets the role only.
+- Every other process's plain place inside the factory comes with the starting values (`POST manufacturing-baseline`).
+- `machines.hours`: every machine moves with 12 hours a day, the Day shift of the starting values (no such figure in
+  the current app); the factory corrects it on the Machine master.
+- Art Effect and Midas Print stay machines of the plant (owner 2026-11-02: job work is lamination, foil and die-cut),
+  though each is a vendor too and makes its own plates. If they are outside: Process Master, Printing.
 
 ### Order flow (orderflow.*)
 

@@ -350,8 +350,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * The vendors who run a job's step at their works (rule suppliers.job_workers, owner 2026-11-05): the current app has no
- * such mark, so their names say it. A "(Jobwork)" vendor is a job worker whose name does not say the step: it comes
- * off the Machine master
+ * such mark, so their names say it. Boxpool and Dhrashti: job workers by name and the box makers among them, so die
+ * cutting, the owner's third outside process. Any other "(Jobwork)" vendor is a job worker with no process yet: the
+ * Process Master gives it one
  */
 const JOB_WORKER_STEPS: Record<string, OperationKind[]> = {
   'parth lamination works': ['lamination'],
@@ -361,6 +362,8 @@ const JOB_WORKER_STEPS: Record<string, OperationKind[]> = {
   'siddhivinayak foils': ['foil'],
   'bharat book binding works': ['binding'],
   'mahalaxmi printing & binding': ['binding'],
+  'boxpool llp (jobwork)': ['die_cut', 'die_cut_emboss'],
+  'dhrashti corporation (jobwork)': ['die_cut', 'die_cut_emboss'],
 };
 
 /** The steps a vendor of this name runs; a job worker with none named: []; no job worker: null */
