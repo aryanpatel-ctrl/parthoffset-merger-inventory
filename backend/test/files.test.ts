@@ -20,6 +20,7 @@ import { InMemoryMailTransport, MAIL_TRANSPORT } from '../src/integration/mail/m
 import { SchedulerService } from '../src/integration/scheduler/scheduler.service';
 import { PoService } from '../src/modules/purchasing/po.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
+import { MrService, PRQ } from '../src/modules/stock/mr.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
@@ -83,7 +84,7 @@ describe('files of documents', () => {
 
   test('the current app\'s rules: its file types, the size limit, a file needed, at most 20, only MR / RFQ / PO, none once cancelled', async () => {
     const { rfq } = await s.sentRfq();
-    expect((await upload(rfq.id, 'setup.exe', PDF)).body).toEqual({ status: false, message: '"setup.exe" cannot be attached: use PDF, an image, Word / Excel, CSV, text, CorelDRAW / Illustrator / Photoshop / EPS, or ZIP' });
+    expect((await upload(rfq.id, 'setup.exe', PDF)).body).toEqual({ status: false, message: '"setup.exe" cannot be attached: use PDF, a JPG / PNG / WEBP / GIF / TIFF image (not SVG or HEIC: save it as PNG or JPG), Word / Excel, CSV, text, CorelDRAW / Illustrator / Photoshop / EPS, or ZIP' });
     expect((await upload(rfq.id, 'big.pdf', Buffer.alloc(1024 * 1024 + 1, 1))).body).toEqual({ status: false, message: '"big.pdf" is larger than 1 MB' });
     expect((await http().post(`/admin/documents/${rfq.id}/files`).set(as('nita')).send({})).body).toEqual({ status: false, message: 'Choose a file to attach' });
     for (let i = 0; i < 20; i += 1) expect((await upload(rfq.id, `sheet-${i}.csv`, Buffer.from(`a,b\n${i},1\n`))).status).toBe(201);
@@ -94,7 +95,11 @@ describe('files of documents', () => {
     const { po } = await s.sentPo('local');
     expect((await upload(po.id, 'challan.jpg', PNG, 'nita', 'image/jpeg')).status).toBe(201);
     const [{ id: grnTypeDoc }] = (await owner.query(`select id from documents where doc_type = 'QR' limit 1`)).rows;
-    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, RFQ, PO, GRN, JS, AW' });
+    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, PRQ, JMD, RFQ, PO, GRN, JS, AW, CPO' });
+    // A Purchase Requisition opens on the MR page and keeps files with the MR's rights: its maker adds one
+    const prq = await s.inT((ctx) => app.get(MrService).create(ctx, { mrType: 'advance', purposeCategory: 'other', purpose: 'Season build', plantId: s.t.ahd, lines: [{ itemId: s.t.ink, quantity: 5 }] }, undefined, { docType: PRQ }), 'ravi');
+    expect((await upload(prq.id, 'quote.pdf', PDF, 'ravi', 'application/pdf')).status).toBe(201);
+    expect((await http().get(`/admin/documents/${prq.id}/files`).set(as('ravi'))).body.data.map((f: { fileName: string }) => f.fileName)).toEqual(['quote.pdf']);
 
     await s.inT((ctx) => app.get(RfqService).cancel(ctx, rfq.id, 'The job was cancelled'), 'nita');
     expect((await upload(rfq.id, 'late.pdf', PDF)).body.message).toBe(`${rfq.number} is cancelled: files cannot be attached any more`);

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Box,
@@ -13,7 +13,8 @@ import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { INVENTORY_LISTS, MR_VIEWS, mrViewOf } from "../listConfigs";
 import { useListSearchParams } from "../../../Admin/layouts/listUrlMemory";
 import { getErrorMessage, qk, useInvalidate, useStatsQuery } from "../../../api/query";
-import { materialRequisitionService } from "../../../api/services/inventoryModule.service";
+import { materialRequisitionService, reorderService } from "../../../api/services/inventoryModule.service";
+import LowStockList from "../components/reorder/LowStockList";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 import CustomIconButton from "../../../shared/components/forms/CustomIconButton";
 import { useCustomToast } from "../../../hooks/useCustomToast";
@@ -46,6 +47,25 @@ export default function MaterialRequisition() {
   // URL (?view=) so Back / reload / reopening keeps the chosen one
   const [listParams, setListParams] = useListSearchParams();
   const activeView = mrViewOf(listParams);
+  // One MR list (owner 2026-11-11): every MR made here and every Job Card's MR. Purchase Requisitions made before
+  // (the removed Material Planning page) stay reachable by their old link (?kind=prq)
+  const kind = listParams.get("kind") === "prq" ? "prq" : "mr";
+  // The Low stock list (owner 2026-11-11): what is bought for stock, shown on this page (?view=low), for whoever reads stock
+  const mayLow = hasPermission("stock_read");
+  const lowOpen = mayLow && listParams.get("view") === "low";
+  const [lowCount, setLowCount] = useState(null);
+  useEffect(() => {
+    if (!mayLow) return undefined;
+    let live = true;
+    reorderService.getCount().then((res) => { if (live) setLowCount(Number((res?.data ?? res)?.total) || 0); }).catch(() => {});
+    return () => { live = false; };
+  }, [mayLow, lowOpen]);
+  const openLow = (open) => {
+    const next = new URLSearchParams(window.location.search);
+    if (open) next.set("view", "low"); else next.delete("view");
+    next.delete("page");
+    setListParams(next, { replace: true });
+  };
   const viewFilter = useMemo(() => MR_VIEWS.find((v) => v.key === activeView)?.filter || {}, [activeView]);
   const changeView = (view) => {
     setSelectedRows([]);
@@ -117,7 +137,7 @@ export default function MaterialRequisition() {
   const [actionLoading, setActionLoading] = useState(null);
 
   // KPI Stats State
-  const { data: kpiStats } = useStatsQuery(qk.inventory.mr, materialRequisitionService.getStats);
+  const { data: kpiStats } = useStatsQuery(qk.inventory.mr, (options) => materialRequisitionService.getStats(options, kind), { key: [...qk.inventory.mr.stats(), kind] });
 
 
   // Action Handlers
@@ -325,6 +345,7 @@ export default function MaterialRequisition() {
 
 
   if (viewId) return <Navigate to={docUrlOf("mr", viewId)} replace />;
+  if (lowOpen) return <LowStockList onBack={() => openLow(false)} />;
 
   return (
     <Box display="flex" flexDirection="column" h="100%">
@@ -332,10 +353,11 @@ export default function MaterialRequisition() {
 
       <Box flex="1" minH={0}>
         <ListingLayout
-        key={activeView || "all"}
+        key={`${kind}-${activeView || "all"}`}
         columns={columns}
         preFilters={viewFilter}
         extraButtons={(
+          <HStack spacing={3} flexWrap="wrap">
           <HStack spacing={2} flexWrap="wrap" role="group" aria-label="MR status">
             {MR_VIEWS.map((view) => (
               <Button
@@ -351,8 +373,14 @@ export default function MaterialRequisition() {
               </Button>
             ))}
           </HStack>
+          {mayLow && (
+            <Button size="xs" colorScheme="orange" variant="outline" data-testid="open-low-stock" onClick={() => openLow(true)}>
+              {`Low stock${lowCount !== null ? ` (${lowCount})` : ""}`}
+            </Button>
+          )}
+          </HStack>
         )}
-        url={LIST.url()}
+        url={LIST.url(kind)}
         // View opens the MR's own page read-only; Edit (draft / rejected) opens it in edit mode (/edit/:id -> ?edit=1)
         viewurl="/inventory/material-requisition"
         updateurl="/inventory/material-requisition/edit"
@@ -366,6 +394,8 @@ export default function MaterialRequisition() {
         setQuery={setQuery}
         filters={filters}
         setFilters={setFilters}
+        // One MR page (owner 2026-11-11): an MR for stock is made here; a Job Card's MR by its Create MR, extra material
+        // for a job from its Job Card
         createPermission={hasPermission("materialRequisition_create")}
         updatePermission={hasPermission("materialRequisition_update")}
         deletePermission={hasPermission("materialRequisition_delete")}

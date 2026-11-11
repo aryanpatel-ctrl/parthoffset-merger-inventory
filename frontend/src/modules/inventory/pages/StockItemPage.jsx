@@ -3,9 +3,8 @@ import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "rea
 import { useQuery } from "@tanstack/react-query";
 import { Badge, Box, Button, Center, Flex, HStack, Link, SimpleGrid, Spinner, Text, Tooltip, VStack } from "@chakra-ui/react";
 import { qk, getErrorMessage, useDocMutation } from "../../../api/query";
-import { inventoryStockService, reorderService } from "../../../api/services/inventoryModule.service";
+import { inventoryStockService } from "../../../api/services/inventoryModule.service";
 import { useCustomToast } from "../../../hooks/useCustomToast";
-import ReorderRuleDialog from "../components/reorder/ReorderRuleDialog";
 import BatchQcDialog from "../components/BatchQcDialog";
 import { breakdownRows, docLabel, useProjectedStock } from "../components/reorder/projectedQuery";
 import { usePermission } from "../../../hooks/usePermission";
@@ -48,33 +47,23 @@ const ageOf = (date) => {
 const FIGURE_DOC = { "Held for MRs": "mr", "On order (POs)": "po", "In RFQ": "rfq", "Requested (MRs to buy)": "mr", "Wanted by approved MRs": "mr", "Waiting approval": "mr" };
 
 /**
- * The item's reorder level and projected stock (user decision 2026-10-26): the rule (add / edit / remove it with the
- * stock update right) and every figure of the projection with the documents behind it, in the stock unit
+ * The item's reorder level and projected stock: the level as its planning policy keeps it, and every figure of the
+ * projection with the documents behind it, in the stock unit. The level is changed in one place, Planning Policy (SAP and
+ * Dynamics: the material's planning data), so this tab only shows it and links there. Material Planning buys to it
  */
 function ReorderTab({ item }) {
+  const navigate = useNavigate();
   const { hasPermission } = usePermission();
-  const { showSuccess, showError } = useCustomToast();
-  const canEdit = hasPermission("inventoryStock_update");
+  const canSeePolicy = hasPermission("inventoryStock_read");
   const itemType = item.itemType === "chemical" ? "ink" : item.itemType;
   const params = { itemType, ...(item.item ? { item: String(item.item) } : { itemName: item.itemName }), unit: item.unit };
   const query = useProjectedStock(params);
-  const [dialog, setDialog] = useState(false);
-  const { run: saveRule } = useDocMutation((id, body) => (id ? reorderService.updateRule(id, body) : reorderService.createRule(body)), { invalidate: "reorder" });
-  const { run: deleteRule } = useDocMutation((id) => reorderService.deleteRule(id), { invalidate: "reorder" });
   const p = query.data;
   if (!p) return <Center py={8}>{query.isError ? <Text fontSize="sm" color="fg.muted">{getErrorMessage(query.error, "Could not load the projected stock.")}</Text> : <Spinner size="sm" color="fg.subtle" />}</Center>;
   const rule = p.rule;
   const unit = p.unit || item.unit;
   const q = (v) => formatQty(v || 0, unit) || `0 ${unit}`;
   const rows = [...breakdownRows(p).map(([label, value, docs, note]) => ({ label, value, docs: docs || [], note })), { label: "Projected", value: p.projected, docs: [], note: "on hand + on order + in RFQ + requested − wanted", total: true }];
-  const remove = async () => {
-    try {
-      await deleteRule(String(rule._id));
-      showSuccess("Removed", `${item.itemName} has no reorder level any more`);
-    } catch (error) {
-      showError("Not removed", getErrorMessage(error, "Could not remove the reorder level"));
-    }
-  };
   return (
     <VStack align="stretch" spacing={4} px={{ base: 2, md: 4 }} py={4}>
       <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
@@ -84,17 +73,12 @@ function ReorderTab({ item }) {
             <Text fontSize="sm" data-testid="reorder-rule-summary">
               Reorder at {q(rule.reorderLevel)}, buy {q(rule.reorderQty)}, lead time {rule.leadTimeDays} days.{" "}
               <Text as="span" color={rule.isLow ? "indicator.red.fg" : "indicator.green.fg"} fontWeight="medium">
-                {rule.isLow ? `Below level: suggested ${q(rule.suggestedQty)} (Stock › Buying List).` : "Above the level."}
+                {rule.isLow ? `Below level: on the Low stock list (MR page), buy ${q(rule.suggestedQty)}.` : "Above the level."}
               </Text>
             </Text>
-          ) : <Text fontSize="sm" color="fg.muted">No reorder level: the item is not watched on Low stock.</Text>}
+          ) : <Text fontSize="sm" color="fg.muted">No reorder level: bought only for what MRs ask.</Text>}
         </Box>
-        {canEdit && (
-          <HStack spacing={2}>
-            <Button size="sm" variant="outline" onClick={() => setDialog(true)}>{rule ? "Edit reorder level" : "Set reorder level"}</Button>
-            {rule && <Button size="sm" variant="ghost" colorScheme="red" onClick={remove}>Remove</Button>}
-          </HStack>
-        )}
+        {canSeePolicy && <Button size="sm" variant="outline" onClick={() => navigate("/admin/planning-policy")}>Change in Planning Policy</Button>}
       </Flex>
       <Box>
         <Text fontSize="sm" fontWeight="semibold" mb={2}>Projected stock ({unit})</Text>
@@ -110,16 +94,6 @@ function ReorderTab({ item }) {
           },
         ]} />
       </Box>
-      <ReorderRuleDialog
-        isOpen={dialog}
-        rule={rule}
-        preset={rule ? null : { itemType, item: item.item || null, itemName: item.itemName, unit }}
-        onClose={() => setDialog(false)}
-        onSave={async (body) => {
-          const res = await saveRule(rule ? String(rule._id) : null, body);
-          showSuccess("Saved", res?.message || "Reorder level saved");
-        }}
-      />
     </VStack>
   );
 }
@@ -362,7 +336,7 @@ export default function StockItemPage() {
       ),
     },
     { key: "coming", label: `Coming in (${incomingCount})`, content: comingInContent },
-    // Reorder level and projected stock (Stock › Buying List)
+    // Reorder level (kept on Planning Policy) and projected stock
     { key: "reorder", label: "Reorder level", content: <ReorderTab item={item} /> },
     {
       key: "movements", label: `Movements (${movements.length})`,

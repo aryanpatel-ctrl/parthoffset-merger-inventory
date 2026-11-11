@@ -13,6 +13,7 @@ import { CompatOtherController } from './compat-other.controller';
 import { CompatUploadController } from './compat-upload.controller';
 import { IntegrationModule } from '../../integration/integration.module';
 import { CompatDepartmentsController, CompatDesignationsController, CompatPermissionsController } from './compat-people.controller';
+import { CompatCustomerPosController } from './compat-customer-pos.controller';
 import { CompatReportsController } from './compat-reports.controller';
 import { CompatRolesController, CompatUsersController } from './compat-users.controller';
 
@@ -21,7 +22,7 @@ import { CompatRolesController, CompatUsersController } from './compat-users.con
   imports: [CompatAuthModule, IntegrationModule, UsersModule, DashboardModule, ReportsModule, SalesModule, ArtworkModule, ProductionModule, ProcessStepsModule],
   controllers: [
     CompatUsersController, CompatRolesController, CompatPermissionsController, CompatDepartmentsController, CompatDesignationsController,
-    CompatAuditController, CompatDashboardController, CompatReportsController, CompatOtherController, CompatUploadController,
+    CompatAuditController, CompatDashboardController, CompatReportsController, CompatCustomerPosController, CompatOtherController, CompatUploadController,
   ],
 })
 export class CompatAdminModule {}

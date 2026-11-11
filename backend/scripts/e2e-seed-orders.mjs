@@ -40,6 +40,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     routings: get('./dist/modules/masters/routings.service.js', 'RoutingsService'),
     steps: get('./dist/modules/process-steps/process-steps.service.js', 'ProcessStepsService'),
     mrs: get('./dist/modules/stock/mr.service.js', 'MrService'),
+    rules: get('./dist/modules/masters/material-rules.service.js', 'MaterialRulesService'),
     ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
     docs: get('./dist/core/documents/documents.service.js', 'DocumentService'),
   };
@@ -93,14 +94,14 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
         email: L(m.email.id), p186: L(m.p186.id), millA: { id: L(m.millA.id), name: m.millA.name }, millB: { id: L(m.millB.id), name: m.millB.name },
       };
     }),
-    'POST /seed-job-card': async ({ sheets } = {}) => asAdmin(async (ctx, who) => {
+    'POST /seed-job-card': async ({ sheets, dieCut } = {}) => asAdmin(async (ctx, who) => {
       const m = await masters(ctx);
       const quantity = Number(sheets) || 1000;
       const plants = await ctx.tx.execute(requirePlatform('drizzle-orm').sql`select id from plants order by code limit 1`);
       const plantId = plants.rows[0].id;
       const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${cards + 1}` });
       const { sob } = await svc.flow.completeOrder(ctx, order.id);
-      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] } });
+      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] }, ...(dieCut ? { dieCut: true } : {}) });
       await svc.flow.completeSob(ctx, sob.id);
       const aw = await svc.artworks.openOfSob(ctx, sob.id);
       await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
@@ -109,7 +110,7 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
         plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
         rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
       });
-      await svc.sheets.complete(ctx, sheet.id);
+      await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
       cards += 1;
       const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
       void who;
@@ -125,6 +126,11 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       const otherPress = await svc.machines.create(ctx, { name: 'Komori E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 4000, makeReadyMinutes: 60 });
       const bench = await svc.machines.create(ctx, { name: 'Finishing Bench E2E', machineType: 'Finishing', operationKinds: ['guillotine', 'pasting', 'folding', 'packing'], speedPerHour: 6000, makeReadyMinutes: 10 });
       const step = (operation) => ({ operation, workCentreId: bench.id, required: true });
+      // Its routing always pastes: an approved rule says what glue that uses, or its demand stays incomplete and Release stops
+      const glue = await svc.items.create(ctx, { itemType: 'other', name: `Carton Glue E2E ${Date.now() % 100000}`, stockUom: 'Kg' });
+      const rule = await svc.rules.create(ctx, { operation: 'pasting', itemId: glue.id, basis: 'per_piece', quantity: 2.5, ratePer: 1000, uom: 'Kg' });
+      await svc.rules.approve(ctx, rule.id);
+      await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: glue.id, storageLocationId, quantity: 100, rate: 1 }] });
       await svc.routings.create(ctx, who, { categoryId: m.box.id, plantId, steps: [{ operation: 'printing' }, step('guillotine'), step('pasting'), step('folding'), step('packing')] });
       const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AWF-${Date.now() % 100000000}` });
       const { sob } = await svc.flow.completeOrder(ctx, order.id);
@@ -137,15 +143,14 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
         plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', machineId: noPress ? undefined : press.id, frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
         rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
       });
-      await svc.sheets.complete(ctx, sheet.id);
+      await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
       cards += 1;
       const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
       const plate = await svc.steps.makeFromSheet(ctx, { jobSheetId: sheet.id, kind: 'printing_plate' });
       await ctx.tx.execute(sql`update documents set status = 'done' where id = ${plate.steps[0].id}`);
-      const { mr } = await svc.cards.raiseMr(ctx, who, card.id);
-      await svc.mrs.submit(ctx, mr.id);
-      const raised = await svc.mrs.get(ctx, mr.id);
-      await svc.mrs.review(ctx, who, mr.id, raised.lines.map((l) => ({ lineId: l.id, decision: 'approve' })));
+      // The job's demand: made with the card and approved, it holds the stock as it comes. With its MR made from Material
+      // Planning: made by the Job Card's Create MR (production.demand_on_button on) it has none yet: the spec makes it
+      await svc.cards.demandOf(ctx, card.id).catch((e) => { if (!/has no MR yet/.test(e?.message || '')) throw e; });
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: m.paper.id, storageLocationId, quantity: quantity * 2, rate: 1 }] });
       return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id) };
     }),

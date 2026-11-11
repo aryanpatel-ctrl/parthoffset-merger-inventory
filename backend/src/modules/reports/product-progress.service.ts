@@ -183,6 +183,17 @@ export class ProductProgressService {
     return [r.productName, r.productCode, r.client, r.orderNo, r.sobNo, r.artworkNumber, r.jobSheetNo, r.jobCardNo, r.currentStage];
   }
 
+  /** Where these orders stand: each one's stage and timing, as the report works them out */
+  async stagesOf(ctx: Ctx, orderIds: string[]) {
+    const orders = await this.orders(ctx, 'all', {}, orderIds);
+    const trails = await this.trails(ctx, orders);
+    return new Map(orders.map((o) => {
+      const t = trails.get(o.id) as { trail: Trail; designer: string | null };
+      const r = this.row(o, t.trail, t.designer);
+      return [o.id, { stage: r.currentStage, step: r.stageProgress.step, done: r.stageProgress.isDone, timing: r.status, dueOn: r.dueOn }];
+    }));
+  }
+
   /**
    * The report: every order not cancelled, where it is (the first of the six stages not done), its timing, the
    * newest stage entry first; the summary counts every order the user may see. Filters: stage (name, key or step),

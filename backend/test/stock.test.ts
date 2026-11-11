@@ -108,11 +108,13 @@ describe('postings and values', () => {
     expect(await refusal(inT((ctx) => ctx.tx.execute(`update stock_balances set quantity = -1` as never)))).toMatch(/stock_balances_not_negative/);
   });
 
-  test('receipts come from their documents; an opening needs its rate; a return from production takes the lot\'s rate', async () => {
+  test('receipts and returns from production come from their documents; an opening needs its rate; a return from production takes the lot\'s rate', async () => {
     expect(await refusal(post({ lines: [{ movementType: 'receipt', itemId: t.paper, storageLocationId: t.store, quantity: 10, rate: 9 }] }))).toBe('Line 1: a goods receipt is posted from its document, not directly');
     expect(await refusal(opening(10, undefined as unknown as number))).toBe('Line 1: a opening stock needs its rate');
     await opening(100, 9);
-    const back = await post({ lines: [{ movementType: 'issue_return', itemId: t.paper, storageLocationId: t.store, quantity: 10 }] });
+    // A return from production only from its issue slip, so the job's MR counts it back (SAP: 262 against its order)
+    expect(await refusal(post({ lines: [{ movementType: 'issue_return', itemId: t.paper, storageLocationId: t.store, quantity: 10 }] }))).toBe('Line 1: a return from production is posted from its document, not directly');
+    const back = await post({ lines: [{ movementType: 'issue_return', itemId: t.paper, storageLocationId: t.store, quantity: 10 }] }, true);
     expect(back.movements[0]).toMatchObject({ quantity: 10, value: 90 });
   });
 });
@@ -152,7 +154,13 @@ describe('transfers, quality stock, reversals', () => {
   test('quality inspection → unrestricted (QC release) and between plants, values travel with the stock', async () => {
     await opening(500, 10, { stockType: 'quality', storageLocationId: t.quarantine, batch: 'QC-GRN-1' });
     expect(await refusal(issue(10, { storageLocationId: t.quarantine, batch: 'QC-GRN-1' }))).toMatch(/0 Sheets there/); // not unrestricted
-    await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.quarantine, batch: 'QC-GRN-1', stockType: 'quality', quantity: 500, toStorageLocationId: t.store, toStockType: 'unrestricted', toBatch: 'GRN-1' }] });
+    // Quality stock is never issued, nor scrapped or released by a posting of no document: only its QC releases it
+    expect(await refusal(issue(10, { storageLocationId: t.quarantine, batch: 'QC-GRN-1', stockType: 'quality' }))).toBe('Line 1: Art Card - 300 GSM - ITC is in quality inspection: it is issued once its QC accepts it');
+    const release = { lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.quarantine, batch: 'QC-GRN-1', stockType: 'quality', quantity: 500, toStorageLocationId: t.store, toStockType: 'unrestricted', toBatch: 'GRN-1' }] };
+    expect(await refusal(post(release))).toMatch(/^Line 1: Art Card - 300 GSM - ITC is in quality inspection: it leaves only through its own document/);
+    expect(await refusal(post({ lines: [{ movementType: 'scrap', itemId: t.paper, storageLocationId: t.quarantine, batch: 'QC-GRN-1', stockType: 'quality', quantity: 1 }] }))).toMatch(/is in quality inspection: it leaves only through its own document/);
+    // As the GRN's QC posts it
+    await post(release, true);
     expect(await qtyOf({ batch: 'GRN-1' })).toEqual({ quantity: 500, value: 5000, rate: 10 });
     await post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, batch: 'GRN-1', quantity: 200, toStorageLocationId: t.vapiStore }] });
     expect(await qtyOf({ storageLocationId: t.vapiStore, batch: 'GRN-1' })).toEqual({ quantity: 200, value: 2000, rate: 10 });

@@ -62,12 +62,13 @@ import { CreatedInfoFields } from "../../../../shared/components/forms";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
+import SobApprovalPanel from "./components/SobApprovalPanel";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomModal from "../../../../shared/components/modals/CustomModel";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import CustomInkAndChemical from "../../../../shared/components/modals/CustomInkAndChemical";
-import _ from "lodash";
+import _ from "../../../../utils/lodashLite";
 import { formatToMonthYear, toDDMMYYYY } from "../../../../utils/dateUtils";
 import { formatDateTimeWithSecondsForDisplay } from "../../../../utils/dateHelpers";
 
@@ -312,6 +313,9 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
   const [otherProcessReasonText, setOtherProcessReasonText] = useState("");
   const [processReasonError, setProcessReasonError] = useState("");
   const [pendingProcessReasonInfo, setPendingProcessReasonInfo] = useState(null);
+  // Why an approved SOB changes (owner 2026-11-09, the ERP check): asked once for any change, sent with the save
+  const [changeReason, setChangeReason] = useState("");
+  useEffect(() => { if (pendingProcessReasonInfo?.reasonText && !changeReason) setChangeReason(pendingProcessReasonInfo.reasonText); }, [pendingProcessReasonInfo]); // eslint-disable-line react-hooks/exhaustive-deps
   const [previousProcessSnapshot, setPreviousProcessSnapshot] = useState([]);
   const [expandedLogIndexes, setExpandedLogIndexes] = useState({});
 
@@ -1021,6 +1025,10 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       }
     }
 
+    if (id && isSobStatusComplete && changeReason.trim().length < 5) {
+      newErrors.changeReason = "Say why the approved SOB changes (at least 5 characters).";
+    }
+
     setErrors(newErrors);
     return newErrors;
   };
@@ -1079,6 +1087,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
       delete payload.etc;
       delete payload.isBatchRequired;
       delete payload.batchCreationMode;
+      // An approved SOB's change carries its reason (the server refuses it without one)
+      if (changeReason.trim()) payload.reason = changeReason.trim();
 
       return payload;
     },
@@ -1867,6 +1877,21 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
                         </FormControl>
                       )}
 
+                      {/* ---- Board direction: the grain against the carton ---- */}
+                      <FormControl gridColumn={{ lg: "span 3" }} data-testid="sob-board-direction">
+                        <CustomFormLabel>Board Direction</CustomFormLabel>
+                        <CustomSelect
+                          placeholder="Select Board Direction"
+                          value={salesOrderBooking.boardDirection || ""}
+                          onChange={(e) => setSalesOrderBooking({ ...salesOrderBooking, boardDirection: e.target.value })}
+                          isReadOnly={isReadOnly}
+                          style={{ ...readOnlyStyle }}
+                        >
+                          <option value="along_length">Grain along length</option>
+                          <option value="along_width">Grain along width</option>
+                        </CustomSelect>
+                      </FormControl>
+
                       {/* ---- Type (Label only) ---- */}
                       {selectedCategory?.name === "Label" && (
                         <FormControl gridColumn={{ lg: "span 3" }}>
@@ -2586,6 +2611,17 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
         {/* The order grew after its Job Card / MR: grow the Job Card and ask for the extra paper (2026-10-23).
             Keyed on the quantity so it reads again after "Update Quantity" changes it */}
         {id && <OrderIncreasePanel key={`oi-${salesOrderBooking.totalQuantity ?? ""}`} sobId={id} />}
+        {/* An approval rule set: who the SOB waits for, and Approve or Reject for that person (nothing waits without one) */}
+        {id && <SobApprovalPanel sobId={id} isReadOnly={isReadOnly} onDecided={fetchFreshSobData} />}
+        {id && !isReadOnly && ["complete", "completed", "done"].includes(String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim()) && (
+          <SectionLayout>
+            <FormControl isRequired isInvalid={!!errors.changeReason} maxW="40rem">
+              <CustomFormLabel>Why does the approved SOB change?</CustomFormLabel>
+              <Textarea size="sm" rows={2} aria-label="Why does the approved SOB change?" data-testid="sob-change-reason" value={changeReason} onChange={(e) => setChangeReason(e.target.value)} />
+              <FormErrorMessage>{errors.changeReason}</FormErrorMessage>
+            </FormControl>
+          </SectionLayout>
+        )}
         <ButtonsLayout>
           {!isReadOnly ? (
             <>
@@ -2644,7 +2680,8 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
           try {
             const response = await pestingService.create({ name, status: 1 });
             if (response.status === true) {
-              setPestings((prev) => [...prev, response?.data?.data || response?.data]);
+              // The lists come from the dropdowns: read again, the new one with them (no list of its own here)
+              await refetchDropdowns();
               setIsPestingOpen(false);
             }
           } catch (error) {
@@ -2663,7 +2700,7 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
           try {
             const response = await bindingService.create({ name, status: 1 });
             if (response.status === true) {
-              setBindings((prev) => [...prev, response.data.data]);
+              await refetchDropdowns();
               setIsBindingOpen(false);
             }
           } catch (error) {

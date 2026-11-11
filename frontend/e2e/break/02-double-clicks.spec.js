@@ -249,13 +249,16 @@ test("QC: burst on Complete QC → one QC entry; then burst on Post to stock →
 test("Material Issue: burst on Confirm Issue → one issue, stock out once", async ({ page, admin, apiAs, seed, guard }) => {
   await seed.seedStock({ itemName: "Burst issue kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "BU1" });
   const jc = await seed.seedJobCard();
-  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Burst issue kraft", quantity: 30, unit: "Kg" }] }));
+  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Burst issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the burst" });
   await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   await page.goto("/admin/inventory/material-issue/new");
   await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
   await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
+  // The job has its Job Material Demand too: the extra request is picked
+  await page.getByRole("button", { name: "Select MR" }).click();
+  await page.getByRole("menuitem", { name: /^MR-/ }).click();
   await page.getByRole("button", { name: "Select Person" }).click();
   await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
   await page.getByRole("row", { name: /Burst issue kraft/ }).getByRole("spinbutton").fill("10");

@@ -90,7 +90,7 @@ test("the Job Card shows the same ink as its Job Sheet", async ({ page, seed, ap
     nvz: ["No"], artworkImage: "https://res.cloudinary.com/demo/image/upload/final-artwork.jpg", artWorkStatus: "complete",
     sendForApproval: { status: "no" }, correctionInformation: { correctionRequire: "no", markAsFinalRevision: true },
   });
-  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete" });
+  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete", withoutPdfReason: "No imposed PDF in this test" });
   const made = await api.post(`/job-sheet-preparation/create-job-card/${idOf(sheet)}`, {});
   await page.goto(`/admin/job-card-generate/view/${idOf(made.jobCard)}`);
   await expect(page.getByTestId("job-card-ink")).toContainText("PANTONE 289 C", { timeout: 20000 });

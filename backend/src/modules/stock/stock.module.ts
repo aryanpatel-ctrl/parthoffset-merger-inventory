@@ -1,5 +1,5 @@
 import { Module, OnModuleInit } from '@nestjs/common';
-import { itemReorderRules, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
+import { materialPlanningPolicies, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
 import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -14,7 +14,10 @@ import { BATCH, BatchService } from './batch.service';
 import { MaterialIssueService, MI } from './material-issue.service';
 import { MrJobHooks } from './mr-job-hooks';
 import { MrController } from './mr.controller';
-import { MR, MrService, PURPOSE_REQUIRED } from './mr.service';
+import { MrFiguresService } from './mr-figures.service';
+import { PlanningPolicyService } from './planning-policy.service';
+import { StoragePolicyService } from './storage-policy.service';
+import { MR, MrService, PRQ, PURPOSE_REQUIRED } from './mr.service';
 import { ProcurementHooks } from './procurement-hooks';
 import { ProjectedStockService } from './projected-stock.service';
 import { ReorderController } from './reorder.controller';
@@ -28,12 +31,37 @@ import { AUD, StockCountService } from './stock-count.service';
 import { MaterialIssueController, StockTransferController } from './stock-documents.controller';
 import { MATDOC, OPEN_MONTHS_BACK, StockLedgerService } from './stock-ledger.service';
 import { StockListsService } from './stock-lists.service';
+import { StockPeriodService } from './stock-period.service';
 import { StockTransferService, TRF } from './stock-transfer.service';
 import { StockController } from './stock.controller';
 
+/** An MR's steps, shared by the documents kept on its lines (a requisition, a Job Material Demand) */
+export const MR_LIFECYCLE = defineLifecycle({
+  initial: 'draft',
+  closed: ['rejected', 'cancelled', 'closed', 'fulfilled'],
+  actions: {
+    submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
+    hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
+    approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
+    reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
+    // Every item rejected after the approval, nothing bought or issued (S5c, the current app's rule): back to the requester
+    withdraw_approval: { from: ['approved'], to: 'rejected', label: 'withdraw the approval', requiresReason: true },
+    // As the current app: a draft, an MR waiting for (or held in) its review, an approved one; never a rejected one
+    cancel: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+    close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
+    // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again
+    reopen: { from: ['closed'], to: 'approved', label: 'reopen' },
+    fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
+    // Stock back from the floor on a fulfilled MR (an issue slip's return, S5b): it waits for that stock again
+    unfulfil: { from: ['fulfilled'], to: 'approved', label: 'take a return on' },
+    // A re-order MR withdrawn with its debit note (S5b; the debit note cancelled after a dispute)
+    withdraw: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'withdraw', requiresReason: true, requiresNoOpenSuccessors: true },
+  },
+});
+
 const SERVICES = [
-  StockLedgerService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
-  MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks,
+  StockLedgerService, StockPeriodService, ReservationService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
+  PlanningPolicyService, StoragePolicyService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks,
 ];
 
 /**
@@ -59,7 +87,7 @@ export class StockModule implements OnModuleInit {
       ['stock postings', stockMovements, stockMovements.itemId], ['MRs', mrLines, mrLines.itemId], ['batches', stockBatches, stockBatches.itemId],
       ['stock counts', stockCountLines, stockCountLines.itemId], ['stock adjustments', stockAdjustmentLines, stockAdjustmentLines.itemId],
       ['material issues', materialIssueLines, materialIssueLines.itemId], ['stock transfers', stockTransferLines, stockTransferLines.itemId],
-      ['reorder levels', itemReorderRules, itemReorderRules.itemId],
+      ['reorder levels', materialPlanningPolicies, materialPlanningPolicies.itemId],
     ] as const) this.usage.provide(where, rowsNaming(table, column));
     this.settings.define({
       key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
@@ -126,29 +154,17 @@ export class StockModule implements OnModuleInit {
       // As the current app's MR page and activity: its readers, its approvers and the buyers
       readRights: ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'],
       numberPattern: 'MR-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'draft',
-        closed: ['rejected', 'cancelled', 'closed', 'fulfilled'],
-        actions: {
-          submit: { from: ['draft', 'rejected'], to: 'pending_approval', label: 'submit' },
-          hold: { from: ['pending_approval'], to: 'under_review', label: 'hold' },
-          approve: { from: ['pending_approval', 'under_review'], to: 'approved', label: 'approve' },
-          reject: { from: ['pending_approval', 'under_review'], to: 'rejected', label: 'reject', requiresReason: true },
-          // Every item rejected after the approval, nothing bought or issued (S5c, the current app's rule): back to the requester
-          withdraw_approval: { from: ['approved'], to: 'rejected', label: 'withdraw the approval', requiresReason: true },
-          // As the current app: a draft, an MR waiting for (or held in) its review, an approved one; never a rejected one
-          cancel: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
-          close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true, requiresNoOpenSuccessors: true },
-          // A closed MR opened again (the current app's Re-open; S5a): approved, what it still needs is bought again
-          reopen: { from: ['closed'], to: 'approved', label: 'reopen' },
-          fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
-          // Stock back from the floor on a fulfilled MR (an issue slip's return, S5b): it waits for that stock again
-          unfulfil: { from: ['fulfilled'], to: 'approved', label: 'take a return on' },
-          // A re-order MR withdrawn with its debit note (S5b; the debit note cancelled after a dispute)
-          withdraw: { from: ['draft', 'pending_approval', 'under_review', 'approved'], to: 'cancelled', label: 'withdraw', requiresReason: true, requiresNoOpenSuccessors: true },
-        },
-      }),
+      lifecycle: MR_LIFECYCLE,
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Review', permission: 'materialRequisition_approve' }] },
+    });
+    // Purchase Requisitions: an MR's steps and lines, with their own number and one approval
+    this.types.register({
+      type: PRQ,
+      label: 'Purchase Requisition',
+      readRights: ['materialRequisition_read', 'materialRequisition_approve', 'rfq_read'],
+      numberPattern: 'PRQ-{YYYY}-{####}',
+      lifecycle: MR_LIFECYCLE,
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [{ label: 'Purchase approval', permission: 'materialRequisition_approve' }] },
     });
     // Stock transfers: draft → submitted (posted) → cancelled (reversed); a draft cancelled as it is
     this.types.register({
@@ -203,7 +219,7 @@ export class StockModule implements OnModuleInit {
     this.types.registerRecord({
       type: REORDER_RULE, label: 'Reorder level', readRights: [STOCK_READ],
       canRead: async (ctx, who, id) => {
-        const res = await ctx.tx.execute<{ company_id: string }>(sql`select company_id from item_reorder_rules where id = ${id}`);
+        const res = await ctx.tx.execute<{ company_id: string }>(sql`select company_id from material_planning_policies where id = ${id}`);
         const companyId = res.rows[0]?.company_id;
         return !!companyId && who.grants.some((g) => (g.permission === STOCK_READ || g.permission === ALL) && (!g.companyId || g.companyId === companyId));
       },

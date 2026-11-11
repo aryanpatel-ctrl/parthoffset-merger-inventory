@@ -1,0 +1,2 @@
+ALTER TABLE "customer_po_lines" ADD COLUMN "paper_type_id" uuid;--> statement-breakpoint
+ALTER TABLE "customer_po_lines" ADD CONSTRAINT "customer_po_lines_paper_type_fk" FOREIGN KEY ("tenant_id","paper_type_id") REFERENCES "public"."paper_types"("tenant_id","id") ON DELETE no action ON UPDATE no action;

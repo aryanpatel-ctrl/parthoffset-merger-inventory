@@ -100,3 +100,34 @@ export const sendXlsx = async <Row>(res: Response, fileName: string, columns: Xl
   res.setHeader('Cache-Control', 'no-store');
   res.send(file);
 };
+
+/** A cell's plain value: a date as yyyy-mm-dd, a link or formula as its text or result */
+const plainCell = (v: ExcelJS.CellValue): unknown => {
+  if (v === null || v === undefined) return null;
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (typeof v !== 'object') return v;
+  const o = v as { result?: unknown; text?: unknown; richText?: { text: string }[] };
+  if (o.richText) return o.richText.map((r) => r.text).join('');
+  return plainCell((o.result ?? o.text ?? null) as ExcelJS.CellValue);
+};
+
+/**
+ * The first sheet of an uploaded .xlsx as rows keyed by its headings, each with its row number in the sheet (`row`), so a
+ * refusal can name it. Rows with nothing in them are left out
+ */
+export const readXlsxRows = async (file: Buffer): Promise<{ row: number; cells: Record<string, unknown> }[]> => {
+  const book = new ExcelJS.Workbook();
+  try { await book.xlsx.load(file as never); } catch { throw new DomainError('That file is not an Excel workbook (.xlsx)', 422); }
+  const sheet = book.worksheets[0];
+  if (!sheet) throw new DomainError('The workbook has no sheet', 422);
+  const headers = new Map<number, string>();
+  sheet.getRow(1).eachCell((cell, n) => headers.set(n, String(plainCell(cell.value) ?? '').trim()));
+  const out: { row: number; cells: Record<string, unknown> }[] = [];
+  sheet.eachRow((line, row) => {
+    if (row === 1) return;
+    const cells: Record<string, unknown> = {};
+    line.eachCell((cell, n) => { const v = plainCell(cell.value); const h = headers.get(n); if (h && v !== null && v !== '') cells[h] = typeof v === 'string' ? v.trim() : v; });
+    if (Object.keys(cells).length) out.push({ row, cells });
+  });
+  return out;
+};

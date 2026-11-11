@@ -36,3 +36,6 @@ export { default as DocNotFound } from "./DocNotFound";
 export * from "./docNames.js";
 export * from "./statusRegistry.js";
 export * from "./format.js";
+export { default as ReasonDialog } from "./ReasonDialog";
+export { default as FactsRow } from "./FactsRow";
+export { default as DocLoading } from "./DocLoading";

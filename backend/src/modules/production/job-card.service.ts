@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
@@ -12,7 +12,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobCardIncreases, jobCardRowBatches, jobCardRows, jobCards, jobSheets, ordersReceived, paperTypes } from '../../db/schema';
+import { documents, items, jobCardIncreases, jobCardProducts, jobCardRowBatches, jobCardRows, jobCards, jobSheets, machines as machineRows, ordersReceived, paperTypes } from '../../db/schema';
 import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
 import { roundTo } from '../../common/numbers';
 import { MrJobCancelled, MrJobCheck, MrJobSummary } from '../stock/mr-job-hooks';
@@ -32,8 +32,18 @@ import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, 
 import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { JobCardHooks } from './job-card-hooks';
+import { GangJobService } from './gang-job.service';
+import { JobCalculationService } from './job-calculation.service';
+import { deliveryDates } from './delivery-dates';
+import { JobDemandService } from './job-demand.service';
+import { mrLinesOf } from './domain/job-demand';
+import { JobPlanService } from './job-plan.service';
+import { PJC, PRODUCT_CARD_OF } from './domain/gang-rules';
+import { PlannedOperation } from './domain/operations-plan';
+import { revisionOf } from '../artwork/domain/artwork-rules';
+import { OPERATION_KINDS } from '../masters/domain/operations';
 import { JobSheetService } from './job-sheet.service';
-import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, PROCESS_INKS } from './production-types';
+import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, JOB_CARD_RUNNING, PROCESS_INKS } from './production-types';
 
 export interface JobCardInput {
   paperItemId?: string;
@@ -55,17 +65,23 @@ const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machi
  * (the Job Card screen's Category filter)
  */
 export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; jobSheetId?: string; categoryId?: string; paperTypeId?: string };
-/**
- * A Job Card's statuses on the way to complete (M1): open, released, in production, produced; the Job Card Scheduling
- * report's pending (not complete) is every one of them
- */
-export const JOB_CARD_RUNNING = ['open', 'released', 'in_production', 'produced'] as const;
 /** Before its first production entry: its plan may still change with its order (E1) */
 const BEFORE_PRODUCTION = ['open', 'released'];
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: [...JOB_CARD_RUNNING] };
 /** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
 export const JOB_CARD_TABS = ['open', 'released', 'in_production', 'produced', 'complete', 'cancelled'] as const;
 const words = (status: string) => status.replace(/_/g, ' ');
+/** What a Job Card keeps of an SOB's process, the same whether it is made from the SOB or follows an edit of it */
+const processOfSob = (s: Awaited<ReturnType<SobService['get']>>): JobCardProcess['sobs'][number] => ({
+  sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
+  finishing: {
+    dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
+    backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
+  },
+});
+
+/** A planned step in words, for a product's Job Card */
+const wordsOf = (o: PlannedOperation) => ({ operation: o.operation, label: OPERATION_KINDS[o.operation].label, side: o.side, plannedIn: o.plannedIn, unitIn: o.unitIn, plannedOut: o.plannedOut, unitOut: o.unitOut });
 
 /**
  * Job Cards (doc type JC, JC-{YYYY}-{####}; a number may be typed for an import): made from a complete Job Sheet
@@ -84,6 +100,10 @@ export class JobCardService {
     private readonly machines: MachinesService,
     private readonly materialRules: MaterialRulesService,
     private readonly sheets: JobSheetService,
+    private readonly gangs: GangJobService,
+    private readonly plans: JobPlanService,
+    private readonly calculation: JobCalculationService,
+    private readonly demand: JobDemandService,
     private readonly sobs: SobService,
     private readonly orders: OrdersService,
     private readonly mrs: MrService,
@@ -97,6 +117,7 @@ export class JobCardService {
     const sheet = await this.sheets.locked(ctx, idOf(input.jobSheetId, 'Job Sheet'));
     if (sheet.status !== 'complete') throw new DomainError(`${sheet.number} is ${sheet.status}: a Job Card is made from a complete Job Sheet`, 409);
     await this.sheets.assertArtworksApproved(ctx, sheet, `No Job Card from ${sheet.number}`);
+    const gang = await this.gangs.forJobCard(ctx, sheet, `No Job Card from ${sheet.number}`);
     const live = (await this.docs.flow(ctx, sheet.id)).filter((f) => f.depth === 1 && f.docType === JC && f.status !== 'cancelled');
     if (live.length) throw new DomainError(`${sheet.number} already has Job Card ${live[0].label} (${live[0].status})`, 409);
     const sobIds = [...new Set(sheet.rows.map((r) => r.sobId))];
@@ -106,16 +127,11 @@ export class JobCardService {
     const rows: JobCardRow[] = sheet.rows.map((r) => ({
       artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
       clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+      artworkVersion: r.artworkVersion, separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
       batches: r.batches.map((b) => ({ batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
     }));
     const process: JobCardProcess = {
-      sobs: sobs.map((s) => ({
-        sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
-        finishing: {
-          dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
-          backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
-        },
-      })),
+      sobs: sobs.map(processOfSob),
       colours: coloursOf(sobs.flatMap((s) => [s.front, s.back])),
     };
     // The job keeps one number: a card takes its sheet's typed number (the second card of a sheet, after a cancelled one, -2)
@@ -124,6 +140,7 @@ export class JobCardService {
     const number = input.number ?? (typedSheet ? (made ? `${sheet.number}-${made + 1}` : sheet.number) : null);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: JC, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'produced_as' }, number });
+    if (gang) await this.docs.link(ctx, { fromId: gang.id, toId: id, relation: 'produced_as' });
     // The SOBs (and so their orders) see the card: no order or SOB edits while it is open
     for (const sobId of sobIds) await this.docs.link(ctx, { fromId: sobId, toId: id, relation: 'produced_as' });
     await ctx.tx.insert(jobCards).values({
@@ -133,8 +150,89 @@ export class JobCardService {
       process, notes: optionalText(input.notes, 'Notes', 2000) ?? sheet.notes, createdBy: ctx.userId,
     });
     await this.insertRows(ctx, id, rows);
+    if (gang) await this.makeProductCards(ctx, id, gang.id, number ?? null);
+    await this.replan(ctx, id);
     return this.get(ctx, id);
   }
+
+  /** A ganged sheet: this card is the shared print run, and each product has its own Job Card under it and the Gang Job */
+  private async makeProductCards(ctx: Ctx, cardId: string, gangJobId: string, typed: string | null) {
+    const card = await this.get(ctx, cardId);
+    for (const [i, row] of card.rows.entries()) {
+      const id = randomUUID();
+      await this.docs.register(ctx, { id, docType: PJC, companyId: card.companyId, plantId: card.plantId, number: `JC-${(typed ?? card.number).replace(/^JC-/, '')}-${i + 1}` });
+      await ctx.tx.insert(jobCardProducts).values({ id, tenantId: ctx.tenantId, companyId: card.companyId, plantId: card.plantId, cardId, rowId: row.id, gangJobId, createdBy: ctx.userId });
+      await this.docs.link(ctx, { fromId: gangJobId, toId: id, relation: PRODUCT_CARD_OF });
+      await this.docs.link(ctx, { fromId: row.sobId, toId: id, relation: PRODUCT_CARD_OF });
+    }
+  }
+
+  /**
+   * The approved material rules changed: every open print run is calculated again, so its demand follows (a rule
+   * newly answering a step makes its demand complete). A released job keeps what it was released with; a product
+   * Job Card follows its print run
+   */
+  async followRules(ctx: Ctx) {
+    const open = await ctx.tx.select({ id: documents.id }).from(documents).innerJoin(jobCards, eq(jobCards.id, documents.id))
+      .where(and(eq(documents.docType, JC), eq(documents.status, 'open'))).orderBy(asc(documents.createdAt));
+    for (const c of open) await this.replan(ctx, c.id);
+  }
+
+  /** The steps planned, saved for what reads them before release. What stands in their way is said, and stops nothing until release */
+  private async replan(ctx: Ctx, id: string) {
+    const plan = await this.plans.of(ctx, await this.get(ctx, id));
+    await this.savePlan(ctx, id, plan.operations as unknown as Record<string, unknown>[], plan.blocks);
+    const card = await this.get(ctx, id);
+    const requiredBy = (await this.deliveryOf(ctx, [id])).get(id) ?? null;
+    await this.demand.follow(ctx, card, await this.calculation.snapshot(ctx, card, await this.inkPlan(ctx, card)), requiredBy);
+  }
+
+  /**
+   * What the job asks beside its paper and inks. Its demand, once its steps are planned: the material rules, on
+   * each step's own quantities. With no steps planned yet (no routing), the material rules on the whole sheet
+   */
+  private async otherMaterials(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>) {
+    const demand = card.plannedOperations?.length ? await this.demand.required(ctx, card.id) : null;
+    if (!demand) return this.rulePlan(ctx, card);
+    const skipped = [...demand.notes];
+    const active = [];
+    for (const l of demand.lines.filter((x) => x.method !== 'parent_sheet' && x.method !== 'ink')) {
+      if (l.status === 1) active.push({ itemId: l.itemId, quantity: l.requiredQty, uom: l.uom, how: l.how, orderNumber: l.orderNumber });
+      else skipped.push(`${l.how}: ${l.itemName} is inactive`);
+    }
+    return { lines: mrLinesOf(active), skipped };
+  }
+
+  async savePlan(ctx: Ctx, id: string, operations: object[], blocks: string[]) {
+    await ctx.tx.update(jobCards).set({ plannedOperations: operations as Record<string, unknown>[], planBlocks: blocks }).where(eq(jobCards.id, id));
+  }
+
+  /** Its demand and product Job Cards move with it: closed, cancelled and back as it is */
+  private async moveProducts(ctx: Ctx, cardId: string, action: 'complete' | 'cancel' | 'revoke', reason?: string) {
+    await this.demand.move(ctx, cardId, action, reason);
+    for (const p of await ctx.tx.select({ id: jobCardProducts.id }).from(jobCardProducts).where(eq(jobCardProducts.cardId, cardId))) {
+      await this.docs.transition(ctx, { id: p.id, action, ...(reason ? { reason } : {}) });
+    }
+  }
+
+  /** A ganged card's product Job Cards, each with its order, ArtWork and stream; its state is its print run's */
+  async products(ctx: Ctx, cardId: string) {
+    const list = await ctx.tx.select({ p: jobCardProducts, number: documents.number }).from(jobCardProducts).innerJoin(documents, eq(documents.id, jobCardProducts.id)).where(eq(jobCardProducts.cardId, cardId)).orderBy(asc(documents.number));
+    if (!list.length) return [];
+    const card = await this.get(ctx, cardId);
+    const gang = await this.docs.get(ctx, list[0].p.gangJobId);
+    const planned = (card.plannedOperations ?? []) as unknown as PlannedOperation[];
+    return Promise.all(list.map(async ({ p, number }) => {
+      const r = card.rows.find((x) => x.id === p.rowId) as (typeof card.rows)[number];
+      return {
+        id: p.id, number: number as string, status: card.status, printRunId: cardId, printRun: card.number, gangJobId: p.gangJobId, gangJob: gang.label, orderId: r.orderId, orderNumber: r.orderNumber, clientName: r.clientName, productName: r.productName,
+        sobNumber: r.sobNumber, artworkNumber: r.artworkNumber, artworkRevision: r.artworkVersion ? revisionOf(r.artworkVersion) : null, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+        separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
+        shared: planned.filter((o) => o.sobId === null).map(wordsOf), stream: planned.filter((o) => o.sobId === r.sobId).map(wordsOf), planBlocks: card.planBlocks ?? [],
+      };
+    }));
+  }
+
 
   /** Lock the card (its MRs' checks, edits and steps are taken one at a time) */
   async locked(ctx: Ctx, id: string) {
@@ -167,15 +265,10 @@ export class JobCardService {
         throw new DomainError(`${e.sobNumber} can't be edited while ${open.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} of Job Card ${card.number} ${open.length > 1 ? 'are' : 'is'} open: its paper and inks were worked out from the process. Cancel or close the MR first`, 409);
       }
       const s = await this.sobs.get(ctx, e.sobId);
-      const sobs = card.process.sobs.map((x) => (x.sobId !== e.sobId ? x : {
-        sobId: s.id, sobNumber: s.number as string, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
-        finishing: {
-          dieCut: s.dieCut, emboss: s.emboss, dieCutEmboss: s.dieCutEmboss, cutting: s.cutting, folding: s.folding, bindingId: s.bindingId, pestingId: s.pestingId,
-          backToBackPesting: s.backToBackPesting, windowPesting: s.windowPesting, comment: s.comment,
-        },
-      }));
+      const sobs = card.process.sobs.map((x) => (x.sobId !== e.sobId ? x : processOfSob(s)));
       const process: JobCardProcess = { sobs, colours: coloursOf(sobs.flatMap((x) => [x.front, x.back])) };
       await ctx.tx.update(jobCards).set({ process, updatedAt: new Date() }).where(eq(jobCards.id, c.id));
+      await this.replan(ctx, c.id);
       await this.audit.record(ctx, { docType: JC, docId: c.id, action: 'update', changes: [{ field: 'process', from: card.process, to: process }], reason: `${e.sobNumber} edited (${e.fields.join(', ')})` });
     }
   }
@@ -213,6 +306,7 @@ export class JobCardService {
     const paperSheets = paperSheetsOf({ sheetQuantity: card.sheetQuantity, wastage: after.wastage, paperCut: after.paperCut });
     if (paperSheets !== card.paperSheets) changes.push({ field: 'paperSheets', from: card.paperSheets, to: paperSheets });
     await ctx.tx.update(jobCards).set({ ...after, paperName, paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
+    await this.replan(ctx, id);
     await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
@@ -230,6 +324,7 @@ export class JobCardService {
     if (chosen.machineId === card.machineId) return card;
     await ctx.tx.update(jobCards).set({ ...chosen, updatedAt: new Date() }).where(eq(jobCards.id, id));
     await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'Step press', from: card.machineName, to: chosen.machineName }] });
+    await this.replan(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -238,6 +333,7 @@ export class JobCardService {
     const card = await this.locked(ctx, id);
     if (card.status !== 'produced') throw new DomainError(`${card.number} is ${words(card.status)}: a Job Card is completed once it is produced (released, its production entered)`, 409);
     await this.docs.transition(ctx, { id, action: 'complete' });
+    await this.moveProducts(ctx, id, 'complete');
     await ctx.tx.update(jobCards).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(jobCards.id, id));
     return this.get(ctx, id);
   }
@@ -258,6 +354,7 @@ export class JobCardService {
       await this.assertNothingIssued(ctx, card);
     }
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
+    await this.moveProducts(ctx, id, 'cancel', reason);
     await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
     await this.hooks.cancelled(ctx, { cardId: id, reason: reason.trim() });
     return this.get(ctx, id);
@@ -302,6 +399,7 @@ export class JobCardService {
       if (other) throw new DomainError(`Can't revoke ${card.number}: ${sheet.number} already has Job Card ${other.label} (${other.status})`, 409);
     }
     await this.docs.transition(ctx, { id, action: 'revoke', reason });
+    await this.moveProducts(ctx, id, 'revoke');
     await ctx.tx.update(jobCards).set({ cancelReason: null, updatedAt: new Date() }).where(eq(jobCards.id, id));
     return this.get(ctx, id);
   }
@@ -332,6 +430,9 @@ export class JobCardService {
     const card = await this.locked(ctx, e.jobDocId);
     if (e.mrType === 'reorder') return;
     if (e.mrType === 'advance') throw new DomainError(`An advance purchase is not for a Job Card: raise it without ${card.number}`, 422);
+    // A job's material is its Job Material Demand, made by the system (final flow): a new main MR is never raised. A job
+    // that went the old way finishes on the MR it has
+    if (e.stage === 'create' && e.mrType === 'job') throw new DomainError(`${card.number}'s material is its Job Material Demand, made by the system: nothing to raise. For extra material, use Ask extra material on the Job Card`, 409);
     // The main MR before release (its ready check asks it approved and reserved); a supplementary one while the job runs
     const allowed = e.mrType === 'job' ? ['open'] : ['open', 'released', 'in_production'];
     if (!allowed.includes(card.status)) {
@@ -421,7 +522,11 @@ export class JobCardService {
     const sheetAreaSqm = a.widthIn && a.lengthIn ? (a.widthIn * 0.0254 * a.lengthIn * 0.0254) / card.paperCut : null;
     const piecesBySob = new Map<string, number>();
     for (const r of card.rows) piecesBySob.set(r.sobId, (piecesBySob.get(r.sobId) ?? 0) + r.productionQty);
-    const plan = materialsFor({ printingSheets: card.sheetQuantity + card.wastage, sheetAreaSqm, process: { paperCut: card.paperCut, sobs: card.process.sobs }, piecesBySob }, rules);
+    const printingSheets = card.sheetQuantity + card.wastage;
+    const gsm = (paper.attributes as { gsm?: number }).gsm;
+    const sheetsKg = sheetAreaSqm && gsm ? (printingSheets * sheetAreaSqm * gsm) / 1000 : null;
+    const [press] = card.machineId ? await ctx.tx.select({ maxColours: machineRows.maxColours }).from(machineRows).where(eq(machineRows.id, card.machineId)).limit(1) : [];
+    const plan = materialsFor({ printingSheets, sheetAreaSqm, process: { paperCut: card.paperCut, sobs: card.process.sobs }, piecesBySob, coloursPerPass: press?.maxColours ?? null, sheetsKg }, rules);
     const lines = [];
     for (const l of plan.lines) {
       const item = await this.items.get(ctx, l.itemId);
@@ -441,28 +546,18 @@ export class JobCardService {
     return [...new Set(orderIds.map((o) => rows.find((r) => r.orderId === o)?.name).filter((x): x is string => !!x))];
   }
 
-  /**
-   * The card's MR (job, draft): its paper (the card's paper sheets, in Sheets) and its inks (inkPlan: from the sheet's
-   * PDFs, else 1 Kg per process colour and per Pantone ink). Only from an open card, one per card (supplementary MRs aside). Its remarks, unless typed,
-   * are the current app's (materialRequisition.service createSimpleFromJobCard): "Auto-generated from Job Card
-   * (Paper: <the paper type>, Colors: <its ink lines>)"
-   */
-  async raiseMr(ctx: Ctx, actor: Principal | undefined, id: string, input: { requiredBy?: string | null; remarks?: string | null; departmentId?: string | null; urgency?: string | null } = {}) {
+  /** The job's demand as its lines stand, made if a card older than demands has none, and what it could not ask */
+  async demandOf(ctx: Ctx, id: string) {
     const card = await this.locked(ctx, id);
-    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: an MR is raised only on an open Job Card`, 409);
-    const { lines, skipped } = await this.inkPlan(ctx, card);
-    const rules = await this.rulePlan(ctx, card);
-    const paper = (await this.paperTypesOf(ctx, card)).join(', ') || 'N/A';
-    const mr = await this.mrs.create(ctx, {
-      mrType: 'job', plantId: card.plantId, jobDocId: card.id, requiredBy: input.requiredBy ?? null, departmentId: input.departmentId ?? null, urgency: input.urgency ?? null,
-      remarks: optionalText(input.remarks, 'Remarks', 500) ?? `Auto-generated from Job Card (Paper: ${paper}, Colors: ${lines.length})`,
-      lines: [
-        { itemId: card.paperItemId, quantity: card.paperSheets, uom: 'Sheets' }, ...lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: 'Kg', specification: l.specification })),
-        // The material rules' lines (decision 18), each with what it is for
-        ...rules.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, uom: l.uom, specification: l.for.join('; ').slice(0, 500) })),
-      ],
-    }, actor);
-    return { mr, skipped: [...skipped, ...rules.skipped] };
+    if (!(await this.mrs.ofJob(ctx, id)).some((m) => m.mrType === 'job' && m.status !== 'cancelled')) {
+      if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: its demand can't be made now`, 409);
+      await this.replan(ctx, id);
+    }
+    const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
+    // Made from Material Planning (owner 2026-11-11): none until it is created there
+    if (!main) throw new DomainError(`${card.number} has no MR yet: press Create MR on the Job Card`, 409);
+    const demand = await this.demand.required(ctx, id);
+    return { mr: await this.mrs.get(ctx, main.id), skipped: demand?.notes ?? (await this.inkPlan(ctx, card)).skipped };
   }
 
   /** The ink the sheet's PDFs ask for the card's sheets and wastage, as the Job Sheet shows it; null when no PDF was read */
@@ -481,7 +576,7 @@ export class JobCardService {
   async materials(ctx: Ctx, id: string) {
     const card = await this.get(ctx, id);
     const { lines, skipped } = await this.inkPlan(ctx, card);
-    const rules = await this.rulePlan(ctx, card);
+    const rules = await this.otherMaterials(ctx, card);
     const mrs = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled');
     const needs = [
       { itemId: card.paperItemId, needed: card.paperSheets, for: ['Paper'] }, ...lines.map((l) => ({ itemId: l.itemId, needed: l.quantity, for: l.for, specification: l.specification })),
@@ -560,6 +655,7 @@ export class JobCardService {
     const { row, grown, rows, inc } = this.planIncrease(card, order);
     await ctx.tx.update(jobCards).set({ sheetQuantity: inc.sheetQuantity, paperSheets: inc.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, id));
     await this.saveRowFigures(ctx, id, rows);
+    await this.replan(ctx, id);
     await this.audit.record(ctx, {
       docType: JC, docId: id, action: 'update',
       // A card that already prints the extra copies keeps its sheets: only what changed
@@ -571,7 +667,8 @@ export class JobCardService {
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
     const extraInk = inc.extraSheets > 0 ? (await this.readInk(ctx, card, inc.extraSheets, true))?.plan.lines ?? [] : [];
     let mr = null;
-    if (main && main.status !== 'draft' && inc.extraPaper > 0) {
+    // A job on its demand: that grew with the card, once. Only a job still on an MR asks the extra on another
+    if (main && !main.systemDemand && main.status !== 'draft' && inc.extraPaper > 0) {
       // For the main MR's department, at normal urgency (the current app's order increase MR)
       const { departmentId } = await this.mrs.get(ctx, main.id);
       mr = await this.mrs.create(ctx, {
@@ -589,8 +686,9 @@ export class JobCardService {
       card: await this.get(ctx, id), mr, extraSheets: inc.extraSheets, extraPaper: inc.extraPaper,
       note: mr ? null
         : inc.extraPaper === 0 ? fitsNote(card.number, card.sheetQuantity, inc.extraSheets)
+          : main?.systemDemand ? `${main.number} now asks ${inc.paperSheets} paper sheets`
           // The current app's words (orderIncrease.service statusForSob)
-          : !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
+          : !main ? `${card.number} has no Job Material Demand yet: save the Job Card once and it is made, with the Job Card's quantity.`
             : `${main.number} is still a draft: edit its paper line (up to ${inc.paperSheets} sheets)${extraInk.length ? ' and its ink lines' : ''}`,
     };
   }
@@ -633,15 +731,32 @@ export class JobCardService {
       .where(and(eq(jobCardIncreases.cardId, inc.cardId), isNull(jobCardIncreases.undoneAt))).orderBy(desc(jobCardIncreases.createdAt), desc(jobCardIncreases.id)).limit(1);
     if (latest.id !== inc.id) throw new DomainError(`${e.mrNumber} can't be cancelled before the later increase of ${card.number} is undone`, 409);
     if (!BEFORE_PRODUCTION.includes(card.status)) return;
+    await this.takeBack(ctx, card, inc, `${e.mrNumber} cancelled (${e.reason})`);
+  }
+
+  /** The card back to what it was before this increase: its figures, its demand, and its steps if it is released */
+  private async takeBack(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, inc: typeof jobCardIncreases.$inferSelect, reason: string) {
     await ctx.tx.update(jobCards).set({ sheetQuantity: inc.before.sheetQuantity, paperSheets: inc.before.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, card.id));
     await this.saveRowFigures(ctx, card.id, inc.before.rows);
-    await ctx.tx.update(jobCardIncreases).set({ undoneAt: new Date(), undoReason: e.reason }).where(eq(jobCardIncreases.id, inc.id));
+    await this.replan(ctx, card.id);
+    await ctx.tx.update(jobCardIncreases).set({ undoneAt: new Date(), undoReason: reason }).where(eq(jobCardIncreases.id, inc.id));
     if (card.status === 'released') await this.hooks.resized(ctx, { cardId: card.id, extraSheets: inc.before.sheetQuantity - card.sheetQuantity, extraPaper: inc.before.paperSheets - card.paperSheets });
     await this.audit.record(ctx, {
       docType: JC, docId: card.id, action: 'update',
       changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.before.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.before.paperSheets }],
-      reason: `Order increase undone: ${e.mrNumber} cancelled (${e.reason})`,
+      reason: `Order increase undone: ${reason}`,
     });
+  }
+
+  /** The job's latest increase undone. On a demand there is no MR to cancel: the demand follows the card back */
+  async undoIncrease(ctx: Ctx, id: string, reason: string) {
+    const card = await this.locked(ctx, id);
+    if (!BEFORE_PRODUCTION.includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: an increase is undone before production`, 409);
+    const [latest] = await ctx.tx.select().from(jobCardIncreases).where(and(eq(jobCardIncreases.cardId, id), isNull(jobCardIncreases.undoneAt))).orderBy(desc(jobCardIncreases.createdAt), desc(jobCardIncreases.id)).limit(1);
+    if (!latest) throw new DomainError(`${card.number} has no increase to undo`, 409);
+    if (latest.mrId) throw new DomainError(`Cancel its MR to undo this increase of ${card.number}`, 409);
+    await this.takeBack(ctx, card, latest, reason);
+    return this.get(ctx, id);
   }
 
   /**
@@ -693,12 +808,7 @@ export class JobCardService {
    * days (Estimated Time of Completion, 15 by default), worked out and never stored, so it follows both
    */
   async deliveryOf(ctx: Ctx, ids: string[]): Promise<Map<string, string>> {
-    if (!ids.length) return new Map();
-    const res = await ctx.tx.execute<{ card_id: string; day: string }>(sql`
-      select r.card_id, to_char(min(o.order_date + o.etc_days), 'YYYY-MM-DD') as day
-      from job_card_rows r join orders_received o on o.id = r.order_id
-      where r.card_id in ${ids} group by r.card_id`);
-    return new Map(res.rows.map((r) => [r.card_id, r.day]));
+    return deliveryDates(ctx, ids);
   }
 
   /** Its plan changed (manufacturing's steps): a screen holding the older plan is told to reload */
@@ -732,6 +842,7 @@ export class JobCardService {
       list.push({
         id: r.id, artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
         clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+        artworkVersion: r.artworkVersion, separatedWidthIn: r.separatedWidthIn === null ? null : Number(r.separatedWidthIn), separatedLengthIn: r.separatedLengthIn === null ? null : Number(r.separatedLengthIn), separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
         batches: batches.filter((b) => b.rowId === r.id).map((b) => ({ batchId: b.batchId, name: b.name, orderQuantity: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
       });
       out.set(r.cardId, list);
@@ -745,6 +856,7 @@ export class JobCardService {
       const [row] = await ctx.tx.insert(jobCardRows).values({
         tenantId: ctx.tenantId, cardId, lineNo: i + 1, artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber,
         orderId: r.orderId, orderNumber: r.orderNumber, clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
+        artworkVersion: r.artworkVersion ?? null, separatedWidthIn: r.separatedWidthIn === null || r.separatedWidthIn === undefined ? null : String(r.separatedWidthIn), separatedLengthIn: r.separatedLengthIn === null || r.separatedLengthIn === undefined ? null : String(r.separatedLengthIn), separatedSheetsPerParent: r.separatedSheetsPerParent ?? null, piecesPerPack: r.piecesPerPack ?? null,
       }).returning({ id: jobCardRows.id });
       if (r.batches.length) {
         await ctx.tx.insert(jobCardRowBatches).values(r.batches.map((b, j) => ({

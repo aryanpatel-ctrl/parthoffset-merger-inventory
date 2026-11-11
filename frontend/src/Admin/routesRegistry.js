@@ -79,7 +79,7 @@ const docOf = (entity, field) => ({ key: (id) => entity.detail(id), label: (d) =
 const MR_DOC = { key: (id) => I.mr.detail(id), label: (d) => d?.requisitionNo || d?.mrNumber };
 
 export const ROUTES = [
-  { path: "/dashboard", component: P.Dashboard, permission: "dashboard_read" },
+  { path: "/dashboard", component: P.Dashboard, permission: "dashboard_read", title: "Home" },
   { path: "/profile", component: P.Profile },
 
   ...crud("permission", P.Permission, P.PermissionUpdateForm, "permission"),
@@ -93,8 +93,11 @@ export const ROUTES = [
   ...crud("machine", P.Machine, P.MachineUpdateForm, "machine"),
   { path: "/process-master", component: P.ProcessMaster, permission: "machine_read", title: "Process Master" },
 
+  { path: "/customer-pos", component: P.CustomerPos, permission: ["orderreceivedreport_read", "orderReceived_read"], title: "Customer POs" },
   { path: "/order-received", component: P.OrderReceived, permission: ["orderreceivedreport_read", "orderReceived_read"] },
   { path: "/order-received/create", component: P.OrderReceivedForm, permission: ["orderreceivedreport_read", "orderReceived_read", "orderreceivedreport_create", "orderReceived_create"] },
+  // The order to read (its display page); Edit opens its form
+  { path: "/order-received/view/:id", component: P.OrderDoc, permission: ["orderreceivedreport_read", "orderReceived_read"], title: "Order" },
   { path: "/order-received/update/:id", component: P.OrderReceivedForm, permission: ["orderreceivedreport_read", "orderReceived_read", "orderreceivedreport_update", "orderReceived_update"] },
 
   ...crud("product", P.Product, P.ProductUpdateForm, "product"),
@@ -105,6 +108,8 @@ export const ROUTES = [
   ...crud("foils-block", P.FoilsBlock, P.FoilsBlockUpdateForm, "foilsBlock"),
   ...crud("sales-order-booking", P.SalesOrderBooking, P.SalesOrderBookingUpdateForm, "salesOrderBooking"),
   ...crud("art-work", P.ArtWork, P.ArtWorkUpdateForm, "artWork"),
+  { path: "/gang-jobs", component: P.GangJobs, permission: "jobSheetPreparation_read", title: "Gang Jobs" },
+  { path: "/gang-jobs/view/:id", component: P.GangJobDoc, permission: "jobSheetPreparation_read", title: "Gang Job" },
   ...crud("job-sheet-preparation", P.JobSheetPreparation, P.JobSheetPreparationUpdateForm, "jobSheetPreparation"),
   ...crud("emboss", P.Emboss, P.EmbossUpdateForm, "emboss"),
   ...crud("foils", P.Foils, P.FoilsForm, "foils"),
@@ -114,6 +119,19 @@ export const ROUTES = [
   ...crud("job-card-generate", P.JobCardGenerate, P.JobCardGenerateForm, "jobcardgenerate"),
 
   { path: "/audit-logs", component: P.AuditLogs, permission: "deletelogs_read" },
+  { path: "/process-inks", component: P.ProcessInks, permission: "inventorySettings_read", title: "Process Inks" },
+  { path: "/system-settings", component: P.SystemSettings, permission: "inventorySettings_read", title: "System Settings" },
+  { path: "/planning-policy", component: P.PlanningPolicy, permission: "inventoryStock_read", title: "Planning Policy" },
+  { path: "/storage-policy", component: P.StoragePolicy, permission: "inventoryStock_read", title: "Storage Policy" },
+  { path: "/other-materials", component: P.OtherMaterials, permission: ["paper_read", "inkAndChemical_read"], title: "Other Materials" },
+  { path: "/organisation", component: P.Organisation, permission: "inventoryLocation_read", title: "Organisation" },
+  { path: "/shifts", component: P.Shifts, permission: "shift_read", title: "Shifts" },
+  { path: "/reasons", component: P.Reasons, permission: "reason_read", title: "Reasons" },
+  { path: "/floor-people", component: P.FloorPeople, permission: "floorPerson_read", title: "Floor People" },
+  { path: "/operation-standards", component: P.OperationStandards, permission: "operationStandard_read", title: "Operation Standards" },
+  { path: "/approval-rules", component: P.ApprovalRules, permission: "workflow_manage", title: "Approval Rules" },
+  { path: "/routings", component: P.Routings, permission: "routing_read", title: "Routings" },
+  { path: "/material-rules", component: P.MaterialRules, permission: "materialRule_read", title: "Material Rules" },
   { path: "/pending/:type", component: P.PendingListing },
 
   // Reports
@@ -132,7 +150,7 @@ export const ROUTES = [
   { path: "/inventory/dashboard", component: P.InventoryDashboard, permission: "inventoryDashboard_read", title: "Inventory Dashboard", module: INVENTORY },
 
   ...inventoryDoc({
-    base: "/inventory/material-requisition", list: "mr", title: "Material Requisitions", singular: "Material Requisition",
+    base: "/inventory/material-requisition", list: "mr", title: "Material Requisition (MR)", singular: "Material Requisition",
     List: P.MaterialRequisition, Form: P.MaterialRequisitionDoc, perm: "materialRequisition", doc: MR_DOC,
     // New MR keeps the classic create form (user decision 2026-10-16); after saving it opens the document page
     CreateForm: P.MaterialRequisitionForm,
@@ -214,8 +232,7 @@ export const ROUTES = [
     List: P.StockTransfer, Form: P.StockTransferForm, perm: "stockTransfer", doc: docOf(I.stockTransfer, "transferNumber"), module: STORES,
   }),
   { path: "/inventory/quarantine", component: P.Quarantine, permission: "inventoryStock_read", title: "Quarantine", module: STOCK },
-  // Items whose projected stock is at or below their reorder level; the reorder levels (changing one: inventoryStock_update)
-  { path: "/inventory/low-stock", component: P.LowStock, permission: "inventoryStock_read", title: "Buying List", module: STOCK },
+  // What jobs need against stock and supply, and what to do about it: MRP, its proposals and the Purchase Requisitions
   // Stock aging report (lot age buckets, locked value, expiry / re-test flags): the reports permission, like the API
   { path: "/inventory/stock-aging", component: P.StockAging, permission: "inventoryReport_read", title: "Stock Aging", module: STOCK },
 

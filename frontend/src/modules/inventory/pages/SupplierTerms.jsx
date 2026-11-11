@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { getTodayForInput } from "../../../utils/dateHelpers";
 import { useQuery } from "@tanstack/react-query";
-import { Badge, Box, Button, Flex, FormControl, HStack, IconButton, Input, Select, Tab, Table, TabList, TabPanel, TabPanels, Tabs, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Badge, Box, Button, Checkbox, Flex, FormControl, HStack, IconButton, Input, Select, Tab, Table, TabList, TabPanel, TabPanels, Tabs, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { FiPlus, FiTrash2 } from "react-icons/fi";
 import { supplierTermsService } from "../../../api/services/inventoryModule.service";
 import { supplierService } from "../../../api/services";
@@ -18,6 +18,7 @@ import useInventoryEnums from "../hooks/useInventoryEnums";
 
 const fmt = (d) => (d ? new Date(d).toLocaleDateString("en-IN") : "—");
 const blankTerm = { supplier: "", itemType: "other", itemName: "", uom: "Kg", moq: "", packSize: "", leadTimeDays: "", supplierItemCode: "" };
+const TERM_STATES = { in_force: ["In force", "green"], waiting: ["Starts later", "blue"], ended: ["Ended", "gray"], removed: ["Removed", "red"] };
 const blankLine = { itemType: "other", itemName: "", unit: "Kg", rate: "", gstPercent: 18, maxQty: "" };
 
 export default function SupplierTerms() {
@@ -32,7 +33,8 @@ export default function SupplierTerms() {
 
   const suppliers = useQuery({ queryKey: ["dropdown", "suppliers-terms"], queryFn: async ({ signal }) => (await supplierService.getAll?.({ limit: 500 }, { signal }))?.data ?? [] });
   const supplierList = (() => { const l = suppliers.data?.data || suppliers.data || []; return Array.isArray(l) ? l : []; })();
-  const items = useQuery({ queryKey: ["inventory", "supplierTerms", "items"], queryFn: async ({ signal }) => (await supplierTermsService.listItems({}, { signal }))?.data ?? [] });
+  const [history, setHistory] = useState(false);
+  const items = useQuery({ queryKey: ["inventory", "supplierTerms", "items", history], queryFn: async ({ signal }) => (await supplierTermsService.listItems(history ? { history: 1 } : {}, { signal }))?.data ?? [] });
   const contracts = useQuery({ queryKey: ["inventory", "supplierTerms", "contracts", "all"], queryFn: async ({ signal }) => (await supplierTermsService.listContracts({}, { signal }))?.data ?? [] });
   const { run } = useDocMutation((fn, ...args) => fn(...args), { invalidate: "supplierTerms" });
   const refresh = () => { items.refetch(); contracts.refetch(); };
@@ -61,7 +63,10 @@ export default function SupplierTerms() {
         <TabList><Tab>Item terms</Tab><Tab>Rate contracts</Tab></TabList>
         <TabPanels>
           <TabPanel px={0}>
-            {canManage && <Button size="xs" leftIcon={<FiPlus />} mb={2} onClick={() => setTerm({ ...blankTerm })}>Add terms</Button>}
+            <HStack mb={2} spacing={4}>
+              {canManage && <Button size="xs" leftIcon={<FiPlus />} onClick={() => setTerm({ ...blankTerm, effectiveFrom: getTodayForInput() })}>Add terms</Button>}
+              <Checkbox size="sm" isChecked={history} onChange={(e) => setHistory(e.target.checked)}>Show history</Checkbox>
+            </HStack>
             {term && (
               <Box borderWidth="1px" borderRadius="md" p={3} mb={3}>
                 <Flex gap={3} wrap="wrap">
@@ -72,20 +77,22 @@ export default function SupplierTerms() {
                   <FormControl maxW="100px"><CustomFormLabel>MOQ</CustomFormLabel><Input size="sm" type="number" value={term.moq} onChange={(e) => setTerm((t) => ({ ...t, moq: e.target.value }))} /></FormControl>
                   <FormControl maxW="100px"><CustomFormLabel>Pack size</CustomFormLabel><Input size="sm" type="number" value={term.packSize} onChange={(e) => setTerm((t) => ({ ...t, packSize: e.target.value }))} /></FormControl>
                   <FormControl maxW="110px"><CustomFormLabel>Lead time (days)</CustomFormLabel><Input size="sm" type="number" value={term.leadTimeDays ?? ""} onChange={(e) => setTerm((t) => ({ ...t, leadTimeDays: e.target.value }))} /></FormControl>
+                  <FormControl maxW="160px"><CustomFormLabel>Start date</CustomFormLabel><Input size="sm" type="date" aria-label="Start date" min={getTodayForInput()} value={term.effectiveFrom || ""} onChange={(e) => setTerm((t) => ({ ...t, effectiveFrom: e.target.value }))} /></FormControl>
                 </Flex>
                 <HStack mt={2}><Button size="xs" colorScheme="green" onClick={saveTerm}>Save</Button><Button size="xs" variant="outline" onClick={() => setTerm(null)}>Cancel</Button></HStack>
               </Box>
             )}
-            <Table size="sm"><Thead><Tr><Th>Supplier</Th><Th>Item</Th><Th isNumeric>MOQ</Th><Th isNumeric>Pack</Th><Th isNumeric>Lead time</Th><Th /></Tr></Thead>
+            <Table size="sm"><Thead><Tr><Th>Supplier</Th><Th>Item</Th><Th isNumeric>MOQ</Th><Th isNumeric>Pack</Th><Th isNumeric>Lead time</Th><Th>From</Th><Th>To</Th><Th>State</Th><Th /></Tr></Thead>
               <Tbody>
                 {(items.data || []).map((t) => (
                   <Tr key={t._id}>
                     <Td>{t.supplier?.supplierName || "—"}</Td><Td>{t.itemName} <Text as="span" fontSize="xs" color="fg.subtle">({t.itemType})</Text></Td>
                     <Td isNumeric>{t.moq ? `${t.moq} ${t.uom}` : "—"}</Td><Td isNumeric>{t.packSize ? `${t.packSize} ${t.uom}` : "—"}</Td><Td isNumeric>{t.leadTimeDays != null ? `${t.leadTimeDays} d` : "—"}</Td>
-                    <Td textAlign="right">{canManage && <HStack justify="flex-end"><Button size="xs" variant="outline" onClick={() => setTerm({ ...t })}>Edit</Button><IconButton size="xs" variant="ghost" colorScheme="red" icon={<FiTrash2 />} aria-label="Delete" onClick={() => attempt(() => run(supplierTermsService.deleteItem, t._id), "Deleted")} /></HStack>}</Td>
+                    <Td>{t.effectiveFrom}</Td><Td>{t.effectiveTo || "—"}</Td><Td><Badge colorScheme={TERM_STATES[t.state]?.[1] || "gray"}>{TERM_STATES[t.state]?.[0] || t.state}</Badge></Td>
+                    <Td textAlign="right">{canManage && (t.state === "in_force" || t.state === "waiting") && <HStack justify="flex-end"><Button size="xs" variant="outline" onClick={() => setTerm({ ...t, effectiveFrom: getTodayForInput() })}>Edit</Button><IconButton size="xs" variant="ghost" colorScheme="red" icon={<FiTrash2 />} aria-label="Delete" onClick={() => attempt(() => run(supplierTermsService.deleteItem, t._id), "Deleted")} /></HStack>}</Td>
                   </Tr>
                 ))}
-                {!(items.data || []).length && <Tr><Td colSpan={6}><Text fontSize="sm" color="fg.subtle">No item terms yet.</Text></Td></Tr>}
+                {!(items.data || []).length && <Tr><Td colSpan={9}><Text fontSize="sm" color="fg.subtle">No item terms yet.</Text></Td></Tr>}
               </Tbody>
             </Table>
           </TabPanel>

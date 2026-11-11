@@ -1,4 +1,4 @@
-import { Get } from '@nestjs/common';
+import { Get, Query } from '@nestjs/common';
 import { readOnly } from '../../common/read-only';
 import { Principal } from '../../core/authz/authz';
 import { Ctx, DbService } from '../../db/db.service';
@@ -21,6 +21,13 @@ export class CompatDashboardController {
 
   private read<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => work(await readOnly(ctx)));
+  }
+
+  /** The home page's cards: what needs attention (DashboardService.home) */
+  @Get('home')
+  @RequirePermission('dashboard_read')
+  async home(@Auth() who: Principal, @Query() query: { tz?: string }) {
+    return oldOk('Home', await this.read(who, (ctx) => this.dashboard.home(ctx, who, query)));
   }
 
   @Get('summary-counts')

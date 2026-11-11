@@ -12,9 +12,12 @@ import {
 test.use({ actionTimeout: 15_000 });
 
 const other = (itemName, quantity, unit = "Kg") => ({ itemType: "other", itemName, quantity, unit });
-/** A Job Card MR (other items) raised and submitted by the requester */
+/**
+ * An extra material request on a Job Card (other items), raised and submitted by the requester: Review decides it line by
+ * line. What stock can't cover is sent for RFQ from it once approved, as any MR's (owner 2026-11-11: Material Planning gone)
+ */
 const submittedJobCardMr = async (requester, jobCard, items) => {
-  const mr = await requester.post("/inventory/material-requisition", { origin: "job_card", jobCard, requestingDepartment: "production", requiredDate: day(10), items });
+  const mr = await requester.post("/inventory/material-requisition", { origin: "job_card", jobCard, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items });
   await requester.post(`/inventory/material-requisition/${idOf(mr)}/submit`);
   const full = await requester.get(`/inventory/material-requisition/${idOf(mr)}`);
   return { mrId: idOf(mr), mrNo: full.requisitionNo, lineOf: (name) => String(full.items.find((l) => l.itemName === name)._id) };
@@ -35,13 +38,11 @@ test("Per line: approve, approve less (reason), hold, reject (reason) → one de
   const { mrId, mrNo } = await submittedJobCardMr(raviApi, jc.id, [other("Review glue", 100), other("Review tape", 50, "Nos"), other("Review thread", 10), other("Review foil", 5)]);
   const page = await team.page("approver");
 
-  await test.step("Review opens in view mode on step 2: Available 30 / To RFQ 70 for the glue, said to be 'now'", async () => {
+  await test.step("Review opens in view mode on step 2: Available 30 for the glue, said to be 'now'; what stock lacks is to RFQ", async () => {
     await page.goto(`/admin/inventory/review/${mrId}`);
     await expect(currentStep(page)).toHaveAccessibleName("View Review");
     expect(await headButtons(page)).toEqual(["Edit"]);
     await expect(itemsRow(page, "Review glue")).toContainText(/30\s*now/);
-    await expect(itemsRow(page, "Review glue")).toContainText(/70\s*now/);
-    await expect(itemsRow(page, "Review tape")).toContainText(/50\s*now/);
     const plan = await ashaApi.get(`/inventory/material-requisition/${mrId}/rfq-plan`);
     expect(plan.items.map((p) => [p.itemName, p.availableStock, p.toRfq])).toEqual([["Review glue", 30, 70], ["Review tape", 0, 50], ["Review thread", 0, 10], ["Review foil", 0, 5]]);
   });
@@ -112,12 +113,11 @@ test("Per line: approve, approve less (reason), hold, reject (reason) → one de
     await expect(mrPage.getByRole("table", { name: "Rejected items" })).toContainText("foil is not on this job card");
   });
 
-  await test.step("Point in time: stock rises to 130 Kg; the decided glue still shows 30 / 70 'at review'", async () => {
+  await test.step("Point in time: stock rises to 130 Kg; the decided glue still shows 30 'at review'", async () => {
     await seed.seedStock({ itemName: "Review glue", quantity: 100, rate: 125, unit: "Kg", batchNumber: "RG2" });
     await page.reload();
     await expect(itemsRow(page, "Review glue")).toContainText(`at review · ${formatDateTime(decidedAt)}`);
     await expect(itemsRow(page, "Review glue")).toContainText(/30/);
-    await expect(itemsRow(page, "Review glue")).toContainText(/70/);
     await expect(itemsRow(page, "Review glue")).not.toContainText(/130/);
     // A hold is a decision too: the held thread keeps its figures from the review
     await expect(heldRow(page, "Review thread")).toContainText(`at review · ${formatDateTime(decidedAt)}`);

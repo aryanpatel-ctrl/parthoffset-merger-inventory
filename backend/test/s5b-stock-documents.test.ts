@@ -12,6 +12,7 @@ import { ItemsService } from '../src/modules/masters/items.service';
 import { GrnService } from '../src/modules/receiving/grn.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { StoragePolicyService } from '../src/modules/stock/storage-policy.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
 
@@ -155,6 +156,31 @@ describe('material issue slips', () => {
     const amended = await http().post(`${MI}/${id}/amend`).set(as('ravi'));
     expect(amended.body.data).toMatchObject({ status: 'draft' });
     expect(amended.body.data.lines[0].quantity).toBe(1500);
+  });
+
+  test('from the item\'s issue location first (its storage policy), elsewhere only for what it is short of; a line naming a place takes only from there; a draft says where', async () => {
+    // MI-2026-0001 took Cyan from Main Store though its policy said the floor and the floor had it: the older lot won
+    await opening('OLD', 2000, 9);
+    const side = await press();
+    await s.inT(async (ctx) => ledger().post(ctx, { lines: [{ movementType: 'opening', itemId: s.t.paper, storageLocationId: side.id, batch: 'NEW', quantity: 1000, rate: 10 }], reason: 'opening' }, { actor: await s.who('ravi') }), 'ravi');
+    await s.inT((ctx) => app.get(StoragePolicyService).save(ctx, { plantId: s.t.ahd, itemId: s.t.paper, issueLocationId: side.id }));
+    const mr = await approved();
+    const paper = mr.lines[0];
+    const where = (l: { plannedFrom?: { locationName: string; batch: string; quantity: number }[]; lots?: { locationName: string; batch: string; quantity: number }[] }, k: 'plannedFrom' | 'lots') => (l[k] ?? []).map((x) => [x.locationName, x.batch, x.quantity]);
+    const made = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity: 1200 }] });
+    expect([where(made.body.data.lines[0], 'plannedFrom'), made.body.data.lines[0].plannedShort]).toEqual([[['Press side', 'NEW', 1000], ['Main store', 'OLD', 200]], 0]);
+    const issued = await http().post(`${MI}/${made.body.data.id}/issue`).set(as('ravi'));
+    expect([where(issued.body.data.lines[0], 'lots'), issued.body.data.lines[0].plannedFrom]).toEqual([[['Press side', 'NEW', 1000], ['Main store', 'OLD', 200]], null]);
+    // The store picks the place: only from there (its lots in their order)
+    const fromStore = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity: 100, storageLocationId: s.t.store }] });
+    expect(where(fromStore.body.data.lines[0], 'plannedFrom')).toEqual([['Main store', 'OLD', 100]]);
+    expect(where((await http().post(`${MI}/${fromStore.body.data.id}/issue`).set(as('ravi'))).body.data.lines[0], 'lots')).toEqual([['Main store', 'OLD', 100]]);
+    // A place with too little is refused at that place, never filled from elsewhere
+    const short = await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity: 50, storageLocationId: side.id }] });
+    expect(short.body.data.lines[0].plannedShort).toBe(50);
+    expect((await http().post(`${MI}/${short.body.data.id}/issue`).set(as('ravi'))).body.message).toBe('Not enough stock of Art Card - 300 GSM - ITC at Press side: 0 Sheets available to issue (50 asked)');
+    expect((await http().post(MI).set(as('ravi')).send({ mrId: mr.id, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId: paper.id, quantity: 5, storageLocationId: s.t.qc }] })).body.message).toBe('"Art Card - 300 GSM - ITC": QC area is not a place stock is issued from (a store or the production floor)');
+    expect(await lots()).toEqual([['Main store', 'OLD', 'unrestricted', 1700, 15300]]);
   });
 
   test('everything issued: the MR is fulfilled; damaged goods back to quarantine (blocked) make it approved again; not enough stock is refused', async () => {

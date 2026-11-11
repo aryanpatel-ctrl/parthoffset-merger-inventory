@@ -9,9 +9,12 @@
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, test, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { AccessService } from '../src/core/authz/access.service';
+import { DocumentService } from '../src/core/documents/documents.service';
 import { MrInput, MrService } from '../src/modules/stock/mr.service';
+import { ProcurementHooks } from '../src/modules/stock/procurement-hooks';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ITEM_TYPES, PURCHASED_ITEM_TYPES } from '../src/modules/masters/domain/item-types';
@@ -71,6 +74,66 @@ const sameAsMrFigures = async (list: Record<string, unknown>[]) => {
     expect([r.mrNumber, r.lineNo, r.toBuy, r.inRfq, r.onOrder]).toEqual([r.mrNumber, r.lineNo, f?.toRfq, f?.inRfq, f?.onOrder]);
   }
 };
+
+/** An approved job MR for this much ink, sent for RFQ; its job in the given status */
+const jobInk = async (quantity: number, requiredBy: string, jobStatus?: string) => {
+  const jobDocId = await s.inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd }); return id; });
+  const mr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'job', plantId: s.t.ahd, jobDocId, requiredBy, lines: [{ itemId: s.t.ink, quantity }] }), 'ravi');
+  await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+  await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))), 'meena');
+  await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), mr.id), 'meena');
+  if (jobStatus) await owner.query(`update documents set status = $1 where id = $2`, [jobStatus, jobDocId]);
+  return s.inT((ctx) => mrs().get(ctx, mr.id));
+};
+
+describe('the list and the MR are one calculation', () => {
+  test('what an advance purchase already brings is not asked to be bought again: part covered, only the rest; fully covered, the line is gone from the list and the counts', async () => {
+    const stockBuy = await advance({ lines: [{ itemId: s.t.ink, quantity: 3 }] });
+    await s.inT(async (ctx) => app.get(RfqService).create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: stockBuy.lines[0].id }], suppliers: [s.t.local] }, await s.who('nita')), 'nita');
+    const job = await jobInk(5, inDays(10));
+    const now = await rows(W);
+    expect(now.map((r) => [r.mrNumber, r.toBuy])).toEqual([[job.number, 2]]);
+    await sameAsMrFigures(now);
+
+    const more = await advance({ lines: [{ itemId: s.t.ink, quantity: 2 }] });
+    await s.inT(async (ctx) => app.get(RfqService).create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: more.lines[0].id }], suppliers: [s.t.local] }, await s.who('nita')), 'nita');
+    expect(await rows(W)).toEqual([]);
+    expect(await get(`${W}/counts`)).toMatchObject({ lines: 0, mrs: 0, items: 0 });
+  });
+
+  test('stock stays with the job on the floor: the waiting job with the earlier date is the one short', async () => {
+    const floor = await jobInk(5, inDays(30), 'released');
+    const waiting = await jobInk(5, inDays(5));
+    await opening(s.t.ink, 5);
+    const now = await rows(W);
+    expect(now.map((r) => [r.mrNumber, r.toBuy, r.reserved])).toEqual([[waiting.number, 5, 0]]);
+    expect(now.some((r) => r.mrNumber === floor.number)).toBe(false);
+    await sameAsMrFigures(now);
+  });
+
+  test('goods bought and received for a job stay with that job: the other job in the queue is the one short', async () => {
+    const first = await jobInk(5, inDays(5));
+    const bought = await jobInk(5, inDays(30));
+    await opening(s.t.ink, 5);
+    const spy = vi.spyOn(app.get(ProcurementHooks), 'received').mockImplementation(async (_ctx, ids) => new Map(ids.filter((id) => id === bought.lines[0].id).map((id) => [id, 5])));
+    try {
+      const now = await rows(W);
+      expect(now.map((r) => [r.mrNumber, r.toBuy])).toEqual([[first.number, 5]]);
+      await sameAsMrFigures(now);
+    } finally { spy.mockRestore(); }
+  });
+
+  test('a page holds only lines with something to buy, and the total counts only those', async () => {
+    await jobInk(5, inDays(1));
+    await jobInk(5, inDays(2));
+    const covered = await advance({ lines: [{ itemId: s.t.ink, quantity: 50 }] });
+    await s.inT(async (ctx) => app.get(RfqService).create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: covered.lines[0].id }], suppliers: [s.t.local] }, await s.who('nita')), 'nita');
+    const buy = await advance({ urgency: 'critical', lines: [{ itemId: s.t.paper, quantity: 100 }] });
+    const page = await get(`${W}?limit=1`);
+    expect(page.data.map((r: { mrNumber: string }) => r.mrNumber)).toEqual([buy.number]);
+    expect(page.pagination).toMatchObject({ total: 1, totalPages: 1, hasNextPage: false });
+  });
+});
 
 describe('what is waiting to be bought', () => {
   test('approved lines sent for RFQ with something left to buy, as the MR\'s own figures (job lines net of their stock, advance lines in full), most urgent first; gone once asked or ordered', async () => {

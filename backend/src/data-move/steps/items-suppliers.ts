@@ -1,4 +1,4 @@
-import { itemReorderRules, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
+import { materialPlanningPolicies, itemUoms, items, masterCodeCounters, settings, suppliers } from '../../db/schema';
 import { normaliseGstin, normalisePan, panOf, stateCodeOf } from '../../core/tax/gstin';
 import { defaultPurchaseUoms, defaultStockSection, paperName } from '../../modules/masters/domain/item-types';
 import type { OperationKind } from '../../modules/masters/domain/operations';
@@ -297,10 +297,10 @@ export const reorderLevelsStep: Step = {
       const id = m.id('itemreorderrules', r._id);
       const createdBy = m.user(r.createdBy, `${at} (created by)`);
       rows.push({
-        id, tenantId: m.tenantId, companyId: m.companyId, itemId: it.id, reorderLevel: String(level), reorderQty: String(qty), leadTimeDays: leadDays(r.leadTimeDays),
+        id, tenantId: m.tenantId, companyId: m.companyId, itemId: it.id, reorderPoint: String(level), reorderQty: String(qty), leadTimeDays: leadDays(r.leadTimeDays),
         status: active ? 'active' : 'deleted', createdBy, updatedBy: m.user(r.updatedBy, `${at} (updated by)`), createdAt: r.createdAt ?? m.cfg.goLive, updatedAt: r.updatedAt ?? r.createdAt ?? m.cfg.goLive,
       });
-      b.map('itemreorderrules', r._id, 'item_reorder_rules', id);
+      b.map('itemreorderrules', r._id, 'material_planning_policies', id);
       b.movedRecord('ITEM_REORDER', id, { collection: 'itemreorderrules', id: String(r._id) }, createdBy, r.createdAt ?? null);
     }
     let fromMinimum = 0;
@@ -313,7 +313,7 @@ export const reorderLevelsStep: Step = {
         const qty = optNum(d[qtyField]);
         const id = m.id('itemminimum', d._id);
         rows.push({
-          id, tenantId: m.tenantId, companyId: m.companyId, itemId: it.id, reorderLevel: String(min), reorderQty: String(qty !== null && qty > 0 ? qty : min), leadTimeDays: 7,
+          id, tenantId: m.tenantId, companyId: m.companyId, itemId: it.id, reorderPoint: String(min), reorderQty: String(qty !== null && qty > 0 ? qty : min), leadTimeDays: 7,
           status: 'active', createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive,
         });
         activeFor.add(it.id);
@@ -321,7 +321,7 @@ export const reorderLevelsStep: Step = {
         b.movedRecord('ITEM_REORDER', id, { collection, id: String(d._id) }, null, null);
       }
     }
-    b.rows(itemReorderRules, rows);
+    b.rows(materialPlanningPolicies, rows);
     b.note(`${rows.length - fromMinimum} reorder levels moved; ${fromMinimum} made from an item's minimum stock level (no level set for it)`);
     return b.build();
   },

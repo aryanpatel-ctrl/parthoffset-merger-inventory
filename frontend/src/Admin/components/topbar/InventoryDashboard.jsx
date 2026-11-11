@@ -119,8 +119,8 @@ export default function InventoryDashboard() {
   const { hasPermission } = usePermission();
   // Review is the approvers' page (route permission materialRequisition_approve)
   const mrApprovalsUrl = hasPermission("materialRequisition_approve") ? REVIEW_URL : "/admin/inventory/material-requisition";
-  // Stock › Buying List needs the stock read right (routesRegistry): a dashboard-only user sees the count, no link
-  const openLowStock = hasPermission("inventoryStock_read") ? () => navigate("/admin/inventory/low-stock") : null;
+  // Low stock is the MR page's Low stock list (owner 2026-11-11), bought by an MR for stock; who may not read stock sees the count
+  const openLowStock = hasPermission("stock_read") ? () => navigate("/admin/inventory/material-requisition?view=low") : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [dashboardData, setDashboardData] = useState(null);
@@ -204,18 +204,18 @@ export default function InventoryDashboard() {
           />
           <KPICard
             icon={FiAlertTriangle}
-            label="Buying List"
+            label="Below Reorder Level"
             value={lowStockCount.total || 0}
             subLabel={`${lowStockCount.critical || 0} critical items`}
             color={lowStockCount.critical > 0 ? "red" : "orange"}
-            // Items whose projected stock is at or below their reorder level (Stock › Buying List)
+            // Items whose projected stock is at or below their reorder level: Material Planning proposes what to buy
             onClick={openLowStock}
           />
           <KPICard
             icon={FiClock}
             label="Pending Approvals"
             value={pendingApprovals.total || 0}
-            subLabel={`${pendingApprovals.materialRequisitions || 0} MRs, ${pendingApprovals.purchaseOrders || 0} POs`}
+            subLabel={`${pendingApprovals.materialRequisitions || 0} extra requests, ${pendingApprovals.purchaseRequisitions || 0} requisitions`}
             color="orange"
             onClick={() => navigate(mrApprovalsUrl)}
           />
@@ -355,10 +355,31 @@ export default function InventoryDashboard() {
                 >
                   <HStack>
                     <Icon as={FiClipboard} color="orange.500" boxSize={3} />
-                    <Text fontWeight="medium" fontSize="xs">Material Requisitions</Text>
+                    <Text fontWeight="medium" fontSize="xs">Material Requisitions (MR)</Text>
                   </HStack>
                   <Badge colorScheme="orange" fontSize="xs" px={2}>
                     {pendingApprovals.materialRequisitions || 0}
+                  </Badge>
+                </Flex>
+
+                {/* Purchase Requisitions (made on Material Planning) wait for their one approval on Inventory › Review */}
+                <Flex
+                  justify="space-between"
+                  align="center"
+                  p={2}
+                  bg="orange.50"
+                  borderRadius="md"
+                  cursor="pointer"
+                  onClick={() => navigate(mrApprovalsUrl)}
+                  _hover={{ bg: "orange.100" }}
+                  data-testid="pending-prqs"
+                >
+                  <HStack>
+                    <Icon as={FiClipboard} color="orange.500" boxSize={3} />
+                    <Text fontWeight="medium" fontSize="xs">Purchase Requisitions</Text>
+                  </HStack>
+                  <Badge colorScheme="orange" fontSize="xs" px={2}>
+                    {pendingApprovals.purchaseRequisitions || 0}
                   </Badge>
                 </Flex>
 
@@ -402,10 +423,10 @@ export default function InventoryDashboard() {
               </VStack>
             </Box>
 
-            {/* Buying List */}
+            {/* Below reorder level */}
             <Box bg={cardBg} borderRadius="md" p={3} boxShadow="sm">
               <SectionHeader
-                title="Buying List"
+                title="Below Reorder Level"
                 actionLabel={openLowStock ? "View All" : undefined}
                 onAction={openLowStock}
               />
@@ -461,10 +482,10 @@ export default function InventoryDashboard() {
                   leftIcon={<FiClipboard size={10} />}
                   colorScheme="blue"
                   variant="outline"
-                  onClick={() => navigate("/admin/inventory/material-requisition/create")}
+                  onClick={() => navigate("/admin/inventory/material-requisition/new")}
                   fontSize="xs"
                 >
-                  New MR
+                  Create MR
                 </Button>
                 <Button
                   size="xs"

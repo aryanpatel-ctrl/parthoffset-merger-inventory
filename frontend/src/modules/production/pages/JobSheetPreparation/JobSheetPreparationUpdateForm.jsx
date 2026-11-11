@@ -1,4 +1,5 @@
-import _ from "lodash";
+import _ from "../../../../utils/lodashLite";
+import { fetchCachedDropdown } from "../../../../hooks/useDropdownData";
 import { jobSheetService } from "../../../../api/services";
 import apiClient from "../../../../api/client";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
@@ -9,6 +10,8 @@ import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import InkCalculatorPanel from "./InkCalculatorPanel";
+import SheetChecks from "./SheetChecks";
+import PaperPicker from "./PaperPicker";
 import { API_BASE_URL, STORAGE_KEYS } from "../../../../config/constants";
 import {
   Box,
@@ -51,6 +54,7 @@ import ArtworkBatchDropdown from "../../../../Admin/components/ArtworkBatchDropd
 import { useUser } from "../../../../Admin/context/UserContext";
 import { normalizeId } from "../../../../utils/dataUtils";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
+import { ReasonDialog } from "../../../../shared/doc";
 
 // Paper type normalization/grouping (DB often contains variants for the same type)
 const ALLOWED_PAPER_TYPES = [
@@ -670,7 +674,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     const loadInksAndCoatings = async () => {
       try {
         const [inkResponse, laminationResponse, pestingResponse, coatingResponse] = await Promise.all([
-          apiClient.get("/ink-and-chemical?status=all&limit=50000"),
+          // Every ink (over 3,000) from the dropdown list cached for every form, not downloaded again on each open (C2)
+          fetchCachedDropdown("/ink-and-chemical", { status: "all" }).then((rows) => ({ status: true, data: rows })),
           apiClient.get("/lamination?status=all&limit=1000"),
           apiClient.get("/pesting?status=all&limit=1000"),
           apiClient.get("/coating?status=all&limit=1000"),
@@ -1751,8 +1756,8 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       newErrors.artWork = "At least one Artwork is required";
     }
 
-    if (!jobSheetPreparation.jobPaperSize) {
-      newErrors.jobPaperSize = "Job Paper Size is required";
+    if (!jobSheetPreparation.paperItemId) {
+      newErrors.jobPaperSize = "Choose the paper from the list";
     }
 
     if (
@@ -1880,6 +1885,12 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     );
   }, [id, jobSheetPreparation, initialJobSheetPreparation, artWorkDetails, initialArtWorkDetails]);
 
+  // A printed side with no imposed PDF read: the server refuses Complete (its inks would be asked at 1 Kg a colour)
+  // until a reason is given; the dialog asks it and the save goes again with it
+  const NO_PDF_REFUSAL = /can't be completed: the (front|back) has no PDF read/;
+  const noPdfReasonRef = useRef(null);
+  const [noPdfAsk, setNoPdfAsk] = useState(null);
+
   // useFormSubmit hook for create/update
   const { submit, isSubmitting } = useFormSubmit({
     createFn: jobSheetService.create,
@@ -1890,6 +1901,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     validate: () => validate(),
     transformData: (data) => ({
       ...data,
+      ...(noPdfReasonRef.current ? { withoutPdfReason: noPdfReasonRef.current } : {}),
       poDate: data.poDate || null,
       category: normalizeId(data.category) || null,
       paperType: normalizeId(data.paperType) || null,
@@ -1947,9 +1959,11 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     }),
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
+      const said = (res?.data ?? res)?.completionWarnings;
+      if (said?.length && isCompleteStatus(jobSheetPreparation?.jobSheetStatus)) showWarning("Completed with warnings", `${said.length} on record on this sheet. Open it to read them.`);
       navigate(-1);
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError("Error", msg)),
   });
 
   const handleSubmit = async () => {
@@ -2853,72 +2867,28 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
               )}
             </FormControl>
             <FormControl isRequired isInvalid={errors.jobPaperSize}>
-              <CustomFormLabel>Job Paper Size (inch)</CustomFormLabel>
-              <HStack align="center" w="100%" spacing={1}>
-                <CustomInput
-                  placeholder="L"
-                  value={jobPaperSizeDimensions.length}
-                  maxLength={20}
-                  isReadOnly={isReadOnly}
-                  isDisabled={isReadOnly || (jobSheetPreparation.artWork ? false : true)}
-                  onChange={(e) => {
-                    const newVal = e.target.value;
-                    // Allow only numbers and decimals, max 20 digits before decimal
-                    if (!/^\d*\.?\d*$/.test(newVal)) return;
-                    if (newVal.split(".")[0].length > 20) return;
-
-                    setJobPaperSizeDimensions((prev) => {
-                      const newDims = { ...prev, length: newVal };
-                      const sizeStr = `${newDims.length}x${newDims.width}`;
-                      if (sizeStr && errors.jobPaperSize) {
-                        setErrors((prevErr) => {
-                          const newErrs = { ...prevErr };
-                          delete newErrs.jobPaperSize;
-                          return newErrs;
-                        });
-                      }
-                      setJobSheetPreparation((s) => ({
-                        ...s,
-                        jobPaperSize: sizeStr,
-                      }));
-                      return newDims;
+              {/* The paper picked from the paper master, by its size (owner 2026-11-11): not a size typed in */}
+              <CustomFormLabel>Paper (Job Paper Size, inch)</CustomFormLabel>
+              <PaperPicker
+                quality={jobSheetPreparation.paperTypesLabels?.[0] || jobSheetPreparation.paperTypeLabel}
+                gsm={(artWorkDetails || []).map((r) => Number(r.gsm)).find((g) => g > 0)}
+                value={jobSheetPreparation.paperItemId}
+                code={jobSheetPreparation.paperCode}
+                isReadOnly={isReadOnly}
+                isDisabled={!jobSheetPreparation.artWork}
+                onPick={(paper) => {
+                  const size = `${paper.widthIn}x${paper.lengthIn}`;
+                  setJobPaperSizeDimensions({ length: String(paper.widthIn), width: String(paper.lengthIn) });
+                  setJobSheetPreparation((s) => ({ ...s, paperItemId: paper.id, paperCode: paper.code, jobPaperSize: size, quality: paper.quality, mill: paper.mill }));
+                  if (errors.jobPaperSize) {
+                    setErrors((prevErr) => {
+                      const newErrs = { ...prevErr };
+                      delete newErrs.jobPaperSize;
+                      return newErrs;
                     });
-                  }}
-                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                />
-                <Box color="#4C585B">x</Box>
-                <CustomInput
-                  placeholder="B"
-                  value={jobPaperSizeDimensions.width}
-                  maxLength={20}
-                  isReadOnly={isReadOnly}
-                  isDisabled={isReadOnly || (jobSheetPreparation.artWork ? false : true)}
-                  onChange={(e) => {
-                    const newVal = e.target.value;
-                    // Allow only numbers and decimals, max 20 digits before decimal
-                    if (!/^\d*\.?\d*$/.test(newVal)) return;
-                    if (newVal.split(".")[0].length > 20) return;
-
-                    setJobPaperSizeDimensions((prev) => {
-                      const newDims = { ...prev, width: newVal };
-                      const sizeStr = `${newDims.length}x${newDims.width}`;
-                      if (sizeStr && errors.jobPaperSize) {
-                        setErrors((prevErr) => {
-                          const newErrs = { ...prevErr };
-                          delete newErrs.jobPaperSize;
-                          return newErrs;
-                        });
-                      }
-                      setJobSheetPreparation((s) => ({
-                        ...s,
-                        jobPaperSize: sizeStr,
-                      }));
-                      return newDims;
-                    });
-                  }}
-                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                />
-              </HStack>
+                  }
+                }}
+              />
               {errors.jobPaperSize && (
                 <FormErrorMessage>{errors.jobPaperSize}</FormErrorMessage>
               )}
@@ -4089,6 +4059,16 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           </Box>
         )}
 
+        {artWorkDetails.length > 0 && (
+          <SheetChecks
+            id={id}
+            rows={artWorkDetails}
+            readOnly={isReadOnly || isCompleteStatus(initialJobSheetPreparation?.jobSheetStatus)}
+            watch={`${normalizeId(jobSheetPreparation.frontInkReading)}-${normalizeId(jobSheetPreparation.backInkReading)}`}
+            onChange={(index, key, value) => setArtWorkDetails((prev) => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)))}
+          />
+        )}
+
         <ButtonsLayout>
           {!isReadOnly ? (
             <>
@@ -4121,6 +4101,26 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           )}
         </ButtonsLayout>
       </FormLayout>
+      <ReasonDialog
+        isOpen={!!noPdfAsk}
+        title="Complete without the PDF?"
+        prompt={noPdfAsk}
+        placeholder="e.g. The client sends the back PDF with the next proof"
+        confirmLabel="Complete with the reason"
+        closeLabel="Back"
+        colorScheme="orange"
+        onClose={() => setNoPdfAsk(null)}
+        onConfirm={async (reason) => {
+          noPdfReasonRef.current = reason;
+          try {
+            const res = await submit(jobSheetPreparation);
+            if (!res?.success) throw new Error(res?.message || "The Job Sheet was not completed");
+            setNoPdfAsk(null);
+          } finally {
+            noPdfReasonRef.current = null;
+          }
+        }}
+      />
     </>
   );
 }

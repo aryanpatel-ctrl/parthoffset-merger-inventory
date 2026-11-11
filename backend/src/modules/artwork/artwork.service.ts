@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { clearFingerprint, fingerprintApproved } from './artwork-fingerprint.service';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, STATUS_ALIASES, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
+import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
@@ -20,12 +22,14 @@ import { ClientsService } from '../masters/clients.service';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
-import { checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, nextVersion, recipientsOf, TokenKind } from './domain/artwork-rules';
+import { checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, MAX_REMINDERS, missingChecks, nextVersion, PREPRESS_CHECKS, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
+import type { PrepressChecks } from '../../db/schema/artwork';
 import { emailOf } from '../../common/fields';
 import { linkPathOf, newSecret } from './domain/tokens';
 
 export const AW = 'AW';
 export const ARTWORK_LINK_DAYS = 'artwork.link_valid_days';
+export const ARTWORK_PREPRESS_REQUIRED = 'artwork.prepress_required';
 /** Business events a mailer sends from (the raw links are only in these and in the sender's answer) */
 export const AW_SEND_LINK = 'AW.send_link';
 export const AW_REMINDER = 'AW.reminder';
@@ -55,7 +59,7 @@ const label = (s: string) => s.replace(/_/g, ' ');
 export interface SentLink { email: string; kind: TokenKind; linkPath: string; expiresAt: string }
 
 /** The ArtWork list's filters (the current app's ArtWork report's) */
-export type ArtworkListQuery = ListFilterQuery & { clientId?: string; productId?: string; sobId?: string; orderId?: string; plantId?: string };
+export type ArtworkListQuery = ListFilterQuery & { clientId?: string; productId?: string; sobId?: string; orderId?: string; plantId?: string; categoryId?: string; paperTypeId?: string };
 /** The ArtWork report's words for the statuses */
 const ARTWORK_STATUS_ALIASES = { ...STATUS_ALIASES, need_correction: 'correction_required' };
 /** The ArtWork list's tabs for its counts: its statuses (the ArtWork report's pending / approval_pending / approved / correction_required / rejected / deleted) */
@@ -69,6 +73,10 @@ export const ARTWORK_TABS = ['pending', 'approval_pending', 'approved', 'correct
  * ArtWork cancelled are steps of their own. The design number and the order's figures are the order's (read here,
  * never copied). No email is sent here: business events carry what a mailer needs.
  */
+/** The SOB's fields the approved design depends on: its size, the sides printed and their colours */
+const PRINTING_FIELDS = ['sizeInMm', 'processSide', 'front', 'back'] as const;
+const PRINTING_WORDS: Record<string, string> = { sizeInMm: 'size', processSide: 'sides printed', front: 'front printing', back: 'back printing' };
+
 @Injectable()
 export class ArtworkService {
   constructor(
@@ -197,6 +205,7 @@ export class ArtworkService {
     this.allowed(st, 'send');
     const { row, doc, entries, latest } = st;
     if (!row.nvz.length) throw new DomainError(`${doc.label} needs its NVZ before the design goes out`, 422);
+    await this.assertChecked(ctx, row, doc.label);
     const design = checkDesign(input);
     if (!design.driveLinks.length && !design.pages.length) throw new DomainError('Give the design: its Google Drive links or page images', 422);
     if (input.attachmentRequired !== undefined && typeof input.attachmentRequired !== 'boolean') throw new DomainError('attachmentRequired is true or false', 422);
@@ -211,14 +220,14 @@ export class ArtworkService {
     const versionNumber = nextVersion(latest);
     const entryNo = entries.length + 1;
     const [entry] = await ctx.tx.insert(artworkVersions).values({
-      tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'sent', ...design, attachmentRequired: input.attachmentRequired ?? false, designerId, createdBy: ctx.userId,
+      tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'sent', ...design, prepressChecks: row.prepressChecks, attachmentRequired: input.attachmentRequired ?? false, designerId, createdBy: ctx.userId,
     }).returning({ id: artworkVersions.id });
     const { value: days } = await this.settings.get<number>(ctx, ARTWORK_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
     const expiresAt = new Date(Date.now() + days * 864e5);
     const issued = recipients.map((r) => ({ ...r, secret: newSecret() }));
     await ctx.tx.insert(artworkTokens).values(issued.map((r) => ({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, kind: r.kind, email: r.email, tokenHash: r.secret.hash, expiresAt })));
     const after = { ...row, currentVersion: versionNumber, artworkEmail, viewerEmails, designerId };
-    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, artworkEmail, viewerEmails, designerId, updatedAt: new Date() }).where(eq(artworks.id, id));
+    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, artworkEmail, viewerEmails, designerId, prepressChecks: {}, updatedAt: new Date() }).where(eq(artworks.id, id));
     await this.audit.record(ctx, {
       docType: AW, docId: id, action: 'update',
       changes: [...diff(row, after, ['currentVersion', 'artworkEmail', 'viewerEmails', 'designerId']), { field: 'sent', from: null, to: { version: versionNumber, entryNo, recipients: recipients.map((r) => `${r.email} (${r.kind})`) } }],
@@ -286,22 +295,60 @@ export class ArtworkService {
     this.allowed(st, 'approve_internal');
     const { row, doc, entries, latest } = st;
     if (!row.nvz.length) throw new DomainError(`${doc.label} needs its NVZ before it is approved`, 422);
+    await this.assertChecked(ctx, row, doc.label);
     const design = checkDesign(input);
     if (!hasDesign(design)) throw new DomainError('Give the final design: its image, Google Drive links or page images', 422);
     const note = optionalText(input.note, 'Note', 500);
     const versionNumber = nextVersion(latest);
     const entryNo = entries.length + 1;
     const [entry] = await ctx.tx.insert(artworkVersions).values({
-      tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'internal', ...design, designerId: row.designerId, note, createdBy: ctx.userId,
+      tenantId: ctx.tenantId, artworkId: id, entryNo, versionNumber, kind: 'internal', ...design, prepressChecks: row.prepressChecks, designerId: row.designerId, note, createdBy: ctx.userId,
     }).returning({ id: artworkVersions.id });
     await ctx.tx.insert(artworkDecisions).values({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, decision: 'approved', notes: note, decidedBy: ctx.userId });
-    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, approvedAt: new Date(), updatedAt: new Date() }).where(eq(artworks.id, id));
+    await ctx.tx.update(artworks).set({ currentVersion: versionNumber, approvedAt: new Date(), prepressChecks: {}, updatedAt: new Date() }).where(eq(artworks.id, id));
     await this.audit.record(ctx, {
       docType: AW, docId: id, action: 'update',
       changes: [...diff(row, { ...row, currentVersion: versionNumber }, ['currentVersion']), { field: 'approvedInternally', from: null, to: { version: versionNumber, entryNo } }],
     });
     await this.docs.transition(ctx, { id, action: 'approve_internal', reason: note ?? undefined });
+    await fingerprintApproved(ctx, id, entry.id);
     return this.get(ctx, id);
+  }
+
+  /** With the setting on, a design goes out only with every prepress check done */
+  private async assertChecked(ctx: Ctx, row: { companyId: string; plantId: string; prepressChecks: PrepressChecks }, label: string) {
+    const { value } = await this.settings.get<boolean>(ctx, ARTWORK_PREPRESS_REQUIRED, { companyId: row.companyId, plantId: row.plantId });
+    const missing = missingChecks(row.prepressChecks);
+    if (value && missing.length) throw new DomainError(`${label} needs its prepress checks first: ${missing.join(', ')}`, 422);
+  }
+
+  /** The design being prepared: which checks are done, who and when. They start fresh with each new version */
+  async setChecks(ctx: Ctx, id: string, input: { checks?: Record<string, unknown> }) {
+    const { row, doc } = await this.locked(ctx, id);
+    if (!['pending', 'correction_required', 'rejected'].includes(doc.status)) throw new DomainError(`${doc.label} is ${label(doc.status)}: checks are for a design being prepared`, 409);
+    const given = input.checks ?? {};
+    const unknown = Object.keys(given).filter((k) => !(k in PREPRESS_CHECKS));
+    if (unknown.length) throw new DomainError(`Not a prepress check: ${unknown.join(', ')}`, 422);
+    const after: PrepressChecks = { ...row.prepressChecks };
+    for (const [k, on] of Object.entries(given)) {
+      if (on === true && !after[k]) after[k] = { by: ctx.userId ?? null, at: new Date().toISOString() };
+      if (on === false) delete after[k];
+    }
+    await ctx.tx.update(artworks).set({ prepressChecks: after, updatedAt: new Date() }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', changes: [{ field: 'prepressChecks', from: Object.keys(row.prepressChecks), to: Object.keys(after) }] });
+    return this.prepress(ctx, id);
+  }
+
+  /** The checks as a list, whether they are required, and the revision in use: the approved one, kept for the production plan */
+  async prepress(ctx: Ctx, id: string) {
+    const { row, doc, entries } = await this.state(ctx, id);
+    const { value: required } = await this.settings.get<boolean>(ctx, ARTWORK_PREPRESS_REQUIRED, { companyId: row.companyId, plantId: row.plantId });
+    const people = new Map((await ctx.tx.select({ id: users.id, name: users.name }).from(users)).map((u) => [u.id, u.name]));
+    const list = (done: PrepressChecks) => (Object.entries(PREPRESS_CHECKS)).map(([key, words]) => ({ key, label: words, done: !!done[key], by: done[key]?.by ? people.get(done[key].by as string) ?? null : null, at: done[key]?.at ?? null }));
+    return {
+      status: doc.status, required, revision: revisionOf(row.currentVersion), approvedRevision: doc.status === 'approved' ? revisionOf(row.currentVersion) : null, checks: list(row.prepressChecks),
+      revisions: entries.map((e) => ({ revision: revisionOf(e.versionNumber), entryNo: e.entryNo, kind: e.kind, at: e.createdAt, checks: list(e.prepressChecks).filter((c) => c.done).map((c) => c.label) })),
+    };
   }
 
   private async revoke(ctx: Ctx, where: SQL, reason: string) {
@@ -320,11 +367,30 @@ export class ArtworkService {
     return this.get(ctx, id);
   }
 
+  /**
+   * The SOB's printing changed after its design was approved (owner 2026-11-09, the ERP check: the client approved the
+   * design for that size and those colours): its approved ArtWork goes back for approval, saying why. One on an open Job
+   * Sheet stays approved: that sheet's Job Card follows the SOB change, and the sheet is reopened to take the design back
+   */
+  async afterSobChanged(ctx: Ctx, e: { sobId: string; sobNumber: string; fields: string[] }) {
+    const printing = e.fields.filter((f) => (PRINTING_FIELDS as readonly string[]).includes(f));
+    if (!printing.length) return;
+    const approved = (await this.docs.flow(ctx, e.sobId)).filter((f) => f.depth === 1 && f.docType === AW && f.status === 'approved');
+    for (const aw of approved) {
+      if ((await this.docs.openSuccessors(ctx, aw.id)).length) continue;
+      await this.locked(ctx, aw.id);
+      await this.docs.transition(ctx, { id: aw.id, action: 'spec_changed', reason: `${e.sobNumber} changed its ${printing.map((f) => PRINTING_WORDS[f]).join(', ')}: approve the design again` });
+      await ctx.tx.update(artworks).set({ approvedAt: null, updatedAt: new Date() }).where(eq(artworks.id, aw.id));
+      await clearFingerprint(ctx, aw.id);
+    }
+  }
+
   /** An approval taken back (the current app's revert / cancel approval of an approved one): waiting again, decisions kept */
   async revert(ctx: Ctx, id: string, reason: string) {
     await this.locked(ctx, id);
     await this.docs.transition(ctx, { id, action: 'revert', reason });
     await ctx.tx.update(artworks).set({ approvedAt: null, updatedAt: new Date() }).where(eq(artworks.id, id));
+    await clearFingerprint(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -406,11 +472,13 @@ export class ArtworkService {
     const rows = await ctx.tx.select({
       id: artworks.id, number: documents.number, status: documents.status, sobId: artworks.sobId, sobNumber: sql<string>`${sobNo}`, orderId: artworks.orderId, orderNumber: sql<string>`${orderNo}`,
       artworkNumber: ordersReceived.artworkNumber, clientArtworkNumber: artworks.clientArtworkNumber, clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity,
+      artworkKind: ordersReceived.artworkKind, sentAt: sql<string | null>`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${artworks.id} and v.kind = 'sent')`,
       currentVersion: artworks.currentVersion, approvedAt: artworks.approvedAt, createdAt: artworks.createdAt, createdOn: localDayOf(artworks.createdAt, artworks.companyId),
       categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, plantId: artworks.plantId,
     }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id)).innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId))
-      .where(where).orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+      .where(where).orderBy(...sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, version: artworks.currentVersion, sob: sobNo, status: documents.status, sentAt: sql`(select max(v.created_at) from artwork_versions v where v.artwork_id = ${artworks.id} and v.kind = 'sent')` },
+        [desc(documents.createdAt)])).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(artworks).innerJoin(documents, eq(documents.id, artworks.id))
       .innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
@@ -437,6 +505,8 @@ export class ArtworkService {
       oneOf(artworks.sobId, idsOf(query.sobId, 'SOB')),
       oneOf(artworks.orderId, idsOf(query.orderId, 'order')),
       oneOf(artworks.plantId, idsOf(query.plantId, 'plant')),
+      oneOf(ordersReceived.categoryId, idsOf(query.categoryId, 'category')),
+      oneOf(ordersReceived.paperTypeId, idsOf(query.paperTypeId, 'paper type')),
       onLocalDays(artworks.createdAt, artworks.companyId, dateRangeOf(query)),
       q ? or(ilike(documents.number, likeText(q)), sql`${sobNo} ilike ${likeText(q)}`, sql`${orderNo} ilike ${likeText(q)}`, ilike(ordersReceived.artworkNumber, likeText(q)),
         ilike(artworks.clientArtworkNumber, likeText(q)), ilike(clients.name, likeText(q)), ilike(products.name, likeText(q))) : undefined,

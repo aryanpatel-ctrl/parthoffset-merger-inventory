@@ -20,7 +20,7 @@ const AT_ONCE = 2;
 const TIMEOUT_MS = 120_000;
 const SQM_PER_SQUARE_PIXEL = (0.0254 / PLATE_DPI) ** 2;
 
-export interface PlateReading { sha256: string; sizeBytes: number; pageAreaSqm: number; plates: InkPlate[]; warnings: string[]; preview: Buffer | null }
+export interface PlateReading { sha256: string; sizeBytes: number; pageAreaSqm: number; pageWidthIn: number; pageLengthIn: number; plates: InkPlate[]; warnings: string[]; preview: Buffer | null }
 
 const name = (v: string) => PDFName.of(v);
 
@@ -159,7 +159,7 @@ export class InkReaderService {
       const warnings: string[] = [];
       if (rgb) warnings.push('This PDF is in RGB: its plates are a conversion, not the real ones. Export the job in CMYK with its Pantones as spot colours');
       if (plates.every((p) => p.coveragePct === 0)) warnings.push('This PDF prints nothing: every plate is empty');
-      return { sha256: createHash('sha256').update(pdf).digest('hex'), sizeBytes: pdf.length, pageAreaSqm: Math.round(pageAreaSqm * 1e5) / 1e5, plates, warnings, preview };
+      return { sha256: createHash('sha256').update(pdf).digest('hex'), sizeBytes: pdf.length, pageAreaSqm: Math.round(pageAreaSqm * 1e5) / 1e5, pageWidthIn: width / PLATE_DPI, pageLengthIn: height / PLATE_DPI, plates, warnings, preview };
     } finally {
       await rm(folder, { recursive: true, force: true });
     }

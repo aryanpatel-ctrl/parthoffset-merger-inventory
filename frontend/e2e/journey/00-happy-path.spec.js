@@ -21,7 +21,7 @@ const TO_BUY = SHEETS - OPENING;
 
 test.use({ actionTimeout: 15_000 });
 
-test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Quotation Review → PO → gate entry → GRN → QC → post → stock", async ({ seed, team, admin, control }) => {
+test("happy path: Job Card demand → Material Planning → requisition → Review → RFQ → 2 quotes → Compare → Quotation Review → PO → gate entry → GRN → QC → post → stock", async ({ seed, team, admin, control }) => {
   test.setTimeout(420_000);
   test.info().annotations.push(
     { type: "proves", description: "A Job Card's paper is bought end to end by six different people, each with only their own rights, and every screen's figures equal the database at every step." },
@@ -51,30 +51,32 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
   const ishaApi = await team.api("inspector");
   const mohanApi = await team.api("storeManager");
 
-  // ------------------------------------------------------------------ 1. MR from the Job Card
+  // ------------------------------------------------------------------ 1. The job's demand, and a requisition for what is short
   let mrId; let mrNo;
   const requester = await team.page("requester");
-  await test.step("Ravi (requester) opens New MR from the Job Card: the paper line comes from the Job Card, locked", async () => {
-    await requester.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
-    await expect(requester.getByText("Locked · from Job Card")).toBeVisible();
-    const row = requester.getByRole("tabpanel").getByRole("row").filter({ hasText: /Art Card/ }).first();
-    await expect(row.getByPlaceholder("Qty")).toHaveValue(String(SHEETS));
-    await requester.getByRole("button", { name: "Select Department" }).click();
-    await requester.getByRole("menuitem", { name: "Production" }).click();
-    await requester.getByRole("button", { name: "Save as Draft" }).click();
-    await expect(requester).toHaveURL(/\/inventory\/material-requisition\/[0-9a-f]{24}$/, { timeout: 15_000 });
-    mrId = requester.url().split("/").pop();
+  await test.step("The job's demand holds the 200 in stock; Material Planning proposes the 600 short; Ravi keeps the requisition as a draft", async () => {
+    const demand = rowsOf(await raviApi.get(`/inventory/material-requisition/by-job-card/${jc.id}`)).find((m) => /^JMD-/.test(m.requisitionNo));
+    expect(demand).toMatchObject({ mrStatus: "approved" });
+    expect(demand.items.map((l) => [l.itemName, l.quantity, l.unit])).toEqual([[PAPER, SHEETS, "Sheets"]]);
+    const planned = await raviApi.post("/inventory/material-planning/run", {});
+    const buy = planned.proposals.filter((x) => x.action === "buy" && x.status === "open");
+    expect(buy.map((x) => [x.itemName, x.quantity, x.shortage])).toEqual([[PAPER, TO_BUY, TO_BUY]]);
+    // The requesting department is chosen on Material Planning as the requisition is made
+    const production = rowsOf(await raviApi.get("/department")).find((d) => d.name === "Production");
+    const prq = await raviApi.post("/inventory/material-planning/requisitions", { proposalIds: buy.map((x) => x._id), submit: false, department: production._id });
+    mrId = prq._id;
+    mrNo = prq.number;
+    expect(mrNo).toMatch(/^PRQ-/);
+    await requester.goto(`/admin/inventory/material-requisition/${mrId}`);
     const mr = await raviApi.get(`/inventory/material-requisition/${mrId}`);
-    mrNo = mr.requisitionNo;
-    expect(mr).toMatchObject({ mrStatus: "draft", origin: "job_card" });
-    expect(String(mr.jobCard?._id || mr.jobCard)).toBe(jc.id);
-    expect(mr.items.map((l) => [l.itemName, l.quantity, l.unit])).toEqual([[PAPER, SHEETS, "Sheets"]]);
+    expect(mr).toMatchObject({ mrStatus: "draft", department: { name: "Production" } });
+    expect(mr.items.map((l) => [l.itemName, l.quantity, l.unit])).toEqual([[PAPER, TO_BUY, "Sheets"]]);
     expect(String(mr.requestedBy?._id || mr.requestedBy)).toBe(ravi.id);
     await expect(requester.getByRole("heading", { name: mrNo })).toBeVisible();
     await expect(pillOf(requester)).toHaveText("Draft");
     // View mode: only Edit
     expect(await headButtons(requester)).toEqual(["Edit"]);
-    await expect(requester.getByRole("row", { name: /Art Card/ }).first()).toContainText("800");
+    await expect(requester.getByRole("row", { name: /Art Card/ }).first()).toContainText(String(TO_BUY));
   });
 
   await test.step("Ravi submits it for approval (double click = one submit); the MR locks", async () => {
@@ -97,21 +99,20 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
   // ------------------------------------------------------------------ 2. Review
   const approver = await team.page("approver");
   let reviewedAt;
-  await test.step("Asha (approver) opens it in Inventory › Review: Available 200 and To RFQ 600 'now'; approves the line", async () => {
+  await test.step("Asha (approver) opens it in Inventory › Review: To RFQ 600 'now' (the 200 in stock are the job's, held by its demand); approves the line", async () => {
     await approver.goto(`/admin/inventory/review/${mrId}`);
     await expect(currentStep(approver)).toHaveAccessibleName("View Review");
     expect(await headButtons(approver)).toEqual(["Edit"]);
     const row = approver.locator("#mr-items").getByRole("row", { name: /Art Card/ });
     // Not decided yet: the figures are the stock now, said so
-    await expect(row).toContainText("800 Sheets");
-    await expect(row).toContainText(/200\s*now/);
+    await expect(row).toContainText("600 Sheets");
     await expect(row).toContainText(/600\s*now/);
     const plan = await ashaApi.get(`/inventory/material-requisition/${mrId}/rfq-plan`);
-    expect(plan.items[0]).toMatchObject({ availableStock: OPENING, toRfq: TO_BUY });
+    expect(plan.items[0]).toMatchObject({ toRfq: TO_BUY });
     await headBtn(approver, "Edit").click();
     await expect(headBtn(approver, "Submit decision")).toBeDisabled();
     await approver.getByRole("button", { name: `Approve ${PAPER}` }).click();
-    await expect(approver.getByRole("spinbutton", { name: `Approved quantity ${PAPER}` })).toHaveValue(String(SHEETS));
+    await expect(approver.getByRole("spinbutton", { name: `Approved quantity ${PAPER}` })).toHaveValue(String(TO_BUY));
     await headBtn(approver, "Submit decision").click();
     const dialog = approver.getByRole("alertdialog");
     await expect(dialog.getByTestId("decision-summary")).toHaveText("1 approved");
@@ -121,7 +122,7 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
     const mr = await ashaApi.get(`/inventory/material-requisition/${mrId}`);
     expect(mr.mrStatus).toBe("approved");
     expect(mr.items[0].review).toMatchObject({ decision: "approved" });
-    expect(mr.items[0].stockAtReview).toMatchObject({ available: OPENING, toRfq: TO_BUY });
+    expect(mr.items[0].stockAtReview).toMatchObject({ toRfq: TO_BUY });
     reviewedAt = mr.items[0].stockAtReview.at;
     // The decided figures say when they are from
     const approved = approver.locator("#mr-items").getByRole("row", { name: /Art Card/ });
@@ -499,11 +500,11 @@ test("happy path: Job Card MR → Review → RFQ → 2 quotes → Compare → Qu
     await expect(auditor.getByRole("heading", { name: mrNo })).toBeVisible();
   });
 
-  await test.step("Point in time: Review still shows 'Available 200 / To RFQ 600 at review' although 800 are in stock now", async () => {
+  await test.step("Point in time: Review still shows 'Available 0 / To RFQ 600 at review' (the 200 in stock are the job's demand's) although 800 are in stock now", async () => {
     await approver.goto(`/admin/inventory/review/${mrId}`);
     const row = approver.locator("#mr-items").getByRole("row", { name: /Art Card/ });
     await expect(row).toContainText(`at review · ${formatDateTime(reviewedAt)}`);
-    await expect(row).toContainText(/200/);
+    await expect(row).toContainText(/Sheets0at review/);
     await expect(row).toContainText(/600/);
     await expect(row).not.toContainText(/now/);
   });

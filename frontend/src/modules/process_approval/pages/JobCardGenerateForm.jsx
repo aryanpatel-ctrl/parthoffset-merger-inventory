@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useLocation } from "react-router-dom";
-import _ from "lodash";
+import _ from "../../../utils/lodashLite";
 import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useFormData } from "../../../hooks/useFormData";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { jobCardService, laminationService, inkAndChemicalService, materialRequisitionService } from "../../../api/services";
 import apiClient from "../../../api/client";
+import { fetchCachedDropdown } from "../../../hooks/useDropdownData";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import { Helmet } from "react-helmet";
 import {
@@ -78,6 +79,21 @@ import defaultLogo from "../../../assets/defualtLogo.png";
 import { toDisplayDate, toStateDate } from "../../../utils/dateUtils";
 import { normalizeId } from "../../../utils/dataUtils";
 import JobCardPrintView from "../components/JobCardPrintView";
+
+/**
+ * The printing sheet a cut gives (owner 2026-11-11: Sheet Size is the Paper Size divided as the cut's picture shows it):
+ * its columns divide the paper's first size (L), its rows the second (B). The L-shape gives pieces of two sizes: no one
+ * Sheet Size. Rounded to 2 decimals (23 ÷ 3 = 7.67).
+ */
+const CUT_GRID = { "1x1": [1, 1], "1/2": [2, 1], "1x3": [3, 1], "2x2": [2, 2], "3rows": [1, 3], "2x3": [3, 2], "2x4": [4, 2], lshape: null };
+const sheetOfCut = (paper, patternId) => {
+  const grid = CUT_GRID[patternId];
+  const l = Number(paper?.length);
+  const b = Number(paper?.width);
+  if (!grid || !(l > 0) || !(b > 0)) return null;
+  const round = (n) => String(Math.round(n * 100) / 100);
+  return { length: round(l / grid[0]), width: round(b / grid[1]) };
+};
 
 const PaperCutSelector = ({ value, patternId, onChange, isReadOnly, error }) => {
   const patterns = [
@@ -189,6 +205,7 @@ function JobCardGenerateHeaderSection({
   setJobSizeDimensions,
   toggleError,
   setToggleError,
+  pressField = null,
 }) {
 
   const resolvedPaperTypeDisplay = (() => {
@@ -527,7 +544,8 @@ function JobCardGenerateHeaderSection({
                 />
               </FormControl>
 
-              <Box display={{ base: "none", md: "block" }} />
+              {/* The press (owner 2026-11-11: chosen here, not on the floor page) */}
+              {pressField || <Box display={{ base: "none", md: "block" }} />}
 
               <FormControl isInvalid={errors.jobSheetQuantity}>
                 <CustomFormLabel noOfLines={undefined} whiteSpace="nowrap">Job Sheet Qty</CustomFormLabel>
@@ -690,7 +708,10 @@ function JobCardGenerateHeaderSection({
                 return;
               }
               setToggleError("");
-              setJobCard({ ...jobCard, paperCut: val, paperCutPattern: patternId });
+              // The Sheet Size follows the cut picked: the Paper Size divided as the cut's picture shows it
+              const sheet = sheetOfCut(sheetSizeDimensions, patternId);
+              setJobSizeDimensions(sheet || { length: "", width: "" });
+              setJobCard({ ...jobCard, paperCut: val, paperCutPattern: patternId, jobSize: sheet ? `${sheet.length}x${sheet.width}` : "" });
             }}
             isReadOnly={isReadOnly}
             error={errors.paperCut}
@@ -716,7 +737,6 @@ const CompactReadOnlyField = ({ value, minW, color, bg, border, textAlign, white
 export default function JobCardForm({ id: propId, isReadOnly = false, onClose, salesOrderId, jobCardId: propJobCardId, triggerPrint = false, onPrintComplete }) {
   const { permission, isSuperAdmin } = useUser();
   const { hasPermission } = usePermission();
-  const canRaiseMr = hasPermission("materialRequisition_create");
   const { id: paramId } = useParams();
 
   // Check if user has stock verification permission (uses jobcardgenerate_stock module)
@@ -727,6 +747,16 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   } = useFormState({ propId, isReadOnly });
   const location = useLocation();
   const { showSuccess, showError } = useCustomToast();
+  // The presses (printing machines) for the Press field, and its saving
+  const [presses, setPresses] = useState([]);
+  const [pressBusy, setPressBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fetchCachedDropdown("/machine", { status: 1 }).then((rows) => {
+      if (live) setPresses((rows || []).filter((m) => Array.isArray(m.operationKinds) && m.operationKinds.includes("printing")));
+    });
+    return () => { live = false; };
+  }, []);
   const printRef = useRef(null);
   const dateInputRef = useRef(null);
   const poDateInputRef = useRef(null);
@@ -850,10 +880,60 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   const [initialJobCard, setInitialJobCard] = useState(null);
   const [jobSizeDimensions, setJobSizeDimensions] = useState({ length: "", width: "" });
   const [sheetSizeDimensions, setSheetSizeDimensions] = useState({ length: "", width: "" });
+  // A Paper Size changed after a cut was picked: the Sheet Size follows it
+  useEffect(() => {
+    if (!jobCard.paperCutPattern) return;
+    const sheet = sheetOfCut(sheetSizeDimensions, jobCard.paperCutPattern);
+    setJobSizeDimensions(sheet || { length: "", width: "" });
+    setJobCard((prev) => ({ ...prev, jobSize: sheet ? `${sheet.length}x${sheet.width}` : "" }));
+  }, [sheetSizeDimensions.length, sheetSizeDimensions.width]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [isLaminationOpen, setIsLaminationOpen] = useState(false);
   const [isInkAndChemicalOpen, setIsInkAndChemicalOpen] = useState(false);
   const isDirty = initialJobCard ? !_.isEqual(jobCard, initialJobCard) : false;
+
+  // The card's press, as the job's floor summary has it (the form's own read leaves it out)
+  const [press, setPress] = useState({ id: "", name: "", status: "" });
+  useEffect(() => {
+    if (!id) return undefined;
+    let live = true;
+    apiClient.get(`/job-floor/${id}`)
+      .then((res) => { const j = res?.data ?? {}; if (live) setPress({ id: j.pressId || "", name: j.press || "", status: j.status || "" }); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [id]);
+  const choosePress = async (machineId) => {
+    const chosen = presses.find((m) => String(m._id) === String(machineId));
+    setPressBusy(true);
+    try {
+      await apiClient.post(`/job-card-generate/${id}/press`, { machineId });
+      setPress((p) => ({ ...p, id: machineId, name: chosen?.machineName || "" }));
+      showSuccess("Saved", `Press: ${chosen?.machineName || "chosen"}. The job's steps are planned on it`);
+    } catch (err) {
+      showError("Press not saved", err?.data?.message || err?.response?.data?.message || err?.message || "Could not set the press");
+    } finally {
+      setPressBusy(false);
+    }
+  };
+  const sheetRange = (m) => (m.maximumSheetSizeLength && m.maximumSheetSizeWidth ? ` (up to ${m.maximumSheetSizeWidth} × ${m.maximumSheetSizeLength} in)` : "");
+  // Chosen while the job is open; saved at once (the server checks the job is open and the machine prints)
+  const pressField = id ? (
+    <FormControl data-testid="job-card-press">
+      <CustomFormLabel noOfLines={undefined} whiteSpace="nowrap">Press</CustomFormLabel>
+      <Select
+        size="xs"
+        aria-label="Press"
+        placeholder={press.id ? undefined : "Choose the press"}
+        value={press.id}
+        isDisabled={isReadOnly || pressBusy || (press.status && press.status !== "open")}
+        onChange={(e) => e.target.value && choosePress(e.target.value)}
+        style={{ height: "1.85rem", fontSize: "0.85rem", maxWidth: "260px" }}
+      >
+        {[...presses, ...(press.id && !presses.some((m) => String(m._id) === String(press.id)) ? [{ _id: press.id, machineName: press.name }] : [])]
+          .map((m) => <option key={m._id} value={m._id}>{`${m.machineName}${sheetRange(m)}`}</option>)}
+      </Select>
+    </FormControl>
+  ) : null;
 
   const updateProductField = (productIndex, side, field, value) => {
     setJobCard((prev) => {
@@ -1714,6 +1794,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   //   }
   // }, [salesOrderId]);
 
+  // The card is read before the form is shown: a change made earlier would be overwritten when it arrives
+  const [cardRead, setCardRead] = useState(!id);
   useEffect(() => {
     const fetchJobCardDetails = async () => {
       if (!id) return;
@@ -2380,7 +2462,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             totalSheet: jobCardData.totalSheet ?? jobSheetData.totalSheet ?? jobSheetData.jobSheetQuantity ?? "",
             jobSheetQuantity: jobCardData.jobSheetQuantity ?? jobSheetData.jobSheetQuantity ?? "",
             sheetSize: jobCardData.sheetSize || jobSheetData.jobPaperSize || "",
-            jobSize: jobCardData.jobSize || jobSheetData.jobPaperSize || "",
+            // The Job Sheet's paper size is the Sheet Size only for a paper not cut (1/1); a cut one keeps its own job size
+            jobSize: jobCardData.jobSize || (Number(jobCardData.paperCut ?? 1) === 1 ? jobSheetData.jobPaperSize : "") || "",
             categoryName: resolvedCategoryName,
             poDate: jobCardData.poDate || sobMap[uniqueSobNos[0]]?.orderReceivedDate || prev.poDate || "",
           });
@@ -2396,7 +2479,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             length: parts[0] || "",
             width: parts[1] || "",
           });
-        } else if (jobSheetData.jobPaperSize) {
+        } else if (jobSheetData.jobPaperSize && Number(jobCardData.paperCut ?? 1) === 1) {
           const parts = jobSheetData.jobPaperSize.toLowerCase().split("x");
           setJobSizeDimensions({
             length: parts[0] || "",
@@ -2419,6 +2502,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
         }
       } catch (err) {
         console.error("Error loading JobCard:", err);
+      } finally {
+        setCardRead(true);
       }
     };
 
@@ -2892,45 +2977,8 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
     }
   };
 
-  // Handler for creating Material Requisition from Job Card and navigating to edit
-  const handleCreateSimpleMR = async () => {
-    if (!id) {
-      showError("Error", "Please save the Job Card first before creating Material Requisition");
-      return;
-    }
-
-    if (jobCard.mrCreated) {
-      showError("Error", "Material Requisition has already been created for this Job Card");
-      return;
-    }
-
-    try {
-      const response = await materialRequisitionService.createSimpleFromJobCard(id, {
-        urgencyLevel: "normal",
-        remarks: `Auto-generated from Job Card`,
-      });
-
-      if (response.status || response.data) {
-        const mrData = response.data?.data || response.data;
-        showSuccess("Success", `Material Requisition ${mrData?.requisitionNo || ""} created successfully`);
-
-        // Update local state to reflect MR created
-        setJobCard(prev => ({
-          ...prev,
-          mrCreated: true,
-          materialRequisitionId: mrData?._id || null,
-        }));
-
-        // Open the newly created MR in edit mode
-        navigate(`/admin/inventory/material-requisition/edit/${mrData?._id}`);
-      } else {
-        showError("Error", "Failed to create Material Requisition");
-      }
-    } catch (err) {
-      console.error("Error creating MR from Job Card:", err);
-      showError("Error", err.response?.data?.message || err.message || "Failed to create Material Requisition");
-    }
-  };
+  // No "Create Requisition" here any more: the system makes each Job Card's MR itself (its JMD, owner 2026-11-07)
+  if (!cardRead) return <Box p={4} fontSize="sm" color="fg.subtle">Reading the Job Card…</Box>;
 
   return (
     <>
@@ -3486,6 +3534,7 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
             setJobSizeDimensions={setJobSizeDimensions}
             toggleError={toggleError}
             setToggleError={setToggleError}
+            pressField={pressField}
           />
           <Divider borderColor="gray.700" my={6} />
 
@@ -4671,18 +4720,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                     </>
                   )}
 
-                {/* Create MR button - Shows when MR not yet created and job card saved */}
-                {canRaiseMr && !jobCard?.mrCreated && id && (
-                  <CustomButton
-                    designType={2}
-                    type="button"
-                    onClick={handleCreateSimpleMR}
-                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  >
-                    Create Requisition
-                  </CustomButton>
-                )}
-
                 <CustomButton
                   designType={3}
                   onClick={() => navigate(-1)}
@@ -4714,18 +4751,6 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
                       </CustomButton>
                     </>
                   )}
-
-                {/* Create MR button - Read Only View */}
-                {canRaiseMr && !jobCard?.mrCreated && id && (
-                  <CustomButton
-                    designType={2}
-                    type="button"
-                    onClick={handleCreateSimpleMR}
-                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  >
-                    Create Requisition
-                  </CustomButton>
-                )}
 
                 <CustomButton
                   designType={3}

@@ -1,4 +1,5 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Inject, Module, OnModuleInit } from '@nestjs/common';
+import { ENV, Env } from '../../config/env';
 import { jobCards, jobSheets } from '../../db/schema';
 import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { z } from 'zod';
@@ -20,7 +21,15 @@ import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
 import { MANUFACTURING_SETTINGS, ManufacturingSettingsService } from './manufacturing-settings.service';
 import { JobCardController, JobSheetController } from './production.controller';
+import { GJ, PJC } from './domain/gang-rules';
+import { GangJobService } from './gang-job.service';
+import { JobCalculationService } from './job-calculation.service';
+import { JobAvailabilityService } from './job-availability.service';
+import { JobDemandService } from './job-demand.service';
+import { JMD, JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from './domain/job-demand';
+import { JobPlanService } from './job-plan.service';
 import { INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
+import { MaterialRuleHooks } from '../masters/material-rule-hooks';
 
 /**
  * Production (SAP PP): Job Sheets (the plan that gangs artworks on one paper), Job Cards made from them, and the
@@ -30,11 +39,12 @@ import { INK_RATES, JC, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-ty
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkReaderService, InkCalculatorService],
-  exports: [JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkCalculatorService],
+  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkReaderService, InkCalculatorService],
+  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkCalculatorService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
+    @Inject(ENV) private readonly env: Env,
     private readonly types: DocumentTypeRegistry,
     private readonly settings: SettingsService,
     private readonly orderFlow: OrderFlowHooks,
@@ -42,6 +52,7 @@ export class ProductionModule implements OnModuleInit {
     private readonly sheets: JobSheetService,
     private readonly cards: JobCardService,
     private readonly usage: ItemUsageHooks,
+    private readonly ruleHooks: MaterialRuleHooks,
   ) {}
 
   onModuleInit(): void {
@@ -76,10 +87,30 @@ export class ProductionModule implements OnModuleInit {
         closed: ['cancelled'],
         actions: {
           complete: { from: ['pending'], to: 'complete', label: 'complete' },
-          reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresNoOpenSuccessors: true },
+          reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresReason: true, requiresNoOpenSuccessors: true },
           cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
+    });
+    // Gang Jobs: draft → pending approval → approved, or back to draft (rejected, taken back); cancelled while no Job Card
+    // made from one is open. No approval rule: approved as it is sent. An approval rule of type GJ names who approves
+    this.types.register({
+      type: GJ,
+      label: 'Gang Job',
+      readRights: ['jobSheetPreparation_read'],
+      numberPattern: 'GJ-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'draft',
+        closed: ['cancelled'],
+        actions: {
+          submit: { from: ['draft'], to: 'pending_approval', label: 'send for approval' },
+          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
+          reject: { from: ['pending_approval'], to: 'draft', label: 'reject', requiresReason: true },
+          recall: { from: ['pending_approval'], to: 'draft', label: 'take back' },
+          cancel: { from: ['draft', 'pending_approval', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+        },
+      }),
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [] },
     });
     // Job Cards, one flow for all (owner 2026-11-05): open → released (its ready check; unreleased back while nothing is
     // issued or entered) → in production (the first entry) → produced (the last operation's final entry; back to in
@@ -106,8 +137,60 @@ export class ProductionModule implements OnModuleInit {
         },
       }),
     });
+    // A Job Card's MR is reviewed before stock is held for it (owner 2026-11-11); its default from the environment
+    this.settings.define({ key: JOB_DEMAND_REVIEW, label: 'A Job Card\'s MR waits for its review before stock is held for it', schema: z.boolean(), default: this.env.JOB_DEMAND_REVIEW === 'true', scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: JOB_DEMAND_BUTTON, label: 'A Job Card\'s MR is made by its Create MR button (off: made with the Job Card)', schema: z.boolean(), default: this.env.JOB_DEMAND_BUTTON === 'true', scopes: ['tenant', 'company', 'plant'] });
+    // Job Material Demand: one per Job Card, moving with it, its lines held and issued as approved MR lines. Complete or
+    // incomplete is its own field: nothing stops the document being made, and Release reads it. Made waiting for its
+    // review (pending_approval, the MRs' own word): approved, its stock is held; sent back, the Job Card is corrected and
+    // it waits again; an approved one that asks more waits again for the extra (its approved part stays held). With the
+    // review off it is approved as it is made, as before
+    this.types.register({
+      type: JMD,
+      label: 'Job Material Demand',
+      readRights: ['jobcardgenerate_read', 'materialRequisition_read'],
+      numberPattern: 'JMD-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        // Made with its Job Card as a draft; its MR made by the Job Card's Create MR button waits for its review (owner
+        // 2026-11-11). in_planning: one sent to the Material Planning of that day, made from there now as a draft is
+        initial: 'draft',
+        closed: ['cancelled', 'closed', 'fulfilled'],
+        actions: {
+          request: { from: ['draft', 'in_planning'], to: 'pending_approval', label: 'create its MR' },
+          approve: { from: ['pending_approval'], to: 'approved', label: 'approve' },
+          send_back: { from: ['pending_approval'], to: 'sent_back', label: 'send back', requiresReason: true },
+          resubmit: { from: ['sent_back'], to: 'pending_approval', label: 'send for review again' },
+          ask_more: { from: ['approved'], to: 'pending_approval', label: 'send for review of what it asks more' },
+          cancel: { from: ['draft', 'in_planning', 'approved', 'pending_approval', 'sent_back'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          close: { from: ['approved'], to: 'closed', label: 'close', requiresReason: true },
+          reopen: { from: ['closed'], to: 'approved', label: 'reopen' },
+          fulfil: { from: ['approved'], to: 'fulfilled', label: 'fulfil' },
+          unfulfil: { from: ['fulfilled'], to: 'approved', label: 'take a return on' },
+          revoke: { from: ['cancelled'], to: 'pending_approval', label: 'revoke' },
+          // Back with its Job Card when it never had its MR: a draft again, to be sent to Material Planning
+          restore: { from: ['cancelled'], to: 'draft', label: 'bring back' },
+        },
+      }),
+    });
+    // A product's Job Card under a ganged card: it moves with that card, the shared print run, and has no steps of its own
+    this.types.register({
+      type: PJC,
+      label: 'Job Card',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'PJC-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'open',
+        closed: ['complete', 'cancelled'],
+        actions: {
+          complete: { from: ['open'], to: 'complete', label: 'complete' },
+          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
+        },
+      }),
+    });
     this.orderFlow.onQuantityChanged((ctx, change) => this.sheets.followQuantity(ctx, change));
     this.orderFlow.onSobChanged((ctx, e) => this.cards.followSob(ctx, e));
+    this.ruleHooks.onChanged((ctx) => this.cards.followRules(ctx));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
     this.mrHooks.onChanging(JC, (ctx, e) => this.cards.mrChanging(ctx, e));

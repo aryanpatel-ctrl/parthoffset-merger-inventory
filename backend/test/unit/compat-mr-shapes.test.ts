@@ -91,6 +91,11 @@ describe('the MR', () => {
     expect(oldMr(mrOf({ status: 'approved' }, [line({ decision: 'approved', issuedQty: 10 })]), {
       personOf, history: [], createdAt: null, updatedAt: null, createdBy: null, job: null, parent: null, itemTypes: new Map(),
     }).mrStatus).toBe('partially_fulfilled');
+    // A Job Material Demand: approved by the system as it is made, so the screens read it as approved from then
+    const extras = { personOf, history: [], createdAt: null, updatedAt: null, createdBy: null, job: null, parent: null, itemTypes: new Map() };
+    const jmd = oldMr(mrOf({ status: 'approved', systemDemand: true, number: 'JMD-261107-G' }, [line({ decision: 'approved' })]), extras);
+    expect([jmd.mrStatus, jmd.approvedAt, jmd.approvalComment]).toEqual(['approved', new Date('2026-10-31T05:00:00Z'), 'Made by the system with its Job Card']);
+    expect(oldMr(mrOf({ status: 'approved', systemDemand: false }, [line({ decision: 'approved' })]), extras).approvedAt).toBeNull();
   });
 
   test('the RFQ plan: need / toBuy / toRfq, a held line or one back in Review buys nothing, a line waiting for its Send for RFQ is not "to RFQ" yet', () => {
@@ -158,6 +163,9 @@ describe('the history and activity', () => {
 describe('words and lists', () => {
   test("the platform's refusals in the current app's words", () => {
     expect(oldMrMessage('Line 1: the quantity must be more than 0')).toBe('Quantity must be a positive number');
+    // Cancel refused while buying is open: the current app's words, for an MR and a Purchase Requisition alike
+    expect(oldMrMessage("Can't cancel PRQ-2026-0002: RFQ-2026-0001 (sent) is still open. Deal with it first.")).toBe('PRQ-2026-0002 is already being purchased. Cancel RFQ-2026-0001 first.');
+    expect(oldMrMessage("Can't close MR-2026-0003: RFQ-2026-0001 (sent), PO-2026-0004 (draft) are still open. Deal with them first.")).toBe('MR-2026-0003 is already being purchased. Cancel RFQ-2026-0001, PO-2026-0004 first.');
     expect(oldMrMessage('MR-2026-0001 is waiting for review: to change it, the approver rejects it'))
       .toBe('MR-2026-0001 is waiting for review, so it cannot be changed. To change it, the approver rejects it; then edit it and submit it again.');
     const own = 'MR-2026-0001 is your own: deciding it needs the right materialRequisition_approve_own';

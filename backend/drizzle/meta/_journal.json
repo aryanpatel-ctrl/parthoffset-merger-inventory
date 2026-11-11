@@ -666,6 +666,216 @@
       "when": 1793907000000,
       "tag": "0094_no_release_exception",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1793907060000,
+      "tag": "0095_material_planning_policies",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1793980842484,
+      "tag": "0096_supplier_material_terms",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1793988027853,
+      "tag": "0097_item_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1793990789852,
+      "tag": "0098_supplier_status_check",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1793992862988,
+      "tag": "0099_separation_lots_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1793995404301,
+      "tag": "0100_bom_material_rule_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1793997091086,
+      "tag": "0101_machine_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1794022718963,
+      "tag": "0102_customer_po_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1794023172269,
+      "tag": "0103_job_bom_selections",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1794024093306,
+      "tag": "0104_bom_lines_per_conditions",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1794025365532,
+      "tag": "0105_customer_pos",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1794026866664,
+      "tag": "0106_etc_to_365",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1794027134480,
+      "tag": "0107_sob_revisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1794028056055,
+      "tag": "0108_artwork_prepress",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1794029136738,
+      "tag": "0109_job_sheet_inputs",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1794029814219,
+      "tag": "0110_customer_po_line_paper",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1794030651575,
+      "tag": "0111_job_sheet_pack",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1794032043831,
+      "tag": "0112_gang_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1794033534632,
+      "tag": "0113_product_job_cards",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1794034996155,
+      "tag": "0114_material_calculation_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1794035699929,
+      "tag": "0115_job_material_demand",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1794071676050,
+      "tag": "0116_system_demand",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1794107693844,
+      "tag": "0117_planning",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1794111519940,
+      "tag": "0118_demand_stock_lines",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1794111795498,
+      "tag": "0119_demand_required_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1794116955290,
+      "tag": "0120_job_sheet_bom_reason",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1794203766623,
+      "tag": "0121_stock_period_closes",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1794290166623,
+      "tag": "0122_artwork_approved_fingerprint",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1794376566623,
+      "tag": "0123_client_credit_limit",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1794462966623,
+      "tag": "0124_remove_bom",
+      "breakpoints": true
     }
   ]
 }

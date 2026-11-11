@@ -83,3 +83,18 @@ export const queryClient = new QueryClient({
 });
 
 export default queryClient;
+
+/**
+ * After any change the screens make (a save, a Complete, a Release…), the order flow's lists, their counts and the home
+ * page are stale (owner 2026-11-09: going back to a list showed the old status until its cache ran out). Shown ones read
+ * again at once, the others when next shown. The keys are the lists' names (useListReport) and the pages' own.
+ */
+const CHANGED_BY_ACTIONS = new Set([
+  "orders", "sob", "artworks", "job-sheets", "gang-jobs", "customer-pos", "gang-sheets",
+  "dashboard-home", "home-release-signals", "job-floor", "job-floor-signals", "job-floor-finished",
+]);
+if (typeof window !== "undefined") {
+  window.addEventListener("api:changed", () => {
+    queryClient.invalidateQueries({ predicate: (q) => CHANGED_BY_ACTIONS.has(q.queryKey[0]) });
+  });
+}

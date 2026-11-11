@@ -19,6 +19,8 @@ import JobPrintSheet from "../components/JobPrintSheet";
 import JobReadyCheck from "../components/JobReadyCheck";
 import JobStepsTable from "../components/JobStepsTable";
 import { stageOf } from "../components/floorWords";
+import ProductJobCards from "../../process_approval/pages/ProductJobCards";
+import JobCalculation from "../../process_approval/pages/JobCalculation";
 
 const AFTER_RELEASE = ["released", "in_production", "produced", "complete"];
 const PLANNED = ["released", "in_production"];
@@ -248,6 +250,10 @@ export default function JobFloorDoc() {
         </>
       ),
     },
+    // A print run shared by several products (an approved Gang Job): each product's own Job Card
+    { key: "products", label: "Products", hidden: job.rows.length < 2, content: <Box px={{ base: 2, md: 4 }} py={3}><ProductJobCards cardId={id} /></Box> },
+    // The job's calculation, frozen with what it came from (its sheets, paper and ink counted once on a shared sheet)
+    { key: "calculation", label: "Calculation", content: <Box px={{ base: 2, md: 4 }} py={3}><JobCalculation cardId={id} /></Box> },
     { key: "release", label: "Release", content: <JobReadyCheck check={check} release={job.release} released={released} /> },
     {
       key: "steps", label: "Steps & Schedule", content: (

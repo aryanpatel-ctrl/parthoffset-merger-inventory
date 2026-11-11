@@ -504,14 +504,17 @@ test("a Job Card's Extra Sheet with No cut: saved, and the paper sheets follow",
   expect((after?.data ?? after)).toMatchObject({ wastage: 100, paperCut: 1, paperSheetQty: sheets + 100 });
 });
 
-test("whoever may raise an MR raises a Job Card's, from the list: not the Super Admin's alone", async ({ seed, pageAs }) => {
+// The system makes each Job Card's MR (its JMD, owner 2026-11-07): the old list's MR icon opens it, nobody raises one
+test("a Job Card's MR is the system's: the list's MR icon opens it, for whoever may read MRs", async ({ seed, pageAs }) => {
   const card = await seed.seedJobCard();
-  const user = await seed.createUser({ name: "MR Raiser", permissions: ["materialRequisition_create", "materialRequisition_read", "jobcardgenerate_read"] });
+  const user = await seed.createUser({ name: "MR Reader", permissions: ["materialRequisition_read", "jobcardgenerate_read"] });
   const page = await pageAs(user.token);
   await page.goto("/admin/job-card-generate?tab=open");
   const row = page.locator("tbody tr").filter({ hasText: card.jobCardNo }).first();
-  await row.getByRole("button", { name: "Create Material Requisition" }).click();
-  await expect(page).toHaveURL(/material-requisition/, { timeout: 30000 });
+  await expect(row.getByRole("button", { name: "Create MR" })).toHaveCount(0);
+  await row.getByRole("button", { name: "Open its MR" }).click();
+  await expect(page).toHaveURL(/material-requisition\/[0-9a-f]{24}/, { timeout: 30000 });
+  await expect(page.getByText(/JMD-/).first()).toBeVisible({ timeout: 30000 });
 });
 
 test("an open job on hold can't be released until it is resumed; Jobs on Floor shows the sheets from the store and the good sheets needed", async ({ page, seed }) => {

@@ -209,7 +209,7 @@ export class StockTransferService {
       lines: t.lines.map((l) => (t.purpose === 'scrap'
         ? { movementType: 'scrap', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, uom: l.stockUom }
         : { movementType: 'transfer', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, stockType: l.stockType, quantity: l.quantity, uom: l.stockUom, toStorageLocationId: t.toLocationId as string, toStockType: 'unrestricted' })),
-    }, actor ? { actor } : {});
+    }, { ...(actor ? { actor } : {}), fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'submit' });
     await ctx.tx.update(stockTransfers).set({ postedDocId: posted.id, postedBy: ctx.userId, postedAt: new Date(), updatedAt: new Date() }).where(eq(stockTransfers.id, id));
     return { transfer: await this.get(ctx, id), materialDocument: posted };
@@ -223,7 +223,7 @@ export class StockTransferService {
     if (actor) assertCan(actor, POST, { companyId: t.companyId, plantId: t.plantId }, `cancel ${t.number}`);
     if (t.status === 'cancelled') throw new DomainError(`${t.number} is already cancelled.`, 409);
     let reversalDocId: string | null = null;
-    if (t.status === 'submitted' && t.postedDocId) reversalDocId = (await this.ledger.reverse(ctx, t.postedDocId, `${t.number} cancelled: ${why}`, actor ? { actor } : {})).id;
+    if (t.status === 'submitted' && t.postedDocId) reversalDocId = (await this.ledger.reverse(ctx, t.postedDocId, `${t.number} cancelled: ${why}`, { ...(actor ? { actor } : {}), fromDocument: true })).id;
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     if (reversalDocId) await ctx.tx.update(stockTransfers).set({ reversalDocId, updatedAt: new Date() }).where(eq(stockTransfers.id, id));
     return this.get(ctx, id);

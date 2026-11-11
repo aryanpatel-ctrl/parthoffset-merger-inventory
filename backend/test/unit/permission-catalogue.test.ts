@@ -33,6 +33,12 @@ const { sites, stepPermissions, readRights } = scanPermissions();
  * here (and its rights are in the catalogue).
  */
 const DERIVED: Record<string, string[]> = {
+  // The home page's cards (dashboard-rules.ts HOME_CARDS): each card's own read rights, and the approver's for requisitions
+  'modules/dashboard/dashboard.service.ts: r': ['orderreceivedreport_read', 'salesOrderBooking_read', 'salesOrderBooking_approve', 'artWork_read', 'jobSheetPreparation_read', 'jobcardgenerate_read',
+    'materialRequisition_approve', 'materialRequisition_read', 'stock_read', 'stockAdjustment_read', 'grn_read', 'quotationReview_read', 'quotationReview_approve', 'purchaseOrder_read', 'rfq_read', 'dispatch_read'],
+  // The Planning Policy and Supplier Terms screens' item search and item terms, for whoever keeps either master
+  "compat/inventory/stock/compat-planning-policies.controller.ts: [STOCK_READ, 'supplier_read']": ['stock_read', 'supplier_read'],
+  "compat/inventory/po/compat-po-extras.controller.ts: ['purchaseOrder_read', 'supplier_read']": ['purchaseOrder_read', 'supplier_read'],
   // The job PDF's reader: either planning right
   'compat/orders/production/compat-production.controller.ts: [`${SHEET}_create`, `${SHEET}_update`]': ['jobSheetPreparation_create', 'jobSheetPreparation_update'],
   // A right of a production option kind: coating_create, lamination_read …
@@ -48,6 +54,8 @@ const DERIVED: Record<string, string[]> = {
   'modules/process-steps/process-steps.controller.ts: stepRight(k, \'read\')': stepRights,
   // An approval step's right (an approval rule names it), and its "_own" for your own document
   'core/workflow/workflow.service.ts: step.permission': stepPermissions,
+  // An approved SOB's change is made by its approval rule's approver (owner 2026-11-09): the rule's step rights
+  'modules/sales/sob.service.ts: s.permission': stepPermissions,
   'core/workflow/workflow.service.ts: `${step.permission}_own`': stepPermissions.map((p) => `${p}_own`),
   // The dashboard's figures: each needs its document's own read right (an order stage, a status figure, a process step kind)
   'modules/dashboard/dashboard.service.ts: p.right': PIPELINE.map((p) => p.right),

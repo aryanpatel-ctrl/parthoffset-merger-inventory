@@ -94,7 +94,7 @@ export class BatchQualityService {
         materialDocument = await this.ledger.post(ctx, {
           reason: `Batch ${rec.batch} of ${item.name} passed its retest on ${r.inspectedOn}${r.notes ? `: ${r.notes}` : ''}`,
           lines: lines.map((l) => l.line),
-        });
+        }, { fromDocument: true });
       }
     }
     if (r.result === 'fail') {
@@ -108,7 +108,7 @@ export class BatchQualityService {
         materialDocument = await this.ledger.post(ctx, {
           reason: `Batch ${rec.batch} of ${item.name} failed its retest on ${r.inspectedOn}: ${r.notes}`,
           lines: lots.rows.map((l) => ({ movementType: 'transfer', itemId: item.id, storageLocationId: l.storage_location_id, batch: l.batch, quantity: Number(l.quantity), toStockType: 'blocked' })),
-        });
+        }, { fromDocument: true });
       }
     }
     await ctx.tx.insert(batchInspections).values({

@@ -165,17 +165,20 @@ const reviewRow = (p) => p.locator("#mr-items").getByRole("row", { name: /Art Ca
 
 // ------------------------------------------------------------------ forward steps (the buttons people press)
 const fwd = {
-  /** Ravi: New MR from the Job Card → Save as Draft */
+  /**
+   * Ravi: the job's demand holds what stock there is; Material Planning proposes the rest, and he keeps the requisition as a
+   * draft (the new flow: a job's material is its demand, a purchase is a requisition)
+   */
   async mrDraft(w) {
+    const planned = await w.api.requester.post("/inventory/material-planning/run", {});
+    const buy = planned.proposals.filter((x) => x.action === "buy" && x.status === "open").map((x) => x._id);
+    const departments = await w.api.requester.get("/department");
+    const production = (Array.isArray(departments) ? departments : departments.data || departments.rows || []).find((d) => d.name === "Production");
+    const prq = await w.api.requester.post("/inventory/material-planning/requisitions", { proposalIds: buy, submit: false, department: production._id });
+    w.mrId = prq._id;
+    w.mrNo = prq.number;
     const p = await w.page("requester");
-    await p.goto(`/admin/inventory/material-requisition/new?jobCardId=${w.jc.id}`);
-    await expect(p.getByText("Locked · from Job Card")).toBeVisible();
-    await p.getByRole("button", { name: "Select Department" }).click();
-    await p.getByRole("menuitem", { name: "Production" }).click();
-    await p.getByRole("button", { name: "Save as Draft" }).click();
-    await expect(p).toHaveURL(/\/inventory\/material-requisition\/[0-9a-f]{24}$/, { timeout: 15_000 });
-    w.mrId = p.url().split("/").pop();
-    w.mrNo = (await w.api.requester.get(`/inventory/material-requisition/${w.mrId}`)).requisitionNo;
+    await p.goto(`/admin/inventory/material-requisition/${w.mrId}`);
     await expect(pillOf(p)).toHaveText("Draft");
   },
   /** Ravi: Edit → Submit for approval */
@@ -493,10 +496,10 @@ const back = {
     await p.goto(`/admin/inventory/vendor-rfq/${w.rfqId}`);
     await expect(pillOf(p)).toHaveText("Cancelled");
   },
-  /** Ravi: MR list → the draft's delete button → reason → Delete */
+  /** Ravi: the MR list's Purchase requisitions view → the draft's delete button → reason → Delete */
   async deleteMrDraft(w) {
     const p = await w.page("requester");
-    await p.goto("/admin/inventory/material-requisition");
+    await p.goto("/admin/inventory/material-requisition?kind=prq");
     const row = p.getByRole("row").filter({ hasText: w.mrNo });
     await expect(row).toHaveCount(1);
     // Row actions: View, pencil, delete (the shared table names only View)
@@ -868,7 +871,7 @@ test("zig-zag: every step with an undo is done, undone at once with the screen's
     return redone;
   };
 
-  await test.step("Z1 Ravi saves the Job Card MR as a draft, deletes it from the MR list, saves it again (the Job Card allows it again)", async () => {
+  await test.step("Z1 Ravi saves the requisition as a draft, deletes it from the requisitions list, makes it again (planning proposes it again)", async () => {
     await fwd.mrDraft(w);
     const first = { id: w.mrId, no: w.mrNo };
     await back.deleteMrDraft(w);
@@ -876,7 +879,7 @@ test("zig-zag: every step with an undo is done, undone at once with the screen's
     await fwd.mrDraft(w);
     expect(w.mrId).not.toBe(first.id);
     const mr = await w.api.requester.get(`/inventory/material-requisition/${w.mrId}`);
-    expect(mr.items.map((l) => [l.itemName, l.quantity, l.unit])).toEqual([[PAPER, SHEETS, "Sheets"]]);
+    expect(mr.items.map((l) => [l.itemName, l.quantity, l.unit])).toEqual([[PAPER, TO_BUY, "Sheets"]]);
   });
   await test.step("Z2 Ravi submits it; Asha rejects it at the first review (reason); Ravi resubmits it", async () => {
     await fwd.mrSubmit(w);

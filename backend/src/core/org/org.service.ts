@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
+import { statusOf } from '../../common/fields';
 import { Ctx } from '../../db/db.service';
-import { companies, plants, storageLocations } from '../../db/schema';
+import { companies, plants, stockBalances, storageLocations } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
+import { diff } from '../audit/diff';
 import { DomainError } from '../domain-error';
 import { LOCATION_KIND_LIST, LOCATION_KINDS } from './location-kinds';
 import { normaliseGstin, stateCodeOf } from '../tax/gstin';
@@ -82,6 +84,90 @@ export class OrgService {
     }).returning(), `This plant already has a storage location ${input.code}`);
     await this.audit.record(ctx, { docType: 'STORAGE_LOCATION', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: row.code }, { field: 'plantId', from: null, to: row.plantId }] });
     return row;
+  }
+
+  private async one<T extends { id: string }>(rows: Promise<T[]>, what: string): Promise<T> {
+    const [row] = await rows;
+    if (!row) throw new DomainError(`${what} not found`, 404);
+    return row;
+  }
+
+  /** What a company is called and where it is registered. Its code stays: documents and reports name it */
+  async updateCompany(ctx: Ctx, id: string, input: { name?: string; legalName?: string | null; gstin?: string | null; timeZone?: string }) {
+    const before = await this.one(ctx.tx.select().from(companies).where(eq(companies.id, id)).limit(1), 'Company');
+    const name = input.name === undefined ? before.name : input.name.trim();
+    if (!name) throw new DomainError('The company needs a name', 422);
+    const gstin = input.gstin === undefined ? before.gstin : (input.gstin?.trim() ? normaliseGstin(input.gstin) : null);
+    const timeZone = input.timeZone || before.timeZone;
+    try { new Intl.DateTimeFormat('en', { timeZone }); } catch { throw new DomainError(`Unknown time zone ${timeZone}`, 422); }
+    const after = { name, legalName: input.legalName === undefined ? before.legalName : (input.legalName?.trim() || null), gstin, stateCode: gstin ? stateCodeOf(gstin) : null, timeZone };
+    const changes = diff({ name: before.name, legalName: before.legalName, gstin: before.gstin, stateCode: before.stateCode, timeZone: before.timeZone }, after);
+    if (changes.length) {
+      await ctx.tx.update(companies).set(after).where(eq(companies.id, id));
+      await this.audit.record(ctx, { docType: 'COMPANY', docId: id, action: 'update', changes });
+    }
+    return { ...before, ...after };
+  }
+
+  /** A plant's name and address. Its code stays */
+  async updatePlant(ctx: Ctx, id: string, input: { name?: string; address?: string | null }) {
+    const before = await this.one(ctx.tx.select().from(plants).where(eq(plants.id, id)).limit(1), 'Plant');
+    const name = input.name === undefined ? before.name : input.name.trim();
+    if (!name) throw new DomainError('The plant needs a name', 422);
+    const after = { name, address: input.address === undefined ? before.address : (input.address?.trim() || null) };
+    const changes = diff({ name: before.name, address: before.address }, after);
+    if (changes.length) {
+      await ctx.tx.update(plants).set(after).where(eq(plants.id, id));
+      await this.audit.record(ctx, { docType: 'PLANT', docId: id, action: 'update', changes });
+    }
+    return { ...before, ...after };
+  }
+
+  /** A storage location's name. Its code and kind stay: stock and postings depend on them */
+  async updateStorageLocation(ctx: Ctx, id: string, input: { name?: string }) {
+    const before = await this.one(ctx.tx.select().from(storageLocations).where(eq(storageLocations.id, id)).limit(1), 'Storage location');
+    const name = input.name?.trim();
+    if (!name) throw new DomainError('The storage location needs a name', 422);
+    if (name !== before.name) {
+      await ctx.tx.update(storageLocations).set({ name }).where(eq(storageLocations.id, id));
+      await this.audit.record(ctx, { docType: 'STORAGE_LOCATION', docId: id, action: 'update', changes: [{ field: 'name', from: before.name, to: name }] });
+    }
+    return { ...before, name };
+  }
+
+  private async hasStock(ctx: Ctx, where: ReturnType<typeof eq>) {
+    const [held] = await ctx.tx.select({ one: sql<number>`1` }).from(stockBalances).where(and(where, ne(stockBalances.quantity, '0'))).limit(1);
+    return !!held;
+  }
+
+  /** Deactivated, never deleted: refused while it holds stock, and for the company's last active plant */
+  async setPlantStatus(ctx: Ctx, id: string, status: unknown, reason?: string) {
+    const to = statusOf(status);
+    const before = await this.one(ctx.tx.select().from(plants).where(eq(plants.id, id)).limit(1), 'Plant');
+    if (before.status === to) return before;
+    if (to === 0) {
+      if (!reason?.trim()) throw new DomainError('Give a reason to deactivate a plant', 422);
+      if (await this.hasStock(ctx, eq(stockBalances.plantId, id))) throw new DomainError(`${before.name} still holds stock: move it out first`, 409);
+      const [other] = await ctx.tx.select({ id: plants.id }).from(plants).where(and(eq(plants.companyId, before.companyId), eq(plants.status, 1), ne(plants.id, id))).limit(1);
+      if (!other) throw new DomainError(`${before.name} is the company's last active plant`, 409);
+    }
+    await ctx.tx.update(plants).set({ status: to }).where(eq(plants.id, id));
+    await this.audit.record(ctx, { docType: 'PLANT', docId: id, action: 'update', reason: reason?.trim() || undefined, changes: [{ field: 'status', from: before.status, to }] });
+    return { ...before, status: to };
+  }
+
+  /** Deactivated, never deleted: refused while it holds stock. A second active WIP or job worker's place is refused by the database */
+  async setStorageLocationStatus(ctx: Ctx, id: string, status: unknown, reason?: string) {
+    const to = statusOf(status);
+    const before = await this.one(ctx.tx.select().from(storageLocations).where(eq(storageLocations.id, id)).limit(1), 'Storage location');
+    if (before.status === to) return before;
+    if (to === 0) {
+      if (!reason?.trim()) throw new DomainError('Give a reason to deactivate a storage location', 422);
+      if (await this.hasStock(ctx, eq(stockBalances.storageLocationId, id))) throw new DomainError(`${before.name} still holds stock: move it out first`, 409);
+    }
+    await uniqueOr(ctx.tx.update(storageLocations).set({ status: to }).where(eq(storageLocations.id, id)), 'This plant already has an active place of this kind');
+    await this.audit.record(ctx, { docType: 'STORAGE_LOCATION', docId: id, action: 'update', reason: reason?.trim() || undefined, changes: [{ field: 'status', from: before.status, to }] });
+    return { ...before, status: to };
   }
 
   /** A free code for a place made by the platform: the one wanted, else with -2, -3 … */

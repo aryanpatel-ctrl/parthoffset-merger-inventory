@@ -1,4 +1,4 @@
-import _ from "lodash";
+import _ from "../../../utils/lodashLite";
 import { useEffect, useState, useMemo, useRef } from "react";
 import { Helmet } from "react-helmet";
 import {

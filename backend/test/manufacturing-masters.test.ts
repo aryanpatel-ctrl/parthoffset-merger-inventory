@@ -101,6 +101,15 @@ beforeEach(async () => {
 });
 
 describe('work centres: their operations and job workers', () => {
+  test('a machine keeps its serial number and calibration dates; the next can\'t be before the last', async () => {
+    const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
+    const m = () => app.get(MachinesService);
+    const made = await inT((ctx) => m().create(ctx, { name: 'Serial press', machineType: 'Printing Machine', serialNumber: ' SN-100 ', lastCalibratedOn: '2026-01-01', calibrationDueOn: '2027-01-01' }));
+    expect(made).toMatchObject({ serialNumber: 'SN-100', lastCalibratedOn: '2026-01-01', calibrationDueOn: '2027-01-01' });
+    await expect(inT((ctx) => m().update(ctx, made.id, { calibrationDueOn: '2025-01-01' }))).rejects.toThrow(/can't be before/);
+    await expect(inT((ctx) => m().update(ctx, made.id, { lastCalibratedOn: 'soon' }))).rejects.toThrow(/must be a date/);
+  });
+
   test('a new machine runs its type\'s usual operations (to be checked), or the ones given; a job worker\'s work centre is that supplier\'s (role job work)', async () => {
     const press = (await get('head', `/machines/${t.press}`)).body.data;
     expect([press.operationKinds, press.maxColours, press.outside]).toEqual([['printing'], 6, false]);
@@ -114,7 +123,7 @@ describe('work centres: their operations and job workers', () => {
     });
     expect(gluer.body.data).toMatchObject({ operationKinds: ['pasting', 'folding'], speedUnit: 'pieces', crewSize: 3, runningWastePct: 1.5, labourRatePerHour: 250, capacityHoursPerDay: 16, makeReadyWasteSheets: 40 });
     const refused = async (body: Record<string, unknown>) => (await post('head', '/machines', { name: 'Refused', ...body })).body.message;
-    expect(await refused({ operationKinds: ['printing', 'gluing'] })).toBe('An operation is one of: sheeting, printing, coating, lamination, foil, spot_uv, emboss, die_cut, die_cut_emboss, guillotine, stripping, pasting, folding, binding, packing (not gluing)');
+    expect(await refused({ operationKinds: ['printing', 'gluing'] })).toBe('An operation is one of: sheeting, printing, coating, gang_separation, lamination, foil, spot_uv, emboss, die_cut, die_cut_emboss, guillotine, stripping, pasting, folding, binding, packing (not gluing)');
     expect(await refused({ maxColours: 14 })).toBe('The most colours in one pass is at most 12');
     expect(await refused({ runningWastePct: 120 })).toBe('The running waste is a share from 0 to 100 %');
     expect(await refused({ capacityHoursPerDay: 25 })).toBe('The capacity is a number of hours a day, more than 0 and at most 24');
@@ -126,7 +135,7 @@ describe('work centres: their operations and job workers', () => {
     expect((await patch('head', `/machines/${t.outsideLam}`, { supplierId: null })).body.data).toMatchObject({ outside: false, supplierId: null });
     // The fixed list, for the forms
     const kinds = (await get('viewer', '/operation-kinds')).body.data;
-    expect(kinds.map((k: { code: string }) => k.code)).toEqual(['sheeting', 'printing', 'coating', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping', 'pasting', 'folding', 'binding', 'packing']);
+    expect(kinds.map((k: { code: string }) => k.code)).toEqual(['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping', 'pasting', 'folding', 'binding', 'packing']);
     expect(kinds.find((k: { code: string }) => k.code === 'die_cut')).toMatchObject({ stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', tools: ['die_drawing'] });
     // The database refuses an unknown operation, an outside machine without its supplier
     const bad = (sql: string) => owner.query(sql, [t.tenantId, t.ahd]).then(() => null, (e: Error) => e.message);
@@ -306,7 +315,7 @@ describe('the manufacturing places (M0d)', () => {
     expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'WIP2', name: 'Another', kind: 'wip' })))).toBe('This plant already has its work in process (WIP)');
     expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'JW1', name: 'X', kind: 'vendor' })))).toBe('A job worker\'s place names its supplier');
     expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'S1', name: 'X', kind: 'store', supplierId: t.worker })))).toBe('Only a job worker\'s place (vendor) names a supplier');
-    expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'X1', name: 'X', kind: 'wip-2' })))).toBe('Storage location kind is one of: store, quarantine, production, scrap, transit, wip, fg, vendor');
+    expect(await refusal(inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'X1', name: 'X', kind: 'wip-2' })))).toBe('Storage location kind is one of: store, quarantine, production, scrap, transit, wip, fg, vendor, dispatch, tooling');
     // Finished goods: as many stores as the plant keeps
     await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FG1', name: 'Finished goods', kind: 'fg' }));
     await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FG2', name: 'Finished goods (dispatch bay)', kind: 'fg' }));
@@ -419,7 +428,7 @@ describe('material rules (M0f, decision 18)', () => {
     expect((await get('head', '/material-rules?operation=lamination')).body.data.map((r: { optionName: string | null; uom: string }) => [r.optionName, r.uom])).toEqual([['Gloss BOPP', 'Sqm'], [null, 'Roll']]);
     // The database: an unknown basis, a quantity of 0
     const bad = (sql: string, p: unknown[]) => owner.query(sql, p).then(() => null, (e: Error) => e.message);
-    expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_kg', 1, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_basis/);
+    expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_year', 1, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_basis/);
     expect(await bad(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'foil', $2, 'per_sheet', 0, 'Sqm')`, [t.tenantId, made.film])).toMatch(/material_rules_quantity/);
   });
 });
@@ -550,7 +559,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect([loaded.status, loaded.body.message]).toEqual([201, 'Starting values loaded']);
     const r = loaded.body.data;
     expect(r.plant.name).toBe('Ahmedabad');
-    expect([r.standards.added.length, r.standards.kept]).toEqual([14, ['Printing']]);
+    expect([r.standards.added.length, r.standards.kept]).toEqual([15, ['Printing']]);
     // The standard routing: every operation; the one machine of an operation its default (lamination the inside one, not the job worker's)
     expect(r.routing.added).toBe(true);
     expect(r.routing.stepsWithoutMachine).toEqual([]);
@@ -559,7 +568,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(r.workAreas.kept).toEqual(['Lamination', 'Die Cutting']);
     const routing = (await get('viewer', `/routings/${r.routing.id}`)).body.data;
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
-      .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
+      .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['gang_separation', 'Cutting'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
     expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([23, [], ['Day', 'Night']]);
     expect(r.materialRules).toMatch(/^Not loaded/);
@@ -567,10 +576,10 @@ describe('standard values, the standard routing and the starting values', () => 
     const standards = (await get('viewer', '/operation-standards')).body.data;
     expect(standards.find((s: { operation: string }) => s.operation === 'printing')).toMatchObject({ speedPerHour: 8000, source: 'factory', makeReadyWaste: null });
     expect(standards.find((s: { operation: string }) => s.operation === 'die_cut')).toMatchObject({ speedPerHour: 3000, makeReadyMinutes: 60, makeReadyWaste: 30, runningWastePct: 0.5, source: 'estimate' });
-    expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(14);
+    expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(15);
     // Each through its master: its change document
     const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
-    expect(n).toBe(1 + 1 + 14 + 1 + 23 + 2);
+    expect(n).toBe(1 + 1 + 15 + 1 + 23 + 2);
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;

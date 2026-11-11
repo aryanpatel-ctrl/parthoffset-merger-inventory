@@ -1,11 +1,13 @@
 import { paperService } from "../../../../api/services";
+import apiClient from "../../../../api/client";
+import { spellingClash } from "./paperSpelling";
 import { useEffect, useState } from "react";
 import cloneDeep from "lodash/cloneDeep";
 import isEqual from "lodash/isEqual";
 import { Helmet } from "react-helmet";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
-import { FormControl, FormErrorMessage, SimpleGrid, HStack, Button } from "@chakra-ui/react";
+import { FormControl, FormErrorMessage, FormHelperText, SimpleGrid, HStack, Button } from "@chakra-ui/react";
 import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import StatusSelect from "../../../../Admin/components/StatusSelect";
@@ -50,6 +52,8 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   } = useFormState({ propId, isReadOnly });
   // In quick-add mode never pick up the host page's route id (e.g. /material-requisition/edit/:id)
   const id = isQuickAdd ? null : stateId;
+  // The same quality spelt another way splits one paper in reports and planning: said, never refused
+  const [sameAs, setSameAs] = useState(null);
   const [paper, setPaper] = useState(() => ({
     status: "1",
     ...(isQuickAdd ? initialValues : {}),
@@ -171,6 +175,21 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
   const rateUnitOptions = [...new Set([paper.stockUom || "Sheets", ...purchaseUnitNames, "Kg"])];
   // An older free-text rate type that names one of these units ("Per Kg") is taken over once
   useEffect(() => {
+    const typed = paper.quality?.trim();
+    if (!typed) { setSameAs(null); return undefined; }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiClient.get(`/paper?search=${encodeURIComponent(typed.split(/\s+/)[0])}&limit=100`);
+        const rows = res.data?.data || res.data || [];
+        setSameAs(spellingClash(typed, rows.map((r) => r.quality)));
+      } catch {
+        setSameAs(null);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [paper.quality]);
+
+  useEffect(() => {
     if (paper.purchaseRateUom || !paper.purchaseRateType) return;
     const text = String(paper.purchaseRateType).replace(/^\s*(per|\/)\s*/i, "").trim().toLowerCase();
     const hit = rateUnitOptions.find((u) => u.toLowerCase() === text || u.toLowerCase().replace(/s$/, "") === text.replace(/s$/, ""));
@@ -211,6 +230,11 @@ export default function PaperUpdateForm({ id: propId, isReadOnly = false, onClos
               />
               {mergedErrors.quality && (
                 <FormErrorMessage>{mergedErrors.quality}</FormErrorMessage>
+              )}
+              {sameAs && !isReadOnly && (
+                <FormHelperText color="orange.600" fontSize="xs" data-testid="quality-spelling">
+                  Saved already as {sameAs}. Use that spelling if it is the same paper.
+                </FormHelperText>
               )}
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.gsm}>

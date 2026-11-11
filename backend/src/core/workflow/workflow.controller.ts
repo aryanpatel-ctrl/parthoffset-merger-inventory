@@ -1,11 +1,11 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission, RightInService, SignedIn } from '../../modules/auth/auth.guard';
 import { AccessService } from '../authz/access.service';
 import { Principal } from '../authz/authz';
 import { DocumentService } from '../documents/documents.service';
-import { WorkflowService } from './workflow.service';
+import { RuleInput, WorkflowService } from './workflow.service';
 
 /**
  * Approvals (inbox, decisions, a document's approval history, rules) and role assignments. The inbox is the caller's
@@ -53,10 +53,29 @@ export class WorkflowController {
     }));
   }
 
+  @Get('approval-rules')
+  @RequirePermission('workflow_manage')
+  async listRules(@Auth() who: Principal, @Query('status') status?: string) {
+    return ok('Approval rules', await this.run(who, (ctx) => this.workflow.listRules(ctx, { status })));
+  }
+
   @Post('approval-rules')
   @RequirePermission('workflow_manage')
-  async createRule(@Auth() who: Principal, @Body() body: { docType: string; name: string; companyId?: string; plantId?: string; minAmount?: number; maxAmount?: number; steps: unknown }) {
+  async createRule(@Auth() who: Principal, @Body() body: RuleInput) {
     return ok('Approval rule created', await this.run(who, (ctx) => this.workflow.createRule(ctx, body)));
+  }
+
+  @Patch('approval-rules/:id')
+  @RequirePermission('workflow_manage')
+  async updateRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: Partial<RuleInput> & { reason?: unknown }) {
+    return ok('Approval rule updated', await this.run(who, (ctx) => this.workflow.updateRule(ctx, id, body || {})));
+  }
+
+  @Post('approval-rules/:id/status')
+  @HttpCode(200)
+  @RequirePermission('workflow_manage')
+  async ruleStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status?: unknown; reason?: unknown }) {
+    return ok('Approval rule status changed', await this.run(who, (ctx) => this.workflow.setRuleStatus(ctx, id, body?.status, body?.reason)));
   }
 
   @Post('access/assignments')

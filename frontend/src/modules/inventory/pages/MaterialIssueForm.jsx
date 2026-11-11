@@ -19,6 +19,7 @@ import {
   Textarea,
   Badge,
   Tooltip,
+  Select,
 } from "@chakra-ui/react";
 import { useFormState } from "../../../hooks/useFormState";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
@@ -119,6 +120,9 @@ const linesFromMr = (mr, draftItems = null) => {
       alreadyIssuedQuantity: alreadyIssuedQty,
       remainingQuantity: remainingQty,
       issuedQuantity: draftItems ? 0 : remainingQty, // New issue: default to the remaining qty
+      // From: a place picked ("": the item's issue location first, then the other places for what it is short of)
+      fromLocation: "",
+      locationName: "",
     };
   });
   if (!draftItems) return lines.filter((line) => line.remainingQuantity > 0);
@@ -131,10 +135,20 @@ const linesFromMr = (mr, draftItems = null) => {
     if (!line) line = lines.find((l) => l.itemName.trim().toLowerCase() === String(d.itemName || "").trim().toLowerCase());
     if (!line) return;
     line.issuedQuantity = (Number(line.issuedQuantity) || 0) + (Number(d.issuedQty) || 0);
+    line.fromLocation = idOf(d.askedLocation) || "";
+    line.locationName = d.locationName || "";
     used.add(line.mrItemIndex);
   });
   return lines.filter((line) => line.remainingQuantity > 0 || used.has(line.mrItemIndex));
 };
+
+/** "1,000" / "0.25": a place's stock, as the store reads it */
+const formatPlaceQty = (n) => Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
+
+/** The From picker's first choice: the server's rule, said in words (the item's issue location first) */
+const autoFromLabel = (lineplaces) => (lineplaces?.issueLocation?.name
+  ? `${lineplaces.issueLocation.name} first (issue location)`
+  : "Oldest lot first (any place)");
 
 /** One id per form submission (sent as clientRequestId): a double click / retry gets the issue already created */
 const newRequestId = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -286,6 +300,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         requestedQuantity: { transform: (val, item) => val ?? item?.requestedQty ?? 0 },
         issuedQuantity: { transform: (val, item) => val ?? item?.issuedQty ?? 0 },
         returnedQuantity: { transform: (val, item) => val ?? item?.returnedQty ?? 0 },
+        // Where it was taken from (a draft: where it will be), as the server says
+        locationName: { transform: (val) => val || "" },
+        fromLocation: { transform: (val, item) => idOf(item?.askedLocation) || "" },
       },
     },
   }), []);
@@ -434,6 +451,19 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     await loadMRDetails(mrId);
   };
 
+  // Where each open MR line can be issued from (the From picker): the item's issue location and the stock by place
+  const [places, setPlaces] = useState([]);
+  const placesMrId = formData.materialRequisition || idOf(issueData?.materialRequisition) || "";
+  useEffect(() => {
+    if (!placesMrId || isViewMode || isReturnMode) return undefined;
+    let cancelled = false;
+    materialIssueService.getPlaces(placesMrId)
+      .then((res) => { if (!cancelled) setPlaces(Array.isArray(res?.data) ? res.data : []); })
+      .catch(() => { if (!cancelled) setPlaces([]); });
+    return () => { cancelled = true; };
+  }, [placesMrId, isViewMode, isReturnMode]);
+  const placesOf = (item) => places.find((p) => p.mrItemIndex === item.mrItemIndex) || null;
+
   const handleItemChange = (index, field, value) => {
     const updatedItems = [...formData.items];
 
@@ -498,6 +528,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         issuedQty: parseFloat(item.issuedQuantity) || 0,
         unit: item.unit,
         mrItemIndex: Number.isInteger(item.mrItemIndex) ? item.mrItemIndex : null,
+        fromLocation: item.fromLocation || null,
       }));
 
     return {
@@ -919,6 +950,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                           <Th fontSize="0.7rem" isNumeric>Already Issued</Th>
                           <Th fontSize="0.7rem" isNumeric>Remaining</Th>
                           <Th fontSize="0.7rem" isNumeric>Issue Qty</Th>
+                          <Th fontSize="0.7rem">From</Th>
                         </>
                       )}
                     </Tr>
@@ -926,7 +958,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                   <Tbody>
                     {formData.items.length === 0 ? (
                       <Tr>
-                        <Td colSpan={isReturnMode ? 6 : 6} textAlign="center" py={8}>
+                        <Td colSpan={isReturnMode ? 6 : 7} textAlign="center" py={8}>
                           <Text color="gray.500" fontSize="0.75rem">
                             {formData.materialRequisition ? "No items found or all items fully issued" : "Select a Material Requisition to load items"}
                           </Text>
@@ -998,6 +1030,29 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                   <Text fontSize="0.65rem" color="red.500" whiteSpace="nowrap" role="alert">
                                     Only {item.remainingQuantity} {item.unit} requested on this line
                                   </Text>
+                                )}
+                              </Td>
+                              <Td data-testid={`issue-from-${index}`}>
+                                {isViewMode ? (
+                                  <Text fontSize="0.75rem">{item.locationName || "—"}</Text>
+                                ) : (
+                                  <>
+                                    <Select
+                                      size="xs"
+                                      w="190px"
+                                      aria-label={`Issue ${item.itemName} from`}
+                                      value={item.fromLocation || ""}
+                                      onChange={(e) => handleItemChange(index, "fromLocation", e.target.value)}
+                                    >
+                                      <option value="">{autoFromLabel(placesOf(item))}</option>
+                                      {(placesOf(item)?.places || []).map((p) => (
+                                        <option key={p._id} value={p._id}>{`${p.name}: ${formatPlaceQty(p.quantity)} ${placesOf(item)?.unit || item.stockUom || ""}`}</option>
+                                      ))}
+                                    </Select>
+                                    {item.locationName && !item.fromLocation && (
+                                      <Text fontSize="0.65rem" color="gray.500">Saved draft takes it from {item.locationName}</Text>
+                                    )}
+                                  </>
                                 )}
                               </Td>
                             </>

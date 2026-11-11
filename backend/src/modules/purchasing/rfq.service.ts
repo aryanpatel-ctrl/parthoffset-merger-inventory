@@ -133,6 +133,11 @@ export class RfqService {
   /** The RFQ lines, checked: approved MR lines of this plant sent for RFQ, each no more than it still needs */
   private async lineValues(ctx: Ctx, plantId: string, lines: RfqInput['lines'], exceptRfqId?: string) {
     if (!Array.isArray(lines) || lines.length === 0) throw new DomainError('An RFQ needs at least one MR line', 422);
+    // Each MR locked (in a fixed order, so two RFQs never deadlock) before what it still needs is read: two RFQs made at
+    // once never ask the same need twice (as a direct PO locks its MR)
+    const ids = lines.map((l) => l.mrLineId).filter((id): id is string => typeof id === 'string');
+    const mrIds = ids.length ? [...new Set((await ctx.tx.select({ mrId: mrLines.mrId }).from(mrLines).where(inArray(mrLines.id, ids))).map((r) => r.mrId))].sort() : [];
+    for (const mrId of mrIds) await this.mrs.lock(ctx, mrId);
     const seen = new Set<string>();
     const out = [];
     for (const [i, input] of lines.entries()) {

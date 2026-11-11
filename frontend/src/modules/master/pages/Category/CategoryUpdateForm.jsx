@@ -7,7 +7,7 @@ import { useState, useEffect, useMemo } from "react";
 import { CustomFormLabel, CustomInput, CustomMultiSelect, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
-import _ from "lodash";
+import _ from "../../../../utils/lodashLite";
 import { categoryService, paperTypeService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";

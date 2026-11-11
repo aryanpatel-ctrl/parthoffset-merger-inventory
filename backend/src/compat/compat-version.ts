@@ -23,7 +23,11 @@ export const VERSION_CONFLICT = 'ERR_3004';
  * Refuse a save made on an older copy: the row locked (for update, so two saves can't both pass) and its updated_at
  * compared with the `__v` the form loaded; in the current app's words
  */
-export const assertFresh = async (ctx: Ctx, table: 'material_requisitions' | 'purchase_orders' | 'grns' | 'gate_entries' | 'stock_transfers' | 'job_cards', id: string, body: unknown, label: string) => {
+export type VersionedTable = 'material_requisitions' | 'purchase_orders' | 'grns' | 'gate_entries' | 'stock_transfers' | 'job_cards'
+  // The order flow's documents too (owner 2026-11-09, the ERP check: a second save silently overwrote the first)
+  | 'customer_pos' | 'orders_received' | 'sales_order_bookings' | 'artworks' | 'job_sheets';
+
+export const assertFresh = async (ctx: Ctx, table: VersionedTable, id: string, body: unknown, label: string) => {
   const expected = expectedVersionOf(body);
   if (expected === null) return;
   const res = await ctx.tx.execute<{ updated_at: Date | string | null }>(sql`select updated_at from ${sql.identifier(table)} where id = ${id} for update`);

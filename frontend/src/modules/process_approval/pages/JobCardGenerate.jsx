@@ -5,10 +5,10 @@ import { usePermission } from "../../../hooks/usePermission";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
 import { Badge, Tooltip, IconButton, Link, useDisclosure, HStack, Select, Button, Text } from "@chakra-ui/react";
-import { FiFileText } from "react-icons/fi";
-import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-import { materialRequisitionService } from "../../../api/services";
+import { FiFilePlus, FiFileText } from "react-icons/fi";
+import apiClient from "../../../api/client";
 import { useCustomToast } from "../../../hooks/useCustomToast";
+import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
 import JobCardDetailsPopup from "../components/JobCardDetailsPopup";
 
 const serverUrl = import.meta.env.VITE_SERVER_URL;
@@ -95,18 +95,19 @@ const resolveJobCardPaperTypes = (row) => {
 
 export default function JobCardGenerate() {
   const { permission, isSuperAdmin } = useUser();
-  // Whoever may raise an MR raises a Job Card's (owner's step-by-step 2026-11-05: it was Super Admin's only)
+  // Whoever may read MRs opens a Job Card's from its row
   const { hasPermission } = usePermission();
-  const canRaiseMr = hasPermission("materialRequisition_create");
+  const canSeeMr = hasPermission("materialRequisition_read");
   const navigate = useNavigate();
-  const { showSuccess, showError } = useCustomToast();
   const [selectedRows, setSelectedRows] = useState([]);
   const [reload, setReload] = useState(0);
+  const { showSuccess, showError } = useCustomToast();
+  const mayUpdate = isSuperAdmin || permission?.includes("jobcardgenerate_update");
+  const [sending, setSending] = useState(null);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([
     { columnName: "", searchType: "", searchValue: "" },
   ]);
-  const [creatingMR, setCreatingMR] = useState(null); // Track which row is creating MR
 
   // Job Card Details Popup state
   const { isOpen: isDetailsOpen, onOpen: onDetailsOpen, onClose: onDetailsClose } = useDisclosure();
@@ -153,38 +154,36 @@ export default function JobCardGenerate() {
     onDetailsOpen();
   };
 
-  // Handler for creating MR from list
-  const handleCreateMR = async (row) => {
-    if (row.mrCreated) {
-      showError("Error", "Material Requisition already exists for this Job Card");
-      return;
-    }
-
-    setCreatingMR(row._id);
+  // Owner 2026-11-11: a Job Card's MR is made by its Create MR here, with all the material the Job Card works out; it
+  // then waits on Review. Once made, the icon opens it
+  const createMr = async (row) => {
+    setSending(row._id);
     try {
-      const response = await materialRequisitionService.createSimpleFromJobCard(row._id, {
-        urgencyLevel: "normal",
-        remarks: `Auto-generated from Job Card`,
-      });
-
-      if (response.status || response.data) {
-        const mrData = response.data?.data || response.data;
-        showSuccess("Success", `Material Requisition ${mrData?.requisitionNo || ""} created successfully`);
-
-        // Reload the list to reflect mrCreated change
-        setReload(prev => prev + 1);
-
-        // Open the newly created MR in edit mode
-        navigate(`/admin/inventory/material-requisition/edit/${mrData?._id}`);
-      } else {
-        showError("Error", "Failed to create Material Requisition");
-      }
+      const res = await apiClient.post(`/job-card-generate/${row._id}/mr`, {});
+      showSuccess("MR made", `${res?.data?.number || "Its MR"}: it waits on Review`);
+      setReload((r) => r + 1);
     } catch (err) {
-      console.error("Error creating MR from Job Card:", err);
-      showError("Error", err.response?.data?.message || err.message || "Failed to create Material Requisition");
+      showError("MR not made", err.response?.data?.message || err.message || "Could not make its MR");
     } finally {
-      setCreatingMR(null);
+      setSending(null);
     }
+  };
+  const materialAction = (row) => {
+    if (row.materialRequisitionId) {
+      return canSeeMr ? (
+        <Tooltip label="Open its MR" placement="top" hasArrow>
+          <IconButton icon={<FiFileText />} size="xs" variant="ghost" colorScheme="blue" onClick={() => navigate(`/admin/inventory/material-requisition/${row.materialRequisitionId}`)} aria-label="Open its MR" />
+        </Tooltip>
+      ) : null;
+    }
+    if (["draft", "in_planning"].includes(row.demandStatus) && mayUpdate && row.jobCardStatus === "open") {
+      return (
+        <Tooltip label="Create MR: all the material this Job Card needs, sent to Review" placement="top" hasArrow>
+          <IconButton icon={<FiFilePlus />} size="xs" variant="ghost" colorScheme="green" isLoading={sending === row._id} onClick={() => createMr(row)} aria-label="Create MR" />
+        </Tooltip>
+      );
+    }
+    return null;
   };
 
   return (
@@ -346,26 +345,7 @@ export default function JobCardGenerate() {
         }
         disableDeleteCondition={() => false}
         moduleName="jobCardGenerate"
-        renderExtraActions={(row) =>
-          canRaiseMr ? (
-            <Tooltip
-              label={row.mrCreated ? "MR already exists" : "Create Material Requisition"}
-              placement="top"
-              hasArrow
-            >
-              <IconButton
-                icon={<FiFileText />}
-                size="xs"
-                variant="ghost"
-                colorScheme={row.mrCreated ? "gray" : "blue"}
-                isDisabled={row.mrCreated || creatingMR === row._id}
-                isLoading={creatingMR === row._id}
-                onClick={() => handleCreateMR(row)}
-                aria-label="Create Material Requisition"
-              />
-            </Tooltip>
-          ) : null
-        }
+        renderExtraActions={materialAction}
       />
 
       {/* Job Card Details Popup */}

@@ -77,6 +77,7 @@ export const ESTIMATED_STANDARDS: Record<OperationKind, StandardFigures> = {
   sheeting: { speedPerHour: 5000, makeReadyMinutes: 10, makeReadyWaste: 0, runningWastePct: 0 },
   printing: { speedPerHour: 7000, makeReadyMinutes: 30, makeReadyWaste: 25, runningWastePct: 1 },
   coating: { speedPerHour: 4000, makeReadyMinutes: 20, makeReadyWaste: 20, runningWastePct: 0.5 },
+  gang_separation: { speedPerHour: 5000, makeReadyMinutes: 10, makeReadyWaste: 0, runningWastePct: 0 },
   lamination: { speedPerHour: 2500, makeReadyMinutes: 15, makeReadyWaste: 10, runningWastePct: 0.5 },
   foil: { speedPerHour: 1500, makeReadyMinutes: 45, makeReadyWaste: 30, runningWastePct: 1 },
   spot_uv: { speedPerHour: 1500, makeReadyMinutes: 30, makeReadyWaste: 20, runningWastePct: 1 },
@@ -113,7 +114,7 @@ export const JOB_WORKER_TYPE = 'Job Worker';
 
 /** A plain place inside the factory for a process no machine or job worker runs (owner 2026-11-05). The press is the job's own */
 export const BASELINE_WORK_AREAS: { name: string; operations: OperationKind[] }[] = [
-  { name: 'Cutting', operations: ['sheeting', 'guillotine'] },
+  { name: 'Cutting', operations: ['sheeting', 'gang_separation', 'guillotine'] },
   { name: 'Coating', operations: ['coating'] },
   { name: 'Lamination', operations: ['lamination'] },
   { name: 'Foil Stamping', operations: ['foil'] },

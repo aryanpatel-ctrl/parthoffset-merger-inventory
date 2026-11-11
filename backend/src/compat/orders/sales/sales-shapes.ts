@@ -3,6 +3,7 @@ import type { OrdersService } from '../../../modules/sales/orders.service';
 import type { SobService } from '../../../modules/sales/sob.service';
 import { oldCode } from '../../compat-shapes';
 import { recordStatus } from '../orders-shared';
+import { versionOf } from '../../compat-version';
 
 /**
  * Order Received and SOB in the current app's shapes (main:backend/modules/order/models): pure, no database. The platform's
@@ -126,6 +127,7 @@ export const oldOrder = (o: PlatformOrder, m: Masters) => {
     batchCreationMode: o.batchMode,
     orderReceivedStatus: orderStatusCode(o.status),
     etc: o.etcDays,
+    customerPoId: o.customerPoId ?? null,
     status: recordStatus(o.status),
     artWork: o.artworkKind,
     artWorkNumber: o.artworkNumber ?? '',
@@ -135,6 +137,8 @@ export const oldOrder = (o: PlatformOrder, m: Masters) => {
     createdBy: userRef(m, o.createdBy),
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
+    // Its version (the current app's __v), sent back by the form on save
+    __v: versionOf(o.updatedAt as Date | string | null),
   };
 };
 
@@ -219,6 +223,7 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     paperType: order.paperType,
     category: order.category,
     boxStyle: s.boxStyle ?? '',
+    boardDirection: s.boardDirection ?? '',
     processSide: s.processSide ?? '',
     artWork: o.artworkKind,
     referenceId: s.referenceId ?? '',
@@ -266,6 +271,7 @@ export const oldSob = (s: PlatformSob, m: Masters, quantityLogs: QuantityLog[] =
     createdBy: userRef(m, s.createdBy),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
+    __v: versionOf(s.updatedAt as Date | string | null),
   };
 };
 

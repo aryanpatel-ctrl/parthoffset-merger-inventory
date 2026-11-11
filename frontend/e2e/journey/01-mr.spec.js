@@ -5,7 +5,7 @@
  */
 import {
   test, expect, pillOf, day, ddmmyyyy, idOf, rowsOf, headBtn, headButtons, currentStep, toast,
-  expectActivity, jobCardPaperLine, approvedJobCardMr, formatNumber,
+  expectActivity, jobCardPaperLine, formatNumber, CONTROL,
 } from "./support";
 
 test.use({ actionTimeout: 15_000 });
@@ -14,67 +14,62 @@ const advance = (items, extra = {}) => ({
   origin: "advance_purchase", purpose: { category: "safety_stock", text: "two weeks of buffer" }, requestingDepartment: "production",
   requiredDate: day(10), items, ...extra,
 });
-const mrsOf = async (client) => rowsOf(await client.get("/inventory/material-requisition", { limit: 200 }));
+// The MRs the form saved: the one MR list holds the Job Card's own MR too (owner 2026-11-11), left out here
+const mrsOf = async (client) => rowsOf(await client.get("/inventory/material-requisition", { limit: 200 })).filter((m) => !m.systemDemand);
 
-/** The new-MR form for an advance purchase, filled up to the item row (purpose, department, date, type Other) */
+/** The new extra material request form, filled up to its line, the Job Card's own paper (reason, department, date) */
 const openAdvanceForm = async (page) => {
-  await page.goto("/admin/inventory/material-requisition/new");
-  await page.getByRole("button", { name: "Why buy in advance?" }).click();
-  await page.getByRole("menuitem", { name: "Safety stock" }).click();
-  await page.getByRole("textbox", { name: "Purpose note" }).fill("Keep two weeks of glue in the store");
+  const jc = await (await page.request.post(`${CONTROL}/seed-job-card`, { data: {} })).json();
+  await page.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
+  await expect(page.getByText("From Job Card · enter the extra quantity")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Select reason" }).click();
+  await page.getByRole("menuitem", { name: /Wastage/ }).click();
+  await page.getByPlaceholder("e.g. 300 sheets spoiled in make-ready on the press").fill("Spoilt in make-ready");
   await page.getByRole("button", { name: "Select Department" }).click();
   await page.getByRole("menuitem", { name: "Printing" }).click();
   await expect(page.getByRole("menuitem", { name: "Printing" })).toBeHidden();
   await page.getByRole("textbox", { name: "Required Date" }).fill(ddmmyyyy(10));
-  await page.getByRole("button", { name: "Select Item Types" }).click();
-  await page.getByRole("menuitem", { name: "Other" }).click();
-  await page.keyboard.press("Escape");
   return page.getByRole("tabpanel").getByRole("row").nth(1);
 };
 
-test("New MR form: an empty form names every missing field and saves nothing", async ({ team }) => {
-  test.info().annotations.push({ type: "proves", description: "The requester is told each required field (purpose, department, item type) before anything reaches the server." });
+test("New extra material request: an empty form names every missing field and saves nothing", async ({ team, seed }) => {
+  test.info().annotations.push({ type: "proves", description: "The requester is told each required field (department, the extra quantity) before anything reaches the server." });
   const page = await team.page("requester");
   const ravi = await team.api("requester");
-  await page.goto("/admin/inventory/material-requisition/new");
-  await test.step("Save as Draft on the empty form: purpose, department and item type are named", async () => {
+  const jc = await seed.seedJobCard();
+  await page.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
+  await expect(page.getByText("From Job Card · enter the extra quantity")).toBeVisible({ timeout: 15_000 });
+  await test.step("Save as Draft on the empty form: department and the extra quantity are named", async () => {
     await page.getByRole("button", { name: "Save as Draft" }).click();
-    // Under each field, and no toast as well (TEAM rule: a field check is shown on its field only)
+    // Under its field, and no toast as well (TEAM rule: a field check is shown on its field only)
     const fieldError = (text) => page.locator(".chakra-form__error-message").filter({ hasText: text });
-    await expect(fieldError("Choose why this material is bought in advance")).toBeVisible();
     await expect(fieldError("Requesting Department is required")).toBeVisible();
-    await expect(fieldError("Please select at least one item type")).toBeVisible();
     await expect(page.locator(".chakra-alert").filter({ hasText: "Requesting Department is required" })).toHaveCount(0);
-    await expect(page).toHaveURL(/\/material-requisition\/new$/);
+    await expect(page.getByRole("alert").filter({ hasText: "Enter the extra quantity for at least one item" })).toBeVisible();
+    await expect(page).toHaveURL(/\/material-requisition\/new\?jobCardId=/);
     expect(await mrsOf(ravi)).toHaveLength(0);
   });
-  await test.step("Item type chosen but the row left empty: 'At least one complete item is required'", async () => {
-    await page.getByRole("button", { name: "Why buy in advance?" }).click();
-    await page.getByRole("menuitem", { name: "Safety stock" }).click();
+  await test.step("Department chosen, the quantity still left blank: still nothing is saved", async () => {
     await page.getByRole("button", { name: "Select Department" }).click();
     await page.getByRole("menuitem", { name: "Printing" }).click();
     await expect(page.getByRole("menuitem", { name: "Printing" })).toBeHidden();
-    await page.getByRole("button", { name: "Select Item Types" }).click();
-    await page.getByRole("menuitem", { name: "Other" }).click();
-    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Save as Draft" }).click();
-    await expect(page.getByRole("alert").filter({ hasText: "At least one complete item is required" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Enter the extra quantity for at least one item" })).toBeVisible();
     expect(await mrsOf(ravi)).toHaveLength(0);
   });
 });
 
-test("New MR form: quantity 0 and -5 are refused; 1,00,00,000 Kg is kept exactly and printed with Indian grouping", async ({ team }) => {
+test("Extra material request: quantity 0 and -5 ask nothing and save nothing; the API refuses them; 1,00,00,000 Kg is kept exactly and printed with Indian grouping", async ({ team }) => {
   test.info().annotations.push({ type: "proves", description: "Zero / negative quantities never reach the server from the form; a very large quantity round-trips exactly and is shown as 1,00,00,000." });
   const page = await team.page("requester");
   const ravi = await team.api("requester");
   const row = await openAdvanceForm(page);
-  await row.getByRole("textbox", { name: "Enter item name" }).fill("Binding glue");
   for (const bad of ["0", "-5"]) {
-    await test.step(`Quantity ${bad}: refused with 'Quantity must be greater than 0' above the lines, nothing saved`, async () => {
-      await row.getByRole("spinbutton", { name: "Qty" }).fill(bad);
+    await test.step(`Quantity ${bad}: not asked ('Enter the extra quantity'), nothing saved`, async () => {
+      await row.getByPlaceholder("Qty").fill(bad);
       await page.getByRole("button", { name: "Save as Draft" }).click();
-      await expect(page.getByRole("alert").filter({ hasText: "Binding glue: Quantity must be greater than 0" })).toBeVisible();
-      await expect(page).toHaveURL(/\/material-requisition\/new$/);
+      await expect(page.getByRole("alert").filter({ hasText: "Enter the extra quantity for at least one item" })).toBeVisible();
+      await expect(page).toHaveURL(/\/material-requisition\/new\?jobCardId=/);
       expect(await mrsOf(ravi)).toHaveLength(0);
     });
   }
@@ -85,19 +80,15 @@ test("New MR form: quantity 0 and -5 are refused; 1,00,00,000 Kg is kept exactly
       expect(res.message).toBe("Quantity must be a positive number");
     }
   });
-  await test.step("1,00,00,000 Kg: saved exactly, the MR page prints 1,00,00,000 Kg", async () => {
-    await row.getByRole("spinbutton", { name: "Qty" }).fill("10000000");
-    await row.getByRole("button", { name: "Pcs" }).click();
-    await page.getByRole("menuitem", { name: "Kg", exact: true }).click();
-    await page.getByRole("button", { name: "Save as Draft" }).click();
-    await expect(page).toHaveURL(/\/material-requisition\/[0-9a-f]{24}$/, { timeout: 15_000 });
-    const mr = await ravi.get(`/inventory/material-requisition/${page.url().split("/").pop()}`);
+  await test.step("1,00,00,000 Kg on a requisition: saved exactly, its page prints 1,00,00,000 Kg", async () => {
+    const made = await ravi.post("/inventory/material-requisition", advance([{ itemType: "other", itemName: "Binding glue", quantity: 10000000, unit: "Kg" }]));
+    const mr = await ravi.get(`/inventory/material-requisition/${idOf(made)}`);
     expect(mr.items[0]).toMatchObject({ itemName: "Binding glue", quantity: 10000000, unit: "Kg" });
+    await page.goto(`/admin/inventory/material-requisition/${idOf(made)}`);
     await expect(page.getByRole("row", { name: /Binding glue/ }).first()).toContainText(new RegExp(`${formatNumber(10000000)}\\s*Kg`));
     expect(formatNumber(10000000)).toBe("1,00,00,000");
   });
 });
-
 test("Draft MR: Cancel drops an edit, a refresh mid-edit keeps only what was saved, Save is recorded in the activity", async ({ team }) => {
   test.info().annotations.push({ type: "proves", description: "Unsaved edits never leak into the MR (Cancel / refresh); a saved change is in the database and in the activity with who and when." });
   const ravi = await team.user("requester");
@@ -137,10 +128,12 @@ test("Draft MR: Cancel drops an edit, a refresh mid-edit keeps only what was sav
   });
 });
 
-test("Draft MR deleted from the MR list; a submitted MR can no longer be changed (API refuses with the reason)", async ({ team }) => {
+test("Draft MR deleted from the MR list; a submitted MR can no longer be changed (API refuses with the reason)", async ({ team, seed }) => {
   test.info().annotations.push({ type: "proves", description: "Delete works on a draft from the list (asked first); once submitted, a change is refused with a message saying how to change it." });
   const raviApi = await team.api("requester");
-  const draft = await raviApi.post("/inventory/material-requisition", advance([{ itemType: "other", itemName: "Delete glue", quantity: 3, unit: "Kg" }]));
+  // The MR list holds extra material requests: a draft one of a running job
+  const jc = await seed.seedJobCard();
+  const draft = await raviApi.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "spoilt in make-ready" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Delete glue", quantity: 3, unit: "Kg" }] });
   const draftNo = draft.requisitionNo || draft.data?.requisitionNo;
   const page = await team.page("requester");
   await test.step("MR list → the draft's delete button → confirm: the draft is gone (list and API)", async () => {
@@ -229,7 +222,7 @@ test("A supervisor who may approve cannot decide his own MR: Edit greyed with th
     ]) {
       const res = await call;
       expect(res.status).toBe(403);
-      expect(res.message).toMatch(/^You requested MR-\S+: only a role with 'Approve own MR' may (decide its items|approve it)\. Ask another approver, or log in as one\.$/);
+      expect(res.message).toMatch(/^You requested (MR|PRQ)-\S+: only a role with 'Approve own MR' may (decide its items|approve it)\. Ask another approver, or log in as one\.$/);
     }
     expect((await suresh.get(`/inventory/material-requisition/${mrId}`)).mrStatus).toBe("pending_approval");
   });
@@ -240,26 +233,22 @@ test("Job Card paper limit: a second main MR is refused; a supplementary MR for 
   const jc = await seed.seedJobCard({ sheets: 800 });
   const raviApi = await team.api("requester");
   const ashaApi = await team.api("approver");
-  const { mrId, mr } = await approvedJobCardMr({ requester: raviApi, approver: ashaApi }, jc.id, { send: false });
+  // The job's main request is its demand, made with the card: approved, never raised by hand
+  const mr = rowsOf(await raviApi.get(`/inventory/material-requisition/by-job-card/${jc.id}`)).find((m) => /^JMD-/.test(m.requisitionNo));
+  const mrId = idOf(mr);
   const line = await jobCardPaperLine(raviApi, jc.id);
 
-  await test.step("API: a second main MR asking the paper again is refused with the sheet figures", async () => {
-    const res = await raviApi.try.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [line] });
-    expect(res.status).toBe(400);
-    expect(res.message).toBe(`Job Card ${jc.jobCardNo} needs 800 sheets of paper. ${mr.requisitionNo} already requests 800; this MR asks 800. Raise a supplementary MR for wastage if more sheets are really needed.`);
+  await test.step("API: a main MR for the job is refused: its demand is that", async () => {
+    for (const items of [[line], [{ itemType: "other", itemName: "Second glue", quantity: 1, unit: "Kg" }]]) {
+      const res = await raviApi.try.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items });
+      expect(res.status).toBe(400);
+      expect(res.message).toBe("A Job Card's MR is made by its Create MR button on Job Card Scheduling");
+    }
   });
-  await test.step("API: a second main MR for other material is refused (409) naming the first MR", async () => {
-    const res = await raviApi.try.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Carton glue", quantity: 5, unit: "Kg" }] });
-    expect(res.status).toBe(409);
-    expect(res.message).toBe(`Job Card ${jc.jobCardNo} already has ${mr.requisitionNo}. For extra material, raise a supplementary MR (with the reason) instead of a second MR.`);
-  });
-
   const page = await team.page("requester");
   await test.step("MR page → Create ▸ Supplementary MR: the form says the Job Card already has its MR", async () => {
-    await page.goto(`/admin/inventory/material-requisition/${mrId}`);
-    await headBtn(page, "Create").click();
-    await page.getByRole("menuitem", { name: "Supplementary MR (extra material)" }).click();
-    await expect(page).toHaveURL(new RegExp(`/material-requisition/new\\?jobCardId=${jc.id}`));
+    // The Job Card's "Ask extra material" opens this form
+    await page.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
     await expect(page.getByText(`This Job Card already has ${mr.requisitionNo}`)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("From Job Card · enter the extra quantity")).toBeVisible();
   });

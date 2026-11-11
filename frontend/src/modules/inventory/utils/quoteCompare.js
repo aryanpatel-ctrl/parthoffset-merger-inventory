@@ -7,7 +7,7 @@
  *   formatSize("30.00 (762.00 mm)", "20.00")   "30 × 20 in"
  *   requestedSpecLine(rfqItem)                 "Paper · 300 GSM · 30 × 20 in"
  *   leadTimeText(quote)                        "5 days" / "5–7 days" / ""
- *   lowestCompleteTotal(quotes, rfqItems)      grand total of the cheapest quote that prices every item in full
+ *   lowestCompleteTotal(quotes, rfqItems)      landed cost of the cheapest quote that prices every item in full
  */
 
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
@@ -143,30 +143,39 @@ export const isQuoteComplete = (quote, rfqItems = []) =>
 
 export const grandTotalOf = (quote) => Number(quote?.grandTotal || quote?.totalAmount || 0);
 
+/**
+ * What quotes are compared on: the server's landed cost (GST left out where it is claimed back, and in where it can't
+ * be), the same figure the server ranks by; the grand total only for a quote that has none
+ */
+export const comparedTotalOf = (quote) => {
+  const landed = quote?.landedTotal;
+  return landed === null || landed === undefined ? grandTotalOf(quote) : Number(landed);
+};
+
 export const chargesOf = (quote) =>
   Number(quote?.freightCharges || 0) + Number(quote?.packingCharges || 0) + Number(quote?.otherCharges || 0);
 
 /**
- * "Lowest": the smallest grand total among quotes that price every item for its full quantity. A quote that leaves
+ * "Lowest": the smallest landed cost among quotes that price every item for its full quantity. A quote that leaves
  * items out, or quotes less than asked, is cheaper only because it covers less, so it never gets the tag. Needs at least two quotes in
- * (one quote is not "lowest" of anything). Returns the total, or null when no quote qualifies.
+ * (one quote is not "lowest" of anything). Returns that cost, or null when no quote qualifies.
  */
 export const lowestCompleteTotal = (quotes = [], rfqItems = []) => {
   const quotesIn = quotes.filter((q) => q && grandTotalOf(q) > 0);
   if (quotesIn.length < 2) return null;
   const complete = quotesIn.filter((q) => isQuoteComplete(q, rfqItems));
-  return complete.length ? Math.min(...complete.map(grandTotalOf)) : null;
+  return complete.length ? Math.min(...complete.map(comparedTotalOf)) : null;
 };
 
 /** The quote gets the "Lowest" tag (same rule everywhere) */
 export const isLowestQuote = (quote, lowestTotal, rfqItems = []) =>
-  lowestTotal !== null && lowestTotal !== undefined && grandTotalOf(quote) === lowestTotal && isQuoteComplete(quote, rfqItems);
+  lowestTotal !== null && lowestTotal !== undefined && comparedTotalOf(quote) === lowestTotal && isQuoteComplete(quote, rfqItems);
 
-/** Quotes for the comparison: complete quotes first, then by grand total (cheapest first) */
+/** Quotes for the comparison: complete quotes first, then by landed cost (cheapest first) */
 export const sortQuotesForCompare = (quotes = [], rfqItems = []) =>
   quotes
     .map((quote, order) => ({ quote, order, complete: isQuoteComplete(quote, rfqItems) }))
-    .sort((a, b) => (a.complete !== b.complete ? (a.complete ? -1 : 1) : grandTotalOf(a.quote) - grandTotalOf(b.quote) || a.order - b.order))
+    .sort((a, b) => (a.complete !== b.complete ? (a.complete ? -1 : 1) : comparedTotalOf(a.quote) - comparedTotalOf(b.quote) || a.order - b.order))
     .map((entry) => entry.quote);
 
 // ---------------------------------------------------------------- lead time and validity

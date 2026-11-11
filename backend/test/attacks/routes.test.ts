@@ -8,6 +8,7 @@
  *   R5 another company's Super Admin with this company's real ids and numbers in every route: never this company's data
  */
 import { mkdtempSync } from 'node:fs';
+import { Agent } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { INestApplication } from '@nestjs/common';
@@ -23,19 +24,22 @@ let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
 let s: AttackSetup;
 let routes: LiveRoute[];
+/** One open connection for the whole walk: a new one per request runs the machine out of ports past about 16,000 requests */
+const walk = new Agent({ keepAlive: true, maxSockets: 1 });
 
 beforeAll(async () => {
   ({ app, http } = await startApp({ DEFAULT_TENANT_CODE: 'acme', MAIL_TRANSPORT: 'memory', FILE_STORAGE: 'disk', FILE_STORAGE_DIR: mkdtempSync(path.join(tmpdir(), 's6-routes-')) }));
   owner = new Pool({ connectionString: inject('ownerUrl') });
   registerTestJob(app);
   routes = liveRoutes(app);
+  await app.listen(0);
 });
-afterAll(async () => { await app.close(); await owner.end(); });
+afterAll(async () => { walk.destroy(); await app.close(); await owner.end(); });
 beforeEach(async () => { s = await attackSetup(app, owner, http); });
 
 const call = (r: LiveRoute, path: string, token?: string) => {
   const verb = r.verb === 'ALL' ? 'get' : r.verb.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete' | 'head' | 'options';
-  const req = http()[verb](path);
+  const req = http()[verb](path).agent(walk);
   if (token) req.set('Authorization', `Bearer ${token}`);
   return ['post', 'put', 'patch'].includes(verb) ? req.send({}) : req;
 };

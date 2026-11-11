@@ -28,11 +28,21 @@ export interface ClientInput {
   contactName?: string | null;
   contactPhone?: string | null;
   contactEmail?: string | null;
+  /** Rupees; empty: no limit */
+  creditLimit?: number | string | null;
   addresses?: AddressInput[];
 }
 
+/** A credit limit: rupees, 0 or more, to the paisa; empty is no limit */
+const creditLimitOf = (value: unknown): string | null => {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 1e15) throw new DomainError('The credit limit is an amount of 0 or more (rupees), or empty for no limit', 422);
+  return n.toFixed(2);
+};
+
 const FIELDS = ['name', 'mailingName', 'gstRegistrationType', 'gstin', 'pan', 'stateCode', 'taxId', 'phone', 'email', 'website',
-  'contactName', 'contactPhone', 'contactEmail'] as const;
+  'contactName', 'contactPhone', 'contactEmail', 'creditLimit'] as const;
 
 /** An address without its id: what the change documents compare and keep */
 const content = ({ id: _id, ...a }: Address) => a;
@@ -65,6 +75,7 @@ export class ClientsService {
       contactName: optionalText(input.contactName, 'Contact name', 100),
       contactPhone: checkPhone(input.contactPhone, 'contact phone'),
       contactEmail: checkEmail(input.contactEmail, 'contact email'),
+      creditLimit: creditLimitOf(input.creditLimit),
     };
   }
 

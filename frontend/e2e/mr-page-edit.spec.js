@@ -81,23 +81,27 @@ test("MR page: a draft can be cancelled from its page (Edit, then Cancel this MR
   expect((await api.get(`/inventory/material-requisition/${mrId}`)).mrStatus).toBe("cancelled");
 });
 
-test("Job Card MR cancelled as a draft: the Job Card is free again and raises a new MR", async ({ page, api, seed }) => {
+test("A Job Card's demand is the system's: no Edit on its page and Cancel refused; an extra request's draft is cancelled from its page", async ({ page, api, seed }) => {
   const jc = await seed.seedJobCard({ sheets: 800 });
-  const first = await api.post(`/inventory/material-requisition/simple-from-job-card/${jc.id}`, {});
-  const firstId = idOf(first);
-  await page.goto(`/admin/inventory/material-requisition/${firstId}`);
+  const demand = (await api.get(`/inventory/material-requisition/by-job-card/${jc.id}`)).find((m) => /^JMD-/.test(m.requisitionNo));
+  expect(demand.mrStatus).toBe("approved");
+  await page.goto(`/admin/inventory/material-requisition/${demand._id}`);
+  await expect(page.getByRole("heading", { name: demand.requisitionNo })).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(api.post(`/inventory/material-requisition/${demand._id}/cancel`, { reason: "Not wanted" })).rejects.toThrow(/is a job's demand/);
+
+  // Extra material for the same job: a draft, cancelled from its own page with a reason
+  const extra = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Extra cancel glue", quantity: 2, unit: "Kg" }] });
+  await page.goto(`/admin/inventory/material-requisition/${idOf(extra)}`);
   await expect(pillOf(page)).toHaveText("Draft");
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("button", { name: "Cancel this MR" }).click();
   const dialog = page.getByRole("alertdialog");
-  await dialog.getByRole("textbox").fill("Wrong paper on the Job Card");
+  await dialog.getByRole("textbox").fill("Not needed after all");
   await dialog.getByRole("button", { name: "Cancel document" }).click();
   await expect(pillOf(page)).toHaveText("Cancelled");
-
-  // The Job Card raises its MR again
-  const second = await api.post(`/inventory/material-requisition/simple-from-job-card/${jc.id}`, {});
-  expect(idOf(second)).not.toBe(firstId);
-  expect((await api.get(`/inventory/material-requisition/${idOf(second)}`)).mrStatus).toBe("draft");
+  // The demand is untouched
+  expect((await api.get(`/inventory/material-requisition/${demand._id}`)).mrStatus).toBe("approved");
 });
 
 test("MR list: the pencil on a draft opens the MR in edit mode", async ({ page, api }) => {
@@ -106,6 +110,7 @@ test("MR list: the pencil on a draft opens the MR in edit mode", async ({ page, 
     requiredDate: day(10), items: [{ itemType: "other", itemName: "Pencil glue", quantity: 4, unit: "Kg" }],
   });
   const number = mr.data?.requisitionNo || mr.requisitionNo;
+  // An MR for stock: on the one MR list (owner 2026-11-11), its Draft view
   await page.goto("/admin/inventory/material-requisition");
   const row = page.getByRole("row").filter({ hasText: number });
   // View, then the pencil
@@ -117,7 +122,7 @@ test("MR list: the pencil on a draft opens the MR in edit mode", async ({ page, 
   await expect(page.getByPlaceholder("Notes or special instructions")).toBeVisible();
 });
 
-test("MR list: status buttons after the search bar show only that status", async ({ page, api }) => {
+test("MR list: one list (owner 2026-11-11); status buttons after the search bar show only that status", async ({ page, api }) => {
   const make = async (name) => api.post("/inventory/material-requisition", {
     origin: "advance_purchase", purpose: { category: "safety_stock", text: "buffer" }, requestingDepartment: "production",
     requiredDate: day(10), items: [{ itemType: "other", itemName: name, quantity: 1, unit: "Kg" }],
@@ -128,10 +133,12 @@ test("MR list: status buttons after the search bar show only that status", async
   const numberOf = (d) => d.data?.requisitionNo || d.requisitionNo;
   const buttons = page.getByRole("group", { name: "MR status" });
 
-  // From the sidebar (bare URL) the first filter is chosen (user request 2026-10-26); Closed has its own button
+  // One list: no second view to choose; an MR for stock is on it
   await page.goto("/admin/inventory/material-requisition");
+  await expect(page.getByRole("group", { name: "Which list" })).toHaveCount(0);
   await expect(buttons.getByRole("button")).toHaveText([/^Draft/, /^Submitted for approval/, /^Approved/, /^Fulfilled/, /^Rejected/, /^Closed/, /^Cancelled/]);
   await expect(buttons.getByRole("button", { pressed: true })).toHaveText(/^Draft/);
+  await expect(page.getByRole("row").filter({ hasText: numberOf(draft) })).toHaveCount(1);
   await expect(page.getByRole("row").filter({ hasText: numberOf(gone) })).toHaveCount(0);
   // ?view=all: every MR
   await page.goto("/admin/inventory/material-requisition?view=all");

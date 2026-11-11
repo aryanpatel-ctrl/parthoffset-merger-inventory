@@ -38,9 +38,13 @@ import { JOB_CARD_TABS } from '../src/modules/production/job-card.service';
 import { JOB_SHEET_TABS } from '../src/modules/production/job-sheet.service';
 import { ORDER_TABS } from '../src/modules/sales/orders.service';
 import { SOB_TABS } from '../src/modules/sales/sob.service';
+import { gangApproved } from './fixtures/gang';
 import { expectCountsMatchList } from './fixtures/list-counts';
 import { expectExportMatchesList } from './fixtures/list-export';
 import { startApp } from './helpers';
+
+/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -196,7 +200,7 @@ describe('orders, SOBs and ArtWorks', () => {
     const sobs = await expectExportMatchesList(http, S, as('sales'), 'salesOrderBooking');
     expect(sobs.cells.find((r) => r[0] === b.sobNumber)).toEqual([b.sobNumber, b.order.number, new Date(`${today()}T00:00:00Z`), 'Sun Pharma Ltd', 'Pantop label', 'Label', 2500, 'Pending']);
     await expectExportMatchesList(http, `${S}?status=completed`, as('admin'), 'salesOrderBooking');
-    expect(await expectCountsMatchList(http, S, as('sales'), { tabs: SOB_TABS })).toEqual({ total: 2, byStatus: { pending: 1, complete: 1, cancelled: 0 }, views: {} });
+    expect(await expectCountsMatchList(http, S, as('sales'), { tabs: SOB_TABS })).toEqual({ total: 2, byStatus: { pending: 1, pending_approval: 0, complete: 1, cancelled: 0 }, views: {} });
     await expectCountsMatchList(http, `${S}?clientId=${t.client}&fromDate=${today()}`, as('admin'), { tabs: SOB_TABS });
     expect(await refused(`${S}/counts`, 'outsider')).toEqual([403, 'You do not have the right to do this (salesOrderBooking_read)']);
 
@@ -238,7 +242,8 @@ describe('Job Sheets, Job Cards and process steps', () => {
     const token = (sent.links.find((l: SentLink) => l.kind === 'vendor') as SentLink).linkPath.split('/').at(-1) as string;
     expect((await http().post(`/api/public/process-step/parth/${token}/response`).send({ answer: 'ready', message: 'Die drawing attached' })).status).toBe(200);
     await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
-    await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id));
+    const complete = await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF));
+    await inT((ctx) => gangApproved(ctx, app.get(DocumentService), complete));
     const card = await inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
     const vapiOrder = await order({ plantId: t.vapi }, {});
     const vapiSheet = await plan([{ artworkId: vapiOrder.aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi });
@@ -256,8 +261,8 @@ describe('Job Sheets, Job Cards and process steps', () => {
     const js = await expectExportMatchesList(http, JS, as('sales'), 'jobSheet');
     expect(js.cells.find((r) => r[0] === sheet.number)).toEqual([sheet.number, new Date(`${today()}T00:00:00Z`), `${a.awNumber}, ${b.awNumber}`, [a.sobNumber, b.sobNumber].sort().join(', '), '2/2', 'Complete', 'Done']);
     await expectExportMatchesList(http, `${JS}?status=pending`, as('admin'), 'jobSheet');
-    expect(await expectCountsMatchList(http, JS, as('sales'), { tabs: JOB_SHEET_TABS })).toEqual({ total: 2, byStatus: { pending: 1, complete: 1, cancelled: 0 }, views: {} });
-    expect(await expectCountsMatchList(http, JS, as('admin'), { tabs: JOB_SHEET_TABS })).toMatchObject({ total: 3, byStatus: { pending: 2 } });
+    expect(await expectCountsMatchList(http, JS, as('sales'), { tabs: JOB_SHEET_TABS, views: ['complete_no_card', 'card_made'] })).toEqual({ total: 2, byStatus: { pending: 1, complete: 1, cancelled: 0 }, views: { complete_no_card: 0, card_made: 1 } });
+    expect(await expectCountsMatchList(http, JS, as('admin'), { tabs: JOB_SHEET_TABS, views: ['complete_no_card', 'card_made'] })).toMatchObject({ total: 3, byStatus: { pending: 2 } });
     expect(await refused(`${JS}/counts`, 'plates')).toEqual([403, 'You do not have the right to do this (jobSheetPreparation_read)']);
 
     // Job Cards: the SOBs as the card keeps them, their reference ids, the orders' categories and GSMs

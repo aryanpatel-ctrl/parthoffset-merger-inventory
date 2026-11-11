@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Ctx } from '../../db/db.service';
 
 /** One open purchasing document's quantity of an item */
-export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number }
+export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number; expectedOn?: string | null }
 
 /**
  * What purchasing has for MR lines and items (SAP: a requisition's follow-on documents), as the MR and the projected

@@ -10,7 +10,7 @@ import { DataScope, inScope } from '../../core/authz/data-scope';
 import { Ctx } from '../../db/db.service';
 import { documents, materialRequisitions, plants, stockAdjustments, stockCounts } from '../../db/schema';
 import { ADJUSTMENT_REASONS, ADJUSTMENT_TYPES, COUNT_TYPES } from './domain/adjustment-rules';
-import { MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
+import { MR_IN_REVIEW, MR_TYPES, URGENCIES, URGENCY_LABELS } from './domain/mr-rules';
 import { MrJobHooks } from './mr-job-hooks';
 
 /** What every list takes: the common filters, the plant or company, and its own ids */
@@ -20,7 +20,7 @@ const like = (q: string) => likeText(q);
 const total = sql<number>`count(*)::int`;
 const num = (v: SQL) => sql<number>`(${v})::float8`;
 
-export type MrListQuery = Base & { deleted?: string; mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
+export type MrListQuery = { allKinds?: boolean | string; kinds?: string } & Base & { deleted?: string; mrType?: string; itemId?: string; jobDocId?: string; jobCardId?: string; reviewStatus?: string; departmentId?: string; urgency?: string };
 export type AdjustmentListQuery = Base & { adjustmentType?: string; reasonCode?: string; itemId?: string; storageLocationId?: string; countId?: string };
 export type CountListQuery = Base & { countType?: string };
 
@@ -109,6 +109,10 @@ export class StockListsService {
     const mr = materialRequisitions;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
+    // The MR list is one list (owner 2026-11-11): every MR made directly and every Job Card's MR (its demand, made by the
+    // Job Card's Create MR); purchase requisitions (kinds: prq) are a view of their own. Inventory › Review (kinds: review)
+    // takes them all, item by item. Pickers that issue or order ask for every kind (allKinds)
+    const kinds = query.allKinds ? undefined : inArray(documents.docType, query.kinds === 'review' ? ['MR', 'PRQ', 'JMD'] : query.kinds === 'prq' ? ['PRQ'] : ['MR', 'JMD']);
     const jobNo = sql<string | null>`(select jd.number from documents jd where jd.id = ${mr.jobDocId})`;
     // A rejected line the requester has not accepted yet: the MR is under Rejected ("Partly rejected") until then
     const rejectedOpen = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.decision = 'rejected' and l.rejection_accepted_at is null)`;
@@ -118,23 +122,25 @@ export class StockListsService {
     // ended: closed, or cancelled once submitted
     const decided = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and l.decision <> 'pending')`;
     const unfinished = sql`exists (select 1 from mr_lines l where l.mr_id = ${mr.id} and (l.decision in ('held', 'pending') or (l.decision = 'rejected' and l.rejection_accepted_at is null)))`;
-    const waitingReview = inArray(status, ['pending_approval', 'under_review']);
+    const waitingReview = inArray(status, MR_IN_REVIEW);
     const approvedOnce = inArray(status, ['approved', 'fulfilled']);
     const review: Record<string, SQL | undefined> = {
       pending: and(waitingReview, not(decided)),
       in_process: or(and(waitingReview, decided), and(approvedOnce, unfinished)),
       approved: and(approvedOnce, not(unfinished)),
-      rejected: eq(status, 'rejected'),
+      // A Job Card's MR sent back at its review waits under Rejected until its Job Card is corrected
+      rejected: or(eq(status, 'rejected'), eq(status, 'sent_back')),
       ended: or(eq(status, 'closed'), and(eq(status, 'cancelled'), sql`${mr.submittedAt} is not null`)),
     };
     review.all = or(...Object.values(review));
     const views = {
-      submitted: and(inArray(status, ['pending_approval', 'under_review']), not(rejectedOpen)),
+      submitted: and(waitingReview, not(rejectedOpen)),
       approved: and(eq(status, 'approved'), not(rejectedOpen)),
       fulfilled: and(eq(status, 'fulfilled'), not(rejectedOpen)),
       rejected: or(eq(status, 'rejected'), and(rejectedOpen, notInArray(status, ['closed', 'cancelled']))),
     };
     const common = and(
+      kinds,
       inScope(scope, mr.companyId, mr.plantId),
       // deleted=exclude: drafts deleted (their deletion flag) left out, as the current screens' lists (compat)
       query.deleted === 'exclude' ? sql`${mr.deletedAt} is null` : undefined,

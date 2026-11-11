@@ -181,6 +181,17 @@ describe('sending, suppliers and quotes', () => {
     const fixed = await as('nita').put(`/inventory/rfq/quote/${q.body.data.quote._id}`, { items: [{ rfqItemIndex: 0, quotedQty: 3000, unit: 'Sheets', rate: 9, gstPercent: 18 }] });
     expect(fixed.body.data).toMatchObject({ _id: q.body.data.quote._id, quoteNumber: q.body.data.quote.quoteNumber, revision: 1, subtotal: 27000 });
     expect((await as('nita').get(`/inventory/rfq/quote/${q.body.data.quote._id}`)).body.data.grandTotal).toBe(31860);
+    // A GST given is never replaced by the default 18: gstRate (the item master's name) is the same field; a figure that
+    // is not a number, or two different figures, is refused
+    const put = (item: Record<string, unknown>) => as('nita').put(`/inventory/rfq/quote/${q.body.data.quote._id}`, { items: [{ rfqItemIndex: 0, quotedQty: 3000, unit: 'Sheets', rate: 9, ...item }] });
+    const notNumber = await put({ gstPercent: 'twelve' });
+    expect([notNumber.status, notNumber.body.message]).toEqual([400, `${paperName}: the GST % is to be a number (given gstPercent "twelve")`]);
+    const twice = await put({ gstPercent: 18, gstRate: 12 });
+    expect([twice.status, twice.body.message]).toEqual([400, `${paperName}: two different GST % given (gstPercent 18, gstRate 12): give one`]);
+    expect((await put({ gstRate: 12 })).status).toBe(200);
+    const at12 = (await as('nita').get(`/inventory/rfq/quote/${q.body.data.quote._id}`)).body.data;
+    expect([at12.items[0].gstPercent, at12.grandTotal]).toEqual([12, 30240]);
+    expect((await put({ gstPercent: 18 })).status).toBe(200);
     // S5c: asking the supplier to extend it emails its quote link; email is off on this server: the current app's refusal
     const ask = await as('nita').post(`/inventory/rfq/${rfqId}/quotes/${q.body.data.quote._id}/request-extension`, { reason: 'we order next week' });
     expect([ask.status, ask.body.message]).toEqual([400, 'Could not email Gujarat Board House: Email is turned off on this server (MAIL_TRANSPORT=disabled). Confirm with the supplier another way and record the extension here.']);

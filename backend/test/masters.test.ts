@@ -102,7 +102,7 @@ describe('items', () => {
     // A material rule (masters) and a reorder level (stock) name it: refused, saying where
     const [{ id: companyId }] = (await owner.query(`insert into companies (tenant_id, code, name) values ($1, 'ACME', 'Acme') returning id`, [tenantId])).rows;
     await owner.query(`insert into material_rules (tenant_id, operation, item_id, basis, quantity, uom) values ($1, 'printing', $2, 'per_sheet', 0.001, 'Ltr')`, [tenantId, ink.id]);
-    await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty) values ($1, $2, $3, 10, 20)`, [tenantId, companyId, ink.id]);
+    await owner.query(`insert into material_planning_policies (tenant_id, company_id, item_id, reorder_point, reorder_qty) values ($1, $2, $3, 10, 20)`, [tenantId, companyId, ink.id]);
     const refused = await as(admin).patch(`/items/${ink.id}`, { stockUom: 'Kg' });
     expect([refused.status, refused.body.message]).toEqual([422, "Process black's stock unit stays Ltr: its material rules, reorder levels keep quantities in it. Make a new item for Kg"]);
     // Its other details still change

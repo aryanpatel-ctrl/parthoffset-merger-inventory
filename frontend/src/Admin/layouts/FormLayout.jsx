@@ -3,7 +3,7 @@ import React from "react";
 
 export default function FormLayout({ children }) {
 	return (
-		<Box h="100%" w="100%" display="flex" flexDirection="column">
+		<Box h="100%" w="100%" display="flex" flexDirection="column" data-form-root>
 			<Box
 				flex="1"
 				overflowY="auto"

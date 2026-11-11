@@ -221,6 +221,10 @@ export class QuotationReviewService {
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, review.companyId));
     const today = localToday(company.timeZone);
     const rfq = await this.rfqs.get(ctx, review.rfqId);
+    // The MRs it buys for, locked in a fixed order (as a direct PO and an RFQ lock them): a PO from this review and one
+    // made straight from the MR at the same time never order the same need twice
+    const mrIds = await ctx.tx.execute<{ mr_id: string }>(sql`select distinct l.mr_id from mr_lines l join rfq_lines r on r.mr_line_id = l.id where r.rfq_id = ${review.rfqId} order by l.mr_id`);
+    for (const { mr_id: mrId } of mrIds.rows) await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
     const poIds = [];
     for (const supplierId of [...new Set(toOrder.map((a) => a.supplierId))]) {
       const awards = toOrder.filter((a) => a.supplierId === supplierId);

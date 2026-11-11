@@ -5,8 +5,11 @@
  * workflow and the ledger, with their activity; the inventory settings the forms read; the stock reports; and stock
  * transfers / material issues answering that they are not on the platform. Ids in the current app's 24-hex form.
  */
+import { materialPlanningPolicies } from '../src/db/schema';
+import { SuppliersService } from '../src/modules/masters/suppliers.service';
+import ExcelJS from 'exceljs';
 import type { INestApplication } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, or } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { DbService } from '../src/db/db.service';
 import { users } from '../src/db/schema';
@@ -209,7 +212,7 @@ describe('inventory dashboard', () => {
     expect(res.status).toBe(200);
     const d = res.body.data;
     expect(d.stockSummary).toEqual({ totalValue: 50, uniqueProducts: 2 });
-    expect(d.pendingApprovals).toEqual({ materialRequisitions: 0, purchaseOrders: 0, stockAdjustments: 0, total: 0 });
+    expect(d.pendingApprovals).toEqual({ materialRequisitions: 0, purchaseRequisitions: 0, purchaseOrders: 0, stockAdjustments: 0, total: 0 });
     expect(d.recentTransactions.map((t: { itemName: string; quantity: number; type: string }) => [t.itemName, t.quantity, t.type]).sort()).toEqual([['Dash glue', 10, 'in'], ['Dash tape', 5, 'in']]);
     expect(d.stockByCategory).toEqual([{ category: 'other', value: 50, quantity: 15, count: 2, percentage: 100 }]);
     expect(d.todayActivity).toMatchObject({ grnsCreated: 0, totalTransactions: 2 });
@@ -284,10 +287,13 @@ describe('reorder levels and low stock', () => {
     const low = (await admin().get('/inventory/reorder/low')).body.data;
     expect(low).toMatchObject({ counts: { below: 1, all: 1 }, data: [{ _id: made.body.data._id, projected: { projected: 5 }, suggestedQty: 50 }] });
     expect((await admin().get('/inventory/reorder/count')).body.data).toMatchObject({ total: 1 });
-    const mr = await admin().post('/inventory/reorder/create-mr', { lines: [{ ruleId: made.body.data._id, quantity: 50 }] });
+    // Below its level: MRP proposes it, and a Purchase Requisition asks it
+    const planned = await admin().post('/inventory/material-planning/run', {});
+    const proposal = planned.body.data.proposals.find((p: { action: string }) => p.action === 'buy');
+    expect([proposal.quantity, proposal.why]).toEqual([50, 'At or below its reorder level 20']);
+    const mr = await admin().post('/inventory/material-planning/requisitions', { proposalIds: [proposal._id] });
     expect(mr.status).toBe(201);
-    expect(mr.body.message).toBe(`${mr.body.data.requisitionNo} made as a draft`);
-    expect(mr.body.data._id).toMatch(HEX);
+    expect(mr.body.data.number).toMatch(/^PRQ-/);
     expect((await admin().get('/inventory/reorder/count')).body.data).toMatchObject({ total: 0 });
     expect((await admin().get('/inventory/reorder/rules')).body.data.data[0]).toMatchObject({ isLow: false, projected: { projected: 55, requested: 50 } });
     const hint = (await admin().get('/inventory/reorder/projected', { itemType: 'other', itemName: 'Reorder tape', unit: 'Pcs', excludeMrId: mr.body.data._id })).body.data;
@@ -301,6 +307,210 @@ describe('reorder levels and low stock', () => {
 });
 
 describe('locations, settings, reports, the documents not on the platform, rights', () => {
+  test('process inks: read and saved per plant, only active inks, with the settings rights', async () => {
+    const page = (await admin().get('/inventory/settings/process-inks')).body.data;
+    expect(page.plantId).toBe(L(s.org.plantId));
+    expect(page.colours).toEqual({ c: null, m: null, y: null, k: null });
+    const ink = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Cyan for process' }));
+    expect(page.inks.some((i: { _id: string }) => i._id === L(ink.id))).toBe(false);
+    const saved = await admin().put('/inventory/settings/process-inks').send({ colours: { c: L(ink.id) } });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.colours).toEqual({ c: L(ink.id), m: null, y: null, k: null });
+    const again = (await admin().get('/inventory/settings/process-inks')).body.data;
+    expect(again.colours.c).toBe(L(ink.id));
+    expect(again.inks.find((i: { _id: string }) => i._id === L(ink.id)).name).toBe('Cyan for process');
+    const paper = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Test Board', gsm: 310 } }));
+    const wrong = await admin().put('/inventory/settings/process-inks').send({ colours: { m: L(paper.id) } });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.message).toContain('is not an ink');
+    const nobody = await userWith('Inkless', []);
+    expect((await as(nobody).get('/inventory/settings/process-inks')).status).toBe(403);
+    expect((await as(nobody).put('/inventory/settings/process-inks').send({ colours: {} })).status).toBe(403);
+    await admin().put('/inventory/settings/process-inks').send({ colours: {} });
+  });
+
+  test('other materials: film, blank plate entered on purpose with units and inventory, listed, changed, deactivated; paper stays on its screen; rights', async () => {
+    const M = '/inventory/other-items';
+    const film = await admin().post(M, { itemType: 'films', name: 'BOPP Film 18 Micron', stockUom: 'Kg', purchaseUoms: [{ uom: 'Roll', factor: 25 }], hsnCode: '39206190', gstRate: 18, stockSection: 'store', shelfLifeDays: 365 });
+    expect(film.status).toBe(201);
+    expect(film.body.data).toMatchObject({ itemType: 'films', name: 'BOPP Film 18 Micron', stockUom: 'Kg', stockSection: 'store', shelfLifeDays: 365, code: expect.stringMatching(/^FLM/), purchaseUoms: [{ uom: 'Roll', factor: 25 }] });
+    const plate = await admin().post(M, { itemType: 'other', name: 'Blank CTP Plate 24x20', stockUom: 'Nos' });
+    expect(plate.body.data).toMatchObject({ stockUom: 'Nos', code: expect.stringMatching(/^OTH/) });
+    expect((await asAdmin(async (ctx) => app.get(ItemsService).toStockUnits(ctx, (await ctx.tx.select().from(schema.items).where(eq(schema.items.code, film.body.data.code)))[0].id, 2, 'Roll')))).toBe(50);
+    expect((await admin().get(M, { q: 'BOPP' })).body.data.map((r: { name: string }) => r.name)).toEqual(['BOPP Film 18 Micron']);
+    expect((await admin().get(M, { type: 'other', q: 'Blank' })).body.data).toHaveLength(1);
+    expect((await admin().get(M, { type: 'paper' })).status).toBe(400);
+    expect((await admin().post(M, { itemType: 'paper', name: 'Nope' })).status).toBe(400);
+    expect((await admin().post(M, { itemType: 'films', name: 'Bad unit', stockUom: 'Bags' })).status).toBeGreaterThanOrEqual(400);
+    const id = film.body.data._id;
+    expect((await admin().put(`${M}/${id}`, { name: 'BOPP Film 18 Mic', stockSection: 'floor' })).body.data).toMatchObject({ name: 'BOPP Film 18 Mic', stockSection: 'floor' });
+    expect((await admin().post(`${M}/${id}/status`, { status: 0, reason: 'duplicate' })).body.data.status).toBe(0);
+    expect((await admin().get(M, { q: 'BOPP' })).body.data).toEqual([]);
+    expect((await admin().get(M, { q: 'BOPP', status: 'all' })).body.data).toHaveLength(1);
+    const paper = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'paper', attributes: { quality: 'Own Screen', gsm: 300 } }));
+    expect((await admin().put(`${M}/${L(paper.id)}`, { name: 'X' })).body.message).toContain('own screen');
+    const raw = (itemType: string, status: number) => asAdmin((ctx) => ctx.tx.insert(schema.items).values({ tenantId, code: `RAW-${itemType}-${status}`, itemType, name: 'Raw', stockUom: 'Nos', status }));
+    await expect(raw('gadget', 1)).rejects.toThrow();
+    await expect(raw('other', 7)).rejects.toThrow();
+    const nobody = await userWith('Itemless', []);
+    expect((await as(nobody).get(M)).status).toBe(403);
+    expect((await as(nobody).post(M, { itemType: 'other', name: 'X' })).status).toBe(403);
+  });
+
+  test('organisation: the company, a plant and locations edited, codes kept, stock protected, audited, rights', async () => {
+    const O = '/inventory/organisation';
+    const [company] = (await admin().get(O)).body.data;
+    expect(company.plants[0].storageLocations.length).toBeGreaterThan(0);
+    const saved = await admin().put(`${O}/companies/${company._id}`, { name: 'Renamed Co', legalName: 'Renamed Co Pvt Ltd', gstin: company.gstin, timeZone: company.timeZone });
+    expect(saved.body.data).toMatchObject({ name: 'Renamed Co', code: company.code });
+    expect((await admin().put(`${O}/companies/${company._id}`, { name: '' })).status).toBe(400);
+    expect((await admin().put(`${O}/companies/${company._id}`, { name: 'X', gstin: 'NOT-A-GSTIN' })).status).toBe(400);
+    expect((await admin().put(`${O}/companies/${company._id}`, { name: 'X', timeZone: 'Mars/Base' })).body.message).toContain('Unknown time zone');
+    await admin().put(`${O}/companies/${company._id}`, { name: company.name, legalName: company.legalName, gstin: company.gstin, timeZone: company.timeZone });
+
+    const plantId = company.plants[0]._id;
+    const last = await admin().post(`${O}/plants/${plantId}/status`, { status: 0, reason: 'closing' });
+    expect(last.status).toBe(409);
+    const made = await admin().post(`${O}/plants`, { companyId: company._id, code: 'pl2', name: 'Second Plant' });
+    expect(made.body.data).toMatchObject({ code: 'PL2', name: 'Second Plant' });
+    expect((await admin().put(`${O}/plants/${made.body.data._id}`, { name: 'Second Plant B', address: 'Vapi', code: 'HACK' })).body.data).toMatchObject({ code: 'PL2', name: 'Second Plant B', address: 'Vapi' });
+    expect((await admin().post(`${O}/plants/${made.body.data._id}/status`, { status: 0 })).body.message).toContain('reason');
+    expect((await admin().post(`${O}/plants/${made.body.data._id}/status`, { status: 0, reason: 'not opened' })).body.data.status).toBe(0);
+
+    const place = (await admin().post(`${O}/locations`, { plantId, code: 'fg', name: 'FG Store', kind: 'fg' })).body.data;
+    expect(place).toMatchObject({ code: 'FG', kind: 'fg' });
+    expect((await admin().post(`${O}/locations`, { plantId, code: 'fg', name: 'Again', kind: 'fg' })).status).toBe(409);
+    expect((await admin().put(`${O}/locations/${place._id}`, { name: 'Finished Goods', kind: 'store' })).body.data).toMatchObject({ name: 'Finished Goods', kind: 'fg' });
+    expect((await admin().post(`${O}/locations/${place._id}/status`, { status: 0, reason: 'tidy up' })).body.data.status).toBe(0);
+    expect((await admin().post(`${O}/locations/${place._id}/status`, { status: 1 })).body.data.status).toBe(1);
+
+    await opening('Org Gum', 5, 5, 'Kg', 'O1');
+    const held = await admin().post(`${O}/locations/${L(s.org.storeId)}/status`, { status: 0, reason: 'closing' });
+    expect([held.status, held.body.message]).toEqual([409, expect.stringContaining('still holds stock')]);
+
+    const logged = await asAdmin((ctx) => ctx.tx.select().from(schema.changeLog).where(eq(schema.changeLog.docType, 'STORAGE_LOCATION')));
+    expect(logged.map((l) => l.action)).toEqual(expect.arrayContaining(['create', 'update']));
+    const nobody = await userWith('Orgless', []);
+    expect((await as(nobody).get(O)).status).toBe(403);
+    expect((await as(nobody).put(`${O}/companies/${company._id}`, { name: 'Taken' })).status).toBe(403);
+  });
+
+  test('shifts: added, edited, deactivated and back, one active name per plant, rights', async () => {
+    const S = '/inventory/shifts';
+    const made = await admin().post(S, { name: 'Morning', startsAt: '06:00', endsAt: '14:00' });
+    expect(made.body.data).toMatchObject({ name: 'Morning', startsAt: '06:00', endsAt: '14:00' });
+    expect((await admin().post(S, { name: 'morning', startsAt: '07:00', endsAt: '15:00' })).status).toBe(409);
+    expect((await admin().post(S, { name: 'Same', startsAt: '07:00', endsAt: '07:00' })).status).toBe(400);
+    const id = made.body.data._id;
+    expect((await admin().put(`${S}/${id}`, { name: 'Morning', startsAt: '06:30', endsAt: '14:30' })).body.data.startsAt).toBe('06:30');
+    await admin().post(`${S}/${id}/status`, { status: 0, reason: 'not run now' });
+    expect((await admin().get(S)).body.data.map((r: { name: string }) => r.name)).not.toContain('Morning');
+    await admin().post(`${S}/${id}/status`, { status: 1 });
+    const nobody = await userWith('Shiftless', []);
+    expect((await as(nobody).get(S)).status).toBe(403);
+    expect((await as(nobody).post(S, { name: 'X', startsAt: '01:00', endsAt: '02:00' })).status).toBe(403);
+  });
+
+  test('planning policies: saved for an item and a type, versions, history, plants, items, rights', async () => {
+    const P = '/inventory/planning-policies';
+    const day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const ink = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Policy Cyan' }));
+    expect((await admin().get(`${P}/items`).query({ itemType: 'ink', search: 'Policy' })).body.data).toEqual([expect.objectContaining({ _id: L(ink.id), name: 'Policy Cyan', uom: 'Kg' })]);
+    const type = await admin().post(P).send({ itemType: 'ink', buyingType: 'common_stock', packMultiple: '200', moq: '', effectiveFrom: day(0) });
+    expect([type.status, type.body.message]).toEqual([201, 'Planning policy saved']);
+    const item = await admin().post(P).send({ itemId: L(ink.id), reorderPoint: 5, reorderQty: 20, effectiveFrom: day(0) });
+    expect(item.body.data).toMatchObject({ itemId: L(ink.id), reorderPoint: 5, reorderQty: 20 });
+    await admin().post(P).send({ itemId: L(ink.id), reorderPoint: 8, reorderQty: 20, effectiveFrom: day(5) });
+    const list = (await admin().get(P).query({ search: 'Policy Cyan' })).body.data;
+    expect(list.plants).toEqual([expect.objectContaining({ _id: L(s.org.plantId) })]);
+    expect(list.data.map((r: { reorderPoint: number; state: string }) => [r.reorderPoint, r.state])).toEqual([[8, 'waiting'], [5, 'in_force']]);
+    const past = await admin().post(P).send({ itemId: L(ink.id), moq: 1, effectiveFrom: day(-1) });
+    expect([past.status, past.body.message]).toEqual([400, expect.stringContaining('past')]);
+    const waiting = list.data[0]._id;
+    expect((await admin().delete(`${P}/${waiting}`)).status).toBe(200);
+    expect((await admin().get(P).query({ search: 'Policy Cyan' })).body.data.data).toHaveLength(1);
+    expect((await admin().get(P).query({ search: 'Policy Cyan', history: '1' })).body.data.data.map((r: { state: string }) => r.state)).toEqual(['removed', 'in_force']);
+    const nobody = await userWith('Policyless', []);
+    expect((await as(nobody).get(P)).status).toBe(403);
+    expect((await as(nobody).post(P).send({ itemType: 'ink', effectiveFrom: day(0) })).status).toBe(403);
+  });
+
+  test('planning policies by Excel: a file loads whole, a bad row refuses all of it and is named, the download comes back unchanged', async () => {
+    const P = '/inventory/planning-policies';
+    const ink = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Sheet Cyan' }));
+    const code = (await asAdmin((ctx) => app.get(ItemsService).get(ctx, ink.id))).code;
+    const sheet = async (rows: Record<string, unknown>[]) => {
+      const book = new ExcelJS.Workbook();
+      const w = book.addWorksheet('Planning policies');
+      const headers = ['Item Code', 'Item Type', 'Plant Code', 'Buying Type', 'Reorder Point', 'Reorder Quantity', 'Pack Multiple', 'MOQ', 'Start Date'];
+      w.addRow(headers);
+      for (const r of rows) w.addRow(headers.map((h) => r[h] ?? null));
+      return Buffer.from(await book.xlsx.writeBuffer());
+    };
+    const upload = async (file: Buffer) => http().post(`/compat/admin${P}/import`).set('Authorization', `Bearer ${s.token}`).attach('file', file, 'policies.xlsx');
+    const count = () => asAdmin(async (ctx) => (await ctx.tx.select().from(materialPlanningPolicies).where(eq(materialPlanningPolicies.status, 'active'))).length);
+    const before = await count();
+
+    const bad = await upload(await sheet([{ 'Item Code': code, 'Pack Multiple': 200 }, { 'Item Code': 'NOPE1' }, { 'Item Code': code, 'Pack Multiple': 0, 'Start Date': '2099-01-01' }, { 'Item Type': 'films', 'Reorder Point': 5 }]));
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toMatch(/^Nothing was loaded\./);
+    expect(bad.body.message).toContain('Row 3: item NOPE1 not found');
+    expect(bad.body.message).toContain('Row 4: The pack multiple must be more than 0');
+    expect(bad.body.message).toContain('Row 5: A reorder point');
+    expect(await count()).toBe(before);
+
+    const twice = await upload(await sheet([{ 'Item Code': code, MOQ: 1 }, { 'Item Code': code, MOQ: 2 }]));
+    expect(twice.body.message).toContain('Row 3: this repeats an earlier row');
+    expect(await count()).toBe(before);
+
+    const good = await upload(await sheet([{ 'Item Code': code, 'Buying Type': 'Common stock', 'Reorder Point': 5, 'Reorder Quantity': 20, 'Pack Multiple': 200 }, { 'Item Type': 'films', MOQ: 10 }]));
+    expect(good.body).toMatchObject({ status: true, message: '2 saved, 0 unchanged' });
+    expect(await count()).toBe(before + 2);
+
+    const file = await admin().get(`${P}/export`).buffer(true).parse((res, done) => { const c: Buffer[] = []; res.on('data', (d: Buffer) => c.push(d)); res.on('end', () => done(null, Buffer.concat(c))); });
+    expect(file.status).toBe(200);
+    expect(file.headers['content-disposition']).toContain('PlanningPolicies');
+    const back = await upload(file.body);
+    expect(back.body.message).toMatch(/^0 saved, \d+ unchanged$/);
+    expect(await count()).toBe(before + 2);
+
+    expect((await admin().post(`${P}/import`)).status).toBe(400);
+    expect((await upload(Buffer.from('not a workbook'))).body.message).toContain('not an Excel workbook');
+    await asAdmin((ctx) => ctx.tx.update(materialPlanningPolicies).set({ status: 'deleted' }).where(or(eq(materialPlanningPolicies.itemId, ink.id), eq(materialPlanningPolicies.itemType, 'films'))));
+  });
+
+  test('item terms on the Supplier Terms screen: saved by item name, a change from today, rights; rate contracts stay refused', async () => {
+    const T = '/inventory/supplier-terms/items';
+    await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Terms Cyan' }));
+    const supplier = (await asAdmin((ctx) => app.get(SuppliersService).create(ctx, { name: 'Terms Supplier', gstRegistrationType: 'unregistered', itemTypes: ['ink'] }))).id;
+    const form = { supplier: L(supplier), itemType: 'ink', itemName: 'Terms Cyan', uom: 'Kg', moq: 400, packSize: 200, leadTimeDays: 14 };
+    expect((await admin().post(T, form)).status).toBe(201);
+    const [row] = (await admin().get(T)).body.data.filter((r: { itemName: string }) => r.itemName === 'Terms Cyan');
+    expect(row).toMatchObject({ supplier: { _id: L(supplier), supplierName: 'Terms Supplier' }, itemType: 'ink', uom: 'Kg', moq: 400, packSize: 200, leadTimeDays: 14 });
+    expect((await admin().put(`${T}/${row._id}`, { ...form, packSize: 100 })).status).toBe(200);
+    expect((await admin().get(T)).body.data.filter((r: { itemName: string }) => r.itemName === 'Terms Cyan').map((r: { packSize: number }) => r.packSize)).toEqual([100]);
+    const noItem = await admin().post(T, { ...form, itemName: 'No Such Ink' });
+    expect([noItem.status, noItem.body.message]).toEqual([400, expect.stringContaining('not in the item master')]);
+    const wrongUnit = await admin().post(T, { ...form, uom: 'Ream' });
+    expect(wrongUnit.body.message).toContain('not one of this item');
+    const other = await asAdmin((ctx) => app.get(ItemsService).create(ctx, { itemType: 'ink', name: 'Terms Magenta' }));
+    expect(other.id).toBeTruthy();
+    expect((await admin().put(`${T}/${row._id}`, { ...form, itemName: 'Terms Magenta' })).body.message).toContain('stay with their supplier and item');
+    const day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    expect((await admin().put(`${T}/${row._id}`, { ...form, packSize: 50, effectiveFrom: day(6) })).status).toBe(200);
+    const versions = (await admin().get(T)).body.data.filter((r: { itemName: string }) => r.itemName === 'Terms Cyan');
+    expect(versions.map((r: { packSize: number; state: string; effectiveFrom: string; effectiveTo: string | null }) => [r.packSize, r.state, r.effectiveFrom, r.effectiveTo])).toEqual([[50, 'waiting', day(6), null], [100, 'in_force', day(0), day(5)]]);
+    expect((await admin().post(T, { ...form, effectiveFrom: day(-1) })).body.message).toContain('past');
+    await admin().delete(`${T}/${versions[0]._id}`);
+    expect((await admin().get(T, { history: '1' })).body.data.filter((r: { itemName: string }) => r.itemName === 'Terms Cyan').map((r: { state: string }) => r.state)).toEqual(['removed', 'in_force']);
+    expect((await admin().post('/inventory/supplier-terms/contracts', {})).status).toBe(400);
+    expect((await admin().delete(`${T}/${row._id}`)).status).toBe(200);
+    expect((await admin().get(T)).body.data.filter((r: { itemName: string }) => r.itemName === 'Terms Cyan')).toEqual([]);
+    const nobody = await userWith('Termless', []);
+    expect((await as(nobody).get(T)).status).toBe(403);
+    expect((await as(nobody).post(T, form)).status).toBe(403);
+  });
+
   test('bins, the forms\' settings and enums, the stock reports', async () => {
     const dropdown = (await admin().get('/inventory/locations/dropdown')).body.data;
     expect(dropdown).toEqual([{ _id: L(s.org.storeId), locationCode: 'STORE', fullName: 'Main Store', warehouse: 'Main Plant', locationType: 'warehouse' }]);

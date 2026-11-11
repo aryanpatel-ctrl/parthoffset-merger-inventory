@@ -22,7 +22,7 @@ import type { PersonRef } from '../shared';
 
 export type SupplierRecord = typeof suppliers.$inferSelect;
 /**
- * An item with its purchase units and its reorder level (the company's: item_reorder_rules, the one place for an item's
+ * An item with its purchase units and its reorder level (the company's: material_planning_policies, the one place for an item's
  * minimum; the current forms' "minimum stock level" and "reorder qty" show it)
  */
 export type ItemRecord = typeof items.$inferSelect & { purchaseUoms: { uom: string; factor: number }[]; stockLevel?: { reorderLevel: number; reorderQty: number } | null };

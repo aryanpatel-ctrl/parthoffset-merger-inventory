@@ -81,6 +81,11 @@ export class DocumentTypeRegistry {
     this.types.set(def.type, def);
   }
 
+  /** Every registered type (records are not documents) */
+  list(): DocumentType[] {
+    return [...this.types.values()];
+  }
+
   get(type: string): DocumentType {
     const def = this.types.get(type);
     if (!def) throw new DomainError(`Unknown document type ${type}`, 400);

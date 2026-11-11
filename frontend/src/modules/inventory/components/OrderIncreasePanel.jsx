@@ -19,6 +19,8 @@ const n = (v) => Number(v || 0).toLocaleString("en-IN");
  *     asks for the missing sheets.
  *   - undo: the order went back down to before an increase whose MR is not bought yet: "Undo the increase" cancels that
  *     MR and the Job Card shrinks back.
+ * A job on its Job Material Demand (`demand`) raises no MR: the increase grows the Job Card and its demand, Material
+ * Planning buys what is short, and undo takes both back.
  * Hidden when the order, the Job Card and its MRs agree.
  * @param {string} sobId
  */
@@ -64,7 +66,7 @@ export default function OrderIncreasePanel({ sobId }) {
 
   const canAct = hasPermission("materialRequisition_create");
   // Undo cancels the increase's MRs (and deletes a rejected one): the server asks for those rights
-  const canUndo = hasPermission("materialRequisition_cancel")
+  const canUndo = st.demand ? hasPermission("materialRequisition_update") : hasPermission("materialRequisition_cancel")
     && (!(st.undoMrs || []).some((m) => m.mrStatus === "rejected") || hasPermission("materialRequisition_delete"));
   const jcName = st.jobCard?.jobCardNo || "The Job Card";
 
@@ -75,12 +77,14 @@ export default function OrderIncreasePanel({ sobId }) {
           Order back down: {n(st.from)} → {n(st.to)}
         </Text>
         <Text fontSize="sm" color="gray.700" mt={1}>
-          {jcName} still has {n(st.from)}; {st.undoMr?.requisitionNo} asked for {(st.undoMrs?.length || 1) > 1 ? "their" : "its"} {n(st.undoMr?.sheets)} extra sheets.
+          {st.demand ? `${jcName} and its demand still have ${n(st.from)}.`
+            : `${jcName} still has ${n(st.from)}; ${st.undoMr?.requisitionNo} asked for ${(st.undoMrs?.length || 1) > 1 ? "their" : "its"} ${n(st.undoMr?.sheets)} extra sheets.`}
         </Text>
         {st.canUndo ? (
           <>
             <Text fontSize="xs" color="gray.600" mt={1}>
-              Undo cancels {st.undoMr?.requisitionNo} and puts {jcName} back to {n(st.to)} ({n(st.undoMr?.sheets)} sheets less).
+              {st.demand ? `Undo puts ${jcName} and its Job Material Demand back to ${n(st.to)}.`
+                : `Undo cancels ${st.undoMr?.requisitionNo} and puts ${jcName} back to ${n(st.to)} (${n(st.undoMr?.sheets)} sheets less).`}
             </Text>
             {canUndo && (
               <Button size="sm" colorScheme="orange" mt={3} onClick={undo} isLoading={busy}>Undo the increase</Button>
@@ -96,17 +100,20 @@ export default function OrderIncreasePanel({ sobId }) {
   const missing = st.mode === "missing";
   // The card already prints the extra copies: it grows, no paper is asked
   const noPaper = !missing && Number(st.extraSheets) === 0;
+  // On its demand: the Job Card grows and the demand follows; no MR is made
+  const onDemand = !!st.demand && !missing;
+  const grows = noPaper || onDemand;
 
   const create = async () => {
     setBusy(true);
     try {
       const res = await materialRequisitionService.applyOrderIncrease(sobId, { mode: st.mode, to: st.to, extraSheets: st.extraSheets });
-      showSuccess(noPaper ? "Job Card updated" : "Supplementary MR created", res?.message || "Check it and submit it for approval");
+      showSuccess(grows ? "Job Card updated" : "Supplementary MR created", res?.message || "Check it and submit it for approval");
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       const mrId = res?.data?._id || res?.data?.data?._id;
       if (mrId) navigate(`/admin/inventory/material-requisition/${mrId}`);
     } catch (error) {
-      showError(noPaper ? "Could not update the Job Card" : "Could not create the supplementary MR", getErrorMessage(error, "Something went wrong"));
+      showError(grows ? "Could not update the Job Card" : "Could not create the supplementary MR", getErrorMessage(error, "Something went wrong"));
       query.refetch();
     } finally {
       setBusy(false);
@@ -125,7 +132,7 @@ export default function OrderIncreasePanel({ sobId }) {
         {!missing && st.extraSheets ? ` needs ${n(st.extraSheets)} more sheets` : ""}
         {noPaper ? " already prints the extra copies" : ""}
         {!missing && st.paperCut > 1 && st.extraJobSheets ? ` of paper (${n(st.extraJobSheets)} job sheets ÷ paper cut ${st.paperCut})` : ""}
-        {st.mainMr ? `; its MR is ${st.mainMr.requisitionNo}.` : "."}
+        {st.mainMr ? `; ${onDemand ? "its demand" : "its MR"} is ${st.mainMr.requisitionNo}.` : "."}
       </Text>
       {st.canCreate ? (
         <>
@@ -134,10 +141,12 @@ export default function OrderIncreasePanel({ sobId }) {
               ? `A supplementary MR asks for the ${n(st.extraSheets)} sheets (the Job Card stays as it is; a draft: check it and submit it for approval).`
               : noPaper
                 ? `The Job Card is updated to ${n(st.to)}; no more paper is needed, so no MR is made.`
+                : onDemand
+                  ? `The Job Card is updated to ${n(st.to)} and its MR grows with it: if stock is short, the ${n(st.extraSheets)} sheets are sent for RFQ from its review. No new MR is made.`
                 : `The Job Card is updated to ${n(st.to)} and a supplementary MR asks for the ${n(st.extraSheets)} sheets of paper (a draft: check it and submit it for approval).`}
           </Text>
           {canAct && (
-            <Button size="sm" colorScheme="blue" mt={3} onClick={create} isLoading={busy}>{noPaper ? "Update the Job Card" : "Create supplementary MR"}</Button>
+            <Button size="sm" colorScheme="blue" mt={3} onClick={create} isLoading={busy}>{grows ? "Update the Job Card" : "Create supplementary MR"}</Button>
           )}
         </>
       ) : (

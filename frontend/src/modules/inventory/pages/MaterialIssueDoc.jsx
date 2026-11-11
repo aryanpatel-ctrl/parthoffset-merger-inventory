@@ -20,7 +20,7 @@ import { stockHint } from "../utils/materialIssue.js";
 
 const BASE = "/admin/inventory/material-issue";
 // The job card's own page (Admin/routesRegistry.js: crud("job-card-generate", ...))
-const JOB_CARD_BASE = "/admin/job-card-generate/update";
+const JOB_CARD_BASE = "/admin/job-card-generate/view";
 const money = formatMoney;
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.username || u.email : "") || "";
 const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;

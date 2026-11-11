@@ -1,3 +1,4 @@
+import { MR_OPEN } from '../../../modules/stock/domain/mr-rules';
 import { Body, HttpCode, Get, Param, Post } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -15,7 +16,7 @@ import { read, run } from '../shared';
 type Body = Record<string, unknown>;
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN');
 // An increase's MR is taken back while nothing buys it (the current app's UNDOABLE; a rejected one stays rejected here)
-const UNDOABLE = ['draft', 'pending_approval', 'under_review', 'approved'];
+const UNDOABLE = MR_OPEN;
 
 interface Card { id: string; number: string; status: string; companyId: string; rows: { sobId: string; orderId: string; orderQuantity: number; ups: number }[]; sheetQuantity: number; paperSheets: number; wastage: number; paperCut: number; paperItemId: string | null; plantId: string }
 
@@ -27,6 +28,9 @@ interface Status {
   jobCard?: { _id: string; jobCardNo: string }; mainMr?: { _id: string; requisitionNo: string | null; mrStatus: string } | null;
   undoMr?: { requisitionNo: string; sheets: number };
   card: Card | null; orderId: string; mainMrId: string | null; undoMrs: UndoMr[];
+  /** The job runs on its demand: an increase changes that, with no MR to raise or cancel */
+  demand?: boolean;
+  undoSteps?: number;
 }
 
 /**
@@ -63,6 +67,7 @@ export class CompatOrderIncreaseController {
       if (st.mode === 'increase') {
         const grown = await this.cards.orderIncrease(ctx, who, st.card.id, { orderId: st.orderId });
         if (!grown.mr && grown.extraPaper === 0) return { mr: null, message: `${jc} now has ${fmt(st.to)} (was ${fmt(st.from as number)}). ${grown.note}.` };
+        if (!grown.mr && st.demand) return { mr: null, message: `${jc} now has ${fmt(st.to)} (was ${fmt(st.from as number)}). ${grown.note}.` };
         if (!grown.mr) throw new CompatError(400, grown.note || 'The extra fits in the paper sheets already asked');
         return { mr: grown.mr, message: `${jc} now has ${fmt(st.to)} (was ${fmt(st.from as number)}); ${grown.mr.number} asks for ${fmt(grown.extraPaper)} more sheets. Check it and submit it for approval.` };
       }
@@ -86,6 +91,11 @@ export class CompatOrderIncreaseController {
     const out = await run(this.db, who, async (ctx) => {
       const st = await this.statusOf(ctx, sobId);
       if (!st.canUndo || !st.card) throw new CompatError(400, st.reason || 'Nothing to undo on this SOB');
+      if (st.demand) {
+        const reason = `The order went back to ${fmt(st.to)}: the increase is undone`;
+        for (let i = 0; i < (st.undoSteps as number); i += 1) await this.cards.undoIncrease(ctx, st.card.id, reason);
+        return { done: [], message: `${st.card.number} and its demand are back to ${fmt(st.to)} (was ${fmt(st.from as number)}).` };
+      }
       const done = [];
       for (const m of st.undoMrs) {
         const mr = await this.mrs.cancel(ctx, m.id, `The order went back to ${fmt(st.to)}: the increase is undone`);
@@ -98,7 +108,7 @@ export class CompatOrderIncreaseController {
 
   /** What the panel shows (no ids of the platform inside) */
   private view(st: Status) {
-    const { card: _c, orderId: _o, mainMrId: _m, undoMrs, ...rest } = st;
+    const { card: _c, orderId: _o, mainMrId: _m, undoMrs, undoSteps: _u, ...rest } = st;
     return { ...rest, ...(undoMrs.length ? { undoMrs: undoMrs.map(({ id, ...m }) => ({ _id: legacyId(id), ...m })) } : {}) };
   }
 
@@ -124,12 +134,12 @@ export class CompatOrderIncreaseController {
     const ups = Number(row?.ups) || 0;
     const jobCard = { _id: legacyId(card.id), jobCardNo: card.number };
     const extra = to - from;
-    const out: Status = { ...base, card, from, extra, ups, jobCard };
     const mrs = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.status !== 'cancelled');
     const main = mrs.find((m) => m.mrType === 'job');
+    const out: Status = { ...base, card, from, extra, ups, jobCard, demand: !!main?.systemDemand };
     const mainMr = main ? { _id: legacyId(main.id), requisitionNo: main.number, mrStatus: main.status } : null;
     const paperLine = main?.lines.find((l) => l.itemId === card.paperItemId);
-    const blocker = !main ? `${card.number} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.`
+    const blocker = !main ? `${card.number} has no Job Material Demand yet: save the Job Card once and it is made, with the Job Card's quantity.`
       : main.status === 'draft' ? `${main.number} is still a draft: change its paper quantity there (no supplementary MR is needed).`
         : !paperLine ? `${main.number} has no paper line to add to.` : '';
     if (card.status !== 'open' && extra !== 0) return { ...out, mainMr, reason: `${card.number} is ${card.status}: only an open Job Card grows with its order.` };
@@ -145,7 +155,8 @@ export class CompatOrderIncreaseController {
         chain.push(inc);
         at = inc.fromQty;
       }
-      if (!chain.length || at !== to || chain.some((i) => !i.mrId)) return { ...out, mainMr, reason: `The order is smaller than ${card.number} (${fmt(to)} < ${fmt(from)}): change the Job Card on its page.` };
+      if (!chain.length || at !== to || (!main?.systemDemand && chain.some((i) => !i.mrId))) return { ...out, mainMr, reason: `The order is smaller than ${card.number} (${fmt(to)} < ${fmt(from)}): change the Job Card on its page.` };
+      if (main?.systemDemand) return { ...out, applies: true, mode: 'undo', mainMr, canUndo: true, undoSteps: chain.length };
       const undoMrs: UndoMr[] = [];
       for (const inc of chain) {
         const m = await this.mrs.get(ctx, inc.mrId as string);

@@ -118,8 +118,7 @@ const TEAM_ROUTES = [
 
   { path: "/product-history", component: P.ProductHistory, permission: "product_read" },
 
-  // Read-only view pages (the form opened with isReadOnly)
-  { path: "/order-received/view/:id", component: P.OrderReceivedForm, permission: ORDER_RECEIVED_READ, props: { isReadOnly: true } },
+  // Read-only view pages (the form opened with isReadOnly); the Order's is its own page (routesRegistry.js)
   { path: "/sales-order-booking/view/:id", component: P.SalesOrderBookingUpdateForm, permission: "salesOrderBooking_read", props: { isReadOnly: true } },
   { path: "/art-work/view/:id", component: P.ArtWorkUpdateForm, permission: "artWork_read", props: { isReadOnly: true } },
   { path: "/job-sheet-preparation/view/:id", component: P.JobSheetPreparationUpdateForm, permission: "jobSheetPreparation_read", props: { isReadOnly: true } },

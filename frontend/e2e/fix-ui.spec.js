@@ -125,7 +125,7 @@ test("PO cancelled after its review (owner rule 2026-10-30): its quantity is bac
 test("Material Issue: a return is cancelled from its row (reason asked), shown struck through; then the issue can be cancelled", async ({ page, api, apiAs, seed }) => {
   await seed.seedStock({ itemName: "FixUI kraft roll", quantity: 60, rate: 10, unit: "Kg", batchNumber: "FR1" });
   const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "FixUI kraft roll", quantity: 40, unit: "Kg" }] });
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "FixUI kraft roll", quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr);
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });

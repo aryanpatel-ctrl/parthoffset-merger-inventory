@@ -1,10 +1,11 @@
+import { LIVE_REORDER_RULE } from '../../../modules/stock/planning-policy.service';
 import { ITEM_PICKERS, pickedItems, pickerList } from './pick';
 import { Body, Get, Param, Post, Put, Query } from '@nestjs/common';
 import type { Principal } from '../../../core/authz/authz';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
-import { itemReorderRules, items } from '../../../db/schema';
+import { materialPlanningPolicies, items } from '../../../db/schema';
 import { and, eq } from 'drizzle-orm';
 import { ReorderService } from '../../../modules/stock/reorder.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
@@ -49,8 +50,8 @@ class ItemRoutes {
     if (sent.level === undefined && sent.qty === undefined) return;
     const companyId = (await mainPlant(ctx))?.companyId;
     if (!companyId) return;
-    const [rule] = await ctx.tx.select({ id: itemReorderRules.id, reorderLevel: itemReorderRules.reorderLevel, reorderQty: itemReorderRules.reorderQty }).from(itemReorderRules)
-      .where(and(eq(itemReorderRules.companyId, companyId), eq(itemReorderRules.itemId, itemId), eq(itemReorderRules.status, 'active'))).limit(1);
+    const [rule] = await ctx.tx.select({ id: materialPlanningPolicies.id, reorderLevel: materialPlanningPolicies.reorderPoint, reorderQty: materialPlanningPolicies.reorderQty }).from(materialPlanningPolicies)
+      .where(and(eq(materialPlanningPolicies.companyId, companyId), eq(materialPlanningPolicies.itemId, itemId), LIVE_REORDER_RULE)).limit(1);
     const given = (v: unknown) => (typeof v === 'number' && v > 0 ? v : null);
     const level = sent.level === undefined ? (rule ? Number(rule.reorderLevel) : null) : given(sent.level);
     if (sent.level !== undefined && sent.level !== null && sent.level !== 0 && level === null) throw new CompatError(400, 'Minimum stock level must be a number of 0 or more');

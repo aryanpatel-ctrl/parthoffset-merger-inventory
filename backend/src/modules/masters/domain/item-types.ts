@@ -158,7 +158,7 @@ export const packSizeOf = (item: { itemType: string; attributes?: unknown }): nu
 export const inWholePacks = (quantity: number, pack: number) => roundTo(Math.ceil(roundTo(quantity / pack, 6)) * pack, 3);
 
 /** How an item is bought beyond its shortage: its pack, and a floor item's Reorder Quantity */
-export interface BuyLot { pack: number | null; reorderQty: number | null; floor: boolean }
+export interface BuyLot { pack: number | null; reorderQty: number | null; floor: boolean; moq?: number | null }
 
 /**
  * What a shortage is bought as (SAP: net requirement first, then the lot size, rounding last): a floor item, bought in
@@ -166,6 +166,6 @@ export interface BuyLot { pack: number | null; reorderQty: number | null; floor:
  */
 export const buyLot = (short: number, lot: BuyLot) => {
   if (short <= 0) return 0;
-  const wanted = lot.floor && lot.reorderQty ? Math.max(short, lot.reorderQty) : short;
+  const wanted = Math.max(lot.floor && lot.reorderQty ? Math.max(short, lot.reorderQty) : short, lot.moq ?? 0);
   return lot.pack ? inWholePacks(wanted, lot.pack) : wanted;
 };

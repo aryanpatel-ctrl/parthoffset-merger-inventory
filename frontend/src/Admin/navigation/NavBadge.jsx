@@ -1,22 +1,13 @@
 /**
  * A count next to a sidebar link (inventoryMenu.js `badge`): how many things wait on that page.
- *   lowStock  items whose projected stock is at or below their reorder level (GET /inventory/reorder/count;
- *             refreshed with the reorder levels, stock, MRs, RFQs and POs: api/query/invalidation.js)
+ *   (none now: Material Planning's count went with its page, owner 2026-11-11)
  * Nothing is shown at 0 or while loading; a failed count shows nothing either (the page itself says more).
  */
 import { Badge } from "@chakra-ui/react";
 import { useQuery } from "@tanstack/react-query";
-import { qk } from "../../api/query/keys";
-import { reorderService } from "../../api/services/inventoryModule.service";
 
-const COUNTS = {
-  lowStock: {
-    queryKey: qk.inventory.reorder.extra("count"),
-    queryFn: async ({ signal }) => (await reorderService.getCount({ signal }))?.data ?? null,
-    pick: (data) => Number(data?.total) || 0,
-    label: (n) => `${n} item${n === 1 ? "" : "s"} at or below the reorder level`,
-  },
-};
+// kind: { queryKey, queryFn, pick(data) → count, label(n) }
+const COUNTS = {};
 
 export default function NavBadge({ kind, iconOnly = false }) {
   const config = COUNTS[kind];

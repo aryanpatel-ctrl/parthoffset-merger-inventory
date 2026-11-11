@@ -1,0 +1,258 @@
+import { Delete, Body, Get, Param, Put, Query } from '@nestjs/common';
+import { asc, eq, inArray } from 'drizzle-orm';
+import { z } from 'zod';
+import { can, Principal, scopesFor } from '../../../core/authz/authz';
+import { DomainError } from '../../../core/domain-error';
+import { SettingDefinition, SettingScope, SettingsService } from '../../../core/settings/settings.service';
+import { Ctx, DbService } from '../../../db/db.service';
+import { categories, companies, plants } from '../../../db/schema';
+import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { MANUFACTURING } from '../../../modules/production/manufacturing-settings.service';
+import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
+import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
+import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
+import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
+import { RFQ_BY_ITEM_TYPE } from '../../../modules/purchasing/rfq.service';
+import { CHARGES_GST } from '../../../modules/receiving/debit-note.service';
+import { BATCH_REQUIRED, COUNT_TOLERANCE_PERCENT, OVER_RECEIPT_PERCENT } from '../../../modules/receiving/grn.service';
+import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.service';
+import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK } from '../../../modules/sales/orders.service';
+import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
+import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
+import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
+import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
+import { CompatController, CompatError, oldOk } from '../../compat-http';
+import { platformId, platformIds } from '../../compat-ids';
+import { mongoIds } from '../../compat-shapes';
+import { read, run } from '../shared';
+
+const READ = 'settings_read';
+const MANAGE = 'settings_manage';
+const NOT_FOUND = 'Not found (removed in the meantime?). Reload the page.';
+const WHERE: Record<SettingScope, string> = { tenant: 'All companies', company: 'a company', plant: 'a plant' };
+
+interface Shown {
+  group: string;
+  /** An enum's values in plain words */
+  words?: Record<string, string>;
+  /** Read by the platform without a company, so a company's value would do nothing: set for all companies only */
+  wholeBusiness?: true;
+  /** Stored, but no code reads it yet: the screen says so. Take this off when the production entries read it */
+  notYetActedOn?: true;
+  /** A setting of several values: a box for each */
+  form?: { key: string; label: string; type: 'number' | 'text' | 'list' }[];
+}
+
+const PRODUCTION = 'Production';
+const PURCHASING = 'Purchasing';
+const RECEIVING = 'Receiving';
+const STOCK = 'Stock';
+const LINKS = 'Orders and links';
+const MESSAGES = 'Messages';
+const SIGN_IN = 'Sign-in and passwords';
+const GENERAL = 'General';
+
+/** The settings a person changes on this screen, in the order shown. Anything else is refused here */
+export const SHOWN: Record<string, Shown> = {
+  [MANUFACTURING.overAllowance]: { group: PRODUCTION, notYetActedOn: true, words: { warn: 'Warn and ask a reason', approve: 'A second person approves', block: 'Block' } },
+  [MANUFACTURING.stepTolerancePct]: { group: PRODUCTION, notYetActedOn: true },
+  [MANUFACTURING.fgOverReceiptPct]: { group: PRODUCTION, notYetActedOn: true },
+  [MANUFACTURING.fgQcSkipCategories]: { group: PRODUCTION, notYetActedOn: true },
+  [MANUFACTURING.consumablesRule]: { group: PRODUCTION, notYetActedOn: true, words: { at_close: 'At close (issued − returned)', per_entry: 'Weighed at each entry' } },
+  [MANUFACTURING.shiftDay]: { group: PRODUCTION, notYetActedOn: true, words: { shift_start: 'The day the shift started', calendar_day: 'The calendar day' } },
+  // Acted on at Release: a material held with no rate anywhere stops it (off: it only warns)
+  [MANUFACTURING.releaseNeedsRates]: { group: PRODUCTION },
+  [MAX_OVER_ORDER]: { group: PRODUCTION },
+  // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
+  [JOB_DEMAND_REVIEW]: { group: PRODUCTION },
+  // A Job Card's MR is made by its Create MR button (owner 2026-11-11)
+  [JOB_DEMAND_BUTTON]: { group: PRODUCTION },
+  [INK_RATES]: {
+    group: PRODUCTION,
+    form: [{ key: 'coatedGsm', label: 'Coated paper (g/m²)', type: 'number' }, { key: 'uncoatedGsm', label: 'Uncoated paper (g/m²)', type: 'number' }, { key: 'uncoatedQualities', label: 'Uncoated paper qualities, with commas', type: 'list' }, { key: 'spotMinimumKg', label: 'Least Pantone for a job (Kg)', type: 'number' }],
+  },
+  [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
+  [QUOTE_LINK_GRACE_DAYS]: { group: PURCHASING },
+  [PO_HOLD_REMINDER_DAYS]: { group: PURCHASING },
+  [OVER_RECEIPT_PERCENT]: { group: RECEIVING },
+  [COUNT_TOLERANCE_PERCENT]: { group: RECEIVING },
+  [BATCH_REQUIRED]: { group: RECEIVING },
+  [CHARGES_GST]: { group: RECEIVING },
+  [VALUE_INCLUDES_CHARGES]: { group: STOCK },
+  [GST_INPUT_CREDIT]: { group: STOCK },
+  [OPEN_MONTHS_BACK]: { group: STOCK },
+  [PURPOSE_REQUIRED]: { group: STOCK },
+  [AGING_RETEST_DAYS]: { group: STOCK },
+  [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
+  [ORDER_LEAD_DAYS]: { group: LINKS },
+  [ARTWORK_LINK_DAYS]: { group: LINKS },
+  [ARTWORK_PREPRESS_REQUIRED]: { group: LINKS },
+  [PS_LINK_DAYS]: { group: LINKS },
+  [MAIL_REPLY_TO]: { group: MESSAGES },
+  [MAIL_ALERTS]: {
+    group: MESSAGES,
+    form: [{ key: 'purchase', label: 'Purchase alerts, emails with commas', type: 'list' }, { key: 'artwork', label: 'ArtWork alerts, emails with commas', type: 'list' }, { key: 'processSteps', label: 'Process step alerts, emails with commas', type: 'list' }],
+  },
+  [LETTERHEAD]: {
+    group: MESSAGES,
+    form: [{ key: 'address', label: 'Address', type: 'text' }, { key: 'phone', label: 'Phone', type: 'text' }, { key: 'email', label: 'Email', type: 'text' }, { key: 'website', label: 'Website', type: 'text' }, { key: 'logoUrl', label: 'Logo web address', type: 'text' }],
+  },
+  [WHATSAPP_MONTHLY_LIMIT]: { group: MESSAGES },
+  'masters.time_zone': { group: GENERAL },
+  'auth.login_max_failures': { group: SIGN_IN },
+  'auth.login_window_minutes': { group: SIGN_IN },
+  'auth.reset_max_attempts': { group: SIGN_IN },
+  'auth.reset_window_minutes': { group: SIGN_IN },
+  'auth.reset_link_valid_minutes': { group: SIGN_IN },
+  'auth.welcome_link_valid_hours': { group: SIGN_IN },
+  'auth.password_min_length': { group: SIGN_IN },
+  'auth.impersonation_minutes': { group: SIGN_IN },
+};
+
+/** Defined but not shown here, and why (code_pattern.* too: internal). A new setting must be put in one of the two */
+export const LEFT_OUT: Record<string, string> = {
+  [PROCESS_INKS]: 'has its own screen, Process Inks',
+};
+export const isLeftOut = (key: string) => key in LEFT_OUT || key.startsWith('code_pattern.');
+
+const QC_CATEGORIES: string = MANUFACTURING.fgQcSkipCategories;
+
+interface Level { companyId: string | null; plantId: string | null }
+const kindOf = (at: Level): SettingScope => (at.plantId ? 'plant' : at.companyId ? 'company' : 'tenant');
+
+/** A right at this level: all companies needs it for the whole tenant, as a plant's grant does not reach its company */
+const orgOf = (at: Level) => ({ companyId: at.companyId as string, plantId: at.plantId });
+const mayRead = (who: Principal, at: Level) => (at.companyId ? can(who, READ, orgOf(at)) : scopesFor(who, READ) === 'all');
+const mayManage = (who: Principal, at: Level) => (at.companyId ? can(who, MANAGE, orgOf(at)) : scopesFor(who, MANAGE) === 'all');
+const noRight = (what: string, at: Level, right: string) => new DomainError(`You do not have the right to ${what} for ${at.companyId ? 'this company / plant' : 'all companies'} (${right})`, 403);
+
+/** The control a setting's value takes, read from its own schema (so its limits are the schema's, never repeated here) */
+const controlOf = (def: SettingDefinition, shown: Shown) => {
+  if (shown.form) return { control: 'form', fields: shown.form };
+  const nullable = def.schema instanceof z.ZodNullable;
+  const schema = (nullable ? (def.schema as z.ZodNullable<z.ZodType>).unwrap() : def.schema) as z.ZodType;
+  if (schema instanceof z.ZodEnum) return { control: 'choice', choices: (schema.options as string[]).map((value) => ({ value, label: shown.words?.[value] ?? value })) };
+  if (schema instanceof z.ZodBoolean) return { control: 'yesNo' };
+  if (schema instanceof z.ZodNumber) return { control: 'number', min: schema.minValue, max: schema.maxValue, whole: schema.isInt };
+  if (schema instanceof z.ZodArray) return { control: 'multiPick' };
+  return { control: 'text', nullable };
+};
+
+/**
+ * The System Settings screen, over SettingsService: each setting's value for all companies, a company or a plant, its
+ * default and the control its schema calls for. Saving goes through SettingsService.set, which checks the value
+ * against the setting's own schema and where it may be set, and records the audit (SETTING, from and to). Clearing takes
+ * off the value set at this level, so the wider level or the default reads again. Rights:
+ * settings_read to see and settings_manage to change, each for the level asked.
+ */
+@CompatController('inventory/system-settings')
+export class CompatSystemSettingsController {
+  constructor(private readonly db: DbService, private readonly settings: SettingsService) {}
+
+  /** The ids sent, as platform ids of real rows (SettingsService then refuses a plant of another company) */
+  private async levelOf(ctx: Ctx, companyId: unknown, plantId: unknown): Promise<Level> {
+    const plant = plantId ? await platformId(ctx.tx, plants, plantId, NOT_FOUND) : null;
+    const company = companyId ? await platformId(ctx.tx, companies, companyId, NOT_FOUND) : null;
+    const [ofPlant] = plant ? await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, plant)).limit(1) : [];
+    if (plant && !ofPlant) throw new CompatError(404, NOT_FOUND);
+    if (company && !(await ctx.tx.select({ id: companies.id }).from(companies).where(eq(companies.id, company)).limit(1)).length) throw new CompatError(404, NOT_FOUND);
+    return { companyId: company ?? ofPlant?.companyId ?? null, plantId: plant };
+  }
+
+  /** Where this user may look: all companies, their active companies and plants */
+  private async levels(ctx: Ctx, who: Principal) {
+    const [cs, ps] = await Promise.all([
+      ctx.tx.select({ id: companies.id, name: companies.name, status: companies.status }).from(companies).orderBy(asc(companies.code)),
+      ctx.tx.select({ id: plants.id, companyId: plants.companyId, name: plants.name, status: plants.status }).from(plants).orderBy(asc(plants.code)),
+    ]);
+    const all = [
+      { companyId: null, plantId: null, kind: 'tenant', label: 'All companies' },
+      ...cs.filter((c) => c.status === 1).flatMap((c) => [
+        { companyId: c.id, plantId: null, kind: 'company', label: c.name },
+        ...ps.filter((p) => p.companyId === c.id && p.status === 1).map((p) => ({ companyId: c.id, plantId: p.id, kind: 'plant', label: `${c.name} › ${p.name}` })),
+      ]),
+    ];
+    return all.filter((l) => mayRead(who, l));
+  }
+
+  private async categoryChoices(ctx: Ctx, held: string[]) {
+    const rows = await ctx.tx.select({ id: categories.id, name: categories.name, status: categories.status }).from(categories).orderBy(asc(categories.name));
+    return rows.filter((c) => c.status === 1 || held.includes(c.id)).map((c) => ({ value: c.id, label: c.status === 1 ? c.name : `${c.name} (inactive)` }));
+  }
+
+  private async row(ctx: Ctx, who: Principal, def: SettingDefinition, at: Level) {
+    const shown = SHOWN[def.key];
+    const { value, from } = await this.settings.get(ctx, def.key, { companyId: at.companyId, plantId: at.plantId });
+    const scopes = shown.wholeBusiness ? (['tenant'] as SettingScope[]) : def.scopes;
+    const setHere = scopes.includes(kindOf(at));
+    const control = controlOf(def, shown);
+    return {
+      key: def.key, label: def.label, group: shown.group, value, default: def.default, from, scopes, ...control,
+      ...(def.key === QC_CATEGORIES ? { choices: await this.categoryChoices(ctx, value as string[]) } : {}),
+      canChange: setHere && mayManage(who, at),
+      clearable: setHere && from === kindOf(at) && mayManage(who, at),
+      setUnder: setHere ? null : scopes.map((s) => WHERE[s]).join(' or '),
+      notYetActedOn: !!shown.notYetActedOn,
+    };
+  }
+
+  private shownDefinitions() {
+    const defs = new Map(this.settings.definitions().map((d) => [d.key, d]));
+    return Object.keys(SHOWN).map((key) => defs.get(key)).filter((d): d is SettingDefinition => !!d);
+  }
+
+  /** A multi-pick's ids are sent as the screen holds them: back to platform ids of real rows */
+  private async sentValue(ctx: Ctx, key: string, value: unknown) {
+    if (key !== QC_CATEGORIES || !Array.isArray(value)) return value;
+    const ids = await platformIds(ctx.tx, categories, value, NOT_FOUND);
+    const found = ids.length ? await ctx.tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, ids)) : [];
+    if (found.length !== new Set(ids).size) throw new CompatError(404, NOT_FOUND);
+    return ids;
+  }
+
+  /** ?companyId or ?plantId, or ?level=tenant for all companies; none of them: the first company the user may see */
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query('companyId') companyId?: string, @Query('plantId') plantId?: string, @Query('level') level?: string) {
+    return oldOk('System settings', await read(this.db, who, async (ctx) => {
+      const levels = await this.levels(ctx, who);
+      const asked = companyId || plantId || level === 'tenant';
+      const at = asked ? await this.levelOf(ctx, companyId, plantId) : levels.find((l) => l.kind === 'company') ?? levels[0];
+      if (!at || !mayRead(who, at)) throw noRight('see the settings', at ?? { companyId: null, plantId: null }, READ);
+      const here = levels.find((l) => l.companyId === at.companyId && l.plantId === at.plantId);
+      if (!here) throw new CompatError(404, NOT_FOUND);
+      const settings = [];
+      for (const def of this.shownDefinitions()) settings.push(await this.row(ctx, who, def, at));
+      return mongoIds({ levels, level: here, mayChange: mayManage(who, at), settings });
+    }));
+  }
+
+  /** One setting saved for all companies (no ids), a company or a plant; the answer is its row as it now stands */
+  @Put(':key')
+  @RequirePermission(MANAGE)
+  async save(@Auth() who: Principal, @Param('key') key: string, @Body() body: Record<string, unknown>) {
+    return oldOk('Setting saved', await run(this.db, who, async (ctx) => {
+      const def = SHOWN[key] && this.shownDefinitions().find((d) => d.key === key);
+      if (!def) throw new CompatError(404, 'That setting is not changed on this screen');
+      const at = await this.levelOf(ctx, body?.companyId, body?.plantId);
+      if (!mayManage(who, at)) throw noRight('change the settings', at, MANAGE);
+      await this.settings.set(ctx, key, await this.sentValue(ctx, key, body?.value), { companyId: at.companyId, plantId: at.plantId });
+      return mongoIds(await this.row(ctx, who, def, at));
+    }));
+  }
+
+  /** ?companyId, plantId: the value set at that level taken off */
+  @Delete(':key')
+  @RequirePermission(MANAGE)
+  async clear(@Auth() who: Principal, @Param('key') key: string, @Query('companyId') companyId?: string, @Query('plantId') plantId?: string) {
+    return oldOk('Setting back to the default', await run(this.db, who, async (ctx) => {
+      const def = SHOWN[key] && this.shownDefinitions().find((d) => d.key === key);
+      if (!def) throw new CompatError(404, 'That setting is not changed on this screen');
+      const at = await this.levelOf(ctx, companyId, plantId);
+      if (!mayManage(who, at)) throw noRight('change the settings', at, MANAGE);
+      await this.settings.clear(ctx, key, { companyId: at.companyId, plantId: at.plantId });
+      return mongoIds(await this.row(ctx, who, def, at));
+    }));
+  }
+}

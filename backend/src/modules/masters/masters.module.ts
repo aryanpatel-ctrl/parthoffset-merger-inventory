@@ -10,6 +10,7 @@ import { FloorPeopleService } from './floor-people.service';
 import { ITEM_TYPES, ItemType } from './domain/item-types';
 import { TOOL_KINDS, TOOL_READ_RIGHTS } from './domain/production-masters';
 import { ItemsService } from './items.service';
+import { SupplierTermsService } from './supplier-terms.service';
 import { MachinesService } from './machines.service';
 import { ProcessMasterService } from './process-master.service';
 import { MasterCodesService } from './master-codes.service';
@@ -32,6 +33,7 @@ import { ShiftsService } from './shifts.service';
 import { SuppliersService } from './suppliers.service';
 import { ToolingMastersController } from './tooling-masters.controller';
 import { ToolsService } from './tools.service';
+import { MaterialRuleHooks } from './material-rule-hooks';
 
 const ORDER_MASTERS = [PaperTypesService, CategoriesService, OrderModesService, ClientsService, ProductsService, ProcessOptionsService];
 const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, ReasonsService, ShiftsService, FloorPeopleService, MaterialRulesService, OperationStandardsService,
@@ -44,8 +46,8 @@ const PRODUCTION_MASTERS = [MachinesService, ToolsService, RoutingsService, Reas
  */
 @Module({
   controllers: [MastersController, OrderMastersController, ProductionMastersController, ToolingMastersController, RoutingsController, FloorMastersController],
-  providers: [ProcessMasterService, MasterCodesService, ItemUsageHooks, AddressUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
-  exports: [ProcessMasterService, ItemUsageHooks, AddressUsageHooks, ItemsService, SuppliersService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
+  providers: [ProcessMasterService, MasterCodesService, ItemUsageHooks, AddressUsageHooks, MaterialRuleHooks, ItemsService, SuppliersService, SupplierTermsService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
+  exports: [ProcessMasterService, ItemUsageHooks, AddressUsageHooks, MaterialRuleHooks, ItemsService, SuppliersService, SupplierTermsService, ...ORDER_MASTERS, ...PRODUCTION_MASTERS],
 })
 export class MastersModule implements OnModuleInit {
   constructor(

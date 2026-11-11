@@ -1,0 +1,2 @@
+ALTER TABLE "job_sheet_rows" ADD COLUMN "pieces_per_pack" integer;--> statement-breakpoint
+ALTER TABLE "job_sheet_rows" ADD CONSTRAINT "job_sheet_rows_pieces_per_pack" CHECK ("job_sheet_rows"."pieces_per_pack" is null or "job_sheet_rows"."pieces_per_pack" > 0);

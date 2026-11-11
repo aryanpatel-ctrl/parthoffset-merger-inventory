@@ -57,9 +57,7 @@ import { Helmet } from "react-helmet";
 import { FiPrinter } from "react-icons/fi";
 import JobCardPrintView, { resolveJobCardPaperTypes } from "./JobCardPrintView";
 import { jobCardService, coatingService, laminationService, inkAndChemicalService } from "../../../api/services";
-import { materialRequisitionService } from "../../../api/services/inventoryModule.service";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-import { useCustomToast } from "../../../hooks/useCustomToast";
 
 // Helper to format currency
 const formatCurrency = (amount) => {
@@ -204,14 +202,12 @@ const StatusBadge = ({ status }) => {
 
 export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
   const navigate = useNavigate();
-  const { showSuccess, showError } = useCustomToast();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [data, setData] = useState(null);
   const [coatings, setCoatings] = useState([]);
   const [laminations, setLaminations] = useState([]);
   const [inkAndChemicals, setInkAndChemicals] = useState([]);
-  const [creatingMR, setCreatingMR] = useState(false);
 
   useEffect(() => {
     if (isOpen && jobCardId) {
@@ -343,38 +339,12 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
     return count;
   };
 
-  const handleCreateMR = async () => {
-    if (!jobCardId) return;
-
-    setCreatingMR(true);
-    try {
-      const response = await materialRequisitionService.createSimpleFromJobCard(jobCardId, {
-        urgencyLevel: "normal",
-        remarks: "Auto-generated from Job Card after MR rejection",
-      });
-
-      if (response?.status || response?.data) {
-        const mrData = response.data?.data || response.data;
-        showSuccess("Success", `Material Requisition ${mrData?.requisitionNo || ""} created successfully`);
-        onClose();
-        navigate(`/admin/inventory/material-requisition/edit/${mrData?._id}`);
-      } else {
-        showError("Error", "Failed to create Material Requisition");
-      }
-    } catch (err) {
-      showError("Error", err.message || "Failed to create Material Requisition");
-    } finally {
-      setCreatingMR(false);
-    }
-  };    
-
   if (!isOpen) return null;
 
   const { jobCard, materialRequisitions = [], materialIssues = [], financials = {}, progress = {}, summary = {} } = data || {};
   const latestMR = materialRequisitions[0] || null;
   const canCreateReplacementMR = latestMR?.mrStatus === "rejected";
   // Rejections now keep the Job Card linked so the same MR is revised; older rejections unlinked it
-  const canStartNewMR = canCreateReplacementMR && jobCard && !jobCard.mrCreated;
 
   return (
     <>
@@ -518,7 +488,7 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                   <Tab fontSize="11px"><Icon as={FiPackage} mr={1} /> Info</Tab>
                   <Tab fontSize="11px"><Icon as={FiFileText} mr={1} /> Materials ({summary.totalMaterialItems || 0})</Tab>
                   <Tab fontSize="11px">
-                    MR ({summary.totalMRs || 0})
+                    Demand & extra requests ({summary.totalMRs || 0})
                   </Tab>
                   <Tab fontSize="11px">
                     <Icon as={FiShoppingCart} mr={1} /> PO ({summary.totalPOs || 0})
@@ -875,24 +845,13 @@ export default function JobCardDetailsPopup({ isOpen, onClose, jobCardId }) {
                           >
                             Revise & Resubmit
                           </Button>
-                          {canStartNewMR && (
-                            <Button
-                              size="xs"
-                              colorScheme="red"
-                              variant="outline"
-                              isLoading={creatingMR}
-                              onClick={handleCreateMR}
-                            >
-                              Create New MR
-                            </Button>
-                          )}
                         </VStack>
                       </Alert>
                     )}
                     {materialRequisitions.length === 0 ? (
                       <Alert status="info" borderRadius="md">
                         <AlertIcon />
-                        <Text fontSize="12px">No Material Requisitions created yet</Text>
+                        <Text fontSize="12px">No demand or extra material request yet</Text>
                       </Alert>
                     ) : (
                       <Accordion allowMultiple defaultIndex={[0]}>

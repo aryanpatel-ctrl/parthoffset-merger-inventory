@@ -18,6 +18,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { ManufacturingModule } from './modules/manufacturing/manufacturing.module';
 import { ProcessStepsModule } from './modules/process-steps/process-steps.module';
 import { ProductionModule } from './modules/production/production.module';
+import { PlanningModule } from './modules/planning/planning.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { TestModeController } from './modules/test-mode/test-mode.controller';
@@ -31,7 +32,7 @@ export class AppModule {
       module: AppModule,
       imports: [
         CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, StockModule, PurchasingModule, ReceivingModule,
-        ProductionModule, ProcessStepsModule, ManufacturingModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
+        ProductionModule, PlanningModule, ProcessStepsModule, ManufacturingModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
         // The current screens' paths and shapes under /compat/admin (src/compat)
         CompatModule,
       ],

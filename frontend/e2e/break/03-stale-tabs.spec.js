@@ -150,7 +150,7 @@ test("RFQ sent for Quotation Review in one window; the other records a quote: re
 test("Material Issue form open in two windows for the whole MR: the second Confirm is refused (never issued twice)", async ({ page, admin, apiAs, seed, browser }) => {
   await seed.seedStock({ itemName: "Two issue kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "TI1" });
   const jc = await seed.seedJobCard();
-  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Two issue kraft", quantity: 30, unit: "Kg" }] }));
+  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Two issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for two windows" });
   await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
@@ -161,6 +161,9 @@ test("Material Issue form open in two windows for the whole MR: the second Confi
     await p.goto("/admin/inventory/material-issue/new");
     await p.getByRole("button", { name: "Select Job Card", exact: true }).click();
     await p.getByRole("menuitem", { name: jc.jobCardNo }).click();
+    // The job has its Job Material Demand too: the extra request is picked
+    await p.getByRole("button", { name: "Select MR" }).click();
+    await p.getByRole("menuitem", { name: /^MR-/ }).click();
     await p.getByRole("button", { name: "Select Person" }).click();
     await p.getByRole("menuitem", { name: /E2E Admin/ }).click();
     await p.getByRole("row", { name: /Two issue kraft/ }).getByRole("spinbutton").fill("30");

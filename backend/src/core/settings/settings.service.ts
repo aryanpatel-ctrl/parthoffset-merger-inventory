@@ -34,6 +34,11 @@ export class SettingsService {
     this.defs.set(def.key, def as SettingDefinition);
   }
 
+  /** Every setting as defined, for a screen that lists them */
+  definitions(): SettingDefinition[] {
+    return [...this.defs.values()];
+  }
+
   private def(key: string): SettingDefinition {
     const def = this.defs.get(key);
     if (!def) throw new DomainError(`Unknown setting ${key}`, 404);
@@ -64,6 +69,20 @@ export class SettingsService {
     // A stored value that no longer fits the definition (changed in code) falls back to the default
     if (!parsed.success) return { value: def.default as T, from: 'default' };
     return { value: parsed.data as T, from: row.plant_id ? 'plant' : row.company_id ? 'company' : 'tenant' };
+  }
+
+  /** The value set at exactly this level taken off, so the wider level or the default reads again; audited */
+  async clear(ctx: Ctx, key: string, scope: { companyId?: string | null; plantId?: string | null } = {}): Promise<void> {
+    this.def(key);
+    const { companyId, plantId } = await this.scopeOf(ctx, scope);
+    const before = await this.get(ctx, key, { companyId, plantId });
+    const res = await ctx.tx.execute<{ id: string }>(sql`
+      delete from settings where key = ${key}
+        and coalesce(company_id, '00000000-0000-0000-0000-000000000000'::uuid) = coalesce(${companyId}::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+        and coalesce(plant_id, '00000000-0000-0000-0000-000000000000'::uuid) = coalesce(${plantId}::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+      returning id`);
+    const after = await this.get(ctx, key, { companyId, plantId });
+    if (res.rows[0]) await this.audit.record(ctx, { docType: 'SETTING', docId: res.rows[0].id, action: 'delete', changes: [{ field: key, from: before.value, to: after.value }] });
   }
 
   async set(ctx: Ctx, key: string, value: unknown, scope: { companyId?: string | null; plantId?: string | null } = {}): Promise<void> {

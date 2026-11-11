@@ -291,7 +291,7 @@ describe('send for RFQ and cancel', () => {
     const short = await raise({ jobDocId: await job(), lines: [paperLine(300), { itemId: t.ink, quantity: 3 }] });
     for (const m of [covered, short]) { await submit(m.id); await review(m.id, m.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))); }
     const sendFor = async (id: string) => inT(async (ctx) => mrs.sendForRfq(ctx, await who('meena'), id), 'meena');
-    expect(await refusal(sendFor(covered.id))).toBe(`Nothing to buy on ${covered.number}: stock, a purchase coming or the Buying List covers the approved lines`);
+    expect(await refusal(sendFor(covered.id))).toBe(`Nothing to buy on ${covered.number}: stock or a purchase coming covers the approved lines`);
     const sent = await sendFor(short.id);
     expect(sent.lines.every((l) => l.sentForRfqAt)).toBe(true);
     expect(await refusal(sendFor(short.id))).toBe(`Nothing to buy on ${short.number}: no approved line is waiting to be sent`);

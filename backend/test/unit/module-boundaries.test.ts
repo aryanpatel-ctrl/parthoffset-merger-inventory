@@ -100,7 +100,7 @@ describe('module boundaries', () => {
       'notifications.ts': ['modules/notifications'], 'data-move.ts': [],
       'masters.ts': ['modules/masters'], 'order-masters.ts': ['modules/masters'], 'production-masters.ts': ['modules/masters'],
       'sales.ts': ['modules/sales'], 'artwork.ts': ['modules/artwork'], 'process-steps.ts': ['modules/process-steps'], 'production.ts': ['modules/production'], 'manufacturing.ts': ['modules/manufacturing'],
-      'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
+      'planning.ts': ['modules/planning'], 'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
       'purchasing.ts': ['modules/purchasing'], 'receiving.ts': ['modules/receiving'], 'dispatch.ts': ['modules/dispatch'],
     };
     const files = fs.readdirSync(SCHEMA).filter((f) => f.endsWith('.ts') && f !== 'index.ts');

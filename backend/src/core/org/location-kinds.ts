@@ -6,7 +6,10 @@
  *   fg      a finished goods store: what production receives, quality first, then dispatched
  *   vendor  a job worker's works, one per job worker and plant: what we sent for job work, still ours, in the Job
  *           Card's lots until it comes back
- * Only manufacturing documents post in those three (the stock ledger refuses every other movement there)
+ *   dispatch  goods packed and waiting to go out to customers
+ *   tooling   the tool room: plates, dies and blocks are kept here, tools are not stock
+ * Only manufacturing documents post in those five (the stock ledger refuses every other movement there), so a plain
+ * receipt or transfer never leaves bought material where nothing can use it
  */
 export const LOCATION_KINDS = {
   store: 'Store',
@@ -17,10 +20,12 @@ export const LOCATION_KINDS = {
   wip: 'Work in process',
   fg: 'Finished goods',
   vendor: 'At a job worker',
+  dispatch: 'Dispatch',
+  tooling: 'Tooling store',
 } as const;
 export type LocationKind = keyof typeof LOCATION_KINDS;
 export const LOCATION_KIND_LIST = Object.keys(LOCATION_KINDS) as LocationKind[];
 
 /** The manufacturing places: only manufacturing documents post there */
-export const MANUFACTURING_KINDS: readonly LocationKind[] = ['wip', 'fg', 'vendor'];
+export const MANUFACTURING_KINDS: readonly LocationKind[] = ['wip', 'fg', 'vendor', 'dispatch', 'tooling'];
 export const isManufacturingPlace = (kind: string) => (MANUFACTURING_KINDS as readonly string[]).includes(kind);

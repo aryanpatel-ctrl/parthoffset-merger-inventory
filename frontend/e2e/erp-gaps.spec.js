@@ -32,7 +32,7 @@ test("Cancel an approved MR from the MR list (reason needed); refused while an R
   const busy = await approvedMr(api, apiAs, seed, [["Gap glue", 20]]);
   await rfqFor(api, seed, busy);
 
-  await page.goto("/admin/inventory/material-requisition?view=all"); // every status (a bare URL opens the first filter)
+  await page.goto("/admin/inventory/material-requisition?view=all"); // every MR, every status (one MR list, owner 2026-11-11)
   await page.getByRole("row").filter({ hasText: mr.requisitionNo }).getByRole("button", { name: "Cancel MR" }).click();
   const dialog = page.getByRole("alertdialog", { name: `Cancel ${mr.requisitionNo}?` });
   await dialog.getByRole("textbox").fill("Job dropped by the client");
@@ -150,7 +150,7 @@ test("Attachments on a PO: attach, download, remove", async ({ page, api, seed }
 
 test("MR list: Close (reason) → Re-open; a cancelled MR → Amend opens its draft copy", async ({ page, api, apiAs, seed }) => {
   const mr = await approvedMr(api, apiAs, seed, [["Close board", 25]]);
-  await page.goto("/admin/inventory/material-requisition?view=all"); // every status (a bare URL opens the first filter)
+  await page.goto("/admin/inventory/material-requisition?view=all"); // every MR, every status (one MR list, owner 2026-11-11)
   const row = () => page.getByRole("row").filter({ hasText: mr.requisitionNo }).first();
   await row().getByRole("button", { name: "Close MR" }).click();
   const close = page.getByRole("alertdialog", { name: `Close ${mr.requisitionNo}?` });

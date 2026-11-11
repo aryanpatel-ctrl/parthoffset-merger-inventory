@@ -246,8 +246,8 @@ export default function QualityCheckDoc() {
       try {
         const uploaded = await fileUpload(file, "grn");
         setEntry((prev) => ({ ...prev, attachments: [...prev.attachments, { name: file.name, path: uploaded[0] }] }));
-      } catch {
-        showError("Upload failed", file.name);
+      } catch (err) {
+        showError("Upload failed", err?.message || file.name);
       }
     }
   };

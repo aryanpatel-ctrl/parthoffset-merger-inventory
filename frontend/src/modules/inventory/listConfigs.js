@@ -313,7 +313,8 @@ const fetchRfqStats = async (options) => {
 export const INVENTORY_LISTS = {
   mr: {
     path: "/inventory/material-requisition",
-    url: () => `${serverUrl}/inventory/material-requisition`,
+    // Two views of one list: extra material requests (the default) and purchase requisitions (?kind=prq)
+    url: (kind) => `${serverUrl}/inventory/material-requisition${kind === "prq" ? "?kinds=prq" : ""}`,
     // The MR number field is requisitionNo (was "mrNumber", which does not exist)
     searchFields: ["requisitionNo", "remarks"],
     queryKey: I.mr.lists(),

@@ -1,0 +1,1 @@
+ALTER TABLE "job_sheet_rows" ADD COLUMN "bom_reason" text;

@@ -70,6 +70,18 @@ assert.equal(q.lowestCompleteTotal([A, { _id: "z", grandTotal: 0, items: [] }], 
 assert.equal(q.isLowestQuote(A, null, items), false);
 assert.deepEqual(q.sortQuotesForCompare([A, C, B], items).map((x) => x._id), ["b", "a", "c"]);
 
+// landed cost decides, not the grand total: an unregistered supplier's 0% GST must not beat GST that is claimed back
+// (RFQ-2026-0002, 2026-11-06: Abstract ₹26.04 + GST ₹30.72 against Toyo ₹27.90 at 0%)
+const abstract = { _id: "abstract", grandTotal: 30.72, landedTotal: 26.04, items: A.items };
+const toyo = { _id: "toyo", grandTotal: 27.9, landedTotal: 27.9, items: A.items };
+assert.equal(q.lowestCompleteTotal([toyo, abstract], items), 26.04);
+assert.equal(q.isLowestQuote(abstract, 26.04, items), true);
+assert.equal(q.isLowestQuote(toyo, 26.04, items), false);
+assert.equal(q.sortQuotesForCompare([toyo, abstract], items)[0]._id, "abstract");
+// a quote with no landed figure falls back to its grand total; a landed cost of 0 still counts as a figure
+assert.equal(q.comparedTotalOf({ grandTotal: 500 }), 500);
+assert.equal(q.comparedTotalOf({ grandTotal: 500, landedTotal: 0 }), 0);
+
 // partial quantity (a supplier may quote less than asked): priced, but not complete, so never "Lowest"
 assert.equal(q.coversLine(line(0, 9), items[0]), true);
 assert.equal(q.coversLine(line(0, 9, { quotedQty: 100 }), items[0]), false);

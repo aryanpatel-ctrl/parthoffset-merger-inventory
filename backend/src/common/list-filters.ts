@@ -20,7 +20,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export interface DateRange { from: string | null; to: string | null }
 
 /** What every document list takes (each adds its own ids: clientId, supplierId …) */
-export type ListFilterQuery = { q?: string; status?: string | string[]; fromDate?: string; toDate?: string; page?: string; limit?: string };
+export type ListFilterQuery = { q?: string; status?: string | string[]; fromDate?: string; toDate?: string; page?: string; limit?: string; sort?: string };
 
 const one = (value: unknown): unknown => (Array.isArray(value) ? value[0] : value);
 

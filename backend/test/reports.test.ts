@@ -35,6 +35,9 @@ import { XLSX_MIME } from '../src/integration/excel/xlsx';
 import { download, readSheet } from './fixtures/list-export';
 import { startApp } from './helpers';
 
+/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
@@ -84,7 +87,7 @@ const sheetInput = (rows: JobSheetInput['rows'], plantId?: string): JobSheetInpu
   plantId: plantId ?? t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows,
 });
 const plan = (rows: JobSheetInput['rows'], plantId?: string) => inT((ctx) => sheets().create(ctx, sheetInput(rows, plantId)));
-const complete = (sheetId: string) => inT((ctx) => sheets().complete(ctx, sheetId));
+const complete = (sheetId: string) => inT((ctx) => sheets().complete(ctx, sheetId, NO_PDF));
 const card = (sheetId: string) => inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheetId }));
 const pendingRows = async (query = '', name = 'admin') => {
   const res = await http().get(`/admin/reports/pending-qty${query}`).set(as(name));

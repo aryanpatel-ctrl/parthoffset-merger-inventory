@@ -162,6 +162,7 @@ export const oldClient = (c: Row) => {
     concernPersonName: c.contactName ?? '',
     concernPersonPhoneNo: c.contactPhone ?? '',
     concernPersonEmail: c.contactEmail ?? '',
+    creditLimit: c.creditLimit === null || c.creditLimit === undefined ? null : Number(c.creditLimit),
     ...flat('office', office),
     isFactory: main ? 'true' : 'false',
     ...flat('factory', main),
@@ -228,6 +229,7 @@ export const clientInput = (body: Row) => {
     ['concernPersonName', 'contactName'], ['concernPersonPhoneNo', 'contactPhone'], ['concernPersonEmail', 'contactEmail']];
   for (const [from, to] of map) if (has(body, from)) out[to] = body[from] === '' ? null : body[from];
   if (has(body, 'clientCode') && str(body.clientCode).trim()) out.code = str(body.clientCode).trim();
+  if (has(body, 'creditLimit')) out.creditLimit = body.creditLimit === '' ? null : body.creditLimit;
   if (has(body, 'gstRegistrationType')) out.gstRegistrationType = body.gstRegistrationType;
   if (has(body, 'gstNo') || has(body, 'pan')) {
     // A client abroad keeps its own tax number (the current app's gstNo / pan for one outside India)
@@ -356,6 +358,9 @@ export const oldMachine = (m: Row) => ({
   machineIdentifier: m.code,
   machineName: m.name,
   machineType: m.machineType ?? '',
+  serialNumber: m.serialNumber ?? '',
+  lastCalibratedOn: m.lastCalibratedOn ?? '',
+  calibrationDueOn: m.calibrationDueOn ?? '',
   operationKinds: m.operationKinds ?? [],
   plateType: m.plateType ?? '',
   underDepartment: m.department ?? '',
@@ -396,6 +401,7 @@ export const machineInput = (body: Row) => {
   if (has(body, 'machineIdentifier') && str(body.machineIdentifier).trim()) out.code = str(body.machineIdentifier).trim();
   if (has(body, 'machineName')) out.name = body.machineName;
   if (has(body, 'machineType')) out.machineType = body.machineType === '' ? null : body.machineType;
+  for (const k of ['serialNumber', 'lastCalibratedOn', 'calibrationDueOn']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
   if (has(body, 'plateType')) out.plateType = body.plateType === '' ? null : body.plateType;
   if (has(body, 'underDepartment')) out.department = str(body.underDepartment) || null;
   if (has(body, 'plateSizeLength')) out.plateLengthMm = mmOfInches(body.plateSizeLength);

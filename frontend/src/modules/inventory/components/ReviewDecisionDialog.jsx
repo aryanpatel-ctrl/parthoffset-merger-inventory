@@ -31,6 +31,23 @@ const DECISIONS = {
     colorScheme: "red",
     minLength: 10,
   },
+  // A Job Card's MR (its demand), reviewed whole before its stock is held (owner 2026-11-11)
+  demand_approve: {
+    title: "Approve the Job Card's MR",
+    prompt: "Its stock is held for the job from now. A comment is optional.",
+    placeholder: "e.g. Quantities and paper checked",
+    button: "Approve",
+    colorScheme: "green",
+    minLength: 0,
+  },
+  demand_send_back: {
+    title: "Send back the Job Card's MR",
+    prompt: "Say what to correct on the Job Card. Nothing is held for it; once the Job Card is changed it waits for review again.",
+    placeholder: "e.g. Extra sheets too few for the die-cut",
+    button: "Send back",
+    colorScheme: "red",
+    minLength: 3,
+  },
   // Per-line review: approve / hold / reject per item (the summary lists what was decided)
   // No comment box (user decision 2026-10-23): the dialog confirms the summary; each item keeps its own reason
   lines: {

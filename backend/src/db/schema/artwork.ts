@@ -8,6 +8,9 @@ import { ordersReceived, salesOrderBookings } from './sales';
 /** One page of a design as an image (the current app's artworkPages) */
 export interface ArtworkPage { pageNumber: number; imageUrl: string }
 
+/** A prepress check done: who and when, by its key */
+export type PrepressChecks = Record<string, { by: string | null; at: string }>;
+
 /** One revision the designers made (the current app's correctionInformation.information) */
 export interface CorrectionRevision { date: string; designerId: string | null; revisionNo: number; reason: string | null; otherReason: string | null }
 
@@ -38,7 +41,13 @@ export const artworks = pgTable('artworks', {
   designerId: uuid('designer_id'),
   // 0 until the first version goes out (or is approved by us)
   currentVersion: integer('current_version').notNull().default(0),
+  // The prepress checks done on the design being prepared: moved to its version when that goes out
+  prepressChecks: jsonb('prepress_checks').$type<PrepressChecks>().notNull().default(sql`'{}'::jsonb`),
   approvedAt: timestamp('approved_at', { withTimezone: true }),
+  // The design approved, fingerprinted (owner 2026-11-09): its version, each stored file's SHA-256, its Drive links as they were
+  approvedVersionId: uuid('approved_version_id'),
+  approvedFiles: jsonb('approved_files').$type<{ ref: string; sha256: string }[]>().notNull().default(sql`'[]'::jsonb`),
+  approvedLinks: text('approved_links').array().notNull().default(sql`'{}'::text[]`),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -76,6 +85,8 @@ export const artworkVersions = pgTable('artwork_versions', {
   imageUrl: text('image_url'),
   // The client approves only with a signed copy attached
   attachmentRequired: boolean('attachment_required').notNull().default(false),
+  // The prepress checks done on this version, who and when, as they stood when it went out
+  prepressChecks: jsonb('prepress_checks').$type<PrepressChecks>().notNull().default(sql`'{}'::jsonb`),
   designerId: uuid('designer_id'),
   note: text('note'),
   createdBy: uuid('created_by'),

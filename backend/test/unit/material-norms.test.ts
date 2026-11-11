@@ -62,11 +62,46 @@ describe('what a job\'s rules ask', () => {
 
   test('the basis and quantity: a plate only for printing and coating; a quantity above 0, 6 decimals at most', () => {
     expect(normBasisOf('per_sqm')).toBe('per_sqm');
-    expect(refusal(() => normBasisOf('per_kg'))).toBe('The quantity is per_sheet, per_sqm, per_piece, per_plate (not per_kg)');
+    expect(refusal(() => normBasisOf('per_year'))).toBe('The quantity is per_sheet, per_sqm, per_piece, per_plate, per_impression, fixed_setup, per_kg (not per_year)');
     expect(refusal(() => checkBasis('lamination', 'per_plate'))).toBe('Lamination makes no plates: its quantity is per sheet, per m² or per piece');
     expect(checkBasis('coating', 'per_plate')).toBeUndefined();
     expect([normQuantityOf('0.0005'), normQuantityOf(1.05)]).toEqual([0.0005, 1.05]);
     expect(refusal(() => normQuantityOf(0))).toBe('The quantity per basis is a number above 0');
     expect(refusal(() => normQuantityOf(0.0000001))).toBe('The quantity per basis has at most 6 decimals');
+  });
+});
+
+describe('the bases of phase 2 and the allowance', () => {
+  const printed = job([sob(1)]); // 4 colours on the front, 1,000 sheets
+  test('per impression is sheets × passes: 4 colours on a 2-colour press take 2 passes', () => {
+    const r = rule({ basis: 'per_impression', quantity: 0.01, uom: 'Ltr' });
+    expect(materialsFor({ ...printed, coloursPerPass: 2 }, [r]).lines[0]).toMatchObject({ quantity: 20, for: expect.stringContaining('1,000 sheets × 2 passes') });
+    expect(materialsFor({ ...printed, coloursPerPass: 4 }, [r]).lines[0].quantity).toBe(10);
+    expect(materialsFor({ ...printed, coloursPerPass: null }, [r]).lines[0].quantity).toBe(10);
+  });
+  test('a fixed setup is one amount whatever the run', () => {
+    const r = rule({ basis: 'fixed_setup', quantity: 2, uom: 'Ltr' });
+    expect(materialsFor(printed, [r]).lines[0]).toMatchObject({ quantity: 2, for: expect.stringContaining('this job') });
+    expect(materialsFor({ ...printed, printingSheets: 90000 }, [r]).lines[0].quantity).toBe(2);
+  });
+  test('per Kg goes by the weight of the sheets, and is said when the paper has no size or GSM', () => {
+    const r = rule({ basis: 'per_kg', quantity: 0.5, uom: 'Kg', itemName: 'Glue' });
+    expect(materialsFor({ ...printed, sheetsKg: 150 }, [r]).lines[0].quantity).toBe(75);
+    expect(materialsFor({ ...printed, sheetsKg: null }, [r])).toMatchObject({ lines: [], skipped: [expect.stringContaining('Glue is per Kg')] });
+  });
+  test('the allowance adds on top, and an empty one changes nothing', () => {
+    const r = rule({ basis: 'per_sheet', quantity: 0.1, uom: 'Kg', wastePct: 5 });
+    expect(materialsFor(printed, [r]).lines[0]).toMatchObject({ quantity: 105, for: expect.stringContaining('+ 5% allowance') });
+    expect(materialsFor(printed, [rule({ basis: 'per_sheet', quantity: 0.1, uom: 'Kg' })]).lines[0].quantity).toBe(100);
+  });
+});
+
+describe('a rate per 1,000', () => {
+  test('2.5 Kg per 1,000 pieces on 4,000 pieces is 10 Kg, said in words', () => {
+    const out = materialsFor(job([sob(1, { finishing: { pestingId: 'side' } })], { piecesBySob: new Map([['sob-1', 4000]]) }), [rule({ operation: 'pasting', basis: 'per_piece', quantity: 2.5, ratePer: 1000, uom: 'Kg' })]);
+    expect(out.lines[0]).toMatchObject({ quantity: 10, for: expect.stringContaining('for each 1,000') });
+  });
+  test('none set is per one, as before', () => {
+    expect(materialsFor(job([sob(1)]), [rule({ basis: 'per_sheet', quantity: 2, uom: 'Kg' })]).lines[0].quantity).toBe(2000);
   });
 });

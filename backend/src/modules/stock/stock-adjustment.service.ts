@@ -353,7 +353,7 @@ export class StockAdjustmentService {
     if (adj.status === 'posted') {
       if (actor) assertCan(actor, POST, org, `cancel ${adj.number}: it is posted, and cancelling reverses its stock movements`);
       try {
-        reversalDocId = (await this.ledger.reverse(ctx, adj.postingDocId as string, `${adj.number} cancelled: ${text}`)).id;
+        reversalDocId = (await this.ledger.reverse(ctx, adj.postingDocId as string, `${adj.number} cancelled: ${text}`, { fromDocument: true })).id;
       } catch (e) {
         if (e instanceof DomainError) throw new DomainError(`${adj.number} can't be cancelled: ${e.message}${/^Not enough stock/.test(e.message) ? '. The stock it added was already issued or used' : ''}`, e.httpStatus);
         throw e;

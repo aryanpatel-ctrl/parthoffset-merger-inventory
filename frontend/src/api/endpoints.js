@@ -203,12 +203,10 @@ export const ENDPOINTS = {
   INVENTORY_STOCK: {
     LIST: '/inventory/stock',
     DETAIL: (id) => `/inventory/stock/${id}`,
-    LOW_STOCK: '/inventory/stock/low-stock',
     SUMMARY: '/inventory/stock/summary',
     BY_ITEM: (itemType, itemId) => `/inventory/stock/item/${itemType}/${itemId}`,
     TRANSACTIONS: (id) => `/inventory/stock/${id}/transactions`,
     ADJUST: '/inventory/stock/adjust',
-    UPDATE_LEVELS: (id) => `/inventory/stock/${id}/levels`,
     // Stock rows against the stock ledger (report) and the explicit repair of one row
     RECONCILE: '/inventory/stock/reconcile',
     REBUILD: (id) => `/inventory/stock/${id}/rebuild`,
@@ -251,7 +249,6 @@ export const ENDPOINTS = {
     SUBSTITUTE_SIGNOFF: (id) => `/inventory/material-requisition/${id}/substitute-signoff`,
     CONNECTIONS: (id) => `/inventory/material-requisition/${id}/connections`,
     BY_JOB_CARD: (jobCardId) => `/inventory/material-requisition/by-job-card/${jobCardId}`,
-    FROM_JOB_CARD: (jobCardId) => `/inventory/material-requisition/from-job-card/${jobCardId}`,
     SUBMIT: (id) => `/inventory/material-requisition/${id}/submit`,
     APPROVE: (id) => `/inventory/material-requisition/${id}/approve`,
     REJECT: (id) => `/inventory/material-requisition/${id}/reject`,
@@ -303,6 +300,8 @@ export const ENDPOINTS = {
     // One return cancelled again (returnIndex = its position in the issue's returns): its goods go back to the floor
     CANCEL_RETURN: (id, returnIndex) => `/inventory/material-issue/${id}/returns/${returnIndex}/cancel`,
     CANCEL: (id) => `/inventory/material-issue/${id}/cancel`,
+    // Where an MR's open lines can be issued from: per line the item's issue location and the stock by place
+    PLACES: (mrId) => `/inventory/material-issue/places?materialRequisition=${encodeURIComponent(mrId)}`,
   },
 
   // Job Work Challan
@@ -404,7 +403,6 @@ export const ENDPOINTS = {
   INVENTORY_REPORTS: {
     STOCK_SUMMARY: '/inventory/reports/stock-summary',
     STOCK_MOVEMENT: '/inventory/reports/stock-movement',
-    LOW_STOCK: '/inventory/reports/low-stock',
     DEAD_STOCK: '/inventory/reports/dead-stock',
     STOCK_AGING: '/inventory/reports/stock-aging',
     TRANSACTION_HISTORY: '/inventory/reports/transaction-history',
@@ -418,7 +416,6 @@ export const ENDPOINTS = {
     STOCK_SUMMARY: '/inventory/dashboard/stock-summary',
     PENDING_APPROVALS: '/inventory/dashboard/pending-approvals',
     RECENT_TRANSACTIONS: '/inventory/dashboard/recent-transactions',
-    LOW_STOCK_COUNT: '/inventory/dashboard/low-stock-count',
     STOCK_BY_CATEGORY: '/inventory/dashboard/stock-by-category',
     MONTHLY_TREND: '/inventory/dashboard/monthly-trend',
     TODAY_ACTIVITY: '/inventory/dashboard/today-activity',

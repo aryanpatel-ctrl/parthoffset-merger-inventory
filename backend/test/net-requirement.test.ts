@@ -15,6 +15,7 @@ import { ProjectedStockService } from '../src/modules/stock/projected-stock.serv
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { ReservationService } from '../src/modules/stock/reservation.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { PlanningService } from '../src/modules/planning/planning.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
@@ -104,7 +105,7 @@ describe('what a job MR line asks to buy', () => {
 
   test('a Store Inventory item stays at the exact shortage, whatever its Reorder Quantity', async () => {
     await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.ink, { stockSection: 'store' }));
-    await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
+    await owner.query(`insert into material_planning_policies (tenant_id, company_id, item_id, reorder_point, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
     const a = await jobMr(5);
     const made = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: a.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
     expect(made.lines[0].quantity).toBe(5);
@@ -114,7 +115,8 @@ describe('what a job MR line asks to buy', () => {
 describe('floor material: the factory owns the purchase, the job only states its need', () => {
   const floor = () => s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.ink, { stockSection: 'floor' }));
   const list = async () => (await s.inT((ctx) => app.get(ReorderService).low(ctx, 'all', {}))).rows.filter((r) => r.itemId === s.t.ink);
-  const raise = (lines: { itemId?: string; ruleId?: string; quantity?: number }[]) => s.inT(async (ctx) => app.get(ReorderService).createMr(ctx, await s.who('ravi'), { plantId: s.t.ahd, lines }), 'ravi');
+  /** Material Planning's proposals for the ink (what replaced the Buying List) */
+  const proposed = async () => (await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita')).proposals.filter((p) => p.itemId === s.t.ink);
 
   test('a job line never goes to RFQ: it says what is on the Buying List; ten jobs are one row there', async () => {
     await floor();
@@ -127,17 +129,30 @@ describe('floor material: the factory owns the purchase, the job only states its
     expect(rows[0]).toMatchObject({ fromJobs: true, suggestedQty: 8, isLow: true });
   });
 
-  test('the Buying List makes one Advance MR; the row goes, the job lines say what covers them, nothing is asked twice', async () => {
+  test('a job\'s re-order line is a job\'s need too: bought and its goods gone, its original MR closed, the item is still on the list', async () => {
+    const job = await jobMr(5);
+    await floor();
+    const again = await s.inT((ctx) => mrs().create(ctx, { mrType: 'reorder', plantId: s.t.ahd, jobDocId: job.jobDocId, lines: [{ itemId: s.t.ink, quantity: 5, parentLineId: job.lines[0].id }] }), 'ravi');
+    await s.inT((ctx) => mrs().submit(ctx, again.id), 'ravi');
+    await review(again.id);
+    await owner.query(`update documents set status = 'closed' where id = $1`, [job.id]);
+    const spy = vi.spyOn(app.get(ProcurementHooks), 'ordered').mockImplementation(async (_ctx, ids) => new Map(ids.filter((id) => id === again.lines[0].id).map((id) => [id, 5])));
+    try {
+      expect((await list()).map((r) => r.suggestedQty)).toEqual([5]);
+    } finally { spy.mockRestore(); }
+  });
+
+  test('Material Planning proposes the floor item once; its Purchase Requisition goes to RFQ; the job lines say what covers them, nothing is asked twice', async () => {
     await floor();
     const a = await jobMr(5);
-    const mr = await raise([{ itemId: s.t.ink }]);
-    expect(mr).toMatchObject({ mrType: 'advance', status: 'draft' });
+    const buy = (await proposed()).filter((p) => p.action === 'buy');
+    expect(buy.map((p) => p.quantity)).toEqual([5]);
+    const mr = await s.inT(async (ctx) => app.get(PlanningService).requisition(ctx, await s.who('ravi'), buy.map((p) => p.id)), 'ravi');
+    expect(mr).toMatchObject({ mrType: 'advance', status: 'pending_approval' });
     expect(mr.lines[0]).toMatchObject({ itemId: s.t.ink, quantity: 5 });
-    expect(await list()).toEqual([]);
-    await expect(raise([{ itemId: s.t.ink }])).rejects.toThrow(/no longer short/);
-    await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
-    await review(mr.id);
-    await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), mr.id), 'meena');
+    // Asked: the next run buys nothing more
+    expect((await proposed()).filter((p) => p.action === 'buy')).toEqual([]);
+    await s.inT(async (ctx) => app.get(PlanningService).decide(ctx, await s.who('meena'), mr.id, 'approve'), 'meena');
     const rfq = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: mr.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
     const f = await figures(a.id);
     expect(f).toMatchObject({ coming: 5, onBuyingList: 0, toRfq: 0 });
@@ -146,7 +161,7 @@ describe('floor material: the factory owns the purchase, the job only states its
 
   test('with a Reorder Quantity the row asks that lot, and an item with a rule shows once', async () => {
     await floor();
-    await owner.query(`insert into item_reorder_rules (tenant_id, company_id, item_id, reorder_level, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
+    await owner.query(`insert into material_planning_policies (tenant_id, company_id, item_id, reorder_point, reorder_qty, lead_time_days) values ($1, $2, $3, 1, 20, 7)`, [s.t.tenantId, s.t.companyId, s.t.ink]);
     await jobMr(5);
     const rows = await list();
     expect(rows).toHaveLength(1);

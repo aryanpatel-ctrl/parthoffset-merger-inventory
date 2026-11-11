@@ -85,6 +85,17 @@ export class OperationStandardsService {
     return this.get(ctx, before.id);
   }
 
+  /** A wrong row taken off: its row stays, inactive, and a machine's own figure or the wider row reads instead */
+  async remove(ctx: Ctx, actor: Principal, id: string, reason?: string) {
+    const before = await this.get(ctx, id);
+    if (before.status !== 1) return before;
+    const [plant] = before.plantId ? await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants).where(eq(plants.id, before.plantId)).limit(1) : [null];
+    this.assertRight(actor, plant ?? null);
+    await ctx.tx.update(operationStandards).set({ status: 0, updatedAt: new Date() }).where(eq(operationStandards.id, id));
+    await this.audit.record(ctx, { docType: 'OPERATION_STANDARD', docId: id, action: 'delete', changes: [{ field: 'status', from: 1, to: 0 }], reason: optionalText(reason, 'Reason') });
+    return this.get(ctx, id);
+  }
+
   private figuresOf(r: typeof operationStandards.$inferSelect): Record<StandardFigure, number | null> {
     return { speedPerHour: r.speedPerHour, makeReadyMinutes: num(r.makeReadyMinutes), makeReadyWaste: r.makeReadyWaste, runningWastePct: num(r.runningWastePct) };
   }

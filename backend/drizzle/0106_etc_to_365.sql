@@ -1,0 +1,2 @@
+ALTER TABLE "orders_received" DROP CONSTRAINT "orders_received_etc";--> statement-breakpoint
+ALTER TABLE "orders_received" ADD CONSTRAINT "orders_received_etc" CHECK ("orders_received"."etc_days" between 1 and 365);

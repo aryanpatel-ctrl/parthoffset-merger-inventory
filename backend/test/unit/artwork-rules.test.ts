@@ -4,7 +4,7 @@
  * order, tokens kept only as hashes.
  */
 import { describe, expect, test } from 'vitest';
-import { checkDesign, checkFeedback, checkNvz, checkOpen, checkReminder, checkRevisions, decisionOf, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
+import { checkDesign, checkFeedback, checkNvz, checkOpen, checkReminder, checkRevisions, decisionOf, mailWords, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
 import { hashOf, isSecret, linkPathOf, newSecret, sameDevice } from '../../src/modules/artwork/domain/tokens';
 
 const DRIVE = 'https://drive.google.com/file/d/1AbC_def/view';
@@ -100,5 +100,14 @@ describe('tokens', () => {
     expect([isSecret('abc'), isSecret(a.raw.toUpperCase()), isSecret(undefined)]).toEqual([false, false, false]);
     expect([sameDevice(a.hash, a.raw), sameDevice(a.hash, b.raw), sameDevice(a.hash, null), sameDevice(a.hash, 'Bearer x')]).toEqual([true, false, false, false]);
     expect(linkPathOf('parth', a.raw, '3eed1b97-1b49-4317-85b6-138c25079fcd')).toBe(`/public/art-work/approval/3eed1b971b49431785b6138c?company=parth&token=${a.raw}`);
+  });
+});
+
+describe('what the sender is told', () => {
+  test('email off: no email was sent, never "sent"; on: queued to each address once', () => {
+    const links = [{ email: 'patelaryan2707+a@gmail.com' }, { email: 'patelaryan2707+b@gmail.com' }, { email: 'patelaryan2707+a@gmail.com' }];
+    expect(mailWords('Link', links, 'Email is turned off on this server (MAIL_TRANSPORT=disabled)')).toBe('Link made, but no email was sent: Email is turned off on this server (MAIL_TRANSPORT=disabled). Give the client the link another way');
+    expect(mailWords('Reminder 2', links, null)).toBe('Reminder 2 email queued to patelaryan2707+a@gmail.com, patelaryan2707+b@gmail.com');
+    expect(mailWords('Link', links, 'off')).not.toMatch(/sent successfully/);
   });
 });

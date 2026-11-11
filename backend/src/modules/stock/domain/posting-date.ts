@@ -15,6 +15,18 @@ export const openPeriodFrom = (today: string, monthsBack: number): string => {
   return new Date(Date.UTC(y, m - 1 - monthsBack, 1)).toISOString().slice(0, 10);
 };
 
+/** The first day after a closed month (YYYY-MM): the first day stock may be posted on once it is closed */
+export const firstDayAfter = (month: string): string => {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+};
+
+/** The month before one (YYYY-MM) */
+export const monthBefore = (month: string): string => {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
+};
+
 /** The posting date (today when none) and the moment the movement takes in the ledger; `openFrom`: the open periods' first day */
 export const postingMoment = (postingDate: string | undefined, timeZone: string, now = new Date(), openFrom: string | null = null): { postingDate: string; moment: Date } => {
   const today = localToday(timeZone, now);

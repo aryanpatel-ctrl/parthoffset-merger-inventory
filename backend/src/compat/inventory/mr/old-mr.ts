@@ -1,5 +1,5 @@
 import { inWholePacks } from '../../../modules/masters/domain/item-types';
-import { LineFigures, MrType, reservesStock } from '../../../modules/stock/domain/mr-rules';
+import { isStockComplete, LineFigures, MrType } from '../../../modules/stock/domain/mr-rules';
 import type { StockProjection } from '../../../modules/stock/domain/reorder-rules';
 import type { MrService } from '../../../modules/stock/mr.service';
 import type { ItemProjection } from '../../../modules/stock/projected-stock.service';
@@ -47,7 +47,7 @@ export const oldTypeOf = (mrType: string, hasJob: boolean) => {
 };
 
 /** The current app's "Material is requested from the Job Card" refusal of a Sales Order MR (no such MR type on the platform) */
-export const SALES_ORDER_MR_REFUSED = 'Material is requested from the Job Card. Make the Job Card for this Sales Order, then raise the MR from it.';
+export const SALES_ORDER_MR_REFUSED = "A Sales Order's material is its Job Card's demand: make the Job Card, and Material Planning buys what is short.";
 
 /** The platform MR type of a current-app create body (origin, mrType, isReorder, supplementaryReason), or 'sales_order' */
 export const platformTypeOf = (body: Row): string => {
@@ -120,7 +120,7 @@ export const oldStockAtReview = (l: PlatformMrLine) => {
 export const sendPendingOf = (l: PlatformMrLine, mrStatus: string, f: LineFigures | undefined) =>
   mrStatus === 'approved' && l.decision === 'approved' && !l.sentForRfqAt && (f?.toRfq ?? 0) > EPS;
 
-export interface LineContext { itemType: string | null; personOf: PersonOf; figures?: LineFigures; mrStatus: string }
+export interface LineContext { itemType: string | null; personOf: PersonOf; figures?: LineFigures; mrStatus: string; systemDemand?: boolean }
 
 /** An MR line as the current app's items[i] */
 export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
@@ -134,7 +134,11 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
     issuedQty: inLineUnit(l, l.issuedQty), reorderedQty: inLineUnit(l, l.reorderedQty), replacedQty: inLineUnit(l, l.reorderedQty),
     poQty: f ? inLineUnit(l, f.onOrder + f.received) : 0,
     ...(f ? { availableStock: inLineUnit(l, f.available), comingQty: inLineUnit(l, f.coming), comingOn: f.comingOn, onBuyingList: inLineUnit(l, f.onBuyingList) } : {}),
-    review: oldReview(l, c.personOf),
+    // A Job Card's MR waiting for its review: an approved item its Job Card now asks more of waits for a decision on the
+    // extra, its approved part still held (owner 2026-11-11)
+    review: c.systemDemand && c.mrStatus === 'pending_approval' && l.decision === 'approved' && l.approvedQty !== null && l.approvedQty < l.quantity - EPS && !(l.decisionReason ?? '').startsWith('Extra rejected:')
+      ? { decision: 'pending', previousReason: `Approved ${inLineUnit(l, l.approvedQty)} ${l.entryUom}; the Job Card now asks ${l.entryQuantity}` }
+      : oldReview(l, c.personOf),
     rejectionLog: l.rejectionLog.map((e) => ({ event: e.event, at: iso(e.at), by: c.personOf(e.by), ...(e.reason ? { reason: e.reason } : {}) })),
     rfqSendPending: sendPendingOf(l, c.mrStatus, f),
     rfqSentAt: iso(l.sentForRfqAt),
@@ -352,26 +356,17 @@ export const isOrderIncrease = (mr: { mrType: string; purposeCategory?: string |
 export const oldMrStatus = (mr: PlatformMr) => (mr.status === 'approved' && mr.lines.some((l) => l.issuedQty > 0) ? 'partially_fulfilled' : mr.status);
 
 /** The current app's MR document */
-/**
- * Every line decided and all a job's MR still needs held in stock for it (owner 2026-11-05; SAP: an order's material
- * status, worked out and never typed): worked out here, so it can't go stale when stock moves
- */
-const stockCompleteOf = (mr: PlatformMr, figures: Map<string, LineFigures> | undefined) => {
-  if (!figures || mr.status !== 'approved' || !(reservesStock(mr.mrType as MrType) || (mr.mrType === 'reorder' && !!mr.jobDocId))) return false;
-  const lines = mr.lines.filter((l) => l.decision !== 'rejected');
-  return lines.length > 0 && lines.every((l) => {
-    const f = figures.get(l.id);
-    return l.decision === 'approved' && !!f && f.stillToIssue - f.reserved <= EPS;
-  });
-};
-
 export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const status = oldMrStatus(mr);
   const type = oldTypeOf(mr.mrType, !!mr.jobDocId);
   const steps = mrSteps(x.history, (lineNo) => mr.lines.find((l) => l.lineNo === lineNo));
-  const facts = stepFacts(steps, x.personOf);
+  const decided = stepFacts(steps, x.personOf);
+  // A Job Material Demand approved by the system as it was made (review off, or made before the review, owner 2026-11-11),
+  // with no approval step: the screens read it as approved then. One waiting for its review or sent back is not approved
+  const facts = mr.systemDemand && !decided.approvedAt && ['approved', 'fulfilled', 'closed'].includes(mr.status)
+    ? { ...decided, approvedAt: mr.submittedAt, approvalComment: 'Made by the system with its Job Card' } : decided;
   const items = mr.lines.map((l, i) => {
-    const line = oldMrLine(l, i, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: x.figures?.get(l.id), mrStatus: mr.status });
+    const line = oldMrLine(l, i, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: x.figures?.get(l.id), mrStatus: mr.status, systemDemand: !!mr.systemDemand });
     const a = x.attributes?.get(l.itemId);
     // A paper's quality, GSM and size (inches) as the current app keeps them on the line
     return a && line.itemType === 'paper' ? { ...line, paperType: a.quality ?? undefined, gsm: a.gsm ?? undefined, length: a.lengthIn ?? undefined, width: a.widthIn ?? undefined } : line;
@@ -399,7 +394,9 @@ export const oldMr = (mr: PlatformMr, x: MrExtras) => {
   const supplementary = type.mrType === 'supplementary';
   return {
     _id: L(mr.id), id: L(mr.id), requisitionNo: mr.number, mrStatus: status, status: 1,
-    stockComplete: stockCompleteOf(mr, x.figures),
+    // A Job Card's MR (its demand): reviewed whole, Approve or Send back, never line by line (owner 2026-11-11)
+    systemDemand: !!mr.systemDemand,
+    stockComplete: isStockComplete({ ...mr, mrType: mr.mrType as MrType }, x.figures),
     ...type,
     jobCard: oldJobCard(x.job),
     sobNo: null,
@@ -445,7 +442,7 @@ export const oldRfqPlan = (
   const isAdvancePurchase = mr.mrType === 'advance' || mr.mrType === 'reorder';
   const items = mr.lines.map((l, index) => {
     const f = x.figures.get(l.id);
-    const line = oldMrLine(l, index, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: f, mrStatus: mr.status });
+    const line = oldMrLine(l, index, { itemType: x.itemTypes.get(l.itemId) ?? null, personOf: x.personOf, figures: f, mrStatus: mr.status, systemDemand: !!mr.systemDemand });
     // A line of an approved MR waiting for its decision again (sent back to Review, or resubmitted) buys nothing until
     // it is decided (the current app's isPendingReview); required: what it needs whatever its decision
     const required = f ? inLineUnit(l, f.toRfq) : 0;
@@ -535,7 +532,7 @@ export const oldMrMessage = (message: string, action: 'approve' | 'decide' | 're
   if (/^\S+ already has \S+\. For extra material, raise a supplementary MR/.test(message)) return `Job Card ${message}`;
   // Cancel / close refused while buying is open on it (the current app's words: "… is already being purchased. Cancel RFQ-… first.")
   m = /^Can't (?:cancel|close) (\S+): (.+) (?:is|are) still open\. Deal with (?:it|them) first\.$/.exec(message);
-  if (m && /^MR-/.test(m[1])) return `${m[1]} is already being purchased. Cancel ${m[2].replace(/ \([^)]*\)/g, '')} first.`;
+  if (m && /^(MR|PRQ)-/.test(m[1])) return `${m[1]} is already being purchased. Cancel ${m[2].replace(/ \([^)]*\)/g, '')} first.`;
   return message;
 };
 
@@ -605,6 +602,8 @@ export const reviewLinesMessage = (outcome: string, counts: { approved: number; 
   if (outcome === 'approved') return `Material requisition approved (${parts}).${shortItems ? ` ${shortItems} item(s) are short in stock: send them for RFQ in step 3 (Approved).` : ''}`;
   if (outcome === 'held') return `Every item is on hold: the MR stays in review until they are released (${parts}).`;
   if (outcome === 'rejected') return 'Every item was rejected: the MR went back to the requester.';
+  // A Job Card's MR with an item rejected goes back for its Job Card to be corrected; its approved items stay held
+  if (outcome === 'sent_back') return `${parts}: the MR went back for its Job Card to be corrected; the approved items are held.`;
   return `Held items decided (${parts}).`;
 };
 

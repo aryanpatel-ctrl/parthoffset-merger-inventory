@@ -22,6 +22,19 @@ export const mrTypeOf = (value: string): MrType => {
 
 /** Job MRs (and their supplementary MRs) use stock already there; advance and re-order MRs buy their full quantity */
 export const reservesStock = (type: MrType): boolean => type === 'job' || type === 'supplementary';
+/** A job's demand: a job or supplementary MR, or a re-order MR replacing goods for a job (it is issued to that job) */
+export const isJobDemand = (type: MrType, jobDocId: string | null | undefined): boolean => reservesStock(type) || (type === 'reorder' && !!jobDocId);
+/** What is left of a quantity after rounding: no real stock */
+const HELD_EPS = 1e-9;
+/** MRs waiting for a decision: submitted, or held at review */
+export const MR_IN_REVIEW = ['pending_approval', 'under_review'];
+/**
+ * MRs whose approved job lines hold a reservation (an MR still in review may have some lines approved; a Job Card's MR sent
+ * back over what it asks more keeps holding what was approved before)
+ */
+export const MR_RESERVING = [...MR_IN_REVIEW, 'approved', 'sent_back'];
+/** MRs whose lines still count (a closed, fulfilled, cancelled or rejected MR asks for nothing more) */
+export const MR_OPEN = ['draft', ...MR_RESERVING];
 
 export interface LineState {
   quantity: number;
@@ -79,6 +92,20 @@ export const lineFigures = (l: LineState, type: MrType, f: { reserved: number; f
  * first and what it brings beyond its shortage is spare too (a whole tin for a few grams). The rest goes down the lines
  * in the holds' order; what is left stays for a line not approved yet.
  */
+/**
+ * Stock Complete: an approved job MR with every line decided and all it still needs held in stock for it (owner
+ * 2026-11-05; SAP: an order's material status, worked out and never typed). Only physical stock held counts: nothing on
+ * order, in an RFQ or a requisition does. Release goes only then.
+ */
+export const isStockComplete = (mr: { status: string; mrType: MrType; jobDocId: string | null; lines: { id: string; decision: LineDecision }[] }, figures: Map<string, LineFigures> | undefined): boolean => {
+  if (!figures || mr.status !== 'approved' || !isJobDemand(mr.mrType, mr.jobDocId)) return false;
+  const lines = mr.lines.filter((l) => l.decision !== 'rejected');
+  return lines.length > 0 && lines.every((l) => {
+    const f = figures.get(l.id);
+    return l.decision === 'approved' && !!f && f.stillToIssue - f.reserved <= HELD_EPS;
+  });
+};
+
 export const coverFromSupply = (lines: { lineId: string; short: number; own: number }[], spare: number) => {
   let left = lines.reduce((t, l) => t + Math.max(0, l.own - l.short), Math.max(0, spare));
   const coming = new Map<string, number>();

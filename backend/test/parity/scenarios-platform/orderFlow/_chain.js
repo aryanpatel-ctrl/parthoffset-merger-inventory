@@ -136,7 +136,7 @@ export const jobSheetOf = async (t, m, orders, { complete = true, quantity } = {
     plantId: t.session.org.plantId, paperItemId: m.paper.id, jobSize: '23x36', paperCut: 1, wastage: 0, frontImageUrl: IMG, notes: 'first notes',
     rows: orders.map((o) => rowOf(o, quantity ? { quantity } : {})),
   });
-  if (complete) await api.ok.post(`/job-sheets/${sheet.id}/complete`);
+  if (complete) await api.ok.post(`/job-sheets/${sheet.id}/complete`, { withoutPdfReason: 'Parity scenario: no imposed PDF' });
   return api.ok.get(`/job-sheets/${sheet.id}`);
 };
 

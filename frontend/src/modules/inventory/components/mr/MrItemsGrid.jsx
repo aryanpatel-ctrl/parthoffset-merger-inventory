@@ -228,7 +228,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
               ? <Text as="span" color="indicator.orange.fg" fontWeight="medium">{num(f.toRfq)}</Text>
               : <Text as="span" color="fg.subtle">0</Text>}
             {Number(r.comingQty) > 0 && r.comingOn?.length > 0 && <Text fontSize="2xs" color="fg.subtle" data-testid="coming-on">Coming on {r.comingOn.join(", ")}</Text>}
-            {Number(r.onBuyingList) > 0 && <Text fontSize="2xs" color="fg.subtle" data-testid="on-buying-list">{num(r.onBuyingList)} on Buying List</Text>}
+            {Number(r.onBuyingList) > 0 && <Text fontSize="2xs" color="fg.subtle" data-testid="on-buying-list">{`${num(r.onBuyingList)} short: bought for stock, on the Low stock list`}</Text>}
           </FigureWithWhen>
         );
       },
@@ -253,6 +253,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
             onDecision={review.onDecision}
             initial={review.initial?.[String(r._id)] || null}
             locked={review.locks?.[String(r._id)] || ""}
+            fixedQty={!!review.fixedQty}
           />
         )
         : <DecisionCell row={r} />),

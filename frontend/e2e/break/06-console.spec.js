@@ -82,7 +82,7 @@ const buildAll = async ({ team, admin, seed }) => {
   // Stores: an issue (issued + partly returned), a transfer, an adjustment (pending / posted)
   await seed.seedStock({ itemName: "Walk kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "WK1" });
   const jc = await seed.seedJobCard();
-  const jmr = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Walk kraft", quantity: 40, unit: "Kg" }] }));
+  const jmr = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Walk kraft", quantity: 40, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${jmr}/submit`);
   await asha.post(`/inventory/material-requisition/${jmr}/approve`, { comment: "approved for the walk" });
   await seed.jobCardStage(jc.id, "released"); // Material goes to a released job

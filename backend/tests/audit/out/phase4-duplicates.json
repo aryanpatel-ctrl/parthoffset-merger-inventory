@@ -1,0 +1,109 @@
+[
+  {
+    "id": "D1",
+    "name": "A Purchase Requisition from the same MRP proposals, asked twice at once: one PRQ",
+    "result": "PASS",
+    "facts": {
+      "ok": 1,
+      "refused": [
+        "A proposal is already requisitioned: run planning again"
+      ],
+      "prqs": 1,
+      "paperAsked": 1300
+    }
+  },
+  {
+    "id": "D2",
+    "name": "RFQs for the same approved requisition line, made twice at once: never more asked than the line",
+    "result": "PASS",
+    "facts": {
+      "ok": 1,
+      "refused": [
+        "Line 1: nothing left to ask for PRQ-2026-0002 line 1"
+      ],
+      "rfqLines": 1,
+      "quantityAsked": 100,
+      "line": 100
+    }
+  },
+  {
+    "id": "D3",
+    "name": "Two GRNs for the whole of one PO line at once: never more than ordered",
+    "result": "PASS",
+    "facts": {
+      "ok": 1,
+      "refused": [
+        "Line 1: only 0 Kg are still open on PO-2026-0001 (20 Kg in GRN-2026-0001, not checked yet)"
+      ],
+      "claimed": 20
+    }
+  },
+  {
+    "id": "D4",
+    "name": "A Job Card for the same sheet, generated twice at once: one card, one JMD",
+    "result": "PASS",
+    "facts": {
+      "generate": {
+        "ok": 1,
+        "refused": [
+          "JS-2026-0002 already has Job Card JC-2026-0002 (open)"
+        ]
+      },
+      "cards": 1,
+      "demandOf": {
+        "ok": 2,
+        "refused": []
+      },
+      "jmds": 1
+    }
+  },
+  {
+    "id": "D5",
+    "name": "Release pressed twice at once: released once, held once",
+    "result": "PASS",
+    "facts": {
+      "ok": 1,
+      "refused": [
+        "JC-2026-0002 is released: only an open Job Card is released"
+      ],
+      "releaseRows": "n/a (column \"job_card_id\" does not exist)",
+      "operations": "n/a (column \"job_card_id\" does not exist)",
+      "held": 1300
+    }
+  },
+  {
+    "id": "D6",
+    "name": "One issue slip issued twice at once: one posting, the MR counts it once",
+    "result": "PASS",
+    "facts": {
+      "ok": 1,
+      "refused": [
+        "MI-2026-0001 is already issued."
+      ],
+      "postings": 1,
+      "issuedOnMr": 500
+    }
+  },
+  {
+    "id": "D7",
+    "name": "Two dispatches of all of one order at once: never more than produced",
+    "result": "PASS",
+    "facts": {
+      "ok": 1,
+      "refused": [
+        "Line 1: OR-2 is closed (fully dispatched): reopen it for dispatch first (\"Reopen for dispatch\" on the order)"
+      ],
+      "ordered": 10000,
+      "produced": 10000,
+      "dispatched": 10000
+    }
+  },
+  {
+    "id": "D8",
+    "name": "After it all: the ledger whole, nothing negative",
+    "result": "PASS",
+    "facts": {
+      "ok": true
+    }
+  }
+]

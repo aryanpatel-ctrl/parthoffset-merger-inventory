@@ -1057,8 +1057,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                           dcChallan: { name: file.name, path: uploaded[0] },
                         }));
                         showSuccess("Success", "DC Challan uploaded");
-                      } catch {
-                        showError("Upload failed", "Failed to upload DC Challan");
+                      } catch (err) {
+                        showError("Upload failed", err?.message || "Failed to upload DC Challan");
                       }
                       e.target.value = null;
                     }}

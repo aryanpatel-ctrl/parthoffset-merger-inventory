@@ -33,8 +33,10 @@ const as = (token: string) => ({
 });
 const MR = '/inventory/material-requisition';
 const other = (itemName: string, quantity: number, unit = 'Kg') => ({ itemType: 'other', itemName, quantity, unit });
-const advance = (items: object[], extra: object = {}) => ({
-  origin: 'advance_purchase', purpose: { category: 'safety_stock', text: 'two weeks of buffer' }, requestingDepartment: 'production', requiredDate: day(10), items, ...extra,
+/** The one MR a person still raises: extra material for a running job */
+let runningJob: string;
+const extraMr = (items: object[], extra: object = {}) => ({
+  origin: 'job_card', jobCard: runningJob, mrType: 'supplementary', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' }, requestingDepartment: 'production', requiredDate: day(10), items, ...extra,
 });
 
 /** A user of the test tenant with these platform rights, signed in */
@@ -74,17 +76,21 @@ beforeEach(async () => {
   tenantId = (await owner.query(`select id from tenants where code = 'test'`)).rows[0].id;
   await owner.query(`insert into departments (tenant_id, name) values ($1, 'Production')`, [tenantId]);
   ravi = await userWith('ravi', 'Ravi Requester', ['materialRequisition_read', 'materialRequisition_create', 'materialRequisition_update']);
-  suresh = await userWith('suresh', 'Suresh Supervisor', ['materialRequisition_read', 'materialRequisition_create', 'materialRequisition_update', 'materialRequisition_approve']);
+  suresh = await userWith('suresh', 'Suresh Supervisor', ['materialRequisition_read', 'materialRequisition_create', 'materialRequisition_update', 'materialRequisition_approve']);  runningJob = L((await testJob()).id) as string;
 });
 
 describe('MR page (01-mr)', () => {
   test('create: 201, the current shape (24-hex ids, draft, advance purchase, the typed line), the department by name', async () => {
-    const res = await as(ravi.token).post(MR, advance([other('Binding glue', 10000000)]));
+    // One MR page (owner 2026-11-11): an MR for stock is an MR as any; a Job Card's own MR is made by its Create MR button
+    const prq = await as(ravi.token).post(MR, { origin: 'advance_purchase', purpose: { category: 'safety_stock', text: 'buffer' }, requiredDate: day(10), items: [other('Binding glue', 5)] });
+    expect([prq.status, prq.body.data.requisitionNo]).toEqual([201, expect.stringMatching(/^MR-\d{4}-\d{4}$/)]);
+    expect((await as(ravi.token).post(MR, { origin: 'job_card', jobCard: runningJob, requiredDate: day(10), items: [other('Binding glue', 5)] })).body.message).toBe("A Job Card's MR is made by its Create MR button on Job Card Scheduling");
+    const res = await as(ravi.token).post(MR, extraMr([other('Binding glue', 10000000)]));
     expect(res.status).toBe(201);
     expect(res.body.message).toBe('Material requisition created successfully');
     const mr = res.body.data;
     expect(mr._id).toMatch(/^[0-9a-f]{24}$/);
-    expect(mr).toMatchObject({ mrStatus: 'draft', origin: 'advance_purchase', mrType: 'main', isReorder: false, urgencyLevel: 'normal', purpose: { category: 'safety_stock', text: 'two weeks of buffer' } });
+    expect(mr).toMatchObject({ mrStatus: 'draft', origin: 'job_card', mrType: 'supplementary', isReorder: false, urgencyLevel: 'normal', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' } });
     expect(mr.requisitionNo).toMatch(/^MR-/);
     expect(mr.department).toMatchObject({ name: 'Production' });
     expect(mr.requestedBy).toMatchObject({ _id: L(ravi.id), name: 'Ravi Requester' });
@@ -99,20 +105,20 @@ describe('MR page (01-mr)', () => {
 
   test("quantity 0 and -5: 400 'Quantity must be a positive number', nothing saved", async () => {
     for (const quantity of [0, -5]) {
-      const res = await as(ravi.token).post(MR, advance([other('Binding glue', quantity)]));
+      const res = await as(ravi.token).post(MR, extraMr([other('Binding glue', quantity)]));
       expect(res.status).toBe(400);
       expect(res.body.message).toBe('Quantity must be a positive number');
     }
     // A 25-digit quantity and 31 February: refused (400), never a server error nor stored changed
-    const huge = await as(ravi.token).post(MR, advance([other('Binding glue', 1e25)]));
+    const huge = await as(ravi.token).post(MR, extraMr([other('Binding glue', 1e25)]));
     expect([huge.status, huge.body.message]).toEqual([400, 'Line 1: Quantity cannot be more than 1,00,00,000']);
-    const feb = await as(ravi.token).post(MR, advance([other('Binding glue', 5)], { requiredDate: '2027-02-31' }));
+    const feb = await as(ravi.token).post(MR, extraMr([other('Binding glue', 5)], { requiredDate: '2027-02-31' }));
     expect([feb.status, feb.body.message]).toEqual([400, 'Required date must be a real date (YYYY-MM-DD)']);
     expect((await as(ravi.token).get(MR, { limit: 200 })).body.data.data).toHaveLength(0);
   });
 
   test('a saved change is in the activity; a submitted MR is refused a change and a second submit, in the current words', async () => {
-    const id = (await as(ravi.token).post(MR, advance([other('Edit glue', 6)]))).body.data._id;
+    const id = (await as(ravi.token).post(MR, extraMr([other('Edit glue', 6)]))).body.data._id;
     const saved = await as(ravi.token).put(`${MR}/${id}`, { remarks: 'Deliver to press 2' });
     expect(saved.status).toBe(200);
     expect(saved.body.data.remarks).toBe('Deliver to press 2');
@@ -133,7 +139,7 @@ describe('MR page (01-mr)', () => {
   });
 
   test('two submits at the same instant: 200 + 409 "was submitted in the meantime. Reload it."', async () => {
-    const id = (await as(ravi.token).post(MR, advance([other('Race glue', 2)]))).body.data._id;
+    const id = (await as(ravi.token).post(MR, extraMr([other('Race glue', 2)]))).body.data._id;
     const [a, b] = await Promise.all([as(ravi.token).post(`${MR}/${id}/submit`), as(ravi.token).post(`${MR}/${id}/submit`)]);
     const codes = [a.status, b.status].sort();
     expect(codes[0]).toBe(200);
@@ -144,7 +150,7 @@ describe('MR page (01-mr)', () => {
   });
 
   test('delete a draft from the list (?reason): kept with its deletion flag, cancelled "Deleted while a draft"; the screens see it no more (404, off every list)', async () => {
-    const id = (await as(ravi.token).post(MR, advance([other('Delete glue', 3)]))).body.data._id;
+    const id = (await as(ravi.token).post(MR, extraMr([other('Delete glue', 3)]))).body.data._id;
     const draftView = JSON.stringify({ $and: [{ mrStatus: { $in: ['draft'] } }] });
     expect((await as(ravi.token).get(MR, { filter: draftView })).body.data.data.map((m: { _id: string }) => m._id)).toEqual([id]);
     const del = await as(ravi.token).delete(`${MR}/${id}?reason=Duplicate entry`);
@@ -163,7 +169,7 @@ describe('MR page (01-mr)', () => {
   });
 
   test('the requester who may approve cannot decide his own MR: 403 in the current words; a requester without the right: 403', async () => {
-    const id = (await as(suresh.token).post(MR, advance([other('Own glue', 5)]))).body.data._id;
+    const id = (await as(suresh.token).post(MR, extraMr([other('Own glue', 5)]))).body.data._id;
     await as(suresh.token).post(`${MR}/${id}/submit`);
     const mr = (await as(suresh.token).get(`${MR}/${id}`)).body.data;
     const lines = await as(suresh.token).post(`${MR}/${id}/review-lines`, { lines: [{ lineId: mr.items[0]._id, decision: 'approved' }] });
@@ -180,20 +186,20 @@ describe('MR page (01-mr)', () => {
     expect((await as(suresh.token).get(`${MR}/${id}`)).body.data.mrStatus).toBe('pending_approval');
   });
 
-  test('a Sales Order MR is refused as the current app refuses it', async () => {
+  test('a Sales Order MR is refused: its material is its Job Card\'s demand', async () => {
     const res = await as(ravi.token).post(MR, { origin: 'sales_order', requiredDate: day(5), items: [other('SO glue', 1)] });
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('Material is requested from the Job Card. Make the Job Card for this Sales Order, then raise the MR from it.');
+    expect(res.body.message).toBe("A Sales Order's material is its Job Card's demand: make the Job Card, and Material Planning buys what is short.");
   });
 });
 
 describe('Inventory › Review (02-review, 00-happy-path)', () => {
   const submittedJobMr = async (items: object[]) => {
     const job = await testJob();
-    const made = await as(ravi.token).post(MR, { origin: 'job_card', jobCard: L(job.id), requestingDepartment: 'production', requiredDate: day(10), items });
+    const made = await as(ravi.token).post(MR, { origin: 'job_card', jobCard: L(job.id), mrType: 'supplementary', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' }, requestingDepartment: 'production', requiredDate: day(10), items });
     expect(made.status).toBe(201);
     const id = made.body.data._id;
-    expect(made.body.data).toMatchObject({ origin: 'job_card', mrType: 'main', jobCard: { _id: L(job.id), jobCardNo: { jobCardNo: job.number } } });
+    expect(made.body.data).toMatchObject({ origin: 'job_card', mrType: 'supplementary', jobCard: { _id: L(job.id), jobCardNo: { jobCardNo: job.number } } });
     await as(ravi.token).post(`${MR}/${id}/submit`);
     const mr = (await as(ravi.token).get(`${MR}/${id}`)).body.data;
     return { id, mr, lineOf: (n: string) => mr.items.find((l: { itemName: string }) => l.itemName === n)._id as string };
@@ -329,9 +335,9 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
 
   test('approve, send for RFQ, reject: the whole-MR routes; lists, counts and the Review queue', async () => {
     const approver = as(session.approver.token);
-    const a = (await as(ravi.token).post(MR, advance([other('Kept screen', 500, 'Nos')]))).body.data._id;
-    const b = (await as(ravi.token).post(MR, advance([other('Cut socket', 200, 'Nos')]))).body.data._id;
-    const c = (await as(ravi.token).post(MR, advance([other('Draft socket', 1, 'Nos')]))).body.data._id;
+    const a = (await as(ravi.token).post(MR, extraMr([other('Kept screen', 500, 'Nos')]))).body.data._id;
+    const b = (await as(ravi.token).post(MR, extraMr([other('Cut socket', 200, 'Nos')]))).body.data._id;
+    const c = (await as(ravi.token).post(MR, extraMr([other('Draft socket', 1, 'Nos')]))).body.data._id;
     for (const id of [a, b]) await as(ravi.token).post(`${MR}/${id}/submit`);
     expect((await as(session.approver.token).get(`${MR}/review-queue`, { reviewStatus: 'pending' })).body.data.data.map((m: { _id: string }) => m._id).sort()).toEqual([a, b].sort());
     expect((await approver.post(`${MR}/${a}/approve`, { comment: 'ok' })).body.message).toMatch(/^Material requisition approved\. 1 item\(s\) are short in stock/);
@@ -356,25 +362,23 @@ describe('Inventory › Review (02-review, 00-happy-path)', () => {
     const dropdown = (await approver.get(`${MR}/dropdown-for-po`)).body.data;
     expect(dropdown.map((m: { _id: string; itemsNeedingPO: number }) => [m._id, m.itemsNeedingPO])).toEqual([[a, 1]]);
     const conn = (await approver.get(`${MR}/${a}/connections`)).body.data;
-    expect(conn.counts).toMatchObject({ rfq: 0, po: 0, jobCard: 0 });
+    expect(conn.counts).toMatchObject({ rfq: 0, po: 0, jobCard: 1 });
   });
 
   test('S5c: a supplementary MR keeps its reason (wastage); a typed paper line keeps its quality, GSM and size in inches', async () => {
     const job = await testJob();
-    const main = await as(ravi.token).post(MR, { origin: 'job_card', jobCard: L(job.id), requestingDepartment: 'production', requiredDate: day(10), items: [other('Main glue', 1)] });
-    expect(main.status).toBe(201);
     const supp = await as(ravi.token).post(MR, {
       origin: 'job_card', jobCard: L(job.id), mrType: 'supplementary', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' }, requestingDepartment: 'production', requiredDate: day(10), items: [other('Main glue', 1)],
     });
     expect(supp.status).toBe(201);
     expect(supp.body.data).toMatchObject({ mrType: 'supplementary', supplementaryReason: { category: 'wastage', text: 'spoiled in printing' }, purpose: { category: null } });
-    const paper = await as(ravi.token).post(MR, advance([{ itemType: 'paper', itemName: 'Size Art Card', paperType: 'Art Card', gsm: 300, length: 36, width: 23, quantity: 100, unit: 'Sheets' }]));
+    const paper = await as(ravi.token).post(MR, extraMr([{ itemType: 'paper', itemName: 'Size Art Card', paperType: 'Art Card', gsm: 300, length: 36, width: 23, quantity: 100, unit: 'Sheets' }]));
     expect(paper.status).toBe(201);
     expect(paper.body.data.items[0]).toMatchObject({ itemType: 'paper', paperType: 'Art Card', gsm: 300, length: 36, width: 23 });
   });
 
   test('the routes the platform does not have answer 400 with what to do; a re-order / increase panel read stays harmless for others', async () => {
-    const id = (await as(ravi.token).post(MR, advance([other('Panel glue', 1)]))).body.data._id;
+    const id = (await as(ravi.token).post(MR, extraMr([other('Panel glue', 1)]))).body.data._id;
     // Undo send / send back need the lines (and a reason): a draft has nothing sent
     expect((await as(session.token).post(`${MR}/${id}/undo-send`, { lineIds: [] })).body.message).toBe('MR-2026-0001 is not approved and open.'.replace('MR-2026-0001', (await as(ravi.token).get(`${MR}/${id}`)).body.data.requisitionNo));
     // Amend needs a cancelled MR, re-open a closed one: a draft is neither

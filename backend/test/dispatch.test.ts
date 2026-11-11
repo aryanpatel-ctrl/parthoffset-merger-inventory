@@ -36,7 +36,11 @@ import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sh
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
+import { gangApproved } from './fixtures/gang';
 import { startApp } from './helpers';
+
+/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -72,7 +76,8 @@ const order = async (input: Partial<OrderInput> = {}) => inT(async (ctx) => {
 const card = async (rows: JobSheetInput['rows'], aws: string[], plantId = t.ahd) => {
   const sheet = await inT((ctx) => app.get(JobSheetService).create(ctx, { plantId, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows }));
   for (const aw of aws) await setStatus(aw, 'approved');
-  await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id));
+  const done = await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF));
+  if (done.rows.length > 1) await inT((ctx) => gangApproved(ctx, app.get(DocumentService), done));
   return inT(async (ctx) => {
     const made = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
     await jobProduced(app, ctx, made.id);

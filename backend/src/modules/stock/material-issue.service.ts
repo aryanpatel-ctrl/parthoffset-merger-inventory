@@ -18,6 +18,8 @@ import { localToday } from '../../common/local-dates';
 import { MrService } from './mr.service';
 import { USABLE_KINDS } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
+import { StoragePolicyService } from './storage-policy.service';
+import { issueOrderOf, takenFrom } from './domain/storage-policy-rules';
 
 export const MI = 'MI';
 const READ = 'stock_read';
@@ -34,8 +36,10 @@ export interface IssueListQuery { q?: string; status?: string; mrId?: string }
  * Material issue slips, as the current app (materialIssue.service.js; SAP: goods issue 261 to the order's reservation
  * and its 262 returns; Dynamics 365: picking list journal): a slip of an approved MR's lines for the person who takes
  * the goods. A draft is edited; Issue posts it through MrService.issue (from the line's own reservation and free stock,
- * never more than the line still needs), lot by lot: the one asked for, else the earliest expiry first, then the oldest
- * (expired or blocked batches never). Stock back from the floor is a return, into the lot it left (usable) or the
+ * never more than the line still needs), lot by lot: from the place (and batch) the line asks, else from the item's
+ * issue location by its storage policy first and the plant's other usable places only for what that is short of; in
+ * each, the earliest expiry first, then the oldest (expired or blocked batches never). A draft says where each line
+ * will be taken from. Stock back from the floor is a return, into the lot it left (usable) or the
  * plant's quarantine (blocked: damaged at the machine), with the reason; the MR line's issued quantity goes down. An
  * issue with nothing back is cancelled by reversing its postings; a return is cancelled the same way. Rights: stock_read
  * to see, stock_post to make, issue, return and cancel (the current keys read in by rights-map.ts).
@@ -49,6 +53,7 @@ export class MaterialIssueService {
     private readonly items: ItemsService,
     private readonly batches: BatchService,
     private readonly audit: AuditService,
+    private readonly storage: StoragePolicyService,
   ) {}
 
   private async today(ctx: Ctx, companyId: string) {
@@ -88,10 +93,13 @@ export class MaterialIssueService {
       const quantity = q3(roundTo(await this.items.toStockUnits(ctx, line.itemId, l.quantity, l.uom || line.uom), UNITS[line.uom].decimals));
       if (q3(quantity - line.stillToIssue) > 0) throw new DomainError(`"${line.itemName}": only ${line.stillToIssue} ${line.uom} requested (still to issue on ${mr.number}); ${quantity} asked`, 422);
       if (l.storageLocationId) {
-        const [loc] = await ctx.tx.select({ plantId: storageLocations.plantId }).from(storageLocations).where(eq(storageLocations.id, l.storageLocationId)).limit(1);
+        const [loc] = await ctx.tx.select({ plantId: storageLocations.plantId, name: storageLocations.name, kind: storageLocations.kind, status: storageLocations.status }).from(storageLocations).where(eq(storageLocations.id, l.storageLocationId)).limit(1);
         if (!loc || loc.plantId !== mr.plantId) throw new DomainError(`"${line.itemName}": issue from ${mr.number}'s own plant's store`, 422);
+        if (!USABLE_KINDS.includes(loc.kind) || loc.status !== 1) throw new DomainError(`"${line.itemName}": ${loc.name} is not a place stock is issued from (a store or the production floor)`, 422);
       }
-      lines.push({ lineNo: i + 1, mrLineId: line.id, itemId: line.itemId, quantity, storageLocationId: l.storageLocationId ?? null, batch: l.storageLocationId ? (l.batch ?? '').trim() : null, remarks: l.remarks?.trim() || null });
+      // A batch asked for (with or without its place); none: the lots in their order
+      const batch = typeof l.batch === 'string' && l.batch.trim() ? l.batch.trim() : null;
+      lines.push({ lineNo: i + 1, mrLineId: line.id, itemId: line.itemId, quantity, storageLocationId: l.storageLocationId ?? null, batch, remarks: l.remarks?.trim() || null });
     }
     return { mr, lines };
   }
@@ -109,9 +117,10 @@ export class MaterialIssueService {
     return this.get(ctx, id);
   }
 
+  /** Locked for a step: read without a draft's plan (the step reads its lots itself, at once) */
   private async locked(ctx: Ctx, id: string) {
     await ctx.tx.execute(sql`select id from material_issues where id = ${id} for update`);
-    return this.get(ctx, id);
+    return this.get(ctx, id, { plan: false });
   }
 
   /** A draft only: who takes it, the date, remarks and lines as given (checked again against the MR) */
@@ -139,22 +148,61 @@ export class MaterialIssueService {
     return this.get(ctx, id);
   }
 
-  /** The lots a line may be issued from, in order: the one asked for, else usable lots with stock, earliest expiry first, then the oldest */
-  private async lotsFor(ctx: Ctx, companyId: string, plantId: string, line: { itemId: string; itemName: string; storageLocationId: string | null; batch: string | null }, onDate: string) {
-    if (line.storageLocationId) return [{ storageLocationId: line.storageLocationId, batch: line.batch ?? '' }];
-    const res = await ctx.tx.execute<{ storage_location_id: string; batch: string; quantity: string; expiry: string | null }>(sql`
-      select b.storage_location_id, b.batch, b.quantity, sb.expiry_date as expiry
+  /**
+   * The lots a line is issued from, in order (issueOrderOf): one place and batch asked for is that lot; else the usable
+   * lots with stock (of the place or batch asked, if one is), the item's issue location first when nothing is asked
+   */
+  private async lotsFor(ctx: Ctx, companyId: string, plantId: string, line: { itemId: string; itemName: string; itemType: string; storageLocationId: string | null; batch: string | null }, onDate: string) {
+    if (line.storageLocationId && line.batch !== null) {
+      const [loc] = await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, line.storageLocationId)).limit(1);
+      return [{ storageLocationId: line.storageLocationId, locationName: loc?.name ?? '', batch: line.batch, quantity: null as number | null }];
+    }
+    const res = await ctx.tx.execute<{ storage_location_id: string; location_name: string; batch: string; quantity: string; expiry: string | null }>(sql`
+      select b.storage_location_id, l.name as location_name, b.batch, b.quantity, sb.expiry_date as expiry
       from stock_balances b join storage_locations l on l.id = b.storage_location_id
       left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
       where b.item_id = ${line.itemId} and b.plant_id = ${plantId} and b.stock_type = 'unrestricted' and b.special_stock = '' and b.quantity > 0 and l.kind in ${USABLE_KINDS} and l.status = 1
       order by sb.expiry_date asc nulls last,
         (select min(m.moment) from stock_movements m where m.storage_location_id = b.storage_location_id and m.item_id = b.item_id and m.batch = b.batch and m.stock_type = b.stock_type and m.special_stock = b.special_stock and m.special_ref = b.special_ref and m.quantity > 0) asc nulls last,
         b.batch, b.storage_location_id`);
-    const out = [];
+    const out: { storageLocationId: string; locationName: string; batch: string; quantity: number | null }[] = [];
     for (const r of res.rows) {
       const state = r.batch ? (await this.batches.record(ctx, companyId, line.itemId, r.batch))?.state ?? null : null;
       if (unusableWhy(line.itemName, state, onDate)) continue;
-      out.push({ storageLocationId: r.storage_location_id, batch: r.batch, quantity: Number(r.quantity) });
+      out.push({ storageLocationId: r.storage_location_id, locationName: r.location_name, batch: r.batch, quantity: Number(r.quantity) });
+    }
+    const issueLocationId = line.storageLocationId ? null : (await this.storage.of(ctx, { plantId, item: { id: line.itemId, itemType: line.itemType } })).issueLocationId;
+    return issueOrderOf(out, { askedLocationId: line.storageLocationId, askedBatch: line.batch, issueLocationId });
+  }
+
+  /** Where a draft's line will be taken from as stock stands now (what Issue would do), and what it is short of */
+  private async plannedFrom(ctx: Ctx, h: { companyId: string; plantId: string; issueDate: string }, line: { itemId: string; itemName: string; itemType: string; storageLocationId: string | null; batch: string | null; quantity: number }) {
+    const lots = await this.lotsFor(ctx, h.companyId, h.plantId, line, h.issueDate);
+    if (lots.length === 1 && lots[0].quantity === null) return { from: [{ storageLocationId: lots[0].storageLocationId, locationName: lots[0].locationName, batch: lots[0].batch, quantity: line.quantity }], short: 0 };
+    const { picks, short } = takenFrom(lots.map((l) => ({ ...l, quantity: l.quantity ?? 0 })), line.quantity);
+    return { from: picks.map((p) => ({ storageLocationId: p.storageLocationId, locationName: p.locationName, batch: p.batch, quantity: p.take })), short };
+  }
+
+  /**
+   * The places an MR's open lines can be issued from (the slip line's From): per approved line still to issue, the
+   * usable stock by place and the item's issue location (none: the lots in their order wherever they are)
+   */
+  async placesFor(ctx: Ctx, mrId: string) {
+    const mr = await this.mrs.get(ctx, mrId);
+    const today = await this.today(ctx, mr.companyId);
+    const out = [];
+    for (const line of mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0)) {
+      const [item] = await ctx.tx.select({ itemType: items.itemType }).from(items).where(eq(items.id, line.itemId)).limit(1);
+      const lots = await this.lotsFor(ctx, mr.companyId, mr.plantId, { itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null }, today);
+      const { issueLocationId } = await this.storage.of(ctx, { plantId: mr.plantId, item: { id: line.itemId, itemType: item.itemType } });
+      const places = new Map<string, { storageLocationId: string; locationName: string; quantity: number }>();
+      for (const l of lots) {
+        const at = places.get(l.storageLocationId) ?? { storageLocationId: l.storageLocationId, locationName: l.locationName, quantity: 0 };
+        at.quantity = q3(at.quantity + (l.quantity ?? 0));
+        places.set(l.storageLocationId, at);
+      }
+      const [issueAt] = issueLocationId ? await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, issueLocationId)).limit(1) : [];
+      out.push({ mrLineId: line.id, itemId: line.itemId, uom: line.uom, issueLocationId, issueLocationName: issueAt?.name ?? null, places: [...places.values()] });
     }
     return out;
   }
@@ -170,7 +218,7 @@ export class MaterialIssueService {
       const lots = await this.lotsFor(ctx, mi.companyId, mi.plantId, line, mi.issueDate);
       for (const [n, lot] of lots.entries()) {
         if (left <= 0) break;
-        const take = 'quantity' in lot ? Math.min(left, lot.quantity as number) : left;
+        const take = lot.quantity === null ? left : Math.min(left, lot.quantity);
         const { materialDocument } = await this.mrs.issue(ctx, {
           mrId: mi.mrId, lineId: line.mrLineId, storageLocationId: lot.storageLocationId, batch: lot.batch, quantity: q3(take), uom: line.stockUom, postingDate: mi.issueDate,
           referenceDocId: id, idempotencyKey: `MI:${id}:line-${line.lineNo}:lot-${n}`, reason: `${mi.number}: issued to ${mi.issuedToName ?? 'the floor'} for ${mi.mrNumber}`,
@@ -181,7 +229,8 @@ export class MaterialIssueService {
       }
       if (left > 0) {
         const got = q3(line.quantity - left);
-        throw new DomainError(`Not enough stock of ${line.itemName}: ${got} ${line.stockUom} available to issue (${line.quantity} asked)`, 409);
+        const at = line.storageLocationId ? ` at ${lots[0]?.locationName || (await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, line.storageLocationId)).limit(1))[0]?.name || 'the place asked'}` : '';
+        throw new DomainError(`Not enough stock of ${line.itemName}${at}: ${got} ${line.stockUom} available to issue (${line.quantity} asked)`, 409);
       }
     }
     await this.docs.transition(ctx, { id, action: 'issue' });
@@ -237,7 +286,7 @@ export class MaterialIssueService {
       no += 1;
       const posted = await this.ledger.post(ctx, {
         postingDate: returnDate, reference: { docId: id }, idempotencyKey: `MI:${id}:return-${no}`, reason: `${mi.number}: back from the floor (${to === 'quarantine' ? 'to quarantine' : 'to stock'}): ${reason}`, lines: legs,
-      }, actor ? { actor } : {});
+      }, { ...(actor ? { actor } : {}), fromDocument: true });
       await ctx.tx.insert(materialIssueReturns).values({ tenantId: ctx.tenantId, issueId: id, lineId: line.id, returnNo: no, returnDate, quantity: String(quantity), returnTo: to, reason, materialDocId: posted.id, returnedBy: ctx.userId });
       await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, quantity);
     }
@@ -266,7 +315,7 @@ export class MaterialIssueService {
     if (r.cancelledAt) throw new DomainError(`That return on ${mi.number} is already cancelled`, 409);
     const line = mi.lines.find((l) => l.id === r.lineId) as (typeof mi.lines)[number];
     await this.mrs.assertIssuableAgain(ctx, mi.mrId, line.mrLineId, r.quantity);
-    await this.ledger.reverse(ctx, r.materialDocId, `${mi.number}: return cancelled: ${why}`, { ...(actor ? { actor } : {}), forMrLineId: line.mrLineId });
+    await this.ledger.reverse(ctx, r.materialDocId, `${mi.number}: return cancelled: ${why}`, { ...(actor ? { actor } : {}), forMrLineId: line.mrLineId, fromDocument: true });
     await ctx.tx.update(materialIssueReturns).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: why }).where(and(eq(materialIssueReturns.issueId, id), eq(materialIssueReturns.returnNo, returnNo)));
     await this.mrs.takeIssueAgain(ctx, mi.mrId, line.mrLineId, r.quantity);
     await this.followReturns(ctx, id);
@@ -284,7 +333,7 @@ export class MaterialIssueService {
     if (mi.status === 'issued') {
       await this.mrs.lock(ctx, mi.mrId);
       for (const line of mi.lines) {
-        for (const lot of line.lots) await this.ledger.reverse(ctx, lot.materialDocId, `${mi.number} cancelled: ${why}`, actor ? { actor } : {});
+        for (const lot of line.lots) await this.ledger.reverse(ctx, lot.materialDocId, `${mi.number} cancelled: ${why}`, { ...(actor ? { actor } : {}), fromDocument: true });
         await this.mrs.takeReturn(ctx, mi.mrId, line.mrLineId, line.issuedQty);
       }
     }
@@ -315,7 +364,16 @@ export class MaterialIssueService {
     return made;
   }
 
-  async get(ctx: Ctx, id: string) {
+  /** What came back of these MR lines and stayed back (a cancelled return doesn't count), by line */
+  async returnedOf(ctx: Ctx, mrLineIds: string[]) {
+    if (!mrLineIds.length) return new Map<string, number>();
+    const rows = await ctx.tx.select({ mrLineId: materialIssueLines.mrLineId, quantity: sql<string>`sum(${materialIssueReturns.quantity})` }).from(materialIssueReturns)
+      .innerJoin(materialIssueLines, eq(materialIssueLines.id, materialIssueReturns.lineId))
+      .where(and(inArray(materialIssueLines.mrLineId, mrLineIds), isNull(materialIssueReturns.cancelledAt))).groupBy(materialIssueLines.mrLineId);
+    return new Map(rows.map((r) => [r.mrLineId, Number(r.quantity)]));
+  }
+
+  async get(ctx: Ctx, id: string, options: { plan?: boolean } = {}) {
     const [h] = await ctx.tx.select().from(materialIssues).where(eq(materialIssues.id, id)).limit(1);
     if (!h) throw new DomainError('Material Issue not found', 404);
     const [doc, mrDoc] = await Promise.all([this.docs.get(ctx, id), this.docs.get(ctx, h.mrId)]);
@@ -330,6 +388,11 @@ export class MaterialIssueService {
       .where(inArray(materialIssueLots.lineId, lineIds)).orderBy(asc(documents.number)) : [];
     const returns = await ctx.tx.select().from(materialIssueReturns).where(eq(materialIssueReturns.issueId, id)).orderBy(asc(materialIssueReturns.returnNo));
     const live = returns.filter((r) => !r.cancelledAt);
+    // A draft: where each line will be taken from, as stock stands now
+    const planned = new Map<string, Awaited<ReturnType<MaterialIssueService['plannedFrom']>>>();
+    if (doc.status === 'draft' && options.plan !== false) {
+      for (const { l, itemName, itemType } of lines) planned.set(l.id, await this.plannedFrom(ctx, h, { itemId: l.itemId, itemName, itemType, storageLocationId: l.storageLocationId, batch: l.batch, quantity: Number(l.quantity) }));
+    }
     return {
       id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, mrId: h.mrId, mrNumber: mrDoc.label, issueDate: h.issueDate,
       issuedTo: h.issuedTo, issuedToName: nameOf(h.issuedTo), operatorId: h.operatorId, departmentId: h.departmentId, remarks: h.remarks,
@@ -346,6 +409,7 @@ export class MaterialIssueService {
         return {
           id: l.id, lineNo: l.lineNo, mrLineId: l.mrLineId, itemId: l.itemId, itemName, itemCode, itemType, stockUom, quantity: Number(l.quantity), storageLocationId: l.storageLocationId,
           batch: l.batch, remarks: l.remarks, issuedQty, returnedQty, outQty: q3(issuedQty - returnedQty), rate: issuedQty > 0 ? roundTo(value / issuedQty, 4) : 0, value: roundTo(value, 2), lots: lotRows,
+          plannedFrom: planned.get(l.id)?.from ?? null, plannedShort: planned.get(l.id)?.short ?? null,
         };
       }),
       returns: returns.map((r) => ({

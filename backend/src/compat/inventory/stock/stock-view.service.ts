@@ -1,8 +1,9 @@
+import { LIVE_REORDER_RULE } from '../../../modules/stock/planning-policy.service';
 import { Injectable } from '@nestjs/common';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { pushTo } from '../../../common/collections';
 import { Ctx } from '../../../db/db.service';
-import { itemReorderRules, items, plants, storageLocations } from '../../../db/schema';
+import { materialPlanningPolicies, items, plants, storageLocations } from '../../../db/schema';
 import { TRANSFERS } from '../../../modules/stock/domain/movement-types';
 import { ReservationService } from '../../../modules/stock/reservation.service';
 import { StockLedgerService } from '../../../modules/stock/stock-ledger.service';
@@ -29,11 +30,11 @@ export class StockViewService {
    * per item the highest of its companies' (a whole-item view)
    */
   private async minimumsOf(ctx: Ctx, itemIds: string[]) {
-    const rows = itemIds.length ? await ctx.tx.select({ companyId: itemReorderRules.companyId, itemId: itemReorderRules.itemId, level: itemReorderRules.reorderLevel })
-      .from(itemReorderRules).where(and(inArray(itemReorderRules.itemId, itemIds), eq(itemReorderRules.status, 'active'))) : [];
+    const rows = itemIds.length ? await ctx.tx.select({ companyId: materialPlanningPolicies.companyId, itemId: materialPlanningPolicies.itemId, level: materialPlanningPolicies.reorderPoint })
+      .from(materialPlanningPolicies).where(and(inArray(materialPlanningPolicies.itemId, itemIds), LIVE_REORDER_RULE)) : [];
     const byCompany = new Map(rows.map((r) => [`${r.companyId}|${r.itemId}`, Number(r.level)]));
     const byItem = new Map<string, number>();
-    for (const r of rows) byItem.set(r.itemId, Math.max(byItem.get(r.itemId) ?? 0, Number(r.level)));
+    for (const r of rows) byItem.set(r.itemId as string, Math.max(byItem.get(r.itemId as string) ?? 0, Number(r.level)));
     return { byCompany, byItem };
   }
 

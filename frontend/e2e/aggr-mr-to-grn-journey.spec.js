@@ -1,6 +1,6 @@
 /**
  * Aggressive QA journey through the screens, the way the store / purchase staff walk it:
- *   Job Card MR (draft) → MR page Submit (double click) → Review: approve / approve less / hold / reject →
+ *   Purchase Requisition (draft: a job's own material is its demand, and buying goes on a requisition) → MR page Submit (double click) → Review: approve / approve less / hold / reject →
  *   Send for RFQ → buyer Sends back → approver decides again, sends again → RFQ list Create RFQ (two suppliers) →
  *   Save Draft (then browser Back + save again) → Send → two quotes typed in → Compare → Send for Quotation Review →
  *   the reviewer: Select → Undo → Select the other → Send for PO → draft PO: Send with a required field empty, fill, Send → Hold → Resume →
@@ -56,7 +56,7 @@ test.afterEach(async ({}, testInfo) => {
   currentLog = null;
 });
 
-test("journey: Job Card MR → Review → RFQ → PO → Gate entry → GRN → QC, screens checked against the API", async ({ page, pageAs, api, apiAs, seed }, testInfo) => {
+test("journey: Purchase Requisition → Review → RFQ → PO → Gate entry → GRN → QC, screens checked against the API", async ({ page, pageAs, api, apiAs, seed }, testInfo) => {
   test.setTimeout(300_000);
   const log = { console: [], devWarnings: [], pageerror: [], server5xx: [], refused: [], heads: [], notes: [] };
   currentLog = log;
@@ -76,10 +76,9 @@ test("journey: Job Card MR → Review → RFQ → PO → Gate entry → GRN → 
   const s1 = idOf(await api.post("/supplier", { supplierName: "Alpha Packaging Supplies", gstRegistrationType: "unregistered", itemTypes: ["other"], status: 1 }));
   const s2 = idOf(await api.post("/supplier", { supplierName: "Beta Board Traders", gstRegistrationType: "unregistered", itemTypes: ["other"], status: 1 }));
 
-  // ------------------------------------------------------------------ 1. Job Card MR, submitted from its page
-  const jc = await seed.seedJobCard();
+  // ------------------------------------------------------------------ 1. Purchase Requisition, submitted from its page
   const created = await api.post("/inventory/material-requisition", {
-    origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10),
+    origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the journey run" }, requestingDepartment: "production", requiredDate: day(10),
     items: [
       { itemType: "other", itemName: "Journey glue", quantity: 100, unit: "Kg" },
       { itemType: "other", itemName: "Journey tape", quantity: 50, unit: "Nos" },

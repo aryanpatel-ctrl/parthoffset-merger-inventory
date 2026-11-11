@@ -26,11 +26,24 @@ import { CompatRfqReader } from './rfq-reader';
 import { inOldWords, notOnPlatform, num, text } from './util';
 
 type Body = Record<string, unknown>;
-type QuoteBodyLine = { rfqItemIndex?: unknown; rfqItemId?: unknown; quotedQty?: unknown; quantity?: unknown; unit?: unknown; rate?: unknown; gstPercent?: unknown; discountPercent?: unknown; deliveryDays?: unknown; isAvailable?: unknown; itemName?: unknown };
+type QuoteBodyLine = { rfqItemIndex?: unknown; rfqItemId?: unknown; quotedQty?: unknown; quantity?: unknown; unit?: unknown; rate?: unknown; gstPercent?: unknown; gstRate?: unknown; taxPercent?: unknown; discountPercent?: unknown; deliveryDays?: unknown; isAvailable?: unknown; itemName?: unknown };
 
 const plural = (n: number, word = 'supplier') => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** The current app's quote GST when the line gives none (vendorQuote.model items.gstPercent default) */
 const DEFAULT_GST = 18;
+
+/**
+ * A quote line's GST %: the screens send gstPercent; gstRate (the item master's name) and taxPercent (the PO form's)
+ * are taken as the same. Given but not a number, or given twice as different figures, it is refused: a GST given is
+ * never replaced by the default, which is only for a line that gives none
+ */
+export const quoteGstOf = (item: { gstPercent?: unknown; gstRate?: unknown; taxPercent?: unknown }, at: string): number => {
+  const given = (['gstPercent', 'gstRate', 'taxPercent'] as const).filter((k) => num(item[k]) !== undefined).map((k) => ({ k, v: num(item[k]) as number }));
+  const bad = given.find((g) => !Number.isFinite(g.v));
+  if (bad) throw new CompatError(400, `${at}: the GST % is to be a number (given ${bad.k} ${JSON.stringify(item[bad.k])})`);
+  if (new Set(given.map((g) => g.v)).size > 1) throw new CompatError(400, `${at}: two different GST % given (${given.map((g) => `${g.k} ${g.v}`).join(', ')}): give one`);
+  return given[0]?.v ?? DEFAULT_GST;
+};
 const WAITING_PAGE = 200;
 
 /**
@@ -175,7 +188,7 @@ export class CompatRfqController {
       const quantity = num(item.quotedQty ?? item.quantity);
       if (item.isAvailable === false || !(Number(quantity) > 0)) return;
       lines.push({
-        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: num(item.gstPercent) ?? DEFAULT_GST,
+        rfqLineId: line.id, quantity, uom: sameCountUnit(text(item.unit), line.askedUom) ?? line.askedUom, rate: Number(item.rate), gstPercent: quoteGstOf(item, line.itemName),
         ...(num(item.discountPercent) !== undefined ? { discountPercent: num(item.discountPercent) } : {}), ...(num(item.deliveryDays) !== undefined ? { deliveryDays: num(item.deliveryDays) } : {}),
       });
       named.push({ itemName: line.itemName, quantity: line.askedQuantity, unit: line.askedUom });

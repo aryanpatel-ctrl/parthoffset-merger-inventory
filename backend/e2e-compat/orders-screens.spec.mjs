@@ -56,7 +56,7 @@ test("orders and production: the flow's documents on their lists and pages, Upda
     artWorkDetails: [{ productId: m.product.id, sobNo: sob.sobNo, artWorkNo: `AW-${tag}`, clientName: m.client.name, poNo: `MPPL/PO/${tag}`, productName: m.product.name, paper: "Art Card",
       gsm: 300, ups: 6, orderQuantity: 10000, productionQty: 10000, pendingQty: 0, printingFrontSide: p186, printingBackSide: back, frontPantoneInkCode: [m.p186], backPantoneInkCode: [], artWorkStatus: "complete" }],
   });
-  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete" });
+  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete", withoutPdfReason: "No imposed PDF in this test" });
   const made = await api.post(`/job-sheet-preparation/create-job-card/${idOf(sheet)}`, {});
   const jobCard = await api.get(`/job-card-generate/${idOf(made.jobCard || made)}`);
   const orderNo = (await api.get(`/order-received/${idOf(order)}`)).orderNo;

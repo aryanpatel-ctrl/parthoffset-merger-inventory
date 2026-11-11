@@ -139,7 +139,7 @@ describe('expired stock', () => {
     expect(c3).toMatchObject({ batch: 'C-3', follows: 'C-1', expiryDate: inDays(30) });
     // An opening of an existing batch brings the same expiry date or none
     expect(await refusal(opening('C-1', 1, inDays(31)))).toBe(`Line 1: batch C-1 of Process Cyan already has the expiry date ${inDays(30)} (one batch, one expiry date)`);
-    expect(await refusal(post({ lines: [{ movementType: 'issue_return', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: 1, expiryDate: inDays(30) }] }))).toBe('Line 1: an expiry date comes with a receipt or opening stock');
+    expect(await refusal(post({ lines: [{ movementType: 'transfer', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', quantity: 1, toStockType: 'blocked', expiryDate: inDays(30) }] }))).toBe('Line 1: an expiry date comes with a receipt or opening stock');
     expect(await refusal(opening('', 1, inDays(30)))).toBe('Line 1: an expiry date belongs to a batch: give the batch');
   });
 });
@@ -161,8 +161,10 @@ describe('retest and extend expiry', () => {
     expect(failed.materialDocument?.movements.map((m) => [m.movementType, m.stockType, m.quantity])).toEqual([['transfer', 'unrestricted', -10], ['transfer', 'blocked', 10]]);
     // Nothing is usable now: the MR holds nothing (it is short)
     expect(await allocation()).toMatchObject({ onHand: 0, free: 0, reserved: new Map([[mr.lines[0].id, 0]]) });
-    const release = () => post({ lines: [{ movementType: 'transfer', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', stockType: 'blocked', quantity: 10, toStockType: 'unrestricted' }] });
-    expect(await refusal(release())).toBe('Line 1: batch C-1 of Process Cyan failed its retest: it is blocked (a retest that passes releases it): its stock can\'t be moved into usable stock (only into blocked stock, a quarantine or a scrap location)');
+    const releasing = { lines: [{ movementType: 'transfer', itemId: s.t.ink, storageLocationId: s.t.store, batch: 'C-1', stockType: 'blocked', quantity: 10, toStockType: 'unrestricted' }] };
+    // Not by a posting of no document; nor by a document (a release from quarantine) while the batch is blocked
+    expect(await refusal(post(releasing))).toMatch(/^Line 1: Process Cyan is blocked stock: it leaves only through its own document/);
+    expect(await refusal(s.inT((ctx) => ledger().post(ctx, releasing, { fromDocument: true }), 'ravi'))).toBe('Line 1: batch C-1 of Process Cyan failed its retest: it is blocked (a retest that passes releases it): its stock can\'t be moved into usable stock (only into blocked stock, a quarantine or a scrap location)');
     expect(await refusal(retest({ batch: 'C-1', result: 'fail', notes: 'still skinned over' }))).toBe('Batch C-1 is already blocked by a failed retest');
     expect(await refusal(s.inT(async (ctx) => quality().extendExpiry(ctx, await s.who('qadir'), { plantId: s.t.ahd, itemId: s.t.ink, batch: 'C-1', newExpiryDate: inDays(120), reason: 'tested again', qcResult: 'ok' }), 'qadir')))
       .toBe('Batch C-1 failed its retest: only a retest that passes releases it');

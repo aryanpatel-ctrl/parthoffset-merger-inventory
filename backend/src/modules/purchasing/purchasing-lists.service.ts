@@ -10,9 +10,9 @@ import { DataScope, inScope } from '../../core/authz/data-scope';
 import { Ctx } from '../../db/db.service';
 import { documents, plants, purchaseOrders, quotationReviews, rfqs, suppliers } from '../../db/schema';
 import { ITEM_TYPES, PURCHASED_ITEM_TYPES } from '../masters/domain/item-types';
-import { MR_TYPES, URGENCIES, URGENCY_LABELS } from '../stock/domain/mr-rules';
-import { USABLE_KINDS } from '../stock/reservation.service';
-import { heldByReviewsSql, OPEN_PO, OPEN_RFQ } from './procurement-quantities.service';
+import { LineDecision, LineFigures, MR_TYPES, MrType, URGENCIES, URGENCY_LABELS } from '../stock/domain/mr-rules';
+import { MrFiguresService } from '../stock/mr-figures.service';
+import { ProcurementQuantitiesService } from './procurement-quantities.service';
 
 /** What every list takes: the common filters, the plant or company, and its own ids */
 type Base = ListFilterQuery & { plantId?: string; companyId?: string };
@@ -54,15 +54,25 @@ const PO_SOURCE_SHORT: Record<string, string> = {
 };
 const PO_SOURCES = Object.keys(PO_SOURCE_SHORT);
 
+/** One line that may be waiting to be bought, as the database gives it */
+type WaitingRow = {
+  mr_line_id: string; mr_id: string; line_no: number; item_id: string; specification: string; quantity: string; approved_qty: string | null; issued_qty: string; decision: string; sent_for_rfq_at: unknown; parent_line_id: string | null;
+  company_id: string; plant_id: string; mr_type: string; required_by: string | null; urgency: string; department_id: string | null; job_doc_id: string | null; requested_by: string | null; mr_number: string; mr_status: string;
+  item_code: string; item_name: string; item_type: string; uom: string; job_number: string | null; plant_name: string; department_name: string | null;
+  requested_by_name: string | null; reorder_of: string | null; waiting_since: string; overdue: boolean | null;
+};
+
 /**
  * The purchasing documents' lists (the current app's Vendor RFQ list with its Waiting to buy view, Quotation Review and Purchase Order lists): read only, worked out in the database (one page and its count; nothing loaded to count), within the
  * companies and plants the caller may read that document in (`scope`, from the list's read right). Each takes the
  * common filters (fromDate / toDate, status: one or several, the current list buttons' words too, cancelled for
  * Cancelled Records; q; page / limit), the plant or company and its own ids; the same query gives the Excel export
- * (every row, the same order).
+ * (every row, the same order). "Waiting to buy" alone is worked out line by line, as the MR's own figures are.
  */
 @Injectable()
 export class PurchasingListsService {
+  constructor(private readonly quantities: ProcurementQuantitiesService, private readonly mrFigures: MrFiguresService) {}
+
   /** RFQs: made on, status (the RFQ list's buttons: awaiting quotes, quotes in …), supplier asked, item, item type, MR, plant */
   async rfqs(ctx: Ctx, query: RfqListQuery, scope: DataScope, paging: Paging) {
     const r = rfqs;
@@ -254,13 +264,10 @@ export class PurchasingListsService {
   }
 
   /**
-   * The approved MR lines waiting to be bought (SAP: open purchase requisitions; the current RFQ list's "Waiting to
-   * buy" rows, here one per MR line): MRs approved, lines approved and sent for RFQ by the approver, with something
-   * still to buy that no open RFQ asks and no open PO orders (to RFQ, the MR line's own figure: a job line what stock
-   * reserved for it and free stock do not cover, an advance or re-order line all it still needs less what was received
-   * for it). The figures are worked out here as the MR's (MrService.figures, ReservationService): usable stock given to
-   * the job lines in their order. `filters`: the list's own and the common ones (dates: the day the line was sent for
-   * RFQ, in the company's time zone)
+   * The approved MR lines that may be waiting to be bought, most urgent first (SAP: open purchase requisitions; the
+   * current RFQ list's "Waiting to buy" rows, here one per MR line): MRs approved, lines approved and sent for RFQ by
+   * the approver, with something still to issue. `filters`: the list's own and the common ones (dates: the day the line
+   * was sent for RFQ, in the company's time zone). What is left to buy is not worked out here: see waitingLines
    */
   private waiting(query: WaitingListQuery, scope: DataScope): SQL {
     const q = searchOf(query.q);
@@ -286,60 +293,44 @@ export class PurchasingListsService {
           where hrl.item_id = l.item_id and hr.company_id = m.company_id and hq.supplier_id in ${supplierIds} and hq.status <> 'removed'))` : undefined,
       q ? sql`(d.number ilike ${like(q)} or i.name ilike ${like(q)} or i.code ilike ${like(q)} or l.specification ilike ${like(q)} or ${jobNo} ilike ${like(q)})` : undefined,
     ) as SQL;
-    const cover = (line: SQL) => sql`coalesce((select sum(case when c.decision = 'approved' then coalesce(c.approved_qty, c.quantity) else c.quantity end)
-      from mr_lines c join material_requisitions cm on cm.id = c.mr_id join documents cd on cd.id = cm.id
-      where c.parent_line_id = ${line} and cm.mr_type = 'reorder' and cd.status not in ('cancelled', 'rejected') and c.decision <> 'rejected'), 0)`;
     return sql`
-      with cand as (
-        select l.id as mr_line_id, l.mr_id, l.line_no, l.item_id, l.specification, l.quantity, l.approved_qty, l.issued_qty, l.sent_for_rfq_at, l.parent_line_id,
-          m.company_id, m.plant_id, m.mr_type, m.required_by, m.urgency, m.department_id, m.job_doc_id, m.requested_by, d.number as mr_number,
-          i.code as item_code, i.name as item_name, i.item_type, i.stock_section, i.stock_uom as uom, ${jobNo} as job_number,
-          greatest(0, coalesce(l.approved_qty, l.quantity) - l.issued_qty - ${cover(sql`l.id`)}) as to_issue
-        from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
-        where ${filters}
-      ),
-      keys as (select distinct item_id, plant_id from cand),
-      onhand as (
-        select b.item_id, b.plant_id, coalesce(sum(b.quantity), 0) as q
-        from stock_balances b join keys k on k.item_id = b.item_id and k.plant_id = b.plant_id
-        join storage_locations sl on sl.id = b.storage_location_id join companies c on c.id = b.company_id
-        left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
-        left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
-        where b.stock_type = 'unrestricted' and b.special_stock = '' and sl.kind in ${USABLE_KINDS}
-          and (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))
-        group by b.item_id, b.plant_id
-      ),
-      demand as (
-        select l.id as line_id, l.item_id, m.plant_id, m.required_by, l.decided_at, m.id as mr_id, l.line_no,
-          greatest(0, (case when l.decision = 'approved' then coalesce(l.approved_qty, l.quantity) else l.quantity end) - l.issued_qty - ${cover(sql`l.id`)}) as q
-        from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id
-        join keys k on k.item_id = l.item_id and k.plant_id = m.plant_id
-        where (m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null)) and d.status in ('pending_approval', 'under_review', 'approved') and l.decision = 'approved'
-      ),
-      alloc as (
-        select line_id, q, coalesce(sum(q) over (partition by item_id, plant_id order by required_by nulls last, decided_at, mr_id, line_no rows between unbounded preceding and 1 preceding), 0) as before
-        from demand
-      ),
-      totals as (select item_id, plant_id, sum(q) as q from demand group by item_id, plant_id),
-      fig as (
-        select c.*, coalesce(oh.q, 0) as on_hand,
-          case when c.mr_type in ('job', 'supplementary') then least(coalesce(a.q, 0), greatest(0, coalesce(oh.q, 0) - coalesce(a.before, 0))) else 0 end as reserved,
-          greatest(0, coalesce(oh.q, 0) - coalesce(t.q, 0)) as free,
-          coalesce((select sum(rl.quantity) from rfq_lines rl join documents rd on rd.id = rl.rfq_id where rl.mr_line_id = c.mr_line_id and rd.status in ${OPEN_RFQ}), 0) + ${heldByReviewsSql(sql`c.mr_line_id`)} as in_rfq,
-          coalesce((select sum(greatest(0, pl.quantity_stock - pl.received_stock - pl.closed_short_stock)) from po_lines pl join documents pd on pd.id = pl.po_id
-            where pl.mr_line_id = c.mr_line_id and pd.status in ${OPEN_PO} and pl.status not in ('cancelled', 'closed_short')), 0) as on_order,
-          coalesce((select sum(pl.received_stock) from po_lines pl join documents pd on pd.id = pl.po_id where pl.mr_line_id = c.mr_line_id and pd.status <> 'cancelled' and pl.status <> 'cancelled'), 0) as received
-        from cand c left join onhand oh on oh.item_id = c.item_id and oh.plant_id = c.plant_id left join alloc a on a.line_id = c.mr_line_id
-        left join totals t on t.item_id = c.item_id and t.plant_id = c.plant_id
-      ),
-      w as (
-        select f.*,
-          case when f.mr_type in ('job', 'supplementary') and f.stock_section = 'floor' then 0
-            when f.mr_type in ('job', 'supplementary') then greatest(0, greatest(0, f.to_issue - f.reserved - f.free) - f.in_rfq - f.on_order)
-            else greatest(0, f.to_issue - f.in_rfq - f.on_order - f.received) end as to_buy,
-          case when f.urgency = 'critical' then 0 when f.urgency = 'high' then 1 else 2 end as urgency_rank
-        from fig f
-      )`;
+      select l.id as mr_line_id, l.mr_id, l.line_no, l.item_id, l.specification, l.quantity, l.approved_qty, l.issued_qty, l.decision, l.sent_for_rfq_at, l.parent_line_id,
+        m.company_id, m.plant_id, m.mr_type, m.required_by, m.urgency, m.department_id, m.job_doc_id, m.requested_by, d.number as mr_number, d.status as mr_status,
+        i.code as item_code, i.name as item_name, i.item_type, i.stock_uom as uom, ${jobNo} as job_number, p.name as plant_name, dp.name as department_name,
+        (select u.name from users u where u.id = m.requested_by) as requested_by_name,
+        (select pd.number from mr_lines pl0 join documents pd on pd.id = pl0.mr_id where pl0.id = l.parent_line_id) as reorder_of,
+        ((l.sent_for_rfq_at at time zone c.time_zone)::date)::text as waiting_since,
+        m.required_by < (now() at time zone c.time_zone)::date as overdue
+      from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
+      join plants p on p.id = m.plant_id join companies c on c.id = m.company_id left join departments dp on dp.id = m.department_id
+      where ${filters} and coalesce(l.approved_qty, l.quantity) > l.issued_qty
+      order by case m.urgency when 'critical' then 0 when 'high' then 1 else 2 end, m.required_by nulls last, l.sent_for_rfq_at, d.number, l.line_no`;
+  }
+
+  /**
+   * The lines with something left to buy, in the list's order: the same figures as the MR's own page (MrFiguresService),
+   * so a line is listed only when an RFQ or PO would take it, for the quantity it would take
+   */
+  private async waitingLines(ctx: Ctx, query: WaitingListQuery, scope: DataScope) {
+    const { rows } = await ctx.tx.execute<WaitingRow>(this.waiting(query, scope));
+    const reordered = await this.quantities.reorderCover(ctx, rows.map((r) => r.mr_line_id));
+    const figures = await this.mrFigures.ofLines(ctx, rows.map((r) => ({
+      lineId: r.mr_line_id, itemId: r.item_id, plantId: r.plant_id, mrType: r.mr_type as MrType, mrStatus: r.mr_status,
+      state: { quantity: Number(r.quantity), decision: r.decision as LineDecision, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: reordered.get(r.mr_line_id) ?? 0 },
+    })));
+    return rows.map((r) => ({ r, f: figures.get(r.mr_line_id) as LineFigures })).filter(({ f }) => f.toRfq > 0);
+  }
+
+  /** Where each item of these rows was last bought in its company: its latest PO, not a draft or cancelled (key `item|company`) */
+  private async lastPurchases(ctx: Ctx, rows: WaitingRow[]) {
+    if (!rows.length) return new Map<string, Record<string, unknown>>();
+    const { rows: found } = await ctx.tx.execute<Record<string, unknown> & { item_id: string; company_id: string }>(sql`
+      select distinct on (hpl.item_id, hp.company_id) hpl.item_id, hp.company_id, hp.supplier_id, coalesce(hp.supplier_snapshot->>'name', sp.name) as supplier_name, hpd.number as po_number, hpl.rate, hpl.uom,
+        (coalesce(hp.sent_at, hp.created_at) at time zone c.time_zone)::date::text as bought_on
+      from po_lines hpl join purchase_orders hp on hp.id = hpl.po_id join documents hpd on hpd.id = hp.id join suppliers sp on sp.id = hp.supplier_id join companies c on c.id = hp.company_id
+      where hpl.item_id in ${[...new Set(rows.map((r) => r.item_id))]} and hp.company_id in ${[...new Set(rows.map((r) => r.company_id))]} and hpd.status not in ('draft', 'cancelled') and hpl.status <> 'cancelled'
+      order by hpl.item_id, hp.company_id, coalesce(hp.sent_at, hp.created_at) desc, hpd.number desc`);
+    return new Map(found.map((x) => [`${x.item_id}|${x.company_id}`, x]));
   }
 
   /**
@@ -350,38 +341,27 @@ export class PurchasingListsService {
    * department, plant, company, dates (sent for RFQ on), q (MR number, item name or code, specification, job number)
    */
   async waitingToBuy(ctx: Ctx, query: WaitingListQuery, scope: DataScope, paging: Paging) {
-    const base = this.waiting(query, scope);
-    const res = await ctx.tx.execute<Record<string, unknown>>(sql`${base}
-      select w.*, p.name as plant_name, dp.name as department_name, (select u.name from users u where u.id = w.requested_by) as requested_by_name,
-        ((w.sent_for_rfq_at at time zone (select c.time_zone from companies c where c.id = w.company_id))::date)::text as waiting_since,
-        (select pd.number from mr_lines pl0 join documents pd on pd.id = pl0.mr_id where pl0.id = w.parent_line_id) as reorder_of,
-        lp.supplier_id as last_supplier_id, lp.supplier_name as last_supplier_name, lp.po_number as last_po_number, lp.rate as last_rate, lp.uom as last_uom, (lp.at at time zone (select c.time_zone from companies c where c.id = w.company_id))::date::text as last_bought_on
-      from w join plants p on p.id = w.plant_id left join departments dp on dp.id = w.department_id
-      left join lateral (
-        select hp.supplier_id, coalesce(hp.supplier_snapshot->>'name', sp.name) as supplier_name, hpd.number as po_number, hpl.rate, hpl.uom, coalesce(hp.sent_at, hp.created_at) as at
-        from po_lines hpl join purchase_orders hp on hp.id = hpl.po_id join documents hpd on hpd.id = hp.id join suppliers sp on sp.id = hp.supplier_id
-        where hpl.item_id = w.item_id and hp.company_id = w.company_id and hpd.status not in ('draft', 'cancelled') and hpl.status <> 'cancelled'
-        order by coalesce(hp.sent_at, hp.created_at) desc, hpd.number desc limit 1
-      ) lp on true
-      where w.to_buy > 0
-      order by w.urgency_rank, w.required_by nulls last, w.sent_for_rfq_at, w.mr_number, w.line_no
-      limit ${paging.limit} offset ${paging.offset}`);
-    const [{ n }] = (await ctx.tx.execute<{ n: number }>(sql`${base} select count(*)::int as n from w where w.to_buy > 0`)).rows;
+    const lines = await this.waitingLines(ctx, query, scope);
+    const page = lines.slice(paging.offset, paging.offset + paging.limit);
+    const bought = await this.lastPurchases(ctx, page.map(({ r }) => r));
     const num0 = (v: unknown) => (v === null || v === undefined ? null : Number(v));
-    const rows = res.rows.map((r) => ({
-      mrLineId: r.mr_line_id as string, mrId: r.mr_id as string, mrNumber: r.mr_number as string, mrType: r.mr_type as string, lineNo: r.line_no as number,
-      companyId: r.company_id as string, plantId: r.plant_id as string, plantName: r.plant_name as string,
-      itemId: r.item_id as string, itemCode: r.item_code as string, itemName: r.item_name as string, itemType: r.item_type as string,
-      itemTypeLabel: ITEM_TYPES[r.item_type as keyof typeof ITEM_TYPES]?.label ?? (r.item_type as string), specification: r.specification as string, uom: r.uom as string,
-      approvedQty: Number(r.approved_qty ?? r.quantity), stillToIssue: Number(r.to_issue), reserved: Number(r.reserved), free: Number(r.free), inRfq: Number(r.in_rfq),
-      onOrder: Number(r.on_order), received: Number(r.received), toBuy: Number(r.to_buy),
-      requiredBy: r.required_by as string | null, urgency: r.urgency as string, urgencyLabel: URGENCY_LABELS[r.urgency as keyof typeof URGENCY_LABELS] ?? (r.urgency as string),
-      departmentId: r.department_id as string | null, departmentName: r.department_name as string | null, jobDocId: r.job_doc_id as string | null, jobNumber: r.job_number as string | null,
-      reorderOf: r.reorder_of as string | null, requestedByName: r.requested_by_name as string | null, sentForRfqAt: r.sent_for_rfq_at, waitingSince: r.waiting_since as string,
-      lastPurchase: r.last_supplier_id ? { supplierId: r.last_supplier_id as string, supplierName: r.last_supplier_name as string, poNumber: r.last_po_number as string, rate: num0(r.last_rate), uom: r.last_uom as string, on: r.last_bought_on as string } : null,
-      lastSupplierName: (r.last_supplier_name as string | null) ?? null, lastRate: num0(r.last_rate),
-    }));
-    return paged(rows, n, paging);
+    const rows = page.map(({ r, f }) => {
+      const last = bought.get(`${r.item_id}|${r.company_id}`);
+      return {
+        mrLineId: r.mr_line_id, mrId: r.mr_id, mrNumber: r.mr_number, mrType: r.mr_type, lineNo: r.line_no,
+        companyId: r.company_id, plantId: r.plant_id, plantName: r.plant_name,
+        itemId: r.item_id, itemCode: r.item_code, itemName: r.item_name, itemType: r.item_type,
+        itemTypeLabel: ITEM_TYPES[r.item_type as keyof typeof ITEM_TYPES]?.label ?? r.item_type, specification: r.specification, uom: r.uom,
+        approvedQty: Number(r.approved_qty ?? r.quantity), stillToIssue: f.stillToIssue, reserved: f.reserved, free: f.free, inRfq: f.inRfq,
+        onOrder: f.onOrder, received: f.received, toBuy: f.toRfq,
+        requiredBy: r.required_by, urgency: r.urgency, urgencyLabel: URGENCY_LABELS[r.urgency as keyof typeof URGENCY_LABELS] ?? r.urgency,
+        departmentId: r.department_id, departmentName: r.department_name, jobDocId: r.job_doc_id, jobNumber: r.job_number,
+        reorderOf: r.reorder_of, requestedByName: r.requested_by_name, sentForRfqAt: r.sent_for_rfq_at, waitingSince: r.waiting_since,
+        lastPurchase: last ? { supplierId: last.supplier_id as string, supplierName: last.supplier_name as string, poNumber: last.po_number as string, rate: num0(last.rate), uom: last.uom as string, on: last.bought_on as string } : null,
+        lastSupplierName: (last?.supplier_name as string | undefined) ?? null, lastRate: num0(last?.rate),
+      };
+    });
+    return paged(rows, lines.length, paging);
   }
 
   /**
@@ -389,16 +369,12 @@ export class PurchasingListsService {
    * those needed before today (overdue), per urgency and per item type
    */
   async waitingToBuyCounts(ctx: Ctx, query: WaitingListQuery, scope: DataScope) {
-    const base = this.waiting(query, scope);
-    const [row] = (await ctx.tx.execute<{ lines: number; mrs: number; items: number; overdue: number; critical: number; high: number; normal: number; types: Record<string, number> | null }>(sql`${base}
-      select count(*)::int as lines, count(distinct mr_id)::int as mrs, count(distinct item_id)::int as items,
-        count(*) filter (where required_by < (now() at time zone (select c.time_zone from companies c where c.id = w.company_id))::date)::int as overdue,
-        count(*) filter (where urgency = 'critical')::int as critical, count(*) filter (where urgency = 'high')::int as high, count(*) filter (where urgency = 'normal')::int as normal,
-        (select jsonb_object_agg(x.item_type, x.n) from (select item_type, count(*)::int as n from w where to_buy > 0 group by item_type) x) as types
-      from w where to_buy > 0`)).rows;
+    const lines = (await this.waitingLines(ctx, query, scope)).map(({ r }) => r);
+    const count = (of: (r: WaitingRow) => boolean) => lines.filter(of).length;
     return {
-      lines: row.lines, mrs: row.mrs, items: row.items, overdue: row.overdue, byUrgency: { critical: row.critical, high: row.high, normal: row.normal },
-      byItemType: Object.fromEntries([...PURCHASED_ITEM_TYPES].map((t) => [t, row.types?.[t] ?? 0])),
+      lines: lines.length, mrs: new Set(lines.map((r) => r.mr_id)).size, items: new Set(lines.map((r) => r.item_id)).size, overdue: count((r) => r.overdue === true),
+      byUrgency: { critical: count((r) => r.urgency === 'critical'), high: count((r) => r.urgency === 'high'), normal: count((r) => r.urgency === 'normal') },
+      byItemType: Object.fromEntries([...PURCHASED_ITEM_TYPES].map((t) => [t, count((r) => r.item_type === t)])),
     };
   }
 }

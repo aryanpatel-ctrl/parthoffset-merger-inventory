@@ -3,7 +3,7 @@ import { Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { and, eq, sql } from 'drizzle-orm';
-import { departments, itemReorderRules, items, materialRequisitions } from '../../../db/schema';
+import { departments, materialPlanningPolicies, items, materialRequisitions } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { unitOf } from '../../../modules/masters/domain/units';
 import { ItemsService } from '../../../modules/masters/items.service';
@@ -93,7 +93,7 @@ export class CompatReorderController {
   }
 
   private ruleId(ctx: Ctx, id: string) {
-    return platformId(ctx.tx, itemReorderRules, id, 'Reorder level not found (deleted in the meantime?). Reload the page.');
+    return platformId(ctx.tx, materialPlanningPolicies, id, 'Reorder level not found (deleted in the meantime?). Reload the page.');
   }
 
   private figures(body: Record<string, unknown>) {
@@ -140,23 +140,4 @@ export class CompatReorderController {
     return oldOk('Projected stock', data);
   }
 
-  /** { lines: [{ ruleId, quantity }] } → ONE draft advance-purchase MR at the default plant */
-  @Post('create-mr')
-  @RequirePermission('materialRequisition_create')
-  async createMr(@Auth() who: Principal, @Body() body: { lines?: { ruleId?: unknown; itemId?: unknown; quantity?: unknown }[] }) {
-    const mr = await run(this.db, who, async (ctx) => {
-      const { plantId } = await defaultOrg(ctx);
-      const lines = [];
-      for (const l of Array.isArray(body?.lines) ? body.lines : []) {
-        if (l?.itemId) { lines.push({ itemId: await platformId(ctx.tx, items, refId(l.itemId) ?? '', 'An item was removed in the meantime. Reload the page.'), quantity: l?.quantity === undefined ? undefined : Number(l.quantity) }); continue; }
-        lines.push({ ruleId: await platformId(ctx.tx, itemReorderRules, refId(l?.ruleId) ?? '', 'A reorder level was deleted in the meantime. Reload the page.'), quantity: l?.quantity === undefined || l?.quantity === null ? undefined : Number(l.quantity) });
-      }
-      // The current app raises a low-stock MR for its Store department ('store'): the Department of that name, if any
-      const [store] = await ctx.tx.select({ id: departments.id }).from(departments)
-        .where(and(eq(departments.status, 1), sql`lower(trim(${departments.name})) = 'store'`)).limit(1);
-      return this.reorder.createMr(ctx, who, { plantId, lines, departmentId: store?.id ?? null });
-    });
-    const out = mongoIds(mr) as Record<string, unknown>;
-    return oldOk(`${mr.number} made as a draft`, { ...out, requisitionNo: mr.number, mrStatus: mr.status });
-  }
 }

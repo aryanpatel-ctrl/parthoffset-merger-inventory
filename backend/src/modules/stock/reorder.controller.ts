@@ -4,7 +4,7 @@ import { Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
-import { companiesWith, PROJECTED_READERS, ReorderMrInput, ReorderRuleInput, ReorderService, STOCK_READ, STOCK_UPDATE } from './reorder.service';
+import { companiesWith, PROJECTED_READERS, ReorderRuleInput, ReorderService, STOCK_READ, STOCK_UPDATE } from './reorder.service';
 
 /**
  * Reorder levels and low stock: the levels (one per item and company), the items at or below theirs with what to buy,
@@ -66,12 +66,5 @@ export class ReorderController {
     const scope = companiesWith(who, PROJECTED_READERS);
     if (scope !== 'all' && !scope.includes(String(q.companyId))) throw new DomainError(`You do not have the right to see projected stock for this company (${PROJECTED_READERS.join(' / ')})`, 403);
     return ok('Projected stock', await this.run(who, (ctx) => this.reorder.projectedForItem(ctx, q)));
-  }
-
-  @Post('create-mr')
-  @RequirePermission('materialRequisition_create')
-  async createMr(@Auth() who: Principal, @Body() body: ReorderMrInput) {
-    const mr = await this.run(who, (ctx) => this.reorder.createMr(ctx, who, body || {}));
-    return ok(`${mr.number} made as a draft`, mr);
   }
 }

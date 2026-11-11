@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
+import { fingerprintProblems } from '../artwork/artwork-fingerprint.service';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
+import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -12,21 +14,35 @@ import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
+import { artworks, documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { ItemsService } from '../masters/items.service';
+import { MaterialRulesService } from '../masters/material-rules.service';
+import { unanswered } from '../masters/domain/material-norms';
+import { OPERATION_KINDS, operationsAsked } from '../masters/domain/operations';
 import { MachinesService } from '../masters/machines.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
+import { checkSeparated, pageAgainstSheet, Separated, separatedAgainstSheet, SheetSize, unseparatedLamination } from './domain/sheet-checks';
+import { InkSide, plateWarnings, unreadSides, unreadWords } from './domain/ink-rules';
+import { revisionOf } from '../artwork/domain/artwork-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, ORDER_CLOSED, SOB_TYPE } from './production-types';
+import { toolPicture, toolWarnings } from './domain/tool-needs';
+import { ToolsService } from '../masters/tools.service';
 
 export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
-export interface JobSheetRowInput { artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[] }
+export interface JobSheetRowInput {
+  artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[];
+  /** A ganged sheet cut into stacks: all three, or null to clear them. Not sent: they stay as they are */
+  separatedWidthIn?: unknown; separatedLengthIn?: unknown; separatedSheetsPerParent?: unknown;
+  /** Finished pieces in one pack; null to clear */
+  piecesPerPack?: unknown;
+}
 export interface JobSheetInput {
   plantId?: string;
   /** The job's number as the factory types it (261030-A); none: the next of the range */
@@ -64,6 +80,8 @@ const imageUrl = (value: unknown, what: string, required: boolean): string | nul
   return url;
 };
 
+type RowInputs = Separated & { piecesPerPack: number | null };
+
 type RowValue = {
   artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number;
   batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
@@ -82,12 +100,16 @@ const samePlan = (before: PlanRow[], sent: PlanRow[]) => JSON.stringify(planOf(b
 
 /** The Job Sheet list's tabs for its counts: its statuses (the Job Sheet report's pending / completed / deleted) */
 export const JOB_SHEET_TABS = ['pending', 'complete', 'cancelled'] as const;
+/** A Job Card (not cancelled) is made from the sheet */
+const SHEET_VIEWS: Record<string, string> = { complete_no_card: 'none', card_made: 'made' };
+const CARD_MADE = sql`exists (select 1 from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${jobSheets.id} and cd.status <> 'cancelled')`;
 
 /**
  * The Job Sheet list's filters (the current app's Job Sheet report's): its orders' category and paper type too (the
  * Job Sheet screen's Category filter: a sheet with an order of that category / paper type)
  */
-export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string; categoryId?: string; paperTypeId?: string };
+/** card: made (a Job Card not cancelled is made from it) or none (not yet) */
+export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string; categoryId?: string; paperTypeId?: string; card?: string };
 
 /**
  * Job Sheets (doc type JS, JS-{YYYY}-{####}): the production plan that puts one or more artworks (orders, through
@@ -109,6 +131,8 @@ export class JobSheetService {
     private readonly hooks: JobSheetHooks,
     private readonly outbox: OutboxService,
     private readonly ink: InkCalculatorService,
+    private readonly toolMaster: ToolsService,
+    private readonly rules: MaterialRulesService,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
@@ -249,6 +273,39 @@ export class JobSheetService {
     }
   }
 
+  /**
+   * What the rows sent say beyond the plan: their separated sheet and pack. A row that says nothing keeps what it had
+   */
+  private async inputsOf(ctx: Ctx, input: JobSheetRowInput[] | undefined, had: (RowInputs & { artworkId: string })[]) {
+    const out = new Map<string, RowInputs>(had.map((r) => [r.artworkId, {
+      separatedWidthIn: r.separatedWidthIn, separatedLengthIn: r.separatedLengthIn, separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
+    }]));
+    for (const [i, r] of (Array.isArray(input) ? input : []).entries()) {
+      if (!r.artworkId) continue;
+      const at = `Row ${i + 1}`;
+      let row = out.get(r.artworkId);
+      if (!row) {
+        await this.sobOfArtwork(ctx, r.artworkId, at);
+        row = { separatedWidthIn: null, separatedLengthIn: null, separatedSheetsPerParent: null, piecesPerPack: null };
+      }
+      const separated = [r.separatedWidthIn, r.separatedLengthIn, r.separatedSheetsPerParent].some((v) => v !== undefined) ? checkSeparated(r, at) : row;
+      out.set(r.artworkId, {
+        separatedWidthIn: separated.separatedWidthIn, separatedLengthIn: separated.separatedLengthIn, separatedSheetsPerParent: separated.separatedSheetsPerParent,
+        piecesPerPack: r.piecesPerPack === undefined ? row.piecesPerPack : r.piecesPerPack === null || r.piecesPerPack === '' ? null : positiveWhole(Number(r.piecesPerPack), `${at}: the pieces in one pack`),
+      });
+    }
+    return out;
+  }
+
+  private async saveInputs(ctx: Ctx, sheetId: string, inputs: Map<string, RowInputs>) {
+    for (const [artworkId, r] of inputs) {
+      await ctx.tx.update(jobSheetRows).set({
+        separatedWidthIn: r.separatedWidthIn === null ? null : String(r.separatedWidthIn), separatedLengthIn: r.separatedLengthIn === null ? null : String(r.separatedLengthIn),
+        separatedSheetsPerParent: r.separatedSheetsPerParent, piecesPerPack: r.piecesPerPack,
+      }).where(and(eq(jobSheetRows.sheetId, sheetId), eq(jobSheetRows.artworkId, artworkId)));
+    }
+  }
+
   /** The ArtWorks on the sheet in the document flow (ArtWork → Job Sheet), following the rows */
   private async relink(ctx: Ctx, sheetId: string, before: string[], after: string[]) {
     for (const id of before.filter((x) => !after.includes(x))) await this.docs.unlink(ctx, { fromId: id, toId: sheetId, relation: 'planned_in' });
@@ -278,12 +335,14 @@ export class JobSheetService {
     await this.ink.reading(ctx, head.frontInkReadingId);
     await this.ink.reading(ctx, head.backInkReadingId);
     const rows = await this.rowValues(ctx, { id: null, plantId: plant.id, onSheet: [] }, input.rows);
+    const inputs = await this.inputsOf(ctx, input.rows, []);
     const id = randomUUID();
     await this.docs.register(ctx, { id, docType: JS, companyId: plant.companyId, plantId: plant.id, number: input.number });
     await ctx.tx.insert(jobSheets).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, paperItemId: paper.id, ...head, sheetQuantity: sheetQuantityOf(positionsOf(rows)), createdBy: ctx.userId,
     });
     await this.saveRows(ctx, id, rows);
+    await this.saveInputs(ctx, id, inputs);
     await this.relink(ctx, id, [], rows.map((r) => r.artworkId));
     return this.get(ctx, id);
   }
@@ -316,14 +375,22 @@ export class JobSheetService {
       if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'rows', from: was, to: now });
       else rows = null;
     }
+    const inputs = await this.inputsOf(ctx, input.rows, before.rows);
+    const listed = (list: { artworkId: string }[]) => list.flatMap(({ artworkId }) => { const r = inputs.get(artworkId); return r ? [{ artworkId, ...r }] : []; });
+    const inputsWas = before.rows.map(({ artworkId, separatedWidthIn, separatedLengthIn, separatedSheetsPerParent, piecesPerPack }) => ({ artworkId, separatedWidthIn, separatedLengthIn, separatedSheetsPerParent, piecesPerPack }));
+    const inputsNow = listed(rows ?? before.rows);
+    if (JSON.stringify(inputsWas) !== JSON.stringify(inputsNow)) changes.push({ field: 'rowInputs', from: inputsWas, to: inputsNow });
     if (!changes.length) return before;
     const sheetQuantity = rows ? sheetQuantityOf(positionsOf(rows)) : before.sheetQuantity;
     if (sheetQuantity !== before.sheetQuantity) changes.push({ field: 'sheetQuantity', from: before.sheetQuantity, to: sheetQuantity });
-    await ctx.tx.update(jobSheets).set({ ...head, sheetQuantity, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    // The revision stays: a pending sheet is the revision being prepared (it moved when the sheet was reopened), so one
+    // reopen, its changes and the complete are one revision; nothing is made from a pending sheet
+    await ctx.tx.update(jobSheets).set({ ...head, sheetQuantity, updatedAt: new Date() }).where(eq(jobSheets.id, id));
     if (rows) {
       await this.saveRows(ctx, id, rows);
       await this.relink(ctx, id, before.rows.map((r) => r.artworkId), rows.map((r) => r.artworkId));
     }
+    await this.saveInputs(ctx, id, inputs);
     await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     if (rows) {
       const gone = before.rows.filter((r) => !(rows as RowValue[]).some((x) => x.artworkId === r.artworkId));
@@ -339,19 +406,97 @@ export class JobSheetService {
     if (notReady.length) {
       throw new DomainError(`${what}: every artwork on ${sheet.number} must be approved (${notReady.map((r) => `${r.artworkNumber} is ${r.artworkStatus.replace(/_/g, ' ')}${r.artworkStatus === 'cancelled' ? ': take it off the sheet' : ''}`).join('; ')})`, 409);
     }
+    // Completed on one revision and approved again on another: the sheet's layout was checked against the old design
+    const moved = sheet.rows.filter((r) => r.artworkVersion !== null && r.artworkVersion !== r.artworkCurrentVersion);
+    if (moved.length) {
+      throw new DomainError(`${what}: ${moved.map((r) => `${r.artworkNumber} is now ${revisionOf(r.artworkCurrentVersion)}, and ${sheet.number} was completed on ${revisionOf(r.artworkVersion as number)}`).join('; ')}. Reopen the sheet and complete it again`, 409);
+    }
+    // The design approved is the one that goes to production: a file gone or changed since its approval stops it
+    for (const r of sheet.rows) {
+      const problems = await fingerprintProblems(ctx, r.artworkId);
+      if (problems.length) throw new DomainError(`${what}: ${r.artworkNumber}: ${problems.join('; ')}. Approve its design again`, 409);
+    }
   }
 
-  /** Completed once every artwork on it is approved; what it plans then counts as completed production (the current app) */
-  async complete(ctx: Ctx, id: string) {
-    const sheet = await this.locked(ctx, id);
+  /**
+   * Completed once every artwork on it is approved; what it plans then counts as completed production (the current app).
+   * A side its SOBs print needs its imposed PDF read: without it the Job Card asks that side's inks at 1 Kg a colour
+   * (SOB-5 printed K on the back with no back PDF: 1.017 Kg of black asked for some 0.03 Kg). That fallback stays the
+   * owner's (2026-11-04), so the sheet completes without the PDF only with the reason, kept with its warnings
+   */
+  async complete(ctx: Ctx, id: string, input: { withoutPdfReason?: unknown } = {}) {
+    await this.locked(ctx, id);
+    const sheet = await this.get(ctx, id);
     if (sheet.status === 'pending') await this.assertArtworksApproved(ctx, sheet, `${sheet.number} can't be completed`);
     if (sheet.sheetQuantity <= 0) throw new DomainError(`${sheet.number} has no printing sheets`, 422);
+    const warnings = await this.checks(ctx, sheet);
+    const unread = await this.unreadSidesOf(ctx, sheet);
+    const why = optionalText(input.withoutPdfReason, 'The reason to complete it without the PDF');
+    if (unread.length && (!why || why.length < 5)) {
+      throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would be asked at 1 Kg a colour. Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
+    }
+    if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its inks are asked at 1 Kg a colour. Reason: ${why}`);
     await this.docs.transition(ctx, { id, action: 'complete' });
     await ctx.tx.update(jobSheetRows).set({ completedQty: sql`${jobSheetRows.productionQty}` }).where(eq(jobSheetRows.sheetId, id));
+    for (const r of sheet.rows) await ctx.tx.update(jobSheetRows).set({ artworkVersion: r.artworkCurrentVersion }).where(eq(jobSheetRows.id, r.id));
     await ctx.tx.update(jobSheetBatches).set({ completedQty: sql`${jobSheetBatches.productionQty}` })
       .where(inArray(jobSheetBatches.rowId, ctx.tx.select({ id: jobSheetRows.id }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, id))));
-    await ctx.tx.update(jobSheets).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    await ctx.tx.update(jobSheets).set({ completedAt: new Date(), completionWarnings: warnings, updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    if (warnings.length) await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes: [{ field: 'completionWarnings', from: null, to: warnings }], ...(unread.length && why ? { reason: why } : {}) });
     return this.get(ctx, id);
+  }
+
+  /**
+   * What a person should look at on this sheet, worked out from what is saved now: the PDFs against the sheet and their
+   * plates, what the process asks that no material rule answers, and the separated sheets. Nothing here stops the sheet:
+   * Complete records what it said.
+   */
+  async checks(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>): Promise<string[]> {
+    const paper = await this.paperFacts(ctx, sheet.paperItemId);
+    const out: string[] = [];
+    for (const [side, ink] of [['front', sheet.frontInk], ['back', sheet.backInk]] as [InkSide, typeof sheet.frontInk][]) {
+      if (!ink) continue;
+      const page = ink.pageWidthIn && ink.pageLengthIn ? { widthIn: ink.pageWidthIn, lengthIn: ink.pageLengthIn } : null;
+      out.push(...pageAgainstSheet(side, page, paper.size, sheet.paperCut), ...plateWarnings(side, ink.plates), ...(ink.warnings as string[]));
+    }
+    const answered = (await this.rules.active(ctx)).map((x) => x.operation);
+    const laminating = [];
+    for (const r of sheet.rows) {
+      const asked = await this.askedBy(ctx, r.sobId);
+      const forReview = unanswered(asked, answered).map((op) => OPERATION_KINDS[op].label);
+      if (forReview.length) out.push(`${r.orderNumber}: nothing says what ${forReview.join(', ')} uses. Add it to a material rule, or its material demand stays incomplete`);
+      out.push(...separatedAgainstSheet(`${r.orderNumber} ${r.productName}`, r, paper.size, sheet.paperCut));
+      laminating.push({ orderNumber: r.orderNumber, laminated: asked.includes('lamination'), separated: r.separatedWidthIn !== null });
+      // Its tools: a repeat order should find its die and blocks in the Tool master
+      const order = await this.orders.get(ctx, r.orderId);
+      const held = await this.toolMaster.heldFor(ctx, { productIds: order.productId ? [order.productId] : [], artworkNumbers: order.artworkNumber ? [order.artworkNumber] : [] });
+      out.push(...toolWarnings(r.orderNumber, toolPicture(asked, held.map((t) => ({ id: t.id, kind: t.kind, code: t.code, name: t.name, ups: t.ups, artworkNumber: t.artworkNumber }))).needs, order.artworkKind === 'repeat'));
+    }
+    return [...out, ...unseparatedLamination(laminating)];
+  }
+
+  /** The sides the sheet's SOBs print that have no PDF read on the sheet */
+  private async unreadSidesOf(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>) {
+    const sobs = [];
+    for (const sobId of [...new Set(sheet.rows.map((r) => r.sobId))]) {
+      const sob = await this.sobs.get(ctx, sobId);
+      sobs.push({ number: sob.number as string, front: sob.front as never, back: sob.back as never });
+    }
+    return unreadSides(sobs, { front: !!sheet.frontInkReadingId, back: !!sheet.backInkReadingId });
+  }
+
+  /** The operations a row's SOB asks, from its process */
+  private async askedBy(ctx: Ctx, sobId: string) {
+    const sob = await this.sobs.get(ctx, sobId);
+    const process = { paperCut: 1, sobs: [{ sobId, sobNumber: sob.number as string, processSide: sob.processSide, front: sob.front, back: sob.back, finishing: sob as unknown as Record<string, unknown> }] };
+    return operationsAsked(process).operations.map((o) => o.operation);
+  }
+
+  /** The paper's size and GSM, as the master holds them; either may be missing */
+  private async paperFacts(ctx: Ctx, itemId: string) {
+    const a = (await this.items.get(ctx, itemId)).attributes as { widthIn?: number; lengthIn?: number; gsm?: number };
+    const size: SheetSize | null = a.widthIn && a.lengthIn ? { widthIn: a.widthIn, lengthIn: a.lengthIn } : null;
+    return { size, gsm: a.gsm ?? null };
   }
 
   /** A Job Card of the sheet that is not cancelled (open or complete): the plan is then the card's */
@@ -359,16 +504,21 @@ export class JobSheetService {
     return (await this.docs.flow(ctx, id)).filter((f) => f.depth === 1 && f.docType === JC && f.status !== 'cancelled');
   }
 
-  /** Back to pending (to change the plan): only while no Job Card made from it is open or complete */
+  /**
+   * Back to pending (to change the plan): only while no Job Card made from it is open or complete. Its next revision
+   * starts here (the one place it moves): the edits until it is completed again belong to that revision, and a card,
+   * Gang Job or calculation frozen on the earlier one sees the sheet moved even if nothing was edited (the designs are
+   * read again on completion)
+   */
   async reopen(ctx: Ctx, id: string, reason?: string) {
     const sheet = await this.locked(ctx, id);
     const cards = await this.liveCards(ctx, id);
     if (cards.length) throw new DomainError(`Can't reopen ${sheet.number}: Job Card ${cards.map((c) => `${c.label} (${c.status})`).join(', ')} is made from it. Cancel it first.`, 409);
     await this.docs.transition(ctx, { id, action: 'reopen', reason });
-    await ctx.tx.update(jobSheetRows).set({ completedQty: 0 }).where(eq(jobSheetRows.sheetId, id));
+    await ctx.tx.update(jobSheetRows).set({ completedQty: 0, artworkVersion: null }).where(eq(jobSheetRows.sheetId, id));
     await ctx.tx.update(jobSheetBatches).set({ completedQty: 0 })
       .where(inArray(jobSheetBatches.rowId, ctx.tx.select({ id: jobSheetRows.id }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, id))));
-    await ctx.tx.update(jobSheets).set({ completedAt: null, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, id));
+    await ctx.tx.update(jobSheets).set({ completedAt: null, completionWarnings: [], revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, id));
     return this.get(ctx, id);
   }
 
@@ -457,7 +607,7 @@ export class JobSheetService {
       const after = await this.get(ctx, sheet.id);
       const sheetQuantity = sheetQuantityOf(positionsOf(after.rows));
       if (sheetQuantity !== sheet.sheetQuantity) changes.push({ field: 'sheetQuantity', from: sheet.sheetQuantity, to: sheetQuantity });
-      await ctx.tx.update(jobSheets).set({ sheetQuantity, revision: sql`${jobSheets.revision} + 1`, updatedAt: new Date() }).where(eq(jobSheets.id, sheet.id));
+      await ctx.tx.update(jobSheets).set({ sheetQuantity, updatedAt: new Date() }).where(eq(jobSheets.id, sheet.id));
       await this.audit.record(ctx, { docType: JS, docId: sheet.id, action: 'update', changes, reason: `${change.orderNumber}: quantity ${change.from} → ${change.to}${change.reason ? ` (${change.reason})` : ''}` });
       await this.hooks.runArtworksRemoved(ctx, { sheetId: sheet.id, sheetNumber: sheet.number, artworkIds: gone.map((r) => r.artworkId), artworkNumbers: gone.map((r) => r.artworkNumber) });
     }
@@ -530,6 +680,7 @@ export class JobSheetService {
     const [paper] = await ctx.tx.select({ code: items.code, name: items.name }).from(items).where(eq(items.id, h.paperItemId));
     const rows = await ctx.tx.select().from(jobSheetRows).where(eq(jobSheetRows.sheetId, id)).orderBy(asc(jobSheetRows.lineNo));
     const lines = rows.length ? await ctx.tx.select().from(jobSheetBatches).where(inArray(jobSheetBatches.rowId, rows.map((r) => r.id))).orderBy(asc(jobSheetBatches.lineNo)) : [];
+    const revisions = await ctx.tx.select({ id: artworks.id, currentVersion: artworks.currentVersion }).from(artworks).where(inArray(artworks.id, rows.length ? rows.map((r) => r.artworkId) : [id]));
     const out = [];
     const warnings: string[] = [];
     for (const r of rows) {
@@ -545,6 +696,9 @@ export class JobSheetService {
         id: r.id, lineNo: r.lineNo, artworkId: r.artworkId, artworkNumber: aw.label, artworkStatus: aw.status, sobId: r.sobId, sobNumber: sob.label, orderId: r.orderId,
         orderNumber: order.number as string, clientName: order.clientName, productName: order.productName, orderQuantity: order.quantity,
         ups: r.ups, productionQty: r.productionQty, completedQty: r.completedQty, closedQty: closed.order,
+        artworkVersion: r.artworkVersion, artworkCurrentVersion: revisions.find((x) => x.id === r.artworkId)?.currentVersion ?? 0, artworkRevision: r.artworkVersion === null ? null : revisionOf(r.artworkVersion),
+        piecesPerPack: r.piecesPerPack,
+        separatedWidthIn: r.separatedWidthIn === null ? null : Number(r.separatedWidthIn), separatedLengthIn: r.separatedLengthIn === null ? null : Number(r.separatedLengthIn), separatedSheetsPerParent: r.separatedSheetsPerParent,
         pendingQty: pendingOf(order.quantity, [...elsewhere.rows, ...(counts ? [counts] : [])], closed.order),
         batches: lines.filter((b) => b.rowId === r.id).map((b) => {
           const batch = order.batches.find((x) => x.id === b.batchId);
@@ -569,7 +723,10 @@ export class JobSheetService {
    * The Job Sheets: searched, and filtered as the current app's Job Sheet report (the days they were made on, status:
    * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
    */
-  async list(ctx: Ctx, query: JobSheetListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(query)) {
+  async list(ctx: Ctx, asked: JobSheetListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(asked)) {
+    // The counts' views are the list's status words too (the shared counts contract): complete, with its Job Card or not yet
+    const view = SHEET_VIEWS[String(asked.status)];
+    const query = view ? { ...asked, status: 'complete', card: view } : asked;
     const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const rows = await ctx.tx.select({
       id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
@@ -580,8 +737,14 @@ export class JobSheetService {
       sobNumbers: sql<string[]>`array(select distinct sd.number from job_sheet_rows r join documents sd on sd.id = r.sob_id where r.sheet_id = ${jobSheets.id} order by 1)`,
       artworkStatus: sql<string>`(select count(*) filter (where ad.status = 'approved') || '/' || count(*) from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${jobSheets.id})`,
       jobCardFlag: sql<string>`case when exists (select 1 from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${jobSheets.id} and cd.status <> 'cancelled') then 'Done' else 'Pending' end`,
+      // Its next step's facts (owner 2026-11-09, the list's Next step): its Job Card, its Gang Job's status
+      jobCardId: sql<string | null>`(select jc.id from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${jobSheets.id} and cd.status <> 'cancelled' order by cd.created_at desc limit 1)`,
+      jobCardNumber: sql<string | null>`(select cd.number from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${jobSheets.id} and cd.status <> 'cancelled' order by cd.created_at desc limit 1)`,
+      gangStatus: sql<string | null>`(select gd.status from gang_jobs g join documents gd on gd.id = g.id where g.sheet_id = ${jobSheets.id} and gd.status <> 'cancelled' order by g.created_at desc limit 1)`,
+      clientNames: sql<string[]>`array(select distinct c.name from job_sheet_rows r join orders_received o on o.id = r.order_id join clients c on c.id = o.client_id where r.sheet_id = ${jobSheets.id} order by 1)`,
     }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id)).innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where)
-      .orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+      .orderBy(...sortOf(query.sort, { number: documents.number, paper: items.name, sheets: jobSheets.sheetQuantity, status: documents.status, createdAt: documents.createdAt }, [desc(documents.createdAt)]))
+      .limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
       .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where);
     return paged(rows.map((r) => ({ ...r, paperSheets: r.sheetQuantity > 0 ? paperSheetsOf(r) : 0 })), total, paging);
@@ -589,9 +752,16 @@ export class JobSheetService {
 
   /** The list's counts per status (GET /admin/job-sheets/counts): the same query but its status */
   async counts(ctx: Ctx, query: JobSheetListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
+    const where = this.listWhere({ ...query, card: undefined }, scope);
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
-      .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(this.listWhere(query, scope)).groupBy(documents.status);
-    return statusCountsOf(rows, JOB_SHEET_TABS);
+      .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where).groupBy(documents.status);
+    const counts = statusCountsOf(rows, JOB_SHEET_TABS);
+    // Complete ones split: a Job Card made from it, or not yet (the list's two tabs)
+    const [split] = await ctx.tx.select({
+      made: sql<number>`count(*) filter (where ${CARD_MADE})::int`, none: sql<number>`count(*) filter (where not ${CARD_MADE})::int`,
+    }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id)).innerJoin(items, eq(items.id, jobSheets.paperItemId))
+      .where(and(where, eq(documents.status, 'complete')));
+    return { ...counts, views: { ...counts.views, complete_no_card: split.none, card_made: split.made } };
   }
 
   /** The list's conditions but its status */
@@ -610,7 +780,9 @@ export class JobSheetService {
       categoryIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${jobSheets.id} and o.category_id in ${categoryIds})` : undefined,
       paperTypeIds.length ? sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${jobSheets.id} and o.paper_type_id in ${paperTypeIds})` : undefined,
       onLocalDays(jobSheets.createdAt, jobSheets.companyId, dateRangeOf(query)),
-      q ? or(ilike(documents.number, likeText(q)), ilike(items.name, likeText(q)), ilike(jobSheets.machineName, likeText(q))) : undefined,
+      q ? or(ilike(documents.number, likeText(q)), ilike(items.name, likeText(q)), ilike(jobSheets.machineName, likeText(q)),
+        sql`exists (select 1 from job_sheet_rows r join documents rd on rd.id in (r.artwork_id, r.sob_id, r.order_id) where r.sheet_id = ${jobSheets.id} and rd.number ilike ${likeText(q)})`) : undefined,
+      query.card === 'made' ? CARD_MADE : query.card === 'none' ? sql`not ${CARD_MADE}` : undefined,
     );
   }
 }

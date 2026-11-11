@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { departments, tenants } from './core';
 import { documents } from './documents';
 import { items } from './masters';
@@ -19,6 +19,9 @@ export const materialRequisitions = pgTable('material_requisitions', {
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id').notNull(),
   mrType: text('mr_type').notNull(),
+  // A Job Material Demand's lines, kept here so stock holds, issues and returns read them as any line. Made by the system
+  // from the job's calculation, never raised by a person, and never bought from: MRP buys through a requisition
+  systemDemand: boolean('system_demand').notNull().default(false),
   // The job it is for (any registered document: a Job Card once that module exists)
   jobDocId: uuid('job_doc_id'),
   // An advance purchase's reason (the current app's purpose.category): price_increase / bulk_discount / safety_stock /

@@ -98,6 +98,47 @@ const handleError = (error) => {
 };
 
 /**
+ * The order flow's documents remember their version (owner 2026-11-09, the ERP check: a second save silently overwrote
+ * the first). A read of one (GET /order-received/:id, /sales-order-booking/:id, /art-work/:id, /job-sheet-preparation/:id,
+ * /job-card-generate/:id, /customer-pos/:id) keeps the `__v` it came with; its next PUT / PATCH sends it back unless the
+ * form sent its own, and the server refuses a save made on an older copy (the app's one "Reload" dialog). A save's answer
+ * gives the new version (so a form's own autosave doesn't stop its next save); any other change made through a route of
+ * the document forgets it, so a save is then sent unchecked, never refused by mistake.
+ */
+const VERSIONED = /\/(order-received|sales-order-booking|art-work|job-sheet-preparation|job-card-generate|customer-pos)\/([0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/[^?]*)?$/i;
+const ANY_ID = /[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const versions = new Map();
+const pathOf = (endpoint) => String(endpoint).replace(/^https?:\/\/[^/]+/i, '').split('?')[0].replace(/\/+$/, '');
+
+const withVersion = (endpoint, options) => {
+  const method = (options.method || 'GET').toUpperCase();
+  const m = VERSIONED.exec(pathOf(endpoint));
+  if (!m || m[3] || !['PUT', 'PATCH'].includes(method) || typeof options.body !== 'string') return options;
+  const known = versions.get(m[2].toLowerCase());
+  if (known === undefined) return options;
+  try {
+    const body = JSON.parse(options.body);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || body.__v !== undefined) return options;
+    return { ...options, body: JSON.stringify({ ...body, __v: known }) };
+  } catch {
+    return options;
+  }
+};
+
+const rememberVersion = (endpoint, options, answer) => {
+  const method = (options.method || 'GET').toUpperCase();
+  const path = pathOf(endpoint);
+  const m = VERSIONED.exec(path);
+  const v = answer && typeof answer === 'object' ? answer.data?.__v : undefined;
+  if (m && !m[3] && (method === 'GET' || method === 'PUT' || method === 'PATCH')) {
+    if (v !== undefined && v !== null) versions.set(m[2].toLowerCase(), v);
+    else versions.delete(m[2].toLowerCase());
+    return;
+  }
+  if (method !== 'GET') for (const id of path.match(ANY_ID) || []) versions.delete(id.toLowerCase());
+};
+
+/**
  * Make an API request
  * @param {string} endpoint - API endpoint (without base URL). An absolute http(s) URL is used as-is
  *   (list pages build full `${VITE_SERVER_URL}/...` URLs).
@@ -108,8 +149,9 @@ const handleError = (error) => {
 const request = async (endpoint, options = {}, retryCount = 0) => {
   const url = /^https?:\/\//i.test(endpoint) ? endpoint : `${API_BASE_URL}${endpoint}`;
 
+  const sent = withVersion(endpoint, options);
   const config = {
-    ...options,
+    ...sent,
     headers: buildHeaders(options.headers),
   };
   // A file upload (FormData): the browser sets the multipart Content-Type with its boundary; the JSON default must go
@@ -117,7 +159,11 @@ const request = async (endpoint, options = {}, retryCount = 0) => {
 
   try {
     const response = await fetch(url, config);
-    return await handleResponse(response);
+    const answer = await handleResponse(response);
+    rememberVersion(endpoint, options, answer);
+    // Something changed: the lists, their counts and the home page read again when next shown (queryClient listens)
+    if ((options.method || 'GET').toUpperCase() !== 'GET' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('api:changed', { detail: { endpoint } }));
+    return answer;
   } catch (error) {
     // A cancelled request (page left, newer query) is not an API failure: pass it on untouched
     if (error?.name === 'AbortError') throw error;

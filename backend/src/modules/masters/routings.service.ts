@@ -179,6 +179,14 @@ export class RoutingsService {
     };
   }
 
+  /** The plant's standard routing's steps: where each process normally runs (the Process Master keeps them) */
+  async standardSteps(ctx: Ctx, plantId: string) {
+    const [routing] = await ctx.tx.select({ id: routings.id }).from(routings).where(and(eq(routings.plantId, plantId), isNull(routings.categoryId), isNull(routings.productId), eq(routings.status, 1))).limit(1);
+    if (!routing) return [];
+    return ctx.tx.select({ seq: routingSteps.seq, operation: routingSteps.operation, required: routingSteps.required, workCentreId: routingSteps.workCentreId, mayRunOutside: routingSteps.mayRunOutside }).from(routingSteps)
+      .where(eq(routingSteps.routingId, routing.id)).orderBy(asc(routingSteps.seq));
+  }
+
   /**
    * The routing a job takes at its plant: its product's own, else its category's, else the plant's standard (active;
    * the most specific wins, as D365's operation relations); null when none. takenFrom says which

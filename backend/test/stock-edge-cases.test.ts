@@ -89,6 +89,12 @@ describe('Material Issue in the MR line\'s own unit', () => {
     expect(made.body.data.items[0]).toMatchObject({ issuedQty: 2500, unit: 'Sheets' });
     const again = await call('put', `/material-issue/${made.body.data._id}`, 'ravi', { items: [{ mrItemIndex: 0, issuedQty: 2500, unit: 'Sheets' }] });
     expect(again.body.data.items[0]).toMatchObject({ issuedQty: 2500, unit: 'Sheets' });
+    // The form's From: the places the line can be taken from, and a place picked on the line (a draft says where)
+    const places = await call('get', `/material-issue/places?materialRequisition=${mr.id.replace(/-/g, '').slice(0, 24)}`, 'ravi');
+    expect(places.body.data).toEqual([expect.objectContaining({ mrItemIndex: 0, unit: 'Sheets', issueLocation: null, places: [expect.objectContaining({ name: 'Main store', quantity: 3000, isIssueLocation: false })] })]);
+    const store = places.body.data[0].places[0]._id;
+    const picked = await call('put', `/material-issue/${made.body.data._id}`, 'ravi', { items: [{ mrItemIndex: 0, issuedQty: 2500, unit: 'Sheets', fromLocation: store }] });
+    expect(picked.body.data.items[0]).toMatchObject({ askedLocation: store, locationName: 'Main store', plannedShort: 0, plannedFrom: [expect.objectContaining({ locationName: 'Main store', batchNumber: 'R1', quantity: 2500 })] });
   });
 
   test('a draft slip is cancelled with no reason, as its dialog says; an issued one still needs the reason', async () => {

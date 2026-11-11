@@ -36,6 +36,9 @@ import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
 
+/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
@@ -129,7 +132,7 @@ beforeEach(async () => {
     const aw = (await app.get(DocumentService).flow(ctx, sob.id)).find((f) => f.depth === 1 && f.docType === 'AW')?.id as string;
     await ctx.tx.execute(`update documents set status = 'approved' where id = '${aw}'` as never);
     const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 10000 }] });
-    await app.get(JobSheetService).complete(ctx, sheet.id);
+    await app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF);
     const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
     await jobProduced(app, ctx, card.id);
     await app.get(JobCardService).complete(ctx, card.id);
@@ -266,5 +269,33 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
     for (const path of ['summary-counts', 'chart-stats', 'process-approval-stats']) {
       expect(await get('sales', path)).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
     }
+  });
+});
+
+describe('the home page: what needs attention (owner 2026-11-09)', () => {
+  const home = async (name: string) => (await http().get('/admin/dashboard/home').set(as(name))).body;
+  const byKey = (cards: { key: string; count: number }[]) => Object.fromEntries(cards.map((c) => [c.key, c.count]));
+
+  test('a card per kind of waiting work, counted in the database, each opening its list; only the cards the caller may see; behind dashboard_read', async () => {
+    // One order 20 days old (15 days to deliver): late; one made today is due in 15 days, so neither late nor due this week
+    await owner.query(`update orders_received set order_date = $1 where quantity = 500`, [inDays(-20)]);
+    const a = (await home('admin')).data;
+    expect(byKey(a.cards)).toMatchObject({
+      ordersToComplete: 2, ordersLate: 1, ordersDueSoon: 0, requisitionsToApprove: 3, rfqsWaiting: 1, adjustmentsToApprove: 1, grnsInQc: 1,
+      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 1, stepsWithUs: 0, lowStock: 1, jobsOnHold: 0, jobsNotReleased: 0, cpoToAccept: 0, materialToBuy: 0,
+    });
+    const card = (key: string) => a.cards.find((c: { key: string }) => c.key === key);
+    expect(card('artworksToCorrect')).toMatchObject({ group: 'Sales', tone: 'red', path: '/admin/art-work', tab: 'correction_required' });
+    expect(card('requisitionsToApprove')).toMatchObject({ group: 'Store', tone: 'orange', path: '/admin/inventory/review' });
+    // The plates with the vendor: the list of the kind that has them
+    expect(card('stepsWithVendor')).toMatchObject({ path: '/admin/printing-plate', tone: 'blue' });
+
+    // The Ahmedabad manager: Ahmedabad's work only, and no card of a right not held (approving, RFQs, adjustments)
+    const m = byKey((await home('manager')).data.cards);
+    expect(m).toMatchObject({ ordersToComplete: 1, ordersLate: 1, posOverdue: 1, grnsInQc: 1, readyToDispatch: 1, stepsWithVendor: 1 });
+    for (const key of ['requisitionsToApprove', 'rfqsWaiting', 'adjustmentsToApprove', 'reviewsToDecide']) expect(m[key]).toBeUndefined();
+    // Vapi's store: only what its one right sees
+    expect(Object.keys(byKey((await home('store')).data.cards))).toEqual(['materialToBuy']);
+    expect(await home('sales')).toEqual({ status: false, message: 'You do not have the right to do this (dashboard_read)' });
   });
 });

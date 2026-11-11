@@ -20,6 +20,23 @@ const sob = (n: number, over: Partial<ProcessAsked['sobs'][number]> = {}): Proce
   sobId: `sob-${n}`, sobNumber: `SOB-${n}`, processSide: 'front', front: side({ colors: cmyk }), back: side(), finishing: {}, ...over,
 });
 
+describe('gang separation', () => {
+  const on = (...operation: string[]) => operation.map((o) => ({ operation: o }));
+  test('sits after printing and before the finishes it lets differ; no job asks it yet', () => {
+    expect(routingStepsOf(on('printing', 'gang_separation', 'lamination', 'die_cut')).map((s) => s.operation)).toEqual(['printing', 'gang_separation', 'lamination', 'die_cut']);
+    expect(OPERATION_KIND_LIST.indexOf('gang_separation')).toBe(OPERATION_KIND_LIST.indexOf('lamination') - 1);
+    expect(operationsAsked({ paperCut: 1, sobs: [sob(1), sob(2)] }).operations.map((o) => o.operation)).not.toContain('gang_separation');
+  });
+  test('runs once, after the printing, and no routing can require it of every job', () => {
+    expect(() => routingStepsOf(on('gang_separation', 'printing'))).toThrow(/comes after printing/);
+    expect(() => routingStepsOf(on('printing', 'gang_separation', 'gang_separation'))).toThrow(/runs once/);
+    expect(() => routingStepsOf([{ operation: 'printing' }, { operation: 'gang_separation', required: true }])).toThrow(/can't be required/);
+  });
+  test('after the sheet is made into pieces it can\'t come: the stages hold', () => {
+    expect(() => routingStepsOf(on('die_cut', 'gang_separation'))).toThrow(/can't come after/);
+  });
+});
+
 describe('the fixed list', () => {
   test('the database knows the same codes; each tool is a process step\'s kind; the stages run in order', () => {
     expect([...OPERATION_CODES]).toEqual(OPERATION_KIND_LIST);
