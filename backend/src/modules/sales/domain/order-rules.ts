@@ -8,6 +8,9 @@ import { isDate } from '../../../common/fields';
  */
 export const BOX_STYLES = ['RTI', 'Auto Lock Bottom', 'Crash Lock Bottom', 'Universal', 'Mailer Box', 'Other'] as const;
 export const PROCESS_SIDES = ['front', 'back', 'both'] as const;
+export const BOARD_DIRECTIONS = ['along_length', 'along_width'] as const;
+/** V01, V02 …: an SOB's revision as the screens name it; none before its first approval */
+export const revisionLabel = (n: number) => (n > 0 ? `V${String(n).padStart(2, '0')}` : null);
 export const ARTWORK_KINDS = ['new', 'repeat'] as const;
 export const BATCH_MODES = ['auto', 'manual'] as const;
 

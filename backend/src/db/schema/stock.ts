@@ -1,8 +1,8 @@
 import { sql } from 'drizzle-orm';
-import { check, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
 import { documents } from './documents';
-import { items } from './masters';
+import { items, suppliers } from './masters';
 import { companies, plants, storageLocations } from './org';
 
 /**
@@ -114,15 +114,40 @@ export const stockBalances = pgTable('stock_balances', {
  * even that leaves it at or below the level); nothing is bought by itself. A removed rule keeps its row (status
  * deleted) for the history.
  */
-export const itemReorderRules = pgTable('item_reorder_rules', {
+/**
+ * How an item is planned and bought (owner 2026-11-06, SAP: the material's MRP views): for one item or a whole item type,
+ * at one plant or the whole company, between two dates; a change is a new row, never an overwrite. The company-wide item
+ * rows with a reorder point are the reorder levels. Rules: stock/domain/planning-policy-rules
+ */
+export const materialPlanningPolicies = pgTable('material_planning_policies', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   companyId: uuid('company_id').notNull(),
-  itemId: uuid('item_id').notNull(),
-  reorderLevel: numeric('reorder_level', { precision: 18, scale: 3 }).notNull(),
-  reorderQty: numeric('reorder_qty', { precision: 18, scale: 3 }).notNull(),
-  // Days a supplier needs: an MR made from the low-stock list is required by today + the longest of its items
-  leadTimeDays: integer('lead_time_days').notNull().default(7),
+  // None: the whole company
+  plantId: uuid('plant_id'),
+  // One item, or a default for a whole item type
+  itemId: uuid('item_id'),
+  itemType: text('item_type'),
+  // job_specific / common_stock / replenishment (none: as before policies)
+  buyingType: text('buying_type'),
+  reorderPoint: numeric('reorder_point', { precision: 18, scale: 3 }),
+  reorderQty: numeric('reorder_qty', { precision: 18, scale: 3 }),
+  safetyStock: numeric('safety_stock', { precision: 18, scale: 3 }),
+  // Days a supplier needs: an MR made from the low-stock list is required by today + the longest
+  leadTimeDays: integer('lead_time_days'),
+  moq: numeric('moq', { precision: 18, scale: 3 }),
+  packMultiple: numeric('pack_multiple', { precision: 18, scale: 3 }),
+  // The Max of Min/Max: the Min is the reorder point, one figure with one meaning
+  maxStock: numeric('max_stock', { precision: 18, scale: 3 }),
+  // fixed_quantity / lot_for_lot / min_max (none: as before policies)
+  lotSizing: text('lot_sizing'),
+  // continuous / periodic, every review_days days
+  reviewMethod: text('review_method'),
+  reviewDays: integer('review_days'),
+  preferredSupplierId: uuid('preferred_supplier_id'),
+  autoRequisition: boolean('auto_requisition').notNull().default(false),
+  effectiveFrom: date('effective_from').notNull().default(sql`current_date`),
+  effectiveTo: date('effective_to'),
   // active / deleted
   status: text('status').notNull().default('active'),
   createdBy: uuid('created_by'),
@@ -130,10 +155,118 @@ export const itemReorderRules = pgTable('item_reorder_rules', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
-  unique('item_reorder_rules_tenant_id').on(t.tenantId, t.id),
-  // One live rule per item and company
-  uniqueIndex('item_reorder_rules_one_per_item').on(t.tenantId, t.companyId, t.itemId).where(sql`${t.status} = 'active'`),
-  check('item_reorder_rules_figures', sql`${t.reorderLevel} > 0 and ${t.reorderQty} > 0 and ${t.leadTimeDays} between 0 and 365 and ${t.status} in ('active', 'deleted')`),
-  foreignKey({ name: 'item_reorder_rules_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
-  foreignKey({ name: 'item_reorder_rules_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  unique('material_planning_policies_tenant_id').on(t.tenantId, t.id),
+  // One live row per item or type, plant and start date
+  uniqueIndex('material_planning_policies_one_version').on(t.tenantId, t.companyId, sql`coalesce(${t.plantId}, '00000000-0000-0000-0000-000000000000'::uuid)`, sql`coalesce(${t.itemId}::text, ${t.itemType})`, t.effectiveFrom).where(sql`${t.status} = 'active'`),
+  index('material_planning_policies_item').on(t.tenantId, t.itemId),
+  check('material_planning_policies_one_subject', sql`(${t.itemId} is null) <> (${t.itemType} is null)`),
+  check('material_planning_policies_no_type_reorder', sql`${t.itemId} is not null or (${t.reorderPoint} is null and ${t.reorderQty} is null)`),
+  check('material_planning_policies_figures', sql`coalesce(${t.reorderPoint}, 0) >= 0 and coalesce(${t.reorderQty}, 0) >= 0 and coalesce(${t.safetyStock}, 0) >= 0 and coalesce(${t.moq}, 0) >= 0 and coalesce(${t.packMultiple}, 1) > 0 and coalesce(${t.leadTimeDays}, 0) between 0 and 365 and ${t.status} in ('active', 'deleted')`),
+  check('material_planning_policies_buying_type', sql`${t.buyingType} is null or ${t.buyingType} in ('job_specific', 'common_stock', 'replenishment')`),
+  check('material_planning_policies_dates', sql`${t.effectiveTo} is null or ${t.effectiveTo} >= ${t.effectiveFrom}`),
+  check('material_planning_policies_lot_sizing', sql`${t.lotSizing} is null or ${t.lotSizing} in ('fixed_quantity', 'lot_for_lot', 'min_max')`),
+  check('material_planning_policies_review', sql`(${t.reviewMethod} is null or ${t.reviewMethod} in ('continuous', 'periodic')) and coalesce(${t.reviewDays}, 1) between 1 and 365`),
+  check('material_planning_policies_max', sql`${t.itemId} is not null or ${t.maxStock} is null`),
+  check('material_planning_policies_max_above_min', sql`${t.maxStock} is null or ${t.maxStock} > coalesce(${t.reorderPoint}, 0)`),
+  foreignKey({ name: 'material_planning_policies_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'material_planning_policies_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'material_planning_policies_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'material_planning_policies_supplier_fk', columns: [t.tenantId, t.preferredSupplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/**
+ * Where an item, or a whole item type, is kept at a plant (owner's blueprint 2026-11-07): where it is received and issued,
+ * where it may sit, how it must be stored, and how much the floor should hold and what fills it. One live row per item
+ * or type and plant; a change is audited, not dated, because it moves no calculation. Whether an item may sit on the
+ * floor at all is its Store or Floor mark on the item, kept there
+ */
+export const materialStoragePolicies = pgTable('material_storage_policies', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  // One item, or a default for a whole item type
+  itemId: uuid('item_id'),
+  itemType: text('item_type'),
+  receivingLocationId: uuid('receiving_location_id'),
+  issueLocationId: uuid('issue_location_id'),
+  // The storage locations it may sit in, each checked by the service (none: anywhere)
+  allowedLocationIds: uuid('allowed_location_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  // In words: cool and dry, away from sunlight
+  storageConditions: text('storage_conditions'),
+  floorMin: numeric('floor_min', { precision: 18, scale: 3 }),
+  floorMax: numeric('floor_max', { precision: 18, scale: 3 }),
+  // The store that fills the floor
+  replenishFromLocationId: uuid('replenish_from_location_id'),
+  // active / deleted
+  status: text('status').notNull().default('active'),
+  createdBy: uuid('created_by'),
+  updatedBy: uuid('updated_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('material_storage_policies_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('material_storage_policies_one_live').on(t.tenantId, t.plantId, sql`coalesce(${t.itemId}::text, ${t.itemType})`).where(sql`${t.status} = 'active'`),
+  index('material_storage_policies_item').on(t.tenantId, t.itemId),
+  check('material_storage_policies_one_subject', sql`(${t.itemId} is null) <> (${t.itemType} is null)`),
+  check('material_storage_policies_floor', sql`coalesce(${t.floorMin}, 0) >= 0 and coalesce(${t.floorMax}, 0) >= coalesce(${t.floorMin}, 0) and (${t.itemId} is not null or (${t.floorMin} is null and ${t.floorMax} is null))`),
+  check('material_storage_policies_status', sql`${t.status} in ('active', 'deleted')`),
+  foreignKey({ name: 'material_storage_policies_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'material_storage_policies_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'material_storage_policies_receiving_fk', columns: [t.tenantId, t.receivingLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+  foreignKey({ name: 'material_storage_policies_issue_fk', columns: [t.tenantId, t.issueLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+  foreignKey({ name: 'material_storage_policies_replenish_fk', columns: [t.tenantId, t.replenishFromLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+]);
+
+/**
+ * What one supplier sells one item as (owner 2026-11-06; SAP: the purchasing info record): its pack, minimum, multiple,
+ * unit and lead time, between two dates. A change is a new row, never an overwrite. Read before the item's planning
+ * policy, which is read before the item itself
+ */
+export const supplierMaterialTerms = pgTable('supplier_material_terms', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  packSize: numeric('pack_size', { precision: 18, scale: 3 }),
+  moq: numeric('moq', { precision: 18, scale: 3 }),
+  purchaseMultiple: numeric('purchase_multiple', { precision: 18, scale: 3 }),
+  purchaseUom: text('purchase_uom'),
+  leadTimeDays: integer('lead_time_days'),
+  effectiveFrom: date('effective_from').notNull().default(sql`current_date`),
+  effectiveTo: date('effective_to'),
+  // active / deleted
+  status: text('status').notNull().default('active'),
+  createdBy: uuid('created_by'),
+  updatedBy: uuid('updated_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('supplier_material_terms_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('supplier_material_terms_one_version').on(t.tenantId, t.companyId, t.supplierId, t.itemId, t.effectiveFrom).where(sql`${t.status} = 'active'`),
+  index('supplier_material_terms_item').on(t.tenantId, t.itemId),
+  check('supplier_material_terms_figures', sql`coalesce(${t.packSize}, 1) > 0 and coalesce(${t.moq}, 0) >= 0 and coalesce(${t.purchaseMultiple}, 1) > 0 and coalesce(${t.leadTimeDays}, 0) between 0 and 365 and ${t.status} in ('active', 'deleted')`),
+  check('supplier_material_terms_dates', sql`${t.effectiveTo} is null or ${t.effectiveTo} >= ${t.effectiveFrom}`),
+  foreignKey({ name: 'supplier_material_terms_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
+  foreignKey({ name: 'supplier_material_terms_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'supplier_material_terms_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * A company's closed stock periods (SAP: MMPV closes the material periods; Dynamics 365: closed inventory periods): stock
+ * is closed through a month, and nothing is posted on or before its last day, whatever the open window
+ * (`stock.open_months_back`) allows. Closed forward one month at a time; reopened only with its own right and a reason,
+ * each change kept in the change log.
+ */
+export const stockPeriodCloses = pgTable('stock_period_closes', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  // YYYY-MM: the last month closed
+  closedThrough: text('closed_through').notNull(),
+  updatedBy: uuid('updated_by'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ name: 'stock_period_closes_pk', columns: [t.tenantId, t.companyId] }),
+  check('stock_period_closes_month', sql`${t.closedThrough} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  foreignKey({ name: 'stock_period_closes_company_fk', columns: [t.tenantId, t.companyId], foreignColumns: [companies.tenantId, companies.id] }),
 ]);

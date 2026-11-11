@@ -2,7 +2,7 @@ import { Get } from '@nestjs/common';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
-import { documents, grns, items, stockMovements } from '../../../db/schema';
+import { documents, grns, items, materialRequisitions, stockMovements } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { StockListsService } from '../../../modules/stock/stock-lists.service';
 import { companiesWith, ReorderService } from '../../../modules/stock/reorder.service';
@@ -53,7 +53,10 @@ export class CompatInventoryDashboardController {
 
       const mrPending = await this.lists.mrs(ctx, { status: 'pending_approval', deleted: 'exclude' }, scope, { page: 1, limit: 1, offset: 0 });
       const adjPending = await this.lists.adjustments(ctx, { status: 'pending_approval' }, scope, { page: 1, limit: 1, offset: 0 });
-      const pendingApprovals = { materialRequisitions: mrPending.pagination.total, purchaseOrders: 0, stockAdjustments: adjPending.pagination.total };
+      // Purchase Requisitions wait for their one approval on Material Planning, apart from the MRs of Inventory › Review
+      const [prq] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(materialRequisitions).innerJoin(documents, eq(documents.id, materialRequisitions.id))
+        .where(and(inScope(scope, materialRequisitions.companyId, materialRequisitions.plantId), eq(documents.docType, 'PRQ'), eq(documents.status, 'pending_approval')));
+      const pendingApprovals = { materialRequisitions: mrPending.pagination.total, purchaseRequisitions: prq.n, purchaseOrders: 0, stockAdjustments: adjPending.pagination.total };
 
       const recent = await ctx.tx.select({
         id: stockMovements.id, number: documents.number, movementType: stockMovements.movementType, quantity: stockMovements.quantity, uom: items.stockUom, itemName: items.name, at: stockMovements.moment,
@@ -71,7 +74,7 @@ export class CompatInventoryDashboardController {
 
       return {
         stockSummary: { totalValue, uniqueProducts: new Set(live.map((l) => l.itemId)).size },
-        pendingApprovals: { ...pendingApprovals, total: pendingApprovals.materialRequisitions + pendingApprovals.stockAdjustments },
+        pendingApprovals: { ...pendingApprovals, total: pendingApprovals.materialRequisitions + pendingApprovals.purchaseRequisitions + pendingApprovals.stockAdjustments },
         recentTransactions: recent.map((m) => ({
           _id: m.id, transactionId: m.number, transactionType: m.movementType, type: Number(m.quantity) >= 0 ? 'in' : 'out', itemName: m.itemName,
           quantity: Math.abs(Number(m.quantity)), unit: m.uom, transactionDate: m.at,

@@ -171,17 +171,16 @@ test("Review: tick several items and hold them together; everything held keeps t
   expect(mr.items.every((l) => l.review?.decision === "hold")).toBe(true);
 });
 
-test("Paper size: inches with cm beside them on the MR form, and on the MR page", async ({ page, api }) => {
-  await page.goto("/admin/inventory/material-requisition/new");
-  await page.getByRole("button", { name: "Select Item Types" }).click();
-  await page.getByRole("menuitem", { name: "Paper" }).click();
-  await page.keyboard.press("Escape");
+test("Paper size: inches with cm beside them on the MR form, and on the MR page", async ({ page, api, seed }) => {
+  // The form is a running job's extra material request: its line is the Job Card's paper
+  const jc = await seed.seedJobCard();
+  await page.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
+  await expect(page.getByText("From Job Card · enter the extra quantity")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("columnheader", { name: "LENGTH (IN)" })).toBeVisible();
+  // Its size is the paper master's, shown on the line in inches with mm, and not typed here
   const row = page.getByRole("tabpanel").getByRole("row").nth(1);
-  await row.getByRole("spinbutton", { name: "Length" }).fill("36");
-  await row.getByRole("spinbutton", { name: "Width" }).fill("23");
-  await expect(row).toContainText("91.44 cm");
-  await expect(row).toContainText("58.42 cm");
+  await expect(row).toContainText("23.00 (584.20 mm)×36.00 (914.40 mm)");
+  await expect(row.getByRole("spinbutton", { name: "Length" })).not.toBeEditable();
 
   const mrId = await submittedMr(api, [{ itemType: "paper", itemName: "Art Card", paperType: "Art Card", gsm: 300, length: 36, width: 23, quantity: 100, unit: "Sheets" }]);
   await page.goto(`/admin/inventory/material-requisition/${mrId}`);

@@ -483,7 +483,7 @@ export class GrnService {
     if (!reason?.trim()) throw new DomainError(`A reason is required to cancel ${grn.number}`, 422);
     if (grn.status === 'qc_done') return this.cancelPosted(ctx, grnId, reason.trim(), actor);
     let reversalDocId: string | null = null;
-    if (grn.status !== 'draft' && grn.receiptDocId) reversalDocId = (await this.ledger.reverse(ctx, grn.receiptDocId, `${grn.number} cancelled: ${reason.trim()}`)).id;
+    if (grn.status !== 'draft' && grn.receiptDocId) reversalDocId = (await this.ledger.reverse(ctx, grn.receiptDocId, `${grn.number} cancelled: ${reason.trim()}`, { fromDocument: true })).id;
     await this.docs.transition(ctx, { id: grnId, action: 'cancel', reason });
     if (reversalDocId) await ctx.tx.update(grns).set({ reversalDocId, updatedAt: new Date() }).where(eq(grns.id, grnId));
     if (grn.gateEntryId) await this.gates.releaseFromGrn(ctx, grn.gateEntryId, grnId);
@@ -506,7 +506,7 @@ export class GrnService {
     const own = [...new Set(po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v))];
     const reverse = async (docId: string | null | undefined) => {
       if (!docId) return;
-      await this.ledger.reverse(ctx, docId, why, { forMrLineIds: own }).catch((e) => {
+      await this.ledger.reverse(ctx, docId, why, { forMrLineIds: own, receiptReversal: true, fromDocument: true }).catch((e) => {
         if (e instanceof DomainError) throw new DomainError(`${grn.number} cannot be cancelled: ${e.message}. Part of its goods was already issued, used or reserved; bring it back to stock first.`, 409);
         throw e;
       });

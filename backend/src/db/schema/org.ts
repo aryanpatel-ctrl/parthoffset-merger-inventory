@@ -48,7 +48,7 @@ export const storageLocations = pgTable('storage_locations', {
   plantId: uuid('plant_id').notNull(),
   code: text('code').notNull(),
   name: text('name').notNull(),
-  // store / quarantine / production / scrap / transit, and the manufacturing places wip / fg / vendor: what stock in it
+  // store / quarantine / production / scrap / transit, and the manufacturing places wip / fg / vendor / dispatch / tooling: what stock in it
   // may be used for (core/org/location-kinds)
   kind: text('kind').notNull().default('store'),
   // A job worker's place (kind vendor): that supplier
@@ -60,7 +60,7 @@ export const storageLocations = pgTable('storage_locations', {
   unique('storage_locations_tenant_id').on(t.tenantId, t.id),
   foreignKey({ name: 'storage_locations_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'storage_locations_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
-  check('storage_locations_kind', sql`${t.kind} in ('store', 'quarantine', 'production', 'scrap', 'transit', 'wip', 'fg', 'vendor')`),
+  check('storage_locations_kind', sql`${t.kind} in ('store', 'quarantine', 'production', 'scrap', 'transit', 'wip', 'fg', 'vendor', 'dispatch', 'tooling')`),
   check('storage_locations_vendor', sql`(${t.kind} = 'vendor') = (${t.supplierId} is not null)`),
   // One work in process per plant; one place per job worker and plant (active)
   uniqueIndex('storage_locations_one_wip').on(t.tenantId, t.plantId).where(sql`${t.kind} = 'wip' and ${t.status} = 1`),

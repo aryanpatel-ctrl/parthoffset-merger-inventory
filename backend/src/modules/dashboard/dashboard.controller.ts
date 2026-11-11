@@ -25,6 +25,13 @@ export class DashboardController {
     return ok('Dashboard summary fetched successfully', await this.read(who, (ctx) => this.dashboard.summary(ctx, who, query)));
   }
 
+  /** The home page: what needs attention, a card per kind of waiting work, each under its own read right */
+  @Get('home')
+  @RequirePermission('dashboard_read')
+  async home(@Auth() who: Principal, @Query() query: { tz?: string }) {
+    return ok('Home', await this.read(who, (ctx) => this.dashboard.home(ctx, who, query)));
+  }
+
   /** The current app's pipeline cards (its dashboard page reads these three) */
   @Get('summary-counts')
   @RequirePermission('dashboard_read')

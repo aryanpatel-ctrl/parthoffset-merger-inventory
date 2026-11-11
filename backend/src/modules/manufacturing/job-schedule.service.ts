@@ -134,11 +134,23 @@ export class JobScheduleService {
     return localToday(c.timeZone);
   }
 
+  /**
+   * The machines' hours booked one planner at a time (owner 2026-11-09, the ERP check: two planners planning two jobs
+   * at once could book the same hours). A lock per machine, taken in one order so two plans never wait on each other,
+   * held until the plan is saved; reading the load after it sees every plan saved before
+   */
+  private async lockMachines(ctx: Ctx, machineIds: (string | null | undefined)[]) {
+    for (const id of [...new Set(machineIds.filter((m): m is string => !!m))].sort()) {
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`machine-plan:${ctx.tenantId}:${id}`}, 0))`);
+    }
+  }
+
   /** Move a step to another machine (with a reason), or plan its day and shift */
   async changeStep(ctx: Ctx, cardId: string, stepId: string, input: StepChange) {
     const card = await this.plannable(ctx, cardId);
     const [step] = await ctx.tx.select().from(jobCardOperations).where(and(eq(jobCardOperations.id, stepId), eq(jobCardOperations.cardId, cardId))).limit(1);
     if (!step) throw new DomainError('That step is not on this job', 404);
+    await this.lockMachines(ctx, [step.machineId, typeof input.machineId === 'string' ? input.machineId : null]);
     const at = `Step ${step.liveSeq} ${label(step.operation)}`;
     if (step.status !== 'planned') throw new DomainError(`${at} has started: it can't be changed`, 409);
     const set: Partial<typeof jobCardOperations.$inferInsert> = {};
@@ -216,6 +228,7 @@ export class JobScheduleService {
     if (from < today) throw new DomainError(`${from} has passed`, 422);
     const steps = await this.stepsOf(ctx, cardId);
     const ids = [...new Set(steps.map((s) => s.machineId).filter((m): m is string => !!m))];
+    await this.lockMachines(ctx, ids);
     const hours = ids.length ? await ctx.tx.select({ id: machines.id, hours: machines.capacityHoursPerDay }).from(machines).where(inArray(machines.id, ids)) : [];
     const capacityOf = (machineId: string | null) => { const h = hours.find((m) => m.id === machineId)?.hours; return h === null || h === undefined ? null : Math.round(Number(h) * 60); };
     // What other jobs already hold on these machines

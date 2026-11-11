@@ -12,7 +12,7 @@ test("sidebar: Inventory, Stores and Stock; Quality Inspection a folder in Inven
 
   // Inventory: buying and receiving in the order of the work; Quality Inspection closed in its folder; no Setup
   await expect(page.locator("a[href=\"/admin/inventory/dashboard\"]")).toBeVisible();
-  for (const name of ["Material Requisition", "Review", "Vendor RFQ", "Purchase Order", "Gate Entry", "Goods Receipt (GRN)"]) {
+  for (const name of ["Material Requisition (MR)", "Review", "Vendor RFQ", "Purchase Order", "Gate Entry", "Goods Receipt (GRN)"]) {
     await expect(link(page, name)).toBeVisible();
   }
   for (const name of ["Quality Check", "Purchase Return", "Debit Note", "Supplier Terms"]) await expect(link(page, name)).toHaveCount(0);

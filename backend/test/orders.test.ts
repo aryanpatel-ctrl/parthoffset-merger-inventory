@@ -11,6 +11,10 @@ import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { WorkflowService } from '../src/core/workflow/workflow.service';
+import { AuthService } from '../src/modules/auth/auth.service';
+import { CustomerPoService } from '../src/modules/reports/customer-po.service';
+import { CustomerPosService } from '../src/modules/sales/customer-pos.service';
 import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
@@ -31,6 +35,8 @@ import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { legacyId } from '../src/compat/compat-ids';
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -51,7 +57,8 @@ const daysAgo = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() - 
 const orders = () => app.get(OrdersService);
 const sobs = () => app.get(SobService);
 const flow = () => app.get(OrderFlowService);
-const take = (input: Partial<OrderInput> = {}) => inT((ctx) => orders().create(ctx, { plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 10000, poNo: 'SUN/PO/771', poDate: daysAgo(2), ...input }));
+// Many orders of one PO and product on purpose: the duplicate PO warning confirmed (its own test says it)
+const take = (input: Partial<OrderInput> = {}) => inT((ctx) => orders().create(ctx, { plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 10000, poNo: 'SUN/PO/771', poDate: daysAgo(2), confirmDuplicate: true, ...input }));
 const one = async (input: Partial<OrderInput> = {}) => (await take(input))[0];
 const complete = (id: string) => inT((ctx) => flow().completeOrder(ctx, id));
 const front = { colors: { c: true, m: true, y: true, k: true } };
@@ -144,7 +151,7 @@ describe('orders received', () => {
     expect((await one({ paperTypeId: t.paperType })).paperTypeId).toBe(t.paperType);
     expect(await refusal(one({ deliveryClientId: t.otherClient, deliveryAddressId: t.address }))).toBe("That address is not one of the delivery client's");
     expect(await refusal(one({ artworkKind: 'repeat' }))).toBe('A repeat order names the artwork number it repeats');
-    expect(await refusal(one({ etcDays: 120 }))).toBe('The ETC (estimated days to complete) is a whole number from 1 to 99');
+    expect(await refusal(one({ etcDays: 400 }))).toBe('The ETC (estimated days to complete) is a whole number from 1 to 365');
     // A design number belongs to one product
     await one({ artworkNumber: 'PNT-40' });
     expect(await refusal(one({ productId: t.boxProduct2, artworkNumber: 'pnt-40' }))).toBe('Artwork number pnt-40 is already another product\'s (OR-2)');
@@ -167,16 +174,61 @@ describe('orders received', () => {
     expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { batchRequired: false })))).toBe('Batches are given but the order is not in batches (batchRequired)');
   });
 
-  test('a rate or GSM other than the product\'s is recorded on the product from here (with its reason); orders already taken keep theirs', async () => {
+  test('a rate or GSM other than the product\'s is the order\'s own, with its reason in the order\'s history; the product master never changes from an order (owner 2026-11-09, as SAP and Dynamics 365)', async () => {
     const first = await one();
     expect(await refusal(one({ rate: 13 }))).toMatch(/reason/i);
     const raised = await one({ rate: 13, rateChangeReason: 'Price Hike' });
+    expect(raised.rate).toBe(13);
     const product = await inT((ctx) => app.get(ProductsService).get(ctx, t.product));
-    expect(product).toMatchObject({ rate: 13, rateChangeReason: 'Price Hike', rateEffectiveDate: today(), rateChangeSource: 'order_received', rateChangeRef: raised.number });
-    expect((await owner.query(`select payload from outbox_events where type = 'PRODUCT.rate_change'`)).rows.map((r) => [r.payload.from, r.payload.to, r.payload.ref])).toEqual([[12.5, 13, raised.number]]);
-    // The order taken before keeps the rate it was taken at; a new one takes the product's new rate
+    expect(product.rate).toBe(12.5);
+    expect((await owner.query(`select count(*)::int as n from outbox_events where type = 'PRODUCT.rate_change'`)).rows[0].n).toBe(0);
+    const why = (await owner.query(`select reason, changes from change_log where doc_id = $1 and reason is not null`, [raised.id])).rows[0];
+    expect(why.reason).toBe('Rate: Price Hike');
+    // The order taken before keeps its rate; a new one takes the product's, still 12.5
     expect((await inT((ctx) => orders().get(ctx, first.id))).rate).toBe(12.5);
-    expect((await one()).rate).toBe(13);
+    expect((await one()).rate).toBe(12.5);
+  });
+
+  test('the duplicate PO warning (owner 2026-11-09, as SAP V4115): the same client, PO and product as an open order is refused with its code, naming it; taken when confirmed; not for another product or once cancelled', async () => {
+    const first = await one({ poNo: 'DUP/PO/1', confirmDuplicate: false });
+    const again = await inT((ctx) => orders().create(ctx, { plantId: t.plant, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 500, poNo: ' dup/po/1 ', poDate: daysAgo(2) })).then(() => null, (e: DomainError) => [e.message, e.code]);
+    expect(again).toEqual([`${first.number} already has this product on PO dup/po/1. Take it again as a new order? (To order more of the same, use its Update Quantity.)`, 'DUPLICATE_PO']);
+    expect((await one({ poNo: 'DUP/PO/1', confirmDuplicate: true })).number).not.toBe(first.number);
+    expect((await one({ poNo: 'DUP/PO/1', productId: t.boxProduct2, confirmDuplicate: false })).number).toBeTruthy();
+    await inT((ctx) => orders().cancel(ctx, first.id, 'entered twice'));
+  });
+
+  test('the credit limit (owner 2026-11-09, as SAP credit management): over it an order is not completed; released with a reason by whoever holds the right, kept in its history; no limit, no check', async () => {
+    const first = await one({ quantity: 6000 });
+    await complete(first.id);
+    await owner.query('update clients set credit_limit = 100000 where id = $1', [t.client]);
+    // 6,000 × 12.5 already open, and 4,000 × 12.5 more: 1,25,000 against 1,00,000
+    const second = await one({ quantity: 4000, poNo: 'SUN/PO/772' });
+    const refused = await inT((ctx) => flow().completeOrder(ctx, second.id)).then(() => null, (e: DomainError) => [e.code, e.message]);
+    expect(refused).toEqual(['CREDIT_LIMIT', 'Sun Pharma Ltd is over its credit limit: its open orders ₹75,000 and this one ₹50,000 make ₹1,25,000, the limit is ₹1,00,000. Someone who may release it does so with a reason']);
+    const sales = await app.get(AuthService).principal(t.users.sales.token);
+    expect(await refusal(inT((ctx) => flow().completeOrder(ctx, second.id, { actor: sales, releaseReason: 'the client paid by cheque today' })))).toMatch(/needs the right to \(orderreceivedreport_credit\)$/);
+    const admin = await app.get(AuthService).principal(t.users.admin.token);
+    expect(await refusal(inT((ctx) => flow().completeOrder(ctx, second.id, { actor: admin, releaseReason: 'ok' })))).toMatch(/at least 5 characters/);
+    const done = await inT((ctx) => flow().completeOrder(ctx, second.id, { actor: admin, releaseReason: 'the client paid by cheque today' }));
+    expect(done.order.status).toBe('complete');
+    expect((await owner.query(`select reason from change_log where doc_id = $1 and changes::text like '%creditRelease%'`, [second.id])).rows[0].reason).toBe('the client paid by cheque today');
+    // No limit: no check
+    await owner.query('update clients set credit_limit = null where id = $1', [t.client]);
+    expect((await complete((await one({ quantity: 9000, poNo: 'SUN/PO/773' })).id)).order.status).toBe('complete');
+  });
+
+  test('a first delivery promise (owner 2026-11-09): with a standard lead time set, an order due sooner is completed only saying why; none set, no check', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'orders.standard_lead_days', 10));
+    const rushed = await one({ etcDays: 4 });
+    const refused = await inT((ctx) => flow().completeOrder(ctx, rushed.id)).then(() => null, (e: DomainError) => e.code);
+    expect(refused).toBe('DUE_TOO_SOON');
+    const done = await inT((ctx) => flow().completeOrder(ctx, rushed.id, { soonReason: 'the client agreed to a rush job' }));
+    expect(done.order.status).toBe('complete');
+    expect((await owner.query(`select reason from change_log where doc_id = $1 and changes::text like '%dueSoonerThanLeadTime%'`, [rushed.id])).rows[0].reason).toBe('the client agreed to a rush job');
+    expect((await complete((await one({ etcDays: 15, poNo: 'SUN/PO/781' })).id)).order.status).toBe('complete');
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'orders.standard_lead_days', null));
+    expect((await complete((await one({ etcDays: 2, poNo: 'SUN/PO/782' })).id)).order.status).toBe('complete');
   });
 
   test('completed: its SOB is made, pending, in the document flow; a cancelled order goes nowhere; nothing cancelled or reopened while its SOB is open', async () => {
@@ -184,7 +236,8 @@ describe('orders received', () => {
     const { order, sob } = await complete(o.id);
     expect([order.status, sob.number, sob.status, sob.order.number]).toEqual(['complete', 'SOB-1', 'pending', 'OR-1']);
     const docFlow = await inT((ctx) => app.get(DocumentService).flow(ctx, o.id));
-    expect(docFlow.map((f) => [f.label, f.relation, f.depth])).toEqual([['SOB-1', 'booked_as', 1]]);
+    expect(docFlow.filter((f) => f.relation === 'booked_as').map((f) => [f.label, f.depth])).toEqual([['SOB-1', 1]]);
+    expect(docFlow.some((f) => f.relation === 'ordered_as')).toBe(true);
     expect(await refusal(complete(o.id))).toBe("Can't complete OR-1: it is complete");
     expect(await refusal(inT((ctx) => orders().cancel(ctx, o.id, 'client cancelled')))).toBe("Can't cancel OR-1: SOB-1 (pending) is still open. Deal with it first.");
     expect(await refusal(inT((ctx) => orders().reopen(ctx, o.id)))).toBe("Can't reopen OR-1: SOB-1 (pending) is still open. Deal with it first.");
@@ -254,9 +307,12 @@ describe('sales order bookings', () => {
     const completed = await inT((ctx) => flow().completeSob(ctx, sob.id));
     expect([completed.status, completed.completedAt !== null]).toEqual(['complete', true]);
     expect(sobsCompleted).toEqual([{ sobId: sob.id, sobNumber: 'SOB-1', orderId: sob.orderId, orderNumber: 'OR-1' }]);
-    // Its ArtWork is made and open: the SOB can't go back to pending nor be cancelled until it is dealt with
+    // Its ArtWork is made and open: the SOB can't go back to pending until it is dealt with
     expect(await refusal(inT((ctx) => sobs().reopen(ctx, sob.id)))).toBe("Can't reopen SOB-1: A-1 (pending) is still open. Deal with it first.");
-    expect(await refusal(inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled')))).toBe("Can't cancel SOB-1: A-1 (pending) is still open. Deal with it first.");
+    // Cancelled (owner 2026-11-09, as SAP's rejection of an order line), it takes its open ArtWork with it, with its reason
+    await inT((ctx) => sobs().cancel(ctx, sob.id, 'client cancelled'));
+    const aw = (await owner.query(`select id from documents where doc_type = 'AW' and number = 'A-1'`)).rows[0].id;
+    expect((await owner.query(`select status from documents where id = $1`, [aw])).rows[0].status).toBe('cancelled');
   });
 
   test('Update Quantity: a reason; one batch takes the new quantity, several are each given and add up to it; the documents made from the order follow (hook) and it is announced (event)', async () => {
@@ -358,5 +414,306 @@ describe('the place of supply (owner decision 2026-10-31: shown, nothing taxed y
     // Shown as the client stands now (nothing is taxed from it): Zydus registered in Maharashtra makes its order another state's
     await inT((ctx) => app.get(ClientsService).update(ctx, t.otherClient, { gstin: gstin('27AAACZ5678C1Z') }), 'admin');
     expect((await inT((ctx) => orders().get(ctx, z.id))).placeOfSupply).toMatchObject({ supplyType: 'inter_state', clientStateCode: '27' });
+  });
+});
+
+describe('one customer PO, many products (architecture, section 2)', () => {
+  const pos = (q: { q?: string; page?: number; limit?: number } = {}) => inT((ctx) => app.get(CustomerPoService).list(ctx, q, 'all'));
+
+  test('Orders of one client and PO read as one, however the number was spaced or cased; another client\'s same number stays apart; no PO: not here', async () => {
+    await take({ productId: undefined, productIds: [t.product, t.boxProduct2], poNo: '261030-G', poDate: '2026-11-05' });
+    await take({ productId: t.product, poNo: ' 261030-g ', poDate: '2026-11-05' });
+    await take({ clientId: t.otherClient, productId: t.otherProduct, poNo: '261030-G' });
+    await take({ productId: t.product, poNo: null });
+    const { data, pagination } = await pos();
+    expect(pagination.total).toBe(2);
+    const sun = data.find((r) => r.clientName === 'Sun Pharma Ltd');
+    expect(sun).toMatchObject({ poNo: '261030-G', products: 3, totalQuantity: 30000, totalValue: 340000, unpriced: 0, datesDiffer: false, poDate: '2026-11-05' });
+    expect(sun?.orders.map((o) => o.number)).toEqual(['OR-1', 'OR-2', 'OR-3']);
+    expect(sun?.orders[0]).toMatchObject({ stage: 'Order Received', done: false, timing: 'On Track' });
+  });
+
+  test('a cancelled Order stays listed but out of the totals; a missing rate and differing dates are said; a search finds the whole PO', async () => {
+    const [a] = await take({ productId: t.product, poNo: 'CPO-7', poDate: '2026-11-01', quantity: 1000 });
+    await take({ productId: t.boxProduct2, poNo: 'CPO-7', poDate: '2026-11-02', quantity: 2000 });
+    const [gone] = await take({ productId: t.product, poNo: 'CPO-7', quantity: 5000 });
+    await inT((ctx) => app.get(OrdersService).cancel(ctx, gone.id, 'Client dropped it'));
+    const [row] = (await pos()).data;
+    expect(row).toMatchObject({ products: 2, totalQuantity: 3000, datesDiffer: true, poDate: '2026-11-01' });
+    expect(row.orders.map((o) => [o.status, o.stage])).toEqual([['pending', 'Order Received'], ['pending', 'Order Received'], ['cancelled', null]]);
+    await owner.query(`update orders_received set rate = null where id = $1`, [a.id]);
+    expect((await pos()).data[0].unpriced).toBe(1);
+    const found = await pos({ q: 'Pantop 20' });
+    expect(found.data[0].orders).toHaveLength(3);
+    expect((await pos({ q: 'no such thing' })).data).toEqual([]);
+  });
+
+  test('a PO with only cancelled Orders is gone; pages hold', async () => {
+    for (const n of ['P1', 'P2', 'P3']) await take({ productId: t.product, poNo: n });
+    const page = await pos({ limit: 2, page: 2 });
+    expect([page.pagination.total, page.pagination.totalPages, page.data.length]).toEqual([3, 2, 1]);
+    const [gone] = await take({ productId: t.product, poNo: 'ALL-OFF' });
+    await inT((ctx) => orders().cancel(ctx, gone.id, 'Client dropped it'));
+    expect((await pos({ q: 'ALL-OFF' })).data).toEqual([]);
+  });
+});
+
+describe('SOB approval and revisions (final flow, step 3)', () => {
+  const pending = async () => {
+    const order = await one();
+    await complete(order.id);
+    const id = (await inT((ctx) => sobs().openOfOrder(ctx, order.id)))!.id;
+    await inT((ctx) => sobs().update(ctx, id, { processSide: 'front', front: { colors: { c: true } } }));
+    return id;
+  };
+  const rule = () => inT((ctx) => app.get(WorkflowService).createRule(ctx, { docType: 'SOB', name: 'Engineering head', steps: [{ label: 'Engineering head', permission: 'salesOrderBooking_approve' }] }));
+  const artworks = async () => (await owner.query(`select count(*)::int as n from artworks`)).rows[0].n;
+
+  test('with no rule, completing approves at once as before: V01 frozen, the ArtWork made', async () => {
+    const id = await pending();
+    const done = await inT((ctx) => flow().completeSob(ctx, id));
+    expect([done.status, done.revision]).toEqual(['complete', 1]);
+    expect(await artworks()).toBe(1);
+    const list = await inT((ctx) => sobs().revisions(ctx, id));
+    expect(list.map((r) => [r.label, r.reason])).toEqual([['V01', null]]);
+  });
+
+  test('with a rule it waits: no ArtWork, no change, until the approver decides; a rejection sends it back with the reason', async () => {
+    await rule();
+    const id = await pending();
+    expect((await inT((ctx) => flow().completeSob(ctx, id))).status).toBe('pending_approval');
+    expect(await artworks()).toBe(0);
+    expect(await refusal(inT((ctx) => sobs().update(ctx, id, { comment: 'Late' })))).toMatch(/waiting for approval/);
+    const who = await app.get(AuthService).principal(t.users.admin.token);
+    expect((await inT((ctx) => app.get(WorkflowService).waitingOn(ctx, who, id)))).toMatchObject({ step: 'Engineering head', steps: 1 });
+    await inT((ctx) => flow().decideSob(ctx, who, id, 'reject', 'Wrong board'), 'sales');
+    expect((await inT((ctx) => sobs().get(ctx, id))).status).toBe('pending');
+    await inT((ctx) => sobs().update(ctx, id, { comment: 'Fixed' }));
+    await inT((ctx) => flow().completeSob(ctx, id));
+    const done = await inT((ctx) => flow().decideSob(ctx, who, id, 'approve'), 'sales');
+    expect([done.status, done.revision]).toEqual(['complete', 1]);
+    expect(await artworks()).toBe(1);
+    expect(await refusal(inT((ctx) => flow().decideSob(ctx, who, id, 'approve')))).toMatch(/not waiting for approval/);
+  });
+
+  test('someone without the step\'s right can\'t decide; taken back it can change again', async () => {
+    await rule();
+    const id = await pending();
+    await inT((ctx) => flow().completeSob(ctx, id));
+    const sales = await app.get(AuthService).principal(t.users.sales.token);
+    expect(await refusal(inT((ctx) => flow().decideSob(ctx, sales, id, 'approve')))).toMatch(/right/);
+    await inT((ctx) => sobs().recall(ctx, id));
+    expect((await inT((ctx) => sobs().update(ctx, id, { comment: 'Changed' }))).comment).toBe('Changed');
+    expect((await owner.query(`select status from approval_requests where doc_id = $1`, [id])).rows).toEqual([{ status: 'withdrawn' }]);
+  });
+
+  test('a change of an approved SOB is its next revision with the reason; the first stays as it was; board direction is checked', async () => {
+    const id = await pending();
+    await inT((ctx) => sobs().update(ctx, id, { boardDirection: 'along_length' }));
+    await inT((ctx) => flow().completeSob(ctx, id));
+    await inT((ctx) => sobs().update(ctx, id, { boardDirection: 'along_width', reason: 'Customer asked' }));
+    const list = await inT((ctx) => sobs().revisions(ctx, id));
+    expect(list.map((r) => [r.label, r.reason])).toEqual([['V02', 'Customer asked'], ['V01', null]]);
+    const snaps = (await owner.query(`select revision, snapshot->>'boardDirection' as d from sob_revisions where sob_id = $1 order by revision`, [id])).rows;
+    expect(snaps).toEqual([{ revision: 1, d: 'along_length' }, { revision: 2, d: 'along_width' }]);
+    expect(await refusal(inT((ctx) => sobs().update(ctx, id, { boardDirection: 'sideways' })))).toMatch(/board direction/);
+  });
+
+  test('a change of an approved SOB (owner 2026-11-09, the ERP check): it says why; under a rule its approver makes it; a printing change sends its approved ArtWork back', async () => {
+    const id = await pending();
+    await inT((ctx) => flow().completeSob(ctx, id));
+    const awId = (await owner.query(`select id from artworks where sob_id = $1`, [id])).rows[0].id as string;
+    await owner.query(`update documents set status = 'approved' where id = $1`, [awId]);
+    const awStatus = async () => (await owner.query(`select status from documents where id = $1`, [awId])).rows[0].status;
+    // No reason: refused, nothing changes
+    expect(await refusal(inT((ctx) => sobs().update(ctx, id, { comment: 'Rush' })))).toMatch(/is approved: say why it changes/);
+    // A change that is not printing: the design stays approved
+    await inT((ctx) => sobs().update(ctx, id, { comment: 'Rush', reason: 'Customer asked to rush' }));
+    expect(await awStatus()).toBe('approved');
+    // Printing changes: the client approved the design for the old colours, so it goes back with the reason said
+    const sob = await inT((ctx) => sobs().get(ctx, id));
+    await inT((ctx) => sobs().update(ctx, id, { front: { colors: { c: true, m: true } }, reason: 'Magenta added by the customer' }));
+    expect(await awStatus()).toBe('correction_required');
+    const why = (await owner.query(`select reason from change_log where doc_id = $1 and reason is not null order by seq desc limit 1`, [awId])).rows[0].reason as string;
+    expect(why).toBe(`${sob.number} changed its front printing: approve the design again`);
+    // Under an approval rule: only its approver changes it
+    await rule();
+    const sales = await app.get(AuthService).principal(t.users.sales.token);
+    const admin = await app.get(AuthService).principal(t.users.admin.token);
+    expect(await refusal(inT((ctx) => sobs().update(ctx, id, { comment: 'Later', reason: 'Customer asked again' }, sales)))).toMatch(/made by its approver \(salesOrderBooking_approve\)/);
+    expect((await inT((ctx) => sobs().update(ctx, id, { comment: 'Later', reason: 'Customer asked again' }, admin))).comment).toBe('Later');
+  });
+});
+
+describe('the Customer PO record (final flow, step 1)', () => {
+  const cpos = () => app.get(CustomerPosService);
+  const po = (o: object = {}) => ({ plantId: t.plant, clientId: t.client, orderModeId: t.mode, poNo: 'ABC/PO/2026/105', poDate: '2026-10-30', requestedDelivery: '2026-11-21', lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 1000 }, { productId: t.boxProduct2, paperTypeId: t.paperType, quantity: 2000, rate: 8.5, deliveryDate: '2026-11-15' }], ...o });
+  const received = (o: object = {}) => inT((ctx) => cpos().create(ctx, po(o)));
+
+  test('received: a commercial request with its lines and no Order yet; a client has one PO of a number, however spaced or cased', async () => {
+    const p = await received();
+    expect(p).toMatchObject({ status: 'received', requestedDelivery: '2026-11-21' });
+    expect(p.number).toMatch(/^CPO-\d{4}-\d{4}$/);
+    expect(p.lines.map((l) => [l.quantity, l.orderId])).toEqual([[1000, null], [2000, null]]);
+    expect((await owner.query('select count(*)::int as n from orders_received')).rows[0].n).toBe(0);
+    expect(await refusal(received({ poNo: ' abc/po/2026/105 ' }))).toMatch(/already entered/);
+    expect((await inT((ctx) => cpos().create(ctx, po({ clientId: t.otherClient, lines: [{ productId: t.otherProduct, quantity: 1 }] })))).clientId).toBe(t.otherClient);
+  });
+
+  test('what it refuses: no product, another client\'s product, a bad quantity, delivery before the PO date', async () => {
+    expect(await refusal(received({ lines: [] }))).toMatch(/at least one product/);
+    expect(await refusal(received({ lines: [{ quantity: 1 }] }))).toMatch(/choose the product/);
+    expect(await refusal(received({ lines: [{ productId: t.otherProduct, quantity: 1 }] }))).toMatch(/another client's product/);
+    expect(await refusal(received({ lines: [{ productId: t.product, quantity: 1.5 }] }))).toMatch(/whole number/);
+    expect(await refusal(received({ requestedDelivery: '2026-10-01' }))).toMatch(/can't be before/);
+    expect(await refusal(received({ poNo: ' ' }))).toMatch(/PO number is needed/);
+  });
+
+  test('a line\'s paper type goes to its Order; a PO is not accepted without one, and refuses one its category doesn\'t use', async () => {
+    expect(await refusal(received({ lines: [{ productId: t.product, paperTypeId: randomUUID(), quantity: 1 }] }))).toMatch(/Line 1: that paper type is not one/);
+    const p = await received({ poNo: 'NO/PAPER/1', lines: [{ productId: t.product, quantity: 100 }] });
+    expect(await refusal(inT((ctx) => cpos().accept(ctx, p.id)))).toBe('Line 1: choose its paper type before accepting');
+    await inT((ctx) => cpos().update(ctx, p.id, { lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 100 }] }));
+    const done = await inT((ctx) => cpos().accept(ctx, p.id));
+    const made = await inT((ctx) => orders().get(ctx, done.lines[0].orderId as string));
+    expect(made.paperTypeId).toBe(t.paperType);
+  });
+
+  test('changed while received; accepted, each line becomes an Order, carrying the rate, and the PO no longer changes', async () => {
+    const p = await received();
+    await inT((ctx) => cpos().update(ctx, p.id, { notes: 'Rush', lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 1500 }, { productId: t.boxProduct2, paperTypeId: t.paperType, quantity: 2000, rate: 8.5 }] }));
+    const done = await inT((ctx) => cpos().accept(ctx, p.id));
+    expect(done.status).toBe('accepted');
+    const made = await Promise.all(done.lines.map((l) => inT((ctx) => orders().get(ctx, l.orderId as string))));
+    expect(made.map((o) => [o.status, o.poNo, o.poDate, o.quantity, o.rate, o.customerPoId])).toEqual([['pending', p.poNo, '2026-10-30', 1500, 12.5, p.id], ['pending', p.poNo, '2026-10-30', 2000, 8.5, p.id]]);
+    expect(await refusal(inT((ctx) => cpos().update(ctx, p.id, { notes: 'Late' })))).toMatch(/change its Orders instead/);
+    expect(await refusal(inT((ctx) => cpos().accept(ctx, p.id)))).toMatch(/only a received PO/);
+  });
+
+  test('plant scope (owner 2026-11-09, the ERP check): a user of another plant can\'t read, change, accept or cancel a PO, nor make one or an Order here', async () => {
+    const p = await received();
+    const second = await inT((ctx) => app.get(OrgService).createPlant(ctx, { companyId: t.companyId, code: 'P2', name: 'Second Plant' }), null);
+    const hash = await bcrypt.hash('pw', 4);
+    const [{ id: roleId }] = (await owner.query(`insert into roles (tenant_id, name, permissions) values ($1, 'elsewhere', $2) returning id`, [t.tenantId, ['orderreceivedreport_create', 'orderreceivedreport_read', 'orderreceivedreport_update']])).rows;
+    const [{ id: userId }] = (await owner.query(`insert into users (tenant_id, user_name, name, password_hash) values ($1, 'elsewhere', 'elsewhere', $2) returning id`, [t.tenantId, hash])).rows;
+    await owner.query('insert into user_roles (tenant_id, user_id, role_id, company_id, plant_id) values ($1, $2, $3, $4, $5)', [t.tenantId, userId, roleId, t.companyId, second.id]);
+    const token = (await http().post('/admin/auth/login').send({ userName: 'elsewhere', password: 'pw', company: 'parth' })).body.accessToken;
+    const as = { Authorization: `Bearer ${token}` };
+    const url = `/compat/admin/customer-pos/${legacyId(p.id)}`;
+    expect((await http().get(url).set(as)).status).toBe(403);
+    expect((await http().put(url).set(as).send({ notes: 'x' })).status).toBe(403);
+    expect((await http().post(`${url}/accept`).set(as)).status).toBe(403);
+    expect((await http().post(`${url}/cancel`).set(as).send({ reason: 'Not ours to cancel' })).status).toBe(403);
+    const here = { plantId: legacyId(t.plant), clientId: legacyId(t.client), orderModeId: legacyId(t.mode), poNo: 'ELSE/1', poDate: '2026-10-30', lines: [{ productId: legacyId(t.product), paperTypeId: legacyId(t.paperType), quantity: 10 }] };
+    expect((await http().post('/compat/admin/customer-pos').set(as).send(here)).status).toBe(403);
+    // A plant the screen sends is checked: an Order of this plant is refused; the PO stays as it was
+    expect((await http().post('/compat/admin/order-received').set(as).send({ plantId: legacyId(t.plant), client: legacyId(t.client), products: [legacyId(t.product)], totalQuantity: 10 })).status).toBe(403);
+    expect((await inT((ctx) => cpos().get(ctx, p.id))).status).toBe('received');
+    // The PO's own plant still works for its people
+    expect((await http().get(url).set({ Authorization: `Bearer ${t.users.sales.token}` })).status).toBe(200);
+  });
+
+  test('a change keeps its lines in the history; two Accepts at once make the Orders once (owner 2026-11-09, the ERP check)', async () => {
+    const p = await received();
+    await inT((ctx) => cpos().update(ctx, p.id, { notes: 'Rush', lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 1500 }, { productId: t.boxProduct2, paperTypeId: t.paperType, quantity: 2000, rate: 8.5 }] }));
+    const log = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update'`, [p.id])).rows[0].changes as { field: string; from: { quantity: number }[]; to: { quantity: number }[] }[];
+    expect(log.map((c) => c.field).sort()).toEqual(['lines', 'notes']);
+    const lines = log.find((c) => c.field === 'lines') as { from: { quantity: number }[]; to: { quantity: number }[] };
+    expect([lines.from[0].quantity, lines.to[0].quantity]).toEqual([1000, 1500]);
+    const results = await Promise.all([inT((ctx) => cpos().accept(ctx, p.id)).then(() => 'ok', (e: Error) => e.message), inT((ctx) => cpos().accept(ctx, p.id)).then(() => 'ok', (e: Error) => e.message)]);
+    expect(results.filter((r) => r === 'ok')).toHaveLength(1);
+    expect((await owner.query(`select count(*)::int as n from orders_received where customer_po_id = $1`, [p.id])).rows[0].n).toBe(2);
+  });
+
+  test('all or none: one line that can\'t become an Order leaves the PO received, with no Order', async () => {
+    const p = await received();
+    await owner.query(`update products set status = 0 where id = $1`, [t.boxProduct2]);
+    expect(await refusal(inT((ctx) => cpos().accept(ctx, p.id)))).toMatch(/inactive/);
+    await owner.query(`update products set status = 1 where id = $1`, [t.boxProduct2]);
+    expect((await owner.query('select count(*)::int as n from orders_received')).rows[0].n).toBe(0);
+    expect((await inT((ctx) => cpos().get(ctx, p.id))).status).toBe('received');
+  });
+
+  test('an Order taken directly joins its PO, or makes one, so a PO is never entered twice; moved to another number it moves', async () => {
+    const a = await one({ poNo: 'DIRECT-1' });
+    const b = await one({ productId: t.boxProduct2, poNo: ' direct-1 ' });
+    expect(a.customerPoId).toBeTruthy();
+    expect(b.customerPoId).toBe(a.customerPoId);
+    const p = await inT((ctx) => cpos().get(ctx, a.customerPoId as string));
+    expect([p.status, p.lines.length]).toEqual(['accepted', 2]);
+    await inT((ctx) => orders().update(ctx, b.id, { quantity: 777 }));
+    expect((await inT((ctx) => cpos().get(ctx, p.id))).lines[1].quantity).toBe(777);
+    await inT((ctx) => orders().update(ctx, b.id, { poNo: 'DIRECT-2' }));
+    expect((await inT((ctx) => cpos().get(ctx, p.id))).lines).toHaveLength(1);
+    await inT((ctx) => orders().update(ctx, b.id, { poNo: null }));
+    expect((await inT((ctx) => orders().get(ctx, b.id))).customerPoId).toBeNull();
+  });
+
+  test('cancelled only with no live Order; a cancelled PO takes no more Orders; older Orders are adopted once', async () => {
+    const p = await received();
+    await inT((ctx) => cpos().accept(ctx, p.id));
+    expect(await refusal(inT((ctx) => cpos().cancel(ctx, p.id, 'Client withdrew it')))).toMatch(/Cancel its Orders first/);
+    for (const l of (await inT((ctx) => cpos().get(ctx, p.id))).lines) await inT((ctx) => orders().cancel(ctx, l.orderId as string, 'Client withdrew it'));
+    expect(await refusal(inT((ctx) => cpos().cancel(ctx, p.id, '')))).toBeTruthy();
+    await inT((ctx) => cpos().cancel(ctx, p.id, 'Client withdrew it'));
+    expect(await refusal(one({ poNo: p.poNo }))).toMatch(/is cancelled/);
+    const old = await one({ poNo: 'OLD-1' });
+    await owner.query(`update customer_po_lines set order_id = null where order_id = $1`, [old.id]);
+    await owner.query(`delete from customer_po_lines where po_id = $1`, [old.customerPoId]);
+    await owner.query(`update orders_received set customer_po_id = null where id = $1`, [old.id]);
+    expect(await inT((ctx) => cpos().adoptOrders(ctx))).toEqual({ joined: 1 });
+    expect(await inT((ctx) => cpos().adoptOrders(ctx))).toEqual({ joined: 0 });
+    expect((await inT((ctx) => orders().get(ctx, old.id))).customerPoId).toBe(old.customerPoId);
+  });
+
+  test('each line\'s delivery date becomes its Order\'s due date, or the PO\'s; one already passed is refused, nothing made', async () => {
+    const now = localToday('Asia/Kolkata');
+    const later = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() + n * 864e5));
+    const p = await received({ poDate: now, requestedDelivery: later(30), lines: [{ productId: t.product, paperTypeId: t.paperType, quantity: 10 }, { productId: t.boxProduct2, paperTypeId: t.paperType, quantity: 20, deliveryDate: later(100) }] });
+    const done = await inT((ctx) => cpos().accept(ctx, p.id));
+    const made = await Promise.all(done.lines.map((l) => inT((ctx) => orders().get(ctx, l.orderId as string))));
+    expect(made.map((o) => o.etcDays)).toEqual([30, 100]);
+    expect(done.lines.map((l) => l.deliveryDate)).toEqual([later(30), later(100)]);
+    const [row] = (await inT((ctx) => app.get(CustomerPoService).list(ctx, {}, 'all'))).data;
+    expect(row.orders.map((o) => o.dueOn)).toEqual([later(30), later(100)]);
+    expect(row.firstDueOn).toBe(later(30));
+    const old = await received({ poNo: 'LATE-1', poDate: '2026-01-01', requestedDelivery: '2026-02-01' });
+    expect(await refusal(inT((ctx) => cpos().accept(ctx, old.id)))).toMatch(/has passed/);
+    expect((await inT((ctx) => cpos().get(ctx, old.id))).status).toBe('received');
+  });
+
+  test('the list shows lines not yet ordered and the Orders made', async () => {
+    const p = await received();
+    const [before] = (await inT((ctx) => app.get(CustomerPoService).list(ctx, {}, 'all'))).data;
+    expect(before).toMatchObject({ number: p.number, status: 'received', products: 2, totalQuantity: 3000, requestedDelivery: '2026-11-21' });
+    expect(before.orders.map((o) => [o.status, o.number])).toEqual([['not_ordered', null], ['not_ordered', null]]);
+    await inT((ctx) => cpos().accept(ctx, p.id));
+    const [after] = (await inT((ctx) => app.get(CustomerPoService).list(ctx, {}, 'all'))).data;
+    expect(after.orders.map((o) => o.stage)).toEqual(['Order Received', 'Order Received']);
+  });
+
+  test('the list\'s tabs (owner 2026-11-09): to accept, accepted, cancelled, each with its count; all is every live PO', async () => {
+    const waiting = await received({ poNo: 'TAB-1' });
+    const accepted = await received({ poNo: 'TAB-2' });
+    await inT((ctx) => cpos().accept(ctx, accepted.id));
+    const dropped = await received({ poNo: 'TAB-3' });
+    await inT((ctx) => cpos().cancel(ctx, dropped.id, 'Entered twice'));
+    const view = app.get(CustomerPoService);
+    const numbers = async (status?: string) => (await inT((ctx) => view.list(ctx, { status }, 'all'))).data.map((r) => r.poNo).sort();
+    expect([await numbers('received'), await numbers('accepted'), await numbers('cancelled'), await numbers()]).toEqual([['TAB-1'], ['TAB-2'], ['TAB-3'], ['TAB-1', 'TAB-2']]);
+    expect(await inT((ctx) => view.counts(ctx, {}, 'all'))).toEqual({ total: 2, byStatus: { received: 1, accepted: 1, cancelled: 1 } });
+    // The same search as the list
+    expect(await inT((ctx) => view.counts(ctx, { q: 'TAB-2' }, 'all'))).toEqual({ total: 1, byStatus: { received: 0, accepted: 1, cancelled: 0 } });
+    expect(waiting.status).toBe('received');
+  });
+});
+
+describe('a job\'s material on its SOB', () => {
+  test('a process no material rule answers stops nothing: the SOB completes, the Job Sheet says it', async () => {
+    const order = await one();
+    await complete(order.id);
+    const id = (await inT((ctx) => sobs().openOfOrder(ctx, order.id)))!.id;
+    await inT((ctx) => sobs().update(ctx, id, { processSide: 'front', front: { colors: { c: true }, laminationIds: [t.matt] } }));
+    await inT((ctx) => flow().completeSob(ctx, id));
   });
 });

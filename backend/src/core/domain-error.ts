@@ -4,7 +4,8 @@
  */
 export class DomainError extends Error {
   // 429: too many attempts (the login lock-out)
-  constructor(message: string, readonly httpStatus: 400 | 403 | 404 | 409 | 422 | 429 = 400) {
+  // code: a refusal the screens act on (DUPLICATE_PO: they ask to confirm and send again)
+  constructor(message: string, readonly httpStatus: 400 | 403 | 404 | 409 | 422 | 429 = 400, readonly code?: string) {
     super(message);
     this.name = 'DomainError';
   }

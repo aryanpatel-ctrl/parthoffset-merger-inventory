@@ -14,6 +14,20 @@ export type TokenKind = (typeof TOKEN_KINDS)[number];
 export const DECISIONS = ['approved', 'correction_required', 'rejected'] as const;
 export type Decision = (typeof DECISIONS)[number];
 export const MAX_REMINDERS = 5;
+/** The prepress team's checks on a design, before it goes to the customer's proof */
+export const PREPRESS_CHECKS = {
+  dieline: 'Dieline',
+  dimensions: 'Dimensions',
+  bleed: 'Bleed and safety',
+  colours: 'CMYK and special colours',
+  resolution: 'Image resolution',
+  fonts_barcode: 'Fonts and barcode',
+  overprint: 'Overprint and trapping',
+} as const;
+export type PrepressCheck = keyof typeof PREPRESS_CHECKS;
+export const missingChecks = (done: Record<string, unknown>) => (Object.keys(PREPRESS_CHECKS) as PrepressCheck[]).filter((k) => !done[k]).map((k) => PREPRESS_CHECKS[k]);
+/** R01, R02 …: an ArtWork version as the screens name it; none before the first */
+export const revisionOf = (n: number) => (n > 0 ? `R${String(n).padStart(2, '0')}` : null);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -181,4 +195,14 @@ export const checkReminder = (n: unknown, sent: number[]): number => {
   const missing = Array.from({ length: n - 1 }, (_, i) => i + 1).find((i) => !sent.includes(i));
   if (missing) throw new DomainError(`Reminder ${n} can't be sent before Reminder ${missing}`, 409);
   return n;
+};
+
+/**
+ * What the sender is told after a link or reminder: the emails go out after the save (queued), and with email off on
+ * this server nothing goes at all, so the reply says so and never "sent" (the links still work, given another way)
+ */
+export const mailWords = (what: string, links: { email: string }[], emailOff: string | null): string => {
+  const to = [...new Set(links.map((l) => l.email))];
+  if (emailOff) return `${what} made, but no email was sent: ${emailOff}. Give the client the link another way`;
+  return to.length ? `${what} email queued to ${to.join(', ')}` : `${what} made: no one to email`;
 };

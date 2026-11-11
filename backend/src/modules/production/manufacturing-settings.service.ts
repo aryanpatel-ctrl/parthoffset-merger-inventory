@@ -14,6 +14,7 @@ export const MANUFACTURING = {
   fgQcSkipCategories: 'manufacturing.fg_qc_skip_categories',
   consumablesRule: 'manufacturing.consumables_rule',
   shiftDay: 'manufacturing.shift_day',
+  releaseNeedsRates: 'manufacturing.release_needs_rates',
 } as const;
 
 const ALL = ['tenant', 'company', 'plant'] as const;
@@ -30,6 +31,9 @@ export const MANUFACTURING_SETTINGS: SettingDefinition[] = [
   { key: MANUFACTURING.consumablesRule, label: 'Inks and glue used: at close (issued − returned) or weighed at each entry', schema: z.enum(['at_close', 'per_entry']), default: 'at_close', scopes: [...ALL] },
   // E7: a night shift's entries are reported on the day the shift started; postings keep their real moment
   { key: MANUFACTURING.shiftDay, label: 'The report day of a shift\'s entries: the day the shift started, or the calendar day', schema: z.enum(['shift_start', 'calendar_day']), default: 'shift_start', scopes: [...ALL] },
+  // A job's cost is its material at its rates: a material with no rate anywhere (its stock's value, a PO, the item) stops
+  // its release, never counted as 0 (the blueprint: missing is not zero). Off: it only warns
+  { key: MANUFACTURING.releaseNeedsRates, label: 'A job is released only when every material it uses has a known rate', schema: z.boolean(), default: true, scopes: [...ALL] },
 ];
 
 export interface ManufacturingSettings {
@@ -39,6 +43,7 @@ export interface ManufacturingSettings {
   fgQcSkipCategories: string[];
   consumablesRule: 'at_close' | 'per_entry';
   shiftDay: 'shift_start' | 'calendar_day';
+  releaseNeedsRates: boolean;
 }
 
 /** The settings as a plant has them (its own, its company's, the tenant's, or the default) */

@@ -42,6 +42,9 @@ import { SobInput, SobService } from '../src/modules/sales/sob.service';
 import { legacyId } from '../src/compat/compat-ids';
 import { startApp } from './helpers';
 
+/** These sheets have no imposed PDF: completed with the reason, their inks asked at 1 Kg a colour (JobSheetService.complete) */
+const NO_PDF = { withoutPdfReason: 'No PDF in this test: inks at 1 Kg a colour' };
+
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
 let owner: Pool;
@@ -457,7 +460,7 @@ describe('the Job Sheet and the Job Card', () => {
     await send(plate.id);
     const foils = await one(sheet.id, 'foils');
     await setStatus(b.aw, 'approved');
-    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
     const card = await inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
     const shown = (await http().get(`/admin/process-steps/by-card/${card.id}`).set(as('planner'))).body.data;
     expect(shown).toMatchObject({ jobCardId: card.id, jobCardNumber: card.number, sheetId: sheet.id, sheetNumber: sheet.number, jobCards: [{ id: card.id, status: 'open' }] });
@@ -477,7 +480,7 @@ describe('the Job Sheet and the Job Card', () => {
     const other = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
     const die = await one(other.id, 'die_drawing');
     await setStatus(o.aw, 'approved');
-    await inT((ctx) => sheets().complete(ctx, other.id));
+    await inT((ctx) => sheets().complete(ctx, other.id, NO_PDF));
     expect(await refusal(inT((ctx) => sheets().reopen(ctx, other.id, 'UPS to change')))).toBe(`Can't reopen ${other.number}: ${die.number} (pending) is still open. Deal with it first.`);
     expect(await refusal(inT((ctx) => sheets().cancel(ctx, other.id, 'job dropped')))).toBe(`Can't cancel ${other.number}: ${die.number} (pending) is still open. Deal with it first.`);
     await cancel(die.id, 'job dropped');
@@ -831,7 +834,7 @@ describe('API and rights', () => {
     const atVapi = await one((await plan([{ artworkId: (await order({ plantId: t.vapi, productId: t.product2 })).aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi })).id, 'printing_plate');
     expect((await http().get(`/admin/documents/${atVapi.id}/messages`).set(as('plates'))).status).toBe(403);
     // Files stay the file types' (MR, RFQ, PO, GRN)
-    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, RFQ, PO, GRN, JS, AW');
+    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, PRQ, JMD, RFQ, PO, GRN, JS, AW, CPO');
   });
 
   test('the link\'s days come from the company\'s setting', async () => {

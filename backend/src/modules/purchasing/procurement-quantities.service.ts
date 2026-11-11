@@ -2,11 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SQL, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { CLOSED_REORDER } from '../stock/domain/mr-rules';
-
-/** RFQ statuses whose lines still count as "in RFQ" for their MR lines */
-export const OPEN_RFQ = ['draft', 'sent', 'sent_for_review'];
-/** PO statuses whose lines still count as "on order" (drafts included, as agreed for projected stock) */
-export const OPEN_PO = ['draft', 'sent', 'partially_received'];
+import { OPEN_PO, OPEN_RFQ } from './domain/open-statuses';
 
 /**
  * What a quotation review still holds of its awards once its RFQ is closed (S5c, the current app's open awards): the
@@ -101,12 +97,12 @@ export class ProcurementQuantitiesService {
 
   async onOrderOfItems(ctx: Ctx, companyId: string, itemIds: string[]) {
     if (!itemIds.length) return [];
-    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string }>(sql`
-      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q
+    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string; expected_on: string | null }>(sql`
+      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q, min(p.delivery_date)::text as expected_on
       from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
       where p.company_id = ${companyId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
       group by l.item_id, d.id, d.number order by d.number nulls last, d.id`);
-    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Number(r.q) }));
+    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Number(r.q), expectedOn: r.expected_on }));
   }
 
   /** Per item, what the company's open RFQs ask, by RFQ: [{ itemId, docId, number, q }] */

@@ -41,16 +41,41 @@ const orderToArtWork = async (api, m, tag, quantity) => {
 };
 
 /** A Job Sheet of these orders' artworks; `jobSheetQuantity` is what a page would send (the server works out its own) */
-const gangedSheet = (api, m, rows, jobSheetQuantity) => api.post("/job-sheet-preparation", {
+const gangedSheet = (api, m, rows, jobSheetQuantity, head = {}, perRow = {}) => api.post("/job-sheet-preparation", {
+  ...head,
   jobCardNo: `JC-${rows[0].tag}`, category: m.box, paperType: m.artCard, artWork: rows.map((r) => idOf(r.artWork)),
   jobPaperSize: "23x36", jobSheetQuantity, quality: "Art Card", mill: "ITC", wastage: 100,
   printingFrontSide: front(m), printingBackSide: back, frontImage: "https://res.cloudinary.com/demo/image/upload/job-sheet-front.jpg",
   artWorkDetails: rows.map((r) => ({
     productId: m.product.id, sobNo: r.sob.sobNo, artWorkNo: `AW-${r.tag}`, clientName: m.client.name, poNo: `MPPL/PO/${r.tag}`,
     productName: m.product.name, paper: "Art Card", gsm: 300, ups: r.ups, orderQuantity: r.quantity, productionQty: r.quantity, pendingQty: 0,
-    printingFrontSide: front(m), printingBackSide: back, frontPantoneInkCode: [m.p186], backPantoneInkCode: [], artWorkStatus: "complete",
+    printingFrontSide: front(m), printingBackSide: back, frontPantoneInkCode: [m.p186], backPantoneInkCode: [], artWorkStatus: "complete", ...perRow,
   })),
 });
+
+/** An imposed side as a PDF: these process colours on the page */
+const sidePdf = (code) => Buffer.from(`%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 1000 1000]/Contents 4 0 R/Resources<<>>>>endobj
+4 0 obj<</Length ${code.length}>>stream
+${code}
+endstream
+endobj
+trailer<</Root 1 0 R>>
+%%EOF
+`);
+
+/** A sheet's imposed PDFs, read on its page as a person uploads them */
+const uploadSides = async (page, sheet) => {
+  await page.goto(`/admin/job-sheet-preparation/update/${idOf(sheet)}`);
+  const sides = { front: "1 0 0 0 k 0 0 250 1000 re f 0 1 0 0 k 250 0 250 1000 re f 0 0 1 0 k 500 0 250 1000 re f 0 0 0 1 k 750 0 250 1000 re f", back: "0 0 0 1 k 0 0 500 1000 re f" };
+  for (const [side, code] of Object.entries(sides)) {
+    const kept = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("/job-sheet-preparation/"), { timeout: 60000 });
+    await page.locator(`#${side}`).setInputFiles({ name: `${side}.pdf`, mimeType: "application/pdf", buffer: sidePdf(code) });
+    expect((await kept).ok()).toBe(true);
+  }
+};
 
 test("Job Sheet Quantity: the most sheets any row needs, worked out on the page, never typed", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
@@ -79,8 +104,13 @@ test("order increase on a ganged card: the small order's extra copies are alread
   // A 12,000 at 6 UPS runs the sheet (2,000 sheets); B 3,000 at 6 UPS needs 500
   const a = { ...(await orderToArtWork(api, m, `${t}A`, 12000)), ups: 6 };
   const b = { ...(await orderToArtWork(api, m, `${t}B`, 3000)), ups: 6 };
-  const sheet = await gangedSheet(api, m, [a, b], "2000");
-  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete" });
+  await api.post("/machine", { machineName: `Komori ${t}`, machineType: "Printing Machine" });
+  const sheet = await gangedSheet(api, m, [a, b], "2000", { machineName: `Komori ${t}` }, { separatedWidthIn: 11, separatedLengthIn: 18, separatedSheetsPerParent: 1 });
+  await uploadSides(page, sheet);
+  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete", withoutPdfReason: "No imposed PDF in this test" });
+  // Two products on a sheet: their approved Gang Job comes before the Job Card
+  const gang = await api.post("/gang-jobs", { jobSheetId: idOf(sheet) });
+  expect((await api.post(`/gang-jobs/${idOf(gang)}/submit`, {})).status).toBe("approved");
   const made = await api.post(`/job-sheet-preparation/create-job-card/${idOf(sheet)}`, {});
   const jobCard = made.jobCard || made;
   const rowOfB = async () => (await api.get(`/job-card-generate/${idOf(jobCard)}`)).artWorkDetails?.find((r) => r.sobNo === b.sob.sobNo);

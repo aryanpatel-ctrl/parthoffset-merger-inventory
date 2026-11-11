@@ -89,8 +89,8 @@ const ORDER_STATUSES = ['pending', 'complete', 'closed', 'cancelled'] as const;
 const ORDER_WORDS: Record<string, string[]> = {
   pending: ['pending'], complete: ['complete', 'closed'], completed: ['complete', 'closed'], done: ['complete', 'closed'], closed: ['closed'], cancelled: ['cancelled'], deleted: ['cancelled'],
 };
-const SOB_STATUSES = ['pending', 'complete', 'cancelled'] as const;
-const SOB_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], done: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
+const SOB_STATUSES = ['pending', 'pending_approval', 'complete', 'cancelled'] as const;
+const SOB_WORDS: Record<string, string[]> = { pending: ['pending', 'pending_approval'], pending_approval: ['pending_approval'], complete: ['complete'], completed: ['complete'], done: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
 
 /** The statuses of the list: its tab's ∩ the record's (live: not cancelled) */
 const statusesFor = (docs: string[] | null, record: 'live' | 'cancelled' | null, all: readonly string[]): string[] => {

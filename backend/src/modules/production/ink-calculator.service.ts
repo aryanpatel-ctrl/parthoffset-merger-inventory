@@ -22,7 +22,7 @@ export interface InkPlanInput {
 }
 
 const view = (r: typeof inkReadings.$inferSelect) => ({
-  id: r.id, fileName: r.fileName, sha256: r.sha256, sizeBytes: r.sizeBytes, pageAreaSqm: Number(r.pageAreaSqm), plates: r.plates, warnings: r.warnings, readBy: r.readBy, readAt: r.readAt,
+  id: r.id, fileName: r.fileName, sha256: r.sha256, sizeBytes: r.sizeBytes, pageAreaSqm: Number(r.pageAreaSqm), pageWidthIn: r.pageWidthIn === null ? null : Number(r.pageWidthIn), pageLengthIn: r.pageLengthIn === null ? null : Number(r.pageLengthIn), plates: r.plates, warnings: r.warnings, readBy: r.readBy, readAt: r.readAt,
 });
 type ItemRow = { id: string; name: string; status: number; itemType: string };
 
@@ -43,7 +43,7 @@ export class InkCalculatorService {
 
   async keep(ctx: Ctx, fileName: string | undefined, reading: PlateReading) {
     const [row] = await ctx.tx.insert(inkReadings).values({
-      tenantId: ctx.tenantId, fileName: (fileName || 'job.pdf').slice(0, 300), sha256: reading.sha256, sizeBytes: reading.sizeBytes, pageAreaSqm: String(reading.pageAreaSqm),
+      tenantId: ctx.tenantId, fileName: (fileName || 'job.pdf').slice(0, 300), sha256: reading.sha256, sizeBytes: reading.sizeBytes, pageAreaSqm: String(reading.pageAreaSqm), pageWidthIn: String(reading.pageWidthIn), pageLengthIn: String(reading.pageLengthIn),
       plates: reading.plates, warnings: reading.warnings, readBy: ctx.userId,
     }).returning();
     return view(row);
@@ -86,7 +86,7 @@ export class InkCalculatorService {
         const label = `${p.name} (${p.colour.toUpperCase()})`;
         const id = processInks[p.colour];
         const item = rows.find((r) => r.id === id);
-        if (!id) return `${label}: no ink is set for it (setting production.process_inks)`;
+        if (!id) return `${label}: no ink is set for it (Settings, Process Inks)`;
         if (!item || item.itemType !== 'ink') return `${label}: the item set for it is not an ink`;
         return item.status === 1 ? item : `${label}: ${item.name} is inactive`;
       }

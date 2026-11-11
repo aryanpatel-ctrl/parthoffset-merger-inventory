@@ -9,6 +9,7 @@ import { SobService } from '../sales/sob.service';
 import { AW, AW_DECISION } from './artwork.service';
 import { checkFeedback, checkOpen, Decision, decisionOf, TokenKind, whyNotDecide } from './domain/artwork-rules';
 import { hashOf, isSecret, newSecret, sameDevice } from './domain/tokens';
+import { fingerprintApproved } from './artwork-fingerprint.service';
 
 const NOT_VALID = 'This approval link is not valid';
 const OTHER_DEVICE = 'This approval link can only be used on the device that first opened it';
@@ -96,6 +97,7 @@ export class ArtworkApprovalService {
       const by = `${token.email}${feedback.clientName ? ` (${feedback.clientName})` : ''}`;
       await this.docs.transition(ctx, { id: token.artworkId, action: ACTION[decision], reason: `By ${by}${feedback.notes ? `: ${feedback.notes}` : ''}` });
       await ctx.tx.update(artworks).set({ ...(decision === 'approved' ? { approvedAt: new Date() } : {}), updatedAt: new Date() }).where(eq(artworks.id, token.artworkId));
+      if (decision === 'approved') await fingerprintApproved(ctx, token.artworkId, token.versionId);
       const doc = await this.docs.get(ctx, token.artworkId);
       await this.outbox.publish(ctx, {
         type: AW_DECISION, docType: AW, docId: token.artworkId,

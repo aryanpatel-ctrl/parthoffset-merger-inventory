@@ -60,7 +60,8 @@ const isApprovedArtworkStatus = (value) => {
   return status === "approved" || status === "complete" || status === "completed";
 };
 
-const pushDetailBatchRows = (detail, targetRows) => {
+// row: the Job Sheet the detail is on (its paper is the last fallback; it was used here without being passed)
+const pushDetailBatchRows = (detail, targetRows, row) => {
   const batches =
     Array.isArray(detail?.artWorkBatches) && detail.artWorkBatches.length > 0
       ? detail.artWorkBatches
@@ -281,7 +282,7 @@ const buildJobSheetExpandedRows = (row) => {
         : (populatedArt?.gsm || populatedArt?.salesOrderBookingId?.gsm || productGsm || "-"),
       populatedArt,
     };
-    pushDetailBatchRows(resolvedDetail, tableRows);
+    pushDetailBatchRows(resolvedDetail, tableRows, row);
   });
 
   if (tableRows.length === 0) {
@@ -320,7 +321,8 @@ const buildJobSheetExpandedRows = (row) => {
           pendingQtyManuallyClosed: Boolean(aw.pendingQtyManuallyClosed),
           productionQty: aw.productionQty,
         },
-        tableRows
+        tableRows,
+        row
       );
     });
   }

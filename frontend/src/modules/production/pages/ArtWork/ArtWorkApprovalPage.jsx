@@ -62,13 +62,26 @@ import { Helmet } from "react-helmet";
 import { PUBLIC_API_BASE_URL } from "../../../../config/constants";
 import { formatDateTimeForDisplay, formatDateForDisplay, formatSize } from "../../../../utils/dateHelpers";
 import Logo from "../../../../assets/defualtLogo.png";
-import html2canvas from 'html2canvas';
-import { jsPDF } from "jspdf";
-import * as pdfjsLib from 'pdfjs-dist';
-import { pdf as renderPdf } from '@react-pdf/renderer';
-import { ArtworkPDFTemplate } from '../../components/ArtworkPDF/ArtworkPDFTemplate';
+// The PDF worker from our own build, never another site (owner 2026-11-09)
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.js?url";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+/**
+ * The PDF and print libraries load only when they are used (owner 2026-11-09: the client's first open was 1.7 MB): the PDF
+ * reader when a design is a PDF, the print copy's makers when the client downloads it. Its character maps and fonts are
+ * ours too (public/pdfjs, copied from pdfjs-dist), fetched one file at a time only when a PDF needs one
+ */
+let pdfjsReady = null;
+const loadPdfjs = () => (pdfjsReady ??= import("pdfjs-dist").then((m) => {
+  const lib = m.getDocument ? m : m.default;
+  lib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  return lib;
+}));
+const PDF_CMAPS = "/pdfjs/cmaps/";
+const PDF_FONTS = "/pdfjs/standard_fonts/";
+const loadJsPdf = () => import("jspdf").then((m) => m.jsPDF);
+const loadHtml2canvas = () => import("html2canvas").then((m) => m.default);
+const loadPdfRenderer = () => Promise.all([import("@react-pdf/renderer"), import("../../components/ArtworkPDF/ArtworkPDFTemplate")])
+  .then(([renderer, template]) => ({ renderPdf: renderer.pdf, ArtworkPDFTemplate: template.ArtworkPDFTemplate }));
 const drawMultiLineTextOnCanvas = (ctx, text, x, y, fontSize, maxW, align, color, lineSpacing) => {
   if (!text) return;
   const lines = text.split('\n');
@@ -164,6 +177,7 @@ export default function ArtWorkApprovalPage() {
   const pageChangeTimeoutRef = useRef(null);
   const [notes, setNotes] = useState("");
   const [decision, setDecision] = useState(null);
+  const [showJobDetails, setShowJobDetails] = useState(false);
   const [submittingDecision, setSubmittingDecision] = useState(null);
   const [selectedAction, setSelectedAction] = useState(null);
   const [signature, setSignature] = useState('');
@@ -776,11 +790,11 @@ export default function ArtWorkApprovalPage() {
                     }
                     throw new Error('Not a PDF');
                   })
-                  .then(arrayBuffer => pdfjsLib.getDocument({
+                  .then(async (arrayBuffer) => (await loadPdfjs()).getDocument({
                     data: arrayBuffer,
-                    cMapUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/cmaps/`,
+                    cMapUrl: PDF_CMAPS,
                     cMapPacked: true,
-                    standardFontDataUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/standard_fonts/`,
+                    standardFontDataUrl: PDF_FONTS,
                     enableXfa: true
                   }).promise)
                   .then(pdf => { pdfCacheRef.current[pdfUrl] = pdf; return pdf; })
@@ -854,11 +868,11 @@ export default function ArtWorkApprovalPage() {
         const firstFour = new Uint8Array(arrayBuffer, 0, 4);
         const isPdfHeader = firstFour[0] === 0x25 && firstFour[1] === 0x50 && firstFour[2] === 0x44 && firstFour[3] === 0x46; // %PDF
         if (contentType.includes('application/pdf') || contentType.includes('octet-stream') || isPdfHeader) {
-          const loadingTask = pdfjsLib.getDocument({
+          const loadingTask = (await loadPdfjs()).getDocument({
             data: arrayBuffer,
-            cMapUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/cmaps/`,
+            cMapUrl: PDF_CMAPS,
             cMapPacked: true,
-            standardFontDataUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/standard_fonts/`,
+            standardFontDataUrl: PDF_FONTS,
             enableXfa: true
           });
           const pdf = await loadingTask.promise;
@@ -2163,11 +2177,11 @@ export default function ArtWorkApprovalPage() {
         try {
           const res = await fetch(currentPdfUrl);
           const buf = await res.arrayBuffer();
-          const task = pdfjsLib.getDocument({
+          const task = (await loadPdfjs()).getDocument({
             data: buf,
-            cMapUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/cmaps/`,
+            cMapUrl: PDF_CMAPS,
             cMapPacked: true,
-            standardFontDataUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/standard_fonts/`,
+            standardFontDataUrl: PDF_FONTS,
             enableXfa: true
           });
           activePdfDoc = await task.promise;
@@ -3113,6 +3127,9 @@ export default function ArtWorkApprovalPage() {
       const rawFoil = extractFB(fd?.foils);
       const foil = { f: capitalizeFoil(rawFoil.f), b: capitalizeFoil(rawFoil.b) };
       const spl = extractFB(fd?.splColours);
+      // Which sides the print shows (as the page's process panel works them out): used by the template below
+      const hasFrontData = (fd?.processColors?.length > 0) || (spl.f !== "None") || (coating.f !== "None") || (lam.f !== "None") || (foil.f !== "None") || (fd?.spotUvFront && fd.spotUvFront !== "NO");
+      const hasBackData = (fd?.insideColors?.length > 0) || (spl.b !== "None") || (coating.b !== "None") || (lam.b !== "None") || (foil.b !== "None") || (fd?.spotUvBack && fd.spotUvBack !== "NO");
       const processColors = fd?.processColors || [];
       const insideColors = fd?.insideColors || [];
       let base64Logo = Logo;
@@ -3198,6 +3215,7 @@ export default function ArtWorkApprovalPage() {
             timestamp: formatDateTimeForDisplay(viewingVerObj?.decisionAt || new Date())
           } : null
         };
+        const { renderPdf, ArtworkPDFTemplate } = await loadPdfRenderer();
         const doc = <ArtworkPDFTemplate data={pdfData} />;
         const blob = await renderPdf(doc).toBlob();
         if (format === 'pdf') {
@@ -3215,11 +3233,11 @@ export default function ArtWorkApprovalPage() {
         } else {
           // format === 'jpg'
           const arrayBuffer = await blob.arrayBuffer();
-          const loadingTask = pdfjsLib.getDocument({
+          const loadingTask = (await loadPdfjs()).getDocument({
             data: arrayBuffer,
-            cMapUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/cmaps/`,
+            cMapUrl: PDF_CMAPS,
             cMapPacked: true,
-            standardFontDataUrl: `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '3.11.174'}/standard_fonts/`,
+            standardFontDataUrl: PDF_FONTS,
             enableXfa: true
           });
           const pdfDoc = await loadingTask.promise;
@@ -3261,7 +3279,7 @@ export default function ArtWorkApprovalPage() {
       let pdf = null;
       let canvases = [];
       if (format === 'pdf') {
-        pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+        pdf = new (await loadJsPdf())({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       }
       for (let i of pagesToProcess) {
         const imgUrl = (viewingVerObj?.clientAnnotations && viewingVerObj.clientAnnotations.length > i && viewingVerObj.clientAnnotations[i])
@@ -3635,7 +3653,7 @@ export default function ArtWorkApprovalPage() {
             try {
               await new Promise(res => setTimeout(res, 500));
               const captureHeight = tempDiv.scrollHeight;
-              const canvas = await html2canvas(tempDiv, {
+              const canvas = await (await loadHtml2canvas())(tempDiv, {
                 scale: 6,
                 useCORS: true,
                 allowTaint: true,
@@ -3718,9 +3736,11 @@ export default function ArtWorkApprovalPage() {
       <Flex as="header" bg="white" borderBottom="1px solid" borderColor="gray.200" h={{ base: "auto", md: "45px" }} py={{ base: 1, md: 0 }} px={{ base: 2, md: 4 }} align="center" justify="space-between" shrink={0} zIndex={100} direction={{ base: "row", md: "row" }} flexWrap="wrap" gap={1}>
         <HStack spacing={{ base: 2, md: 6 }}>
           <Image src={Logo} h={{ base: "16px", md: "24px" }} alt="ParthOffset Logo" />
+          {/* The markup tools: only once the client asks for changes (or rejects), so the page opens on the design itself */}
           <HStack
-            visibility={isStaticView ? "hidden" : "visible"}
-            pointerEvents={isStaticView ? "none" : "auto"}
+            visibility={isStaticView || !["Need Correction", "Reject"].includes(selectedAction) ? "hidden" : "visible"}
+            pointerEvents={isStaticView || !["Need Correction", "Reject"].includes(selectedAction) ? "none" : "auto"}
+            data-testid="markup-tools"
             justify={{ base: "flex-start", md: "center" }}
             spacing={1}
             shrink={0}
@@ -4564,6 +4584,13 @@ export default function ArtWorkApprovalPage() {
             </Flex>
             {/* Major Divider Rule: 2px solid #202020 */}
             <Box h="2px" bg="#202020" w="100%" />
+            {/* The job's details: folded, so the client sees the design and the decision first (owner 2026-11-09) */}
+            <Button size="sm" variant="ghost" w="100%" justifyContent="space-between" borderRadius={0} fontSize="xs" fontWeight="700" color="#202020"
+              onClick={() => setShowJobDetails((v) => !v)} aria-expanded={showJobDetails} data-testid="job-details-toggle">
+              {showJobDetails ? "Hide job details ▴" : "Job details ▾"}
+            </Button>
+            {showJobDetails && (
+              <>
             {/* JOB INFO BLOCK & SPEC BLOCK */}
             <Box bg="#ffffff">
               {/* Product */}
@@ -4927,22 +4954,65 @@ export default function ArtWorkApprovalPage() {
                 </>
               );
             })()}
+              </>
+            )}
             {/* DECISION / NOTES FOOTER */}
             <Box bg="#ffffff" p={2.5}>
               {!isStaticView ? (
                 <Flex direction={{ base: "column", sm: "row", xl: "column" }}>
                   {/* Status Selection */}
                   <Box flex={1} pb={2} borderRight={{ sm: "1px solid", xl: "none" }} borderBottom={{ base: "1px solid", sm: "none", xl: "1px solid" }} borderColor="#e2e8f0" bg="white">
-                    <Text fontSize="11px" fontWeight="700" color="#202020" mb={2} textTransform="uppercase" textAlign="left">Client Authorization</Text>
+                    <Text fontSize="sm" fontWeight="700" color="#202020" mb={2} textAlign="left">Your decision</Text>
                     <VStack spacing={1.5} align="stretch">
                       <Box>
-                        <Box as="label" display="flex" alignItems="center" p={1.5} border="1px solid" borderColor={selectedAction === 'Need Correction' ? "orange.500" : "gray.200"} borderBottom={selectedAction === 'Need Correction' ? "none" : undefined} bg={selectedAction === 'Need Correction' ? "orange.50" : "transparent"} cursor="pointer" transition="all 0.2s" _hover={{ borderColor: "orange.300" }}>
+                        <Box as="label" display="flex" alignItems="center" p={3} borderRadius="md" border="1px solid" borderColor={selectedAction === 'Approve' ? "green.500" : "gray.200"} borderBottom={selectedAction === 'Approve' ? "none" : undefined} bg={selectedAction === 'Approve' ? "green.50" : "transparent"} cursor="pointer" transition="all 0.2s" _hover={{ borderColor: "green.300" }}>
+                          <input type="radio" name="approval" style={{ display: 'none' }} onChange={() => { setSelectedAction('Approve'); setNotes(''); setValidationErrors(prev => ({ ...prev, notes: "" })); }} />
+                          <Box w="12px" h="12px" borderRadius="full" border="2px solid" borderColor={selectedAction === 'Approve' ? "green.500" : "gray.300"} mr={2} display="flex" alignItems="center" justifyContent="center" flexShrink={0}>
+                            {selectedAction === 'Approve' && <Box w="6px" h="6px" bg="green.500" borderRadius="full" />}
+                          </Box>
+                          <Box>
+                            <Text fontSize="xs" fontWeight="bold" color={selectedAction === 'Approve' ? "green.700" : "gray.700"}>Approve the design</Text>
+                          </Box>
+                        </Box>
+                        {selectedAction === 'Approve' && (
+                          <Box p={2} pt={0} border="1px solid" borderColor={validationErrors.notes ? "red.500" : "green.500"} borderTop="none" bg="green.50" animation="fadeIn 0.3s ease-in-out">
+                            <Text as="label" display="block" fontSize="10px" fontWeight="bold" color={validationErrors.notes ? "red.800" : "green.800"} mb={1} textTransform="uppercase" textAlign="left">Comments (Optional)</Text>
+                            <Box position="relative">
+                              <Textarea
+                                value={notes}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setNotes(val);
+                                  setValidationErrors(prev => ({ ...prev, notes: validateNotes(val) }));
+                                }}
+                                placeholder="Enter approval comments (maximum 500 characters)"
+                                maxLength={500}
+                                w="100%"
+                                border="1px solid"
+                                borderColor={validationErrors.notes ? "red.300" : "green.300"}
+                                p={2}
+                                bg="white"
+                                fontSize="10px"
+                                _focus={{ borderColor: validationErrors.notes ? "red.500" : "green.500", outline: "none", boxShadow: validationErrors.notes ? "0 0 0 1px #e53e3e" : "0 0 0 1px #38a169" }}
+                                minH="60px"
+                                resize="vertical"
+                              />
+                              {validationErrors.notes && (
+                                <Text color="red.500" fontSize="10px" mt={1} textAlign="left">{validationErrors.notes}</Text>
+                              )}
+                            </Box>
+                          </Box>
+                        )}
+                      </Box>
+                      <Box>
+                        <Box as="label" display="flex" alignItems="center" p={3} borderRadius="md" border="1px solid" borderColor={selectedAction === 'Need Correction' ? "orange.500" : "gray.200"} borderBottom={selectedAction === 'Need Correction' ? "none" : undefined} bg={selectedAction === 'Need Correction' ? "orange.50" : "transparent"} cursor="pointer" transition="all 0.2s" _hover={{ borderColor: "orange.300" }}>
                           <input type="radio" name="approval" style={{ display: 'none' }} onChange={() => { setSelectedAction('Need Correction'); setNotes(''); setValidationErrors(prev => ({ ...prev, notes: "" })); }} />
                           <Box w="12px" h="12px" borderRadius="full" border="2px solid" borderColor={selectedAction === 'Need Correction' ? "orange.500" : "gray.300"} mr={2} display="flex" alignItems="center" justifyContent="center" flexShrink={0}>
                             {selectedAction === 'Need Correction' && <Box w="6px" h="6px" bg="orange.500" borderRadius="full" />}
                           </Box>
                           <Box>
-                            <Text fontSize="xs" fontWeight="bold" color={selectedAction === 'Need Correction' ? "orange.700" : "gray.700"}>Need Correction</Text>
+                            <Text fontSize="xs" fontWeight="bold" color={selectedAction === 'Need Correction' ? "orange.700" : "gray.700"}>Ask for changes</Text>
+                            {selectedAction === 'Need Correction' && <Text fontSize="xs" color="orange.700">Mark the design with the pen and shapes at the top, and say what to change below.</Text>}
                           </Box>
                         </Box>
                         {selectedAction === 'Need Correction' && (
@@ -4976,13 +5046,13 @@ export default function ArtWorkApprovalPage() {
                         )}
                       </Box>
                       <Box>
-                        <Box as="label" display="flex" alignItems="center" p={1.5} border="1px solid" borderColor={selectedAction === 'Reject' ? "red.500" : "gray.200"} borderBottom={selectedAction === 'Reject' ? "none" : undefined} bg={selectedAction === 'Reject' ? "red.50" : "transparent"} cursor="pointer" transition="all 0.2s" _hover={{ borderColor: "red.300" }}>
+                        <Box as="label" display="flex" alignItems="center" p={3} borderRadius="md" border="1px solid" borderColor={selectedAction === 'Reject' ? "red.500" : "gray.200"} borderBottom={selectedAction === 'Reject' ? "none" : undefined} bg={selectedAction === 'Reject' ? "red.50" : "transparent"} cursor="pointer" transition="all 0.2s" _hover={{ borderColor: "red.300" }}>
                           <input type="radio" name="approval" style={{ display: 'none' }} onChange={() => { setSelectedAction('Reject'); setNotes(''); setValidationErrors(prev => ({ ...prev, notes: "" })); }} />
                           <Box w="12px" h="12px" borderRadius="full" border="2px solid" borderColor={selectedAction === 'Reject' ? "red.500" : "gray.300"} mr={2} display="flex" alignItems="center" justifyContent="center" flexShrink={0}>
                             {selectedAction === 'Reject' && <Box w="6px" h="6px" bg="red.500" borderRadius="full" />}
                           </Box>
                           <Box>
-                            <Text fontSize="xs" fontWeight="bold" color={selectedAction === 'Reject' ? "red.700" : "gray.700"}>Reject</Text>
+                            <Text fontSize="xs" fontWeight="bold" color={selectedAction === 'Reject' ? "red.700" : "gray.700"}>Reject the design</Text>
                           </Box>
                         </Box>
                         {selectedAction === 'Reject' && (
@@ -5005,46 +5075,6 @@ export default function ArtWorkApprovalPage() {
                                 bg="white"
                                 fontSize="10px"
                                 _focus={{ borderColor: "red.500", outline: "none", boxShadow: "0 0 0 1px #e53e3e" }}
-                                minH="60px"
-                                resize="vertical"
-                              />
-                              {validationErrors.notes && (
-                                <Text color="red.500" fontSize="10px" mt={1} textAlign="left">{validationErrors.notes}</Text>
-                              )}
-                            </Box>
-                          </Box>
-                        )}
-                      </Box>
-                      <Box>
-                        <Box as="label" display="flex" alignItems="center" p={1.5} border="1px solid" borderColor={selectedAction === 'Approve' ? "green.500" : "gray.200"} borderBottom={selectedAction === 'Approve' ? "none" : undefined} bg={selectedAction === 'Approve' ? "green.50" : "transparent"} cursor="pointer" transition="all 0.2s" _hover={{ borderColor: "green.300" }}>
-                          <input type="radio" name="approval" style={{ display: 'none' }} onChange={() => { setSelectedAction('Approve'); setNotes(''); setValidationErrors(prev => ({ ...prev, notes: "" })); }} />
-                          <Box w="12px" h="12px" borderRadius="full" border="2px solid" borderColor={selectedAction === 'Approve' ? "green.500" : "gray.300"} mr={2} display="flex" alignItems="center" justifyContent="center" flexShrink={0}>
-                            {selectedAction === 'Approve' && <Box w="6px" h="6px" bg="green.500" borderRadius="full" />}
-                          </Box>
-                          <Box>
-                            <Text fontSize="xs" fontWeight="bold" color={selectedAction === 'Approve' ? "green.700" : "gray.700"}>Approved</Text>
-                          </Box>
-                        </Box>
-                        {selectedAction === 'Approve' && (
-                          <Box p={2} pt={0} border="1px solid" borderColor={validationErrors.notes ? "red.500" : "green.500"} borderTop="none" bg="green.50" animation="fadeIn 0.3s ease-in-out">
-                            <Text as="label" display="block" fontSize="10px" fontWeight="bold" color={validationErrors.notes ? "red.800" : "green.800"} mb={1} textTransform="uppercase" textAlign="left">Comments (Optional)</Text>
-                            <Box position="relative">
-                              <Textarea
-                                value={notes}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setNotes(val);
-                                  setValidationErrors(prev => ({ ...prev, notes: validateNotes(val) }));
-                                }}
-                                placeholder="Enter approval comments (maximum 500 characters)"
-                                maxLength={500}
-                                w="100%"
-                                border="1px solid"
-                                borderColor={validationErrors.notes ? "red.300" : "green.300"}
-                                p={2}
-                                bg="white"
-                                fontSize="10px"
-                                _focus={{ borderColor: validationErrors.notes ? "red.500" : "green.500", outline: "none", boxShadow: validationErrors.notes ? "0 0 0 1px #e53e3e" : "0 0 0 1px #38a169" }}
                                 minH="60px"
                                 resize="vertical"
                               />
@@ -5101,13 +5131,16 @@ export default function ArtWorkApprovalPage() {
                       fontWeight="black"
                       textTransform="uppercase"
                       letterSpacing="widest"
-                      bg={(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes) ? "gray.200" : "#202020"}
-                      color={(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes) ? "gray.400" : "white"}
-                      _hover={(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes) ? {} : { bg: "black" }}
+                      bg={(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes) ? "gray.200" : selectedAction === "Approve" ? "green.600" : selectedAction === "Reject" ? "red.600" : "orange.500"}
+                      color={(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes) ? "gray.500" : "white"}
+                      _hover={(!selectedAction || !signature || !!validationErrors.signature || !!validationErrors.notes) ? {} : { filter: "brightness(0.92)" }}
                       shadow="sm"
+                      textTransform="none"
+                      letterSpacing="normal"
+                      fontSize="sm"
                       onClick={() => handleSubmit(selectedAction)}
                     >
-                      Submit Approval
+                      {selectedAction === "Approve" ? "Approve the design" : selectedAction === "Reject" ? "Reject the design" : selectedAction === "Need Correction" ? "Send my changes" : "Choose your decision"}
                     </Button>
                   <VStack spacing={2} mt={3}>
                     <HStack w="100%" spacing={2}>

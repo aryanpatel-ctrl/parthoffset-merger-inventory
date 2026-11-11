@@ -27,6 +27,7 @@ export const OPERATION_KINDS = {
   sheeting: { label: 'Sheeting', stage: 'cut', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, tools: [], askedWhen: 'the paper cut is 2 or more (paper sheets cut into printing sheets)' },
   printing: { label: 'Printing', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, tools: ['printing_plate'], askedWhen: 'a side is printed (its colours)' },
   coating: { label: 'Coating', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, tools: ['coating_plate'], askedWhen: 'a side has a coating' },
+  gang_separation: { label: 'Gang separation', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: false, tools: [], askedWhen: 'a ganged sheet is separated into its products (nothing asks it yet: its streams come with the Job Sheet rows)' },
   lamination: { label: 'Lamination', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, tools: [], askedWhen: 'a side has a lamination' },
   foil: { label: 'Foil stamping', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, tools: ['foils'], askedWhen: 'a side has foils' },
   spot_uv: { label: 'Spot UV', stage: 'sheet', unitIn: 'Sheets', unitOut: 'Sheets', perSide: true, tools: [], askedWhen: 'a side has spot UV' },
@@ -117,6 +118,11 @@ export const routingStepsOf = (value: unknown): (Omit<RoutingStep, 'workCentreId
       throw new DomainError(`${OPERATION_KINDS[s.operation].label} can't come after ${OPERATION_KINDS[before.operation].label}: sheeting first, then the sheet's operations, the one that makes pieces, the pieces' operations, packing last`, 422);
     }
   });
+  // A ganged sheet is parted once, after its shared printing; only such a sheet needs it, so no routing makes it required
+  const parted = steps.filter((s) => s.operation === 'gang_separation');
+  if (parted.length > 1) throw new DomainError(`${OPERATION_KINDS.gang_separation.label} runs once on a job: it is in the routing twice`, 422);
+  if (parted[0]?.required) throw new DomainError(`${OPERATION_KINDS.gang_separation.label} runs only on a ganged sheet that is separated: it can't be required on every job`, 422);
+  if (parted[0] && steps.some((s) => s.operation === 'printing' && s.seq > parted[0].seq)) throw new DomainError(`${OPERATION_KINDS.gang_separation.label} comes after printing: the shared sheet is printed first`, 422);
   const strip = steps.findIndex((s) => s.operation === 'stripping');
   if (strip >= 0 && !steps.slice(0, strip).some((s) => s.operation === 'die_cut' || s.operation === 'die_cut_emboss')) {
     throw new DomainError('Stripping comes after a die-cut: add the die-cut before it', 422);

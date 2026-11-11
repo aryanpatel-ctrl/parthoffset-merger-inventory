@@ -14,10 +14,11 @@ import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { DomainError } from '../src/core/domain-error';
+import { SettingsService } from '../src/core/settings/settings.service';
 import { OrgService } from '../src/core/org/org.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
-import { ArtworkInput, ArtworkService, SendInput, SentLink } from '../src/modules/artwork/artwork.service';
+import { ARTWORK_PREPRESS_REQUIRED, ArtworkInput, ArtworkService, SendInput, SentLink } from '../src/modules/artwork/artwork.service';
 import { hashOf, newSecret } from '../src/modules/artwork/domain/tokens';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
@@ -28,6 +29,9 @@ import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
 import { startApp } from './helpers';
+import { FilesService } from '../src/integration/files/files.service';
+import { fingerprintProblems } from '../src/modules/artwork/artwork-fingerprint.service';
+import { AuthService } from '../src/modules/auth/auth.service';
 
 let app: INestApplication;
 let http: Awaited<ReturnType<typeof startApp>>['http'];
@@ -134,7 +138,7 @@ describe('made from the SOB', () => {
     expect(await count(`select count(*)::int as n from outbox_events where type = 'AW.create'`)).toBe(1);
     expect(await refusal(inT((ctx) => aws().create(ctx, sob.id)))).toBe('SOB-1 already has A-1');
     // Nothing it was made from goes back while it is open
-    expect(await refusal(inT((ctx) => app.get(SobService).cancel(ctx, sob.id, 'client cancelled')))).toBe("Can't cancel SOB-1: A-1 (pending) is still open. Deal with it first.");
+    // (An SOB cancelled takes its open ArtWork with it: the order flow's tests.) The order alone, outside the flow, still refuses
     expect(await refusal(inT((ctx) => app.get(OrdersService).cancel(ctx, order.id, 'client cancelled')))).toBe("Can't cancel OR-1: SOB-1 (complete), A-1 (pending) are still open. Deal with them first.");
 
     expect(await refusal(inT((ctx) => aws().cancel(ctx, aw.id, ' ')))).toBe('A reason is required to cancel A-1');
@@ -330,6 +334,31 @@ describe('our own steps', () => {
     expect(fixed.versions.map((v) => [v.entryNo, v.versionNumber, v.kind, v.decision?.decision])).toEqual([[1, 1, 'sent', 'correction_required'], [2, 2, 'internal', 'approved']]);
   });
 
+  test('the approved design is fingerprinted (owner 2026-11-09, the ERP check): its file kept as approved, not removed, a change caught; a revert clears it', async () => {
+    const { aw } = await toArtwork();
+    await update(aw.id, { nvz: ['Other'], otherNvz: 'Top flap' });
+    // A stored file, as an upload leaves it (this test server keeps no files on disk)
+    const sha = 'a'.repeat(64);
+    const [file] = (await owner.query(`insert into stored_files (tenant_id, company_id, owner_type, owner_id, file_name, mime_type, size_bytes, sha256, storage, storage_key, uploaded_by)
+      values ($1, $2, 'document', $3, 'final.pdf', 'application/pdf', 10, $4, 'disk', 'k/final.pdf', $5) returning id, sha256`, [t.tenantId, t.companyId, aw.id, sha, t.users.designer.id])).rows;
+    await inT((ctx) => aws().approveInternal(ctx, aw.id, { imageUrl: `files/${file.id}`, driveLinks: [DRIVE] }));
+    const [row] = (await owner.query('select approved_version_id, approved_files, approved_links from artworks where id = $1', [aw.id])).rows;
+    expect(row.approved_version_id).not.toBeNull();
+    expect(row.approved_files).toEqual([{ ref: `files/${file.id}`, sha256: file.sha256 }]);
+    expect(row.approved_links).toEqual([DRIVE]);
+    expect(await inT((ctx) => fingerprintProblems(ctx, aw.id))).toEqual([]);
+    // It stays while the approval stands
+    const designer = await app.get(AuthService).principal(t.users.designer.token);
+    expect(await refusal(inT((ctx) => app.get(FilesService).remove(ctx, designer, file.id)))).toBe("This file is part of A-1's approved design: it stays while the approval stands");
+    // A file that is not the one approved is caught before production
+    await owner.query('update stored_files set sha256 = $2 where id = $1', [file.id, 'f'.repeat(64)]);
+    expect(await inT((ctx) => fingerprintProblems(ctx, aw.id))).toEqual([`the approved file files/${file.id} is not the one approved`]);
+    // Taken back: no fingerprint, nothing to check
+    await inT((ctx) => aws().revert(ctx, aw.id, 'the client wants one more look'));
+    expect((await owner.query('select approved_version_id, approved_files from artworks where id = $1', [aw.id])).rows[0]).toEqual({ approved_version_id: null, approved_files: [] });
+    expect(await inT((ctx) => fingerprintProblems(ctx, aw.id))).toEqual([]);
+  });
+
   test('withdraw (back to pending, the links stop), sent again under the same version, revert an approval, cancel only once nothing made from it is open', async () => {
     const { aw } = await ready();
     const first = await send(aw.id);
@@ -392,7 +421,7 @@ describe('over HTTP', () => {
     expect([log.changes.map((c: { field: string }) => c.field).sort(), log.reason]).toEqual([['clientArtworkNumber', 'correctionRevisions', 'nvz', 'otherNvz'], 'from the client\'s brief']);
 
     const sent = await http().post(`${url}/send-link`).set(as('designer')).send({ driveLinks: [DRIVE] });
-    expect([sent.status, sent.body.message, sent.body.data.links.map((l: SentLink) => l.kind)]).toEqual([201, 'Sent to the client', ['client']]);
+    expect([sent.status, sent.body.message, sent.body.data.links.map((l: SentLink) => l.kind)]).toEqual([201, 'Link made, but no email was sent: Email is turned off on this server (MAIL_TRANSPORT=disabled). Give the client the link another way', ['client']]);
     const token = tokenOf(sent.body.data.links, 'client');
     await decide(token, await open(token), { decision: 'Approve' });
     expect((await http().post(`${url}/revert`).set(as('designer')).send({ reason: 'x' })).body.message).toBe('You do not have the right to do this (artWork_revert)');
@@ -411,5 +440,46 @@ describe('over HTTP', () => {
     expect((await http().get(`/admin/art-work/by-sob/${sob.id}`).set(as('reader'))).body.data.id).toBe(aw.id);
     const after = await owner.query(`select (select count(*) from change_log)::int as logs, (select count(*) from outbox_events)::int as events, (select updated_at from artworks where id = $1) as at`, [aw.id]);
     expect(after.rows[0]).toEqual(before.rows[0]);
+  });
+});
+
+describe('prepress checks and revisions (final flow, step 4)', () => {
+  const prepared = async () => { const { aw } = await toArtwork({ artworkNumber: `PRE-${Date.now() % 100000}${Math.floor(Math.random() * 1000)}` }); await update(aw.id, { nvz: ['Batch No'] }); return aw; };
+  const ALL = { dieline: true, dimensions: true, bleed: true, colours: true, resolution: true, fonts_barcode: true, overprint: true };
+
+  test('a check is kept with who and when, can be taken back, and an unknown one is refused', async () => {
+    const aw = await prepared();
+    const after = await inT((ctx) => aws().setChecks(ctx, aw.id, { checks: { dieline: true, bleed: true } }));
+    expect(after.checks.filter((c) => c.done).map((c) => c.label)).toEqual(['Dieline', 'Bleed and safety']);
+    expect(after.checks[0].at).toBeTruthy();
+    expect((await inT((ctx) => aws().setChecks(ctx, aw.id, { checks: { bleed: false } }))).checks.filter((c) => c.done)).toHaveLength(1);
+    expect(await refusal(inT((ctx) => aws().setChecks(ctx, aw.id, { checks: { spelling: true } })))).toMatch(/Not a prepress check/);
+  });
+
+  test('off by default a design goes out as before; on, it needs every check, and says which are missing', async () => {
+    const aw = await prepared();
+    await inT((ctx) => app.get(SettingsService).set(ctx, ARTWORK_PREPRESS_REQUIRED, true, {}));
+    expect(await refusal(send(aw.id))).toMatch(/needs its prepress checks first: Dieline, Dimensions/);
+    expect(await refusal(inT((ctx) => aws().approveInternal(ctx, aw.id, { imageUrl: 'https://example.org/x.png' })))).toMatch(/needs its prepress checks first/);
+    await inT((ctx) => aws().setChecks(ctx, aw.id, { checks: ALL }));
+    expect((await send(aw.id)).artwork.status).toBe('approval_pending');
+    await inT((ctx) => app.get(SettingsService).set(ctx, ARTWORK_PREPRESS_REQUIRED, false, {}));
+  });
+
+  test('the checks go with the version sent and start fresh for the next; R01 stays as history and the approved revision is the latest', async () => {
+    const aw = await prepared();
+    await inT((ctx) => aws().setChecks(ctx, aw.id, { checks: ALL }));
+    const first = await send(aw.id);
+    await expect(inT((ctx) => aws().setChecks(ctx, aw.id, { checks: { dieline: false } }))).rejects.toThrow(/being prepared/);
+    let p = await inT((ctx) => aws().prepress(ctx, aw.id));
+    expect([p.revision, p.approvedRevision, p.checks.filter((c) => c.done).length]).toEqual(['R01', null, 0]);
+    expect(p.revisions[0]).toMatchObject({ revision: 'R01' });
+    expect(p.revisions[0].checks).toHaveLength(7);
+    const v1 = tokenOf(first.links, 'client');
+    await decide(v1, await open(v1), { decision: 'Need Correction', notes: 'Logo bigger' });
+    await inT((ctx) => aws().approveInternal(ctx, aw.id, { imageUrl: 'https://example.org/x.png' }));
+    p = await inT((ctx) => aws().prepress(ctx, aw.id));
+    expect(p.approvedRevision).toBe('R02');
+    expect(p.revisions.map((r) => r.revision)).toEqual(['R01', 'R02']);
   });
 });

@@ -7,7 +7,8 @@ import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx, DbService } from '../../db/db.service';
-import { companies, storedFiles, users } from '../../db/schema';
+import { companies, documents, storedFiles, users } from '../../db/schema';
+import { inApprovedDesign } from '../../modules/artwork/artwork-fingerprint.service';
 import { assertRead, assertWrite, documentOf, FILE_DOC_TYPES } from '../document-rights';
 import { FILE_STORE, FileStore } from './file-store';
 
@@ -15,7 +16,7 @@ import { FILE_STORE, FileStore } from './file-store';
 export const MAX_FILES = 20;
 /** What may be attached, and its type (from the extension, never the browser's word): the current app's list */
 export const FILE_TYPES: Record<string, string> = {
-  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jfif': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
   '.tif': 'image/tiff', '.tiff': 'image/tiff', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.csv': 'text/csv', '.txt': 'text/plain',
   '.cdr': 'application/vnd.corel-draw', '.ai': 'application/postscript', '.eps': 'application/postscript', '.psd': 'image/vnd.adobe.photoshop', '.zip': 'application/zip',
@@ -64,7 +65,7 @@ export class FilesService {
     if (!allowed.includes(ext)) {
       throw new DomainError(allowed === LOGO_TYPES
         ? `"${fileName}" can't be the logo: use a PNG or JPEG image`
-        : `"${fileName}" cannot be attached: use PDF, an image, Word / Excel, CSV, text, CorelDRAW / Illustrator / Photoshop / EPS, or ZIP`, 422);
+        : `"${fileName}" cannot be attached: use PDF, a JPG / PNG / WEBP / GIF / TIFF image (not SVG or HEIC: save it as PNG or JPG), Word / Excel, CSV, text, CorelDRAW / Illustrator / Photoshop / EPS, or ZIP`, 422);
     }
     if (file.buffer.length > this.env.FILE_MAX_MB * 1024 * 1024) throw new DomainError(`"${fileName}" is larger than ${this.env.FILE_MAX_MB} MB`, 422);
     return { fileName, ext, content: file.buffer };
@@ -188,6 +189,12 @@ export class FilesService {
   async remove(ctx: Ctx, who: Principal, fileId: string): Promise<{ removed: ReturnType<typeof view>; storageKey: string }> {
     const [f] = await ctx.tx.select().from(storedFiles).where(and(eq(storedFiles.id, fileId), isNull(storedFiles.deletedAt))).limit(1);
     if (!f) throw new DomainError('File not found', 404);
+    // Part of an approved design: it stays while the approval stands (revert the ArtWork first)
+    const design = await inApprovedDesign(ctx, fileId);
+    if (design) {
+      const [d] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, design)).limit(1);
+      throw new DomainError(`This file is part of ${d?.number ?? 'an ArtWork'}'s approved design: it stays while the approval stands`, 409);
+    }
     if (f.ownerType === 'document') {
       const doc = await documentOf(ctx, f.ownerId);
       assertWrite(who, doc);

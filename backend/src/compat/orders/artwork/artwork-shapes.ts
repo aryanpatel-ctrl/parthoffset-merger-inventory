@@ -1,6 +1,7 @@
 import type { ArtworkService } from '../../../modules/artwork/artwork.service';
 import { recordStatus } from '../orders-shared';
 import type { oldSob } from '../sales/sales-shapes';
+import { versionOf } from '../../compat-version';
 
 /**
  * ArtWork in the current app's shapes (main:backend/modules/production/models/artWork.model.js): pure, no database. The
@@ -103,6 +104,8 @@ export const oldArtwork = (a: PlatformArtwork, sob: SobDoc | null) => {
     createdBy: a.createdBy,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
+    // Its version (the current app's __v), sent back by the form on save
+    __v: versionOf(a.updatedAt as Date | string | null),
   };
 };
 

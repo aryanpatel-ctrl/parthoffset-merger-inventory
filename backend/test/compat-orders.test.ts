@@ -179,12 +179,15 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     }), 201);
     expect(sheet).toMatchObject({ jobSheetStatus: 'pending', jobSheetQuantity: '1667', totalSheet: 1750, quality: 'Art Card', mill: 'ITC', jobPaperSize: '23x36' });
     expect(sheet.artWorkDetails[0]).toMatchObject({ sobNo: 'SOB-1', ups: 6, productionQty: 10000 });
-    await ok(api().patch(`/job-sheet-preparation/${sheet._id}`, { jobSheetStatus: 'complete' }));
+    await ok(api().patch(`/job-sheet-preparation/${sheet._id}`, { jobSheetStatus: 'complete', withoutPdfReason: 'No PDF in this test' }));
     const made = await ok(api().post(`/job-sheet-preparation/create-job-card/${sheet._id}`, {}));
     expect(made.jobCard._id).toMatch(HEX24);
     expect(made.jobSheetId).toBe(sheet._id);
     const card = await ok(api().get(`/job-card-generate/${made.jobCard._id}`));
     expect(card).toMatchObject({ jobCardStatus: 'open', totalSheet: 1750, jobCardNo: { _id: sheet._id } });
+    // The form's Sheet Size: the Job Sheet's paper size, sent with the card (empty on the form before 2026-11-11)
+    expect(card.sheetSize).toMatch(/^\d+(\.\d+)?x\d+(\.\d+)?$/);
+    expect(card.jobCardNo.jobPaperSize).toBe(card.sheetSize);
     expect(card.artWorkDetails.find((a: { sobNo: string }) => a.sobNo === 'SOB-1')).toMatchObject({ orderQuantity: 10000, ups: 6 });
     ids.sheet = sheet._id;
     ids.card = made.jobCard._id;
@@ -208,6 +211,66 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get('/order-received?status=deleted'))).data).toEqual([]);
   });
 
+  test('the Orders list\'s slim rows and counts (owner 2026-11-09): key columns, due date, status tab, search; counts per status', async () => {
+    const pending = await ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo: 'MPPL/PO/ROWS', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 700, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad',
+      isBatchRequired: 'false', artWorkNumber: 'AW-ROWS', etc: 10,
+    }), 201);
+    const rows = await ok(api().get('/order-received/rows?status=pending&q=ROWS'));
+    expect(rows.data).toEqual([expect.objectContaining({ _id: pending._id, number: pending.orderNo, poNo: 'MPPL/PO/ROWS', quantity: 700, status: 'pending', artworkKind: 'new', etcDays: 10 })]);
+    const r = rows.data[0];
+    expect(r.dueDate).toBe(new Date(Date.parse(`${r.orderDate}T00:00:00Z`) + 10 * 864e5).toISOString().slice(0, 10));
+    // Not in another tab; every status counted
+    expect((await ok(api().get('/order-received/rows?status=complete&q=ROWS'))).data).toEqual([]);
+    const counts = await ok(api().get('/order-received/counts'));
+    expect(counts.byStatus).toMatchObject({ pending: 1, complete: 1 });
+    expect(counts.total).toBe(Object.values(counts.byStatus as Record<string, number>).reduce((t, n) => t + n, 0));
+  });
+
+  test('one list look (owner 2026-11-09): each list sorts by its columns in the database, filters by category and paper type, its counts follow', async () => {
+    const make = (poNo: string, totalQuantity: number) => ok(api().post('/order-received', {
+      date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
+      poNo, poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false', artWorkNumber: `AW-${poNo}`,
+    }), 201);
+    await make('MPPL/PO/SORT-A', 900);
+    await make('MPPL/PO/SORT-B', 300);
+    const quantities = async (sort: string) => (await ok(api().get(`/order-received/rows?q=SORT-&sort=${sort}`))).data.map((r: { quantity: number }) => r.quantity);
+    expect(await quantities('quantity')).toEqual([300, 900]);
+    expect(await quantities('-quantity')).toEqual([900, 300]);
+    // A column the list does not sort by is its usual order, never an error
+    expect(await quantities('nonsense')).toHaveLength(2);
+    // By category and paper type, the counts with them; one that is not found is refused
+    const box = (await ok(api().get(`/order-received/rows?q=SORT-&categoryId=${ids.box}&paperTypeId=${ids.artCard}`))).data;
+    expect(box).toHaveLength(2);
+    expect((await ok(api().get(`/order-received/counts?q=SORT-&categoryId=${ids.box}`))).byStatus).toMatchObject({ pending: 2 });
+    await api().get('/order-received/rows?categoryId=ffffffffffffffffffffffff').expect(404);
+    // Every list of the flow takes a sort
+    for (const path of ['/sales-order-booking/rows?sort=-number', '/art-work/rows?sort=client', `/art-work/rows?categoryId=${ids.box}`, '/job-sheet-preparation/rows?sort=sheets', '/gang-jobs?sort=-number', '/customer-pos?sort=client']) {
+      await api().get(path).expect(200);
+    }
+  });
+
+  test('a save made on an older copy is refused (owner 2026-11-09, the ERP check): Order, SOB, Job Sheet and Job Card carry their version; none sent is not checked', async () => {
+    for (const [path, edit] of [
+      [`/order-received/${ids.order}`, { remark: 'checked' }],
+      [`/sales-order-booking/${ids.sob}`, { comment: 'checked', reason: 'checking the version' }],
+      [`/job-sheet-preparation/${ids.sheet}`, { extraNotes: 'checked' }],
+      [`/job-card-generate/${ids.card}`, { extraNotes: 'checked' }],
+    ] as const) {
+      const read = await ok(api().get(path));
+      expect(typeof read.__v).toBe('number');
+      const stale = await api().patch(path).send({ ...edit, __v: read.__v - 1 });
+      const staleAgain = stale.status === 404 ? await api().put(path).send({ ...edit, __v: read.__v - 1 }) : stale;
+      expect([staleAgain.status, staleAgain.body.errorCode]).toEqual([409, 'ERR_3004']);
+    }
+    // The current version passes and the answer gives the next one; with no version the save is not checked
+    const read = await ok(api().get(`/job-card-generate/${ids.card}`));
+    const saved = await ok(api().put(`/job-card-generate/${ids.card}`).send({ extraNotes: 'first', __v: read.__v }));
+    expect(saved.__v).toBeGreaterThanOrEqual(read.__v);
+    expect((await api().put(`/job-card-generate/${ids.card}`).send({ extraNotes: 'second' })).status).toBe(200);
+  });
+
   test('the Job Sheet form\'s artwork picker: what is still to plan of each ArtWork, by category and search, the chosen ones first', async () => {
     // OR-1 grew to 16,000 after 10,000 were planned on its sheet: 6,000 still to plan
     const page = await ok(api().get(`/art-work/batches-for-job-sheet?categoryIds=${ids.box}&page=1&limit=10`));
@@ -217,6 +280,15 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     const other = await ok(api().post('/category', { name: 'Label', allowedPaperTypes: [ids.artCard] }), 201);
     expect((await ok(api().get(`/art-work/batches-for-job-sheet?categoryIds=${other._id}`))).data).toEqual([]);
     expect((await ok(api().get('/art-work/batches-for-job-sheet?search=NOTHING-LIKE-IT'))).data).toEqual([]);
+    // By paper type; another type hides it, and an order with none is never hidden: it would have no way onto a sheet
+    const label = `/art-work/batches-for-job-sheet?categoryIds=${ids.box}&paperTypeIds=`;
+    expect((await ok(api().get(`${label}${ids.artCard}`))).data).toHaveLength(1);
+    const otherType = await ok(api().post('/paper-type', { name: 'Maplitho Test' }), 201);
+    expect((await ok(api().get(`${label}${otherType._id}`))).data).toEqual([]);
+    const { rows } = await owner.query('select paper_type_id from orders_received where paper_type_id is not null limit 1');
+    await owner.query('update orders_received set paper_type_id = null');
+    expect((await ok(api().get(`${label}${otherType._id}`))).data).toHaveLength(1);
+    await owner.query('update orders_received set paper_type_id = $1', [rows[0].paper_type_id]);
   });
 
   test('an order made with no artwork number: the SOB that asks for it gives it to the order; a number the order has stays the order\'s', async () => {
@@ -280,13 +352,26 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(cancelled.status).toBe(3);
     expect(await ok(api().put(`/printing-plate/${step._id}`, { status: 1, isRevoked: true }))).toMatchObject({ status: 1 });
   });
+  test('the ArtWork list\'s slim rows and counts (owner 2026-11-09): several statuses for one tab, since when it is with the client', async () => {
+    const { artWork } = await orderToArtwork('AWROWS', 1200);
+    const rows = await ok(api().get('/art-work/rows?status=pending&q=AWROWS'));
+    expect(rows.data).toEqual([expect.objectContaining({ _id: artWork._id, number: artWork.artWorkNo, status: 'pending', quantity: 1200, artworkKind: 'new', sentAt: null })]);
+    // "Changes asked" asks two statuses at once
+    expect((await ok(api().get('/art-work/rows?status=correction_required,rejected&q=AWROWS'))).data).toEqual([]);
+    const counts = await ok(api().get('/art-work/counts?q=AWROWS'));
+    expect(counts.byStatus).toMatchObject({ pending: 1, approval_pending: 0, correction_required: 0, rejected: 0 });
+  });
+
 });
 
 describe('the client\'s public approval page', () => {
   test('the link the platform sends opens the screens\' page; the client approves there once, on the device that opened it', async () => {
     const { artWork } = await orderToArtwork('T2', 5000);
     await ok(api().put(`/art-work/${artWork._id}`, { nvz: ['No'] }));
-    const sent = await ok(api().post(`/art-work/${artWork._id}/send-link`, { googleDriveLinks: ['https://drive.google.com/file/d/abc123/view'], email: 'patelaryan2707+artwork@gmail.com' }));
+    const reply = await api().post(`/art-work/${artWork._id}/send-link`, { googleDriveLinks: ['https://drive.google.com/file/d/abc123/view'], email: 'patelaryan2707+artwork@gmail.com' });
+    // Email is off on this server: the reply says no email went, never "sent"
+    expect(reply.body.message).toBe('Link made, but no email was sent: Email is turned off on this server (MAIL_TRANSPORT=disabled). Give the client the link another way');
+    const sent = reply.body.data;
     expect(sent.artWork.artWorkStatus).toBe('approval_pending');
     const link = sent.links.find((l: { kind: string }) => l.kind === 'client') ?? sent.links[0];
     // The screens' route with the ArtWork's 24-hex id; the company and the secret in the query

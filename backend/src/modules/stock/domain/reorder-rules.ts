@@ -13,6 +13,10 @@ import { roundTo } from '../../../common/numbers';
  *    level when even that leaves the item at or below it, rounded up to the unit
  */
 const EPS = 1e-9;
+export const STOCK_READ = 'stock_read';
+export const STOCK_UPDATE = 'stock_update';
+/** A planning policy's and reorder level's records in the change log */
+export const REORDER_RULE = 'ITEM_REORDER';
 export const MAX_REORDER_QUANTITY = 10_000_000;
 export const DEFAULT_LEAD_TIME_DAYS = 7;
 
@@ -100,6 +104,19 @@ export const suggestedQty = (rule: { reorderLevel: number; reorderQty: number },
   if (projected + qty <= rule.reorderLevel + EPS) qty += rule.reorderLevel - projected;
   const f = 10 ** decimals;
   return Math.ceil(roundTo(qty * f, 6) - EPS) / f;
+};
+
+/**
+ * One buy of an item at or below its reorder point, before the MOQ and packs: the policy's lot sizing, or as it always
+ * was with none set. Min-Max fills to the Max. Lot for lot buys the gap; standing exactly on the level there is no gap, so
+ * it buys the reorder quantity as before
+ */
+export const lotQty = (rule: { reorderLevel: number; reorderQty: number }, projected: number, decimals: number, lot?: { lotSizing: string | null; maxStock: number | null }): number => {
+  const f = 10 ** decimals;
+  const up = (q: number) => Math.ceil(roundTo(q * f, 6) - EPS) / f;
+  if (lot?.lotSizing === 'min_max' && lot.maxStock !== null && lot.maxStock > projected) return up(lot.maxStock - projected);
+  if (lot?.lotSizing === 'lot_for_lot' && rule.reorderLevel > projected) return up(rule.reorderLevel - projected);
+  return suggestedQty(rule, projected, decimals);
 };
 
 /** The low-stock list's order: furthest below the level first (relative to the level), then by name */

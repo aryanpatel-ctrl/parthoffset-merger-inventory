@@ -1,9 +1,10 @@
+import { LIVE_REORDER_RULE } from '../../../modules/stock/planning-policy.service';
 import { and, arrayContains, asc, between, eq, inArray, ne, SQL, sql } from 'drizzle-orm';
 import { likeText } from '../../../common/like';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { Ctx, Tx } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
-import { itemReorderRules, items, itemUoms, suppliers } from '../../../db/schema';
+import { materialPlanningPolicies, items, itemUoms, suppliers } from '../../../db/schema';
 import { LEGACY_ID, legacyRange, UUID } from '../../compat-ids';
 import { conditionsOn } from '../../compat-shapes';
 import { people, PersonRef, refId } from '../shared';
@@ -61,8 +62,8 @@ export const itemRecords = async (ctx: Ctx, ids: string[]): Promise<{ record: It
   const [rows, uoms, levels] = await Promise.all([
     ctx.tx.select().from(items).where(inArray(items.id, ids)),
     ctx.tx.select({ itemId: itemUoms.itemId, uom: itemUoms.uom, factor: itemUoms.factor }).from(itemUoms).where(inArray(itemUoms.itemId, ids)).orderBy(asc(itemUoms.uom)),
-    companyId ? ctx.tx.select({ itemId: itemReorderRules.itemId, reorderLevel: itemReorderRules.reorderLevel, reorderQty: itemReorderRules.reorderQty }).from(itemReorderRules)
-      .where(and(eq(itemReorderRules.companyId, companyId), inArray(itemReorderRules.itemId, ids), eq(itemReorderRules.status, 'active'))) : Promise.resolve([]),
+    companyId ? ctx.tx.select({ itemId: materialPlanningPolicies.itemId, reorderLevel: materialPlanningPolicies.reorderPoint, reorderQty: materialPlanningPolicies.reorderQty }).from(materialPlanningPolicies)
+      .where(and(eq(materialPlanningPolicies.companyId, companyId), inArray(materialPlanningPolicies.itemId, ids), LIVE_REORDER_RULE)) : Promise.resolve([]),
   ]);
   const levelOf = new Map(levels.map((l) => [l.itemId, { reorderLevel: Number(l.reorderLevel), reorderQty: Number(l.reorderQty) }]));
   const byId = new Map(rows.map((r) => [r.id, r]));

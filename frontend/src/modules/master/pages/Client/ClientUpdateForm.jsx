@@ -1527,6 +1527,20 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                     <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.website}</FormErrorMessage>
                   )}
                 </FormControl>
+                {/* Its open orders' value may not pass it without a release (as SAP's credit limit); empty: no limit */}
+                <FormControl>
+                  <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Credit limit (₹)</CustomFormLabel>
+                  <CustomInput
+                    placeholder="Empty: no limit"
+                    type="number"
+                    min={0}
+                    aria-label="Credit limit"
+                    value={client.creditLimit ?? ""}
+                    isReadOnly={isReadOnly}
+                    onChange={(e) => setClient((prev) => ({ ...prev, creditLimit: e.target.value === "" ? "" : Number(e.target.value) }))}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  />
+                </FormControl>
               </SimpleGrid>
             </SectionLayout>
             <Divider my={2} />

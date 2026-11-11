@@ -45,7 +45,9 @@ export const createApp = async (env = loadEnv()) => {
   // Each request's own store (the impersonating administrator, for the change log), before any route
   app.use(requestScope);
   // The current screens from their own site (CORS_ORIGINS): their token goes in the Authorization header, no cookies
-  if (env.CORS_ORIGINS.length) app.enableCors({ origin: env.CORS_ORIGINS, exposedHeaders: ['Content-Disposition'] });
+  // Credentials allowed (only to these listed origins): the client's approval page sends its device cookie with its calls,
+  // which is what ties a decision to the device that opened the link
+  if (env.CORS_ORIGINS.length) app.enableCors({ origin: env.CORS_ORIGINS, credentials: true, exposedHeaders: ['Content-Disposition'] });
   app.useGlobalFilters(new EnvelopeExceptionFilter());
   app.enableShutdownHooks();
   return app;

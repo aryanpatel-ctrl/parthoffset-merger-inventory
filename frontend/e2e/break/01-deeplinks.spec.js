@@ -99,7 +99,7 @@ test("Back after Submit for approval: the MR is not editable again from the hist
 test("Back after Confirm Issue then Confirm again: never more issued than the MR asked", async ({ page, admin, apiAs, seed }) => {
   await seed.seedStock({ itemName: "Back issue kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "BI1" });
   const jc = await seed.seedJobCard();
-  const mr = await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Back issue kraft", quantity: 40, unit: "Kg" }] });
+  const mr = await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Back issue kraft", quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr);
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved ok" });
@@ -108,6 +108,9 @@ test("Back after Confirm Issue then Confirm again: never more issued than the MR
   await page.goto("/admin/inventory/material-issue/new");
   await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
   await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
+  // The job has its Job Material Demand too: the extra request is picked
+  await page.getByRole("button", { name: "Select MR" }).click();
+  await page.getByRole("menuitem", { name: /^MR-/ }).click();
   await page.getByRole("button", { name: "Select Person" }).click();
   await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
   await page.getByRole("row", { name: /Back issue kraft/ }).getByRole("spinbutton").fill("40");

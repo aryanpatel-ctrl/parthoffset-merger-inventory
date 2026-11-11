@@ -2,9 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { Ctx } from '../../db/db.service';
 import { plants } from '../../db/schema';
-import { coverFromSupply, LineDecision, lineFigures, LineState, MrType, reservesStock, stillToIssue } from './domain/mr-rules';
+import { isJobDemand, LineDecision, lineFigures, LineState, MR_IN_REVIEW, MR_OPEN, MrType, reservesStock, stillToIssue } from './domain/mr-rules';
 import { roundTo } from '../../common/numbers';
 import { projectedOf, StockProjection, stillToBuy } from './domain/reorder-rules';
+import { MrFiguresService } from './mr-figures.service';
 import { ReservationService } from './reservation.service';
 import { ProcurementHooks } from './procurement-hooks';
 
@@ -13,9 +14,6 @@ export interface DocShare { docId: string; number: string; qty: number }
 export type ProjectionDocs = Record<'held' | 'onOrder' | 'inRfq' | 'requested' | 'wanted' | 'waiting', DocShare[]>;
 export type ItemProjection = StockProjection & { docs: ProjectionDocs; openReorderMrs: { docId: string; number: string }[] };
 
-/** MR statuses whose lines still count (a closed, fulfilled, cancelled or rejected MR asks for nothing more) */
-const OPEN_MR = ['draft', 'pending_approval', 'under_review', 'approved'];
-const WAITING = ['pending_approval', 'under_review'];
 const EPS = 1e-9;
 
 /**
@@ -41,6 +39,7 @@ export class ProjectedStockService {
   constructor(
     private readonly reservations: ReservationService,
     private readonly procurement: ProcurementHooks,
+    private readonly mrFigures: MrFiguresService,
   ) {}
 
   async projectedFor(ctx: Ctx, companyId: string, itemIds: string[], options: { excludeMrId?: string | null } = {}): Promise<Map<string, ItemProjection>> {
@@ -67,10 +66,10 @@ export class ProjectedStockService {
       this.reservations.allocations(ctx, ids, plantIds),
       this.procurement.onOrderOfItems(ctx, companyId, ids),
       this.procurement.inRfqOfItems(ctx, companyId, ids),
-      ctx.tx.execute<{ id: string; mr_id: string; item_id: string; stock_section: string; plant_id: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; mr_type: string; job_doc_id: string | null; purpose_category: string | null; status: string; number: string }>(sql`
-        select l.id, l.mr_id, l.item_id, i.stock_section, m.plant_id, l.quantity, l.decision, l.approved_qty, l.issued_qty, m.mr_type, m.job_doc_id, m.purpose_category, d.status, d.number
+      ctx.tx.execute<{ id: string; mr_id: string; item_id: string; stock_section: string; plant_id: string; system_demand: boolean; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; mr_type: string; job_doc_id: string | null; purpose_category: string | null; status: string; number: string }>(sql`
+        select l.id, l.mr_id, l.item_id, i.stock_section, m.plant_id, (m.system_demand or (m.mr_type = 'supplementary' and exists (select 1 from material_requisitions dm where dm.job_doc_id = m.job_doc_id and dm.system_demand))) as system_demand, l.quantity, l.decision, l.approved_qty, l.issued_qty, m.mr_type, m.job_doc_id, m.purpose_category, d.status, d.number
         from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
-        where m.company_id = ${companyId} and l.item_id in ${ids} and d.status in ${OPEN_MR} ${options.excludeMrId ? sql`and m.id <> ${options.excludeMrId}` : sql``}
+        where m.company_id = ${companyId} and l.item_id in ${ids} and d.status in ${MR_OPEN} ${options.excludeMrId ? sql`and m.id <> ${options.excludeMrId}` : sql``}
         order by d.number, l.line_no`).then((r) => r.rows),
     ]);
 
@@ -90,24 +89,18 @@ export class ProjectedStockService {
     ]);
     // What is coming with no job line behind it (an advance purchase) covers the job lines first, in the holds' order
     const coming = new Map<string, number>();
-    for (const plantId of plantIds) {
-      const spare = await this.procurement.spareSupply(ctx, plantId, ids);
-      for (const itemId of ids) {
-        const a = allocations.get(`${itemId}|${plantId}`);
-        const short = (a?.demands ?? []).map((d) => ({ lineId: d.lineId, short: Math.max(0, d.quantity - (a?.reserved.get(d.lineId) ?? 0)), own: (lineInRfq.get(d.lineId) ?? 0) + (lineOnOrder.get(d.lineId) ?? 0) }));
-        for (const [lineId, q] of coverFromSupply(short, spare.filter((x) => x.itemId === itemId).reduce((t, x) => t + x.q, 0)).coming) coming.set(lineId, q);
-      }
-    }
+    for (const c of (await this.mrFigures.coverAt(ctx, ids, plantIds, allocations)).values()) for (const [lineId, q] of c.coming) coming.set(lineId, q);
     for (const l of lines) {
       const type = l.mr_type as MrType;
       const doc = { docId: l.mr_id, number: l.number };
       const state: LineState = {
         quantity: Number(l.quantity), decision: l.decision as LineDecision, approvedQty: l.approved_qty === null ? null : Number(l.approved_qty), issuedQty: Number(l.issued_qty), reorderedQty: cover.get(l.id) ?? 0,
       };
-      // A job's demand: a job or supplementary MR, or a re-order MR replacing goods for a job (it is issued to that job)
-      const forJob = reservesStock(type) || (type === 'reorder' && !!l.job_doc_id);
+      const forJob = isJobDemand(type, l.job_doc_id);
       if (forJob && l.status === 'approved') add(l.item_id, 'wanted', doc, stillToIssue(state));
-      if (forJob && WAITING.includes(l.status)) add(l.item_id, 'waiting', doc, stillToIssue(state));
+      if (forJob && MR_IN_REVIEW.includes(l.status)) add(l.item_id, 'waiting', doc, stillToIssue(state));
+      // A job's demand asks and holds, and never buys: MRP does that through a requisition
+      if (l.system_demand) continue;
       if (reservesStock(type)) {
         // An approved job line short of stock buys that itself (its "to RFQ"); a draft or waiting job MR asks nothing yet
         if (l.status !== 'approved') continue;

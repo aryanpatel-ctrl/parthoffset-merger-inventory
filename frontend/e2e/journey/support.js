@@ -269,12 +269,14 @@ export const expectActivity = async (client, docType, id, { name, text, minutes 
 };
 
 // ------------------------------------------------------------------ documents made through the API (setups)
-/** An approved MR (advance purchase or Job Card) with its lines sent for RFQ, by the requester and approver */
+/**
+ * What a buying journey starts from, in the new flow. Buying for stock: a Purchase Requisition (its own number, one
+ * approval), sent for RFQ. For a Job Card: its Job Material Demand holds what the job needs; its shortage is run through
+ * Material Planning and bought on a requisition. `mr` and `mrId` are what is bought from; `demandId` what the job issues from.
+ */
 export const approvedMr = async ({ requester, approver }, items, { jobCard = null, send = true, purpose = "safety stock for the e2e run" } = {}) => {
-  const mr = await requester.post("/inventory/material-requisition", {
-    ...(jobCard ? { origin: "job_card", jobCard } : { origin: "advance_purchase", purpose: { category: "safety_stock", text: purpose } }),
-    requestingDepartment: "production", requiredDate: day(10), items,
-  });
+  if (jobCard) return approvedJobCardMr({ requester, approver }, jobCard, { send });
+  const mr = await requester.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: purpose }, requestingDepartment: "production", requiredDate: day(10), items });
   const mrId = idOf(mr);
   await requester.post(`/inventory/material-requisition/${mrId}/submit`);
   await approver.post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
@@ -282,21 +284,22 @@ export const approvedMr = async ({ requester, approver }, items, { jobCard = nul
   return { mrId, mr: await requester.get(`/inventory/material-requisition/${mrId}`) };
 };
 
-/** The Job Card's paper line as the MR form loads it (Paper master linked, Sheets) */
+/** The Job Card's paper line as its demand holds it (Paper master linked, Sheets) */
 export const jobCardPaperLine = async (client, jobCardId) => {
   const res = await client.get(`/inventory/material-requisition/job-card-lines/${jobCardId}`);
   return (res?.items || res)[0];
 };
 
-/** A Job Card's main MR made by the requester from its lines, submitted, approved and sent for RFQ */
+/** The job's demand and, for what is short, a requisition from Material Planning, approved (its lines sent for RFQ) */
 export const approvedJobCardMr = async ({ requester, approver }, jobCardId, { send = true } = {}) => {
   const line = await jobCardPaperLine(requester, jobCardId);
-  const mr = await requester.post("/inventory/material-requisition", { origin: "job_card", jobCard: jobCardId, requestingDepartment: "production", requiredDate: day(10), items: [line] });
-  const mrId = idOf(mr);
-  await requester.post(`/inventory/material-requisition/${mrId}/submit`);
-  await approver.post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
-  if (send) await approver.post(`/inventory/material-requisition/${mrId}/send-for-rfq`);
-  return { mrId, line, mr: await requester.get(`/inventory/material-requisition/${mrId}`) };
+  const demand = (await requester.get(`/inventory/material-requisition/by-job-card/${jobCardId}`)).find((m) => /^JMD-/.test(m.requisitionNo));
+  const planned = await requester.post("/inventory/material-planning/run", {});
+  const buy = planned.proposals.filter((p) => p.action === "buy" && p.status === "open").map((p) => p._id);
+  const prq = await requester.post("/inventory/material-planning/requisitions", { proposalIds: buy });
+  const mrId = idOf(prq);
+  if (send) await approver.post(`/inventory/material-planning/requisitions/${mrId}/decide`, { decision: "approve" });
+  return { mrId, demandId: idOf(demand), line, mr: await requester.get(`/inventory/material-requisition/${mrId}`) };
 };
 
 /** Text of a PDF (its compressed page streams inflated, the hex strings decoded): for "is this name printed" checks */

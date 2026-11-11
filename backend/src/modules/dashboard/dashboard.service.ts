@@ -4,7 +4,8 @@ import { Principal, scopesFor } from '../../core/authz/authz';
 import { Ctx } from '../../db/db.service';
 import { localToday } from '../../common/local-dates';
 import { companiesWith, ReorderService, STOCK_READ } from '../stock/reorder.service';
-import { addDays, anyScope, CHART_DAYS, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { addDays, anyScope, CHART_DAYS, DUE_SOON_DAYS, HOME_CARDS, HomeTone, PIPELINE, PROCESS_KINDS, safeTimeZone, StatusRow, STATUS_FIGURES, sumOf, tally } from './domain/dashboard-rules';
+import { MR_IN_REVIEW } from '../stock/domain/mr-rules';
 
 type Scope = ReturnType<typeof scopesFor>;
 
@@ -208,5 +209,79 @@ export class DashboardService {
       join documents jc on jc.id = l.to_id and jc.status = 'complete'
       where d.doc_type = 'OR' and d.status = 'complete' and ${inScope(scope, D.company, D.plant)}`)).rows;
     return { readyToDispatch: r.n, drafts };
+  }
+
+  /**
+   * The home page (owner 2026-11-09): what needs attention, each card a count of waiting work under the right that sees
+   * it (HOME_CARDS), opening the list it counts. A card the caller has no right for is left out; one with nothing in it
+   * comes with 0. Every count in the database, one query for the statuses and one for each figure that needs its own
+   */
+  async home(ctx: Ctx, who: Principal, query: { tz?: string }) {
+    const timeZone = safeTimeZone(query.tz);
+    const today = localToday(timeZone);
+    const scopeOf = (rights: readonly string[]) => anyScope(rights.map((r) => scopesFor(who, r)));
+    const types = HOME_CARDS.flatMap((c) => (c.docType ? [c.docType] : []));
+    const rows = await this.statusRows(ctx, [...types, 'MR', 'PRQ']);
+    const counts: Record<string, number | null> = {};
+    for (const c of HOME_CARDS) {
+      if (!c.docType || !c.statuses) continue;
+      const s = scopeOf(c.rights);
+      counts[c.key] = none(s) ? null : sumOf(tally(rows, c.docType, s), c.statuses);
+    }
+    // Requisitions waiting for a decision: extra material requests and purchase requisitions alike
+    const approver = scopeOf(['materialRequisition_approve']);
+    counts.requisitionsToApprove = none(approver) ? null : sumOf(tally(rows, 'MR', approver), MR_IN_REVIEW) + sumOf(tally(rows, 'PRQ', approver), MR_IN_REVIEW);
+
+    const orders = scopeOf(['orderreceivedreport_read']);
+    if (!none(orders)) {
+      // Not dispatched yet (pending, or complete with its SOB made), due by its order date and days to deliver
+      const [r] = (await ctx.tx.execute<{ late: number; soon: number }>(sql`
+        select count(*) filter (where o.order_date + o.etc_days < ${today}::date)::int as late,
+               count(*) filter (where o.order_date + o.etc_days >= ${today}::date and o.order_date + o.etc_days <= ${addDays(today, DUE_SOON_DAYS)}::date)::int as soon
+        from orders_received o join documents d on d.id = o.id
+        where d.doc_type = 'OR' and d.status in ('pending', 'complete') and ${inScope(orders, D.company, D.plant)}`)).rows;
+      counts.ordersLate = r.late;
+      counts.ordersDueSoon = r.soon;
+    } else { counts.ordersLate = null; counts.ordersDueSoon = null; }
+
+    const cards = scopeOf(['jobcardgenerate_read']);
+    counts.jobsOnHold = none(cards) ? null : (await ctx.tx.execute<{ n: number }>(sql`
+      select count(distinct h.card_id)::int as n from job_card_holds h join documents d on d.id = h.card_id
+      where h.resumed_at is null and d.status not in ('complete', 'cancelled') and ${inScope(cards, D.company, D.plant)}`)).rows[0].n;
+
+    // Plates, dies and blocks: each kind under its own read right; the list opened is the first kind with work waiting
+    const steps = await this.processSteps(ctx, who);
+    const total = (list: (number | null)[] | undefined) => (list ? list.reduce<number>((t, n) => t + (n ?? 0), 0) : null);
+    counts.stepsWithUs = steps ? total(steps.pending) : null;
+    counts.stepsWithVendor = steps ? total(steps.withVendor.map((n, i) => (n === null ? null : n + (steps.responded[i] ?? 0)))) : null;
+    const stepPath = (list: (number | null)[] | undefined) => {
+      const i = list?.findIndex((n) => (n ?? 0) > 0) ?? -1;
+      return `/admin/${(PROCESS_KINDS[i >= 0 ? i : 3]?.kind ?? 'printing_plate').replace(/_/g, '-')}`;
+    };
+
+    const stock = companiesWith(who, [STOCK_READ]);
+    counts.lowStock = stock !== 'all' && !stock.length ? null : (await this.reorder.count(ctx, stock)).total;
+
+    // Material Planning's latest run: the buys nobody has acted on yet
+    const planners = scopeOf(['materialRequisition_read']);
+    counts.materialToBuy = none(planners) ? null : (await ctx.tx.execute<{ n: number }>(sql`
+      select count(*)::int as n from mrp_proposals p
+      where p.status = 'open' and p.action = 'buy'
+        and p.run_id in (select distinct on (r.company_id) r.id from mrp_runs r order by r.company_id, r.ran_at desc)
+        and ${inScope(planners, sql.raw('p.company_id'), sql.raw('p.plant_id'))}`)).rows[0].n;
+
+    const po = await this.purchaseOrders(ctx, scopeOf(['purchaseOrder_read']));
+    counts.posOverdue = po ? po.overdue : null;
+    const dispatch = await this.dispatch(ctx, scopeOf(['dispatch_read']), null);
+    counts.readyToDispatch = dispatch ? dispatch.readyToDispatch : null;
+
+    const out: { key: string; group: string; title: string; hint: string; tone: HomeTone; count: number; path: string; tab: string | null }[] = [];
+    for (const c of HOME_CARDS) {
+      const n = counts[c.key];
+      if (n === null || n === undefined) continue;
+      const path = c.key === 'stepsWithUs' ? stepPath(steps?.pending) : c.key === 'stepsWithVendor' ? stepPath(steps?.withVendor) : c.path;
+      out.push({ key: c.key, group: c.group, title: c.title, hint: c.hint, tone: c.tone, count: n, path, tab: c.tab ?? null });
+    }
+    return { timeZone, today, cards: out };
   }
 }

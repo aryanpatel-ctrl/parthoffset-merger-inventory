@@ -90,6 +90,8 @@ export const clients = pgTable('clients', {
   contactName: text('contact_name'),
   contactPhone: text('contact_phone'),
   contactEmail: text('contact_email'),
+  // Its open orders' value may not pass it without a release (SAP's credit limit); null: no limit
+  creditLimit: numeric('credit_limit', { precision: 18, scale: 2 }),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

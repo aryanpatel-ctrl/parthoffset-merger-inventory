@@ -346,7 +346,7 @@ export const reviewStepsOnRfq = (history: HistoryEntry[], csNumber: string): Act
 
 export interface WaitingLine {
   mrLineId: string; mrId: string; mrNumber: string; mrType: string; lineNo: number; itemType: string; itemName: string; toBuy: number; inRfq: number; requiredBy: string | null;
-  urgency: string; sentForRfqAt: unknown; reorderOf: string | null;
+  urgency: string; sentForRfqAt: unknown; reorderOf: string | null; itemId?: string; uom?: string;
 }
 
 /**
@@ -354,6 +354,15 @@ export interface WaitingLine {
  * ("<MR id>:<type>", toWaitingRows), newest first by when they started waiting; totals: an MR's lines per type
  */
 export const waitingRows = (lines: WaitingLine[], totals: Map<string, number> = new Map()): Row[] => {
+  // The same item waiting on several MRs (owner 2026-11-11: one RFQ buys it for all of them, each part keeping its job)
+  const byItem = new Map<string, WaitingLine[]>();
+  for (const l of lines) if (l.itemId) pushTo(byItem, l.itemId, l);
+  const alsoOn = (ls: WaitingLine[]) => [...new Set(ls.map((l) => l.itemId).filter((x): x is string => !!x))].flatMap((itemId) => {
+    const all = byItem.get(itemId) ?? [];
+    const others = [...new Set(all.filter((l) => l.mrId !== ls[0].mrId).map((l) => l.mrNumber))];
+    if (!others.length) return [];
+    return [{ itemName: all[0].itemName, mrs: others, total: Math.round(all.reduce((t, l) => t + l.toBuy, 0) * 1000) / 1000, unit: all[0].uom ?? '', count: new Set(all.map((l) => l.mrId)).size }];
+  });
   const groups = new Map<string, WaitingLine[]>();
   for (const l of lines) {
     const key = `${l.mrId}:${l.itemType}`;
@@ -367,7 +376,7 @@ export const waitingRows = (lines: WaitingLine[], totals: Map<string, number> = 
       materialRequisition: { _id: L(first.mrId), requisitionNo: first.mrNumber }, itemType: first.itemType, itemTypeLabel: oldWord('itemType', first.itemType),
       itemsToRfq: ls.length, totalItems: totals.get(key) ?? ls.length, isAdvancePurchase: first.mrType === 'advance', requiredDate: endOfDay(first.requiredBy), urgencyLevel: first.urgency,
       approvedAt: since ? new Date(since).toISOString() : null, createdAt: since ? new Date(since).toISOString() : null, approvedBy: null, hasOpenRfq: ls.some((l) => l.inRfq > 0),
-      reorderOf: null, orderIncreaseOf: null, suppliers: [], items: [],
+      reorderOf: null, orderIncreaseOf: null, suppliers: [], items: [], alsoOn: alsoOn(ls),
     };
   });
   return rows.sort((a, b) => String(b.approvedAt ?? '').localeCompare(String(a.approvedAt ?? '')));

@@ -43,6 +43,8 @@ const REGISTRY = {
       fulfilled: { label: "Fulfilled", color: "green" },
       received: { label: "Received", color: "green", value: "fulfilled", displayOnly: true },
       rejected: { label: "Rejected", color: "red" },
+      // A Job Card's MR sent back at its review: its Job Card is corrected, then it waits again (owner 2026-11-11)
+      sent_back: { label: "Sent back", color: "red" },
       cancelled: { label: "Cancelled", color: "red" },
       // Approved MR whose remaining quantity is no longer needed (nothing more is bought for it)
       closed: { label: "Closed", color: "gray" },
@@ -161,6 +163,84 @@ const REGISTRY = {
       issued: { label: "Issued", color: "green" },
       partially_returned: { label: "Partly returned", color: "yellow" },
       returned: { label: "Returned", color: "gray" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // The order flow (owner 2026-11-09, one status registry): each list and page reads its words and colours here only.
+  // `status` is the document's own; a state worked out from more (a Job Card made) is resolved from the row or page
+  cpo: {
+    field: "status",
+    states: {
+      received: { label: "To accept", color: "orange" },
+      accepted: { label: "Accepted", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  order: {
+    field: "status",
+    states: {
+      pending: { label: "Pending", color: "orange" },
+      // Its SOB made: in effect while it is made and delivered
+      complete: { label: "Complete", color: "blue" },
+      closed: { label: "Dispatched", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  sob: {
+    field: "status",
+    states: {
+      pending: { label: "Pending", color: "orange" },
+      pending_approval: { label: "Waiting for approval", color: "orange" },
+      complete: { label: "Complete", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  artwork: {
+    field: "status",
+    states: {
+      pending: { label: "To design", color: "orange" },
+      approval_pending: { label: "With the client", color: "yellow" },
+      correction_required: { label: "Changes asked", color: "red" },
+      rejected: { label: "Rejected", color: "red" },
+      approved: { label: "Approved", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  jobSheet: {
+    field: "status",
+    // A complete sheet whose Job Card is made reads so (the list's row: jobCardId; the page: jobCard)
+    resolve: (doc) => (doc?.status === "complete" && (doc.jobCardId || doc.jobCard) ? "card_made" : doc?.status || null),
+    states: {
+      pending: { label: "Pending", color: "orange" },
+      complete: { label: "Complete", color: "blue" },
+      card_made: { label: "Job Card made", color: "green", value: "complete", displayOnly: true },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  gangJob: {
+    field: "status",
+    // Approved with its print run made (the list's row: printRunId; the page: cards)
+    resolve: (doc) => (doc?.status === "approved" && (doc.printRunId || doc.cards?.length) ? "cards_made" : doc?.status || null),
+    states: {
+      draft: { label: "Draft", color: "gray" },
+      pending_approval: { label: "Waiting for approval", color: "orange" },
+      approved: { label: "Approved", color: "blue" },
+      cards_made: { label: "Job Cards made", color: "green", value: "approved", displayOnly: true },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A job's stage on the floor: an open one ready or waiting once its check is known, a hold over its stage (floorWords.stageOf)
+  job: {
+    field: "status",
+    states: {
+      ready: { label: "Ready to release", color: "blue", displayOnly: true },
+      waiting: { label: "Waiting", color: "orange", displayOnly: true },
+      open: { label: "Open", color: "gray" },
+      released: { label: "Released", color: "cyan" },
+      hold: { label: "On hold", color: "yellow", displayOnly: true },
+      in_production: { label: "In production", color: "purple" },
+      produced: { label: "Produced", color: "green" },
+      complete: { label: "Complete", color: "gray" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },

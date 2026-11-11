@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useBlocker } from "react-router-dom";
-import { AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogOverlay, Box, Button, Flex, Text } from "@chakra-ui/react";
+import { Box, Flex } from "@chakra-ui/react";
+import { useLeaveGuard, useSaveKey } from "./useLeaveGuard";
 import DocHeader from "./DocHeader";
 import NoticeLine from "./NoticeLine";
 import DocTabs from "./DocTabs";
@@ -17,13 +17,12 @@ const scrollParentOf = (el) => {
   return window;
 };
 
-const isModS = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "s" || e.key === "S");
-
 /**
  * Document page shell (UI standard §3): sticky head (title, one status pill, actions), at most one notice line,
  * tabs, a side panel on the right from lg, and Activity under the tabs on every tab.
- * Also: mod+S runs the primary action (even while typing); leaving the page while dirty (browser tab, sidebar,
- * back button, a link) asks first.
+ * Also: mod+S saves (the primary action) while the page has unsaved edits (dirty), even while typing, and does nothing
+ * else: a workflow step (Complete, Approve, Release, Send) is never run by a keystroke (owner 2026-11-09); leaving the
+ * page while dirty (browser tab, sidebar, back button, a link) asks first.
  *
  * Props: header props (see DocHeader) + notice ({ color, text, segments } or null), stepBar (node: the
  * clickable step bar under the head / notice, user decision 2026-10-16), tabs (see DocTabs),
@@ -63,39 +62,12 @@ export default function DocPage({
     return () => scroller.removeEventListener("scroll", onScroll);
   }, []);
 
-  // mod+S: the primary action (Save / Submit / Update / Amend)
-  const primaryRef = useRef(primaryAction);
-  primaryRef.current = primaryAction;
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  useEffect(() => {
-    const onKey = (e) => {
-      if (!isModS(e)) return;
-      // A dialog is open: leave its keyboard alone
-      if (document.querySelector("[role=dialog], [role=alertdialog]")) return;
-      e.preventDefault();
-      const p = primaryRef.current;
-      if (p && !p.isDisabled && !p.isLoading && !busyRef.current) p.onClick?.();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  // Closing / reloading the browser tab with unsaved changes asks first
-  useEffect(() => {
-    if (!dirty) return undefined;
-    const onBeforeUnload = (e) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [dirty]);
-
-  // Leaving the page inside the app (sidebar, back button, a link) with unsaved changes asks first (§3.11).
-  // A change of the query string only (?step=, ?tab=) is not leaving the page.
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
-  const leaveRef = useRef(null);
+  // mod+S: the primary action while there are edits to save (Save / Update / Amend), never a workflow step
+  useSaveKey(() => primaryAction?.onClick?.(), {
+    when: () => dirty && !!primaryAction && !primaryAction.isDisabled && !primaryAction.isLoading && !busy,
+  });
+  // Leaving the page with unsaved changes asks first (§3.11)
+  const leaveDialog = useLeaveGuard(dirty, { text: "You have unsaved changes on this document. Leave this page and lose them?" });
 
   return (
     <Box ref={rootRef} bg="bg.page" minH="100%">
@@ -143,20 +115,7 @@ export default function DocPage({
         <DocSidePanel meta={meta} below={sideBelow} />
       </Flex>
 
-      <AlertDialog isOpen={blocker.state === "blocked"} leastDestructiveRef={leaveRef} onClose={() => blocker.reset?.()} size="sm">
-        <AlertDialogOverlay>
-          <AlertDialogContent>
-            <AlertDialogHeader fontSize="md" fontWeight="medium">Discard changes?</AlertDialogHeader>
-            <AlertDialogBody>
-              <Text fontSize="sm">You have unsaved changes on this document. Leave this page and lose them?</Text>
-            </AlertDialogBody>
-            <AlertDialogFooter>
-              <Button ref={leaveRef} size="sm" variant="secondary" onClick={() => blocker.reset?.()}>Keep editing</Button>
-              <Button size="sm" colorScheme="red" ml={2} onClick={() => blocker.proceed?.()}>Discard</Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialogOverlay>
-      </AlertDialog>
+      {leaveDialog}
     </Box>
   );
 }

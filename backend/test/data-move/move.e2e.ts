@@ -158,7 +158,7 @@ describe('reorder levels: the one place for an item\'s minimum (owner 2026-11-02
     await c.connect();
     try {
       const rows = (await c.query(`select i.name, i.item_type, r.reorder_level::float8 as l, r.reorder_qty::float8 as q, r.lead_time_days as d, r.status
-        from item_reorder_rules r join items i on i.id = r.item_id order by i.name`)).rows.map((r) => [r.name, r.item_type, r.l, r.q, r.d, r.status]);
+        from material_planning_policies r join items i on i.id = r.item_id order by i.name`)).rows.map((r) => [r.name, r.item_type, r.l, r.q, r.d, r.status]);
       expect(rows).toEqual([
         ['Art Card - 300 GSM - ITC', 'paper', 1500, 4000, 5, 'active'],
         ['Carton glue', 'other', 5, 10, 7, 'deleted'],
@@ -166,7 +166,7 @@ describe('reorder levels: the one place for an item\'s minimum (owner 2026-11-02
         ['Packing tape', 'packing', 20, 100, 2, 'active'],
       ]);
       // Each with its company and its change history
-      expect(Number((await c.query(`select count(*) n from item_reorder_rules r join companies co on co.id = r.company_id`)).rows[0].n)).toBe(4);
+      expect(Number((await c.query(`select count(*) n from material_planning_policies r join companies co on co.id = r.company_id`)).rows[0].n)).toBe(4);
       // Every ink is Floor Inventory, every other item Store Inventory
       const marks = (await c.query(`select item_type, stock_section, count(*)::int n from items group by 1, 2 order by 1, 2`)).rows;
       expect(marks.filter((m) => (m.item_type === 'ink') !== (m.stock_section === 'floor'))).toEqual([]);

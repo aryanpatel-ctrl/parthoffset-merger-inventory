@@ -51,6 +51,7 @@ import { fileUpload } from "../../../../Admin/utils/fileUpload";
 import { useStoredFile } from "../../../../hooks/useStoredFile";
 import noImage from "../../../../assets/noimage.png";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
+import PrepressChecks from "./components/PrepressChecks";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
@@ -61,7 +62,7 @@ import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import CustomDateTimePicker from "../../../../shared/components/forms/CustomDateTimePicker";
-import _ from "lodash";
+import _ from "../../../../utils/lodashLite";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { formatDateTimeForDisplay } from "../../../../utils/dateHelpers";
@@ -533,7 +534,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
       });
       const resPayload = res?.data?.data || res?.data || res;
       if (res.status || res.success || resPayload?.reminders) {
-        showSuccess("Success", `Reminder #${reminderNumber} sent to client successfully!`);
+        showSuccess("Success", res.message || `Reminder #${reminderNumber} made`);
         // Refresh artwork data
         const resById = await apiClient.get(`/art-work/${id}?populate=client product orderMode category paperType salesOrderBookingId createdBy sendForApproval.designerName versions.designerName reminders.sentBy reminders.designerName reminders.actualDesignerName reminderLogs.sentBy reminderLogs.designerName reminderLogs.actualDesignerName correctionInformation.information.designerName correctionInformation.receivedDesinerName cancellationLogs.cancelledBy`);
         const updatedData = resById?.data?.data || resById?.data || resPayload;
@@ -1394,6 +1395,8 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
         </title>
       </Helmet>
       <FormLayout>
+        {/* The prepress checks of the design: what is checked before it goes to the client */}
+        {id && <PrepressChecks artworkId={id} isReadOnly={isReadOnly} />}
         {/* Quick Send Revision Section (Appears only when revision requested) */}
         {showQuickRevisionSend && (artWork.artWorkStatus === 'correction_required' || artWork.artWorkStatus === 'rejected') && !effectiveIsReadOnly && (
           <Box
@@ -1519,7 +1522,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                       const viewerEmails = artWork.sendForApproval?.viewerEmails || [];
                       const res = await artWorkService.sendGoogleDriveLinks(id, [link], artWork.sendForApproval?.designerName, email, artWorkNumber, artWork.sendForApproval?.artworkPages || [], viewerEmails, artWork.sendForApproval?.isAttachmentRequired);
                       if (res.status || res.success) {
-                        showSuccess("Success", "Links sent to client successfully!");
+                        showSuccess("Success", res.message || "Link made for the client");
                         // Merge updated server data into existing state to preserve all normalized fields
                         const resById = await artWorkService.getById(id);
                         const updatedData = resById?.data?.data || resById?.data || resById;
@@ -2504,7 +2507,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                                         }
                                         const res = await artWorkService.sendGoogleDriveLinks(id, [link], artWork.sendForApproval?.designerName, email, artWorkNumber, extractedPages, viewerEmails, artWork.sendForApproval?.isAttachmentRequired);
                                         if (res.success || res.status || res._id) {
-                                          showSuccess("Success", "Artwork link generated successfully.");
+                                          showSuccess("Success", res.message || "Artwork link generated.");
                                           setErrors({});
                                           const resById = await artWorkService.getById(id);
                                           const updated = resById.data || resById;
@@ -3587,7 +3590,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
                               setArtWork((prev) => ({ ...prev, artworkImage: uploaded[0] }));
                             } catch (err) {
                               console.error("Error uploading artwork image", err);
-                              showError("Upload failed", "Failed to upload image.");
+                              showError("Upload failed", err?.message || "Failed to upload image.");
                             }
                             e.target.value = null;
                           }}

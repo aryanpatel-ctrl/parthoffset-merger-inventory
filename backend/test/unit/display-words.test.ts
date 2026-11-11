@@ -34,7 +34,7 @@ describe('how a value becomes words (the current downloads\' _getDisplayStatus, 
 describe('each set\'s words', () => {
   test('the order flow: orders, SOBs, ArtWorks, Job Sheets, Job Cards', () => {
     expect(DISPLAY_WORDS.order).toEqual({ pending: 'Pending', complete: 'Complete', closed: 'Closed', cancelled: 'Cancelled' });
-    expect(DISPLAY_WORDS.sob).toEqual({ pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' });
+    expect(DISPLAY_WORDS.sob).toEqual({ pending: 'Pending', pending_approval: 'Pending Approval', complete: 'Complete', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.artwork).toEqual({ pending: 'Pending', approval_pending: 'Approval Pending', approved: 'Approved', correction_required: 'Correction Required', rejected: 'Rejected', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.jobSheet).toEqual({ pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.jobCard).toEqual({ open: 'Open', released: 'Released', in_production: 'In production', produced: 'Produced', complete: 'Complete', cancelled: 'Cancelled' });

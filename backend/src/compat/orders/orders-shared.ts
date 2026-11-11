@@ -3,7 +3,7 @@ import { readOnly } from '../../common/read-only';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
-import { companies, documents, plants } from '../../db/schema';
+import { categories, companies, documents, paperTypes, plants } from '../../db/schema';
 import { platformId } from '../compat-ids';
 import { CompatError } from '../compat-http';
 import { OLD_MAX_LIMIT } from '../compat-shapes';
@@ -59,7 +59,13 @@ export const plantsFor = async (ctx: Ctx, who: Principal, permission: string) =>
 };
 
 export const plantFor = async (ctx: Ctx, who: Principal, permission: string, given?: unknown): Promise<string> => {
-  if (given !== undefined && given !== null && given !== '') return platformId(ctx.tx, plants, given, 'Plant not found');
+  // A plant the screen sends is checked as any other: the right must be held there (owner 2026-11-09, the ERP check)
+  if (given !== undefined && given !== null && given !== '') {
+    const id = await platformId(ctx.tx, plants, given, 'Plant not found');
+    const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, id)).limit(1);
+    assertCan(who, permission, { companyId: plant.companyId, plantId: id }, 'work at this plant');
+    return id;
+  }
   const rows = await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants)
     .innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.status, 1)).orderBy(asc(companies.code), asc(plants.code));
   const allowed = rows.filter((p) => can(who, permission, { companyId: p.companyId, plantId: p.id }));
@@ -89,3 +95,17 @@ export const textOf = (v: unknown): string => (typeof v === 'string' ? v : Array
  * screen). The platform keeps one status: cancelled is status 3 here, anything else 1.
  */
 export const recordStatus = (platformStatus: string | null | undefined): number => (platformStatus === 'cancelled' ? 3 : 1);
+
+/**
+ * A list's toolbar as the screens send it (owner 2026-11-09, one list look): its search, its category and paper type (the
+ * screens' ids; one that is not found is refused, never ignored), and its column sort (?sort=field or -field)
+ */
+export const listAsked = async (ctx: Ctx, query: Record<string, unknown>) => {
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return {
+    q: text(query.q),
+    categoryId: text(query.categoryId) ? await platformId(ctx.tx, categories, query.categoryId, 'Category not found') : undefined,
+    paperTypeId: text(query.paperTypeId) ? await platformId(ctx.tx, paperTypes, query.paperTypeId, 'Paper type not found') : undefined,
+    sort: text(query.sort),
+  };
+};

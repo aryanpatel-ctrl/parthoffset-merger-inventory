@@ -1,0 +1,2 @@
+ALTER TABLE "items" ADD CONSTRAINT "items_item_type" CHECK ("items"."item_type" in ('paper', 'ink', 'films', 'packing', 'other', 'finished'));--> statement-breakpoint
+ALTER TABLE "items" ADD CONSTRAINT "items_status" CHECK ("items"."status" in (0, 1));

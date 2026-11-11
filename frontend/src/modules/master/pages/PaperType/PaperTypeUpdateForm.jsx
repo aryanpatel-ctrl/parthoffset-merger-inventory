@@ -6,7 +6,7 @@ import StatusSelect from "../../../../Admin/components/StatusSelect";
 import { useState } from "react";
 import { CustomFormLabel, CustomInput, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
-import _ from "lodash";
+import _ from "../../../../utils/lodashLite";
 import { paperTypeService } from "../../../../api/services";
 import { useFormState } from "../../../../hooks/useFormState";
 import { useFormData } from "../../../../hooks/useFormData";

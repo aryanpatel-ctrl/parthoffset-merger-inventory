@@ -49,12 +49,10 @@ export const inventoryLocationService = {
  * Manages stock levels, transactions, and adjustments
  * @property {Function} getAll - Get all stock records with pagination
  * @property {Function} getById - Get stock by ID
- * @property {Function} getLowStock - Get items below reorder level
  * @property {Function} getSummary - Get stock summary statistics
  * @property {Function} getByItem - Get stock by item type and ID
  * @property {Function} getTransactions - Get stock transaction history
  * @property {Function} adjustStock - Create stock adjustment
- * @property {Function} updateLevels - Update reorder/safety levels
  */
 export const inventoryStockService = {
   // A batch's retest or expiry extension by QC (the item page's lot: { itemType, ref, location, batch, ... })
@@ -68,10 +66,6 @@ export const inventoryStockService = {
     return apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.LIST}${queryString}`);
   },
   getById: async (id, options) => apiClient.get(ENDPOINTS.INVENTORY_STOCK.DETAIL(id), options),
-  getLowStock: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.LOW_STOCK}${queryString}`);
-  },
   getSummary: async (params = {}) => apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.SUMMARY}${buildQueryParams(params)}`),
   // Stock per item (Stock Balance) and one item's page: lots, reservations, coming in, movements
   getItem: async (itemType, ref, options) => apiClient.get(`/inventory/stock/items/${itemType}/${encodeURIComponent(ref)}`, options),
@@ -85,7 +79,6 @@ export const inventoryStockService = {
     return apiClient.get(`${ENDPOINTS.INVENTORY_STOCK.TRANSACTIONS(id)}${queryString}`);
   },
   adjustStock: async (data) => apiClient.post(ENDPOINTS.INVENTORY_STOCK.ADJUST, data),
-  updateLevels: async (id, data) => apiClient.put(ENDPOINTS.INVENTORY_STOCK.UPDATE_LEVELS(id), data),
   // Stock rows whose quantity differs from the stock ledger: { checkedAt, stockRows, matched, mismatches }
   reconcile: async (options) => apiClient.get(ENDPOINTS.INVENTORY_STOCK.RECONCILE, options),
   // Set one stock row's quantity to what its ledger says
@@ -158,7 +151,6 @@ export const inventoryTransactionService = {
  * @property {Function} update - Update MR
  * @property {Function} delete - Delete MR
  * @property {Function} getDropdownForPO - Get approved MRs for PO creation
- * @property {Function} getPendingApprovals - Get MRs pending approval
  * @property {Function} getApproved - Get approved MRs
  * @property {Function} getByJobCard - Get MRs by job card
  * @property {Function} submit - Submit MR for approval
@@ -205,16 +197,11 @@ export const materialRequisitionService = {
   update: async (id, data) => apiClient.put(ENDPOINTS.MATERIAL_REQUISITION.UPDATE(id), data),
   delete: async (id) => apiClient.delete(ENDPOINTS.MATERIAL_REQUISITION.DELETE(id)),
   getDropdownForPO: async () => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.DROPDOWN_FOR_PO),
-  getPendingApprovals: async () => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.PENDING_APPROVALS),
   getApproved: async () => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.APPROVED),
   getByJobCard: async (jobCardId) => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.BY_JOB_CARD(jobCardId)),
-  createFromJobCard: async (jobCardId, data = {}) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.FROM_JOB_CARD(jobCardId), data),
-  createSimpleFromJobCard: async (jobCardId, data = {}) => apiClient.post(`/inventory/material-requisition/simple-from-job-card/${jobCardId}`, data),
   // A Job Card's material lines as the server builds them (paper named + linked to its master, inks)
   jobCardLines: async (jobCardId, options) => apiClient.get(`/inventory/material-requisition/job-card-lines/${jobCardId}`, options),
   submit: async (id) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.SUBMIT(id)),
-  // Stock review workflow
-  getStockReviewData: async (id) => apiClient.get(`/inventory/material-requisition/${id}/stock-review`),
   // data: { comment } (required by the backend)
   approve: async (id, data = {}) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.APPROVE(id), data),
   reject: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.REJECT(id), data),
@@ -236,7 +223,7 @@ export const materialRequisitionService = {
   cancel: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.CANCEL(id), data),
   // Cancelled MR -> a new draft copy (<number>-1, amendedFrom = this one)
   amend: async (id) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.AMEND(id)),
-  getStats: async (options) => apiClient.get('/inventory/material-requisition/stats', options),
+  getStats: async (options, kind) => apiClient.get(`/inventory/material-requisition/stats${kind === 'prq' ? '?kinds=prq' : ''}`, options),
   // Review queue (Inventory > Review); reviewStatus = pending | approved | rejected | all
   getReviewQueue: async (params = {}) => {
     const queryString = buildQueryParams(params);
@@ -436,6 +423,7 @@ export const materialIssueService = {
   recordReturn: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.RETURN(id), data),
   cancelReturn: async (id, returnIndex, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.CANCEL_RETURN(id, returnIndex), data),
   cancel: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_ISSUE.CANCEL(id), data),
+  getPlaces: async (mrId) => apiClient.get(ENDPOINTS.MATERIAL_ISSUE.PLACES(mrId)),
   // Cancelled issue -> a new draft copy (POST /inventory/material-issue/:id/amend)
   amend: async (id) => apiClient.post(`${ENDPOINTS.MATERIAL_ISSUE.DETAIL(id)}/amend`),
   getStats: async (options) => apiClient.get('/inventory/material-issue/stats', options),
@@ -684,7 +672,6 @@ export const quotationReviewService = {
  * Generates various inventory reports and analytics
  * @property {Function} getStockSummary - Stock summary report
  * @property {Function} getStockMovement - Stock movement report
- * @property {Function} getLowStock - Low stock report
  * @property {Function} getDeadStock - Dead/slow-moving stock report
  * @property {Function} getTransactionHistory - Transaction history report
  * @property {Function} getVendorPurchase - Vendor purchase analysis
@@ -698,10 +685,6 @@ export const inventoryReportsService = {
   getStockMovement: async (params = {}) => {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.STOCK_MOVEMENT}${queryString}`);
-  },
-  getLowStock: async (params = {}) => {
-    const queryString = buildQueryParams(params);
-    return apiClient.get(`${ENDPOINTS.INVENTORY_REPORTS.LOW_STOCK}${queryString}`);
   },
   getDeadStock: async (params = {}) => {
     const queryString = buildQueryParams(params);
@@ -751,7 +734,6 @@ export const inventoryDashboardService = {
     const queryString = buildQueryParams(params);
     return apiClient.get(`${ENDPOINTS.INVENTORY_DASHBOARD.RECENT_TRANSACTIONS}${queryString}`);
   },
-  getLowStockCount: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.LOW_STOCK_COUNT),
   getStockByCategory: async () => apiClient.get(ENDPOINTS.INVENTORY_DASHBOARD.STOCK_BY_CATEGORY),
   getMonthlyTrend: async (params = {}) => {
     const queryString = buildQueryParams(params);
@@ -845,7 +827,6 @@ export const reorderService = {
   updateRule: async (id, data) => apiClient.put(`/inventory/reorder/rules/${id}`, data),
   deleteRule: async (id) => apiClient.delete(`/inventory/reorder/rules/${id}`),
   // { lines: [{ ruleId, quantity }] } -> the draft MR
-  createMr: async (data) => apiClient.post('/inventory/reorder/create-mr', data),
 };
 
 // ============================================

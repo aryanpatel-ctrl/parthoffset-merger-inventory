@@ -4,8 +4,9 @@
  */
 import { describe, expect, test } from 'vitest';
 import { inWholePacks, packSizeOf } from '../../src/modules/masters/domain/item-types';
-import { gsmOfPaper, InkPlate, inkOfPlates, inPrintOrder, kgOfGrams, pantoneNameOf, plateOf, platesAgainstCard, DEFAULT_INK_RATES } from '../../src/modules/production/domain/ink-rules';
+import { gsmOfPaper, InkPlate, inkOfPlates, inPrintOrder, kgOfGrams, pantoneNameOf, plateOf, platesAgainstCard, DEFAULT_INK_RATES, unreadSides, unreadWords } from '../../src/modules/production/domain/ink-rules';
 import { plateOfTiff } from '../../src/modules/production/domain/plate-tiff';
+import { issueOrderOf, takenFrom } from '../../src/modules/stock/domain/storage-policy-rules';
 
 const ink = (p: InkPlate) => ({ id: `ink-${p.name}`, name: p.name });
 
@@ -117,5 +118,29 @@ describe('the PDF against the Job Card', () => {
     const plates = [plateOf('Cyan', 5, 0.25), plateOf('Magenta', 0.01, 0.25)];
     expect(platesAgainstCard('front', plates, { c: true, m: false })).toEqual([]);
     expect(platesAgainstCard('front', plates, { m: true })).toEqual(['The front PDF prints Cyan, which the Job Card doesn\'t ask', 'The Job Card prints Magenta on the front, which its PDF doesn\'t have']);
+  });
+});
+
+describe('a printed side with no PDF read (its ink would be 1 Kg a colour)', () => {
+  test('each side its SOBs print with no PDF read, with what prints there; a side read or printing nothing is none', () => {
+    const sobs = [{ number: 'SOB-5', front: { colors: { c: true, k: true } }, back: { colors: { k: true } } }, { number: 'SOB-6', front: { colors: {}, pantoneInkIds: ['p1', 'p2'] }, back: null }];
+    expect(unreadSides(sobs, { front: true, back: false })).toEqual([{ side: 'back', printed: ['SOB-5: K'] }]);
+    expect(unreadWords(unreadSides(sobs, { front: false, back: false }))).toBe('the front has no PDF read (SOB-5: C K, SOB-6: 2 Pantone); the back has no PDF read (SOB-5: K)');
+    expect(unreadSides([{ number: 'SOB-7', front: { colors: { m: true } }, back: { colors: {} } }], { front: true, back: false })).toEqual([]);
+  });
+});
+
+describe('where an issue takes stock from', () => {
+  const lots = [{ storageLocationId: 'store', batch: 'OLD', quantity: 5 }, { storageLocationId: 'floor', batch: 'NEW', quantity: 2 }, { storageLocationId: 'store', batch: 'NEWER', quantity: 4 }];
+  test('the issue location first, then the rest in their order; a place or batch asked is only that; no issue location is the order as it is', () => {
+    expect(issueOrderOf(lots, { askedLocationId: null, askedBatch: null, issueLocationId: 'floor' }).map((l) => l.batch)).toEqual(['NEW', 'OLD', 'NEWER']);
+    expect(issueOrderOf(lots, { askedLocationId: 'store', askedBatch: null, issueLocationId: 'floor' }).map((l) => l.batch)).toEqual(['OLD', 'NEWER']);
+    expect(issueOrderOf(lots, { askedLocationId: null, askedBatch: 'NEWER', issueLocationId: 'floor' }).map((l) => l.batch)).toEqual(['NEWER']);
+    expect(issueOrderOf(lots, { askedLocationId: null, askedBatch: null, issueLocationId: null }).map((l) => l.batch)).toEqual(['OLD', 'NEW', 'NEWER']);
+  });
+  test('what each lot gives and what is short', () => {
+    const { picks, short } = takenFrom(issueOrderOf(lots, { askedLocationId: null, askedBatch: null, issueLocationId: 'floor' }), 3.038);
+    expect([picks.map((p) => [p.batch, p.take]), short]).toEqual([[['NEW', 2], ['OLD', 1.038]], 0]);
+    expect(takenFrom(lots.slice(1, 2), 3).short).toBe(1);
   });
 });

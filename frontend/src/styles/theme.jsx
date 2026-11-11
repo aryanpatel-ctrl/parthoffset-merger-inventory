@@ -89,6 +89,8 @@ const theme = extendTheme({
       "fg.placeholder": "gray.500",
       "border.default": "gray.200",
       "border.strong": "gray.300",
+      // A control's outline (search, filters, the status toggle): the current app's dark slate, in one place
+      "border.control": "#4C585B",
       "bg.page": "white",
       "bg.subtle": "gray.50",
       "bg.muted": "gray.100",
@@ -100,13 +102,12 @@ const theme = extendTheme({
     global: {
       body: { bg: "bg.page", color: "fg.default", fontSize: "sm", lineHeight: 1.5 },
       "*, *::before, *::after": { borderColor: "border.default" },
-      // The team's rules (their screens): table headers bold and capitalised, badges / tags / options capitalised,
+      // The team's rules (their screens): table headers bold and capitalised, badges capitalised,
       // menus without the blurred text of an animated layer. Kept in this one `styles` block: a second `styles` or
       // `components` key in this object would replace the first whole (it did after the merge: no blue buttons)
       "th, .chakra-table th": { textTransform: "capitalize !important", fontWeight: "600 !important" },
       ".chakra-badge": { textTransform: "capitalize !important" },
-      ".chakra-tag": { textTransform: "capitalize !important" },
-      option: { textTransform: "capitalize !important" },
+      // Dropdown options and tags hold data (a client's, a product's name): shown as typed (owner 2026-11-09)
       ".chakra-menu__menu-list, [role='menu']": {
         willChange: "auto !important",
         WebkitFontSmoothing: "subpixel-antialiased !important",

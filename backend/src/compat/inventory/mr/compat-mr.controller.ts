@@ -14,10 +14,12 @@ import { ItemsService } from '../../../modules/masters/items.service';
 import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
 import { StockListsService } from '../../../modules/stock/stock-lists.service';
 import { BUYERS, MR_READERS } from '../../../modules/stock/domain/mr-rules';
+import { OPEN_RFQ } from '../../../modules/purchasing/domain/open-statuses';
 import { MrInput, MrLineInput, MrService } from '../../../modules/stock/mr.service';
 import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
 import { ReservationService } from '../../../modules/stock/reservation.service';
 import { JobCardService } from '../../../modules/production/job-card.service';
+import { JobDemandService } from '../../../modules/production/job-demand.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
@@ -73,6 +75,7 @@ export class CompatMrController {
     private readonly docs: DocumentService,
     private readonly items: ItemsService,
     private readonly cards: JobCardService,
+    private readonly demands: JobDemandService,
   ) {}
 
   // ------------------------------------------------------------------------------------------- reading an MR as of old
@@ -164,7 +167,7 @@ export class CompatMrController {
   private async planOf(ctx: Ctx, mr: PlatformMr) {
     const figures = await this.figuresOf(ctx, mr.id);
     const projected = await this.projected.projectedFor(ctx, mr.companyId, mr.lines.map((l) => l.itemId), { excludeMrId: mr.id });
-    const rfqs = (await this.buyingDocsOf(ctx, mr.id, 'rfq')).filter((r) => ['draft', 'sent', 'sent_for_review'].includes(r.status));
+    const rfqs = (await this.buyingDocsOf(ctx, mr.id, 'rfq')).filter((r) => OPEN_RFQ.includes(r.status));
     return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
   }
 
@@ -172,7 +175,7 @@ export class CompatMrController {
   private async page(ctx: Ctx, who: Principal, query: Record<string, unknown>, platformQuery: Record<string, string | undefined>) {
     const q = oldListQuery(query);
     // Drafts deleted (their deletion flag) are not in the current app's lists
-    const listQuery = { ...mrListQuery(q, platformQuery), deleted: 'exclude' };
+    const listQuery = { ...mrListQuery(q, platformQuery), deleted: 'exclude', allKinds: platformQuery.allKinds, kinds: platformQuery.kinds };
     const scope = scopeOfAny(who, MR_READERS);
     const got = await pageOf({ page: q.page, limit: q.limit }, (page, limit) => this.lists.mrs(ctx, listQuery, scope, parsePaging({ page, limit })));
     const rows = [];
@@ -260,11 +263,12 @@ export class CompatMrController {
 
   @Get('stats')
   @RequirePermission(MR_READERS)
-  async stats(@Auth() who: Principal) {
+  async stats(@Auth() who: Principal, @Query('kinds') kindsRaw?: string) {
+    const kinds = kindsRaw === 'prq' ? 'prq' : undefined;
     return oldOk('MR statistics retrieved successfully', await read(this.db, who, async (ctx) => {
       const scope = scopeOfAny(who, MR_READERS);
-      const counts = await this.lists.mrCounts(ctx, { deleted: 'exclude' }, scope);
-      const pending = await this.lists.mrs(ctx, { status: 'pending_approval', deleted: 'exclude' }, scope, parsePaging({ limit: 1 }));
+      const counts = await this.lists.mrCounts(ctx, { deleted: 'exclude', kinds }, scope);
+      const pending = await this.lists.mrs(ctx, { status: 'pending_approval', deleted: 'exclude', kinds }, scope, parsePaging({ limit: 1 }));
       return oldMrStats(counts, pending.pagination.total);
     }));
   }
@@ -272,7 +276,7 @@ export class CompatMrController {
   @Get('review-stats')
   @RequirePermission(MR_READERS)
   async reviewStats(@Auth() who: Principal) {
-    return oldOk('Review statistics retrieved successfully', await read(this.db, who, async (ctx) => oldReviewStats((await this.lists.mrCounts(ctx, { deleted: 'exclude' }, scopeOfAny(who, MR_READERS))).reviewTabs)));
+    return oldOk('Review statistics retrieved successfully', await read(this.db, who, async (ctx) => oldReviewStats((await this.lists.mrCounts(ctx, { deleted: 'exclude', kinds: 'review' }, scopeOfAny(who, MR_READERS))).reviewTabs)));
   }
 
   /** Inventory › Review: ?reviewStatus=pending | in_process | approved | rejected | ended | all (an unknown tab: all) */
@@ -280,14 +284,14 @@ export class CompatMrController {
   @RequirePermission(MR_READERS)
   async reviewQueue(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const tab = typeof query.reviewStatus === 'string' && ['pending', 'in_process', 'approved', 'rejected', 'ended'].includes(query.reviewStatus) ? query.reviewStatus : 'all';
-    return oldOk('Review queue retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, query, { reviewStatus: tab })));
+    return oldOk('Review queue retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, query, { reviewStatus: tab, kinds: 'review' })));
   }
 
   /** Approved MRs (the Material Issue form's dropdown) */
   @Get('approved')
   @RequirePermission(MR_READERS)
   async approved(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    return oldOk('Approved MRs retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, { ...query, filter: undefined }, { status: 'approved' })));
+    return oldOk('Approved MRs retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, { ...query, filter: undefined }, { status: 'approved', allKinds: 'yes' })));
   }
 
   /** Approved MRs with something still to buy (the plan's "To RFQ"), most urgent first, then the earliest Required by */
@@ -295,7 +299,7 @@ export class CompatMrController {
   @RequirePermission(MR_READERS)
   async dropdownForPo(@Auth() who: Principal) {
     return oldOk('MR dropdown retrieved successfully', await read(this.db, who, async (ctx) => {
-      const list = await this.lists.mrs(ctx, { status: 'approved', deleted: 'exclude' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
+      const list = await this.lists.mrs(ctx, { status: 'approved', deleted: 'exclude', allKinds: true }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
       const out = [];
       for (const row of list.data) {
         const mr = await this.mrs.get(ctx, row.id);
@@ -333,7 +337,7 @@ export class CompatMrController {
   async byJobCard(@Auth() who: Principal, @Param('jobCardId') jobCardId: string) {
     return oldOk('MRs by job card retrieved successfully', await read(this.db, who, async (ctx) => {
       const jobDocId = await platformId(ctx.tx, documents, jobCardId, 'Job Card not found');
-      const list = await this.lists.mrs(ctx, { jobDocId, deleted: 'exclude' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
+      const list = await this.lists.mrs(ctx, { jobDocId, deleted: 'exclude', allKinds: 'yes' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
       const out = [];
       for (const row of list.data) out.push(await this.old(ctx, await this.mrs.get(ctx, row.id), { figures: false }));
       return out;
@@ -358,30 +362,6 @@ export class CompatMrController {
     }));
   }
 
-  /** Raise the Job Card's MR from it (its paper and inks), as the Job Card pages do */
-  private async raiseFromJobCard(who: Principal, jobCardId: string, body: Body) {
-    return oldOk('Material requisition created from job card successfully', await run(this.db, who, async (ctx) => {
-      const id = await platformId(ctx.tx, documents, jobCardId, 'Job Card not found');
-      const departmentId = await this.departmentOf(ctx, body ?? {});
-      const { mr } = await inOldWords('decide', () => this.cards.raiseMr(ctx, who, id, {
-        requiredBy: dayOf(body?.requiredDate), remarks: text(body?.remarks) ?? null, departmentId: departmentId ?? null, urgency: text(body?.urgencyLevel) ?? null,
-      }));
-      return this.old(ctx, mr);
-    }));
-  }
-
-  @Post('from-job-card/:jobCardId')
-  @RequirePermission('materialRequisition_create')
-  fromJobCard(@Auth() who: Principal, @Param('jobCardId') jobCardId: string, @Body() body: Body) {
-    return this.raiseFromJobCard(who, jobCardId, body);
-  }
-
-  @Post('simple-from-job-card/:jobCardId')
-  @RequirePermission('materialRequisition_create')
-  simpleFromJobCard(@Auth() who: Principal, @Param('jobCardId') jobCardId: string, @Body() body: Body) {
-    return this.raiseFromJobCard(who, jobCardId, body);
-  }
-
   // ----------------------------------------------------------------------------------------------------- list / create
 
   /**
@@ -391,7 +371,8 @@ export class CompatMrController {
   @Get()
   @RequirePermission(MR_READERS)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    return oldOk('Material requisitions retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, query, {})));
+    // ?kinds=prq: the purchase requisitions view; else the extra material requests
+    return oldOk('Material requisitions retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, query, { kinds: query.kinds === 'prq' ? 'prq' : undefined })));
   }
 
   @Post()
@@ -399,6 +380,9 @@ export class CompatMrController {
   async create(@Auth() who: Principal, @Body() body: Body) {
     return oldOk('Material requisition created successfully', await run(this.db, who, async (ctx) => {
       const input = await this.inputOf(ctx, body ?? {}, null);
+      // One MR page (owner 2026-11-11): an MR made here is for stock (advance) or extra material for a job (supplementary),
+      // an MR as any, reviewed item by item and bought from its review. A Job Card's own MR is made by its Create MR button
+      if (input.mrType === 'job') throw new CompatError(400, 'A Job Card\'s MR is made by its Create MR button on Job Card Scheduling');
       const made = await inOldWords('decide', () => this.mrs.create(ctx, input, who));
       return this.old(ctx, made);
     }));
@@ -521,6 +505,13 @@ export class CompatMrController {
     return run(this.db, who, async (ctx) => {
       const mr = await this.mrOf(ctx, id);
       await this.assertVersion(ctx, mr, body);
+      // A Job Card's MR (its demand) is approved whole, its stock then held, or sent back for its Job Card to be corrected
+      // (owner 2026-11-11): its quantities come from the job's calculation, never decided line by line
+      if (mr.systemDemand) {
+        await inOldWords(decision, () => this.demands.review(ctx, mr.id, decision === 'approve' ? 'approve' : 'send_back', decision === 'approve' ? text(body?.comment) ?? undefined : reason));
+        const after = await this.mrs.get(ctx, mr.id);
+        return { after, old: await this.old(ctx, after), stockShortfalls: decision === 'approve' ? await this.shortfalls(ctx, after) : [], demand: true };
+      }
       const open = mr.lines.filter((l) => l.decision === 'pending' || l.decision === 'held');
       if (!open.length) {
         if (mr.status === 'approved' && decision === 'approve') throw new CompatError(400, 'This MR is already approved.');
@@ -538,10 +529,16 @@ export class CompatMrController {
   @HttpCode(200)
   @OldStatus({ 409: 400 })
   async approve(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const { old, stockShortfalls } = await this.decideAll(who, id, body ?? {}, 'approve');
-    const message = stockShortfalls.length
-      ? `Material requisition approved. ${stockShortfalls.length} item(s) are short in stock: send them for RFQ in step 3 (Approved).`
-      : 'Material requisition approved. Stock is available: ready for Material Issue.';
+    const { old, stockShortfalls, demand } = await this.decideAll(who, id, body ?? {}, 'approve');
+    // A Purchase Requisition buys for stock: there is no job to issue it to
+    const prq = /^PRQ-/.test(String((old as { requisitionNo?: string }).requisitionNo ?? ''));
+    const message = demand
+      ? (stockShortfalls.length ? `Job Card's MR approved: its stock is held for the job. ${stockShortfalls.length} item(s) are short: Material Planning buys them.` : 'Job Card\'s MR approved: its stock is held for the job.')
+      : prq
+      ? (stockShortfalls.length ? `Purchase Requisition approved. Send its ${stockShortfalls.length} item(s) for RFQ in step 3 (Approved).` : 'Purchase Requisition approved. Stock or a purchase already covers it: nothing to buy now.')
+      : stockShortfalls.length
+        ? `Material requisition approved. ${stockShortfalls.length} item(s) are short in stock: send them for RFQ in step 3 (Approved).`
+        : 'Material requisition approved. Stock is available: ready for Material Issue.';
     return oldOk(message, { mr: old, stockShortfalls });
   }
 
@@ -552,8 +549,8 @@ export class CompatMrController {
   async reject(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const reason = text(body?.reason)?.trim();
     if (!reason) throw new CompatError(400, 'Rejection reason is required');
-    const { old } = await this.decideAll(who, id, body ?? {}, 'reject', reason);
-    return oldOk('Material requisition rejected', old);
+    const { old, demand } = await this.decideAll(who, id, body ?? {}, 'reject', reason);
+    return oldOk(demand ? 'Job Card\'s MR sent back: correct the Job Card and it waits for review again' : 'Material requisition rejected', old);
   }
 
   /** The platform's decisions for the current app's lines ({ lineId, decision, approvedQty?, reason? }) */
@@ -578,9 +575,11 @@ export class CompatMrController {
       await this.assertVersion(ctx, mr, body ?? {});
       const decisions = this.decisionsOf(mr, body?.lines).map((d) => d.decision);
       if (!decisions.length) throw new CompatError(400, 'Give a decision for at least one item.');
-      await inOldWords('decide', () => this.mrs.review(ctx, who, mr.id, decisions, body?.comment));
+      // A Job Card's MR is decided item by item too (owner 2026-11-11), its quantities the Job Card's; a rejected item sends it back
+      if (mr.systemDemand) await inOldWords('decide', () => this.demands.reviewLines(ctx, mr.id, decisions, text(body?.comment) ?? undefined));
+      else await inOldWords('decide', () => this.mrs.review(ctx, who, mr.id, decisions, body?.comment));
       const after = await this.mrs.get(ctx, mr.id);
-      const outcome = mr.status === 'approved' ? 'released' : after.status === 'approved' ? 'approved' : after.status === 'rejected' ? 'rejected' : 'held';
+      const outcome = mr.status === 'approved' ? 'released' : after.status === 'approved' ? 'approved' : after.status === 'sent_back' ? 'sent_back' : after.status === 'rejected' ? 'rejected' : 'held';
       const stockShortfalls = outcome === 'approved' ? await this.shortfalls(ctx, after) : [];
       return { mr: await this.old(ctx, after), outcome, counts: decisionCounts(decisions), stockShortfalls };
     });

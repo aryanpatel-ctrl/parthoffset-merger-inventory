@@ -9,11 +9,13 @@ import type { Ctx } from '../../db/db.service';
 import { companies, documents, items, jobCardHolds, jobCardOperations, jobCardReleases, jobCardRows, jobCards, machines, plants, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { JobCardService } from '../production/job-card.service';
+import { JobDemandService } from '../production/job-demand.service';
+import { JOB_CARD_RUNNING } from '../production/production-types';
 import { JobReleaseService } from './job-release.service';
 import { inBatches, JobScheduleService, ReadOpen } from './job-schedule.service';
 
 /** The stages of a job, in the order it goes through them */
-const ACTIVE = ['open', 'released', 'in_production', 'produced'];
+const ACTIVE: string[] = [...JOB_CARD_RUNNING];
 const unique = (list: string[]) => [...new Set(list)];
 /** Every job still on its way comes at once: the figures at the head of the page count them; past this many the page says so */
 const ACTIVE_LIMIT = 2000;
@@ -29,6 +31,7 @@ const RELEASE_AT_ONCE = 50;
 export class JobFloorService {
   constructor(
     private readonly docs: DocumentService,
+    private readonly demand: JobDemandService,
     private readonly cards: JobCardService,
     private readonly release: JobReleaseService,
     private readonly schedule: JobScheduleService,
@@ -48,18 +51,21 @@ export class JobFloorService {
   /** How many jobs stand at each stage */
   private async counts(ctx: Ctx, plantId: string) {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
-      .where(and(this.onFlow(plantId), inArray(documents.status, [...ACTIVE, 'complete']))).groupBy(documents.status);
-    return Object.fromEntries([...ACTIVE, 'complete'].map((s) => [s, rows.find((r) => r.status === s)?.n ?? 0]));
+      .where(and(this.onFlow(plantId), inArray(documents.status, [...ACTIVE, 'complete', 'cancelled']))).groupBy(documents.status);
+    return Object.fromEntries([...ACTIVE, 'complete', 'cancelled'].map((s) => [s, rows.find((r) => r.status === s)?.n ?? 0]));
   }
 
-  /** The jobs still on their way, all of them (their number is small), or the finished ones a page at a time */
-  async list(ctx: Ctx, input: { plantId: string; finished?: boolean; q?: string }, asked: Paging) {
+  /** The jobs still on their way, all of them (their number is small), or the finished or the cancelled ones a page at a time */
+  async list(ctx: Ctx, input: { plantId: string; finished?: boolean; cancelled?: boolean; q?: string }, asked: Paging) {
+    const done = input.finished || input.cancelled;
     // An export asks for everything: it is never cut to what a screen holds
-    const paging = input.finished || asked.limit > ACTIVE_LIMIT ? asked : { page: 1, limit: ACTIVE_LIMIT, offset: 0 };
+    const paging = done || asked.limit > ACTIVE_LIMIT ? asked : { page: 1, limit: ACTIVE_LIMIT, offset: 0 };
     const term = typeof input.q === 'string' ? input.q.trim().slice(0, 100) : '';
-    const where = and(this.onFlow(input.plantId), inArray(documents.status, input.finished ? ['complete'] : ACTIVE), term ? this.search(term) : undefined);
+    const where = and(this.onFlow(input.plantId), inArray(documents.status, input.cancelled ? ['cancelled'] : input.finished ? ['complete'] : ACTIVE), term ? this.search(term) : undefined);
     const [{ n }] = await ctx.tx.select({ n: sql<number>`count(*)::int` }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(where);
-    const heads = await ctx.tx.select({ id: jobCards.id, number: documents.number, status: documents.status, sheets: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, press: machines.name, createdAt: documents.createdAt, companyId: jobCards.companyId })
+    const heads = await ctx.tx.select({ id: jobCards.id, number: documents.number, status: documents.status, sheets: jobCards.sheetQuantity, paperSheets: jobCards.paperSheets, press: machines.name, createdAt: documents.createdAt, companyId: jobCards.companyId,
+      // The Job Sheet it was made from (owner 2026-11-09: the one list of Job Cards shows it)
+      sheetNumber: sql<string | null>`(select sd.number from documents sd where sd.id = ${jobCards.sheetId})` })
       .from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).leftJoin(machines, eq(machines.id, jobCards.machineId))
       .where(where).orderBy(desc(documents.createdAt), desc(documents.number)).limit(paging.limit).offset((paging.page - 1) * paging.limit);
     const ids = heads.map((h) => h.id);
@@ -141,7 +147,10 @@ export class JobFloorService {
     const [plant] = await ctx.tx.select({ name: plants.name }).from(plants).where(eq(plants.id, card.plantId)).limit(1);
     const [release] = await ctx.tx.select({ releasedAt: jobCardReleases.releasedAt, warningReason: jobCardReleases.warningReason, checks: jobCardReleases.checks, by: users.name }).from(jobCardReleases)
       .leftJoin(users, eq(users.id, jobCardReleases.releasedBy)).where(and(eq(jobCardReleases.cardId, id), isNull(jobCardReleases.unreleasedAt))).orderBy(desc(jobCardReleases.releasedAt)).limit(1);
-    const flow = await this.docs.flow(ctx, id);
+    // The job's documents, with its demand: that follows the card and is not a step of its flow
+    const demandId = await this.demand.idOf(ctx, id);
+    const demandDoc = demandId ? await this.docs.get(ctx, demandId) : null;
+    const flow = [...await this.docs.flow(ctx, id), ...(demandDoc ? [{ id: demandDoc.id, docType: demandDoc.docType, label: demandDoc.label, status: demandDoc.status, depth: 1 }] : [])] as Awaited<ReturnType<DocumentService['flow']>>;
     const seen = new Set<string>();
     const hold = await this.release.holdOf(ctx, id);
     const orders = await ctx.tx.execute<{ id: string; day: string }>(sql`select id, to_char(order_date + etc_days, 'YYYY-MM-DD') as day from orders_received where id in ${[...new Set(card.rows.map((r) => r.orderId))]}`);

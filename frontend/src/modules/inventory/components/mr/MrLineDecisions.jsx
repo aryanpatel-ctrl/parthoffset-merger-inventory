@@ -45,7 +45,8 @@ export function DecisionCell({ row }) {
  * RFQ-2026-0012: cancel it first").
  */
 // Memoised: typing in one line re-renders only that line (onDecision must be stable: useCallback in the page)
-export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value = {}, onDecision, error, initial = null, locked = "" }) {
+// fixedQty: a Job Card's MR, approved for what the Job Card asks, never less (owner 2026-11-11: change the Job Card instead)
+export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value = {}, onDecision, error, initial = null, locked = "", fixedQty = false }) {
   const name = row.itemName;
   const set = (patch) => onDecision(lineId, { ...value, ...patch });
   const editing = !!initial;
@@ -97,7 +98,10 @@ export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value 
           </Button>
         ))}
       </ButtonGroup>
-      {value.decision === "approved" && (
+      {value.decision === "approved" && fixedQty && (
+        <Text fontSize="xs" color="fg.muted" data-testid="approve-fixed">{`Approve all ${formatNumber(asked(row))} ${row.unit || ""}, as the Job Card asks`}</Text>
+      )}
+      {value.decision === "approved" && !fixedQty && (
         <HStack spacing={2}>
           <Text fontSize="xs" color="fg.muted" whiteSpace="nowrap">Approve</Text>
           <Input

@@ -11,6 +11,7 @@ import {
   Text,
   FormControl,
   FormErrorMessage,
+  Input,
   SimpleGrid,
 } from "@chakra-ui/react";
 import { CustomFormLabel, CustomInput, CustomSelect, CustomButton, CreatedInfoFields } from "../../../../shared/components/forms";
@@ -625,6 +626,18 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
               {mergedErrors.costPerHour && (
                 <FormErrorMessage>{mergedErrors.costPerHour}</FormErrorMessage>
               )}
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Serial Number</CustomFormLabel>
+              <CustomInput placeholder="Enter Serial Number" value={machine.serialNumber || ""} isReadOnly={isReadOnly} onChange={(e) => setMachine({ ...machine, serialNumber: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Last Calibrated</CustomFormLabel>
+              <Input size="sm" type="date" aria-label="Last Calibrated" value={machine.lastCalibratedOn || ""} isReadOnly={isReadOnly} onChange={(e) => setMachine({ ...machine, lastCalibratedOn: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Next Calibration Due</CustomFormLabel>
+              <Input size="sm" type="date" aria-label="Next Calibration Due" value={machine.calibrationDueOn || ""} isReadOnly={isReadOnly} onChange={(e) => setMachine({ ...machine, calibrationDueOn: e.target.value })} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.capacityHoursPerDay}>
               <CustomFormLabel>Hours A Day</CustomFormLabel>

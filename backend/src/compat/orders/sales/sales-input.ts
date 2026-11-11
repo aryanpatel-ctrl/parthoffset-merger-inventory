@@ -167,6 +167,7 @@ export const orderInputOf = async (ctx: Ctx, m: SalesMasters, body: Body, timeZo
   if (gsm !== undefined) input.gsm = gsm;
   if (given(body, 'rate')) input.rate = blank(body.rate) ? null : numberOf(body.rate, 'Rate') ?? null;
   if (!blank(body.rateChangeReason)) input.rateChangeReason = String(body.rateChangeReason);
+  if (body.confirmDuplicate === true || body.confirmDuplicate === 'true') input.confirmDuplicate = true;
   if (!blank(body.gsmChangeReason)) input.gsmChangeReason = String(body.gsmChangeReason);
   if (given(body, 'isBatchRequired')) input.batchRequired = yes(body.isBatchRequired);
   if (!blank(body.batchCreationMode)) input.batchMode = String(body.batchCreationMode);
@@ -252,6 +253,7 @@ export const sobInputOf = async (ctx: Ctx, body: Body, sob: PlatformSob): Promis
   const input: SobInput = {};
   if (given(body, 'sizeInMm')) input.sizeInMm = text(body.sizeInMm);
   if (given(body, 'boxStyle')) input.boxStyle = text(body.boxStyle);
+  if (given(body, 'boardDirection')) input.boardDirection = text(body.boardDirection);
   if (given(body, 'processSide')) input.processSide = text(body.processSide);
   if (given(body, 'referenceId')) input.referenceId = text(body.referenceId);
   if (given(body, 'comment')) input.comment = text(body.comment);

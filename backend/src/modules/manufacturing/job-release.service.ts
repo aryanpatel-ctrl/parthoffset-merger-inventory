@@ -1,21 +1,22 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { documents, jobCardHolds, jobCardOperations, jobCardReleases, machines, ordersReceived, products, shifts, users } from '../../db/schema';
+import { documents, jobCardHolds, jobCardOperations, jobCardReleases, machines, shifts, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
-import { OperationStandardsService } from '../masters/operation-standards.service';
-import { RoutingsService } from '../masters/routings.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { ManufacturingSettingsService } from '../production/manufacturing-settings.service';
-import { PlannedOperation, placedSteps, planOperations, PlanRow, PlanWorkCentre } from '../production/domain/operations-plan';
+import { PlannedOperation } from '../production/domain/operations-plan';
+import { JobDemandService } from '../production/job-demand.service';
+import { JobPlanService } from '../production/job-plan.service';
 import { JC } from '../production/production-types';
 import { JobCardService } from '../production/job-card.service';
 import { JobSheetService } from '../production/job-sheet.service';
 import { MrService } from '../stock/mr.service';
+import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { ReadyFacts, readyCheckOf } from './domain/ready-check';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
@@ -36,39 +37,11 @@ export class JobReleaseService {
     private readonly sheets: JobSheetService,
     private readonly mrs: MrService,
     private readonly steps: ProcessStepsService,
-    private readonly routings: RoutingsService,
-    private readonly standards: OperationStandardsService,
+    private readonly plans: JobPlanService,
+    private readonly demand: JobDemandService,
     private readonly manufacturing: ManufacturingSettingsService,
+    private readonly policies: PlanningPolicyService,
   ) {}
-
-  /** The steps its routing and SOBs ask for what the card prints now, and what is missing from them */
-  private async planOf(ctx: Ctx, card: Card) {
-    const orderIds = [...new Set(card.rows.map((r) => r.orderId))];
-    const orders = await ctx.tx.select({ id: ordersReceived.id, productId: ordersReceived.productId, categoryId: ordersReceived.categoryId, productName: products.name })
-      .from(ordersReceived).leftJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, orderIds));
-    const places = await ctx.tx.select({ id: machines.id, operationKinds: machines.operationKinds, outside: machines.outside }).from(machines)
-      .where(and(eq(machines.plantId, card.plantId), eq(machines.status, 1))).orderBy(asc(machines.name));
-    const rows: PlanRow[] = [];
-    for (const r of card.rows) {
-      const order = orders.find((o) => o.id === r.orderId);
-      const routing = order?.categoryId ? await this.routings.forJob(ctx, { plantId: card.plantId, categoryId: order.categoryId, productId: order.productId }) : null;
-      rows.push({
-        sobId: r.sobId, sobNumber: r.sobNumber, ups: r.ups, productionQty: r.productionQty, routingName: order?.productName ?? r.productName,
-        routing: routing ? { id: routing.id, steps: placedSteps(routing.steps.map((s) => ({ seq: s.seq, operation: s.operation as OperationKind, required: s.required, workCentreId: s.workCentreId, mayRunOutside: s.mayRunOutside })), places) } : null,
-      });
-    }
-    const ids = [...new Set([card.machineId, ...rows.flatMap((r) => r.routing?.steps.map((s) => s.workCentreId) ?? [])].filter((x): x is string => !!x))];
-    const found = ids.length ? await ctx.tx.select().from(machines).where(inArray(machines.id, ids)) : [];
-    const workCentres = new Map<string, PlanWorkCentre>(found.map((m) => [m.id, {
-      id: m.id, name: m.name, outside: m.outside, supplierId: m.supplierId, operationKinds: m.operationKinds, maxColours: m.maxColours, speedPerHour: m.speedPerHour,
-      makeReadyMinutes: num(m.makeReadyMinutes), makeReadyWasteSheets: m.makeReadyWasteSheets, runningWastePct: num(m.runningWastePct),
-    }]));
-    const plan = planOperations({
-      cardNumber: card.number, paperCut: card.paperCut, paperSheets: card.paperSheets, printingSheets: card.sheetQuantity + card.wastage,
-      process: { paperCut: card.paperCut, sobs: card.process.sobs }, rows, workCentres, printingMachineId: card.machineId, plantId: card.plantId, standards: await this.standards.forPlant(ctx, card.plantId),
-    });
-    return { ...plan, machineNames: new Map(found.map((m) => [m.id, m.name])) };
-  }
 
   /** The plates, die and blocks its steps need, each made or reused */
   private async toolsOf(ctx: Ctx, card: Card, operations: PlannedOperation[]): Promise<ReadyFacts['tools']> {
@@ -93,20 +66,45 @@ export class JobReleaseService {
   /** The card now: what stands in the way of its release, what only warns, and the steps it would run */
   async readyCheck(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
-    const plan = await this.planOf(ctx, card);
+    const plan = await this.plans.of(ctx, card);
     const sheet = await this.sheets.get(ctx, card.sheetId);
-    const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled') ?? null;
+    const jobMrs = await this.mrs.ofJob(ctx, id);
+    const main = jobMrs.find((m) => m.mrType === 'job' && m.status !== 'cancelled') ?? null;
+    // Every MR line counts, a supplementary MR's too: the plan held is not enough if an MR still asks more
+    const stockComplete = (await Promise.all(jobMrs.filter((m) => m.status === 'approved').map((m) => this.mrs.stockComplete(ctx, m.id)))).every(Boolean);
     const { materials, skipped } = await this.cards.materials(ctx, id);
     const paper = materials.find((m) => m.itemId === card.paperItemId);
+    // A short item bought for stock (inks, glue) waits on the Low stock list's MR for stock (owner 2026-11-11)
+    const shortItems = materials.filter((m) => m.itemId !== card.paperItemId && m.short > 0);
+    const forStock = await this.policies.boughtForStock(ctx, shortItems.map((m) => m.itemId), [card.plantId]);
     const facts: ReadyFacts = {
       artworks: sheet.rows.map((r) => ({ number: r.artworkNumber, status: r.artworkStatus })),
       tools: await this.toolsOf(ctx, card, plan.operations),
-      mr: main ? { number: main.number, status: main.status } : null,
+      mr: main ? { number: main.number, status: main.status, stockComplete } : null,
       paper: paper ? { name: paper.itemName, needed: paper.needed, issued: paper.issued, reserved: paper.reserved, uom: paper.uom } : null,
-      short: materials.filter((m) => m.itemId !== card.paperItemId && m.short > 0).map((m) => ({ name: m.itemName, short: m.short, uom: m.uom })),
-      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, hold: (await this.holdOf(ctx, id))?.reason ?? null,
+      short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId) })),
+      output: this.outputOf(card, plan.operations), notes: skipped, planBlocks: plan.blocks, demand: await this.demand.stateOf(ctx, id), hold: (await this.holdOf(ctx, id))?.reason ?? null,
+      // What is held for it (what is short stops it already): each with its rate
+      unpriced: await this.unpricedOf(ctx, card.companyId, card.plantId, materials.filter((m) => m.needed > 0 && m.short <= 0)),
     };
     return { jobCardId: id, number: card.number, status: card.status, ...readyCheckOf(facts), operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })) };
+  }
+
+  /**
+   * The job's materials with no rate anywhere: no value on the company's stock of it, no PO line priced for it, no rate on
+   * the item. Blocks the release when the plant's setting says so (default), else warns
+   */
+  private async unpricedOf(ctx: Ctx, companyId: string, plantId: string, materials: { itemId: string; itemName: string }[]): Promise<ReadyFacts['unpriced']> {
+    const { releaseNeedsRates } = await this.manufacturing.of(ctx, plantId);
+    const ids = [...new Set(materials.map((m) => m.itemId))];
+    if (!ids.length) return { names: [], block: releaseNeedsRates };
+    const res = await ctx.tx.execute<{ id: string }>(sql`
+      select i.id from items i where i.id in (${sql.join(ids.map((x) => sql`${x}::uuid`), sql`, `)}) and not (
+        coalesce(i.rate, 0) > 0
+        or exists (select 1 from stock_balances b where b.item_id = i.id and b.company_id = ${companyId} and b.quantity > 0 and b.value > 0)
+        or exists (select 1 from po_lines pl where pl.item_id = i.id and pl.rate > 0))`);
+    const missing = new Set(res.rows.map((r) => r.id));
+    return { names: materials.filter((m) => missing.has(m.itemId)).map((m) => m.itemName).filter((n, i, a) => a.indexOf(n) === i), block: releaseNeedsRates };
   }
 
   /** Each SOB's last step against the pieces its rows make */
@@ -152,6 +150,7 @@ export class JobReleaseService {
     // A card cancelled and revoked comes back open: its old steps go
     await ctx.tx.delete(jobCardOperations).where(eq(jobCardOperations.cardId, id));
     const [release] = await ctx.tx.insert(jobCardReleases).values({ tenantId: ctx.tenantId, cardId: id, checks: check.items, warningReason: reason || null, releasedBy: ctx.userId }).returning();
+    await this.cards.savePlan(ctx, id, check.operations, []);
     await ctx.tx.insert(jobCardOperations).values(check.operations.map((o) => ({
       tenantId: ctx.tenantId, cardId: id, releaseId: release.id, baselineSeq: o.seq, liveSeq: o.seq, operation: o.operation, side: o.side, passNo: o.pass, colours: o.colours, sobId: o.sobId,
       required: o.required, routingStepSeq: o.routingStepSeq, baselineMachineId: o.workCentreId, machineId: o.workCentreId, outside: o.outside, supplierId: o.supplierId, mayRunOutside: o.mayRunOutside,

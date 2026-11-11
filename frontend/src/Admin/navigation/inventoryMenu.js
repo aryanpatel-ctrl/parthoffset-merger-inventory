@@ -12,7 +12,7 @@
  */
 import {
   FiAlertTriangle, FiBox, FiCheckCircle, FiCheckSquare, FiClock, FiCornerDownLeft, FiCreditCard,
-  FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiTruck, FiArchive, FiColumns, FiTrendingDown, FiGitBranch,
+  FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiTruck, FiArchive, FiColumns, FiGitBranch,
 } from "react-icons/fi";
 import { BiPackage, BiSolidObjectsHorizontalLeft } from "react-icons/bi";
 import { routeForLink } from "../routesRegistry";
@@ -23,8 +23,8 @@ export const INVENTORY_SECTIONS = [
     icon: BiPackage,
     items: [
       { link: "/inventory/dashboard", name: "Dashboard", icon: BiSolidObjectsHorizontalLeft },
-      // buying
-      { link: "/inventory/material-requisition", name: "Material Requisition", icon: FiFileText },
+      // buying: one MR page (owner 2026-11-11), every MR, a Job Card's (its Create MR) and one made here; then its review
+      { link: "/inventory/material-requisition", name: "Material Requisition (MR)", icon: FiFileText },
       { link: "/inventory/review", name: "Review", icon: FiCheckSquare },
       { link: "/inventory/vendor-rfq", name: "Vendor RFQ", icon: FiMail },
       // the reviewer compares the RFQ's quotes (frozen when sent), selects the supplier and sends for PO
@@ -62,8 +62,6 @@ export const INVENTORY_SECTIONS = [
     icon: FiLayers,
     items: [
       { link: "/manufacturing/tracking", name: "Stock Balance", icon: FiLayers },
-      // Items at or below their reorder level; the badge is their number (no e-mails, owner's choice 2026-10-26)
-      { link: "/inventory/low-stock", name: "Buying List", icon: FiTrendingDown, badge: "lowStock" },
       { link: "/inventory/stock-aging", name: "Stock Aging", icon: FiClock },
       { link: "/inventory/batch-trace", name: "Batch Trace", icon: FiGitBranch },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },

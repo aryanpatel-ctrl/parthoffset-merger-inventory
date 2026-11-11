@@ -789,6 +789,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S5b) | POST | `/inventory/material-issue/:id/return` | `modules/inventory/pages/MaterialIssueForm.jsx:654` | svc materialIssueService.recordReturn; S5b: MaterialIssueService (issue slips of an approved MR: draft → issued lot by lot through MrService.issue → returns to stock or quarantine; cancel by reversal while nothing is back; amend; Delete: a draft, kept cancelled) |
 | mapped (S5b) | POST | `/inventory/material-issue/:id/returns/:returnIndex/cancel` | `modules/inventory/pages/MaterialIssueDoc.jsx:140` | svc materialIssueService.cancelReturn; returnIndex = position in the issue's returns; S5b: MaterialIssueService (issue slips of an approved MR: draft → issued lot by lot through MrService.issue → returns to stock or quarantine; cancel by reversal while nothing is back; amend; Delete: a draft, kept cancelled) |
 | mapped (S5b) | GET | `/inventory/material-issue/counts` | `modules/inventory/listConfigs.js:394` | svc materialIssueService.getCounts; S5b: MaterialIssueService (issue slips of an approved MR: draft → issued lot by lot through MrService.issue → returns to stock or quarantine; cancel by reversal while nothing is back; amend; Delete: a draft, kept cancelled) |
+| mapped | GET | `/inventory/material-issue/places` | `modules/inventory/pages/MaterialIssueForm.jsx` | svc materialIssueService.getPlaces ?materialRequisition: per open MR line the item's issue location (storage policy) and usable stock by place, for the line's From (none picked: the issue location first, then the other usable places for what it is short of; FEFO then FIFO in each) |
 | mapped (S5b) | GET | `/inventory/material-issue/stats` | `modules/inventory/listConfigs.js:393`, `modules/inventory/pages/MaterialIssue.jsx:72` | svc materialIssueService.getStats; S5b: MaterialIssueService (issue slips of an approved MR: draft → issued lot by lot through MrService.issue → returns to stock or quarantine; cancel by reversal while nothing is back; amend; Delete: a draft, kept cancelled) |
 
 ### Stock transfer
@@ -880,10 +881,10 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | not on platform (S2) | PUT | `/inventory/supplier-terms/contracts/:id` | `modules/inventory/pages/SupplierTerms.jsx:49` | svc supplierTermsService.saveContract; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
 | not on platform (S2) | POST | `/inventory/supplier-terms/contracts/:id/activate` | `modules/inventory/pages/SupplierTerms.jsx:130` | svc supplierTermsService.activateContract; 400: supplier terms are not on the platform yet |
 | not on platform (S2) | POST | `/inventory/supplier-terms/contracts/:id/close` | `modules/inventory/pages/SupplierTerms.jsx:141` | svc supplierTermsService.closeContract; 400: supplier terms are not on the platform yet |
-| not on platform (S2) | GET | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:35` | svc supplierTermsService.listItems; read answered TRUE and empty (no supplier terms / rating on the platform): [] / {} |
-| not on platform (S2) | POST | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
-| not on platform (S2) | PUT | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
-| not on platform (S2) | DELETE | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:85` | svc supplierTermsService.deleteItem; 400: supplier terms are not on the platform yet |
+| mapped (phase 1) | GET | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:35` | svc supplierTermsService.listItems; read answered TRUE and empty (no supplier terms / rating on the platform): [] / {} |
+| mapped (phase 1) | POST | `/inventory/supplier-terms/items` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
+| mapped (phase 1) | PUT | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:43` | svc supplierTermsService.saveItem; POST when new, PUT /:id when editing; 400: supplier terms are not on the platform yet |
+| mapped (phase 1) | DELETE | `/inventory/supplier-terms/items/:id` | `modules/inventory/pages/SupplierTerms.jsx:85` | svc supplierTermsService.deleteItem; 400: supplier terms are not on the platform yet |
 | not on platform (S2) | GET | `/inventory/supplier-terms/rating` | `modules/inventory/components/QuoteComparisonTable.jsx:149` | svc supplierTermsService.rating; ?suppliers=id1,id2; read answered TRUE and empty (no supplier terms / rating on the platform): [] / {} |
 
 ### Inventory dashboard
@@ -979,6 +980,47 @@ No impersonation-log screen exists in `src/`; impersonation itself is `POST /aut
 | mapped (S4) | GET | `/location/pincode/:pincode` | `hooks/useGSTVerification.jsx:130`, `hooks/usePincodeLookup.js:87` | svc locationService.getPincodeDetails; 6-digit pin validated client-side first |
 | mapped (2026-11-03) | GET | `/location/countries`, `/location/states/:country`, `/location/cities/:country/:state` | `api/services/master.service.js` location.getCountries / getStates / getCities (useLocationCascade, the client, supplier, vendor and order forms) | they called countriesnow.space from the browser (refused there: "getStates error"); now system data: the 249 ISO countries (CLDR names), India's 36 states with ISO codes (core/geo), a state's cities those the tenant's client addresses and suppliers already have (a new city is typed) |
 | mapped (S5b) | POST | `/upload` | `Admin/utils/fileUpload.js:14`, `modules/inventory/pages/QualityCheckDoc.jsx:247` | raw fetch() multipart field `files` + folderName; callers: Profile.jsx:154 (users), GoodsReceiptNoteForm.jsx:1030 (grn), Emboss/FoilsUpdateForm, JobSheetPreparationUpdateForm (x2), ArtWorkUpdateForm.jsx:662/3561; S5b (lead decision 2026-10-31): each file staged on the files store for its uploader for 24 hours (FilesService.stage), answered { status, files: ['files/<id>'] }; the GRN and QC saves take their files by that path (attachUploads); a file no record took is removed by the scheduler; the other screens' saves (user photo, ArtWork, Job Sheet, Emboss / Foils) do not attach yet: their phases' work |
+
+## Masters added with the feature audit (2026-11-07)
+
+Screens that had none before; every path **mapped**. Added after the list above was first drawn up.
+
+| Method | Path | Screen |
+|---|---|---|
+| GET | `/job-sheet-preparation/:id/checks` | Job Sheet: Technical Checks |
+| GET | `/job-card-generate/:id/products` | Job Card: Product Job Cards |
+| GET | `/job-card-generate/:id/calculation` | Job Card: Job Calculation |
+| GET | `/job-card-generate/:id/demand` | Job Card: Material Demand |
+| GET | `/job-card-generate/:id/availability` | Job Card: Material Availability |
+| GET | `/inventory/material-planning`, `/requisitions`, `/count` | Material Planning; `count`: the menu badge, open Buy, Expedite and Transfer proposals of the latest run |
+| POST | `/inventory/material-planning/run`, `/proposals/:id/dismiss`, `/requisitions`, `/requisitions/:id/decide` | Material Planning; a requisition takes `department`, else the department of the person making it |
+| POST | `/job-card-generate/:id/mr` | The Job Card's Create MR (owner 2026-11-11): its MR made with all the material the Job Card works out, one per Job Card, waiting on Review (decided item by item there, its quantities the Job Card's); the Job Card's `demandStatus` says where it stands (`draft`: not made yet, then its MR's status). Material Planning's page is gone; its routes stay for the older tests until they move |
+| GET, POST | `/gang-jobs` | Gang Jobs |
+| GET | `/gang-jobs/sheets`, `/gang-jobs/:id` | Gang Jobs |
+| POST | `/gang-jobs/:id/submit`, `/decide`, `/recall`, `/cancel` | Gang Jobs |
+| GET, POST | `/inventory/planning-policies` | Planning Policy |
+| GET | `/inventory/planning-policies/export`, `/items` | Planning Policy |
+| POST | `/inventory/planning-policies/import` | Planning Policy |
+| DELETE | `/inventory/planning-policies/:id` | Planning Policy |
+| GET, POST | `/inventory/storage-policies` | Storage Policy |
+| DELETE | `/inventory/storage-policies/:id` | Storage Policy |
+| GET, POST, PUT | `/inventory/organisation...` | Organisation |
+| GET, POST, PUT | `/inventory/shifts...` | Shifts |
+| GET, POST, PUT | `/inventory/other-items...` | Other Materials |
+| GET | `/inventory/reasons/options`, `/inventory/reasons` | Reasons |
+| POST, PUT | `/inventory/reasons`, `/:id`, `/:id/status` | Reasons |
+| GET | `/inventory/floor-people/options`, `/inventory/floor-people`, `/:id` | Floor People |
+| POST, PUT | `/inventory/floor-people`, `/:id`, `/:id/status` | Floor People |
+| GET, POST | `/inventory/operation-standards`, GET `/options` | Operation Standards |
+| GET | `/inventory/approval-rules/options`, `/inventory/approval-rules` | Approval Rules |
+| POST, PUT | `/inventory/approval-rules`, `/:id`, `/:id/status` | Approval Rules |
+| GET | `/inventory/routings/options`, `/products`, `/inventory/routings` | Routings |
+| POST, PUT | `/inventory/routings`, `/:id`, `/:id/status` | Routings (category and product routings only) |
+| GET, POST, PUT | `/customer-pos`, `/options`, `/products`, `/:id`, `/:id/accept`, `/:id/cancel`, `/adopt-orders` | Customer POs |
+| GET, POST | `/art-work/:id/prepress` | ArtWork page, prepress checks |
+| GET, POST | `/sales-order-booking/:id/approval`, `/:id/decide` | SOB page, approval panel |
+| GET, PUT, DELETE | `/inventory/system-settings`, `/:key` | System Settings |
+| GET, POST, PUT | `/inventory/material-rules`, `/options`, `/export`, `/:id`, `/:id/approve`, `/:id/status` | Material Rules |
 
 ## Defined in the frontend but never called: not needed
 

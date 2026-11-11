@@ -2,14 +2,15 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
+import { CustomerPosService } from './customer-pos.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { and, eq, inArray } from 'drizzle-orm';
 import { documents, ordersReceived } from '../../db/schema';
 import { AddressUsageHooks } from '../masters/address-usage-hooks';
 import { MastersModule } from '../masters/masters.module';
-import { OrderFlowHooks, OR, SOB } from './order-flow-hooks';
+import { CPO, OrderFlowHooks, OR, SOB } from './order-flow-hooks';
 import { OrderFlowService } from './order-flow.service';
-import { ORDER_MAX_DAYS_BACK, OrdersService } from './orders.service';
+import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK, OrdersService } from './orders.service';
 import { OrdersController, SobController } from './sales.controller';
 import { SobService } from './sob.service';
 
@@ -17,8 +18,8 @@ import { SobService } from './sob.service';
 @Module({
   imports: [MastersModule],
   controllers: [OrdersController, SobController],
-  providers: [OrdersService, SobService, OrderFlowService, OrderFlowHooks],
-  exports: [OrdersService, SobService, OrderFlowService, OrderFlowHooks],
+  providers: [OrdersService, CustomerPosService, SobService, OrderFlowService, OrderFlowHooks],
+  exports: [OrdersService, CustomerPosService, SobService, OrderFlowService, OrderFlowHooks],
 })
 export class SalesModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly addressUsage: AddressUsageHooks) {}
@@ -33,10 +34,27 @@ export class SalesModule implements OnModuleInit {
       return out;
     });
     this.settings.define({ key: ORDER_MAX_DAYS_BACK, label: 'A new order may be dated this many days back', schema: z.number().int().min(0).max(366), default: 6, scopes: ['tenant', 'company'] });
+    // A first delivery promise (as SAP's ATP and Dynamics 365's delivery date control): an order due sooner than this many
+    // days from today is completed only with a reason. Empty: no check
+    this.settings.define({ key: ORDER_LEAD_DAYS, label: 'Standard lead time in days: an order due sooner is completed only with a reason', schema: z.number().int().min(1).max(365).nullable(), default: null, scopes: ['tenant', 'company', 'plant'] });
     // Orders received: pending → complete (its SOB made) ⇄ back to pending while its SOB is cancelled; cancelled
     // while nothing made from it is open (a dispatch of it included). Fully dispatched it is closed (dispatch asks),
     // back to complete when a dispatch of it is cancelled or its quantity grows, or by hand with a reason ("Reopen for
     // dispatch", owner decision 2026-10-31). Numbered as the current app (OR-1201)
+    this.types.register({
+      type: CPO,
+      label: 'Customer PO',
+      readRights: ['orderreceivedreport_read'],
+      numberPattern: 'CPO-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'received',
+        closed: ['cancelled'],
+        actions: {
+          accept: { from: ['received'], to: 'accepted', label: 'accept' },
+          cancel: { from: ['received', 'accepted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
     this.types.register({
       type: OR,
       label: 'Order',
@@ -64,11 +82,16 @@ export class SalesModule implements OnModuleInit {
         initial: 'pending',
         closed: ['cancelled'],
         actions: {
-          complete: { from: ['pending'], to: 'complete', label: 'complete' },
+          submit: { from: ['pending'], to: 'pending_approval', label: 'submit' },
+          approve: { from: ['pending_approval'], to: 'complete', label: 'approve' },
+          reject: { from: ['pending_approval'], to: 'pending', label: 'reject', requiresReason: true },
+          recall: { from: ['pending_approval'], to: 'pending', label: 'take back' },
           reopen: { from: ['complete'], to: 'pending', label: 'reopen', requiresNoOpenSuccessors: true },
-          cancel: { from: ['pending', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          cancel: { from: ['pending', 'pending_approval', 'complete'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
+      // No rule: approved as it is completed, as always. An approval rule of type SOB names who approves
+      approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [] },
     });
   }
 }

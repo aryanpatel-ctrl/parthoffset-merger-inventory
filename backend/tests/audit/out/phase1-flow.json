@@ -1,0 +1,370 @@
+[
+  {
+    "id": "P1.01",
+    "name": "Customer PO received and accepted: one Order per line",
+    "result": "PASS",
+    "facts": {
+      "cpo": "CPO-2026-0001",
+      "order": "OR-1",
+      "status": "pending"
+    }
+  },
+  {
+    "id": "P1.02",
+    "name": "Order completed: its SOB made; SOB process set and completed: its ArtWork made",
+    "result": "PASS",
+    "facts": {
+      "sob": "SOB-1",
+      "sobStatus": "complete",
+      "aw": "A-1",
+      "awStatus": "pending"
+    }
+  },
+  {
+    "id": "P1.03",
+    "name": "ArtWork approved internally (NVZ, final design)",
+    "result": "PASS",
+    "facts": {
+      "aw": "A-1",
+      "status": "approved",
+      "version": 1
+    }
+  },
+  {
+    "id": "P1.04",
+    "name": "Job Sheet made and completed (4 UPS, 10,000 pieces)",
+    "result": "PASS",
+    "facts": {
+      "sheet": "JS-2026-0001",
+      "sheetQuantity": 2500,
+      "paperSheets": 1300
+    }
+  },
+  {
+    "id": "P1.05",
+    "name": "Job Card generated: its Job Material Demand made by the system, approved, paper and inks",
+    "result": "PASS",
+    "facts": {
+      "card": "JC-2026-0001",
+      "cardStatus": "open",
+      "jmd": "JMD-2026-0001",
+      "lines": [
+        [
+          "Art Card - 300 GSM - ITC",
+          1300,
+          "Sheets"
+        ],
+        [
+          "Process Cyan",
+          1,
+          "Kg"
+        ],
+        [
+          "Process Magenta",
+          1,
+          "Kg"
+        ],
+        [
+          "Process Yellow",
+          1,
+          "Kg"
+        ],
+        [
+          "Process Black",
+          1,
+          "Kg"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "P1.06",
+    "name": "Material Planning run: nothing in stock, so a Buy for paper and each ink; PRQ made, one approval",
+    "result": "PASS",
+    "facts": {
+      "prq": "PRQ-2026-0001",
+      "lines": [
+        [
+          "Process Cyan",
+          1
+        ],
+        [
+          "Process Magenta",
+          1
+        ],
+        [
+          "Process Yellow",
+          1
+        ],
+        [
+          "Process Black",
+          1
+        ],
+        [
+          "Art Card - 300 GSM - ITC",
+          1300
+        ]
+      ],
+      "secondRun": [
+        "wait_supply",
+        "wait_supply",
+        "wait_supply",
+        "wait_supply",
+        "wait_supply"
+      ]
+    }
+  },
+  {
+    "id": "P1.07",
+    "name": "RFQ from the PRQ lines, sent; quote; reviewed and awarded; PO made and sent",
+    "result": "PASS",
+    "facts": {
+      "rfq": "RFQ-2026-0001",
+      "po": "PO-2026-0001",
+      "lines": [
+        [
+          "Process Cyan",
+          1,
+          "Kg",
+          800
+        ],
+        [
+          "Process Magenta",
+          1,
+          "Kg",
+          800
+        ],
+        [
+          "Process Yellow",
+          1,
+          "Kg",
+          800
+        ],
+        [
+          "Process Black",
+          1,
+          "Kg",
+          800
+        ],
+        [
+          "Art Card - 300 GSM - ITC",
+          1300,
+          "Sheets",
+          9
+        ]
+      ]
+    }
+  },
+  {
+    "id": "P1.08",
+    "name": "GRN 1 (partial paper, all ink) → QC (paper: 50 rejected) → usable stock; PO part received",
+    "result": "PASS",
+    "facts": {
+      "grn": "GRN-2026-0001",
+      "status": "qc_done",
+      "posted": true,
+      "purchaseReturn": true,
+      "paperStock": [
+        {
+          "loc": "QC",
+          "batch": "QC-GRN-2026-0001",
+          "st": "blocked",
+          "sp": "",
+          "q": 50
+        },
+        {
+          "loc": "STORE",
+          "batch": "GRN-2026-0001",
+          "st": "unrestricted",
+          "sp": "",
+          "q": 750
+        }
+      ],
+      "poStatus": "partially_received",
+      "paperReceived": 750
+    }
+  },
+  {
+    "id": "P1.09",
+    "name": "Release refused while paper is short (750 of 1,300) and the plate is not made: all or nothing",
+    "result": "PASS",
+    "facts": {
+      "refused": "JC-2026-0001 can't be released. Printing Plate: Not made yet. MR Stock Complete: JMD-2026-0001: stock not complete. Paper reserved: Art Card - 300 GSM - ITC: 750 of 1,300 Sheets held, 550 short",
+      "check": "{\"jobCardId\":\"3b7f7577-f7e0-4528-a702-d95497abb657\",\"number\":\"JC-2026-0001\",\"status\":\"open\",\"items\":[{\"key\":\"artworks\",\"label\":\"Artworks approved\",\"state\":\"ok\",\"detail\":\"1 approved\"},{\"key\":\"tool:Printing Plate\",\"label\":\"Printing Plate\",\"state\":\"block\",\"detail\":\"Not made yet\"},{\"key\":\"mr\",\"label\":\"MR Stock Complete\",\"state\":\"block\",\"detail\":\"JMD-2026-0001: stock not complete\"},{\"key\":\"paper\",\"label\":\"Paper reserved\",\"state\":\"block\",\"detail\":\"Art Card - 300 GSM - ITC: 750 of 1,300 Sheets held, 550 short\"},{\"key\":\"materials\",\"label\":\"Inks and other materials\",\"state\":\"ok\",\"detail\":\"Held for this"
+    }
+  },
+  {
+    "id": "P1.10",
+    "name": "GRN 2: the rest of the paper (500 + the 50 rejected re-supplied as part of the open quantity) → QC all accepted",
+    "result": "PASS",
+    "facts": {
+      "open": 550,
+      "grn": "GRN-2026-0002",
+      "poStatus": "received",
+      "paperStock": [
+        {
+          "loc": "QC",
+          "batch": "QC-GRN-2026-0001",
+          "st": "blocked",
+          "sp": "",
+          "q": 50
+        },
+        {
+          "loc": "STORE",
+          "batch": "GRN-2026-0001",
+          "st": "unrestricted",
+          "sp": "",
+          "q": 750
+        },
+        {
+          "loc": "STORE",
+          "batch": "GRN-2026-0002",
+          "st": "unrestricted",
+          "sp": "",
+          "q": 550
+        }
+      ]
+    }
+  },
+  {
+    "id": "P1.11",
+    "name": "Plate made (markDone), then Release: stock held for the job, card released, operations planned",
+    "result": "PASS",
+    "facts": {
+      "shortcut": null,
+      "releaseWarn": "Why release it as it stands? Enough sheets for the order: SOB-1: the steps give 9,976 of 10,000 pieces. Add wastage on the Job Sheet, or go on knowing it will fall short",
+      "status": "released",
+      "paper": {
+        "needed": 1300,
+        "reserved": 1300,
+        "short": 0
+      },
+      "operations": [
+        "sheeting",
+        "printing",
+        "packing"
+      ]
+    }
+  },
+  {
+    "id": "P1.12",
+    "name": "Material Issue in two parts (paper 1,000 then 300; inks), then 20 sheets returned",
+    "result": "PASS",
+    "facts": {
+      "slips": [
+        "MI-2026-0001",
+        "MI-2026-0002"
+      ],
+      "returned": 1,
+      "paperIssuedOnJmd": 1280,
+      "jmdStatus": "approved",
+      "paperLedger": [
+        {
+          "type": "issue",
+          "q": -1300,
+          "n": 3
+        },
+        {
+          "type": "issue_return",
+          "q": 20,
+          "n": 1
+        },
+        {
+          "type": "receipt",
+          "q": 1350,
+          "n": 2
+        },
+        {
+          "type": "transfer",
+          "q": 0,
+          "n": 6
+        }
+      ],
+      "paperStock": [
+        {
+          "loc": "QC",
+          "batch": "QC-GRN-2026-0001",
+          "st": "blocked",
+          "sp": "",
+          "q": 50
+        },
+        {
+          "loc": "STORE",
+          "batch": "GRN-2026-0002",
+          "st": "unrestricted",
+          "sp": "",
+          "q": 20
+        }
+      ]
+    }
+  },
+  {
+    "id": "P1.13",
+    "name": "Production entries / consumption / FG receipt: a service for them exists",
+    "result": "FAIL",
+    "error": "expected 0 to be greater than 0"
+  },
+  {
+    "id": "P1.14",
+    "name": "Job Card to produced (document transitions, the shortcut said), Dispatch 4,000 then 6,000: order closed",
+    "result": "PASS",
+    "facts": {
+      "dispatches": [
+        "DSP-2026-0001",
+        "DSP-2026-0002"
+      ],
+      "mid": "partly_dispatched",
+      "end": "fully_dispatched",
+      "orderStatus": "closed",
+      "deliveryMovements": 0
+    }
+  },
+  {
+    "id": "P1.15",
+    "name": "The document flow from the Order reaches the dispatch; each document has its change history",
+    "result": "PASS",
+    "facts": {
+      "flowTypes": [
+        "AW",
+        "CPO",
+        "DSP",
+        "JC",
+        "JS",
+        "PS",
+        "SOB"
+      ],
+      "historyRows": 39
+    }
+  },
+  {
+    "id": "P1.16",
+    "name": "Final: ledger whole (own reconciliation), nothing negative, paper movements add up",
+    "result": "PASS",
+    "facts": {
+      "paperLedger": [
+        {
+          "type": "issue",
+          "q": -1300,
+          "n": 3
+        },
+        {
+          "type": "issue_return",
+          "q": 20,
+          "n": 1
+        },
+        {
+          "type": "receipt",
+          "q": 1350,
+          "n": 2
+        },
+        {
+          "type": "transfer",
+          "q": 0,
+          "n": 6
+        }
+      ],
+      "ledgerTotal": 70,
+      "balanceTotal": 70
+    }
+  }
+]

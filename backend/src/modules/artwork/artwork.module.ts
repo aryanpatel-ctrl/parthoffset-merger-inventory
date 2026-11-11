@@ -8,7 +8,7 @@ import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { ArtworkApprovalService } from './artwork-approval.service';
 import { ArtworkController, PublicArtworkController } from './artwork.controller';
-import { ARTWORK_LINK_DAYS, ArtworkService, AW } from './artwork.service';
+import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED, ArtworkService, AW } from './artwork.service';
 
 /** ArtWork (design approval, the current app's Production → ArtWork): made from a completed SOB, approved by the client or by us */
 @Module({
@@ -26,6 +26,7 @@ export class ArtworkModule implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
+    this.settings.define({ key: ARTWORK_PREPRESS_REQUIRED, label: 'A design goes to the customer only with every prepress check done', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: ARTWORK_LINK_DAYS, label: 'An ArtWork approval link works this many days after it is sent', schema: z.number().int().min(1).max(365), default: 30, scopes: ['tenant', 'company'] });
     // pending → (sent) approval pending → approved / correction required / rejected → sent again …; approved by us
     // without the client; the link withdrawn, an approval reverted; cancelled while nothing made from it is open.
@@ -47,11 +48,19 @@ export class ArtworkModule implements OnModuleInit {
           withdraw: { from: ['approval_pending'], to: 'pending', label: 'withdraw the link of', requiresReason: true },
           // Not while a Job Sheet made from it is open (SAP: a release isn't taken back under its follow-on documents)
           revert: { from: ['approved'], to: 'approval_pending', label: 'revert the approval of', requiresReason: true, requiresNoOpenSuccessors: true },
+          // Its SOB's printing changed after the design was approved (owner 2026-11-09): the design is to be redone
+          spec_changed: { from: ['approved'], to: 'correction_required', label: 'send back after its SOB changed', requiresReason: true, requiresNoOpenSuccessors: true },
           cancel: { from: ['pending', 'approval_pending', 'approved', 'correction_required', 'rejected'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
     });
     // Made in the SOB's own transaction when it is completed (one open per SOB)
     this.hooks.onSobCompleted(async (ctx, e) => { await this.artworks.createForSob(ctx, e.sobId); });
+    this.hooks.onSobChanged(async (ctx, e) => { await this.artworks.afterSobChanged(ctx, e); });
+    // Its SOB cancelled: its open ArtWork with it (refused while a Job Sheet made from it is open)
+    this.hooks.onSobCancelling(async (ctx, e) => {
+      const aw = await this.artworks.openOfSob(ctx, e.sobId);
+      if (aw && aw.status !== 'cancelled') await this.artworks.cancel(ctx, aw.id, e.reason);
+    });
   }
 }

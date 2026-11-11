@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { date, boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
@@ -14,7 +14,7 @@ import { plants } from './org';
  */
 
 /** The operation kinds' codes (modules/masters/domain/operations OPERATION_KINDS; a test keeps the two the same) */
-export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping',
+export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping',
   'pasting', 'folding', 'binding', 'packing'] as const;
 const codes = sql.raw(`array[${OPERATION_CODES.map((c) => `'${c}'`).join(', ')}]::text[]`);
 
@@ -37,6 +37,10 @@ export const machines = pgTable('machines', {
   plateWidthMm: numeric('plate_width_mm', { precision: 10, scale: 2 }),
   gripperMm: numeric('gripper_mm', { precision: 10, scale: 2 }),
   department: text('department'),
+  serialNumber: text('serial_number'),
+  // When it was last calibrated and when that falls due. A machine's breakdowns are its downtime entries, with their reason
+  lastCalibratedOn: date('last_calibrated_on'),
+  calibrationDueOn: date('calibration_due_on'),
   // What it runs in an hour, in sheets (a press, a cutter) or pieces (a pasting machine's boxes); the current app's
   // speed, make-ready and change-over times and cost per hour, as numbers (owner 2026-11-02: per hour, minutes)
   speedPerHour: integer('speed_per_hour'),
@@ -82,6 +86,7 @@ export const machines = pgTable('machines', {
   check('machines_sheet_size', sql`coalesce(${t.minSheetLengthIn}, 1) > 0 and coalesce(${t.minSheetWidthIn}, 1) > 0 and coalesce(${t.maxSheetLengthIn}, 1) > 0 and coalesce(${t.maxSheetWidthIn}, 1) > 0
     and coalesce(${t.minSheetLengthIn} <= ${t.maxSheetLengthIn}, true) and coalesce(${t.minSheetWidthIn} <= ${t.maxSheetWidthIn}, true)`),
   check('machines_operations', sql`${t.operationKinds} <@ ${codes}`),
+  check('machines_calibration', sql`${t.calibrationDueOn} is null or ${t.lastCalibratedOn} is null or ${t.calibrationDueOn} >= ${t.lastCalibratedOn}`),
   check('machines_outside', sql`${t.outside} = (${t.supplierId} is not null)`),
   check('machines_resources', sql`coalesce(${t.maxColours}, 1) between 1 and 12 and coalesce(${t.makeReadyWasteSheets}, 0) >= 0 and coalesce(${t.runningWastePct}, 0) between 0 and 100
     and coalesce(${t.crewSize}, 0) >= 0 and coalesce(${t.labourRatePerHour}, 0) >= 0 and coalesce(${t.capacityHoursPerDay}, 1) > 0 and coalesce(${t.capacityHoursPerDay}, 1) <= 24`),
@@ -282,21 +287,35 @@ export const materialRules = pgTable('material_rules', {
   // One option of the operation (a lamination, a coating, a pasting, a binding); none: the operation whatever its option
   processOptionId: uuid('process_option_id'),
   itemId: uuid('item_id').notNull(),
-  // per_sheet / per_sqm / per_piece / per_plate
+  // per_sheet / per_sqm / per_piece / per_plate / per_impression / fixed_setup / per_kg
   basis: text('basis').notNull(),
   quantity: numeric('quantity', { precision: 18, scale: 6 }).notNull(),
   uom: text('uom').notNull(),
+  // The quantity is for this many of the basis: 1, or 1000 (2.5 Kg per 1,000 pieces)
+  ratePer: integer('rate_per').notNull().default(1),
+  // An allowance on top of the quantity (none: 0)
+  wastePct: numeric('waste_pct', { precision: 6, scale: 3 }),
   notes: text('notes'),
+  // Only an approved rule is read for a job; a change of an approved one is a new draft, the old one closed when it is approved
+  approvalStatus: text('approval_status').notNull().default('draft'),
+  approvedBy: uuid('approved_by'),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
+  effectiveFrom: date('effective_from').notNull().default(sql`current_date`),
+  effectiveTo: date('effective_to'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('material_rules_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('material_rules_one_active').on(t.tenantId, t.operation, sql`coalesce(${t.processOptionId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.itemId).where(sql`${t.status} = 1`),
+  uniqueIndex('material_rules_one_active').on(t.tenantId, t.operation, sql`coalesce(${t.processOptionId}, '00000000-0000-0000-0000-000000000000'::uuid)`, t.itemId, t.effectiveFrom, t.approvalStatus).where(sql`${t.status} = 1`),
   check('material_rules_operation', sql`${t.operation} = any(${codes})`),
-  check('material_rules_basis', sql`${t.basis} in ('per_sheet', 'per_sqm', 'per_piece', 'per_plate')`),
+  check('material_rules_basis', sql`${t.basis} in ('per_sheet', 'per_sqm', 'per_piece', 'per_plate', 'per_impression', 'fixed_setup', 'per_kg')`),
   check('material_rules_quantity', sql`${t.quantity} > 0`),
+  check('material_rules_rate_per', sql`${t.ratePer} in (1, 1000)`),
+  check('material_rules_waste', sql`coalesce(${t.wastePct}, 0) between 0 and 100`),
+  check('material_rules_approval', sql`${t.approvalStatus} in ('draft', 'approved')`),
+  check('material_rules_dates', sql`${t.effectiveTo} is null or ${t.effectiveTo} >= ${t.effectiveFrom}`),
   foreignKey({ name: 'material_rules_option_fk', columns: [t.tenantId, t.processOptionId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
   foreignKey({ name: 'material_rules_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
 ]);

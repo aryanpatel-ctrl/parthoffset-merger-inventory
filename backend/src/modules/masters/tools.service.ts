@@ -143,13 +143,20 @@ export class ToolsService {
    * looks for the one it can reuse)
    */
   async activeFor(ctx: Ctx, kind: ToolKind, f: { productIds: string[]; artworkNumbers: string[] }) {
+    return (await this.heldFor(ctx, f)).filter((t) => t.kind === kind).map(({ kind: _k, ...t }) => t);
+  }
+
+  /** Every active tool, of any kind, made for these products or design numbers, newest first (a Job Sheet's tools) */
+  async heldFor(ctx: Ctx, f: { productIds: string[]; artworkNumbers: string[] }) {
     const numbers = [...new Set(f.artworkNumbers.map((n) => n.trim().toLowerCase()).filter(Boolean))];
-    if (!f.productIds.length && !numbers.length) return [];
-    return ctx.tx.select({ id: tools.id, code: tools.code, name: tools.name, productId: tools.productId, artworkNumber: tools.artworkNumber, ups: tools.ups, createdAt: tools.createdAt })
-      .from(tools).where(and(eq(tools.kind, kind), eq(tools.status, 1), or(
-        f.productIds.length ? inArray(tools.productId, f.productIds) : undefined,
+    const productIds = [...new Set(f.productIds.filter(Boolean))];
+    if (!productIds.length && !numbers.length) return [];
+    const rows = await ctx.tx.select({ id: tools.id, kind: tools.kind, code: tools.code, name: tools.name, productId: tools.productId, artworkNumber: tools.artworkNumber, ups: tools.ups, createdAt: tools.createdAt })
+      .from(tools).where(and(eq(tools.status, 1), or(
+        productIds.length ? inArray(tools.productId, productIds) : undefined,
         numbers.length ? inArray(sql`lower(${tools.artworkNumber})`, numbers) : undefined,
       ))).orderBy(desc(tools.createdAt), desc(tools.id));
+    return rows.map((r) => ({ ...r, kind: r.kind as ToolKind }));
   }
 
   async list(ctx: Ctx, query: { kind?: string; kinds?: ToolKind[]; q?: string; clientId?: string; productId?: string; status?: string; page?: string; limit?: string }) {

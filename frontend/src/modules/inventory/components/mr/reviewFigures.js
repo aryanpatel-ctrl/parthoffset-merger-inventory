@@ -35,7 +35,7 @@ export const isCutAtDecision = (row) => row?.review?.decision === "approved" && 
  *  - kind "substitute": a substitute line's own figures, saved when the substitute was accepted
  *  - kind "now": not decided yet (or decided before the figures were saved): from the stock now, what the line
  *    counts for less what was issued, less the usable stock and what is already coming (an advance purchase buys
- *    its full quantity; a floor item's shortage is on the Buying List, never to RFQ)
+ *    its full quantity; the shortage of an item bought for stock (inks, glue) is on the Low stock list, never to RFQ)
  * RFQs and POs raised later do not lower them.
  * @returns {{ available: number|null, toRfq: number|null, kind: "review"|"substitute"|"now", at: string|null }}
  */

@@ -1,27 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
+import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { can, Principal } from '../../core/authz/authz';
+import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
-import { clients, documents, items, ordersReceived, products, salesOrderBookings } from '../../db/schema';
+import { changeLog, clients, documents, items, ordersReceived, products, salesOrderBookings, sobRevisions, users } from '../../db/schema';
 import type { PrintSide } from '../../db/schema/sales';
 import { optionalText } from '../../common/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
-import { BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints } from './domain/order-rules';
+import { BOARD_DIRECTIONS, BOX_STYLES, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints, revisionLabel } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
 import { OrdersService } from './orders.service';
 
 export interface SobInput {
   sizeInMm?: string | null;
   boxStyle?: string | null;
+  boardDirection?: string | null;
   processSide?: string | null;
   referenceId?: string | null;
   front?: PrintSideInput;
@@ -39,12 +43,14 @@ export interface SobInput {
   reason?: string;
 }
 
-const FIELDS = ['sizeInMm', 'boxStyle', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
+const FIELDS = ['sizeInMm', 'boxStyle', 'boardDirection', 'processSide', 'referenceId', 'front', 'back', 'dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'pestingId',
   'backToBackPesting', 'windowPesting', 'comment'] as const;
 const FLAGS = ['dieCut', 'emboss', 'dieCutEmboss', 'cutting', 'folding', 'backToBackPesting', 'windowPesting'] as const;
 
 /** The SOB list's tabs for its counts: its statuses */
-export const SOB_TABS = ['pending', 'complete', 'cancelled'] as const;
+export const SOB_TABS = ['pending', 'pending_approval', 'complete', 'cancelled'] as const;
+/** What a revision keeps: the process as it was approved */
+const SNAPSHOT = FIELDS;
 
 /** The SOB list's filters (the current app's Sales Order Booking report's) */
 /** number: one SOB number or several (comma-separated), as the current screens look an SOB up by its SOB number; paperTypeId: its order's paper type */
@@ -66,6 +72,7 @@ export class SobService {
     private readonly orders: OrdersService,
     private readonly options: ProcessOptionsService,
     private readonly hooks: OrderFlowHooks,
+    private readonly workflow: WorkflowService,
   ) {}
 
   /**
@@ -107,13 +114,20 @@ export class SobService {
     }
   }
 
-  /** The process, edited (not on a cancelled SOB); an open Job Card made from it follows (hook) */
-  async update(ctx: Ctx, id: string, input: SobInput) {
+  /**
+   * The process, edited (not on a cancelled SOB); an open Job Card made from it follows (hook). An approved SOB's change
+   * (owner 2026-11-09, the ERP check: SAP's engineering change) says why, and where an approval rule covers SOBs it is
+   * made by someone who may approve it, so a change never skips the approval the first version went through
+   */
+  async update(ctx: Ctx, id: string, input: SobInput, actor?: Principal) {
     const { order, sob } = await this.locked(ctx, id);
     if (sob.status === 'cancelled') throw new DomainError(`${sob.number} is cancelled`, 409);
+    if (sob.status === 'pending_approval') throw new DomainError(`${sob.number} is waiting for approval: take it back to change it`, 409);
     const pick = <K extends keyof SobInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
     const boxStyle = optionalText(pick('boxStyle', sob.boxStyle), 'Box style', 40);
     if (boxStyle && !(BOX_STYLES as readonly string[]).includes(boxStyle)) throw new DomainError(`The box style is one of: ${BOX_STYLES.join(', ')}`, 422);
+    const boardDirection = optionalText(pick('boardDirection', sob.boardDirection), 'Board direction', 20);
+    if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError(`The board direction is one of: ${BOARD_DIRECTIONS.join(', ')}`, 422);
     const processSide = optionalText(pick('processSide', sob.processSide), 'Process side', 10);
     if (processSide && !(PROCESS_SIDES as readonly string[]).includes(processSide)) throw new DomainError(`The process side is ${PROCESS_SIDES.join(', ')}`, 422);
     const front = input.front === undefined ? sob.front : printSideOf(input.front, 'front');
@@ -130,22 +144,75 @@ export class SobService {
       return [f, v];
     })) as Record<(typeof FLAGS)[number], boolean>;
     const after = {
-      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, processSide, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
+      sizeInMm: optionalText(pick('sizeInMm', sob.sizeInMm), 'Size in mm', 50), boxStyle, processSide, boardDirection, referenceId: optionalText(pick('referenceId', sob.referenceId), 'Reference', 50),
       front, back, ...flags, bindingId, pestingId, comment: optionalText(pick('comment', sob.comment), 'Comment', 2000),
     };
     const changes = diff(sob, { ...sob, ...after }, [...FIELDS]);
     if (!changes.length) return sob;
+    if (sob.status === 'complete') await this.assertMayChangeApproved(ctx, sob, input.reason, actor);
     await ctx.tx.update(salesOrderBookings).set({ ...after, updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
     await this.audit.record(ctx, { docType: SOB, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    // A change of an approved SOB is its next revision, with the reason given; the history keeps the one before
+    if (sob.status === 'complete') await this.nextRevision(ctx, id, sob.revision, optionalText(input.reason, 'Reason'));
     await this.hooks.runSobChanged(ctx, { sobId: id, sobNumber: sob.number as string, orderId: order.id, orderNumber: order.number as string, fields: changes.map((c) => c.field) });
     return this.get(ctx, id);
   }
 
+  private async assertMayChangeApproved(ctx: Ctx, sob: { id: string; number: unknown }, reason: unknown, actor?: Principal) {
+    const why = typeof reason === 'string' ? reason.trim() : '';
+    if (why.length < 5) throw new DomainError(`${sob.number} is approved: say why it changes (at least 5 characters)`, 422);
+    if (!actor) return;
+    const steps = await this.workflow.stepsFor(ctx, sob.id);
+    if (!steps.length) return;
+    const doc = await this.docs.get(ctx, sob.id);
+    const missing = steps.filter((s) => !can(actor, s.permission, { companyId: doc.companyId, plantId: doc.plantId }));
+    if (missing.length) {
+      throw new DomainError(`${sob.number} is approved through ${steps.map((s) => s.label).join(', ')}: a change to it is made by its approver (${missing.map((s) => s.permission).join(', ')})`, 403);
+    }
+  }
+
+  /** The next revision, frozen as the SOB now stands */
+  private async nextRevision(ctx: Ctx, id: string, from: number, reason: string | null) {
+    const [now] = await ctx.tx.select().from(salesOrderBookings).where(eq(salesOrderBookings.id, id)).limit(1);
+    const revision = from + 1;
+    await ctx.tx.insert(sobRevisions).values({ tenantId: ctx.tenantId, sobId: id, revision, snapshot: Object.fromEntries(SNAPSHOT.map((f) => [f, now[f]])), reason, approvedBy: ctx.userId });
+    await ctx.tx.update(salesOrderBookings).set({ revision, approvedBy: ctx.userId, approvedAt: new Date(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+  }
+
+  /** Approved (at once with no rule, or by the last approver): its revision frozen. The order flow then makes the ArtWork */
+  async markApproved(ctx: Ctx, id: string) {
+    const { order, sob } = await this.locked(ctx, id);
+    await this.nextRevision(ctx, id, sob.revision, null);
+    await ctx.tx.update(salesOrderBookings).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
+    return { order, sob: await this.get(ctx, id) };
+  }
+
+  /** Back from waiting for approval, to change it */
+  async recall(ctx: Ctx, id: string) {
+    await this.locked(ctx, id);
+    await this.workflow.withdraw(ctx, id);
+    await this.docs.transition(ctx, { id, action: 'recall' });
+    return this.get(ctx, id);
+  }
+
+  /** Why it came back: the last reason on its history, while it is pending again */
+  async lastReason(ctx: Ctx, id: string) {
+    const [why] = await ctx.tx.select({ reason: changeLog.reason }).from(changeLog).where(and(eq(changeLog.docId, id), isNotNull(changeLog.reason))).orderBy(desc(changeLog.seq)).limit(1);
+    return why?.reason ?? null;
+  }
+
+  /** The revisions, the latest first */
+  async revisions(ctx: Ctx, id: string) {
+    const rows = await ctx.tx.select({ revision: sobRevisions.revision, reason: sobRevisions.reason, approvedAt: sobRevisions.approvedAt, approvedBy: users.name }).from(sobRevisions).leftJoin(users, eq(users.id, sobRevisions.approvedBy))
+      .where(eq(sobRevisions.sobId, id)).orderBy(desc(sobRevisions.revision));
+    return rows.map((r) => ({ ...r, label: revisionLabel(r.revision) }));
+  }
+
   /**
-   * Completed once its process is said (SAP: the order is complete, nothing missing): which side is processed, and a
-   * processed side prints something. The order flow makes the ArtWork in the same step
+   * Sent for approval once its process is said (SAP: the order is complete, nothing missing): which side is processed,
+   * and a processed side prints something. With no approval rule it is approved at once
    */
-  async markComplete(ctx: Ctx, id: string) {
+  async submit(ctx: Ctx, id: string) {
     const { order, sob } = await this.locked(ctx, id);
     if (order.status !== 'complete') throw new DomainError(`${order.number} is ${order.status}: its SOB is completed while the order is complete`, 409);
     const missing = [];
@@ -153,9 +220,8 @@ export class SobService {
     if ((sob.processSide === 'front' || sob.processSide === 'both') && !prints(sob.front)) missing.push('the front side\'s colours');
     if ((sob.processSide === 'back' || sob.processSide === 'both') && !prints(sob.back)) missing.push('the back side\'s colours');
     if (missing.length) throw new DomainError(`${sob.number} needs ${missing.join(' and ')} before it is completed`, 422);
-    await this.docs.transition(ctx, { id, action: 'complete' });
-    await ctx.tx.update(salesOrderBookings).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
-    return { order, sob: await this.get(ctx, id) };
+    await this.workflow.submit(ctx, { docId: id, amount: null });
+    return this.get(ctx, id);
   }
 
   async reopen(ctx: Ctx, id: string, reason?: string) {
@@ -165,8 +231,15 @@ export class SobService {
     return this.get(ctx, id);
   }
 
+  /**
+   * Cancelled with a reason (owner 2026-11-09, as SAP's rejection of an order line: what hangs off it goes with it):
+   * its open ArtWork is cancelled first with the same reason, unless a Job Sheet made from it is open (then refused,
+   * naming it)
+   */
   async cancel(ctx: Ctx, id: string, reason: string) {
-    await this.locked(ctx, id);
+    const { sob } = await this.locked(ctx, id);
+    if (sob.status !== 'cancelled') await this.hooks.runSobCancelling(ctx, { sobId: id, sobNumber: sob.number as string, reason });
+    await this.workflow.withdraw(ctx, id);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(salesOrderBookings).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(salesOrderBookings.id, id));
     return this.get(ctx, id);
@@ -236,12 +309,14 @@ export class SobService {
     const where = and(common, oneOf(documents.status, statusesOf(query.status)));
     const from = () => ctx.tx.select({
       id: salesOrderBookings.id, number: documents.number, status: documents.status, orderId: salesOrderBookings.orderId, orderNumber: sql<string>`${orderDocs}`,
-      clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity, processSide: salesOrderBookings.processSide, completedAt: salesOrderBookings.completedAt,
+      clientName: clients.name, productName: products.name, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, processSide: salesOrderBookings.processSide, completedAt: salesOrderBookings.completedAt,
       categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, referenceId: salesOrderBookings.referenceId, plantId: salesOrderBookings.plantId,
       createdAt: salesOrderBookings.createdAt, createdOn: localDayOf(salesOrderBookings.createdAt, salesOrderBookings.companyId),
     }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id)).innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
-    const rows = await from().orderBy(desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    const order = sortOf(query.sort, { number: documents.number, client: clients.name, product: products.name, quantity: ordersReceived.quantity, order: orderDocs, status: documents.status, createdAt: salesOrderBookings.createdAt },
+      [desc(documents.createdAt)]);
+    const rows = await from().orderBy(...order).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
       .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);

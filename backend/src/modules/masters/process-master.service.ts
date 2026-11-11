@@ -51,12 +51,36 @@ export class ProcessMasterService {
   /** The plant's standard routing, made the first time it is needed: every process, packing always */
   private async routed(ctx: Ctx, plantId: string) {
     const have = await this.stepsOf(ctx, plantId);
-    if (have.routingId) return have as { routingId: string; steps: typeof have.steps };
+    if (have.routingId) return this.withEveryProcess(ctx, have as { routingId: string; steps: typeof have.steps });
     const places = (await this.placesOf(ctx, plantId)).filter((m) => m.status === 1);
     const [made] = await ctx.tx.insert(routings).values({ tenantId: ctx.tenantId, plantId, notes: 'Standard routing, kept by the Process Master', createdBy: ctx.userId }).returning({ id: routings.id });
     await ctx.tx.insert(routingSteps).values(standardRoutingSteps(places).map((s, i) => ({ tenantId: ctx.tenantId, routingId: made.id, seq: i + 1, operation: s.operation as string, required: s.required as boolean, workCentreId: s.workCentreId as string | null, mayRunOutside: s.mayRunOutside as boolean })));
     await this.audit.record(ctx, { docType: 'ROUTING', docId: made.id, action: 'create', changes: [{ field: 'steps', from: null, to: OPERATION_KIND_LIST }] });
     return this.stepsOf(ctx, plantId) as Promise<{ routingId: string; steps: typeof have.steps }>;
+  }
+
+  /**
+   * A process added to the ERP after the routing was made (Gang separation) gets its step here, only when the job asks it,
+   * in the floor's order: the Process Master keeps every process. Other steps keep their order; jobs released earlier
+   * keep the steps they froze
+   */
+  private async withEveryProcess(ctx: Ctx, have: { routingId: string; steps: (typeof routingSteps.$inferSelect)[] }) {
+    const missing = OPERATION_KIND_LIST.filter((k) => !have.steps.some((s) => s.operation === k));
+    if (!missing.length) return have;
+    const placeOf = (k: string) => OPERATION_KIND_LIST.indexOf(k as OperationKind);
+    const ordered = [...have.steps].sort((a, b) => a.seq - b.seq).map((s) => ({ id: s.id as string | null, operation: s.operation }));
+    for (const op of missing) {
+      const after = ordered.reduce((at, s, i) => (placeOf(s.operation) < placeOf(op) ? i + 1 : at), 0);
+      ordered.splice(after, 0, { id: null, operation: op });
+    }
+    // Out of the way first: the sequence is unique, row by row
+    await ctx.tx.update(routingSteps).set({ seq: sql`${routingSteps.seq} + 10000` }).where(eq(routingSteps.routingId, have.routingId));
+    for (const [i, s] of ordered.entries()) {
+      if (s.id) await ctx.tx.update(routingSteps).set({ seq: i + 1 }).where(eq(routingSteps.id, s.id));
+      else await ctx.tx.insert(routingSteps).values({ tenantId: ctx.tenantId, routingId: have.routingId, seq: i + 1, operation: s.operation, required: false, mayRunOutside: false });
+    }
+    await this.audit.record(ctx, { docType: 'ROUTING', docId: have.routingId, action: 'update', changes: [{ field: 'steps', from: null, to: missing }] });
+    return { routingId: have.routingId, steps: await ctx.tx.select().from(routingSteps).where(eq(routingSteps.routingId, have.routingId)) };
   }
 
   private rowOf(op: OperationKind, places: Place[], workCentreId: string | null | undefined, workers: Map<string, string>) {

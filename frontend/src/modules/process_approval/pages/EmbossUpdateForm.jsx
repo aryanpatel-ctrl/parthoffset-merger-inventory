@@ -1,4 +1,4 @@
-import _ from "lodash";
+import _ from "../../../utils/lodashLite";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { Helmet } from "react-helmet";
 import {
@@ -2967,7 +2967,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                                 clearSendPlateError("embossImage");
                               } catch (err) {
                                 console.error("Error uploading emboss image", err);
-                                showError("Upload failed", "Failed to upload image.");
+                                showError("Upload failed", err?.message || "Failed to upload image.");
                               }
                               e.target.value = null;
                             }}

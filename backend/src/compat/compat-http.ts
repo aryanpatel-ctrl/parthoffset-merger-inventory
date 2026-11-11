@@ -97,7 +97,7 @@ export const oldErrorBody = (thrown: unknown): { httpStatus: number; body: Recor
   if (raw === null) return { httpStatus: HttpStatus.INTERNAL_SERVER_ERROR, body: { status: false, message: 'Internal Server Error', errorCode: OLD_ERROR_CODES[500] } };
   const httpStatus = error instanceof CompatError ? raw : (DEFAULT_STATUS_MAP[raw] ?? raw);
   let message = messageOf(error);
-  const extra: Record<string, unknown> = error instanceof CompatError ? { ...error.extra } : {};
+  const extra: Record<string, unknown> = error instanceof CompatError ? { ...error.extra } : error instanceof DomainError && error.code ? { errorCode: error.code } : {};
   if (httpStatus === 403 && MISSING_RIGHT.test(message)) {
     extra.detail = message;
     message = NO_PERMISSION;

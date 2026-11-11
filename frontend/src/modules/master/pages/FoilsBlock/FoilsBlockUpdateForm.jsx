@@ -56,7 +56,9 @@ export default function FoilsBlockUpdateForm({ id: propId, isReadOnly = false, o
     { useCache: false }
   );
 
-  const { clients = [], vendors = [] } = dropdowns;
+  const [addedVendors, setVendors] = useState(null);
+  const { clients = [] } = dropdowns;
+  const vendors = addedVendors ?? dropdowns.vendors ?? [];
   const [isClientOpen, setIsClientOpen] = useState(false);
   const [isVendorOpen, setIsVendorOpen] = useState(false);
   const [clientMenuOpen, setClientMenuOpen] = useState(false);
@@ -307,6 +309,16 @@ export default function FoilsBlockUpdateForm({ id: propId, isReadOnly = false, o
               {mergedErrors.toolName && (
                 <FormErrorMessage>{mergedErrors.toolName}</FormErrorMessage>
               )}
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Design Number</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter Design Number"
+                value={foilsBlock.artWorkNumber || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setFoilsBlock({ ...foilsBlock, artWorkNumber: e.target.value })}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.vendorName}>
               <CustomFormLabel>Vendor Name</CustomFormLabel>

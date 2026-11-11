@@ -1,0 +1,1 @@
+ALTER TABLE "suppliers" ADD CONSTRAINT "suppliers_status" CHECK ("suppliers"."status" in (0, 1));

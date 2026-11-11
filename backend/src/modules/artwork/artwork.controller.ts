@@ -1,6 +1,7 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ok } from '../../common/http';
+import { ENV, Env } from '../../config/env';
 import { EXPORT_PAGING, pagingOf } from '../../common/paging';
 import { readFor } from '../../common/read-only';
 import { assertCan, Principal } from '../../core/authz/authz';
@@ -12,6 +13,7 @@ import { scopeOfAny } from '../../core/authz/data-scope';
 import { idOf } from '../../common/fields';
 import { ArtworkApprovalService, FeedbackInput } from './artwork-approval.service';
 import { ArtworkInput, ArtworkListQuery, ArtworkService, InternalApprovalInput, SendInput } from './artwork.service';
+import { mailWords } from './domain/artwork-rules';
 
 /** The current app's rights: artWork_create / _read / _update; cancel is the _delete right; revert its own right */
 const RIGHT = 'artWork';
@@ -24,7 +26,13 @@ export class ArtworkController {
     private readonly db: DbService,
     private readonly docs: DocumentService,
     private readonly artworks: ArtworkService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
+
+  /** Why no email goes from this server (as the outbound service says it), or null */
+  private emailOff(): string | null {
+    return this.env.MAIL_TRANSPORT === 'disabled' ? 'Email is turned off on this server (MAIL_TRANSPORT=disabled)' : null;
+  }
 
   private run<T>(who: Principal, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, work);
@@ -94,13 +102,15 @@ export class ArtworkController {
   @Post(':id/send-link')
   @RequirePermission(`${RIGHT}_update`)
   async sendLink(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: SendInput) {
-    return ok('Sent to the client', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.sendLink(ctx, id, body || {}); }));
+    const out = await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.sendLink(ctx, id, body || {}); });
+    return ok(mailWords('Link', out.links, this.emailOff()), out);
   }
 
   @Post(':id/send-reminder')
   @RequirePermission(`${RIGHT}_update`)
   async sendReminder(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reminderNo?: number }) {
-    return ok('Reminder sent', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.sendReminder(ctx, id, body || {}); }));
+    const out = await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${RIGHT}_update`); return this.artworks.sendReminder(ctx, id, body || {}); });
+    return ok(mailWords(`Reminder ${out.reminderNo}`, out.links, this.emailOff()), out);
   }
 
   @Post(':id/approve-internal')

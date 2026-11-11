@@ -8,6 +8,7 @@ import { artworks, categories, clients, ordersReceived, paperTypes, products, sa
 import { PendingQtyService } from '../../../modules/reports/pending-qty.service';
 import { ArtworkApprovalService } from '../../../modules/artwork/artwork-approval.service';
 import { AW, ArtworkInput, ArtworkService } from '../../../modules/artwork/artwork.service';
+import { mailWords } from '../../../modules/artwork/domain/artwork-rules';
 import { Auth, Public, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CategoriesService } from '../../../modules/masters/categories.service';
 import { ClientsService } from '../../../modules/masters/clients.service';
@@ -21,14 +22,17 @@ import { SOB } from '../../../modules/sales/order-flow-hooks';
 import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';
 import { FilesService } from '../../../integration/files/files.service';
+import { OutboundService } from '../../../integration/messaging/outbound.service';
 import { attachUploads } from '../../admin/compat-upload.controller';
 import { legacyId, LEGACY_ID, platformId, UUID } from '../../compat-ids';
 import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInterceptor, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
-import { oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
+import { parsePaging } from '../../../common/paging';
+import { oldPaging, ownedDoc, readAs, runAs, textOf, listAsked } from '../orders-shared';
 import { loadMasters, reasonOf, SalesMasters } from '../sales/sales-input';
 import { oldSob, PlatformSob, sobMasterIds, userRef } from '../sales/sales-shapes';
 import { oldArtwork, oldPublicPage, PlatformArtwork, PublicPage } from './artwork-shapes';
+import { assertFresh } from '../../compat-version';
 
 const RIGHT = 'artWork';
 const REVERT = 'artWork_revert';
@@ -74,6 +78,7 @@ export class CompatArtworkController {
     private readonly sobs: SobService,
     private readonly pending: PendingQtyService,
     private readonly files: FilesService,
+    private readonly outbound: OutboundService,
     clients: ClientsService, products: ProductsService, categories: CategoriesService, paperTypes: PaperTypesService,
     orderModes: OrderModesService, options: ProcessOptionsService, items: ItemsService, usersService: UsersService,
   ) {
@@ -192,6 +197,27 @@ export class CompatArtworkController {
    * categories / paper types and the search; the ones already chosen (selectedArtworkIds) first and always shown. Each
    * row is the ArtWork with calculatedPendingQty, its batches with theirs; pages of at most 100, as the current app
    */
+  /**
+   * The ArtWork list's rows, slim (owner 2026-11-09): number, client, product (a repeat said), version, SOB, status, and
+   * since when it is with the client; the same search, status (several, comma-separated), plant scope and right as the
+   * platform's list. The counts per status come from /counts
+   */
+  @Get('rows')
+  @RequirePermission(`${RIGHT}_read`)
+  async rows(@Auth() who: Principal, @Query() query: Body) {
+    const paging = parsePaging({ page: query.page as string | undefined, limit: query.limit as string | undefined });
+    const status = typeof query.status === 'string' && query.status ? query.status : undefined;
+    const got = await readAs(this.db, who, async (ctx) => this.artworks.list(ctx, { ...await listAsked(ctx, query), status }, scopeOfAny(who, [`${RIGHT}_read`]), paging));
+    return oldOk('ArtWorks', mongoIds(got));
+  }
+
+  /** The ArtWork list's counts per status, for its tabs */
+  @Get('counts')
+  @RequirePermission(`${RIGHT}_read`)
+  async counts(@Auth() who: Principal, @Query() query: Body) {
+    return oldOk('ArtWork counts', await readAs(this.db, who, async (ctx) => this.artworks.counts(ctx, { ...await listAsked(ctx, query), sort: undefined }, scopeOfAny(who, [`${RIGHT}_read`]))));
+  }
+
   @Get('batches-for-job-sheet')
   @RequirePermission(PICKER_READERS)
   async batchesForJobSheet(@Auth() who: Principal, @Query() query: Body) {
@@ -219,7 +245,8 @@ export class CompatArtworkController {
         .filter((r) => {
           const h = heads.find((x) => x.id === r.orderId);
           if (cats.length && !(h && cats.includes(h.categoryId))) return false;
-          return !pts.length || !!(h?.paperTypeId && pts.includes(h.paperTypeId));
+          // An order with no paper type is never hidden: it would have no way onto a Job Sheet
+          return !pts.length || !h?.paperTypeId || pts.includes(h.paperTypeId);
         })
         .map((r) => {
           const ls = lines.filter((l) => l.orderId === r.orderId);
@@ -295,6 +322,7 @@ export class CompatArtworkController {
     const restore = body.isRevoked === true || body.isRevoked === 'true';
     const doc = await runAs(this.db, who, async (ctx) => {
       const uuid = cancel || restore ? await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_delete`, NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
+      await assertFresh(ctx, 'artworks', uuid, body, 'This ArtWork');
       if (cancel) {
         await this.artworks.cancel(ctx, uuid, reasonOf(body) ?? '');
         return this.doc(ctx, uuid);
@@ -324,6 +352,21 @@ export class CompatArtworkController {
     return oldOk(cancel ? 'ArtWork deleted successfully' : 'ArtWork updated successfully', mongoIds(doc));
   }
 
+  /** The prepress checks of the design being prepared, and the revision in use */
+  @Get(':id/prepress')
+  @RequirePermission(`${RIGHT}_read`)
+  async prepress(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Prepress checks', mongoIds(await readAs(this.db, who, async (ctx) => this.artworks.prepress(ctx, await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND)))));
+  }
+
+  /** { checks: { dieline: true, … } }: done or taken back */
+  @Post(':id/prepress')
+  @RequirePermission(`${RIGHT}_update`)
+  @HttpCode(200)
+  async setPrepress(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Prepress checks saved', mongoIds(await runAs(this.db, who, async (ctx) => this.artworks.setChecks(ctx, await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND), { checks: (body?.checks ?? {}) as Record<string, unknown> }))));
+  }
+
   /** Send Link { googleDriveLinks | googleDriveLink, artworkPages, email, viewerEmails, designerName, isAttachmentRequired } */
   @Post(':id/send-link')
   @RequirePermission(`${RIGHT}_update`)
@@ -341,7 +384,7 @@ export class CompatArtworkController {
         ...(Array.isArray(b.viewerEmails) ? { viewerEmails: b.viewerEmails.map(String).filter((e) => e.trim()) } : {}),
         ...(isId(refOf(b.designerName)) ? { designerId: await platformId(ctx.tx, users, refOf(b.designerName), 'Designer not found') } : {}),
       });
-      return { success: true, message: 'Email sent successfully', approvalLink: sent.links[0]?.linkPath ?? null, links: sent.links, artWork: await this.doc(ctx, uuid) };
+      return { success: true, message: mailWords('Link', sent.links, this.outbound.emailOff()), approvalLink: sent.links[0]?.linkPath ?? null, links: sent.links, artWork: await this.doc(ctx, uuid) };
     });
     return oldOk(out.message, mongoIds(out));
   }
@@ -354,9 +397,9 @@ export class CompatArtworkController {
       const uuid = await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_update`, NOT_FOUND);
       const n = body?.reminderNumber ?? body?.reminderNo;
       const sent = await this.artworks.sendReminder(ctx, uuid, n === undefined ? {} : { reminderNo: Number(n) });
-      return { reminderNo: sent.reminderNo, artWork: await this.doc(ctx, uuid) };
+      return { reminderNo: sent.reminderNo, links: sent.links, artWork: await this.doc(ctx, uuid) };
     });
-    return oldOk(`Reminder ${out.reminderNo} sent successfully`, mongoIds(out.artWork));
+    return oldOk(mailWords(`Reminder ${out.reminderNo}`, out.links, this.outbound.emailOff()), mongoIds(out.artWork));
   }
 
   /** Reading a Google Drive folder's files needs Google's API, which the platform does not call */

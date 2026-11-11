@@ -30,7 +30,7 @@ export const validateSteps = (steps: unknown, { bounded = false }: { bounded?: b
   if (!Array.isArray(steps) || steps.length === 0 || steps.length > 10) throw new DomainError(bounded ? 'An approval rule needs 0 to 10 steps' : 'An approval rule needs 1 to 10 steps (no steps only for an amount band with an upper amount)', 422);
   return steps.map((s, i) => {
     const step = s as Partial<ApprovalStep>;
-    if (!step?.label?.trim() || !step?.permission?.trim()) throw new DomainError(`Step ${i + 1} needs a label and a permission`, 422);
+    if (typeof step?.label !== 'string' || typeof step?.permission !== 'string' || !step.label.trim() || !step.permission.trim()) throw new DomainError(`Step ${i + 1} needs a label and a permission`, 422);
     return { label: step.label.trim(), permission: step.permission.trim() };
   });
 };
@@ -38,6 +38,21 @@ export const validateSteps = (steps: unknown, { bounded = false }: { bounded?: b
 export const validateBand = (min: number | null, max: number | null): void => {
   if (min !== null && min < 0) throw new DomainError('The amount band can\'t start below 0', 422);
   if (min !== null && max !== null && max <= min) throw new DomainError('The band\'s upper amount must be above its lower amount', 422);
+};
+
+/** One end of a rule's band as it comes from a form: a number, or none (empty: no limit) */
+export const bandAmount = (value: unknown, what: string): number | null => {
+  if (value === null || value === undefined || value === '') return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || Math.abs(amount) >= 1e16) throw new DomainError(`${what} must be a number`, 422);
+  return amount;
+};
+
+/** Every step's right is one the platform knows (the catalogue is the users module's: the caller passes its check) */
+export const validateRights = (steps: ApprovalStep[], knownRight: (right: string) => boolean): void => {
+  steps.forEach((s, i) => {
+    if (!knownRight(s.permission)) throw new DomainError(`Step ${i + 1}: ${s.permission} is not a right of the platform`, 422);
+  });
 };
 
 const inBand = (r: RuleCandidate, amount: number | null): boolean => {

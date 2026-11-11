@@ -18,7 +18,7 @@ import {
   BiBrush,
   BiPackage,
 } from "react-icons/bi";
-import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiTruck, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
+import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiTruck, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
 import {
   GiCardboardBoxClosed,
   GiChemicalDrop,
@@ -92,7 +92,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
     ...(checkPerms("dashboard")
       ? [
         {
-          name: "Dashboard",
+          name: "Home",
           icon: BiSolidObjectsHorizontalLeft,
           link: "/admin/dashboard",
         },
@@ -100,6 +100,12 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
       : []),
     ...(checkPerms("orderReceived")
       ? [
+        // The flow's first step: the client's PO, accepted into one Order per product
+        {
+          name: "Customer POs",
+          icon: TbShoppingCartDown,
+          link: "/admin/customer-pos",
+        },
         {
           name: "Order Received",
           icon: TbShoppingCartDown,
@@ -136,6 +142,11 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               name: "Job Sheet Preparation",
               icon: BsFileEarmarkSpreadsheet,
               link: "/job-sheet-preparation",
+            },
+            {
+              name: "Gang Jobs",
+              icon: BsFileEarmarkSpreadsheet,
+              link: "/gang-jobs",
             },
           ]
           : []),
@@ -286,6 +297,15 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
+        ...(checkPerms("materialRule")
+          ? [
+            {
+              name: "Material Rules",
+              icon: FiSliders,
+              link: "/material-rules",
+            },
+          ]
+          : []),
         ...(checkPerms("category")
           ? [
             {
@@ -326,6 +346,15 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               name: "Ink And Chemical",
               icon: GiChemicalDrop,
               link: "/ink-and-chemical",
+            },
+          ]
+          : []),
+        ...(checkPerms("paper") || checkPerms("inkAndChemical")
+          ? [
+            {
+              name: "Other Materials",
+              icon: FiBox,
+              link: "/other-materials",
             },
           ]
           : []),
@@ -560,6 +589,97 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               name: "Notifications",
               icon: FaBell,
               link: "/notifications",
+            },
+          ]
+          : []),
+        ...(checkPerms("inventorySettings")
+          ? [
+            {
+              name: "Process Inks",
+              icon: FiDroplet,
+              link: "/process-inks",
+            },
+            {
+              name: "System Settings",
+              icon: FiSliders,
+              link: "/system-settings",
+            },
+          ]
+          : []),
+        ...(checkPerms("inventoryStock")
+          ? [
+            {
+              name: "Planning Policy",
+              icon: FiSliders,
+              link: "/planning-policy",
+            },
+            {
+              name: "Storage Policy",
+              icon: FiSliders,
+              link: "/storage-policy",
+            },
+          ]
+          : []),
+        ...(checkPerms("inventoryLocation")
+          ? [
+            {
+              name: "Organisation",
+              icon: FiLayers,
+              link: "/organisation",
+            },
+          ]
+          : []),
+        ...(checkPerms("shift")
+          ? [
+            {
+              name: "Shifts",
+              icon: FiCalendar,
+              link: "/shifts",
+            },
+          ]
+          : []),
+        ...(checkPerms("reason")
+          ? [
+            {
+              name: "Reasons",
+              icon: FiClipboard,
+              link: "/reasons",
+            },
+          ]
+          : []),
+        ...(checkPerms("floorPerson")
+          ? [
+            {
+              name: "Floor People",
+              icon: FiLayers,
+              link: "/floor-people",
+            },
+          ]
+          : []),
+        ...(checkPerms("operationStandard")
+          ? [
+            {
+              name: "Operation Standards",
+              icon: FiSliders,
+              link: "/operation-standards",
+            },
+          ]
+          : []),
+        ...(checkPerms("routing")
+          ? [
+            {
+              name: "Routings",
+              icon: FiLayers,
+              link: "/routings",
+            },
+          ]
+          : []),
+        ...(lowerPermissionSet.has("workflow_manage") || isSuperAdmin
+          ? [
+            {
+              name: "Approval Rules",
+              icon: FiClipboard,
+              link: "/approval-rules",
             },
           ]
           : []),

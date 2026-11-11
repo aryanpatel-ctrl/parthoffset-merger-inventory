@@ -8,14 +8,14 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { isManufacturingPlace, LOCATION_KINDS, LocationKind } from '../../core/org/location-kinds';
-import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, storageLocations } from '../../db/schema';
+import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, stockPeriodCloses, storageLocations } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { UNITS, unitOf } from '../masters/domain/units';
 import { BatchRecord, BatchService } from './batch.service';
 import { checkBatchMove, checkDate, isUsableBatch } from './domain/batch-rules';
 import { AGE_STARTERS, MOVEMENT_TYPES, MovementType, movementTypeOf, SpecialStock, specialOf, StockType, stockTypeOf, TRANSFERS } from './domain/movement-types';
 import { roundTo } from '../../common/numbers';
-import { openPeriodFrom, postingMoment } from './domain/posting-date';
+import { firstDayAfter, openPeriodFrom, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
 import { ReservationService, USABLE_KINDS } from './reservation.service';
 
@@ -134,17 +134,26 @@ export class StockLedgerService {
   async openFrom(ctx: Ctx, companyId: string): Promise<string> {
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
     const { value } = await this.settings.get<number>(ctx, OPEN_MONTHS_BACK, { companyId });
-    return openPeriodFrom(localToday(company.timeZone), value);
+    const window = openPeriodFrom(localToday(company.timeZone), value);
+    // A closed period stays closed whatever the window allows (SAP: MMPV); the later of the two
+    const [closed] = await ctx.tx.select({ through: stockPeriodCloses.closedThrough }).from(stockPeriodCloses).where(eq(stockPeriodCloses.companyId, companyId)).limit(1);
+    const afterClose = closed ? firstDayAfter(closed.through) : null;
+    return afterClose && afterClose > window ? afterClose : window;
   }
 
   /**
    * Post a material document. `forMrLineId`: an issue to that MR line, which may also take the line's own reservation
    */
-  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean; forMrLineId?: string } = {}) {
+  async post(ctx: Ctx, input: PostingInput, options: { actor?: Principal; fromDocument?: boolean; forMrLineId?: string; direct?: boolean } = {}) {
     if (input.idempotencyKey) {
+      // One posting per key, also when the same request comes twice at once (a double click, a retry): the second waits
+      // here for the first and then answers with its document, never a second posting nor a database error
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock-post|${ctx.tenantId}|${input.idempotencyKey}`}, 0))`);
       const [done] = await ctx.tx.select({ id: materialDocuments.id }).from(materialDocuments).where(eq(materialDocuments.idempotencyKey, input.idempotencyKey)).limit(1);
       if (done) return this.get(ctx, done.id);
     }
+    // A direct posting (POST admin/stock/postings; SAP: MIGO without a reference) belongs to no document: it can't claim one
+    if (options.direct && input.reference) throw new DomainError('A direct stock posting is not linked to a document: post it from that document instead', 422);
     if (!Array.isArray(input.lines) || input.lines.length === 0) throw new DomainError('A stock posting needs at least one line', 422);
     if (input.lines.length > 500) throw new DomainError('A stock posting has at most 500 lines', 422);
 
@@ -167,6 +176,15 @@ export class StockLedgerService {
       if (from.companyId !== companyId) throw new DomainError(`${at}: one material document is for one company`, 422);
       const lot: Lot = { storageLocationId: from.id, itemId: item.id, batch: (line.batch || '').trim(), stockType: stockTypeOf(line.stockType), ...specialOf(line.specialStock, line.specialRef) };
       placeAllowed(from, mt, at, 'from', lot.specialStock);
+      // Stock in quality inspection or blocked is never given out to be used, by anyone (SAP: 261 only from unrestricted
+      // stock; quality stock leaves by its usage decision)
+      if (mt.issues && lot.stockType !== 'unrestricted') throw new DomainError(`${at}: ${item.name} ${lot.stockType === 'quality' ? 'is in quality inspection: it is issued once its QC accepts it' : 'is blocked stock: it is never issued'}`, 422);
+      // Stock in quality inspection or blocked leaves only through its own document (the GRN's QC, a purchase return, a
+      // release from quarantine, a scrap transfer), never by a posting of no document. Putting stock into blocked stock is
+      // a restriction and may be posted directly (SAP: 344)
+      if (!options.fromDocument && mt.direction !== 'in' && lot.stockType !== 'unrestricted') {
+        throw new DomainError(`${at}: ${item.name} is ${lot.stockType === 'quality' ? 'in quality inspection' : 'blocked stock'}: it leaves only through its own document (the GRN's QC, a purchase return, a release from quarantine or a scrap transfer), not a direct posting`, 422);
+      }
       const expiryDate = line.expiryDate ? checkDate(line.expiryDate, `${at}: the expiry date`) : null;
       if (expiryDate && !(mt.direction === 'in' && mt.needsRate)) throw new DomainError(`${at}: an expiry date comes with a receipt or opening stock`, 422);
       if (expiryDate && !lot.batch) throw new DomainError(`${at}: an expiry date belongs to a batch: give the batch`, 422);
@@ -211,7 +229,7 @@ export class StockLedgerService {
    * moves back exactly the value that leaves the other lot. Refused when the stock it brought in has since been used
    * (a lot would go below zero).
    */
-  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal; forMrLineId?: string; forMrLineIds?: string[]; fromDocument?: boolean } = {}) {
+  async reverse(ctx: Ctx, materialDocId: string, reason: string, options: { actor?: Principal; forMrLineId?: string; forMrLineIds?: string[]; fromDocument?: boolean; receiptReversal?: boolean } = {}) {
     if (!reason?.trim()) throw new DomainError('A reason is required to reverse a stock posting', 422);
     const doc = await this.get(ctx, materialDocId);
     // A manufacturing document's posting is undone only by that document (review M8), never directly
@@ -219,6 +237,13 @@ export class StockLedgerService {
     if (made && !options.fromDocument) throw new DomainError(`This posting is ${/^[aeiou]/i.test(MOVEMENT_TYPES[made.movementType].label) ? 'an' : 'a'} ${MOVEMENT_TYPES[made.movementType].label.toLowerCase()}: it is undone by its own document`, 422);
     if (doc.reversalOf) throw new DomainError(`${doc.number} is itself a reversal: post the movement again instead`, 422);
     if (doc.status === 'reversed') throw new DomainError(`${doc.number} is already reversed`, 409);
+    // A document's posting (a GRN's receipt or QC, an issue slip, a transfer, an adjustment, a return) is undone only by
+    // that document, which changes with it (SAP: a receipt is cancelled against its PO, 102 / 122, and the PO history
+    // follows). Undone directly, the stock would move while the document still says it holds
+    if (doc.referenceDocId && !options.fromDocument) {
+      const owner = await this.docs.get(ctx, doc.referenceDocId).catch(() => null);
+      throw new DomainError(`${doc.number} is the posting of ${owner?.label ?? 'a document'}: undo it there (cancel it, or its return), so the document changes with the stock`, 409);
+    }
     // The data move (src/data-move): a posting the current app made is kept without lines (its stock is in the opening
     // stock), and the opening stock itself is the whole stock at go-live; reversing either would put back nothing, or
     // everything. Refused, so a document moved from the current app is corrected with a new posting instead
@@ -257,7 +282,7 @@ export class StockLedgerService {
     const reversal = await this.write(ctx, {
       legs, companyId: doc.companyId, plantId: doc.plantId, postingDate, moment, today: true, localDay: postingDate, checkBatches: false, input: { lines: [], reason, reference: { docId: doc.id } }, reversalOf: doc.id,
       // A return from the floor reversed goes back to its MR line: it may take that line's own reservation (as its issue did)
-      forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds,
+      forMrLineId: options.forMrLineId, forMrLineIds: options.forMrLineIds, receiptReversal: options.receiptReversal,
     });
     await this.docs.transition(ctx, { id: doc.id, action: 'reverse', reason });
     return reversal;
@@ -299,7 +324,7 @@ export class StockLedgerService {
   }
 
   /** Lock the lots (fixed order), check and value every leg, then write the document, its lines and the balances */
-  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[] }) {
+  private async write(ctx: Ctx, w: { legs: Leg[]; companyId: string; plantId: string | null; postingDate: string; moment: Date; today: boolean; localDay: string; checkBatches: boolean; input: PostingInput; reversalOf?: string; forMrLineId?: string; forMrLineIds?: string[]; receiptReversal?: boolean }) {
     const recordOf = await this.applyBatches(ctx, w);
     const lots = new Map(w.legs.map((l) => [lotKey(l.lot), l]));
     const balance = new Map<string, { quantity: number; value: number }>();
@@ -359,7 +384,7 @@ export class StockLedgerService {
     }
     for (const e of [...usableOut.values()].filter((x) => roundTo(x.quantity, 3) > 0).sort((a, b) => `${a.itemId}${a.plantId}`.localeCompare(`${b.itemId}${b.plantId}`))) {
       const [item] = await ctx.tx.select({ name: items.name, uom: items.stockUom }).from(items).where(eq(items.id, e.itemId));
-      await this.reservations.assertOutflow(ctx, { ...e, forMrLineId: w.forMrLineId, forMrLineIds: w.forMrLineIds, itemName: item.name, uom: item.uom });
+      await this.reservations.assertOutflow(ctx, { ...e, forMrLineId: w.forMrLineId, forMrLineIds: w.forMrLineIds, receiptReversal: w.receiptReversal, itemName: item.name, uom: item.uom });
     }
 
     const id = randomUUID();

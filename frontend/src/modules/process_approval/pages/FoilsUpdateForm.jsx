@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from "react-router-dom";
-import _ from "lodash";
+import _ from "../../../utils/lodashLite";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { Helmet } from "react-helmet";
 import { designerOptionId } from "../utils/designerOption";
@@ -2692,7 +2692,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
                                 clearSendPlateError("foilsImage");
                               } catch (err) {
                                 console.error("Error uploading foils image", err);
-                                showError("Upload failed", "Failed to upload image.");
+                                showError("Upload failed", err?.message || "Failed to upload image.");
                               }
                               e.target.value = null;
                             }}

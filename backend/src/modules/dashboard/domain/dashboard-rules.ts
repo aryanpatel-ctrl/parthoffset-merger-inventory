@@ -3,6 +3,10 @@
  * read right, as the current app's Dashboard summary (pending / total per stage, the charts) and its inventory
  * dashboard (approvals waiting, GRNs in QC, low stock) have them, on the platform's own statuses.
  */
+import { JOB_CARD_RUNNING } from '../../production/production-types';
+import { OPEN_RFQ } from '../../purchasing/domain/open-statuses';
+import { MR_IN_REVIEW } from '../../stock/domain/mr-rules';
+
 export const DEFAULT_TIME_ZONE = 'Asia/Kolkata';
 /** The orders chart offers 7 / 15 / 30 days: the summary always carries 30 (as the current app) */
 export const CHART_DAYS = 30;
@@ -16,7 +20,7 @@ export const PIPELINE = [
   { key: 'salesOrderBooking', docType: 'SOB', right: 'salesOrderBooking_read', pending: ['pending'] },
   { key: 'artwork', docType: 'AW', right: 'artWork_read', pending: ['pending', 'approval_pending', 'correction_required', 'rejected'] },
   { key: 'jobsheet', docType: 'JS', right: 'jobSheetPreparation_read', pending: ['pending'] },
-  { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: ['open', 'released', 'in_production', 'produced'] },
+  { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: JOB_CARD_RUNNING },
 ] as const;
 
 /**
@@ -26,9 +30,9 @@ export const PIPELINE = [
  */
 export const STATUS_FIGURES = [
   // Waiting for a decision: submitted, or held at review (the current app's PENDING_APPROVAL + UNDER_REVIEW)
-  { key: 'mrWaitingForReview', docType: 'MR', rights: ['materialRequisition_read'], statuses: ['pending_approval', 'under_review'] },
+  { key: 'mrWaitingForReview', docType: 'MR', rights: ['materialRequisition_read'], statuses: MR_IN_REVIEW },
   { key: 'stockAdjustmentsPendingApproval', docType: 'ADJ', rights: ['stockAdjustment_read'], statuses: ['pending_approval'] },
-  { key: 'rfqsOpen', docType: 'RFQ', rights: ['rfq_read'], statuses: ['draft', 'sent', 'sent_for_review'] },
+  { key: 'rfqsOpen', docType: 'RFQ', rights: ['rfq_read'], statuses: OPEN_RFQ },
   { key: 'rfqsDraft', docType: 'RFQ', rights: ['rfq_read'], statuses: ['draft'] },
   { key: 'rfqsWaitingForQuotes', docType: 'RFQ', rights: ['rfq_read'], statuses: ['sent'] },
   { key: 'rfqsInReview', docType: 'RFQ', rights: ['rfq_read'], statuses: ['sent_for_review'] },
@@ -88,3 +92,60 @@ export const addDays = (date: string, days: number): string => {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 };
+
+/**
+ * The home page's cards (owner 2026-11-09: what needs attention, at a glance; SAP Fiori launchpad tiles, Dynamics 365
+ * workspace tiles): each one a count of work waiting somewhere, under the right that sees that work, opening the list it
+ * counts. tone: red, something is late or stuck; orange, it waits for someone here; blue, it waits for someone outside
+ * (a client, a vendor). A card with nothing in it is still sent (0): the screen shows it quietly
+ */
+export type HomeTone = 'red' | 'orange' | 'blue';
+export interface HomeCardDef {
+  key: string;
+  group: 'Sales' | 'Planning' | 'Store' | 'Purchase' | 'Quality' | 'Dispatch';
+  title: string;
+  /** One line: what it means and what to do */
+  hint: string;
+  tone: HomeTone;
+  /** The list it opens, and the tab of it (the list's location.state.activeTab, or a ?view=) */
+  path: string;
+  tab?: string;
+  /** Counted from the documents' statuses: its type, statuses and the rights that may see it */
+  docType?: string;
+  statuses?: readonly string[];
+  rights: readonly string[];
+}
+
+export const HOME_CARDS: readonly HomeCardDef[] = [
+  { key: 'cpoToAccept', group: 'Sales', title: 'Customer POs to accept', hint: 'Received from the client, not yet made into Orders', tone: 'orange', path: '/admin/customer-pos', tab: 'received', docType: 'CPO', statuses: ['received'], rights: ['orderreceivedreport_read'] },
+  { key: 'ordersLate', group: 'Sales', title: 'Orders past their due date', hint: 'Not dispatched, and the delivery date has passed', tone: 'red', path: '/admin/order-received', rights: ['orderreceivedreport_read'] },
+  { key: 'ordersDueSoon', group: 'Sales', title: 'Orders due in 7 days', hint: 'Not dispatched yet, due within a week', tone: 'orange', path: '/admin/order-received', rights: ['orderreceivedreport_read'] },
+  { key: 'ordersToComplete', group: 'Sales', title: 'Orders to complete', hint: 'Complete the order to make its SOB', tone: 'orange', path: '/admin/order-received', tab: 'pending', docType: 'OR', statuses: ['pending'], rights: ['orderreceivedreport_read'] },
+  { key: 'sobsToComplete', group: 'Sales', title: 'SOBs to complete', hint: 'Set the process and complete it to start the ArtWork', tone: 'orange', path: '/admin/sales-order-booking', docType: 'SOB', statuses: ['pending'], rights: ['salesOrderBooking_read'] },
+  { key: 'sobsToApprove', group: 'Sales', title: 'SOBs to approve', hint: 'Completed SOBs waiting for your approval', tone: 'orange', path: '/admin/sales-order-booking', tab: 'pending_approval', docType: 'SOB', statuses: ['pending_approval'], rights: ['salesOrderBooking_approve'] },
+  { key: 'artworksToDesign', group: 'Sales', title: 'ArtWorks to prepare', hint: 'Design and send to the client', tone: 'orange', path: '/admin/art-work', tab: 'pending', docType: 'AW', statuses: ['pending'], rights: ['artWork_read'] },
+  { key: 'artworksToCorrect', group: 'Sales', title: 'ArtWorks to correct', hint: 'The client asked for changes or rejected them', tone: 'red', path: '/admin/art-work', tab: 'correction_required', docType: 'AW', statuses: ['correction_required', 'rejected'], rights: ['artWork_read'] },
+  { key: 'artworksWithClient', group: 'Sales', title: 'ArtWorks with the client', hint: 'Waiting for the client\'s approval', tone: 'blue', path: '/admin/art-work', tab: 'approval_pending', docType: 'AW', statuses: ['approval_pending'], rights: ['artWork_read'] },
+  { key: 'jobSheetsPending', group: 'Planning', title: 'Job Sheets to complete', hint: 'Complete the sheet to make its Job Card', tone: 'orange', path: '/admin/job-sheet-preparation', docType: 'JS', statuses: ['pending'], rights: ['jobSheetPreparation_read'] },
+  { key: 'gangJobsToApprove', group: 'Planning', title: 'Gang Jobs to approve', hint: 'Products sharing one sheet, waiting for your approval', tone: 'orange', path: '/admin/gang-jobs', tab: 'pending_approval', docType: 'GJ', statuses: ['pending_approval'], rights: ['gangJob_approve'] },
+  { key: 'jobsNotReleased', group: 'Planning', title: 'Jobs not released yet', hint: 'Release a job once its plate is made and its stock is held', tone: 'orange', path: '/admin/manufacturing/jobs', tab: 'waiting', docType: 'JC', statuses: ['open'], rights: ['jobcardgenerate_read'] },
+  { key: 'jobsOnHold', group: 'Planning', title: 'Jobs on hold', hint: 'Nothing goes to the floor until they are resumed', tone: 'red', path: '/admin/manufacturing/jobs', tab: 'hold', rights: ['jobcardgenerate_read'] },
+  { key: 'stepsWithUs', group: 'Planning', title: 'Plates and dies to send', hint: 'Not sent to the vendor yet, or sent back to us', tone: 'orange', path: '/admin/printing-plate', rights: [] },
+  { key: 'stepsWithVendor', group: 'Planning', title: 'Plates and dies with vendors', hint: 'Sent, not received yet', tone: 'blue', path: '/admin/printing-plate', rights: [] },
+  { key: 'requisitionsToApprove', group: 'Store', title: 'Requisitions to approve', hint: 'Extra material and purchase requisitions waiting for a decision', tone: 'orange', path: '/admin/inventory/review', rights: ['materialRequisition_approve'] },
+  { key: 'issuesToConfirm', group: 'Store', title: 'Issue slips to confirm', hint: 'Saved as drafts: issue them to post the stock', tone: 'orange', path: '/admin/inventory/material-issue', docType: 'MI', statuses: ['draft'], rights: ['stock_read'] },
+  { key: 'adjustmentsToApprove', group: 'Store', title: 'Stock adjustments to approve', hint: 'Count differences waiting for approval', tone: 'orange', path: '/admin/inventory/stock-adjustment', docType: 'ADJ', statuses: ['pending_approval'], rights: ['stockAdjustment_read'] },
+  { key: 'lowStock', group: 'Store', title: 'Items below reorder level', hint: 'Free stock under its reorder point', tone: 'red', path: '/admin/inventory/material-planning', rights: ['stock_read'] },
+  { key: 'gateOpen', group: 'Store', title: 'Lorries at the gate', hint: 'Gate entries with no GRN yet', tone: 'orange', path: '/admin/inventory/gate-entry', docType: 'GATE', statuses: ['open'], rights: ['grn_read'] },
+  { key: 'materialToBuy', group: 'Purchase', title: 'Material to buy', hint: 'Material Planning proposes a purchase: make its requisition', tone: 'orange', path: '/admin/inventory/material-planning', rights: ['materialRequisition_read'] },
+  { key: 'reviewsToDecide', group: 'Purchase', title: 'Quotations to decide', hint: 'Compare the quotes and choose the supplier', tone: 'orange', path: '/admin/inventory/quotation-review', docType: 'QR', statuses: ['pending'], rights: ['quotationReview_read', 'quotationReview_approve'] },
+  { key: 'draftPos', group: 'Purchase', title: 'POs to send', hint: 'Draft purchase orders not sent to the supplier', tone: 'orange', path: '/admin/inventory/purchase-order', docType: 'PO', statuses: ['draft'], rights: ['purchaseOrder_read'] },
+  { key: 'posOverdue', group: 'Purchase', title: 'POs overdue', hint: 'The delivery date has passed, goods not all received', tone: 'red', path: '/admin/inventory/purchase-order', rights: ['purchaseOrder_read'] },
+  { key: 'rfqsWaiting', group: 'Purchase', title: 'RFQs waiting for quotes', hint: 'Sent to suppliers, quotes not all in', tone: 'blue', path: '/admin/inventory/vendor-rfq', docType: 'RFQ', statuses: ['sent'], rights: ['rfq_read'] },
+  { key: 'grnsInQc', group: 'Quality', title: 'GRNs waiting for QC', hint: 'Received goods in quality inspection: not usable until checked', tone: 'orange', path: '/admin/inventory/quality-check', docType: 'GRN', statuses: ['sent_to_qc'], rights: ['grn_read'] },
+  { key: 'readyToDispatch', group: 'Dispatch', title: 'Orders ready to dispatch', hint: 'Produced and not fully dispatched', tone: 'orange', path: '/admin/dispatch', rights: ['dispatch_read'] },
+  { key: 'dispatchDrafts', group: 'Dispatch', title: 'Dispatches to send', hint: 'Saved as drafts', tone: 'orange', path: '/admin/dispatch', docType: 'DSP', statuses: ['draft'], rights: ['dispatch_read'] },
+];
+
+/** An order's due date: its order date and its days to deliver */
+export const DUE_SOON_DAYS = 7;

@@ -93,8 +93,8 @@ export class JobSheetController extends Base {
 
   @Post(':id/complete')
   @RequirePermission(`${SHEET}_update`)
-  async complete(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Job Sheet completed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${SHEET}_update`); return this.sheets.complete(ctx, id); }));
+  async complete(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { withoutPdfReason?: unknown }) {
+    return ok('Job Sheet completed', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${SHEET}_update`); return this.sheets.complete(ctx, id, { withoutPdfReason: body?.withoutPdfReason }); }));
   }
 
   @Post(':id/reopen')
@@ -197,20 +197,7 @@ export class JobCardController extends Base {
     return ok('Job Card revoked', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_delete`); return this.cards.revoke(ctx, id, body?.reason); }));
   }
 
-  /**
-   * Its MR (draft): the card's paper sheets and 1 Kg per ink; the MR right is checked for the card's plant. The header
-   * the current form gives: required by, remarks, the requesting department and the urgency (departmentId / department,
-   * urgency / urgencyLevel)
-   */
-  @Post(':id/material-requisition')
-  @RequirePermission('materialRequisition_create')
-  async raiseMr(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { requiredBy?: string | null; remarks?: string | null; departmentId?: string | null; department?: string | null; urgency?: string | null; urgencyLevel?: string | null }) {
-    const input = { requiredBy: body?.requiredBy, remarks: body?.remarks, departmentId: body?.departmentId !== undefined ? body.departmentId : body?.department, urgency: body?.urgency !== undefined ? body.urgency : body?.urgencyLevel };
-    const made = await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.raiseMr(ctx, who, id, input); });
-    return ok(made.skipped.length ? `MR saved as draft; not asked: ${made.skipped.join('; ')}` : 'MR saved as draft', made);
-  }
-
-  /** The order increase: the card grows with its order, a supplementary MR asks the extra paper */
+  /** The order increase: the card and its demand grow with its order */
   @Post(':id/order-increase')
   @RequirePermission(`${CARD}_update`)
   async orderIncrease(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { orderId?: string }) {

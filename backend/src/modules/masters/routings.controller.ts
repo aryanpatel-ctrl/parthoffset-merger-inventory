@@ -73,7 +73,7 @@ export class RoutingsController {
 
   @Get('material-rules')
   @RequirePermission('materialRule_read')
-  async listRules(@Auth() who: Principal, @Query() query: { operation?: string; status?: string }) {
+  async listRules(@Auth() who: Principal, @Query() query: { operation?: string; status?: string; search?: string }) {
     return ok('Material rules', await this.run(who, (ctx) => this.materialRules.list(ctx, query)));
   }
 
@@ -93,6 +93,12 @@ export class RoutingsController {
   @RequirePermission('materialRule_update')
   async updateRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: MaterialRuleInput) {
     return ok('Material rule updated', await this.run(who, (ctx) => this.materialRules.update(ctx, id, body || {})));
+  }
+
+  @Post('material-rules/:id/approve')
+  @RequirePermission('materialRule_approve')
+  async approveRule(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
+    return ok('Material rule approved', await this.run(who, (ctx) => this.materialRules.approve(ctx, id)));
   }
 
   @Post('material-rules/:id/status')

@@ -43,7 +43,7 @@ export const DISPLAY_WORDS = {
   // Orders received (orderReceivedStatus: pending, complete); closed (fully dispatched) is the platform's own
   order: { pending: 'Pending', complete: 'Complete', closed: 'Closed', cancelled: 'Cancelled' },
   // Sales order bookings (salesOrderBookingStatus)
-  sob: { pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' },
+  sob: { pending: 'Pending', pending_approval: 'Pending Approval', complete: 'Complete', cancelled: 'Cancelled' },
   // ArtWorks (artWorkStatus)
   artwork: { pending: 'Pending', approval_pending: 'Approval Pending', approved: 'Approved', correction_required: 'Correction Required', rejected: 'Rejected', cancelled: 'Cancelled' },
   // Job Sheets (jobSheetStatus; its download writes Complete / Pending)

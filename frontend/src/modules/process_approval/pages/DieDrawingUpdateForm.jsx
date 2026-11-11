@@ -1,4 +1,4 @@
-import _ from "lodash";
+import _ from "../../../utils/lodashLite";
 import { useEffect, useState, useRef, useMemo } from "react";
 import { useFormState } from "../../../hooks/useFormState.jsx";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";

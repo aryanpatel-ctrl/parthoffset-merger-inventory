@@ -33,6 +33,22 @@ const fileNameOf = (label: string) => `${label.replace(/[^A-Za-z0-9._-]+/g, '-')
 /** A line bought in another unit than it is stocked in: both go to the supplier (billed by the Kg, delivered by the sheet) */
 const inStockOf = (uom: string, stockUom: string | undefined, quantity: number | undefined) => (stockUom && uom !== stockUom && quantity ? `= ${quantity.toLocaleString('en-IN')} ${stockUom}` : null);
 
+/**
+ * PO lines as the supplier reads them: lines of one item, unit, rate, GST and discount added into one (several jobs'
+ * MR lines of one paper bought on one PO); lines of different items never, even of the same name
+ */
+export const mergedForSupplier = <L extends { itemId: string; uom: string; rate: number; gstPercent: number; discountPercent: number; quantity: number; taxableAmount: number; quantityStock?: number }>(lines: L[]): L[] => {
+  const out: L[] = [];
+  for (const l of lines) {
+    const same = out.find((o) => o.itemId === l.itemId && o.uom === l.uom && o.rate === l.rate && o.gstPercent === l.gstPercent && o.discountPercent === l.discountPercent);
+    if (!same) { out.push({ ...l }); continue; }
+    same.quantity = Math.round((same.quantity + l.quantity) * 1e6) / 1e6;
+    same.taxableAmount = Math.round((same.taxableAmount + l.taxableAmount) * 100) / 100;
+    if (same.quantityStock !== undefined && l.quantityStock !== undefined) same.quantityStock = same.quantityStock + l.quantityStock;
+  }
+  return out;
+};
+
 @Injectable()
 export class DocumentPdfService {
   constructor(
@@ -109,10 +125,13 @@ export class DocumentPdfService {
       requisitions: [...new Set(mrRows.map((m) => numbers.get(m.mrId)).filter(Boolean) as string[])], rfqNumber: po.rfqId ? numbers.get(po.rfqId) ?? null : null,
       // Awarded on a review, or bought from an earlier quote (its number as the PO keeps it)
       quoteNumbers: po.sourceRef && po.source === 'old_quote' ? [po.sourceRef] : quoteDocs.map((q) => numbers.get(q.docId)).filter(Boolean) as string[],
-      lines: live.map((l) => ({
-        itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
-        quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, taxableAmount: l.taxableAmount, inStock: inStockOf(l.uom, (l as { stockUom?: string }).stockUom, (l as { quantityStock?: number }).quantityStock),
-      })),
+      // The supplier's copy: one line per item at one rate (owner 2026-11-11), however many jobs' MR lines it buys for. The
+      // PO keeps a line per MR line inside, so what is received still reaches each job
+      lines: mergedForSupplier(live.map((l) => ({
+        itemId: l.itemId, itemName: l.itemName, hsnCode: mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
+        quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: Number((l as { discountPercent?: number }).discountPercent ?? 0), taxableAmount: l.taxableAmount,
+        stockUom: (l as { stockUom?: string }).stockUom, quantityStock: (l as { quantityStock?: number }).quantityStock,
+      }))).map(({ itemId: _i, discountPercent: _d, stockUom, quantityStock, ...l }) => ({ ...l, inStock: inStockOf(l.uom, stockUom, quantityStock) })),
       // What it was ordered at (the PO's own amounts, or the version's as sent); subtotal and discount follow from its lines
       subtotal: money.subtotal, discountAmount: money.discountAmount,
       taxableAmount: n(head?.taxableAmount, po.taxableAmount), cgstAmount: n(head?.cgstAmount, po.cgstAmount), sgstAmount: n(head?.sgstAmount, po.sgstAmount), igstAmount: n(head?.igstAmount, po.igstAmount),

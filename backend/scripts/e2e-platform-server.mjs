@@ -128,6 +128,9 @@ try {
   // Built from scratch: nothing inherited (no DATABASE_URL, no mail or WhatsApp settings), no .env read
   const env = loadEnv({
     NODE_ENV: 'test', PORT: String(PORT), TEST_MODE: 'true', OUTBOX_POLL: process.env.E2E_OUTBOX_POLL === 'false' ? 'false' : 'true',
+    // A Job Card's MR approved as it is made unless a test switches the review on (setting production.demand_review)
+    JOB_DEMAND_REVIEW: 'false',
+    JOB_DEMAND_BUTTON: 'false',
     DATABASE_URL: withDatabase(ADMIN_URL, dbName, { name: APP_ROLE, password: APP_PASSWORD }),
     JWT_SECRET: randomBytes(32).toString('hex'), DEFAULT_TENANT_CODE: 'test',
     MAIL_TRANSPORT: 'disabled', MAIL_ALLOWED_RECIPIENTS: OWNER_EMAILS, WHATSAPP_ENABLED: 'false', WHATSAPP_TRANSPORT: 'disabled',
@@ -138,7 +141,8 @@ try {
   // The tests' own API clients ask the current app's /admin/… paths: answered by the compat layer here
   if (process.env.E2E_ADMIN_ALIAS !== 'false') {
     app.use((req, _res, next) => {
-      if (req.url === '/admin' || req.url.startsWith('/admin/') || req.url.startsWith('/admin?')) req.url = `/compat${req.url}`;
+      // The screens read stored files from the platform's own /admin/files/:id (hooks/useStoredFile.js): left as it is
+      if ((req.url === '/admin' || req.url.startsWith('/admin/') || req.url.startsWith('/admin?')) && !req.url.startsWith('/admin/files/')) req.url = `/compat${req.url}`;
       next();
     });
   }

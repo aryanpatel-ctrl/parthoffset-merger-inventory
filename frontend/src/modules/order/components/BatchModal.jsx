@@ -22,7 +22,6 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../shared/components/forms/CustomButton";
-import _ from "lodash";
 import CustomMonthYearMask from "../../../shared/components/forms/CustomMonthYearMask";
 import { cleanNum } from "../../../utils/numberUtils";
 

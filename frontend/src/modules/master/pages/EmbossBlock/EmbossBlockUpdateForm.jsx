@@ -56,7 +56,9 @@ export default function EmbossBlockUpdateForm({ id: propId, isReadOnly = false, 
     { useCache: false }
   );
 
-  const { clients = [], vendors = [] } = dropdowns;
+  const [addedVendors, setVendors] = useState(null);
+  const { clients = [] } = dropdowns;
+  const vendors = addedVendors ?? dropdowns.vendors ?? [];
   const [isClientOpen, setIsClientOpen] = useState(false);
   const [isVendorOpen, setIsVendorOpen] = useState(false);
   const [clientMenuOpen, setClientMenuOpen] = useState(false);
@@ -312,6 +314,16 @@ export default function EmbossBlockUpdateForm({ id: propId, isReadOnly = false, 
               {mergedErrors.toolName && (
                 <FormErrorMessage>{mergedErrors.toolName}</FormErrorMessage>
               )}
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Design Number</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter Design Number"
+                value={embossBlock.artWorkNumber || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setEmbossBlock({ ...embossBlock, artWorkNumber: e.target.value })}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.vendorName}>
               <CustomFormLabel>Vendor Name</CustomFormLabel>

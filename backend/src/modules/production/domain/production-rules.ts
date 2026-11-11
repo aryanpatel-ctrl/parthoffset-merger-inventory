@@ -126,7 +126,7 @@ export const inkLinesOf = (colours: { c: boolean; m: boolean; y: boolean; k: boo
     if (!colours[key]) continue;
     const label = `${PROCESS_COLOURS[key]} (${key.toUpperCase()})`;
     const itemId = processInks[key];
-    if (itemId) add(itemId, label); else skipped.push(`${label}: no ink is set for it (setting production.process_inks)`);
+    if (itemId) add(itemId, label); else skipped.push(`${label}: no ink is set for it (Settings, Process Inks)`);
   }
   for (const id of colours.pantoneInkIds) add(id, 'Pantone');
   return { lines, skipped };

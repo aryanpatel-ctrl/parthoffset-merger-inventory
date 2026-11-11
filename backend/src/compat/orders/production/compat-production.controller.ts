@@ -1,12 +1,12 @@
 import { Body, Get, HttpCode, Param, Patch, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
-import { eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, categories, inkReadings, items, jobCardOperations, machines, orderBatches, paperTypes, shifts } from '../../../db/schema';
+import { artworks, categories, documents, gangJobs, inkReadings, items, jobCardOperations, jobMaterialDemands, machines, orderBatches, paperTypes, shifts } from '../../../db/schema';
 import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/stock/mr.service';
@@ -19,7 +19,11 @@ import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 import { JobFloorService } from '../../../modules/manufacturing/job-floor.service';
 import { JobScheduleService, StepChange } from '../../../modules/manufacturing/job-schedule.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
-import { JOB_CARD_RUNNING, JobCardService } from '../../../modules/production/job-card.service';
+import { JobCalculationService } from '../../../modules/production/job-calculation.service';
+import { JobAvailabilityService } from '../../../modules/production/job-availability.service';
+import { JobDemandService } from '../../../modules/production/job-demand.service';
+import { JobCardService } from '../../../modules/production/job-card.service';
+import { JOB_CARD_RUNNING } from '../../../modules/production/production-types';
 import { JobSheetInput, JobSheetRowInput, JobSheetService } from '../../../modules/production/job-sheet.service';
 import { JS } from '../../../modules/production/production-types';
 import { scopeOfAny } from '../../../core/authz/data-scope';
@@ -29,7 +33,7 @@ import { attachUploads, uploadIdsOf, uploadPathOf } from '../../admin/compat-upl
 import { LEGACY_ID, platformId, platformIds, UUID } from '../../compat-ids';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
-import { docOfType, oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf, listAsked } from '../orders-shared';
 import { reasonOf } from '../sales/sales-input';
 import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
 import { oldJobCard, oldJobSheet, oldJobSheetRow, PlatformCard, PlatformSheet, SobProcess } from './production-shapes';
@@ -137,6 +141,13 @@ class ProductionBase {
     return out;
   }
 
+  /** The sheet's Gang Job not cancelled, a draft too (linked to the sheet only once it is sent) */
+  private async gangOf(ctx: Ctx, sheetId: string) {
+    const [g] = await ctx.tx.select({ id: gangJobs.id, number: documents.number, status: documents.status }).from(gangJobs).innerJoin(documents, eq(documents.id, gangJobs.id))
+      .where(and(eq(gangJobs.sheetId, sheetId), ne(documents.status, 'cancelled'))).orderBy(desc(gangJobs.createdAt)).limit(1);
+    return g ? { ...g, number: g.number ?? '' } : null;
+  }
+
   protected async sheetDoc(ctx: Ctx, sheetId: string) {
     const s = await this.sheets.get(ctx, sheetId) as unknown as PlatformSheet;
     const sobs = await this.sobProcesses(ctx, s.rows.map((r) => r.sobId));
@@ -150,6 +161,12 @@ class ProductionBase {
       options: await optionNames(ctx, [...sobs.values()].flatMap((p) => [...p.front.laminationIds, ...p.back.laminationIds, ...p.front.coatingIds, ...p.back.coatingIds, p.bindingId, p.pestingId])),
       liveCard: card ? { id: card.id, number: card.label } : null,
       stepKinds: steps ? [...new Set(steps.steps.filter((x) => x.status !== 'cancelled').map((x) => x.kind as string))] : [],
+      // The sheet's Gang Job (several products on it), and what its process steps ask and where each stands
+      gangJob: await this.gangOf(ctx, sheetId),
+      processSteps: steps ? steps.needs.filter((n) => n.needed).map((n) => ({
+        kind: n.kind, label: n.label,
+        steps: steps.steps.filter((x) => x.kind === n.kind && x.status !== 'cancelled').map((x) => ({ id: x.id, number: x.number, status: x.status })),
+      })) : [],
     });
   }
 
@@ -158,7 +175,10 @@ class ProductionBase {
     const options = await optionNames(ctx, c.process.sobs.flatMap((s) => [...s.front.laminationIds, ...s.back.laminationIds, ...s.front.coatingIds, ...s.back.coatingIds,
       (s.finishing.bindingId as string | null) ?? null, (s.finishing.pestingId as string | null) ?? null]));
     const mrs = await this.mrs.ofJob(ctx, cardId);
+    // Its demand's step (owner 2026-11-11): draft (its MR not made yet), then its MR's
+    const [demand] = await ctx.tx.select({ status: documents.status }).from(jobMaterialDemands).innerJoin(documents, eq(documents.id, jobMaterialDemands.id)).where(eq(jobMaterialDemands.cardId, cardId)).limit(1);
     return oldJobCard(c, {
+      demandStatus: demand?.status ?? null,
       paper: (await paperFacts(ctx, [c.paperItemId])).get(c.paperItemId) ?? null,
       orders: await orderNames(ctx, c.rows.map((r) => r.orderId)),
       options,
@@ -240,6 +260,12 @@ export class CompatJobSheetController extends ProductionBase {
         if (ups !== undefined) row.ups = ups;
         const qty = numberOf(d.productionQty, 'Production quantity');
         if (qty !== undefined) row.productionQty = qty;
+        if (d.separatedWidthIn !== undefined || d.separatedLengthIn !== undefined || d.separatedSheetsPerParent !== undefined) {
+          row.separatedWidthIn = d.separatedWidthIn ?? null;
+          row.separatedLengthIn = d.separatedLengthIn ?? null;
+          row.separatedSheetsPerParent = d.separatedSheetsPerParent ?? null;
+        }
+        if (d.piecesPerPack !== undefined) row.piecesPerPack = d.piecesPerPack;
         if (Array.isArray(d.artWorkBatches) && d.artWorkBatches.length) {
           row.batches = [];
           for (const b of d.artWorkBatches as Body[]) {
@@ -329,11 +355,43 @@ export class CompatJobSheetController extends ProductionBase {
     return oldOk('JobSheetPreparation created successfully', mongoIds(doc));
   }
 
+  /**
+   * The Job Sheet list's rows, slim (owner 2026-11-09): number, clients, artworks (approved of all), paper, sheets, status and
+   * its next step's facts (its Job Card, its Gang Job); status and card (made / none) as the tabs ask; the counts from /counts
+   */
+  @Get('rows')
+  @RequirePermission(`${SHEET}_read`)
+  async rows(@Auth() who: Principal, @Query() query: Body) {
+    const paging = parsePaging({ page: query.page as string | undefined, limit: query.limit as string | undefined });
+    const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+    const got = await readAs(this.db, who, async (ctx) => this.sheets.list(ctx, { ...await listAsked(ctx, query), status: text(query.status), card: text(query.card) }, scopeOfAny(who, [`${SHEET}_read`]), paging));
+    return oldOk('Job Sheets', mongoIds(got));
+  }
+
+  /** The Job Sheet list's counts: per status, and complete ones with or without their Job Card */
+  @Get('counts')
+  @RequirePermission(`${SHEET}_read`)
+  async counts(@Auth() who: Principal, @Query() query: Body) {
+    return oldOk('Job Sheet counts', await readAs(this.db, who, async (ctx) => this.sheets.counts(ctx, { ...await listAsked(ctx, query), sort: undefined }, scopeOfAny(who, [`${SHEET}_read`]))));
+  }
+
   @Get(':id')
   @RequirePermission(`${SHEET}_read`)
   async get(@Auth() who: Principal, @Param('id') id: string) {
     const doc = await readAs(this.db, who, async (ctx) => this.sheetDoc(ctx, await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_read`, SHEET_NOT_FOUND)));
     return oldOk('JobSheetPreparation fetched successfully', mongoIds(doc));
+  }
+
+  /** What a person should look at on the sheet as it is saved now; a completed sheet keeps what was said then */
+  @Get(':id/checks')
+  @RequirePermission(`${SHEET}_read`)
+  async checks(@Auth() who: Principal, @Param('id') id: string) {
+    const checks = await readAs(this.db, who, async (ctx) => {
+      const sheet = await this.sheets.get(ctx, await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_read`, SHEET_NOT_FOUND));
+      if (sheet.status === 'complete') return { warnings: sheet.completionWarnings };
+      return { warnings: await this.sheets.checks(ctx, sheet) };
+    });
+    return oldOk('Checks fetched successfully', mongoIds(checks));
   }
 
   @Put(':id')
@@ -354,10 +412,14 @@ export class CompatJobSheetController extends ProductionBase {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(body);
       const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_delete`, SHEET_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JS, `${SHEET}_update`, SHEET_NOT_FOUND);
+      await assertFresh(ctx, 'job_sheets', uuid, body, 'This Job Sheet');
       if (ask === 'cancel') await this.sheets.cancel(ctx, uuid, reasonOf(body) ?? '');
       else if (ask === 'revoke') await this.sheets.restore(ctx, uuid, reasonOf(body));
       else {
-        const fields = Object.keys(body).filter((k) => !['jobSheetStatus', 'status', 'isRevoked', 'editReasons', '_editReasons', 'reason', '_id', 'id'].includes(k));
+        const wanted = textOf(body.jobSheetStatus).trim().toLowerCase();
+        // Back to pending first: the form sends every field with the status, and a complete sheet takes no change
+        if (wanted === 'pending' && (await this.sheets.get(ctx, uuid)).status === 'complete') await this.sheets.reopen(ctx, uuid, reasonOf(body));
+        const fields = Object.keys(body).filter((k) => !['jobSheetStatus', 'status', 'isRevoked', 'editReasons', '_editReasons', 'reason', '_id', 'id', 'withoutPdfReason'].includes(k));
         if (fields.length) {
           const was = await this.sheets.get(ctx, uuid) as unknown as PlatformSheet;
           const input = await this.inputOf(ctx, body, was);
@@ -365,10 +427,8 @@ export class CompatJobSheetController extends ProductionBase {
           await attachUploads(this.files, ctx, who, uuid, body.frontImage, body.backImage);
           replaced.push(...await this.dropReplaced(ctx, who, uuid, was));
         }
-        const wanted = textOf(body.jobSheetStatus).trim().toLowerCase();
-        const now = (await this.sheets.get(ctx, uuid)).status;
-        if (['complete', 'completed'].includes(wanted) && now === 'pending') await this.sheets.complete(ctx, uuid);
-        else if (wanted === 'pending' && now === 'complete') await this.sheets.reopen(ctx, uuid, reasonOf(body));
+        // A printed side with no PDF read: completed only with the reason (withoutPdfReason), as the form asks it
+        if (['complete', 'completed'].includes(wanted) && (await this.sheets.get(ctx, uuid)).status === 'pending') await this.sheets.complete(ctx, uuid, { withoutPdfReason: body.withoutPdfReason });
       }
       return this.sheetDoc(ctx, uuid);
     });
@@ -426,7 +486,7 @@ export class CompatJobSheetController extends ProductionBase {
  */
 @CompatController('job-card-generate')
 export class CompatJobCardController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService, private readonly schedule: JobScheduleService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService, private readonly schedule: JobScheduleService, private readonly calculations: JobCalculationService, private readonly demands: JobDemandService, private readonly availabilities: JobAvailabilityService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
@@ -555,6 +615,15 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Press chosen', null);
   }
 
+  /** Its MR made by its Create MR (owner 2026-11-11): one MR for the Job Card, waiting on Review */
+  @Post(':id/mr')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async createMr(@Auth() who: Principal, @Param('id') id: string) {
+    const done = await runAs(this.db, who, async (ctx) => this.demands.createMr(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
+    return oldOk(`${done.number} made: it waits on Review`, mongoIds(done));
+  }
+
   /** The days of the steps with none, planned forward from a day */
   @Post(':id/operations/plan-forward')
   @HttpCode(200)
@@ -613,6 +682,34 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Ink worked out', mongoIds(plan));
   }
 
+  /** The Material Availability Report: each material's need against what is really free, with what isn't and why */
+  @Get(':id/availability')
+  @RequirePermission(`${CARD}_read`)
+  async availability(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Material availability', await readAs(this.db, who, async (ctx) => mongoIds(await this.availabilities.ofCard(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
+  }
+
+  /** The job's material demand: its lines, with what was reserved, issued and returned, live */
+  @Get(':id/demand')
+  @RequirePermission(`${CARD}_read`)
+  async demand(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Job Material Demand', await readAs(this.db, who, async (ctx) => mongoIds(await this.demands.ofCard(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
+  }
+
+  /** The job's material calculation: the latest snapshot, and its earlier revisions */
+  @Get(':id/calculation')
+  @RequirePermission(`${CARD}_read`)
+  async calculation(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Job calculation', await readAs(this.db, who, async (ctx) => mongoIds(await this.calculations.ofCard(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
+  }
+
+  /** A ganged card's product Job Cards; a card of one product has none: it is its product's Job Card */
+  @Get(':id/products')
+  @RequirePermission(`${CARD}_read`)
+  async products(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Product Job Cards', await readAs(this.db, who, async (ctx) => mongoIds(await this.cards.products(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)))));
+  }
+
   @Get(':id')
   @RequirePermission(`${CARD}_read`)
   async get(@Auth() who: Principal, @Param('id') id: string) {
@@ -628,6 +725,7 @@ export class CompatJobCardController extends ProductionBase {
     const doc = await runAs(this.db, who, async (ctx) => {
       const ask = recordAsk(b);
       const uuid = ask ? await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_delete`, CARD_NOT_FOUND) : await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
+      await assertFresh(ctx, 'job_cards', uuid, b, 'This Job Card');
       if (ask === 'cancel') await this.cards.cancel(ctx, uuid, reasonOf(b) ?? '');
       else if (ask === 'revoke') await this.cards.revoke(ctx, uuid, reasonOf(b));
       else {
@@ -731,7 +829,7 @@ export class CompatJobFloorController {
   @Get()
   @RequirePermission(`${CARD}_read`)
   async list(@Auth() who: Principal, @Query() query: Body) {
-    const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished: query.finished === 'true', q: textOf(query.q) }, parsePaging(query)));
+    const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished: query.finished === 'true', cancelled: query.cancelled === 'true', q: textOf(query.q) }, parsePaging(query)));
     return oldOk('Jobs on floor', mongoIds(jobs));
   }
 

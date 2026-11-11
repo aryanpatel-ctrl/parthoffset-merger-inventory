@@ -4,13 +4,13 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { allocate, stillToIssue } from './domain/mr-rules';
 import { roundTo } from '../../common/numbers';
-import { CLOSED_REORDER } from './domain/mr-rules';
+import { CLOSED_REORDER, MR_RESERVING } from './domain/mr-rules';
 import { ProcurementHooks } from './procurement-hooks';
 
 /** Storage locations whose unrestricted stock can be issued (quarantine, scrap, transit can't) */
 export const USABLE_KINDS = ['store', 'production'];
-/** MR statuses whose approved job lines hold a reservation (an MR still in review may have some lines approved) */
-const RESERVING_STATUSES = ['pending_approval', 'under_review', 'approved'];
+/** The MR lines that are a job's demand (isJobDemand), on `m` the MR */
+export const JOB_DEMAND = sql`(m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null))`;
 /** A job on the floor: what it holds stays its own */
 const ON_THE_FLOOR = ['released', 'in_production'];
 
@@ -46,12 +46,32 @@ export class ReservationService {
     return new Map(res.rows.map((r) => [`${r.item_id}|${r.plant_id}`, Number(r.q)]));
   }
 
+  /**
+   * Every lot of the items in the company, as it stands, each saying why it can or can't be used: the same tests as usable
+   * stock, kept apart so a report can name them. Summed by place, stock type and whether its batch is usable
+   */
+  async lotsOf(ctx: Ctx, companyId: string, itemIds: string[]) {
+    if (!itemIds.length) return [];
+    const res = await ctx.tx.execute<{ item_id: string; plant_id: string; location_id: string; location: string; kind: string; stock_type: string; special: string; batch_ok: boolean; q: string }>(sql`
+      select b.item_id, b.plant_id, l.id as location_id, l.name as location, l.kind, b.stock_type, b.special_stock as special,
+        (r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date))) as batch_ok, sum(b.quantity) as q
+      from stock_balances b
+      join storage_locations l on l.id = b.storage_location_id
+      join companies c on c.id = b.company_id
+      left join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
+      left join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
+      where b.company_id = ${companyId} and b.item_id in ${itemIds} and b.quantity > 0
+      group by 1, 2, 3, 4, 5, 6, 7, 8 order by l.name`);
+    return res.rows.map((r) => ({ itemId: r.item_id, plantId: r.plant_id, locationId: r.location_id, locationName: r.location, kind: r.kind, stockType: r.stock_type, special: r.special, batchOk: r.batch_ok, quantity: Number(r.q) }));
+  }
+
   /** Approved open job MR lines of the items at the plants, in reservation order within each item and plant */
   private async demandRows(ctx: Ctx, itemIds: string[], plantIds: string[]) {
     // What the line's re-order MRs cover is derived from their lines (the original line is never edited), and a job's
     // re-order line holds in its place: the job's need stays whole, on the two lines together
-    const res = await ctx.tx.execute<{ line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
-      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, coalesce(cover.q, 0) as reordered_qty
+    const res = await ctx.tx.execute<{ on_floor: boolean; line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
+      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, coalesce(cover.q, 0) as reordered_qty,
+        coalesce(job.status in ${ON_THE_FLOOR}, false) as on_floor
       from mr_lines l
       join material_requisitions m on m.id = l.mr_id
       join documents d on d.id = m.id
@@ -61,8 +81,8 @@ export class ReservationService {
         from mr_lines c join material_requisitions cm on cm.id = c.mr_id join documents cd on cd.id = cm.id
         where c.parent_line_id = l.id and cm.mr_type = 'reorder' and cd.status not in ${CLOSED_REORDER} and c.decision <> 'rejected'
       ) cover on true
-      where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and (m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null))
-        and d.status in ${RESERVING_STATUSES} and l.decision = 'approved'
+      where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and ${JOB_DEMAND}
+        and d.status in ${MR_RESERVING} and l.decision = 'approved'
       order by case when job.status in ${ON_THE_FLOOR} then 0 else 1 end, m.required_by nulls last, l.decided_at, m.id, l.line_no`);
     const received = await this.procurement.received(ctx, res.rows.map((r) => r.line_id));
     return res.rows.map((r) => ({
@@ -70,6 +90,8 @@ export class ReservationService {
       key: `${r.item_id}|${r.plant_id}`,
       mrId: r.mr_id,
       number: r.number,
+      // A job released to the floor: what it holds is firm
+      onFloor: r.on_floor,
       quantity: stillToIssue({ quantity: Number(r.quantity), decision: r.decision as never, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: Number(r.reordered_qty) }),
       // What it bought and received and has not taken yet comes to it first (allocate)
       own: Math.max(0, (received.get(r.line_id) ?? 0) - Number(r.issued_qty)),
@@ -117,15 +139,18 @@ export class ReservationService {
    * Refuse taking `quantity` of usable stock beyond what is free (plus the MR line's own reservation, for an issue to
    * it). Serialised per item and plant, so two postings can't both take the same free stock.
    */
-  async assertOutflow(ctx: Ctx, o: { itemId: string; plantId: string; quantity: number; forMrLineId?: string; forMrLineIds?: string[]; itemName: string; uom: string }) {
+  async assertOutflow(ctx: Ctx, o: { itemId: string; plantId: string; quantity: number; forMrLineId?: string; forMrLineIds?: string[]; itemName: string; uom: string; receiptReversal?: boolean }) {
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stock:${ctx.tenantId}:${o.itemId}:${o.plantId}`}, 0))`);
     const a = await this.allocation(ctx, o.itemId, o.plantId);
     // The MR lines whose own reservation this outflow may take (an issue to one; a receipt reversed: its PO's MR lines)
     const mine = [...(o.forMrLineIds ?? []), ...(o.forMrLineId ? [o.forMrLineId] : [])];
-    const own = mine.reduce((t, id) => t + (a.reserved.get(id) ?? 0), 0);
+    // A wrong receipt taken back may take what a job not yet released holds: those goods were never really there, and
+    // the job shows short again (INV-09). A job released to the floor holds firm: unrelease it first
+    const soft = o.receiptReversal ? a.demands.filter((d) => !d.onFloor && !mine.includes(d.lineId)).map((d) => d.lineId) : [];
+    const own = [...mine, ...soft].reduce((t, id) => t + (a.reserved.get(id) ?? 0), 0);
     // Fits in what is free (or the stock is simply short, which the lot check refuses with its own message)
     if (roundTo(o.quantity - a.free - own, 3) <= 0 || roundTo(o.quantity - a.onHand, 3) > 0) return;
-    const holders = a.demands.filter((d) => !mine.includes(d.lineId) && (a.reserved.get(d.lineId) ?? 0) > 0);
+    const holders = a.demands.filter((d) => !mine.includes(d.lineId) && !soft.includes(d.lineId) && (a.reserved.get(d.lineId) ?? 0) > 0);
     const names = [...new Set(holders.map((d) => d.number))];
     throw new DomainError(
       `Only ${roundTo(a.free + own, 3)} ${o.uom} of ${o.itemName} can be taken here${own ? ` (this MR's ${roundTo(own, 3)} reserved + ${roundTo(a.free, 3)} free)` : ''}: ${roundTo(a.onHand - a.free - own, 3)} ${o.uom} are reserved for ${names.join(', ')}`,

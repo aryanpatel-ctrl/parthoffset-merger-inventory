@@ -37,6 +37,8 @@ export const items = pgTable('items', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('items_tenant_code').on(t.tenantId, t.code),
+  check('items_item_type', sql`${t.itemType} in ('paper', 'ink', 'films', 'packing', 'other', 'finished')`),
+  check('items_status', sql`${t.status} in (0, 1)`),
   unique('items_tenant_id').on(t.tenantId, t.id),
   index('items_tenant_type_status').on(t.tenantId, t.itemType, t.status),
   // A product's finished goods item: one per product, naming it (M0e)
@@ -98,6 +100,7 @@ export const suppliers = pgTable('suppliers', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('suppliers_tenant_code').on(t.tenantId, t.code),
+  check('suppliers_status', sql`${t.status} in (0, 1)`),
   unique('suppliers_tenant_id').on(t.tenantId, t.id),
   index('suppliers_tenant_gstin').on(t.tenantId, t.gstin),
   check('suppliers_roles', sql`cardinality(${t.roles}) > 0 and ${t.roles} <@ array['material', 'tooling', 'job_work']::text[]`),

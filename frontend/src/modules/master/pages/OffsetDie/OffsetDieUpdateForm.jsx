@@ -52,7 +52,10 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
     { useCache: false }
   );
 
-  const { clients = [], vendors = [] } = dropdowns;
+  const [addedClients, setClients] = useState(null);
+  const [addedVendors, setVendors] = useState(null);
+  const clients = addedClients ?? dropdowns.clients ?? [];
+  const vendors = addedVendors ?? dropdowns.vendors ?? [];
   const [isClientOpen, setIsClientOpen] = useState(false);
   const [isVendorOpen, setIsVendorOpen] = useState(false);
   const [vendorMenuOpen, setVendorMenuOpen] = useState(false);
@@ -235,6 +238,16 @@ export default function OffsetDieUpdateForm({ id: propId, isReadOnly = false, on
               {mergedErrors.toolName && (
                 <FormErrorMessage>{mergedErrors.toolName}</FormErrorMessage>
               )}
+            </FormControl>
+            <FormControl>
+              <CustomFormLabel>Design Number</CustomFormLabel>
+              <CustomInput
+                placeholder="Enter Design Number"
+                value={offsetDie.artWorkNumber || ""}
+                isReadOnly={isReadOnly}
+                onChange={(e) => setOffsetDie({ ...offsetDie, artWorkNumber: e.target.value })}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              />
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.vendorName}>
               <CustomFormLabel>Vendor Name</CustomFormLabel>

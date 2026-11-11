@@ -14,12 +14,15 @@ import {
 } from "@chakra-ui/react";
 
 // Toast color configurations matching ApiCallContext
+// The theme's status colours (owner 2026-11-09): green done, red refused, amber warning, blue information
 const TOAST_COLORS = {
-  success: "#1BC5BD", // Teal green
-  error: "#3F4254",   // Dark gray
-  warning: "#FFA800", // Orange
-  info: "#8950FC",    // Purple
+  success: "#16794c",
+  error: "#b52a2a",
+  warning: "#ab6e05",
+  info: "#0070cc",
 };
+// An error stays long enough to be read, and can be closed (Fiori: a refusal is never a passing note)
+const DURATIONS = { error: 10000, warning: 8000 };
 
 /**
  * Custom toast hook that provides consistent styling
@@ -42,15 +45,16 @@ export const useCustomToast = () => {
     title,
     description,
     status = "success",
-    duration = 3000,
+    duration,
     isClosable = true,
-    position = "top-right",
+    // Bottom centre (Fiori), clear of the page's header actions
+    position = "bottom",
   }) => {
     const bgColor = TOAST_COLORS[status] || TOAST_COLORS.info;
 
     toast({
       position,
-      duration,
+      duration: duration === undefined ? (status in DURATIONS ? DURATIONS[status] : 4000) : duration,
       isClosable,
       render: () => (
         <Alert

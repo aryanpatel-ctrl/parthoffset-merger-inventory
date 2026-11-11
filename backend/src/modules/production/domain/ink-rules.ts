@@ -30,6 +30,9 @@ export const DEFAULT_INK_RATES: InkRates = { coatedGsm: 1.2, uncoatedGsm: 2.2, u
 /** Below this a plate is printers' marks, not a colour of the job: registration marks print on every plate */
 export const PRINTED_FROM_PCT = 0.05;
 
+/** A cutting or finishing shape kept as a plate carries no ink, and says so */
+const technicalNote = (p: InkPlate, side: InkSide) => `${p.name} (${side}) is left out: it reads as a cutting or finishing shape, not an ink`;
+
 const PANTONE = /^(?:pantone|pms|p)[\s.-]+(.+)$/i;
 /** Plates that carry no ink: cutting and finishing shapes designers keep as a spot colour */
 const NOT_INK = /die|cut|crease|varnish|foil|emboss|deboss|guide|bleed|slug|trim|fold|perf|\buv\b|\bmarks?\b/i;
@@ -91,7 +94,7 @@ export const inkOfPlates = (job: InkJob): { rows: InkRow[]; lines: InkLine[]; sk
   for (const { side, plates } of job.sides) {
     for (const p of plates) {
       if (p.kind === 'technical') {
-        if (p.coveragePct > 0) skipped.push(`${p.name} (${side}) is left out: it reads as a cutting or finishing shape, not an ink`);
+        if (p.coveragePct > 0) skipped.push(technicalNote(p, side));
         continue;
       }
       if (p.coveragePct < PRINTED_FROM_PCT) continue;
@@ -115,6 +118,13 @@ export const inkOfPlates = (job: InkJob): { rows: InkRow[]; lines: InkLine[]; sk
   return { rows, lines, skipped };
 };
 
+/** A side's plates that need a person's eye: a shape left out, or a colour so thin it counts as printers' marks (an empty plate says nothing) */
+export const plateWarnings = (side: InkSide, plates: InkPlate[]): string[] => plates.flatMap((p) => {
+  if (p.kind === 'technical') return p.coveragePct > 0 ? [technicalNote(p, side)] : [];
+  if (p.coveragePct > 0 && p.coveragePct < PRINTED_FROM_PCT) return [`${p.name} (${side}) covers only ${p.coveragePct}%: it is left out as printers' marks. If it is a real colour, check the PDF`];
+  return [];
+});
+
 /** Where a read side and what the Job Card prints there differ, in words: the plates are the file's, the colours the SOB's */
 export const platesAgainstCard = (side: InkSide, plates: InkPlate[], colours: Partial<Record<ProcessColour, boolean>>): string[] => {
   const out: string[] = [];
@@ -125,3 +135,25 @@ export const platesAgainstCard = (side: InkSide, plates: InkPlate[], colours: Pa
   }
   return out;
 };
+
+/** What one side of an SOB prints: its process colours and its Pantone inks */
+export interface PrintedSide { colors?: { c?: boolean; m?: boolean; y?: boolean; k?: boolean } | null; pantoneInkIds?: string[] | null }
+
+/**
+ * The sides a sheet's SOBs print that have no PDF read: the Job Card would ask their inks at 1 Kg a colour (its
+ * fallback for a side with no PDF, owner 2026-11-04), whatever the job's size. Each with what prints there, by SOB:
+ * { side: 'back', printed: ['SOB-5: K'] }. A side nothing prints on needs no PDF
+ */
+export const unreadSides = (sobs: { number: string; front?: PrintedSide | null; back?: PrintedSide | null }[], read: Record<InkSide, boolean>) =>
+  INK_SIDES.filter((side) => !read[side]).map((side) => ({
+    side,
+    printed: sobs.flatMap((s) => {
+      const c = s[side]?.colors ?? {};
+      const pantones = (s[side]?.pantoneInkIds ?? []).length;
+      const names = [...(['c', 'm', 'y', 'k'] as const).filter((k) => c[k] === true).map((k) => k.toUpperCase()), ...(pantones ? [`${pantones} Pantone`] : [])];
+      return names.length ? [`${s.number}: ${names.join(' ')}`] : [];
+    }),
+  })).filter((x) => x.printed.length > 0);
+
+/** "the back has no PDF read (SOB-5: K)", for each side */
+export const unreadWords = (unread: ReturnType<typeof unreadSides>) => unread.map((u) => `the ${u.side} has no PDF read (${u.printed.join(', ')})`).join('; ');

@@ -1,0 +1,2 @@
+ALTER TABLE "artwork_versions" ADD COLUMN "prepress_checks" jsonb DEFAULT '{}'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "artworks" ADD COLUMN "prepress_checks" jsonb DEFAULT '{}'::jsonb NOT NULL;

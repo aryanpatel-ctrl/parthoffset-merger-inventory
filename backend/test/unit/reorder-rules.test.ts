@@ -3,7 +3,7 @@
  * MR lines still buy, low or not and how badly, the suggestion, the low-stock list's order.
  */
 import { describe, expect, test } from 'vitest';
-import { checkRuleValues, isLow, lowStockOrder, projectedOf, severityOf, stillToBuy, suggestedQty } from '../../src/modules/stock/domain/reorder-rules';
+import { checkRuleValues, isLow, lotQty, lowStockOrder, projectedOf, severityOf, stillToBuy, suggestedQty } from '../../src/modules/stock/domain/reorder-rules';
 
 describe('a reorder rule', () => {
   test('level and quantity above 0 in the unit\'s decimals, at most ten million; lead time 0 to 365 whole days, 7 when not given', () => {
@@ -62,5 +62,25 @@ describe('low stock', () => {
       { itemName: 'Film', reorderLevel: 50, projected: -10 },
     ];
     expect([...rows].sort(lowStockOrder).map((r) => r.itemName)).toEqual(['Film', 'Art Card', 'Board', 'Ink']);
+  });
+});
+
+describe('one buy, by the policy\'s lot sizing', () => {
+  const rule = { reorderLevel: 5, reorderQty: 20 };
+  test('none set or fixed quantity: as it always was', () => {
+    expect(lotQty(rule, 3, 0)).toBe(suggestedQty(rule, 3, 0));
+    expect(lotQty(rule, 3, 0, { lotSizing: 'fixed_quantity', maxStock: null })).toBe(20);
+  });
+  test('Min-Max fills to the Max from what is projected, even from below zero', () => {
+    expect(lotQty(rule, 3, 0, { lotSizing: 'min_max', maxStock: 40 })).toBe(37);
+    expect(lotQty(rule, -10, 0, { lotSizing: 'min_max', maxStock: 40 })).toBe(50);
+    expect(lotQty(rule, 3.2, 1, { lotSizing: 'min_max', maxStock: 40 })).toBe(36.8);
+  });
+  test('Min-Max with no Max found (none in force) falls back to the reorder quantity, never to nothing', () => {
+    expect(lotQty(rule, 3, 0, { lotSizing: 'min_max', maxStock: null })).toBe(20);
+  });
+  test('lot for lot buys the gap; standing exactly on the level there is none, so the reorder quantity', () => {
+    expect(lotQty(rule, 3, 0, { lotSizing: 'lot_for_lot', maxStock: null })).toBe(2);
+    expect(lotQty(rule, 5, 0, { lotSizing: 'lot_for_lot', maxStock: null })).toBe(20);
   });
 });

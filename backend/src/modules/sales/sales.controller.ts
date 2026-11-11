@@ -96,7 +96,7 @@ export class OrdersController extends Base {
   @Post(':id/complete')
   @RequirePermission(`${ORDER}_update`)
   async complete(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Order completed: its SOB is made', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.flow.completeOrder(ctx, id); }));
+    return ok('Order completed: its SOB is made', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_update`); return this.flow.completeOrder(ctx, id, { actor: who }); }));
   }
 
   @Post(':id/reopen')
@@ -125,7 +125,7 @@ export class OrdersController extends Base {
   @Post(':id/cancel')
   @RequirePermission(`${ORDER}_delete`)
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
-    return ok('Order cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_delete`); return this.orders.cancel(ctx, id, body?.reason || ''); }));
+    return ok('Order cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${ORDER}_delete`); return this.flow.cancelOrder(ctx, id, body?.reason || ''); }));
   }
 }
 
@@ -170,7 +170,7 @@ export class SobController extends Base {
   @Patch(':id')
   @RequirePermission(`${BOOKING}_update`)
   async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: SobInput) {
-    return ok('SOB updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.sobs.update(ctx, id, body || {}); }));
+    return ok('SOB updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${BOOKING}_update`); return this.sobs.update(ctx, id, body || {}, who); }));
   }
 
   @Post(':id/complete')

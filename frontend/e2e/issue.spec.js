@@ -12,7 +12,7 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   const notice = noticeOf(page); const pill = pillOf(page);
   await seed.seedStock({ itemName: "Kraft paper", quantity: 60, rate: 10, unit: "Kg", batchNumber: "K1" });
   const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 40, unit: "Kg" }] });
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr); const mrNumber = mr.data?.requisitionNo || mr.requisitionNo;
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   const approver = await apiAs(seed.approver.token);
@@ -38,12 +38,19 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   await page.goto("/admin/inventory/material-issue/new");
   await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
   await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
-  // The job card's only MR is picked by the form itself
-  await expect(page.getByRole("button", { name: new RegExp(mrNumber) })).toBeVisible();
+  // The job has its Job Material Demand too: the extra request is picked
+  await page.getByRole("button", { name: "Select MR" }).click();
+  await page.getByRole("menuitem", { name: mrNumber }).click();
   await page.getByRole("button", { name: "Select Person" }).click();
   await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
   const row = page.getByRole("row", { name: /Kraft paper/ });
   await expect(row).toContainText("40");                       // requested
+  // From: the item has no issue location, so the oldest lot first; the store may pick a place that has it
+  const from = row.getByRole("combobox", { name: "Issue Kraft paper from" });
+  await expect(from).toHaveValue("");
+  await expect(from.locator("option").first()).toHaveText("Oldest lot first (any place)");
+  await expect(from.locator("option", { hasText: "Main Store: 60 Kg" })).toHaveCount(1);
+  await from.selectOption({ label: "Main Store: 60 Kg" });
   // More than requested is refused on the form: the value stays as typed, the line says what was asked for,
   // and Confirm is held until it is corrected
   const qty = row.getByRole("spinbutton");
@@ -63,6 +70,7 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   await expect(pill).toHaveText("Issued");
   await expect(notice).toContainText(/Issued/);
   await expect(page.getByRole("row", { name: /Kraft paper/ })).toContainText("30 Kg");
+  await expect(page.getByRole("row", { name: /Kraft paper/ })).toContainText("Main Store");
   expect(await api.stock("Kraft paper")).toMatchObject({ quantity: 30, reservedQty: 10, availableQty: 20 });
   expect((await api.get(`/inventory/material-issue/${issueId}`)).issueStatus).toBe("issued");
 
@@ -98,7 +106,7 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
 test("A draft issue is cancelled with no reason, as its dialog says", async ({ page, api, apiAs, seed }) => {
   await seed.seedStock({ itemName: "Draft paper", quantity: 60, rate: 10, unit: "Kg", batchNumber: "D1" });
   const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Draft paper", quantity: 40, unit: "Kg" }] });
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Draft paper", quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr);
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
@@ -115,7 +123,7 @@ test("A draft issue is cancelled with no reason, as its dialog says", async ({ p
 test("An MR reads Stock Complete once all it needs is held in stock, and Approved again when the stock goes", async ({ page, api, apiAs, seed }) => {
   await seed.seedStock({ itemName: "Ready paper", quantity: 30, rate: 10, unit: "Kg", batchNumber: "RP1" });
   const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Ready paper", quantity: 40, unit: "Kg" }] });
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Ready paper", quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr);
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });

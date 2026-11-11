@@ -24,6 +24,7 @@ import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
+import { PlanningService } from '../src/modules/planning/planning.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -111,7 +112,7 @@ describe('reorder levels', () => {
     expect((await api('get', '/rules', 'ravi')).body.data.rows).toEqual([]);
     // Set again after the removal; the removed one keeps its row and its history
     expect((await api('post', '/rules', 'asha', { companyId: s.t.companyId, itemId: s.t.paper, reorderLevel: 800, reorderQty: 2000 })).status).toBe(201);
-    expect((await owner.query(`select status from item_reorder_rules order by created_at`)).rows.map((r) => r.status)).toEqual(['deleted', 'active']);
+    expect((await owner.query(`select status from material_planning_policies order by created_at`)).rows.map((r) => r.status)).toEqual(['deleted', 'active']);
     const history = (await owner.query(`select action, changes from change_log where doc_type = 'ITEM_REORDER' and doc_id = $1 order by seq`, [id])).rows;
     expect(history.map((h) => [h.action, h.changes.map((c: { field: string }) => c.field)])).toEqual([
       ['create', ['item', 'reorderLevel', 'reorderQty', 'leadTimeDays']], ['update', ['reorderQty', 'leadTimeDays']], ['delete', ['status']],
@@ -223,62 +224,32 @@ describe('low stock', () => {
     expect((await api('get', `/projected?itemId=${s.t.paper}`, 'lata')).status).toBe(403);
   });
 
-  test('Create MR: ONE draft advance-purchase MR for the items ticked (reorder level, required by today + the longest lead time, the suggestion or the buyer\'s quantity), reviewed like any MR; an item asked already is refused, naming the MR', async () => {
+  test('the Buying List\'s Create MR is gone: the route is not there; Material Planning proposes the level\'s quantity, ordered now and needed in its lead time, and its requisition asks it once', async () => {
     const paper = await setRule(s.t.paper, 1000, 3000, 10);
-    const ink = await setRule(s.t.ink, 10, 20, 3);
-    const tape = await setRule(more.tape, 5, 5);
     await stock(s.t.paper, 600);
-    await stock(more.tape, 40);
-    // Ravi raises MRs at Ahmedabad only (the MR's own rights; nothing is kept of the refused one)
-    const vapi = await api('post', '/create-mr', 'ravi', { plantId: s.t.vapi, lines: [{ ruleId: ink.id }] });
-    expect([vapi.status, vapi.body.message]).toEqual([403, 'You do not have the right to raise an MR for this company / plant (materialRequisition_create)']);
-    const made = await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [{ ruleId: paper.id }, { ruleId: ink.id, quantity: 25 }] });
-    expect(made.body.message).toMatch(/^MR-\d{4}-\d{4} made as a draft$/);
-    const mr = made.body.data;
-    expect(mr).toMatchObject({
-      status: 'draft', mrType: 'advance', plantId: s.t.ahd, purposeCategory: 'reorder_level', purpose: 'Reorder: below reorder level', requiredBy: inDays(10),
-      remarks: 'Raised from the Buying List: 2 items short for jobs or at or below the reorder level', requestedBy: s.t.users.ravi.id,
-    });
-    expect(mr.lines.map((l: { itemName: string; quantity: number; uom: string }) => [l.itemName, l.quantity, l.uom])).toEqual([['Art Card - 300 GSM - ITC', 3000, 'Sheets'], ['Process Cyan', 25, 'Kg']]);
-
-    // Asked now: no longer low, the rule lists the MR; asked again: refused, naming it
-    const rules = (await api('get', '/rules', 'ravi')).body.data.rows;
-    expect(rules.find((r: { id: string }) => r.id === paper.id)).toMatchObject({ isLow: false, projected: { requested: 3000, projected: 3600 }, openReorderMrs: [{ docId: mr.id, number: mr.number }] });
-    const again = await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [{ ruleId: paper.id }] });
-    expect([again.status, again.body.message]).toEqual([409, `Art Card - 300 GSM - ITC is no longer at or below its reorder level (projected 3,600 Sheets, level 1,000 Sheets; already asked on ${mr.number}). Reload the list.`]);
-    expect((await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [{ ruleId: tape.id }] })).body.message).toBe('BOPP tape is no longer at or below its reorder level (projected 40 Nos, level 5 Nos). Reload the list.');
-    expect((await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [{ ruleId: ink.id }, { ruleId: ink.id }] })).body.message).toBe('Process Cyan is ticked twice');
-    expect((await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [] })).body.message).toBe('Tick at least one item');
-    expect((await api('post', '/create-mr', 'meena', { plantId: s.t.ahd, lines: [{ ruleId: ink.id }] })).status).toBe(403);
-
-    // Nothing is submitted by itself: it goes through review like any MR, its projected stock (without it) frozen
-    const approved = await submitAndApprove(mr.id);
-    expect(approved.status).toBe('approved');
-    expect(approved.lines[0].atReview).toMatchObject({ projected: 600, projection: { onHand: 600, requested: 0, projected: 600 } });
-    await stock(s.t.paper, 5000);
-    expect((await s.inT((ctx) => mrs().get(ctx, mr.id))).lines[0].atReview).toMatchObject({ projected: 600 });
-    expect((await projected(s.t.paper, mr.id)).projected).toBe(5600);
-
-    // Cancelled, the need comes back: the paper is low again (5600 is above the level now, so the ink)
-    await s.inT((ctx) => mrs().cancel(ctx, mr.id, 'bought elsewhere'));
-    expect((await api('get', '/low', 'ravi')).body.data.rows.map((r: { itemName: string }) => r.itemName)).toEqual(['Process Cyan']);
+    expect((await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [{ ruleId: paper.id }] })).status).toBe(404);
+    const run = () => s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita');
+    const [buy] = (await run()).proposals.filter((p) => p.itemId === s.t.paper);
+    expect([buy.action, buy.quantity, buy.requiredBy, buy.orderBy]).toEqual(['buy', 3000, inDays(10), inDays(0)]);
+    const prq = await s.inT(async (ctx) => app.get(PlanningService).requisition(ctx, await s.who('ravi'), [buy.id]), 'ravi');
+    expect(prq.number).toMatch(/^PRQ-/);
+    expect(prq.lines.map((l) => l.quantity)).toEqual([3000]);
+    // Asked: not low any more, nothing proposed twice
+    expect((await run()).proposals.filter((p) => p.itemId === s.t.paper && p.action === 'buy')).toEqual([]);
   });
 
-  test('a reorder level of another company is not on this company\'s MR; two buyers at the same moment make one MR', async () => {
+  test('a reorder level of another company is planned in that company only', async () => {
     const other = await s.inT(async (ctx) => {
       const org = app.get(OrgService);
       const c = await org.createCompany(ctx, { code: 'BETA', name: 'Beta Labels' });
       await org.createPlant(ctx, { companyId: c.id, code: 'SRT', name: 'Surat' });
-      return reorder().createRule(ctx, undefined, { companyId: c.id, itemId: s.t.ink, reorderLevel: 10, reorderQty: 20 });
+      return { companyId: c.id, rule: await reorder().createRule(ctx, undefined, { companyId: c.id, itemId: s.t.ink, reorderLevel: 10, reorderQty: 20 }) };
     });
-    expect(await refusal(s.inT((ctx) => reorder().createMr(ctx, undefined, { plantId: s.t.ahd, lines: [{ ruleId: other.id }] })))).toBe('The reorder level of Process Cyan is another company\'s: the MR is for one company\'s plant');
     // Its own company's figures: nothing of Acme's counts for Beta
-    expect(other).toMatchObject({ isLow: true, projected: { onHand: 0, projected: 0 } });
-
-    const ink = await setRule(s.t.ink, 10, 20);
-    const both = await Promise.all([1, 2].map(() => refusal(s.inT(async (ctx) => reorder().createMr(ctx, await s.who('ravi'), { plantId: s.t.ahd, lines: [{ ruleId: ink.id }] }), 'ravi'))));
-    expect(both.filter((r) => r === null)).toHaveLength(1);
-    expect(both.find((r) => r !== null)).toMatch(/^Process Cyan is no longer at or below its reorder level \(projected 20 Kg, level 10 Kg; already asked on MR-\d{4}-\d{4}\)\. Reload the list\.$/);
-    expect((await owner.query(`select count(*)::int as n from material_requisitions where purpose_category = 'reorder_level'`)).rows[0].n).toBe(1);
+    expect(other.rule).toMatchObject({ isLow: true, projected: { onHand: 0, projected: 0 } });
+    const acme = await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita');
+    expect(acme.proposals.filter((p) => p.itemId === s.t.ink)).toEqual([]);
+    const beta = await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: other.companyId }), 'nita');
+    expect(beta.proposals.filter((p) => p.itemId === s.t.ink).map((p) => [p.action, p.quantity])).toEqual([['buy', 20]]);
   });
 });

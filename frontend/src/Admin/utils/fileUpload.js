@@ -23,15 +23,17 @@ export const fileUpload = async (file, folder) => {
       }
     );
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
 
-    if (!response.ok) {
-      throw new Error(result.errors[0] || "Internal Server Error");
+    // Refused: the server's own words (owner 2026-11-11: "Error uploading file" said nothing, and the form went on as if
+    // the file were there). Every caller catches this and shows its message
+    if (!response.ok || result.status === false || !Array.isArray(result.files) || !result.files.length) {
+      throw new Error(result.message || result.errors?.[0] || `Upload failed (${response.status})`);
     }
 
     return result.files;
   } catch (error) {
     console.error("Error uploading file:", error);
-    return [];
+    throw error instanceof Error ? error : new Error("Upload failed");
   }
 };

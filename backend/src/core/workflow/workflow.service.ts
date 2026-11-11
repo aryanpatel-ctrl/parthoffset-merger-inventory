@@ -1,16 +1,22 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, SQL, sql } from 'drizzle-orm';
+import { idOf, masterName, optionalText, statusOf } from '../../common/fields';
 import { Ctx } from '../../db/db.service';
-import { approvalDecisions, approvalRequests, approvalRules, documents, plants } from '../../db/schema';
+import { approvalDecisions, approvalRequests, approvalRules, companies, documents, plants } from '../../db/schema';
 import { AuditService } from '../audit/audit.service';
+import { diff } from '../audit/diff';
 import { assertCan, can, Principal } from '../authz/authz';
 import { DocumentTypeRegistry } from '../documents/document-types';
 import { DocumentService } from '../documents/documents.service';
 import { DomainError } from '../domain-error';
 import { OutboxService } from '../events/outbox.service';
-import { ApprovalStep, pickRule, validateBand, validateSteps } from './rules';
+import { ApprovalStep, bandAmount, pickRule, validateBand, validateRights, validateSteps } from './rules';
 
 const num = (v: string | null): number | null => (v === null ? null : Number(v));
+
+export interface RuleInput { docType: string; name: unknown; companyId?: string | null; plantId?: string | null; minAmount?: unknown; maxAmount?: unknown; steps: unknown }
+/** A rule's fields a change document follows */
+const RULE_FIELDS = ['name', 'companyId', 'plantId', 'minAmount', 'maxAmount', 'steps'];
 
 /**
  * Approvals (SAP: flexible workflow; Dynamics 365: workflows). Submitting a document picks the approval rule that
@@ -28,26 +34,106 @@ export class WorkflowService {
     private readonly outbox: OutboxService,
   ) {}
 
-  async createRule(ctx: Ctx, input: { docType: string; name: string; companyId?: string | null; plantId?: string | null; minAmount?: number | null; maxAmount?: number | null; steps: unknown }) {
+  /** A rule's values checked: `knownRight`, when given, is the rights catalogue's check of each step's right */
+  private async ruleValues(ctx: Ctx, input: RuleInput, knownRight?: (right: string) => boolean) {
+    if (!input.docType) throw new DomainError('Choose the document type', 422);
     const def = this.types.get(input.docType);
     if (!def.approval) throw new DomainError(`${def.label} documents do not go through approval`, 422);
-    const min = input.minAmount ?? null;
-    const max = input.maxAmount ?? null;
-    const steps = validateSteps(input.steps, { bounded: max !== null });
-    validateBand(min, max);
-    let companyId = input.companyId ?? null;
-    if (input.plantId) {
-      const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, input.plantId)).limit(1);
+    const name = masterName(input.name, 'An approval rule');
+    const minAmount = bandAmount(input.minAmount, 'The lower amount');
+    const maxAmount = bandAmount(input.maxAmount, 'The upper amount');
+    const steps = validateSteps(input.steps, { bounded: maxAmount !== null });
+    if (knownRight) validateRights(steps, knownRight);
+    validateBand(minAmount, maxAmount);
+    let companyId = input.companyId ? idOf(input.companyId, 'company') : null;
+    const plantId = input.plantId ? idOf(input.plantId, 'plant') : null;
+    if (plantId) {
+      const [plant] = await ctx.tx.select({ companyId: plants.companyId }).from(plants).where(eq(plants.id, plantId)).limit(1);
       if (!plant) throw new DomainError('Plant not found', 404);
       if (companyId && companyId !== plant.companyId) throw new DomainError('That plant belongs to another company', 422);
       companyId = plant.companyId;
+    } else if (companyId) {
+      const [company] = await ctx.tx.select({ id: companies.id }).from(companies).where(eq(companies.id, companyId)).limit(1);
+      if (!company) throw new DomainError('Company not found', 404);
     }
+    return { name, companyId, plantId, minAmount, maxAmount, steps };
+  }
+
+  async createRule(ctx: Ctx, input: RuleInput, knownRight?: (right: string) => boolean) {
+    const { name, companyId, plantId, minAmount: min, maxAmount: max, steps } = await this.ruleValues(ctx, input, knownRight);
     const [rule] = await ctx.tx.insert(approvalRules).values({
-      tenantId: ctx.tenantId, docType: input.docType, name: input.name.trim(), companyId, plantId: input.plantId ?? null,
+      tenantId: ctx.tenantId, docType: input.docType, name, companyId, plantId,
       minAmount: min === null ? null : String(min), maxAmount: max === null ? null : String(max), steps,
     }).returning();
-    await this.audit.record(ctx, { docType: 'APPROVAL_RULE', docId: rule.id, action: 'create', changes: [{ field: 'rule', from: null, to: { docType: input.docType, companyId, plantId: input.plantId ?? null, min, max, steps } }] });
+    await this.audit.record(ctx, { docType: 'APPROVAL_RULE', docId: rule.id, action: 'create', changes: [{ field: 'rule', from: null, to: { docType: input.docType, companyId, plantId, min, max, steps } }] });
     return rule;
+  }
+
+  /** The document types that go through approval, each with the steps it takes when no rule applies */
+  approvalTypes() {
+    return this.types.list().flatMap((d) => (d.approval ? [{ type: d.type, label: d.label, defaultSteps: d.approval.defaultSteps }] : []));
+  }
+
+  private async rulesWhere(ctx: Ctx, where: SQL | undefined) {
+    const rows = await ctx.tx.select({
+      id: approvalRules.id, docType: approvalRules.docType, name: approvalRules.name, companyId: approvalRules.companyId, companyName: companies.name, plantId: approvalRules.plantId,
+      plantName: plants.name, minAmount: approvalRules.minAmount, maxAmount: approvalRules.maxAmount, steps: approvalRules.steps, status: approvalRules.status, createdAt: approvalRules.createdAt,
+    }).from(approvalRules).leftJoin(companies, eq(companies.id, approvalRules.companyId)).leftJoin(plants, eq(plants.id, approvalRules.plantId))
+      .where(where).orderBy(asc(approvalRules.docType), asc(approvalRules.createdAt));
+    return rows.map((r) => ({ ...r, docTypeLabel: this.types.has(r.docType) ? this.types.get(r.docType).label : r.docType, minAmount: num(r.minAmount), maxAmount: num(r.maxAmount), steps: r.steps as ApprovalStep[] }));
+  }
+
+  /** The rules, active ones unless status says 'all' or '0' */
+  listRules(ctx: Ctx, query: { status?: string } = {}) {
+    return this.rulesWhere(ctx, query.status === 'all' ? undefined : eq(approvalRules.status, query.status === '0' ? 0 : 1));
+  }
+
+  private async ruleOf(ctx: Ctx, id: string) {
+    const [rule] = await this.rulesWhere(ctx, eq(approvalRules.id, id));
+    if (!rule) throw new DomainError('Approval rule not found', 404);
+    return rule;
+  }
+
+  /**
+   * Its name, scope, band and steps (what is not sent stays), checked as a new rule. The document type stays. An approval
+   * keeps the steps it started with, so this reaches only documents submitted afterwards
+   */
+  async updateRule(ctx: Ctx, id: string, input: Partial<RuleInput> & { reason?: unknown }, knownRight?: (right: string) => boolean) {
+    const before = await this.ruleOf(ctx, id);
+    if (input.docType !== undefined && input.docType !== before.docType) throw new DomainError('A rule\'s document type stays: make a new rule for another', 422);
+    const next = await this.ruleValues(ctx, {
+      docType: before.docType, name: input.name === undefined ? before.name : input.name, companyId: input.companyId === undefined ? before.companyId : input.companyId,
+      plantId: input.plantId === undefined ? before.plantId : input.plantId, minAmount: input.minAmount === undefined ? before.minAmount : input.minAmount,
+      maxAmount: input.maxAmount === undefined ? before.maxAmount : input.maxAmount, steps: input.steps === undefined ? before.steps : input.steps,
+    }, knownRight);
+    const changes = diff(before, next, RULE_FIELDS);
+    if (!changes.length) return before;
+    await ctx.tx.update(approvalRules).set({
+      ...next, minAmount: next.minAmount === null ? null : String(next.minAmount), maxAmount: next.maxAmount === null ? null : String(next.maxAmount),
+    }).where(eq(approvalRules.id, id));
+    await this.audit.record(ctx, { docType: 'APPROVAL_RULE', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    return this.ruleOf(ctx, id);
+  }
+
+  /** Active (1) or inactive (0). An inactive rule is passed over by later submissions; approvals already started go on */
+  async setRuleStatus(ctx: Ctx, id: string, status: unknown, reason?: unknown) {
+    const to = statusOf(status);
+    const before = await this.ruleOf(ctx, id);
+    if (before.status === to) return before;
+    await ctx.tx.update(approvalRules).set({ status: to }).where(eq(approvalRules.id, id));
+    await this.audit.record(ctx, { docType: 'APPROVAL_RULE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
+    return this.ruleOf(ctx, id);
+  }
+
+  /** The steps a document would go through now (its rule, else its type's default), without submitting it */
+  async stepsFor(ctx: Ctx, docId: string, amount: number | null = null): Promise<ApprovalStep[]> {
+    const doc = await this.docs.get(ctx, docId);
+    const def = this.types.get(doc.docType);
+    if (!def.approval) return [];
+    const rules = await ctx.tx.select().from(approvalRules).where(and(eq(approvalRules.docType, doc.docType), eq(approvalRules.status, 1)));
+    const rule = pickRule(rules.map((r) => ({ ...r, minAmount: num(r.minAmount), maxAmount: num(r.maxAmount), steps: r.steps as ApprovalStep[] })),
+      { companyId: doc.companyId, plantId: doc.plantId, amount });
+    return rule ? rule.steps : def.approval.defaultSteps;
   }
 
   /** Submit a document for approval (its amount picks the rule). No steps: approved at once */
@@ -148,6 +234,15 @@ export class WorkflowService {
     const org = { companyId: p.companyId, plantId: p.plantId };
     const own = p.submittedBy === actor.userId || p.createdBy === actor.userId;
     return can(actor, step.permission, org) && (!own || can(actor, `${step.permission}_own`, org)) && !decidedByMe.has(p.requestId);
+  }
+
+  /** The approval waiting on one document: its step, and whether this user may decide it (none: not waiting) */
+  async waitingOn(ctx: Ctx, actor: Principal, docId: string) {
+    const { pending, decidedByMe } = await this.pendingFor(ctx, actor, docId);
+    const p = pending[0];
+    if (!p) return null;
+    const steps = p.steps as ApprovalStep[];
+    return { step: steps[p.currentStep].label, stepNumber: p.currentStep + 1, steps: steps.length, mayDecide: this.mayDecide(actor, p, decidedByMe) };
   }
 
   /** The approvals waiting for this user: their current step is one they may decide (not their own without the right) */

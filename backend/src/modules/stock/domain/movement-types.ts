@@ -35,7 +35,8 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   opening: { label: 'Opening stock', direction: 'in', needsRate: true, fromDocument: false, sap: '561' },
   receipt: { label: 'Goods receipt', direction: 'in', needsRate: true, fromDocument: true, sap: '101' },
   issue: { label: 'Issue to production', direction: 'out', needsRate: false, fromDocument: false, sap: '261', issues: true },
-  issue_return: { label: 'Return from production', direction: 'in', needsRate: false, fromDocument: false, sap: '262' },
+  // Posted only by its issue slip's return, so the job's MR counts it back (SAP: 262 against its order)
+  issue_return: { label: 'Return from production', direction: 'in', needsRate: false, fromDocument: true, sap: '262' },
   return_supplier: { label: 'Return to supplier', direction: 'out', needsRate: false, fromDocument: true, sap: '122' },
   scrap: { label: 'Scrap', direction: 'out', needsRate: false, fromDocument: false, sap: '551' },
   // Posted only by an approved stock adjustment (a count's or one by hand)

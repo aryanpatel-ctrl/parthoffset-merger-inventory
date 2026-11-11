@@ -16,6 +16,7 @@ import { itcEligible, landedLines } from './domain/landed-cost';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { overdueOf, poLineStatus, poReceiptAction, stillDue, WITH_SUPPLIER } from './domain/po-receipt-rules';
+import { MrService } from '../stock/mr.service';
 import { ReceiptHooks } from './receipt-hooks';
 
 export const PO = 'PO';
@@ -104,6 +105,10 @@ export interface PoUpdate {
  * company's details frozen in it, held and resumed at any open step, cancelled before anything is received. No
  * approval and no supplier confirmation (user decisions).
  */
+/** The MR lines behind the PO lines that changed */
+const linesOfMrs = (lines: { id: string; mrLineId: string | null }[], changes: PoQuantityChange[]) =>
+  [...new Set(changes.filter((c) => c.quantity > 0).map((c) => lines.find((l) => l.id === c.lineId)?.mrLineId).filter((id): id is string => !!id))];
+
 @Injectable()
 export class PoService {
   constructor(
@@ -113,6 +118,7 @@ export class PoService {
     private readonly outbox: OutboxService,
     private readonly settings: SettingsService,
     private readonly receipts: ReceiptHooks,
+    private readonly mrs: MrService,
   ) {}
 
   /**
@@ -616,7 +622,10 @@ export class PoService {
       if (status !== line.status) audit.push({ field: `line ${line.lineNo} status`, from: line.status, to: status });
       line.status = status;
     }
-    return this.reopenAfter(ctx, po, audit, why);
+    const reopened = await this.reopenAfter(ctx, po, audit, why);
+    // A requisition fulfilled by these goods waits for them again
+    await this.mrs.followReceipts(ctx, linesOfMrs(po.lines, changes));
+    return reopened;
   }
 
   private async reopenAfter(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>, audit: { field: string; from: unknown; to: unknown }[], why: string) {
@@ -677,6 +686,8 @@ export class PoService {
     await this.audit.record(ctx, { docType: PO, docId: poId, action: 'update', changes: audit, reason: why });
     const action = poReceiptAction(po.status, po.lines.map((l) => l.status));
     if (action) await this.docs.transition(ctx, { id: poId, action });
+    // A requisition all of whose goods are now in is done (fulfilled)
+    if (field === 'receivedStock') await this.mrs.followReceipts(ctx, linesOfMrs(po.lines, changes));
     return this.get(ctx, poId);
   }
 

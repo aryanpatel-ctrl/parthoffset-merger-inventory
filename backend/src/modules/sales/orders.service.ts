@@ -5,6 +5,7 @@ import { and, asc, desc, eq, ilike, inArray, ne, notInArray, or, sql } from 'dri
 import { dateRangeOf, documentNumbersOf, idsOf, ListFilterQuery, onDates, oneOf, statusesOf } from '../../common/list-filters';
 import { statusCountsOf, TabCounts } from '../../common/list-counts';
 import { paged, Paging, parsePaging } from '../../common/paging';
+import { sortOf } from '../../common/list-sort';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
@@ -13,16 +14,19 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { normaliseGstin } from '../../core/tax/gstin';
 import { placeOfSupplyView } from '../../core/tax/place-of-supply';
 import { Ctx } from '../../db/db.service';
-import { categoryPaperTypes, clientAddresses, clients, companies, documents, orderBatches, orderModes, ordersReceived, plants, products } from '../../db/schema';
+import { categoryPaperTypes, clientAddresses, clients, companies, customerPoLines, customerPos, documents, orderBatches, orderModes, ordersReceived, plants, products } from '../../db/schema';
 import { localToday } from '../../common/local-dates';
 import { optionalText } from '../../common/fields';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { ARTWORK_KINDS, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, quantityOf } from './domain/order-rules';
 import { dateOf } from '../../common/fields';
-import { JOB_CARD, OR, QuantityChange } from './order-flow-hooks';
+import { CPO, JOB_CARD, OR, QuantityChange } from './order-flow-hooks';
+import { checkGsmReason, checkRateReason, isRealChange } from '../masters/domain/products';
 
 export const ORDER_MAX_DAYS_BACK = 'orders.max_days_back';
+/** The plant's standard lead time in days (owner 2026-11-09, a first delivery promise): empty, no check */
+export const ORDER_LEAD_DAYS = 'orders.standard_lead_days';
 
 export interface OrderInput {
   plantId?: string;
@@ -30,6 +34,8 @@ export interface OrderInput {
   orderModeId?: string;
   poNo?: string | null;
   poDate?: string | null;
+  /** The Customer PO whose line this Order comes from (it is linked by itself otherwise, from the PO number) */
+  customerPoId?: string;
   clientId?: string;
   productId?: string;
   /** Several products: one order each, saved together (rate and GSM from each product) */
@@ -39,6 +45,8 @@ export interface OrderInput {
   gsmChangeReason?: string;
   rate?: number | null;
   rateChangeReason?: string;
+  /** The same client, PO and product as an open order, taken again on purpose (the duplicate PO warning confirmed) */
+  confirmDuplicate?: boolean;
   quantity?: number;
   batchRequired?: boolean;
   batchMode?: string;
@@ -169,7 +177,7 @@ export class OrdersService {
     const artworkNumber = optionalText(pick('artworkNumber', before?.artworkNumber ?? null), 'Artwork number', 20);
     if (artworkKind === 'repeat' && !artworkNumber) throw new DomainError('A repeat order names the artwork number it repeats', 422);
     const etcDays = pick('etcDays', before?.etcDays ?? 15) as number;
-    if (!(Number.isInteger(etcDays) && etcDays >= 1 && etcDays <= 99)) throw new DomainError('The ETC (estimated days to complete) is a whole number from 1 to 99', 422);
+    if (!(Number.isInteger(etcDays) && etcDays >= 1 && etcDays <= 365)) throw new DomainError('The ETC (estimated days to complete) is a whole number from 1 to 365', 422);
 
     return {
       product,
@@ -198,12 +206,25 @@ export class OrdersService {
     if (other) throw new DomainError(`Artwork number ${artworkNumber} is already another product's (${other.number})`, 409);
   }
 
-  /** The product's rate and GSM follow the order when it agrees others (recorded on the product, from the order's date) */
-  private async followOnProduct(ctx: Ctx, input: OrderInput, v: Awaited<ReturnType<OrdersService['values']>>, number: string) {
-    const changes: Parameters<ProductsService['update']>[2] = {};
-    if (v.row.rate !== v.product.rate && v.row.rate !== null) Object.assign(changes, { rate: v.row.rate, rateChangeReason: input.rateChangeReason, rateEffectiveDate: v.row.orderDate });
-    if (v.row.gsm !== v.product.gsm) Object.assign(changes, { gsm: v.row.gsm, gsmChangeReason: input.gsmChangeReason, gsmEffectiveDate: v.row.orderDate });
-    if (Object.keys(changes).length) await this.products.update(ctx, v.product.id, changes, { source: 'order_received', ref: number });
+  /**
+   * An order's own rate and GSM against the product's (owner 2026-11-09, as SAP and Dynamics 365: an order never changes
+   * the master; a price typed on the order is that order's, with its reason). One that differs says why (the master's
+   * reasons: Price Hike, GSM Change…), kept in the order's history; the product's rate and GSM change on the product only
+   */
+  private async checkAgainstMaster(ctx: Ctx, orderId: string, input: OrderInput, v: Awaited<ReturnType<OrdersService['values']>>, before?: { rate: number | null; gsm: number | null }) {
+    const changes: { field: string; from: unknown; to: unknown }[] = [];
+    const reasons: string[] = [];
+    const rateMoved = !before || v.row.rate !== before.rate;
+    const gsmMoved = !before || v.row.gsm !== before.gsm;
+    if (rateMoved && isRealChange(v.product.rate, v.row.rate)) {
+      reasons.push(`Rate: ${checkRateReason(input.rateChangeReason)}`);
+      changes.push({ field: 'rateAgainstProduct', from: v.product.rate, to: v.row.rate });
+    }
+    if (gsmMoved && isRealChange(v.product.gsm, v.row.gsm)) {
+      reasons.push(`GSM: ${checkGsmReason(input.gsmChangeReason)}`);
+      changes.push({ field: 'gsmAgainstProduct', from: v.product.gsm, to: v.row.gsm });
+    }
+    if (changes.length) await this.audit.record(ctx, { docType: OR, docId: orderId, action: 'update', changes, reason: reasons.join('; ') });
   }
 
   private async saveBatches(ctx: Ctx, orderId: string, batches: Batch[]) {
@@ -232,14 +253,30 @@ export class OrdersService {
     for (const productId of productIds) {
       const v = await this.values(ctx, { ...input, productId }, today);
       await this.assertArtworkNumberFree(ctx, v.row.artworkNumber, productId);
+      if (!input.customerPoId && input.confirmDuplicate !== true) await this.assertNotTwice(ctx, v.row);
       const id = randomUUID();
-      const { number } = await this.docs.register(ctx, { id, docType: OR, companyId: plant.companyId, plantId: plant.id });
+      await this.docs.register(ctx, { id, docType: OR, companyId: plant.companyId, plantId: plant.id });
       await ctx.tx.insert(ordersReceived).values({ id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, ...v.row, rate: v.row.rate === null ? null : String(v.row.rate), createdBy: ctx.userId });
       await this.saveBatches(ctx, id, v.batches.map((b) => ({ ...b, id: null })));
-      await this.followOnProduct(ctx, input, v, number as string);
+      await this.checkAgainstMaster(ctx, id, input, v);
+      if (!input.customerPoId) await this.joinCustomerPo(ctx, { id, companyId: plant.companyId, plantId: plant.id, ...v.row });
       made.push(await this.get(ctx, id));
     }
     return made;
+  }
+
+  /**
+   * The duplicate PO warning (owner 2026-11-09, as SAP's V4115, a warning by default): the same client, PO number and
+   * product as an open order is likely that order entered again. Refused naming it (code DUPLICATE_PO), and taken when
+   * sent again confirmed (confirmDuplicate). Orders made from a Customer PO's lines are the PO's, checked there
+   */
+  private async assertNotTwice(ctx: Ctx, row: { clientId: string; poNo: string | null; productId: string }) {
+    const poNo = row.poNo?.trim();
+    if (!poNo) return;
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`order-po:${ctx.tenantId}:${row.clientId}:${poNo.toLowerCase()}:${row.productId}`}, 0))`);
+    const [same] = await ctx.tx.select({ number: documents.number }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
+      .where(and(eq(ordersReceived.clientId, row.clientId), eq(ordersReceived.productId, row.productId), sql`lower(trim(${ordersReceived.poNo})) = ${poNo.toLowerCase()}`, ne(documents.status, 'cancelled'))).limit(1);
+    if (same) throw new DomainError(`${same.number} already has this product on PO ${poNo}. Take it again as a new order? (To order more of the same, use its Update Quantity.)`, 409, 'DUPLICATE_PO');
   }
 
   /** Lock the order row: steps that change it or the documents made from it are taken one at a time */
@@ -286,15 +323,46 @@ export class OrdersService {
     await ctx.tx.update(ordersReceived).set({ ...v.row, rate: v.row.rate === null ? null : String(v.row.rate), updatedAt: new Date() }).where(eq(ordersReceived.id, id));
     if (changes.some((c) => c.field === 'batches')) await this.saveBatches(ctx, id, v.batches);
     await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
-    if (v.row.rate !== before.rate || v.row.gsm !== before.gsm) await this.followOnProduct(ctx, input, v, before.number as string);
+    if (v.row.rate !== before.rate || v.row.gsm !== before.gsm) await this.checkAgainstMaster(ctx, id, input, v, before);
     // Its ArtWork made, the product keeps the new design number (ProductsService.followDesignNumber; 'AW': the artwork
     // module's document type, above this one)
     if (v.row.artworkNumber && v.row.artworkNumber !== before.artworkNumber) {
       const artwork = (await this.docs.openSuccessors(ctx, id)).find((f) => f.docType === 'AW');
       if (artwork) await this.products.followDesignNumber(ctx, v.row.productId, v.row.artworkNumber, `ArtWork ${artwork.label} (${before.number})`);
     }
+    if (v.row.poNo !== before.poNo || v.row.clientId !== before.clientId) await this.joinCustomerPo(ctx, { id, companyId: before.companyId, plantId: before.plantId, ...v.row });
+    else await ctx.tx.update(customerPoLines).set({ quantity: v.row.quantity, rate: v.row.rate === null ? null : String(v.row.rate), productId: v.row.productId }).where(eq(customerPoLines.orderId, id));
     const order = await this.get(ctx, id);
     return { order, quantityChange: this.quantityChangeOf(before, order, optionalText(input.reason, 'Reason')) };
+  }
+
+  /**
+   * An Order with a PO number joins its client's Customer PO, made if there is none yet (already accepted: the Order is
+   * the acceptance), its line kept beside the others. So a PO reads whole however it was entered. Moved to another PO
+   * number, its old line goes; a cancelled PO takes no more Orders
+   */
+  async joinCustomerPo(ctx: Ctx, o: { id: string; companyId: string; plantId: string; clientId: string; orderModeId: string; poNo: string | null; poDate: string | null; productId: string; quantity: number; rate: number | null }) {
+    await ctx.tx.delete(customerPoLines).where(eq(customerPoLines.orderId, o.id));
+    const poNo = o.poNo?.trim();
+    if (!poNo) {
+      await ctx.tx.update(ordersReceived).set({ customerPoId: null }).where(eq(ordersReceived.id, o.id));
+      return;
+    }
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`cpo:${ctx.tenantId}:${o.clientId}:${poNo.toLowerCase()}`}, 0))`);
+    const [have] = await ctx.tx.select({ id: customerPos.id, status: documents.status, number: documents.number }).from(customerPos).innerJoin(documents, eq(documents.id, customerPos.id))
+      .where(and(eq(customerPos.clientId, o.clientId), sql`lower(btrim(${customerPos.poNo})) = ${poNo.toLowerCase()}`)).limit(1);
+    if (have?.status === 'cancelled') throw new DomainError(`Customer PO ${have.number} is cancelled: use another PO number`, 409);
+    let poId = have?.id;
+    if (!poId) {
+      poId = randomUUID();
+      await this.docs.register(ctx, { id: poId, docType: CPO, companyId: o.companyId, plantId: o.plantId });
+      await ctx.tx.insert(customerPos).values({ id: poId, tenantId: ctx.tenantId, companyId: o.companyId, plantId: o.plantId, clientId: o.clientId, orderModeId: o.orderModeId, poNo, poDate: o.poDate, createdBy: ctx.userId });
+      await this.docs.transition(ctx, { id: poId, action: 'accept' });
+    }
+    const [{ next }] = await ctx.tx.select({ next: sql<number>`coalesce(max(${customerPoLines.lineNo}), 0) + 1` }).from(customerPoLines).where(eq(customerPoLines.poId, poId));
+    await ctx.tx.insert(customerPoLines).values({ tenantId: ctx.tenantId, poId, lineNo: next, productId: o.productId, quantity: o.quantity, rate: o.rate === null ? null : String(o.rate), orderId: o.id });
+    await ctx.tx.update(ordersReceived).set({ customerPoId: poId }).where(eq(ordersReceived.id, o.id));
+    await this.docs.link(ctx, { fromId: poId, toId: o.id, relation: 'ordered_as' });
   }
 
   /** What changed in the quantity and batches between two states of an order (null: nothing) */
@@ -423,11 +491,14 @@ export class OrdersService {
     const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const base = () => ctx.tx.select({
       id: ordersReceived.id, number: documents.number, status: documents.status, orderDate: ordersReceived.orderDate, poNo: ordersReceived.poNo, clientName: clients.name,
-      productName: products.name, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, artworkNumber: ordersReceived.artworkNumber,
+      productName: products.name, productCode: products.code, quantity: ordersReceived.quantity, artworkKind: ordersReceived.artworkKind, artworkNumber: ordersReceived.artworkNumber, etcDays: ordersReceived.etcDays,
       categoryName: sql<string>`(select c.name from categories c where c.id = ${ordersReceived.categoryId})`, plantId: ordersReceived.plantId,
     }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id)).innerJoin(clients, eq(clients.id, ordersReceived.clientId))
       .innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
-    const rows = await base().orderBy(desc(ordersReceived.orderDate), desc(documents.createdAt)).limit(paging.limit).offset(paging.offset);
+    // Its column headers sort it (owner 2026-11-09); else the newest order first
+    const order = sortOf(query.sort, { number: documents.number, orderDate: ordersReceived.orderDate, client: clients.name, product: products.name, quantity: ordersReceived.quantity, status: documents.status,
+      dueDate: sql`${ordersReceived.orderDate} + coalesce(${ordersReceived.etcDays}, 0)` }, [desc(ordersReceived.orderDate), desc(documents.createdAt)]);
+    const rows = await base().orderBy(...order).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(ordersReceived).innerJoin(documents, eq(documents.id, ordersReceived.id))
       .innerJoin(clients, eq(clients.id, ordersReceived.clientId)).innerJoin(products, eq(products.id, ordersReceived.productId)).where(where);
     return paged(rows, total, paging);

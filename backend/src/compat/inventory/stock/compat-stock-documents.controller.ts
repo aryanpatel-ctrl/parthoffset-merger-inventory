@@ -189,11 +189,18 @@ export class CompatMaterialIssueController {
       const mrIndex = mr.lines.findIndex((x) => x.id === l.mrLineId);
       const mrLine = mr.lines[mrIndex];
       const issued = draft ? l.quantity : l.issuedQty;
+      // Where it was taken from (its lots), or for a draft where it will be (the issue location first)
+      const from = draft ? l.plannedFrom ?? [] : l.lots;
       return {
         _id: L(l.id), itemType: l.itemType, item: L(l.itemId), itemModel: itemModelOf(l.itemType), itemCode: l.itemCode, itemName: l.itemName,
         specification: mrLine?.specification ?? null, requestedQty: mrLine ? mrLine.approvedQty ?? mrLine.quantity : l.quantity, issuedQty: issued, returnedQty: l.returnedQty,
         consumedQty: draft ? 0 : l.outQty, unit: l.stockUom, conversionFactor: 1, stockUom: l.stockUom, stockQty: issued, batchNumber: l.lots[0]?.batch || l.batch || null,
-        fromLocation: l.lots[0] ? L(l.lots[0].storageLocationId) : l.storageLocationId ? L(l.storageLocationId) : null, locationName: l.lots[0]?.locationName ?? null,
+        fromLocation: l.lots[0] ? L(l.lots[0].storageLocationId) : l.storageLocationId ? L(l.storageLocationId) : null,
+        locationName: [...new Set(from.map((x) => x.locationName))].join(' + ') || null,
+        // The place the line asks (none: the item's issue location first), and a draft's plan with what it is short of
+        askedLocation: l.storageLocationId ? L(l.storageLocationId) : null,
+        plannedFrom: draft ? (l.plannedFrom ?? []).map((x) => ({ location: L(x.storageLocationId), locationName: x.locationName, batchNumber: x.batch || null, quantity: x.quantity })) : null,
+        plannedShort: draft ? l.plannedShort ?? 0 : null,
         rate: l.rate, amount: l.value, mrItemIndex: mrIndex >= 0 ? mrIndex : null, mrItemId: L(l.mrLineId), remarks: l.remarks, sentToJobWorkQty: 0,
         stockAllocations: l.lots.map((a) => ({ inventoryStock: lotIdOf({ storageLocationId: a.storageLocationId, itemId: l.itemId, batch: a.batch, stockType: 'unrestricted' }), quantity: a.quantity, returnedQty: a.returned })),
       };
@@ -231,7 +238,8 @@ export class CompatMaterialIssueController {
     if (has(b, 'remarks')) out.remarks = text(b.remarks);
     if (Array.isArray(b.items)) {
       const mr = await this.mrs.get(ctx, theMr);
-      out.lines = (b.items as { mrItemIndex?: unknown; mrItemId?: unknown; issuedQty?: unknown; unit?: unknown; remarks?: unknown }[]).map((l, i): IssueLineInput => {
+      const lines: IssueLineInput[] = [];
+      for (const [i, l] of (b.items as { mrItemIndex?: unknown; mrItemId?: unknown; issuedQty?: unknown; unit?: unknown; remarks?: unknown; fromLocation?: unknown; batchNumber?: unknown }[]).entries()) {
         const byId = refId(l?.mrItemId);
         const line = byId ? mr.lines.find((x) => x.id === byId || x.id.replace(/-/g, '').startsWith(byId.toLowerCase())) : mr.lines[Number(l?.mrItemIndex ?? -1)];
         if (!line) throw new CompatError(400, `Line ${i + 1} is not a line of ${mr.number}`);
@@ -239,8 +247,11 @@ export class CompatMaterialIssueController {
         const unit = text(l?.unit) ?? line.entryUom;
         if (unit !== line.uom && unit !== line.entryUom) throw new CompatError(400, `Line ${i + 1}: "${line.itemName}" is issued in ${line.entryUom} or ${line.uom}`);
         const quantity = unit === line.uom ? Number(l?.issuedQty) : roundTo(inStockUnit(line, Number(l?.issuedQty)), UNITS[line.uom].decimals);
-        return { mrLineId: line.id, quantity, remarks: text(l?.remarks) ?? null };
-      });
+        // From: a place the store picks (none: the item's issue location first, then the other places), a batch too
+        const storageLocationId = refId(l?.fromLocation) ? await optionalIdIn(ctx.tx, storageLocations, l.fromLocation, `Line ${i + 1}: the place to issue from was not found`) : null;
+        lines.push({ mrLineId: line.id, quantity, storageLocationId, batch: text(l?.batchNumber) ?? null, remarks: text(l?.remarks) ?? null });
+      }
+      out.lines = lines;
     }
     return out;
   }
@@ -261,6 +272,25 @@ export class CompatMaterialIssueController {
   @RequirePermission(READ)
   async counts(@Auth() who: Principal) {
     return oldOk('Material issue counts', await read(this.db, who, (ctx) => this.issues.counts(ctx, scopeOfAny(who, [READ]))));
+  }
+
+  /**
+   * Where an MR's open lines can be issued from (the form's From): per MR line (mrItemId, mrItemIndex) the item's issue
+   * location and the usable stock by place
+   */
+  @Get('places')
+  @RequirePermission(READ)
+  async places(@Auth() who: Principal, @Query('materialRequisition') mr?: string) {
+    return oldOk('Places to issue from', await run(this.db, who, async (ctx) => {
+      const mrId = await idIn(ctx.tx, materialRequisitions, mr, 'Material requisition not found');
+      const theMr = await this.mrs.get(ctx, mrId);
+      assertCan(who, READ, { companyId: theMr.companyId, plantId: theMr.plantId }, `see ${theMr.number}`);
+      return mongoIds((await this.issues.placesFor(ctx, mrId)).map((p) => ({
+        mrItemId: L(p.mrLineId), mrItemIndex: theMr.lines.findIndex((l) => l.id === p.mrLineId), item: L(p.itemId), unit: p.uom,
+        issueLocation: p.issueLocationId ? { _id: L(p.issueLocationId), name: p.issueLocationName } : null,
+        places: p.places.map((x) => ({ _id: L(x.storageLocationId), name: x.locationName, quantity: x.quantity, isIssueLocation: x.storageLocationId === p.issueLocationId })),
+      })));
+    }));
   }
 
   /**

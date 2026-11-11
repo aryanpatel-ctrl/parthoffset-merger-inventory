@@ -629,6 +629,6 @@
   "fact": "orderIncreaseBeforeRevoke",
   "path": "reason",
   "note": "the current app's words (\"<Job Card> has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity.\"); the number is the platform's own Job Card number, JC-{YYYY}-{####} (owner decision: the platform numbers Job Sheets and Job Cards; the current app names a card by the Job Card No. typed on its sheet, JC-PAR-n here)",
-  "pattern": "^JC-\\d{4}-\\d{4} has no MR yet: raise its MR from the Job Card; it will ask for the Job Card's quantity\\.$"
+  "pattern": "^JC-\\d{4}-\\d{4} has no Job Material Demand yet: save the Job Card once and it is made, with the Job Card's quantity\\.$"
  }
 ]

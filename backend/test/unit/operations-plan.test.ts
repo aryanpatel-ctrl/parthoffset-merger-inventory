@@ -38,6 +38,68 @@ const carton = (): PlanInput => {
   };
 };
 
+/**
+ * The owner's Option B: Melaclean laminated, Eye Glow not, on one sheet. Shared printing once, then Gang separation, then a
+ * stream each, on the separated sheets: 2 from a printed sheet, 4 UPS on a printed sheet, so 2 on a separated one
+ */
+const ganged = (): PlanInput => {
+  const input = carton();
+  const steps = [
+    step(1, 'sheeting', { workCentreId: 'cutter' }), step(2, 'printing', { workCentreId: 'press' }), step(3, 'gang_separation', { workCentreId: 'guillotine' }), step(4, 'lamination', { workCentreId: 'lam' }),
+    step(5, 'die_cut', { workCentreId: 'bobst' }), step(6, 'stripping', { workCentreId: 'strip' }), step(7, 'pasting', { workCentreId: 'gluer' }), step(8, 'packing', { workCentreId: 'pack', required: true }),
+  ];
+  const finishing = { dieCut: true, pestingId: 'side' };
+  input.process = { paperCut: 2, sobs: [
+    { sobId: 's1', sobNumber: 'SOB-1', processSide: 'front', front: side({ colors: { c: true, m: true, y: true, k: true }, laminationIds: ['matt'] }), back: side(), finishing },
+    { sobId: 's2', sobNumber: 'SOB-2', processSide: 'front', front: side({ colors: { c: true, m: true, y: true, k: true } }), back: side(), finishing },
+  ] };
+  input.rows = [
+    { sobId: 's1', sobNumber: 'SOB-1', ups: 4, productionQty: 5000, routing: { id: 'r', steps }, routingName: 'Melaclean', separatedPerParent: 2 },
+    { sobId: 's2', sobNumber: 'SOB-2', ups: 4, productionQty: 5000, routing: { id: 'r', steps }, routingName: 'Eye Glow', separatedPerParent: 2 },
+  ];
+  input.printingMachineId = 'press';
+  input.workCentres.set('guillotine', wc('guillotine'));
+  input.workCentres.set('lam', wc('lam'));
+  input.workCentres.set('bobst', wc('bobst'));
+  input.workCentres.set('gluer', wc('gluer'));
+  input.workCentres.set('press', wc('press', { maxColours: 4, operationKinds: ['printing'] }));
+  input.paperSheets = 1300;
+  input.printingSheets = 1250;
+  return input;
+};
+
+describe('a ganged sheet, separated into its products', () => {
+  test('shared steps once, Gang separation, then each product its own stream: only Melaclean is laminated', () => {
+    const { operations, blocks } = planOperations(ganged());
+    expect(blocks).toEqual([]);
+    expect(operations.map((o) => [o.operation, o.sobId])).toEqual([
+      ['sheeting', null], ['printing', null], ['gang_separation', null],
+      ['lamination', 's1'], ['die_cut', 's1'], ['stripping', 's1'], ['pasting', 's1'], ['packing', 's1'],
+      ['die_cut', 's2'], ['stripping', 's2'], ['pasting', 's2'], ['packing', 's2'],
+    ]);
+    expect(operations.filter((o) => o.operation === 'printing')).toHaveLength(1);
+  });
+
+  test('quantities follow the separated sheets: each stream starts on 2 × the printed sheets and gives UPS ÷ 2 a separated sheet', () => {
+    const { operations } = planOperations(ganged());
+    const of = (op: string, sob: string | null) => operations.find((o) => o.operation === op && o.sobId === sob);
+    expect([of('printing', null)?.plannedOut, of('gang_separation', null)?.plannedIn, of('gang_separation', null)?.plannedOut]).toEqual([1250, 1250, 1250]);
+    expect(of('lamination', 's1')?.plannedIn).toBe(2500);
+    expect([of('die_cut', 's1')?.plannedIn, of('die_cut', 's1')?.plannedOut, of('die_cut', 's1')?.unitOut]).toEqual([2500, 5000, 'Pcs']);
+    expect([of('die_cut', 's2')?.plannedIn, of('packing', 's2')?.plannedOut]).toEqual([2500, 5000]);
+  });
+
+  test('a routing with no Gang separation step says so; a row with no separated sheet stays one sheet, as before', () => {
+    const input = ganged();
+    input.rows = input.rows.map((r) => ({ ...r, routing: { id: 'r', steps: (r.routing as { steps: PlanStep[] }).steps.filter((x) => x.operation !== 'gang_separation') } }));
+    expect(planOperations(input).blocks).toContain("Melaclean's routing has no step for Gang separation");
+    const plain = ganged();
+    plain.rows[1].separatedPerParent = null;
+    expect(planOperations(plain).operations.filter((o) => o.operation === 'gang_separation')).toEqual([]);
+    expect(planOperations(plain).operations.find((o) => o.operation === 'die_cut')?.sobId).toBeNull();
+  });
+});
+
 describe('the operations of a Job Card', () => {
   test('a ganged carton: sheeting, printing per side in passes, the back laminated, die-cut into each SOB\'s pieces, pasting for the SOB that asks it, packing for each', () => {
     const { operations, blocks } = planOperations(carton());
@@ -136,5 +198,13 @@ describe('where a step runs: found from what each place does (owner 2026-11-05)'
     expect(uv).toMatchObject({ workCentreId: null, mayRunOutside: false });
     expect(own).toMatchObject({ workCentreId: 'other', mayRunOutside: true });
     expect(press).toMatchObject({ workCentreId: null, mayRunOutside: false });
+  });
+
+  test('a category\'s or product\'s routing, saying no place, runs where the Process Master normally sends it; a place no longer running it is not taken', () => {
+    const normally = [step(1, 'lamination', { workCentreId: 'max-foil' }), step(2, 'foil', { workCentreId: 'closed' })];
+    const [lamination, foil, own] = placedSteps([step(1, 'lamination'), step(2, 'foil'), step(3, 'lamination', { workCentreId: 'laminator' })], places, normally);
+    expect(lamination).toMatchObject({ workCentreId: 'max-foil', mayRunOutside: true });
+    expect(foil).toMatchObject({ workCentreId: 'max-foil' });
+    expect(own).toMatchObject({ workCentreId: 'laminator' });
   });
 });

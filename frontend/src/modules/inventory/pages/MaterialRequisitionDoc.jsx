@@ -346,10 +346,10 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   const handleDecision = async (comment) => {
     setBusyKey("decision");
     try {
-      const response = decision === "approve"
+      const response = decision === "approve" || decision === "demand_approve"
         ? await act(materialRequisitionService.approve, id, { comment, reviewVersion })
         : await act(materialRequisitionService.reject, id, { reason: comment, reviewVersion });
-      showSuccess(decision === "approve" ? "Approved" : "Rejected", response?.message);
+      showSuccess(decision === "approve" || decision === "demand_approve" ? "Approved" : decision === "demand_send_back" ? "Sent back" : "Rejected", response?.message);
       setDecision(null);
       // Decided from the review queue: back to the queue for the next MR
       if (reviewMode) navigate("/admin/inventory/review");
@@ -473,7 +473,9 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   const selfApprovalAllowed = !!approvalRules.data?.ownRights?.mr;
   const ownMrRight = approvalRules.data?.ownRightLabels?.mr || "Approve own MR";
   // The requester does nothing in Review on his own MR (Edit greyed with the reason), unless his role holds the own right
-  const requesterBlocked = isRequester && !selfApprovalAllowed;
+  // A Job Card's MR is no person's own request: its quantities come from the Job Card, and whoever pressed its Create MR
+  // reviews it too (owner 2026-11-11; the server's rule is the same)
+  const requesterBlocked = isRequester && !selfApprovalAllowed && !mr?.systemDemand;
   const mayDecide = !!mr && flags.awaiting && can.approve && !requesterBlocked;
   // The decision is made only in Inventory › Review (reviewMode); the MR's own page has no decision button at all
   // Review opens in view mode, like the MR page (user decision 2026-10-23): nothing can be decided or sent until Edit
@@ -679,6 +681,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     // Inventory › Review opens in view mode (user decision 2026-10-23). Edit is always shown on an MR in review or
     // approved, on every step, so it never seems to vanish: greyed out with the reason while loading or when there is
     // nothing the user can decide or send
+    // A Job Card's MR is reviewed as any MR, item by item (owner 2026-11-11), and its short items sent for RFQ once approved
     if (can.approve && (flags.awaiting || flags.approvedOpen)) {
       const loading = planQuery.isPending || approvalRules.isPending || locksLoading;
       const actionable = !requesterBlocked && (mayDecide || mayRelease || maySend || mayRereview || mayUndoSend || mayEditDecisions);
@@ -855,7 +858,8 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   const isApprovedRow = isApprovedLine;
   const isHeldRow = isWaitingLine;
   const approvedRows = (mr?.items || []).filter(isApprovedLine);
-  const reviewProps = { editableIds: reviewIds, decisions: lineDecisions, onDecision: setLineDecision, errors: lineErrors, selected: ticked, onToggle: toggleTicked };
+  // A Job Card's MR is decided item by item as any MR, its quantities the Job Card's (owner 2026-11-11)
+  const reviewProps = { editableIds: reviewIds, decisions: lineDecisions, onDecision: setLineDecision, errors: lineErrors, selected: ticked, onToggle: toggleTicked, fixedQty: !!mr?.systemDemand };
   // Step 3, Edit decisions: every line's editor starts from its decision as it stands; locked lines say why
   const editProps = editingDecisions && reviewIds.size > 0 ? { ...reviewProps, initial: initialDecisions, locks: decisionLocks } : null;
   const details = (

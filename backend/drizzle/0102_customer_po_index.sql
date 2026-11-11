@@ -1,0 +1,1 @@
+CREATE INDEX "orders_received_customer_po" ON "orders_received" USING btree ("tenant_id","client_id",lower(btrim("po_no")));

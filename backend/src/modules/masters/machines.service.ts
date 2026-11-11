@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { realDate } from '../../common/versions';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
@@ -17,6 +18,9 @@ import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, 
 import { MasterCodesService } from './master-codes.service';
 
 export interface MachineInput {
+  serialNumber?: string | null;
+  lastCalibratedOn?: unknown;
+  calibrationDueOn?: unknown;
   code?: string;
   name?: string;
   machineType?: string | null;
@@ -70,7 +74,14 @@ const keptExtras = (before: unknown, given: MachineInput['keptOperators']): Reco
   return Object.keys(out).length ? out : null;
 };
 
-const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'speedPerHour', 'speedUnit',
+const dateOrNone = (v: unknown, what: string) => (v === undefined || v === null || v === '' ? null : realDate(v, what));
+const calibrationOf = (last: unknown, due: unknown) => {
+  const lastCalibratedOn = dateOrNone(last, 'The last calibration date');
+  const calibrationDueOn = dateOrNone(due, 'The next calibration date');
+  if (lastCalibratedOn && calibrationDueOn && calibrationDueOn < lastCalibratedOn) throw new DomainError('The next calibration can\'t be before the last one', 422);
+  return { lastCalibratedOn, calibrationDueOn };
+};
+const FIELDS = ['name', 'machineType', 'plateType', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'serialNumber', 'lastCalibratedOn', 'calibrationDueOn', 'speedPerHour', 'speedUnit',
   'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn', 'operationKinds', 'outside',
   'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails'] as const;
 const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
@@ -106,6 +117,8 @@ export class MachinesService {
       ...plateSizeOf(input.plateLengthMm, input.plateWidthMm),
       gripperMm: mmOf(input.gripperMm, 'The gripper', true),
       department: optionalText(input.department, 'Department', 100),
+      serialNumber: optionalText(input.serialNumber, 'Serial number', 100),
+      ...calibrationOf(input.lastCalibratedOn, input.calibrationDueOn),
       speedPerHour: speedOf(input.speedPerHour),
       speedUnit: speedUnitOf(input.speedUnit, machineType),
       makeReadyMinutes: minutesOf(input.makeReadyMinutes, 'The make-ready time'),

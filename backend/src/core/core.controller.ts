@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ok } from '../common/http';
 import { Ctx, DbService } from '../db/db.service';
 import { Auth, RequirePermission, RightInService, SignedIn } from '../modules/auth/auth.guard';
@@ -79,6 +79,36 @@ export class CoreController {
   @RequirePermission('org_manage')
   async createStorageLocation(@Auth() who: Principal, @Body() body: { plantId: string; code: string; name: string; kind?: string }) {
     return ok('Storage location created', await this.run(who, (ctx) => this.org.createStorageLocation(ctx, body)));
+  }
+
+  @Patch('org/companies/:id')
+  @RequirePermission('org_manage')
+  async updateCompany(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string; legalName?: string | null; gstin?: string | null; timeZone?: string }) {
+    return ok('Company updated', await this.run(who, (ctx) => this.org.updateCompany(ctx, id, body || {})));
+  }
+
+  @Patch('org/plants/:id')
+  @RequirePermission('org_manage')
+  async updatePlant(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string; address?: string | null }) {
+    return ok('Plant updated', await this.run(who, (ctx) => this.org.updatePlant(ctx, id, body || {})));
+  }
+
+  @Post('org/plants/:id/status')
+  @RequirePermission('org_manage')
+  async plantStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status?: unknown; reason?: string }) {
+    return ok('Plant status changed', await this.run(who, (ctx) => this.org.setPlantStatus(ctx, id, body?.status, body?.reason)));
+  }
+
+  @Patch('org/storage-locations/:id')
+  @RequirePermission('org_manage')
+  async updateStorageLocation(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { name?: string }) {
+    return ok('Storage location updated', await this.run(who, (ctx) => this.org.updateStorageLocation(ctx, id, body || {})));
+  }
+
+  @Post('org/storage-locations/:id/status')
+  @RequirePermission('org_manage')
+  async storageLocationStatus(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { status?: unknown; reason?: string }) {
+    return ok('Storage location status changed', await this.run(who, (ctx) => this.org.setStorageLocationStatus(ctx, id, body?.status, body?.reason)));
   }
 
   /**

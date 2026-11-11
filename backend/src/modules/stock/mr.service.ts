@@ -8,25 +8,27 @@ import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import { WorkflowService } from '../../core/workflow/workflow.service';
 import { Ctx } from '../../db/db.service';
-import { approvalRequests, companies, departments, itemReorderRules, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
+import { approvalRequests, companies, departments, items, materialRequisitions, mrLines, plants, storageLocations } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { assertUnitDecimals, UNITS, unitOf } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
 import {
-  assertNoRepeatedLine, reservesStock, checkAcceptRejection, checkPurpose, checkReview, coverFromSupply, LineDecision, lineFigures, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen,
-  ReviewDecision, reviewNote, stillToIssue, urgencyOf,
+  assertNoRepeatedLine, isStockComplete, checkAcceptRejection, checkPurpose, checkReview, LineDecision, LineState, mrOutcome, MrType, mrTypeOf, rejectionLogOf, rejectionOpen, ReviewDecision, reviewNote, stillToIssue, urgencyOf, LineFigures,
 } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from '../../common/local-dates';
 import { MrJobHooks } from './mr-job-hooks';
+import { MrFiguresService } from './mr-figures.service';
+import { PlanningPolicyService } from './planning-policy.service';
 import { figuresOf, ProjectedStockService } from './projected-stock.service';
-import { ReservationService } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 import { ProcurementHooks } from './procurement-hooks';
 
 export const MR = 'MR';
+/** A Purchase Requisition: permission to buy, kept on the same lines so RFQ and PO read it as any line. Made from MRP's proposals */
+export const PRQ = 'PRQ';
 /** The most one MR line asks for, in the unit typed (the current app's MAX_QTY) */
 export const MAX_LINE_QUANTITY = 10_000_000;
 /** 'YYYY-MM-DD' that is a day of the calendar */
@@ -75,13 +77,14 @@ export class MrService {
     private readonly docs: DocumentService,
     private readonly workflow: WorkflowService,
     private readonly items: ItemsService,
-    private readonly reservations: ReservationService,
     private readonly ledger: StockLedgerService,
     private readonly audit: AuditService,
     private readonly procurement: ProcurementHooks,
     private readonly jobHooks: MrJobHooks,
     private readonly settings: SettingsService,
     private readonly projected: ProjectedStockService,
+    private readonly mrFigures: MrFiguresService,
+    private readonly policies: PlanningPolicyService,
   ) {}
 
   /** The module owning the MR's job document may refuse an approved MR being taken apart (a job on the floor keeps it) */
@@ -184,7 +187,7 @@ export class MrService {
    * A new MR (a draft). `inherited`: the department of the MR it is made from (a re-order, an order increase), kept
    * even when that department was made inactive since
    */
-  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null; number?: string | null } = {}) {
+  async create(ctx: Ctx, input: MrInput, actor?: Principal, inherited: { departmentId?: string | null; number?: string | null; docType?: string } = {}) {
     const type = mrTypeOf(String(input.mrType || ''));
     const plant = await this.plant(ctx, input.plantId);
     if (actor) assertCan(actor, 'materialRequisition_create', { companyId: plant.companyId, plantId: plant.id }, 'raise an MR');
@@ -196,7 +199,7 @@ export class MrService {
     const departmentId = (await this.departmentOf(ctx, input, inherited.departmentId ?? null)) ?? null;
     const urgency = this.urgencyGiven(input) ?? 'normal';
     const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined, number: inherited.number ?? null });
+    await this.docs.register(ctx, { id, docType: inherited.docType ?? MR, companyId: plant.companyId, plantId: plant.id, from: input.jobDocId ? { id: input.jobDocId, relation: 'material_for' } : undefined, number: inherited.number ?? null });
     await ctx.tx.insert(materialRequisitions).values({
       id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, mrType: type, jobDocId: input.jobDocId ?? null, purposeCategory,
       purpose: input.purpose?.trim() || null, requiredBy: input.requiredBy || null, remarks: input.remarks?.trim() || null, requestedBy: ctx.userId, departmentId, urgency,
@@ -207,6 +210,7 @@ export class MrService {
 
   /** A draft or rejected MR only: one waiting for review is the approver's to send back (by rejecting it) */
   async update(ctx: Ctx, mrId: string, input: MrInput) {
+    await this.assertNotDemand(ctx, mrId);
     const mr = await this.get(ctx, mrId);
     if (mr.status === 'pending_approval' || mr.status === 'under_review') throw new DomainError(`${mr.number} is waiting for review: to change it, the approver rejects it`, 409);
     if (mr.status !== 'draft' && mr.status !== 'rejected') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: it can't be edited`, 409);
@@ -256,6 +260,7 @@ export class MrService {
    * item + specification twice is refused here too (lines saved before the rule)
    */
   async submit(ctx: Ctx, mrId: string) {
+    await this.assertNotDemand(ctx, mrId);
     const mr = await this.get(ctx, mrId);
     assertNoRepeatedLine(mr.lines);
     await ctx.tx.update(mrLines).set({
@@ -277,6 +282,7 @@ export class MrService {
    * rejected (reviewNote)
    */
   async review(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[], comment?: unknown) {
+    await this.assertNotDemand(ctx, mrId);
     const text = optionalText(comment, 'The comment', 2000);
     const mr = await this.get(ctx, mrId);
     let requestId: string | null = null;
@@ -359,7 +365,7 @@ export class MrService {
     const figures = await this.figures(ctx, mrId);
     const candidates = mr.lines.filter((l) => l.decision === 'approved' && !l.sentForRfqAt && (!lineIds || lineIds.includes(l.id)));
     const toSend = candidates.filter((l) => (figures.find((f) => f.lineId === l.id)?.figures.toRfq ?? 0) > 0);
-    if (!toSend.length) throw new DomainError(`Nothing to buy on ${mr.number}: ${candidates.length ? 'stock, a purchase coming or the Buying List covers the approved lines' : 'no approved line is waiting to be sent'}`, 409);
+    if (!toSend.length) throw new DomainError(`Nothing to buy on ${mr.number}: ${candidates.length ? 'stock or a purchase coming covers the approved lines' : 'no approved line is waiting to be sent'}`, 409);
     await ctx.tx.update(mrLines).set({ sentForRfqAt: new Date() }).where(inArray(mrLines.id, toSend.map((l) => l.id)));
     await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes: toSend.map((l) => ({ field: `line ${l.lineNo}`, from: 'approved', to: 'sent for RFQ' })) });
     return this.get(ctx, mrId);
@@ -429,6 +435,7 @@ export class MrService {
    * approval and its reason in the change documents), not sent for RFQ; rfq_create or rfq_send (the buyer's)
    */
   async sendBack(ctx: Ctx, actor: Principal, mrId: string, input: { lineIds?: string[]; reason?: string }) {
+    await this.assertNotDemand(ctx, mrId);
     const why = String(input.reason ?? '').trim();
     if (why.length < 5) throw new DomainError('Give the reason for sending it back (at least 5 characters).', 422);
     const { mr, lines } = await this.backStep(ctx, mrId, input.lineIds, 'Cancel that first, then send it back.');
@@ -514,6 +521,7 @@ export class MrService {
    * change documents
    */
   async changeDecisions(ctx: Ctx, actor: Principal, mrId: string, decisions: ReviewDecision[]) {
+    await this.assertNotDemand(ctx, mrId);
     await ctx.tx.execute(sql`select id from documents where id = ${mrId} for update`);
     const mr = await this.get(ctx, mrId);
     await this.jobAllows(ctx, mr, 'changed');
@@ -560,6 +568,7 @@ export class MrService {
   }
 
   async cancel(ctx: Ctx, mrId: string, given: string) {
+    await this.assertNotDemand(ctx, mrId);
     await this.lock(ctx, mrId);
     const before = await this.get(ctx, mrId);
     // A draft is cancelled without a reason, as in the current app (only a submitted MR needs one)
@@ -582,6 +591,7 @@ export class MrService {
    * goods again, so the re-order would buy them twice): while nothing was issued to it and no RFQ / PO buys it
    */
   async withdraw(ctx: Ctx, mrId: string, reason: string) {
+    await this.assertNotDemand(ctx, mrId);
     await this.lock(ctx, mrId);
     const before = await this.get(ctx, mrId);
     if (before.lines.some((l) => l.issuedQty > 0)) throw new DomainError(`${before.number} has stock issued to it: it can't be withdrawn`, 409);
@@ -607,7 +617,7 @@ export class MrService {
       const mr = await this.get(ctx, h.id);
       const types = await ctx.tx.select({ id: items.id, itemType: items.itemType }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))]));
       out.push({
-        id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType, purposeCategory: mr.purposeCategory ?? null,
+        id: mr.id, number: mr.number, status: mr.status, mrType: mr.mrType as MrType, systemDemand: mr.systemDemand, purposeCategory: mr.purposeCategory ?? null,
         lines: mr.lines.map((l) => ({
           id: l.id, itemId: l.itemId, itemType: types.find((x) => x.id === l.itemId)?.itemType ?? null, uom: l.uom, quantity: l.quantity,
           decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty,
@@ -615,6 +625,91 @@ export class MrService {
       });
     }
     return out;
+  }
+
+  /** A job's demand follows its calculation: nobody edits, reviews, sends back, closes or cancels it as an MR */
+  private async assertNotDemand(ctx: Ctx, mrId: string) {
+    const [row] = await ctx.tx.select({ systemDemand: materialRequisitions.systemDemand }).from(materialRequisitions).where(eq(materialRequisitions.id, mrId)).limit(1);
+    if (row?.systemDemand) throw new DomainError(`${(await this.docs.get(ctx, mrId)).label} is a job's demand: it follows the job's calculation and moves with its Job Card`, 409);
+  }
+
+  /**
+   * A Job Material Demand's lines, kept here so stock holds, issues and returns read them as any line: one per material,
+   * in stock units, as the calculation stands. Never below what is already out; a material the job no longer asks goes
+   * unless some of it is out. The demand document is registered by its caller, with this id.
+   * review (owner 2026-11-11: every Job Card's MR is reviewed before stock is held for it): off, every line is approved as
+   * it stands (the way it was). On, a new line waits for the review (pending: nothing held); an approved line that grows
+   * keeps its approved quantity held and the extra waits (grew: true, the caller sends the demand back to review); one that
+   * shrinks is lowered at once, its stock freed; a pending line follows the calculation.
+   */
+  async syncDemand(ctx: Ctx, d: { id: string; companyId: string; plantId: string; jobDocId: string; requiredBy: string | null; lines: { itemId: string; quantity: number; uom: string; specification: string }[] }, opts: { review?: boolean } = {}): Promise<{ grew: boolean }> {
+    const review = opts.review === true;
+    let grew = false;
+    const [head] = await ctx.tx.select({ id: materialRequisitions.id }).from(materialRequisitions).where(eq(materialRequisitions.id, d.id)).limit(1);
+    if (!head) {
+      await ctx.tx.insert(materialRequisitions).values({ id: d.id, tenantId: ctx.tenantId, companyId: d.companyId, plantId: d.plantId, mrType: 'job', systemDemand: true, jobDocId: d.jobDocId, requiredBy: d.requiredBy, requestedBy: ctx.userId, submittedAt: new Date() });
+    } else {
+      await ctx.tx.update(materialRequisitions).set({ requiredBy: d.requiredBy, updatedAt: new Date() }).where(eq(materialRequisitions.id, d.id));
+    }
+    const had = await ctx.tx.select().from(mrLines).where(eq(mrLines.mrId, d.id)).orderBy(asc(mrLines.lineNo));
+    for (const l of had.filter((x) => !d.lines.some((n) => n.itemId === x.itemId))) {
+      if (Number(l.issuedQty) > 0) await ctx.tx.update(mrLines).set({ quantity: l.issuedQty, entryQuantity: l.issuedQty, approvedQty: l.issuedQty }).where(eq(mrLines.id, l.id));
+      else await ctx.tx.delete(mrLines).where(eq(mrLines.id, l.id));
+    }
+    let lineNo = had.reduce((t, l) => Math.max(t, l.lineNo), 0);
+    for (const n of d.lines) {
+      const before = had.find((l) => l.itemId === n.itemId);
+      const quantity = String(Math.max(n.quantity, Number(before?.issuedQty ?? 0)));
+      if (before) {
+        if (!review) {
+          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, approvedQty: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
+        } else if (before.decision === 'approved' && Number(quantity) > Number(before.approvedQty ?? 0) + 1e-9) {
+          // More than approved: the approved part stays held, the extra waits for the review
+          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
+          grew = true;
+        } else if (before.decision === 'approved') {
+          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, approvedQty: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
+        } else {
+          await ctx.tx.update(mrLines).set({ quantity, entryQuantity: quantity, specification: n.specification }).where(eq(mrLines.id, before.id));
+        }
+        continue;
+      }
+      lineNo += 1;
+      const item = await this.items.get(ctx, n.itemId);
+      await ctx.tx.insert(mrLines).values({
+        tenantId: ctx.tenantId, mrId: d.id, lineNo, itemId: n.itemId, specification: n.specification, quantity, entryQuantity: quantity, entryUom: n.uom, hsnCode: item.hsnCode,
+        ...(review ? { decision: 'pending' as const, approvedQty: null } : { decision: 'approved' as const, approvedQty: quantity, decidedAt: new Date() }),
+      });
+      if (review && had.length) grew = true;
+    }
+    return { grew };
+  }
+
+  /**
+   * A Job Card's MR decided item by item (JobDemandService.reviewLines checks the decisions): each line's decision,
+   * approved quantity and reason as given, by whoever decided (owner 2026-11-11)
+   */
+  async setDemandDecisions(ctx: Ctx, mrId: string, decisions: { lineId: string; decision?: LineDecision; approvedQty?: number | null; reason: string | null }[]) {
+    const at = new Date();
+    for (const d of decisions) {
+      await ctx.tx.update(mrLines).set({
+        ...(d.decision ? { decision: d.decision, approvedQty: d.approvedQty === null || d.approvedQty === undefined ? null : String(d.approvedQty) } : {}),
+        decisionReason: d.reason, decidedBy: ctx.userId, decidedAt: at,
+      }).where(and(eq(mrLines.id, d.lineId), eq(mrLines.mrId, mrId)));
+    }
+  }
+
+  /** A Job Card's MR sent back and its Job Card corrected: the items rejected are asked again, saying why they were rejected */
+  async reaskRejected(ctx: Ctx, mrId: string, extraRejected: string) {
+    await ctx.tx.execute(sql`update mr_lines set decision = 'pending', approved_qty = null, decision_reason = 'Resubmitted (rejected: ' || coalesce(decision_reason, 'no reason') || ')'
+      where mr_id = ${mrId} and decision = 'rejected'`);
+    await ctx.tx.execute(sql`update mr_lines set decision_reason = null where mr_id = ${mrId} and decision_reason like ${`${extraRejected}%`}`);
+  }
+
+  /** A Job Material Demand reviewed and approved: each line not rejected approved for all it asks (its stock then held) */
+  async approveDemandLines(ctx: Ctx, mrId: string) {
+    await ctx.tx.update(mrLines).set({ decision: 'approved', approvedQty: sql`${mrLines.quantity}`, decidedBy: ctx.userId, decidedAt: new Date() })
+      .where(and(eq(mrLines.mrId, mrId), sql`${mrLines.decision} <> 'rejected'`));
   }
 
   /**
@@ -686,6 +781,46 @@ export class MrService {
     return this.get(ctx, mr.id);
   }
 
+  /**
+   * A Purchase Requisition's buying followed, after its PO lines received goods or a receipt was taken back (SAP: a
+   * requisition is done once its follow-on documents delivered it). Nothing is ever issued to a requisition, so the MR
+   * rule (fulfilled on the last issue) never comes for it: it is fulfilled once every line is decided and every approved
+   * one has all it asks received, and approved again when a receipt for it is cancelled. Other MRs keep their own rule
+   */
+  async followReceipts(ctx: Ctx, mrLineIds: string[]) {
+    if (!mrLineIds.length) return;
+    const ids = (await ctx.tx.selectDistinct({ id: mrLines.mrId }).from(mrLines).where(inArray(mrLines.id, mrLineIds))).map((r) => r.id);
+    for (const id of ids.sort()) {
+      const doc = await this.docs.get(ctx, id);
+      if (doc.docType !== PRQ || !['approved', 'fulfilled'].includes(doc.status)) continue;
+      await this.lock(ctx, id);
+      const mr = await this.get(ctx, id);
+      const approved = mr.lines.filter((l) => l.decision === 'approved');
+      const received = await this.procurement.received(ctx, approved.map((l) => l.id));
+      const all = approved.length > 0 && mr.lines.every((l) => l.decision === 'approved' || l.decision === 'rejected')
+        && approved.every((l) => roundTo((received.get(l.id) ?? 0) - ((l.approvedQty ?? l.quantity) - l.reorderedQty), 3) >= 0);
+      if (all && mr.status === 'approved') await this.docs.transition(ctx, { id, action: 'fulfil', reason: 'Everything it asks is received' });
+      else if (!all && mr.status === 'fulfilled') await this.docs.transition(ctx, { id, action: 'unfulfil', reason: 'A receipt for it was taken back: it waits for those goods again' });
+    }
+  }
+
+  /**
+   * How far an approved MR's buying got, for the lists: every approved line received (received), on POs or received
+   * (ordered: the POs carry it now), some of it (partly ordered), none (to buy); null while not approved or fulfilled
+   */
+  async buyingOf(ctx: Ctx, mr: Awaited<ReturnType<MrService['get']>>): Promise<'to_buy' | 'partly_ordered' | 'ordered' | 'received' | null> {
+    if (mr.status !== 'approved' && mr.status !== 'fulfilled') return null;
+    const approved = mr.lines.filter((l) => l.decision === 'approved');
+    if (!approved.length) return null;
+    const ids = approved.map((l) => l.id);
+    const [onOrder, received] = await Promise.all([this.procurement.onOrder(ctx, ids), this.procurement.received(ctx, ids)]);
+    const asked = (l: (typeof approved)[number]) => (l.approvedQty ?? l.quantity) - l.reorderedQty;
+    const covered = (l: (typeof approved)[number], n: number) => roundTo(n - asked(l), 3) >= 0;
+    if (approved.every((l) => covered(l, received.get(l.id) ?? 0))) return 'received';
+    if (approved.every((l) => covered(l, (received.get(l.id) ?? 0) + (onOrder.get(l.id) ?? 0)))) return 'ordered';
+    return approved.some((l) => (received.get(l.id) ?? 0) + (onOrder.get(l.id) ?? 0) > 0) ? 'partly_ordered' : 'to_buy';
+  }
+
   /** An issue reversed (its slip cancelled, a return cancelled): issued again on the line, fulfilled when complete */
   async takeIssueAgain(ctx: Ctx, mrId: string, lineId: string, stockQty: number) {
     await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}` }).where(eq(mrLines.id, lineId));
@@ -719,8 +854,11 @@ export class MrService {
    * stays cancelled (a cancelled MR never changes status again, owner rule 2026-10-15)
    */
   async amend(ctx: Ctx, actor: Principal, mrId: string) {
+    await this.assertNotDemand(ctx, mrId);
     const mr = await this.get(ctx, mrId);
     if (mr.status !== 'cancelled') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: only a cancelled MR is amended (edit it instead)`, 422);
+    // A Purchase Requisition's amendment is a Purchase Requisition (its own numbers and list), an MR's an MR
+    const { docType } = await this.docs.get(ctx, mrId);
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, mr.companyId));
     const ahead = mr.requiredBy && mr.requiredBy >= localToday(company.timeZone) ? mr.requiredBy : null;
     const made = await this.create(ctx, {
@@ -728,13 +866,14 @@ export class MrService {
       remarks: mr.remarks && !/^Cancelled:/.test(mr.remarks) ? mr.remarks : null, departmentId: mr.departmentId, urgency: mr.urgency,
       lines: mr.lines.map((l) => ({ itemId: l.itemId, quantity: l.entryQuantity, uom: l.entryUom, specification: l.specification ?? undefined, parentLineId: l.parentLineId })),
       // Numbered <number>-1 (the next free), as the current app's amendment
-    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, MR, mr.number as string) : null });
+    }, actor, { number: mr.number ? await this.docs.amendmentNumber(ctx, docType, mr.number as string) : null, docType });
     await this.docs.link(ctx, { fromId: mrId, toId: made.id, relation: 'amended_as' });
-    await this.audit.record(ctx, { docType: MR, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
+    await this.audit.record(ctx, { docType, docId: made.id, action: 'update', changes: [{ field: 'amended from', from: null, to: mr.number }], reason: `Amended from ${mr.number}` });
     return this.get(ctx, made.id);
   }
 
   async close(ctx: Ctx, mrId: string, reason: string) {
+    await this.assertNotDemand(ctx, mrId);
     await this.lock(ctx, mrId);
     await this.jobAllows(ctx, await this.get(ctx, mrId), 'closed');
     await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
@@ -753,7 +892,7 @@ export class MrService {
     const cover = await this.procurement.reorderCover(ctx, lines.map((l) => l.line.id));
     const open = (l: (typeof lines)[number]['line']) => rejectionOpen({ decision: l.decision as LineDecision, rejectionAcceptedAt: l.rejectionAcceptedAt }, doc.status);
     return {
-      id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
+      id: head.id, number: doc.label, status: doc.status, mrType: head.mrType, systemDemand: head.systemDemand, companyId: head.companyId, plantId: head.plantId, jobDocId: head.jobDocId,
       purposeCategory: head.purposeCategory, purpose: head.purpose, requiredBy: head.requiredBy, remarks: head.remarks, requestedBy: head.requestedBy, submittedAt: head.submittedAt,
       departmentId: head.departmentId, departmentName: row.departmentName ?? null, urgency: head.urgency,
       // A draft deleted (its deletion flag): kept, cancelled
@@ -776,55 +915,27 @@ export class MrService {
     };
   }
 
-  /** Each item's cover from what is coming, for the job lines of a plant (coverFromSupply), worked out from the documents */
-  private async coverOf(ctx: Ctx, plantId: string, itemIds: string[]) {
-    const out = new Map<string, { coming: Map<string, number>; left: number; on: string[] }>();
-    const allocations = await this.reservations.allocations(ctx, itemIds, [plantId]);
-    const lineIds = [...allocations.values()].flatMap((a) => a.demands.map((d) => d.lineId));
-    const [inRfq, onOrder, spare] = await Promise.all([this.procurement.inRfq(ctx, lineIds), this.procurement.onOrder(ctx, lineIds), this.procurement.spareSupply(ctx, plantId, itemIds)]);
-    for (const itemId of itemIds) {
-      const a = allocations.get(`${itemId}|${plantId}`);
-      const docs = spare.filter((s) => s.itemId === itemId);
-      const lines = (a?.demands ?? []).map((d) => ({ lineId: d.lineId, short: Math.max(0, d.quantity - (a?.reserved.get(d.lineId) ?? 0)), own: (inRfq.get(d.lineId) ?? 0) + (onOrder.get(d.lineId) ?? 0) }));
-      out.set(itemId, { ...coverFromSupply(lines, docs.reduce((t, s) => t + s.q, 0)), on: [...new Set(docs.map((s) => s.number))] });
-    }
-    return out;
-  }
-
-  /** How an item is bought (buyLot): its pack, its company's Reorder Quantity, whether it is floor material */
+  /** How an item is bought (buyLot): its pack, its company's Reorder Quantity and MOQ (its planning policy), whether it is floor material */
   async lotOf(ctx: Ctx, companyId: string, itemId: string): Promise<BuyLot> {
     const [item] = await ctx.tx.select({ itemType: items.itemType, attributes: items.attributes, stockSection: items.stockSection }).from(items).where(eq(items.id, itemId));
-    const [rule] = await ctx.tx.select({ reorderQty: itemReorderRules.reorderQty }).from(itemReorderRules)
-      .where(and(eq(itemReorderRules.companyId, companyId), eq(itemReorderRules.itemId, itemId), eq(itemReorderRules.status, 'active'))).limit(1);
-    return { pack: packSizeOf(item), reorderQty: rule ? Number(rule.reorderQty) : null, floor: item.stockSection === 'floor' };
+    const policy = await this.policies.of(ctx, { companyId, item: { id: itemId, itemType: item.itemType } });
+    return { pack: policy.packMultiple ?? packSizeOf(item), reorderQty: policy.reorderQty, moq: policy.moq, floor: item.stockSection === 'floor' };
+  }
+
+  /** Whether all an MR needs is held for it now (isStockComplete) */
+  async stockComplete(ctx: Ctx, mrId: string) {
+    const mr = await this.get(ctx, mrId);
+    const figures = new Map((await this.figures(ctx, mrId)).map((f) => [f.lineId, f.figures]));
+    return isStockComplete({ ...mr, mrType: mr.mrType as MrType, lines: mr.lines }, figures);
   }
 
   /** Each line's figures now (live; the ones a decision was made on are in atReview) */
   async figures(ctx: Ctx, mrId: string, options: { exceptRfqId?: string } = {}) {
     const mr = await this.get(ctx, mrId);
-    const inRfq = await this.procurement.inRfq(ctx, mr.lines.map((l) => l.id), options.exceptRfqId);
-    const onOrder = await this.procurement.onOrder(ctx, mr.lines.map((l) => l.id));
-    const received = await this.procurement.received(ctx, mr.lines.map((l) => l.id));
-    const allocations = new Map<string, Awaited<ReturnType<ReservationService['allocation']>>>();
-    // A job's lines count what is already coming for the item; an advance MR buys what it asks
-    const itemIds = [...new Set(mr.lines.map((l) => l.itemId))];
-    const cover = reservesStock(mr.mrType as MrType) ? await this.coverOf(ctx, mr.plantId, itemIds) : null;
-    const onFloor = new Set((await ctx.tx.select({ id: items.id }).from(items).where(and(inArray(items.id, itemIds), eq(items.stockSection, 'floor')))).map((i) => i.id));
-    const out = [];
-    for (const l of mr.lines) {
-      if (!allocations.has(l.itemId)) allocations.set(l.itemId, await this.reservations.allocation(ctx, l.itemId, mr.plantId));
-      const a = allocations.get(l.itemId) as Awaited<ReturnType<ReservationService['allocation']>>;
-      // A cancelled, closed, fulfilled or rejected MR needs nothing more
-      const decision = (['cancelled', 'closed', 'fulfilled', 'rejected'].includes(mr.status) ? 'rejected' : l.decision) as LineDecision;
-      const comingFor = (lineId: string, itemId: string) => {
-        const c = cover?.get(itemId);
-        // A line not approved yet is not in the queue: it can count what the queue leaves
-        const coming = c ? c.coming.get(lineId) ?? (l.decision === 'approved' ? 0 : c.left) : 0;
-        return { coming, comingOn: coming > 0 ? c?.on ?? [] : [] };
-      };
-      const state: LineState = { quantity: l.quantity, decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty };
-      out.push({ lineId: l.id, lineNo: l.lineNo, figures: lineFigures(state, mr.mrType as MrType, { reserved: a.reserved.get(l.id) ?? 0, free: a.free, ...comingFor(l.id, l.itemId), floor: onFloor.has(l.itemId), inRfq: inRfq.get(l.id) ?? 0, onOrder: onOrder.get(l.id) ?? 0, received: received.get(l.id) ?? 0 }) });
-    }
-    return out;
+    const figures = await this.mrFigures.ofLines(ctx, mr.lines.map((l) => ({
+      lineId: l.id, itemId: l.itemId, plantId: mr.plantId, mrType: mr.mrType as MrType, mrStatus: mr.status,
+      state: { quantity: l.quantity, decision: l.decision, approvedQty: l.approvedQty, issuedQty: l.issuedQty, reorderedQty: l.reorderedQty },
+    })), options);
+    return mr.lines.map((l) => ({ lineId: l.id, lineNo: l.lineNo, figures: figures.get(l.id) as LineFigures }));
   }
 }

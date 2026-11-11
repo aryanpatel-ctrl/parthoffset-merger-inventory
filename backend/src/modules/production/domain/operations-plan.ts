@@ -1,4 +1,4 @@
-import { OPERATION_KINDS, OperationKind, operationsAsked, ProcessAsked, Side } from '../../masters/domain/operations';
+import { AskedOperation, OPERATION_KINDS, OperationKind, operationsAsked, ProcessAsked, Side } from '../../masters/domain/operations';
 import { resolveFigures, STANDARD_FIGURE_LABELS, StandardRow } from '../../masters/domain/standard-values';
 
 /**
@@ -15,6 +15,9 @@ import { resolveFigures, STANDARD_FIGURE_LABELS, StandardRow } from '../../maste
  *     SOB's pieces (its rows' UPS); minutes from the make-ready time and speed;
  *   - each figure the machine's own, else the plant's standard value for the operation, else every plant's (D365's
  *     operation relations); a figure that is the ERP's estimate is listed on the operation (estimates).
+ *   - a ganged sheet (every row with its separated sheets): what comes before Gang separation runs once for the whole
+ *     sheet, and what comes after it runs per product from its own routing, on its separated sheets (printed sheets × how
+ *     many one gives it), so a product that isn't laminated has no lamination and film follows that product's stream.
  * The plan is the baseline frozen at release; the live sequence may change after it (M1d).
  */
 
@@ -29,18 +32,24 @@ export interface PlanStep { seq: number; operation: OperationKind; required: boo
 /**
  * Where a routing's steps run (D365: a resource found by its capability; the Machine master says what each place does): a
  * step with no machine of its own takes the plant's place that runs it, ours before a job worker's, and may run outside
- * when a job worker does it. The press is the job's own, chosen on its page
+ * when a job worker does it. A category's or product's routing says no place of its own: it takes where the Process Master
+ * says the process normally runs (the standard routing's step). The press is the job's own, chosen on its page
  */
-export const placedSteps = (steps: PlanStep[], places: { id: string; operationKinds: string[]; outside: boolean }[]): PlanStep[] => steps.map((s) => {
+export const placedSteps = (steps: PlanStep[], places: { id: string; operationKinds: string[]; outside: boolean }[], normally: PlanStep[] = []): PlanStep[] => steps.map((s) => {
   if (s.operation === 'printing') return s;
   const runs = places.filter((m) => m.operationKinds.includes(s.operation));
-  return { ...s, workCentreId: s.workCentreId ?? (runs.find((m) => !m.outside) ?? runs[0])?.id ?? null, mayRunOutside: s.mayRunOutside || runs.some((m) => m.outside) };
+  const usual = normally.find((n) => n.operation === s.operation)?.workCentreId;
+  return { ...s, workCentreId: s.workCentreId ?? (usual && runs.some((m) => m.id === usual) ? usual : (runs.find((m) => !m.outside) ?? runs[0])?.id ?? null), mayRunOutside: s.mayRunOutside || runs.some((m) => m.outside) };
 });
 export interface PlanWorkCentre {
   id: string; name: string; outside: boolean; supplierId: string | null; operationKinds: string[]; maxColours: number | null; speedPerHour: number | null;
   makeReadyMinutes: number | null; makeReadyWasteSheets: number | null; runningWastePct: number | null;
 }
-export interface PlanRow { sobId: string; sobNumber: string; ups: number; productionQty: number; routing: { id: string; steps: PlanStep[] } | null; routingName: string }
+export interface PlanRow {
+  sobId: string; sobNumber: string; ups: number; productionQty: number; routing: { id: string; steps: PlanStep[] } | null; routingName: string;
+  /** A ganged sheet: how many separated sheets one printed sheet gives this product. Every row has it, or the sheet stays whole */
+  separatedPerParent?: number | null;
+}
 
 export interface PlanInput {
   cardNumber: string;
@@ -144,50 +153,82 @@ export const planOperations = (input: PlanInput): { operations: PlannedOperation
     return o.outOf ? o.outOf(good) : good;
   };
 
-  // The sheet: sheeting (paper sheets into printing sheets), its operations per side and pass, the cut into pieces
-  let sheets = input.printingSheets;
-  let goodSheetsAtCut = sheets;
-  const upsOnSheet = input.rows.reduce((t, r) => t + r.ups, 0);
-  for (const step of sheetSteps) {
-    const kind = OPERATION_KINDS[step.operation];
-    const a = askedOf(step.operation);
-    if (!a && !step.required) continue;
-    if (kind.stage === 'cut') {
-      const made = push(step, { side: null, pass: 1, sobId: null, plannedIn: input.paperSheets, plates: 0, colours: null, outOf: (good) => good * input.paperCut });
-      sheets = Math.min(sheets, made);
-      continue;
-    }
-    if (kind.stage === 'convert') {
-      // The rows' pieces come from the good sheets the cut gives (after its own allowance)
-      push(step, { side: null, pass: 1, sobId: null, plannedIn: sheets, plates: 0, colours: null, outOf: (good) => { goodSheetsAtCut = good; return good * upsOnSheet; } });
-      continue;
-    }
-    const sides: (Side | null)[] = kind.perSide ? (a?.sides.length ? a.sides : ['front']) : [null];
-    for (const side of sides) {
-      if (step.operation === 'printing' && side) {
-        const colours = coloursOn(input.process, side);
-        const per = wcOf(step)?.maxColours ?? colours;
-        const passes = Math.max(1, Math.ceil(colours / Math.max(1, per)));
-        for (let pass = 1; pass <= passes; pass += 1) {
-          const inPass = Math.min(per, colours - (pass - 1) * per);
-          sheets = push(step, { side, pass, sobId: null, plannedIn: sheets, plates: inPass, colours: inPass });
+  /**
+   * Steps of the sheet stages run in order on these sheets. For a product's stream: its own asks, its SOB on each step, and
+   * its pieces from what the cut gives. Returns the sheets left and the good sheets the cut took
+   */
+  const runSheetSteps = (steps: PlanStep[], from: number, stream?: { row: PlanRow; asks: AskedOperation[]; upsOnSheet: number }) => {
+    const stepAsked = (k: OperationKind) => (stream?.asks ?? asked).find((a) => a.operation === k);
+    const sobId = stream?.row.sobId ?? null;
+    let sheets = from;
+    let goodAtCut: number | null = null;
+    for (const step of steps) {
+      const kind = OPERATION_KINDS[step.operation];
+      const a = stepAsked(step.operation);
+      if (!a && !step.required) continue;
+      if (kind.stage === 'cut') {
+        const made = push(step, { side: null, pass: 1, sobId, plannedIn: input.paperSheets, plates: 0, colours: null, outOf: (good) => good * input.paperCut });
+        sheets = Math.min(sheets, made);
+        continue;
+      }
+      if (kind.stage === 'convert') {
+        // The rows' pieces come from the good sheets the cut gives (after its own allowance)
+        push(step, { side: null, pass: 1, sobId, plannedIn: sheets, plates: 0, colours: null, outOf: (good) => { goodAtCut = good; return good * (stream?.upsOnSheet ?? upsOnSheet); } });
+        continue;
+      }
+      const sides: (Side | null)[] = kind.perSide ? (a?.sides.length ? a.sides : ['front']) : [null];
+      for (const side of sides) {
+        if (step.operation === 'printing' && side) {
+          const colours = coloursOn(input.process, side);
+          const per = wcOf(step)?.maxColours ?? colours;
+          const passes = Math.max(1, Math.ceil(colours / Math.max(1, per)));
+          for (let pass = 1; pass <= passes; pass += 1) {
+            const inPass = Math.min(per, colours - (pass - 1) * per);
+            sheets = push(step, { side, pass, sobId, plannedIn: sheets, plates: inPass, colours: inPass });
+          }
+        } else {
+          sheets = push(step, { side, pass: 1, sobId, plannedIn: sheets, plates: step.operation === 'coating' ? 1 : 0, colours: null });
         }
-      } else {
-        sheets = push(step, { side, pass: 1, sobId: null, plannedIn: sheets, plates: step.operation === 'coating' ? 1 : 0, colours: null });
       }
     }
-  }
-  if (!sheetSteps.some((s) => OPERATION_KINDS[s.operation].stage === 'convert' && (askedOf(s.operation) || s.required))) goodSheetsAtCut = sheets;
+    return { sheets, goodAtCut };
+  };
 
-  // The pieces: each row's SOB from its own routing, on its pieces (good sheets at the cut × its UPS)
-  for (const r of input.rows) {
-    if (!r.routing) continue;
-    let pieces = goodSheetsAtCut * r.ups;
-    for (const step of r.routing.steps.filter((s) => !SHEET_STAGES.includes(OPERATION_KINDS[s.operation].stage))) {
+  const upsOnSheet = input.rows.reduce((t, r) => t + r.ups, 0);
+  const separateAt = (steps: PlanStep[]) => steps.findIndex((s) => s.operation === 'gang_separation');
+  const sheetStepsOf = (r: PlanRow) => (r.routing as { steps: PlanStep[] }).steps.filter((s) => SHEET_STAGES.includes(OPERATION_KINDS[s.operation].stage));
+  const ganged = input.rows.length > 1 && input.rows.every((r) => r.separatedPerParent);
+  if (ganged && separateAt(sheetSteps) === -1) blocks.push(`${first.routingName}'s routing has no step for ${OPERATION_KINDS.gang_separation.label}`);
+  const separates = ganged && separateAt(sheetSteps) !== -1;
+
+  // The pieces: each row's SOB from its own routing, on its pieces
+  const runPieces = (r: PlanRow, from: number) => {
+    let pieces = from;
+    for (const step of (r.routing as { steps: PlanStep[] }).steps.filter((s) => !SHEET_STAGES.includes(OPERATION_KINDS[s.operation].stage))) {
       const a = askedOf(step.operation);
       if (!(a?.sobIds.includes(r.sobId)) && !step.required) continue;
       pieces = push(step, { side: null, pass: 1, sobId: r.sobId, plannedIn: pieces, plates: 0, colours: null });
     }
+  };
+
+  if (separates) {
+    const at = separateAt(sheetSteps);
+    // What they share runs once, then the sheet is separated into a stack for each product, and each stream runs through
+    const printed = runSheetSteps(sheetSteps.slice(0, at), input.printingSheets).sheets;
+    const parted = push(sheetSteps[at], { side: null, pass: 1, sobId: null, plannedIn: printed, plates: 0, colours: null });
+    for (const r of input.rows) {
+      if (!r.routing) continue;
+      const own = input.process.sobs.filter((s) => s.sobId === r.sobId);
+      const steps = sheetStepsOf(r);
+      const perParent = r.separatedPerParent as number;
+      const upsEach = r.ups / perParent;
+      const { sheets, goodAtCut } = runSheetSteps(steps.slice(separateAt(steps) + 1), parted * perParent, { row: r, asks: operationsAsked({ paperCut: 1, sobs: own }).operations, upsOnSheet: upsEach });
+      runPieces(r, (goodAtCut ?? sheets) * upsEach);
+    }
+  } else {
+    // The sheet: sheeting (paper sheets into printing sheets), its operations per side and pass, the cut into pieces
+    const { sheets, goodAtCut } = runSheetSteps(sheetSteps, input.printingSheets);
+    for (const r of input.rows) if (r.routing) runPieces(r, (goodAtCut ?? sheets) * r.ups);
   }
   return { operations: out, blocks: [...new Set(blocks)] };
 };

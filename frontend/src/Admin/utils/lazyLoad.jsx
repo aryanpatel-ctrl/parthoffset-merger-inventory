@@ -92,7 +92,7 @@ export const ArtWorkApprovalPage = lazyPage(() => import("../../modules/producti
 // 404 / 403 screens (rarely needed: kept out of the app shell)
 export const NotFoundPage = lazyPage(() => import("../pages/StatusPages").then((m) => ({ default: m.NotFoundPage })));
 export const ForbiddenPage = lazyPage(() => import("../pages/StatusPages").then((m) => ({ default: m.ForbiddenPage })));
-export const Dashboard = lazyPage(() => import("../../modules/dashboard/pages/Dashboard"));
+export const Dashboard = lazyPage(() => import("../../modules/dashboard/pages/Home"));
 export const Profile = lazyPage(() => import("../../modules/auth/pages/Profile"));
 export const Role = lazyPage(() => import("../../modules/auth/pages/Role/Role"));
 export const RoleUpdateForm = lazyPage(() => import("../../modules/auth/pages/Role/RoleUpdateForm"));
@@ -100,6 +100,22 @@ export const Permission = lazyPage(() => import("../../modules/auth/pages/Permis
 export const PermissionUpdateForm = lazyPage(() => import("../../modules/auth/pages/Permission/PermissionUpdateForm"));
 export const User = lazyPage(() => import("../../modules/auth/pages/User/User"));
 export const UserUpdateForm = lazyPage(() => import("../../modules/auth/pages/User/UserUpdateForm"));
+export const ProcessInks = lazyPage(() => import("../../modules/master/pages/ProcessInks/ProcessInks"));
+export const CustomerPos = lazyPage(() => import("../../modules/order/pages/CustomerPos/CustomerPos"));
+export const GangJobs = lazyPage(() => import("../../modules/production/pages/GangJobs/GangJobs"));
+export const GangJobDoc = lazyPage(() => import("../../modules/production/pages/GangJobs/GangJobDoc"));
+export const PlanningPolicy = lazyPage(() => import("../../modules/master/pages/PlanningPolicy/PlanningPolicy"));
+export const StoragePolicy = lazyPage(() => import("../../modules/master/pages/StoragePolicy/StoragePolicy"));
+export const OtherMaterials = lazyPage(() => import("../../modules/master/pages/OtherMaterials/OtherMaterials"));
+export const Reasons = lazyPage(() => import("../../modules/master/pages/Reasons/Reasons"));
+export const FloorPeople = lazyPage(() => import("../../modules/master/pages/FloorPeople/FloorPeople"));
+export const OperationStandards = lazyPage(() => import("../../modules/master/pages/OperationStandards/OperationStandards"));
+export const ApprovalRules = lazyPage(() => import("../../modules/master/pages/ApprovalRules/ApprovalRules"));
+export const Routings = lazyPage(() => import("../../modules/master/pages/Routings/Routings"));
+export const MaterialRules = lazyPage(() => import("../../modules/master/pages/MaterialRules/MaterialRules"));
+export const Organisation = lazyPage(() => import("../../modules/master/pages/Organisation/Organisation"));
+export const Shifts = lazyPage(() => import("../../modules/master/pages/Shifts/Shifts"));
+export const SystemSettings = lazyPage(() => import("../../modules/master/pages/SystemSettings/SystemSettings"));
 export const Department = lazyPage(() => import("../../modules/master/pages/Department/Department"));
 export const DepartmentUpdateForm = lazyPage(() => import("../../modules/master/pages/Department/DepartmentUpdateForm"));
 export const Designation = lazyPage(() => import("../../modules/master/pages/Designation/Designation"));
@@ -131,6 +147,7 @@ export const FoilsBlock = lazyPage(() => import("../../modules/master/pages/Foil
 export const FoilsBlockUpdateForm = lazyPage(() => import("../../modules/master/pages/FoilsBlock/FoilsBlockUpdateForm"));
 export const OrderReceived = lazyPage(() => import("../../modules/order/pages/OrderReceived/OrderReceived"));
 export const OrderReceivedForm = lazyPage(() => import("../../modules/order/pages/OrderReceived/OrderReceivedForm"));
+export const OrderDoc = lazyPage(() => import("../../modules/order/pages/OrderReceived/OrderDoc"));
 export const SalesOrderBooking = lazyPage(() => import("../../modules/order/pages/SalesOrderBooking/SalesOrderBooking"));
 export const SalesOrderBookingUpdateForm = lazyPage(() => import("../../modules/order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm"));
 export const ArtWork = lazyPage(() => import("../../modules/production/pages/ArtWork/ArtWork"));
@@ -219,7 +236,6 @@ export const StockTransfer = lazyPage(() => import("../../modules/inventory/page
 export const StockTransferForm = lazyPage(() => import("../../modules/inventory/pages/StockTransferForm"));
 export const Quarantine = lazyPage(() => import("../../modules/inventory/pages/Quarantine"));
 // Stock › Low stock: items at or below their reorder level (projected stock), reorder levels, one draft MR
-export const LowStock = lazyPage(() => import("../../modules/inventory/pages/LowStock"));
 export const StockAging = lazyPage(() => import("../../modules/inventory/pages/StockAging"));
 export const SupplierTerms = lazyPage(() => import("../../modules/inventory/pages/SupplierTerms"));
 export const GateEntry = lazyPage(() => import("../../modules/inventory/pages/GateEntry"));

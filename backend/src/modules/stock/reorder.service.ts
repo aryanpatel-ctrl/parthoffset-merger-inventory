@@ -1,3 +1,8 @@
+import { MR_RESERVING } from './domain/mr-rules';
+import { assertMaxAbove } from './domain/planning-policy-rules';
+import { LIVE_REORDER_RULE, PlanningPolicyService, policyRowOf } from './planning-policy.service';
+import { localToday } from '../../common/local-dates';
+import { JOB_DEMAND } from './reservation.service';
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
@@ -5,21 +10,18 @@ import { AuditService } from '../../core/audit/audit.service';
 import { ALL, assertCan, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, itemReorderRules, items, plants } from '../../db/schema';
+import { companies, materialPlanningPolicies, items, plants } from '../../db/schema';
 import { UNITS } from '../masters/domain/units';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, buyLot } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
-import { localToday } from '../../common/local-dates';
 import { addDays } from '../../common/local-dates';
-import { checkRuleValues, DEFAULT_LEAD_TIME_DAYS, isLow, lowStockOrder, MAX_REORDER_QUANTITY, severityOf, suggestedQty } from './domain/reorder-rules';
+import { checkRuleValues, DEFAULT_LEAD_TIME_DAYS, REORDER_RULE, STOCK_READ, STOCK_UPDATE, isLow, lotQty, lowStockOrder, MAX_REORDER_QUANTITY, severityOf } from './domain/reorder-rules';
 import { MrService } from './mr.service';
 import { ItemProjection, ProjectedStockService } from './projected-stock.service';
 
-export const REORDER_RULE = 'ITEM_REORDER';
 /** Reading reorder levels and the low-stock list: the stock right; changing a level: its update right (the current app's inventoryStock_*) */
-export const STOCK_READ = 'stock_read';
-export const STOCK_UPDATE = 'stock_update';
+export { REORDER_RULE, STOCK_READ, STOCK_UPDATE };
 
 /**
  * Who may see one item's projected stock: the stock readers and whoever raises, reads or reviews MRs (the MR form's
@@ -30,7 +32,6 @@ export const PROJECTED_READERS = [STOCK_READ, 'materialRequisition_read', 'mater
 
 export interface ReorderRuleInput { companyId?: string; itemId?: string; reorderLevel?: number; reorderQty?: number; leadTimeDays?: number }
 /** departmentId: the requesting department of the MR (the current app raises them for its Store department) */
-export interface ReorderMrInput { plantId?: string; departmentId?: string | null; lines?: { ruleId?: string; itemId?: string; quantity?: number }[] }
 
 /**
  * The companies whose reorder levels a user sees: wherever they hold one of the rights. A rule is for the whole
@@ -50,6 +51,12 @@ const idOf = (value: unknown, what: string): string => {
 };
 const fmt = (qty: number, uom: string) => `${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${uom}`;
 
+/** What the list and its MR buy of a reorder level: the suggestion, in the policy's MOQ and whole packs (none set: as it is) */
+const suggestionOf = (rule: { reorderLevel: number; reorderQty: number }, projected: number, decimals: number, policy?: { moq: number | null; packMultiple: number | null; lotSizing: string | null; maxStock: number | null }) => {
+  const f = 10 ** decimals;
+  return Math.ceil(roundTo(buyLot(lotQty(rule, projected, decimals, policy), { pack: policy?.packMultiple ?? null, moq: policy?.moq, reorderQty: null, floor: false }) * f, 6)) / f;
+};
+
 /**
  * Reorder levels and the low-stock list (the current app's reorder service, owner decisions of 2026-10-26, without the
  * automatic submit): one rule per item and company; every rule with its projected stock; the items at or below their
@@ -63,6 +70,7 @@ export class ReorderService {
     private readonly audit: AuditService,
     private readonly projected: ProjectedStockService,
     private readonly mrs: MrService,
+    private readonly policies: PlanningPolicyService,
   ) {}
 
   private async company(ctx: Ctx, companyId: string | undefined, ask = 'Which company is the reorder level for?') {
@@ -73,21 +81,21 @@ export class ReorderService {
   }
 
   private async row(ctx: Ctx, id: string) {
-    const [r] = await ctx.tx.select().from(itemReorderRules).where(and(eq(itemReorderRules.id, id), eq(itemReorderRules.status, 'active'))).limit(1);
+    const [r] = await ctx.tx.select().from(materialPlanningPolicies).where(and(eq(materialPlanningPolicies.id, id), eq(materialPlanningPolicies.status, 'active'))).limit(1);
     if (!r) throw new DomainError('Reorder level not found (removed in the meantime?): reload the list', 404);
     return r;
   }
 
-  private values(r: typeof itemReorderRules.$inferSelect) {
-    return { reorderLevel: Number(r.reorderLevel), reorderQty: Number(r.reorderQty), leadTimeDays: r.leadTimeDays };
+  private values(r: typeof materialPlanningPolicies.$inferSelect) {
+    return { reorderLevel: Number(r.reorderPoint), reorderQty: Number(r.reorderQty), leadTimeDays: r.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS };
   }
 
   /** One live rule per item and company: the second is refused, naming the first */
   private async assertNoOther(ctx: Ctx, companyId: string, item: { id: string; name: string; stockUom: string }) {
-    const [other] = await ctx.tx.select().from(itemReorderRules)
-      .where(and(eq(itemReorderRules.companyId, companyId), eq(itemReorderRules.itemId, item.id), eq(itemReorderRules.status, 'active'))).limit(1);
+    const [other] = await ctx.tx.select().from(materialPlanningPolicies)
+      .where(and(eq(materialPlanningPolicies.companyId, companyId), eq(materialPlanningPolicies.itemId, item.id), LIVE_REORDER_RULE)).limit(1);
     if (other) {
-      throw new DomainError(`${item.name} already has a reorder level (${fmt(Number(other.reorderLevel), item.stockUom)}, reorder ${fmt(Number(other.reorderQty), item.stockUom)}): edit that one instead`, 409);
+      throw new DomainError(`${item.name} already has a reorder level (${fmt(Number(other.reorderPoint), item.stockUom)}, reorder ${fmt(Number(other.reorderQty), item.stockUom)}): edit that one instead`, 409);
     }
   }
 
@@ -102,10 +110,10 @@ export class ReorderService {
     await this.assertNoOther(ctx, company.id, item);
     let id: string;
     try {
-      [{ id }] = await ctx.tx.insert(itemReorderRules).values({
-        tenantId: ctx.tenantId, companyId: company.id, itemId: item.id, reorderLevel: String(v.reorderLevel), reorderQty: String(v.reorderQty), leadTimeDays: v.leadTimeDays,
+      [{ id }] = await ctx.tx.insert(materialPlanningPolicies).values({
+        tenantId: ctx.tenantId, companyId: company.id, itemId: item.id, reorderPoint: String(v.reorderLevel), reorderQty: String(v.reorderQty), leadTimeDays: v.leadTimeDays,
         createdBy: ctx.userId, updatedBy: ctx.userId,
-      }).returning({ id: itemReorderRules.id });
+      }).returning({ id: materialPlanningPolicies.id });
     } catch (e) {
       // Two saves at the same moment: the unique index refuses the second with the same words
       if ((e as { cause?: { code?: string } }).cause?.code === '23505') throw new DomainError(`${item.name} already has a reorder level: reload the list and edit that one`, 409);
@@ -125,13 +133,21 @@ export class ReorderService {
     if ((input.itemId && input.itemId !== r.itemId) || (input.companyId && input.companyId !== r.companyId)) {
       throw new DomainError('A reorder level stays with its item and company: remove it and set one for the other item', 422);
     }
-    const item = await this.items.get(ctx, r.itemId);
+    const item = await this.items.get(ctx, r.itemId as string);
     const before = this.values(r);
     const v = checkRuleValues(input, item.stockUom, UNITS[item.stockUom].decimals, before);
     const changes = (['reorderLevel', 'reorderQty', 'leadTimeDays'] as const).filter((f) => v[f] !== before[f]).map((f) => ({ field: f, from: before[f], to: v[f] }));
     if (!changes.length) return this.get(ctx, id);
-    await ctx.tx.update(itemReorderRules).set({ reorderLevel: String(v.reorderLevel), reorderQty: String(v.reorderQty), leadTimeDays: v.leadTimeDays, updatedBy: ctx.userId, updatedAt: new Date() })
-      .where(eq(itemReorderRules.id, id));
+    // A level already in use is never rewritten: the change is a new version from today
+    const [{ timeZone }] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, r.companyId));
+    const today = localToday(timeZone);
+    assertMaxAbove(v.reorderLevel, r.maxStock === null ? null : Number(r.maxStock));
+    if (r.effectiveFrom < today) {
+      const made = await this.policies.save(ctx, actor, { ...policyRowOf(r), companyId: r.companyId, reorderPoint: v.reorderLevel, reorderQty: v.reorderQty, leadTimeDays: v.leadTimeDays, effectiveFrom: today, effectiveTo: null });
+      return this.get(ctx, made.id);
+    }
+    await ctx.tx.update(materialPlanningPolicies).set({ reorderPoint: String(v.reorderLevel), reorderQty: String(v.reorderQty), leadTimeDays: v.leadTimeDays, updatedBy: ctx.userId, updatedAt: new Date() })
+      .where(eq(materialPlanningPolicies.id, id));
     await this.audit.record(ctx, { docType: REORDER_RULE, docId: id, action: 'update', changes });
     return this.get(ctx, id);
   }
@@ -140,9 +156,9 @@ export class ReorderService {
   async removeRule(ctx: Ctx, actor: Principal | undefined, id: string) {
     const r = await this.row(ctx, id);
     if (actor) assertCan(actor, STOCK_UPDATE, { companyId: r.companyId }, 'remove reorder levels');
-    await ctx.tx.update(itemReorderRules).set({ status: 'deleted', updatedBy: ctx.userId, updatedAt: new Date() }).where(eq(itemReorderRules.id, id));
+    await ctx.tx.update(materialPlanningPolicies).set({ status: 'deleted', updatedBy: ctx.userId, updatedAt: new Date() }).where(eq(materialPlanningPolicies.id, id));
     await this.audit.record(ctx, { docType: REORDER_RULE, docId: id, action: 'delete', changes: [{ field: 'status', from: 'active', to: 'deleted' }] });
-    const [item] = await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, r.itemId));
+    const [item] = await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, r.itemId as string));
     return { id, itemId: r.itemId, itemName: item.name };
   }
 
@@ -150,39 +166,45 @@ export class ReorderService {
   private async live(ctx: Ctx, scope: 'all' | string[], q?: { companyId?: string; search?: string; ids?: string[] }) {
     if (scope !== 'all' && !scope.length) return [];
     const text = q?.search?.trim();
-    return ctx.tx.select({ rule: itemReorderRules, itemCode: items.code, itemName: items.name, itemType: items.itemType, uom: items.stockUom })
-      .from(itemReorderRules).innerJoin(items, eq(items.id, itemReorderRules.itemId))
+    return ctx.tx.select({ rule: materialPlanningPolicies, itemCode: items.code, itemName: items.name, itemType: items.itemType, uom: items.stockUom })
+      .from(materialPlanningPolicies).innerJoin(items, eq(items.id, materialPlanningPolicies.itemId))
       .where(and(
-        eq(itemReorderRules.status, 'active'),
-        scope === 'all' ? undefined : inArray(itemReorderRules.companyId, scope),
-        q?.companyId ? eq(itemReorderRules.companyId, q.companyId) : undefined,
-        q?.ids ? inArray(itemReorderRules.id, q.ids) : undefined,
+        LIVE_REORDER_RULE,
+        scope === 'all' ? undefined : inArray(materialPlanningPolicies.companyId, scope),
+        q?.companyId ? eq(materialPlanningPolicies.companyId, q.companyId) : undefined,
+        q?.ids ? inArray(materialPlanningPolicies.id, q.ids) : undefined,
         text ? or(ilike(items.name, likeText(text)), ilike(items.code, likeText(text))) : undefined,
       ))
-      .orderBy(asc(items.name), asc(itemReorderRules.id));
+      .orderBy(asc(items.name), asc(materialPlanningPolicies.id))
+      // A reorder rule is always one item's (LIVE_REORDER_RULE)
+      .then((rows) => rows.map((r) => ({ ...r, rule: { ...r.rule, itemId: r.rule.itemId as string } })));
   }
 
   /** Rules with their projected stock (one projection per company for all its items): low or not, how badly, what to buy */
   private async decorate(ctx: Ctx, rows: Awaited<ReturnType<ReorderService['live']>>) {
     const byCompany = new Map<string, Map<string, ItemProjection>>();
+    const policies = new Map<string, Awaited<ReturnType<PlanningPolicyService['forItems']>>>();
     for (const companyId of new Set(rows.map((r) => r.rule.companyId))) {
-      byCompany.set(companyId, await this.projected.projectedFor(ctx, companyId, rows.filter((r) => r.rule.companyId === companyId).map((r) => r.rule.itemId)));
+      const own = rows.filter((r) => r.rule.companyId === companyId);
+      byCompany.set(companyId, await this.projected.projectedFor(ctx, companyId, own.map((r) => r.rule.itemId)));
+      policies.set(companyId, await this.policies.forItems(ctx, companyId, own.map((r) => ({ id: r.rule.itemId, itemType: r.itemType }))));
     }
     return rows.map(({ rule, itemCode, itemName, itemType, uom }) => {
-      const v = this.values(rule);
+      const policy = policies.get(rule.companyId)?.get(rule.itemId);
+      const v = { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS };
       const p = byCompany.get(rule.companyId)?.get(rule.itemId) as ItemProjection;
       const low = isLow(v, p.projected);
       const { openReorderMrs, ...projected } = p;
       return {
         id: rule.id, companyId: rule.companyId, itemId: rule.itemId, itemCode, itemName, itemType, uom, ...v,
-        projected, isLow: low, severity: low ? severityOf(v, p.projected) : null, suggestedQty: suggestedQty(v, p.projected, UNITS[uom].decimals), openReorderMrs,
+        projected, isLow: low, severity: low ? severityOf(v, p.projected) : null, suggestedQty: suggestionOf(v, p.projected, UNITS[uom].decimals, policy), openReorderMrs,
         createdAt: rule.createdAt, updatedAt: rule.updatedAt,
       };
     });
   }
 
   /**
-   * The floor items with no reorder level that approved jobs need more of than stock and what is coming can give (SAP: the
+   * The items bought for stock with no reorder level that approved jobs need more of than stock and what is coming can give (SAP: the
    * planning run's shortage, collective requirements): one row per item, however many jobs, worked out fresh. An item
    * with a level is on the list by its level
    */
@@ -192,14 +214,19 @@ export class ReorderService {
     const res = await ctx.tx.execute<{ item_id: string; company_id: string; code: string | null; name: string; item_type: string; uom: string }>(sql`
       select distinct l.item_id, m.company_id, i.code, i.name, i.item_type, i.stock_uom as uom
       from mr_lines l join material_requisitions m on m.id = l.mr_id join documents d on d.id = m.id join items i on i.id = l.item_id
-      where m.mr_type in ('job', 'supplementary') and l.decision = 'approved' and d.status in ('pending_approval', 'under_review', 'approved') and i.stock_section = 'floor'
+      where ${JOB_DEMAND} and l.decision = 'approved' and d.status in ${MR_RESERVING}
         ${scope === 'all' ? sql`` : sql`and m.company_id in ${scope}`} ${q?.companyId ? sql`and m.company_id = ${q.companyId}` : sql``}
         ${text ? sql`and (i.name ilike ${likeText(text)} or i.code ilike ${likeText(text)})` : sql``}
-        and not exists (select 1 from item_reorder_rules r where r.item_id = l.item_id and r.company_id = m.company_id and r.status = 'active')
+        and not exists (select 1 from material_planning_policies where material_planning_policies.item_id = l.item_id and material_planning_policies.company_id = m.company_id and ${LIVE_REORDER_RULE})
       order by i.name`);
+    // Only what is bought for stock (common stock, replenishment, the Floor tick): an item bought for the job goes to an
+    // RFQ from its MR instead (owner 2026-11-11)
+    const plantIds = (await ctx.tx.execute<{ id: string }>(sql`select id from plants where company_id in ${[...new Set(res.rows.map((r) => r.company_id)), '00000000-0000-0000-0000-000000000000']}`)).rows.map((r) => r.id);
+    const forStock = await this.policies.boughtForStock(ctx, [...new Set(res.rows.map((r) => r.item_id))], plantIds);
     const out = [];
     for (const companyId of new Set(res.rows.map((r) => r.company_id))) {
-      const rows = res.rows.filter((r) => r.company_id === companyId);
+      const rows = res.rows.filter((r) => r.company_id === companyId && forStock.has(r.item_id));
+      if (!rows.length) continue;
       const projections = await this.projected.projectedFor(ctx, companyId, rows.map((r) => r.item_id));
       for (const r of rows) {
         const p = projections.get(r.item_id) as ItemProjection;
@@ -255,80 +282,14 @@ export class ReorderService {
     const item = await this.items.get(ctx, idOf(input.itemId, 'The item'));
     const excludeMrId = input.excludeMrId ? idOf(input.excludeMrId, 'The MR') : null;
     const p = (await this.projected.projectedFor(ctx, company.id, [item.id], { excludeMrId })).get(item.id) as ItemProjection;
-    const [rule] = await ctx.tx.select().from(itemReorderRules)
-      .where(and(eq(itemReorderRules.companyId, company.id), eq(itemReorderRules.itemId, item.id), eq(itemReorderRules.status, 'active'))).limit(1);
-    const v = rule ? this.values(rule) : null;
+    const [rule] = await ctx.tx.select().from(materialPlanningPolicies)
+      .where(and(eq(materialPlanningPolicies.companyId, company.id), eq(materialPlanningPolicies.itemId, item.id), LIVE_REORDER_RULE)).limit(1);
+    const policy = rule ? await this.policies.of(ctx, { companyId: company.id, item: { id: item.id, itemType: item.itemType } }) : undefined;
+    const v = rule ? { ...this.values(rule), leadTimeDays: policy?.leadTimeDays ?? DEFAULT_LEAD_TIME_DAYS } : null;
     return {
       itemId: item.id, itemName: item.name, uom: item.stockUom, companyId: company.id, ...p,
-      rule: rule && v ? { id: rule.id, ...v, isLow: isLow(v, p.projected), suggestedQty: suggestedQty(v, p.projected, UNITS[item.stockUom].decimals) } : null,
+      rule: rule && v ? { id: rule.id, ...v, isLow: isLow(v, p.projected), suggestedQty: suggestionOf(v, p.projected, UNITS[item.stockUom].decimals, policy) } : null,
     };
   }
 
-  /**
-   * ONE draft advance-purchase MR for the items ticked on the low-stock list (owner decision 2026-10-26), through the
-   * normal MR create: purpose "reorder level", required by today + the longest lead time of its items, each item at the
-   * quantity the buyer gives (in its stock unit) or the suggestion. Nothing is submitted: the buyer checks it and sends
-   * it for review like any MR. One MR at a time per item (a lock per rule): the second of two at the same moment sees
-   * the first MR as requested and is refused, naming it, as is an item that is no longer at or below its level.
-   */
-  async createMr(ctx: Ctx, actor: Principal | undefined, input: ReorderMrInput) {
-    if (!input.plantId) throw new DomainError('Which plant is the MR for?', 422);
-    const [plant] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, status: plants.status, timeZone: companies.timeZone })
-      .from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.id, idOf(input.plantId, 'The plant'))).limit(1);
-    if (!plant || plant.status !== 1) throw new DomainError('Plant not found', 404);
-    if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Tick at least one item', 422);
-    if (input.lines.length > 500) throw new DomainError('At most 500 items on one MR: tick fewer', 422);
-    // A floor item no level watches comes by its item (jobShortages); the others by their reorder level
-    const fromJobs = input.lines.filter((l) => l?.itemId);
-    const lines = input.lines.filter((l) => !l?.itemId).map((l) => ({ ruleId: String(l?.ruleId || ''), quantity: l?.quantity }));
-    const ids = lines.map((l) => l.ruleId);
-    const twice = ids.find((id, i) => ids.indexOf(id) !== i);
-    // One at a time per rule, in a fixed order (two buyers ticking the same items never wait on each other in a circle)
-    for (const id of [...new Set(ids)].sort()) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`reorder-mr:${ctx.tenantId}:${id}`}, 0))`);
-    const rows = await this.live(ctx, 'all', { ids: ids.filter((id) => UUID.test(id)) });
-    const byId = new Map(rows.map((r) => [r.rule.id, r]));
-    if (twice) throw new DomainError(`${byId.get(twice)?.itemName ?? 'An item'} is ticked twice`, 422);
-    const picked = lines.map((l) => {
-      const r = byId.get(l.ruleId);
-      if (!r) throw new DomainError('A reorder level was removed in the meantime: reload the list', 404);
-      if (r.rule.companyId !== plant.companyId) throw new DomainError(`The reorder level of ${r.itemName} is another company's: the MR is for one company's plant`, 422);
-      return { ...r, given: l.quantity };
-    });
-    // Still at or below the level now, inside this transaction (another MR made in the meantime is requested)
-    const projections = await this.projected.projectedFor(ctx, plant.companyId, picked.map((p) => p.rule.itemId));
-    const notLow = picked.filter((p) => !isLow(this.values(p.rule), (projections.get(p.rule.itemId) as ItemProjection).projected));
-    if (notLow.length) {
-      throw new DomainError(`${notLow.map((p) => {
-        const pr = projections.get(p.rule.itemId) as ItemProjection;
-        const asked = [...new Set(pr.docs.requested.map((d) => d.number))];
-        return `${p.itemName} is no longer at or below its reorder level (projected ${fmt(pr.projected, p.uom)}, level ${fmt(Number(p.rule.reorderLevel), p.uom)}${asked.length ? `; already asked on ${asked.join(', ')}` : ''}).`;
-      }).join(' ')} Reload the list.`, 409);
-    }
-    for (const id of fromJobs.map((l) => String(l.itemId)).sort()) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`reorder-mr:${ctx.tenantId}:${id}`}, 0))`);
-    const short = await this.jobShortages(ctx, 'all', { companyId: plant.companyId });
-    const shortLines = fromJobs.map((l) => {
-      const r = short.find((x) => x.itemId === l.itemId);
-      if (!r) throw new DomainError('An item is no longer short for any job (stock or a purchase covers it now): reload the list', 409);
-      return { itemId: r.itemId, uom: r.uom, itemName: r.itemName, quantity: l.quantity ?? r.suggestedQty };
-    });
-    for (const l of shortLines) if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && roundTo(l.quantity, UNITS[l.uom].decimals) > 0)) throw new DomainError(`${l.itemName}: the quantity must be more than 0 ${l.uom}`, 422);
-    const mrLines = picked.map((p) => {
-      const decimals = UNITS[p.uom].decimals;
-      let quantity = suggestedQty(this.values(p.rule), (projections.get(p.rule.itemId) as ItemProjection).projected, decimals);
-      if (p.given !== undefined && p.given !== null) {
-        if (!(typeof p.given === 'number' && Number.isFinite(p.given) && roundTo(p.given, decimals) > 0)) throw new DomainError(`${p.itemName}: the quantity must be more than 0 ${p.uom}`, 422);
-        if (p.given > MAX_REORDER_QUANTITY) throw new DomainError(`${p.itemName}: the quantity can't be more than ${MAX_REORDER_QUANTITY.toLocaleString('en-IN')} ${p.uom}`, 422);
-        quantity = roundTo(p.given, decimals);
-      }
-      return { itemId: p.rule.itemId, quantity, uom: p.uom };
-    });
-    const lead = Math.max(0, ...picked.map((p) => p.rule.leadTimeDays), ...(shortLines.length ? [DEFAULT_LEAD_TIME_DAYS] : []));
-    return this.mrs.create(ctx, {
-      mrType: 'advance', plantId: plant.id, purposeCategory: 'reorder_level', purpose: picked.length ? 'Reorder: below reorder level' : 'Reorder: short for jobs',
-      requiredBy: addDays(localToday(plant.timeZone), lead),
-      remarks: `Raised from the Buying List: ${picked.length + shortLines.length} item${picked.length + shortLines.length === 1 ? '' : 's'} short for jobs or at or below the reorder level`,
-      lines: [...mrLines, ...shortLines.map((l) => ({ itemId: l.itemId, quantity: roundTo(l.quantity as number, UNITS[l.uom].decimals), uom: l.uom }))],
-      ...(input.departmentId ? { departmentId: input.departmentId } : {}),
-    }, actor);
-  }
 }

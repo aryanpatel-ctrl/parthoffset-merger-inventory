@@ -110,7 +110,7 @@ describe('MRs from a Job Card', () => {
       { itemId: 'cyan', quantity: 1, for: ['Cyan (C)'] }, { itemId: 'magenta', quantity: 1, for: ['Magenta (M)'] },
       { itemId: 'p186', quantity: 1, for: ['Pantone'] }, { itemId: 'p032', quantity: 1, for: ['Pantone'] },
     ]);
-    expect(plan.skipped).toEqual(['Black (K): no ink is set for it (setting production.process_inks)']);
+    expect(plan.skipped).toEqual(['Black (K): no ink is set for it (Settings, Process Inks)']);
     // The same ink set for two colours: one line, both quantities
     expect(inkLinesOf({ c: true, m: true, y: false, k: false, pantoneInkIds: [] }, { c: 'x', m: 'x' }).lines).toEqual([{ itemId: 'x', quantity: 2, for: ['Cyan (C)', 'Magenta (M)'] }]);
   });

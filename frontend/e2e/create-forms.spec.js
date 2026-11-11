@@ -1,5 +1,6 @@
 /**
- * The create forms: an advance-purchase MR typed on the MR form (purpose, department, date, an "Other" item in Kg),
+ * The create forms: an MR for stock typed on the MR form (purpose, department, date, an "Other" item in Kg; owner
+ * 2026-11-11: one MR page, Material Planning gone),
  * and a direct PO typed on the PO form for a Job Card's MR (job card → its MR auto-picked → supplier → price). The
  * documents the forms save are read back: units in the stock spelling, quantities, links, the MR's figures.
  */
@@ -57,19 +58,20 @@ test("MR form: an advance purchase is typed, submitted and approved; the saved l
   expect(plan.items[0]).toMatchObject({ need: 25, toRfq: 25, onOrder: 0 });
 });
 
-test("PO form: a Job Card's MR is ordered directly; the saved PO carries the MR line, unit, price and links", async ({ page, api, apiAs, seed }) => {
-  const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: iso(day(10)), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 40, unit: "Kg" }] });
+test("PO form: an approved MR for stock is ordered directly; the saved PO carries its line, unit, price and links", async ({ page, api, apiAs, seed }) => {
+  // An MR for stock, approved and ordered directly
+  const mr = await api.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the PO form run" }, requestingDepartment: "production", requiredDate: iso(day(10)), items: [{ itemType: "other", itemName: "Kraft paper", quantity: 40, unit: "Kg" }] });
   const mrId = mr.data?._id || mr._id; const mrNumber = mr.data?.requisitionNo || mr.requisitionNo;
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
   // Approved MRs reach the RFQ page once sent from Inventory › Review (nothing to buy: refused, harmless)
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/send-for-rfq`).catch(() => {});
 
-  await page.goto("/admin/inventory/purchase-order/new");
-  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
-  await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
-  await expect(page.getByRole("textbox", { name: /MR Reference/ })).toHaveValue(mrNumber);
+  // "Create PO" on the Vendor RFQ list opens the form with the requisition loaded
+  // A direct MR for stock is an MR as any (owner 2026-11-11: one MR page; the Purchase Requisition went with Material Planning)
+  expect(mrNumber).toMatch(/^MR-/);
+  await page.goto(`/admin/inventory/purchase-order/new?mr=${mrId}`);
+  await expect(page.getByRole("textbox", { name: /MR Reference/ })).toHaveValue(mrNumber, { timeout: 30000 });
   const line = page.getByRole("row", { name: /Kraft paper/ });
   await expect(line.getByRole("spinbutton", { name: "Qty" })).toHaveValue("40");
   // The MR's unit shows as it is (it was blank before the unit list came from the server)

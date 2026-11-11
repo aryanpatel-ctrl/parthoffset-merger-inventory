@@ -20,7 +20,7 @@ test("an advance purchase coming covers a job's line: Review shows To RFQ 0 and 
   expect(number).toBeTruthy();
 
   const card = await seed.seedJobCard();
-  const job = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: card.id, requestingDepartment: "production", requiredDate: day(10), items: [other("Coming glue", 5)] });
+  const job = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: card.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [other("Coming glue", 5)] });
   await api.post(`/inventory/material-requisition/${idOf(job)}/submit`);
 
   const approver = await pageAs(seed.approver.token);

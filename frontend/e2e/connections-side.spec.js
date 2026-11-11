@@ -84,7 +84,7 @@ test("Material Issue and Stock Adjustment: Connections in the side panel, no Con
   const item = "Side panel kraft";
   const stock = await seed.seedStock({ itemName: item, quantity: 60, rate: 10, unit: "Kg", batchNumber: "SK1" });
   const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: item, quantity: 40, unit: "Kg" }] });
+  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: item, quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr); const mrNumber = mr.requisitionNo || mr.data?.requisitionNo;
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
