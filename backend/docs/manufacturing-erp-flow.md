@@ -184,6 +184,15 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** T-1's paper is in WIP under T-1, Stock Balance shows it in WIP, and a return brings it back.
 
 ### F4. Operation Cards (ERPNext: Job Card)
+**Status: built 2026-11-13, not committed.** Migration `0128_operation_card_entries` adds `operation_card_rows` (entries), `operation_card_row_waste` and `operation_card_row_materials`. `operation-card.service.ts`, `domain/step-flow.ts`, compat `/operation-cards`, screens Manufacturing → Operation Cards (list and page) with the entry dialog, all in the ERPNext layout.
+- **What a step converts:** read from its frozen plan (planned out ÷ (planned in − allowance)).
+- **What a step may take:** what its source step gave, scaled by planned in ÷ the source's planned out. The first step takes the paper issued to the job.
+- **Entries:** an entry needs the job in process. Its waste is entered by reason; over the allowance it asks a reason, or is refused when the setting `manufacturing.waste_over_allowance` is `block`. A final entry closes the step, and what it didn't account for needs a reason.
+- **Reversal:** the latest entry only. It is refused once the next step took what this one gave, and floor stock it used goes back.
+- **Back to open:** refused while a step has an entry.
+- **Floor stock (D4):** used at an entry from the plant's Production Floor against the job's MR line, its oldest lots first.
+- **Not built:** operator overlap and timer Start / Pause (F13, with the machine screen), rework (F11), and downtime lines (F9).
+
 - **Card fields:** job, seq, operation kind, machine, level (sheet or piece) and product (D9), unit in and out, qty in, waste allowed, qty out, planned minutes.
   - Counters: good, waste, rework, time.
   - Status: open → work_in_progress ⇄ on_hold → completed, plus cancelled. It is worked out from its rows.

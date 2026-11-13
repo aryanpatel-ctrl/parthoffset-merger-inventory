@@ -18,6 +18,7 @@ import { JC, JOB_CARD_SUBMITTED } from '../production/production-types';
 import { MrService } from '../stock/mr.service';
 import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
+import { OperationCardService } from './operation-card.service';
 
 /** The Operation Card's document type (ERPNext: Job Card) */
 export const OPC = 'OPC';
@@ -49,6 +50,7 @@ export class ProductionJobService {
     private readonly mrs: MrService,
     private readonly steps: ProcessStepsService,
     private readonly policies: PlanningPolicyService,
+    private readonly opcs: OperationCardService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -158,8 +160,9 @@ export class ProductionJobService {
     if (!['not_started', 'in_process'].includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: a job goes back to open only before anything is sent to it`, 409);
     const reason = input.reason?.trim() ?? '';
     await this.cards.assertNothingIssued(ctx, card);
-    await this.docs.transition(ctx, { id, action: 'withdraw', reason });
     const submission = await this.openSubmission(ctx, id);
+    if (submission && await this.opcs.anyEntry(ctx, submission.id)) throw new DomainError(`${card.number} has entries on its Operation Cards: reverse them first`, 409);
+    await this.docs.transition(ctx, { id, action: 'withdraw', reason });
     if (submission) {
       await ctx.tx.update(jobCardSubmissions).set({ withdrawnBy: ctx.userId, withdrawnAt: new Date(), withdrawReason: reason }).where(eq(jobCardSubmissions.id, submission.id));
       for (const o of await ctx.tx.select({ id: operationCards.id }).from(operationCards).where(eq(operationCards.submissionId, submission.id))) {

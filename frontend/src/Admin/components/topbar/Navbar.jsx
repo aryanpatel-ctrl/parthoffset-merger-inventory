@@ -523,7 +523,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
       icon: MdPrecisionManufacturing,
       link: "/admin",
       subComponents: [
-        ...(checkPerms("jobcardgenerate") ? [{ name: "Production Jobs", icon: FiActivity, link: "/manufacturing/jobs" }] : []),
+        ...(checkPerms("jobcardgenerate") ? [{ name: "Production Jobs", icon: FiActivity, link: "/manufacturing/jobs" }, { name: "Operation Cards", icon: FiClipboard, link: "/manufacturing/operation-cards" }] : []),
       ],
     },
 

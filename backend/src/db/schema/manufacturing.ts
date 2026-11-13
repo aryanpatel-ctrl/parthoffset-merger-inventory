@@ -1,11 +1,11 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { suppliers } from './masters';
 import { plants } from './org';
 import { jobCards } from './production';
-import { machines } from './production-masters';
+import { floorPeople, machines, reasons, shifts } from './production-masters';
 import { salesOrderBookings } from './sales';
 
 /** One line of a Submit to Production's check, frozen as it stood */
@@ -89,4 +89,84 @@ export const operationCards = pgTable('operation_cards', {
   foreignKey({ name: 'operation_cards_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'operation_cards_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
   foreignKey({ name: 'operation_cards_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/**
+ * An entry on an Operation Card (manufacturing F4; ERPNext: a Job Card's time log, typed at a desk, D5): what the step
+ * did in one shift: its machine, people and minutes, the good it gave and the waste it made (in the step's unit in).
+ * A final entry closes the step: what it could still take and did not account for is said with a reason. A mistake is
+ * reversed, the latest entry of a card only, never once the next step took what it gave
+ */
+export const operationCardRows = pgTable('operation_card_rows', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  rowNo: integer('row_no').notNull(),
+  entryDate: date('entry_date').notNull(),
+  shiftId: uuid('shift_id'),
+  machineId: uuid('machine_id'),
+  operatorId: uuid('operator_id'),
+  crewIds: uuid('crew_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  makeReadyMinutes: numeric('make_ready_minutes', { precision: 10, scale: 2 }),
+  runningMinutes: numeric('running_minutes', { precision: 10, scale: 2 }),
+  good: numeric('good', { precision: 14, scale: 3 }).notNull().default('0'),
+  waste: numeric('waste', { precision: 14, scale: 3 }).notNull().default('0'),
+  final: boolean('final').notNull().default(false),
+  notAccounted: numeric('not_accounted', { precision: 14, scale: 3 }).notNull().default('0'),
+  notAccountedReasonId: uuid('not_accounted_reason_id'),
+  overWasteReasonId: uuid('over_waste_reason_id'),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  reversedBy: uuid('reversed_by'),
+  reversedAt: timestamp('reversed_at', { withTimezone: true }),
+  reverseReason: text('reverse_reason'),
+}, (t) => [
+  unique('operation_card_rows_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('operation_card_rows_no').on(t.cardId, t.rowNo),
+  index('operation_card_rows_card').on(t.tenantId, t.cardId),
+  index('operation_card_rows_operator').on(t.tenantId, t.operatorId, t.entryDate),
+  check('operation_card_rows_quantities', sql`${t.good} >= 0 and ${t.waste} >= 0 and ${t.notAccounted} >= 0 and ${t.rowNo} > 0`),
+  foreignKey({ name: 'operation_card_rows_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'operation_card_rows_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+  foreignKey({ name: 'operation_card_rows_shift_fk', columns: [t.tenantId, t.shiftId], foreignColumns: [shifts.tenantId, shifts.id] }),
+  foreignKey({ name: 'operation_card_rows_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'operation_card_rows_by_fk', columns: [t.tenantId, t.createdBy], foreignColumns: [users.tenantId, users.id] }),
+]);
+
+/** The waste of an entry by reason: make-ready or running, how much */
+export const operationCardRowWaste = pgTable('operation_card_row_waste', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rowId: uuid('row_id').notNull(),
+  phase: text('phase').notNull(),
+  reasonId: uuid('reason_id').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+}, (t) => [
+  index('operation_card_row_waste_row').on(t.tenantId, t.rowId),
+  check('operation_card_row_waste_phase', sql`${t.phase} in ('make_ready', 'running')`),
+  check('operation_card_row_waste_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'operation_card_row_waste_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+  foreignKey({ name: 'operation_card_row_waste_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+]);
+
+/**
+ * Floor stock an entry used (D4: inks, glue, the items bought for stock): from the plant's Production Floor against the
+ * job's MR line, which counts it issued and frees its hold; reversed with its entry
+ */
+export const operationCardRowMaterials = pgTable('operation_card_row_materials', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  rowId: uuid('row_id').notNull(),
+  mrId: uuid('mr_id').notNull(),
+  mrLineId: uuid('mr_line_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  batch: text('batch').notNull().default(''),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  materialDocId: uuid('material_doc_id').notNull(),
+}, (t) => [
+  index('operation_card_row_materials_row').on(t.tenantId, t.rowId),
+  check('operation_card_row_materials_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'operation_card_row_materials_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+  foreignKey({ name: 'operation_card_row_materials_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
 ]);

@@ -1,0 +1,107 @@
+import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Principal } from '../../../core/authz/authz';
+import { DocumentService } from '../../../core/documents/documents.service';
+import { DbService } from '../../../db/db.service';
+import { floorPeople, machines, mrLines, reasons, shifts } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { OperationCardService } from '../../../modules/manufacturing/operation-card.service';
+import { OPC } from '../../../modules/manufacturing/production-job.service';
+import { platformId } from '../../compat-ids';
+import { CompatController, oldOk } from '../../compat-http';
+import { mongoIds } from '../../compat-shapes';
+import { oldPaging, ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+
+const READ = 'jobcardgenerate_read';
+const ENTER = 'jobcardgenerate_update';
+const NOT_FOUND = 'Operation Card not found';
+type Body = Record<string, unknown> | undefined;
+
+/**
+ * Operation Cards (backend/docs/manufacturing-erp-flow.md F4; ERPNext: the Job Card list and form): each step of a job in
+ * production, its entries typed at a desk. Read with jobcardgenerate_read, entered and reversed with jobcardgenerate_update,
+ * at the card's plant
+ */
+@CompatController('operation-cards')
+export class CompatOperationCardsController {
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService) {}
+
+  private async plantIdsOf(ctx: Parameters<Parameters<typeof readAs>[2]>[0], who: Principal, query: Record<string, unknown>) {
+    return query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
+  }
+
+  /** ?status= open, work_in_progress, completed (none: all), ?machineId=, ?q=, paging */
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const { page, limit } = oldPaging(query, 25);
+      const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
+      const r = await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), status: textOf(query.status), machineId, q: textOf(query.q), page, limit });
+      return { data: r.data, pagination: r.pagination, machines: r.machines };
+    });
+    return oldOk('Operation Cards', mongoIds(out));
+  }
+
+  @Get('counts')
+  @RequirePermission(READ)
+  async counts(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const machineId = textOf(query.machineId) ? await platformId(ctx.tx, machines, query.machineId, 'Machine not found') : null;
+      return (await this.cards.list(ctx, { plantIds: await this.plantIdsOf(ctx, who, query), machineId, q: textOf(query.q), limit: 1 })).counts;
+    });
+    return oldOk('Operation Card counts', out);
+  }
+
+  @Get(':id')
+  @RequirePermission(READ)
+  async card(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Operation Card', mongoIds(await readAs(this.db, who, async (ctx) => this.cards.get(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND)))));
+  }
+
+  /** What the entry form offers: shifts, machines, people, waste reasons, the job's floor stock */
+  @Get(':id/entry-form')
+  @RequirePermission(READ)
+  async entryForm(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Entry form', mongoIds(await readAs(this.db, who, async (ctx) => this.cards.entryForm(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND)))));
+  }
+
+  /** An entry: { entryDate, shiftId, machineId, operatorId, crewIds, makeReadyMinutes, runningMinutes, good, waste: [{ phase, reasonId, quantity }], final, notAccountedReasonId, overWasteReasonId, materials: [{ mrLineId, quantity }], note } */
+  @Post(':id/entries')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async addEntry(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const b = body ?? {};
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      const ref = async <T extends Parameters<typeof platformId>[1]>(table: T, v: unknown, what: string) => (textOf(v) ? platformId(ctx.tx, table, v, `${what} not found`) : null);
+      const waste = Array.isArray(b.waste) ? b.waste as Record<string, unknown>[] : [];
+      const materials = Array.isArray(b.materials) ? b.materials as Record<string, unknown>[] : [];
+      return this.cards.addEntry(ctx, uuid, {
+        entryDate: textOf(b.entryDate) || null,
+        shiftId: await ref(shifts, b.shiftId, 'Shift'),
+        machineId: await ref(machines, b.machineId, 'Machine'),
+        operatorId: await ref(floorPeople, b.operatorId, 'Operator'),
+        crewIds: Array.isArray(b.crewIds) ? await Promise.all((b.crewIds as unknown[]).map((c) => platformId(ctx.tx, floorPeople, c, 'Crew member not found'))) : [],
+        makeReadyMinutes: b.makeReadyMinutes === undefined || b.makeReadyMinutes === '' ? null : Number(b.makeReadyMinutes),
+        runningMinutes: b.runningMinutes === undefined || b.runningMinutes === '' ? null : Number(b.runningMinutes),
+        good: Number(b.good ?? 0),
+        waste: await Promise.all(waste.map(async (w) => ({ phase: textOf(w.phase), reasonId: (await ref(reasons, w.reasonId, 'Waste reason')) ?? undefined, quantity: Number(w.quantity) }))),
+        final: b.final === true,
+        notAccountedReasonId: await ref(reasons, b.notAccountedReasonId, 'Reason'),
+        overWasteReasonId: await ref(reasons, b.overWasteReasonId, 'Reason'),
+        materials: await Promise.all(materials.map(async (m) => ({ mrLineId: (await ref(mrLines, m.mrLineId, 'MR line')) ?? undefined, quantity: Number(m.quantity) }))),
+        note: textOf(b.note) || null,
+      });
+    });
+    return oldOk(`${done.number}: entry saved`, mongoIds(done));
+  }
+
+  /** The latest entry reversed: { reason } */
+  @Post(':id/reverse')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async reverse(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.cards.reverseLast(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND), textOf(body?.reason)));
+    return oldOk(`${done.number}: its latest entry is reversed`, mongoIds(done));
+  }
+}

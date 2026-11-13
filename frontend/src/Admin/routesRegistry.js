@@ -264,6 +264,8 @@ export const ROUTES = [
   // ---------------- Manufacturing: rebuilt on the ERPNext flow (backend/docs/manufacturing-erp-flow.md) ----------------
   { path: "/manufacturing/jobs", component: P.ProductionJobs, permission: "jobcardgenerate_read", title: "Production Jobs", module: MANUFACTURING },
   { path: "/manufacturing/jobs/:id", component: P.ProductionJobDoc, permission: "jobcardgenerate_read", title: "Production Job", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
+  { path: "/manufacturing/operation-cards", component: P.OperationCards, permission: "jobcardgenerate_read", title: "Operation Cards", module: MANUFACTURING },
+  { path: "/manufacturing/operation-cards/:id", component: P.OperationCardDoc, permission: "jobcardgenerate_read", title: "Operation Card", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
   // The stock list lives in the Inventory menu ("Stock"); the path stays for old links and bookmarks
   { path: "/manufacturing/tracking", component: P.InventoryTracking, permission: "inventoryStock_read", title: "Stock Balance", module: STOCK },
 ];
