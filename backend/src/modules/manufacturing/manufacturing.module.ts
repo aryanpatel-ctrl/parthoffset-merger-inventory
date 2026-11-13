@@ -6,8 +6,7 @@ import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
 import { JobFloorService } from './job-floor.service';
 import { JobReleaseService } from './job-release.service';
-import { JobScheduleService } from './job-schedule.service';
-import { JobFloorController, JobReleaseController, JobScheduleController } from './manufacturing.controller';
+import { JobFloorController, JobReleaseController } from './manufacturing.controller';
 
 /**
  * Manufacturing (SAP PP shop floor control): what happens to a Job Card once it goes to the floor. Above production and
@@ -15,9 +14,9 @@ import { JobFloorController, JobReleaseController, JobScheduleController } from 
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  controllers: [JobReleaseController, JobScheduleController, JobFloorController],
-  providers: [JobReleaseService, JobScheduleService, JobFloorService],
-  exports: [JobReleaseService, JobScheduleService, JobFloorService],
+  controllers: [JobReleaseController, JobFloorController],
+  providers: [JobReleaseService, JobFloorService],
+  exports: [JobReleaseService, JobFloorService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly hooks: JobCardHooks, private readonly release: JobReleaseService) {}

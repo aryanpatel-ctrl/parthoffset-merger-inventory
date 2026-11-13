@@ -1,17 +1,16 @@
 /**
- * One job in Manufacturing, on the standard document page: where it stands, the Release and its check, its steps and their
- * schedule, and who changed what. Later phases add their tabs here (material, production, QC, close), never to the Job
- * Card. Who may only read sees the same page without its actions. The server judges every action.
+ * One job in Manufacturing, on the standard document page: where it stands, the Release and its check, the steps Release
+ * made (read only), and who changed what. Later phases add their tabs here (material, production, QC, close), never to the
+ * Job Card. Who may only read sees the same page without its actions. The server judges every action.
  */
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
-import { Box, Button, Flex, HStack, Input, Link, Select, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Box, Flex, HStack, Link, Select, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { FiCheck } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { DocPage, FieldGrid, FieldSection, StatusIndicator } from "../../../shared/doc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { getTodayForInput } from "../../../utils/dateHelpers";
 import ReasonDialog from "../../inventory/components/ReasonDialog";
 import JobMaterials from "../components/JobMaterials";
 import JobPlanHistory from "../components/JobPlanHistory";
@@ -23,9 +22,8 @@ import ProductJobCards from "../../process_approval/pages/ProductJobCards";
 import JobCalculation from "../../process_approval/pages/JobCalculation";
 
 const AFTER_RELEASE = ["released", "in_production", "produced", "complete"];
-const PLANNED = ["released", "in_production"];
+const ON_FLOOR = ["released", "in_production"];
 const PATH = [["open", "Open"], ["released", "Released"], ["in_production", "In production"], ["produced", "Produced"], ["complete", "Complete"]];
-const NO_OPTIONS = { machines: [], shifts: [] };
 const DOC_TYPES = {
   OR: ["Order", (id) => `/admin/order-received/view/${id}`], SOB: ["Sales Order Booking", (id) => `/admin/sales-order-booking/view/${id}`], AW: ["ArtWork", (id) => `/admin/art-work/view/${id}`],
   JS: ["Job Sheet", (id) => `/admin/job-sheet-preparation/view/${id}`], JC: ["Job Card", (id) => `/admin/job-card-generate/view/${id}`], MR: ["Material Requisition", (id) => `/admin/inventory/material-requisition/${id}`],
@@ -76,17 +74,11 @@ export default function JobFloorDoc() {
   const [job, setJob] = useState(null);
   const [check, setCheck] = useState(null);
   const [steps, setSteps] = useState([]);
-  const [options, setOptions] = useState(NO_OPTIONS);
-  const [warnings, setWarnings] = useState([]);
-  const [history, setHistory] = useState([]);
-  // The plan's version as this screen holds it: a change from an older copy is refused
-  const [version, setVersion] = useState(null);
   const [failed, setFailed] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  // A dialog asking why: { kind: "release" | "unrelease" } or a step's machine { kind: "machine", op, machineId }
+  // A dialog asking why: { kind: "release" | "unrelease" | "hold" }
   const [asking, setAsking] = useState(null);
-  const [planFrom, setPlanFrom] = useState(() => getTodayForInput());
 
   const load = useCallback(async () => {
     try {
@@ -97,11 +89,6 @@ export default function JobFloorDoc() {
       setFailed(null);
       if (AFTER_RELEASE.includes(found?.status)) setSteps((await apiClient.get(`/job-card-generate/${id}/operations`))?.data ?? []);
       else setSteps([]);
-      const plan = (await apiClient.get(`/job-card-generate/${id}/plan-options`))?.data;
-      setOptions(plan ?? NO_OPTIONS);
-      setWarnings(PLANNED.includes(found?.status) ? plan?.warnings ?? [] : []);
-      setHistory(plan?.history ?? []);
-      setVersion(plan?.__v ?? null);
     } catch (err) {
       setFailed(err?.message || "This job could not be read");
     }
@@ -115,23 +102,6 @@ export default function JobFloorDoc() {
     return () => window.removeEventListener("focus", again);
   }, [load]);
 
-  const applied = (res) => {
-    setSteps(res?.data?.steps ?? []);
-    setWarnings(res?.data?.warnings ?? []);
-    setHistory(res?.data?.history ?? []);
-    setVersion(res?.data?.__v ?? null);
-  };
-  const planned = async (work) => {
-    setBusy(true);
-    setError(null);
-    try {
-      applied(await work());
-    } catch (err) {
-      setError(err?.message || "That could not be done");
-    } finally {
-      setBusy(false);
-    }
-  };
   const choosePress = async (machineId) => {
     setBusy(true);
     setError(null);
@@ -144,7 +114,6 @@ export default function JobFloorDoc() {
       setBusy(false);
     }
   };
-  const planDays = () => planned(() => apiClient.post(`/job-card-generate/${id}/operations/plan-forward`, { from: planFrom, __v: version }));
   const putOnHold = async (reason) => {
     await apiClient.post(`/job-card-generate/${id}/hold`, { reason });
     setAsking(null);
@@ -158,13 +127,6 @@ export default function JobFloorDoc() {
     } catch (err) {
       setError(err?.message || "That could not be done");
     }
-  };
-  const stepUrl = (op) => `/job-card-generate/${id}/operations/${op._id}`;
-  const change = (op, body) => planned(() => apiClient.patch(stepUrl(op), { ...body, __v: version }));
-  const moveStep = (index, by) => {
-    const ids = steps.map((s) => s._id);
-    [ids[index], ids[index + by]] = [ids[index + by], ids[index]];
-    return planned(() => apiClient.post(`/job-card-generate/${id}/operations/order`, { order: ids, __v: version }));
   };
   const act = async (action, reason) => {
     await apiClient.post(`/job-card-generate/${id}/${action}`, { reason });
@@ -181,11 +143,6 @@ export default function JobFloorDoc() {
       await load();
     }
   };
-  const moveMachine = async (reason) => {
-    applied(await apiClient.patch(stepUrl(asking.op), { machineId: asking.machineId, reason, __v: version }));
-    setError(null);
-    setAsking(null);
-  };
 
   if (failed) {
     return (
@@ -200,25 +157,21 @@ export default function JobFloorDoc() {
   const status = job.status;
   const released = AFTER_RELEASE.includes(status);
   const canChange = hasPermission("jobcardgenerate_update");
-  const planning = PLANNED.includes(status) && canChange;
+  const onFloor = ON_FLOOR.includes(status) && canChange;
   const blocks = check?.blocks ?? [];
   const checkWarnings = check?.warnings ?? [];
   const canRelease = status === "open" && canChange && !blocks.length;
   const toAccept = checkWarnings;
   const stage = stageOf(status, status === "open" && check ? { ready: !blocks.length } : null, job.hold);
-  const withoutDay = steps.filter((s) => s.status === "planned" && !s.plannedDay).length;
-  const presses = options.machines.filter((m) => m._id === job.pressId || (m.status === 1 && !m.outside && m.operationKinds.includes("printing")));
+  const presses = job.presses ?? [];
   const customers = [...new Set(job.rows.map((r) => r.client))];
   const products = [...new Set(job.rows.map((r) => r.product))];
-  const withDay = steps.filter((s) => s.plannedDay).length;
 
   const notice = (() => {
     if (error) return { color: "red", text: error };
     if (job.hold) return { color: "yellow", text: `On hold: ${job.hold.reason} (${job.hold.by || "System"}, ${formatDate(job.hold.heldAt)}). No material goes to it until it is resumed.` };
     if (status === "open" && blocks.length) return { color: "orange", text: `Waiting for: ${blocks[0]}${blocks.length > 1 ? ` (and ${blocks.length - 1} more)` : ""}` };
     if (canRelease) return { color: "blue", text: checkWarnings.length ? `Ready to release, with ${checkWarnings.length} warning${checkWarnings.length > 1 ? "s" : ""} to accept.` : "Everything is in place: release it to the floor." };
-    if (warnings.length) return { color: "orange", text: `${warnings[0]}${warnings.length > 1 ? ` (and ${warnings.length - 1} more)` : ""}` };
-    if (status === "released" && withDay < steps.length) return { color: "blue", text: `${withDay} of ${steps.length} steps have a day: plan the rest.` };
     return null;
   })();
 
@@ -256,9 +209,9 @@ export default function JobFloorDoc() {
     { key: "calculation", label: "Calculation", content: <Box px={{ base: 2, md: 4 }} py={3}><JobCalculation cardId={id} /></Box> },
     { key: "release", label: "Release", content: <JobReadyCheck check={check} release={job.release} released={released} /> },
     {
-      key: "steps", label: "Steps & Schedule", content: (
+      key: "steps", label: "Steps", content: (
         <FieldSection>
-          {!released && <Text fontSize="xs" color="fg.subtle" mb={2}>The steps it would run. Machine, day and order open once it is released.</Text>}
+          {!released && <Text fontSize="xs" color="fg.subtle" mb={2}>The steps it would run. Release makes them.</Text>}
           {status === "open" && canChange && (
             <HStack mb={2} spacing={2} data-testid="job-press">
               <Text fontSize="xs" color="fg.subtle">Press</Text>
@@ -267,26 +220,13 @@ export default function JobFloorDoc() {
               </Select>
             </HStack>
           )}
-          {planning && withoutDay > 0 && (
-            <HStack mb={2} spacing={2} data-testid="plan-forward">
-              <Text fontSize="xs" color="fg.subtle">{withoutDay} step{withoutDay > 1 ? "s" : ""} with no day: plan from</Text>
-              <Input size="xs" type="date" w="130px" aria-label="Plan from" min={getTodayForInput()} value={planFrom} onChange={(e) => setPlanFrom(e.target.value)} />
-              <Button size="xs" variant="outline" isLoading={busy} onClick={planDays}>Plan the days</Button>
-            </HStack>
-          )}
-          <JobStepsTable
-            rows={released ? steps : check?.operations ?? []} released={released} planning={planning} options={options} busy={busy}
-            moving={asking?.kind === "machine" ? asking : null} onChange={change} onMoveStep={moveStep}
-            onMachine={(op, machineId) => (machineId === op.machineId ? setAsking(null) : setAsking({ kind: "machine", op, machineId }))}
-          />
-          {warnings.map((w) => <Text key={w} fontSize="xs" color="indicator.orange.fg" mt={1} data-testid="plan-warning">{w}</Text>)}
+          <JobStepsTable rows={released ? steps : check?.operations ?? []} />
         </FieldSection>
       ),
     },
-    { key: "history", label: "History", content: <JobPlanHistory history={history} /> },
+    { key: "history", label: "History", content: <JobPlanHistory history={job.history ?? []} /> },
   ];
 
-  const machineName = asking?.kind === "machine" ? options.machines.find((m) => m._id === asking.machineId)?.name : "";
   return (
     <>
       <DocPage
@@ -294,9 +234,8 @@ export default function JobFloorDoc() {
         subtitle={[customers.join(", "), products.length > 1 ? `${products.length} products` : products[0]].filter(Boolean).join(" · ")}
         indicator={<span data-testid="job-floor-stage"><StatusIndicator size="md" indicator={stage} /></span>}
         primaryAction={canRelease ? { label: "Release to the floor", onClick: () => (toAccept.length ? setAsking({ kind: "release" }) : releaseNow()) } : undefined}
-        secondaryAction={{ label: "Job schedule", onClick: () => navigate("/admin/manufacturing/job-schedule") }}
         extraActions={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/${canChange ? "update" : "view"}/${id}`) }]}
-        actionsMenu={planning || (status === "open" && canChange) ? [
+        actionsMenu={onFloor || (status === "open" && canChange) ? [
           job.hold ? { label: "Resume", onClick: resume } : { label: "Put on hold", onClick: () => setAsking({ kind: "hold" }) },
           { label: "Unrelease", danger: true, hidden: status !== "released", onClick: () => setAsking({ kind: "unrelease" }) },
         ] : []}
@@ -323,13 +262,8 @@ export default function JobFloorDoc() {
       />
       <ReasonDialog
         isOpen={asking?.kind === "unrelease"} title={`Unrelease ${job.number}?`} confirmLabel="Unrelease" closeLabel="Keep it released"
-        placeholder="Why is it coming back from the floor?" prompt="Its planned days and step changes go with it. The history stays."
+        placeholder="Why is it coming back from the floor?" prompt="Its steps go with it. The history stays."
         onConfirm={(reason) => act("unrelease", reason)} onClose={() => setAsking(null)}
-      />
-      <ReasonDialog
-        isOpen={asking?.kind === "machine"} title={`Move ${asking?.op?.label ?? "this step"} to ${machineName}?`} confirmLabel="Move it" closeLabel="Keep it where it is" colorScheme="blue"
-        placeholder="Why does the machine change?" prompt="Its time follows the new machine. Its quantities stay."
-        onConfirm={moveMachine} onClose={() => setAsking(null)}
       />
     </>
   );

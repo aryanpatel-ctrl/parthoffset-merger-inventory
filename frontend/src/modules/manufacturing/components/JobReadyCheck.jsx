@@ -27,16 +27,26 @@ const Checks = ({ items }) => (
 );
 
 /**
- * The Release tab: what stands in the way now, for an open job; once released, what was true at that moment, kept as it
- * was and labelled so (a document keeps its decision-time figures), with the reason given for any warning.
+ * The Release tab: what stands in the way now, for an open job; once released, how it stands now and, below, what was true
+ * at that moment, kept as it was and labelled so (a document keeps its decision-time figures), with the reason given for
+ * any warning.
  */
 export default function JobReadyCheck({ check, release, released }) {
   if (released && release) {
+    // Now first (owner 2026-11-11: a Die Drawing done after the release still read as open), then the release's own
+    // record, kept as it was for the audit
     return (
-      <FieldSection label={`As it stood at release, ${formatDateTime(release.releasedAt)}`}>
-        <Checks items={release.checks ?? []} />
-        {release.warningReason && <Text mt={2} fontSize="xs" color="fg.subtle">Released with these warnings because: {release.warningReason}</Text>}
-      </FieldSection>
+      <>
+        {!!check?.items?.length && (
+          <FieldSection label="Now">
+            <Checks items={check.items} />
+          </FieldSection>
+        )}
+        <FieldSection label={`As it stood at release, ${formatDateTime(release.releasedAt)}`}>
+          <Checks items={release.checks ?? []} />
+          {release.warningReason && <Text mt={2} fontSize="xs" color="fg.subtle">Released with these warnings because: {release.warningReason}</Text>}
+        </FieldSection>
+      </>
     );
   }
   return (

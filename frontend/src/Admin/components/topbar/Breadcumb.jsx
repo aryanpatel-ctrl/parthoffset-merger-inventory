@@ -173,7 +173,7 @@ export default function Breadcumb() {
     }
 
     if (crumbs[0] === "manufacturing" && crumb === "manufacturing") {
-      return "manufacturing/job-work-outward";
+      return "manufacturing/jobs";
     }
 
     let link = ``;

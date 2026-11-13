@@ -20,6 +20,7 @@ import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.servic
 import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK } from '../../../modules/sales/orders.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
+import { FLOOR_USE_AT_ENTRY } from '../../../modules/stock/material-issue.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
 import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
@@ -83,6 +84,8 @@ export const SHOWN: Record<string, Shown> = {
   [GST_INPUT_CREDIT]: { group: STOCK },
   [OPEN_MONTHS_BACK]: { group: STOCK },
   [PURPOSE_REQUIRED]: { group: STOCK },
+  // Floor stock (inks, glue) is used at the Production Entry, not issued to a job (owner 2026-11-11)
+  [FLOOR_USE_AT_ENTRY]: { group: STOCK },
   [AGING_RETEST_DAYS]: { group: STOCK },
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },

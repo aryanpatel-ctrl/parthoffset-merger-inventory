@@ -11,7 +11,10 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { readyCheckOf } from '../src/modules/manufacturing/domain/ready-check';
+import { FLOOR_USE_AT_ENTRY, MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { MrService } from '../src/modules/stock/mr.service';
+import { SettingsService } from '../src/core/settings/settings.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { PlanningPolicyService } from '../src/modules/stock/planning-policy.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { mergedForSupplier } from '../src/integration/pdf/document-pdf.service';
@@ -47,6 +50,7 @@ const jobMr = async (itemId: string, quantity: number, uom: string) => s.inT(asy
   await app.get(DocumentService).transition(ctx, { id, action: 'approve' });
   return mrs().get(ctx, id);
 });
+const refusalOf = (p: Promise<unknown>) => p.then(() => null, (e: Error) => e.message);
 const figuresOf = async (mrId: string) => (await s.inT((ctx) => mrs().figures(ctx, mrId)))[0].figures;
 const policy = (itemId: string, buyingType: string) => s.inT(async (ctx) => app.get(PlanningPolicyService).save(ctx, undefined, { companyId: s.t.companyId, itemId, buyingType, effectiveFrom: inDays(0) } as never));
 const floor = (itemId: string) => owner.query(`update items set stock_section = 'floor' where id = $1`, [itemId]);
@@ -99,5 +103,36 @@ describe('where it is bought is said', () => {
     const of = (n: string) => rows.find((r) => (r.materialRequisition as { requisitionNo: string }).requisitionNo === n) as { alsoOn: unknown[] };
     expect(of('JMD-1').alsoOn).toEqual([{ itemName: 'FBB - 350 GSM', mrs: ['JMD-2'], total: 3300, unit: 'Sheets', count: 2 }]);
     expect(of('JMD-3').alsoOn).toEqual([]);
+  });
+});
+
+describe('floor stock is used at the Production Entry, not issued (owner 2026-11-11)', () => {
+  const issues = () => app.get(MaterialIssueService);
+  const stock = (itemId: string, quantity: number) => s.inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId, storageLocationId: s.t.store, quantity, rate: 1 }] }));
+  const on = () => s.inT((ctx) => app.get(SettingsService).set(ctx, FLOOR_USE_AT_ENTRY, true));
+  const issue = (mrId: string, mrLineId: string, quantity: number) => s.inT(async (ctx) => issues().create(ctx, { mrId, issuedTo: s.t.users.ravi.id, lines: [{ mrLineId, quantity }] } as never));
+
+  test('switched on, an ink on a job\'s MR is marked used at entry and refused on a slip; the job\'s paper is issued', async () => {
+    await on();
+    await floor(s.t.ink);
+    await stock(s.t.ink, 5);
+    await stock(s.t.paper, 100);
+    const ink = await jobMr(s.t.ink, 2, 'Kg');
+    const paper = await jobMr(s.t.paper, 100, 'Sheets');
+    const places = await s.inT((ctx) => issues().placesFor(ctx, ink.id));
+    expect(places.map((p) => p.atEntry)).toEqual([true]);
+    expect(await refusalOf(issue(ink.id, ink.lines[0].id, 2))).toBe('"Process Cyan" is floor stock: what the job uses is recorded at its Production Entry, not issued');
+    // Still held for the job: Release checks it
+    expect((await figuresOf(ink.id)).reserved).toBe(2);
+    expect((await s.inT((ctx) => issues().placesFor(ctx, paper.id))).map((p) => p.atEntry)).toEqual([false]);
+    expect((await issue(paper.id, paper.lines[0].id, 100)).status).toBe('draft');
+  });
+
+  test('switched off (the default of these tests), floor stock is issued as before', async () => {
+    await floor(s.t.ink);
+    await stock(s.t.ink, 5);
+    const ink = await jobMr(s.t.ink, 2, 'Kg');
+    expect((await s.inT((ctx) => issues().placesFor(ctx, ink.id))).map((p) => p.atEntry)).toEqual([false]);
+    expect((await issue(ink.id, ink.lines[0].id, 2)).status).toBe('draft');
   });
 });

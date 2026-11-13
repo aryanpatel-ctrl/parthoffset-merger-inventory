@@ -26,11 +26,11 @@ It is the progress tracker for phases S2 to S4: change a row's status in the sam
 | not needed (S5c) | 6 (the RFQ's own select / undo / generate PO and its drop-award / reaward / fallback options: the Quotation Review decides, owner rule 2026-10-25) |
 | not on platform (S2) | 13 (supplier terms and the SOB order-increase panel, answered as true empties or a clear 400; see each row) |
 | mapped (S3) | 132 (6 of them answer a refusal in words) |
-| not needed (Job Work: the owner has not decided it) | 14 |
+| not needed (Job Work: the owner has not decided it) | 4 (the Job Work Outward / Inward screens were removed 2026-11-11; only the Cancelled Records lists remain) |
 | mapped (S4) | 45 (src/compat/admin; tests: test/compat-admin.test.ts, browser: e2e-compat/admin-screens.spec.mjs) |
 | not yet (S4) | 1 (`POST /auth/check-password`: left as it is) |
-| **called by the screens** | **458** |
-| not needed (never called) | 202 |
+| **called by the screens** | **448** |
+| not needed (never called) | 192 |
 
 ## How a compat route is built
 
@@ -908,16 +908,6 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | not needed (Job Work) | PUT | `/inventory/job-work-inward/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path |
 | not needed (Job Work) | GET | `/inventory/job-work-outward` | `modules/reports/pages/CancelledRecords.jsx:379` | CancelledRecords only `?join=updatedBy`; SUSPECT: job work lives at /manufacturing/job-work |
 | not needed (Job Work) | PUT | `/inventory/job-work-outward/:id` | `modules/reports/pages/CancelledRecords.jsx:1444` | CancelledRecords revoke; SUSPECT path |
-| not needed (Job Work) | GET | `/manufacturing/job-work` | `modules/manufacturing/pages/JobWorkOutward.jsx:108`, `modules/manufacturing/pages/JobWorkInward.jsx:122` | lists ?challanType=outward \| inward (+ list params); jobWorkChallanService.getAll unused |
-| not needed (Job Work) | GET | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:223`, `modules/manufacturing/pages/JobWorkChallanForm.jsx:266` | svc jobWorkChallanService.getById |
-| not needed (Job Work) | PUT | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:458`, `modules/manufacturing/pages/JobWorkChallanForm.jsx:494` | svc jobWorkChallanService.update |
-| not needed (Job Work) | DELETE | `/manufacturing/job-work/:id` | `modules/manufacturing/pages/JobWorkOutward.jsx:111`, `modules/manufacturing/pages/JobWorkInward.jsx:125` | list Delete ?reason= (TableComponent.jsx:1150); jobWorkChallanService.delete unused |
-| not needed (Job Work) | POST | `/manufacturing/job-work/:id/receive` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:504` | svc jobWorkChallanService.receive |
-| not needed (Job Work) | POST | `/manufacturing/job-work/:id/send` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:500` | svc jobWorkChallanService.send |
-| not needed (Job Work) | GET | `/manufacturing/job-work/available-items/:jobCardId` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:316` | svc jobWorkChallanService.getAvailableItems |
-| not needed (Job Work) | POST | `/manufacturing/job-work/inward` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:453` | svc jobWorkChallanService.createInward |
-| not needed (Job Work) | GET | `/manufacturing/job-work/job-cards-with-items` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:126` | svc jobWorkChallanService.getJobCardsWithItems |
-| not needed (Job Work) | POST | `/manufacturing/job-work/outward` | `modules/manufacturing/pages/JobWorkChallanForm.jsx:452` | svc jobWorkChallanService.createOutward |
 
 ## Dispatch / shipping label
 
@@ -1174,16 +1164,6 @@ Paths in `frontend/src` that no screen reaches (service methods without a caller
 | ANY | `/login` | dead constant: ENDPOINTS.AUTH.LOGIN defined in api/endpoints.js but never referenced by any service or screen |
 | ANY | `/logout` | dead constant: ENDPOINTS.AUTH.LOGOUT defined in api/endpoints.js but never referenced by any service or screen |
 | DELETE | `/machine/:id` | service method machineService.delete has no caller |
-| POST | `/manufacturing/job-work/:id/acknowledge` | service method jobWorkChallanService.acknowledge has no caller |
-| POST | `/manufacturing/job-work/:id/cancel` | service method jobWorkChallanService.cancel has no caller |
-| POST | `/manufacturing/job-work/:id/close` | service method jobWorkChallanService.close has no caller |
-| POST | `/manufacturing/job-work/:id/update-status` | service method jobWorkChallanService.updateStatus has no caller |
-| POST | `/manufacturing/job-work/:id/validate` | service method jobWorkChallanService.validateItems has no caller |
-| GET | `/manufacturing/job-work/by-job-card/:jobCardId` | service method jobWorkChallanService.getByJobCard has no caller |
-| GET | `/manufacturing/job-work/by-vendor/:vendorId` | service method jobWorkChallanService.getByVendor has no caller |
-| GET | `/manufacturing/job-work/material-issues/:jobCardId` | service method jobWorkChallanService.getMaterialIssues has no caller |
-| GET | `/manufacturing/job-work/pending-outward` | service method jobWorkChallanService.getPendingOutward has no caller |
-| GET | `/manufacturing/job-work/ready-for-inward` | service method jobWorkChallanService.getReadyForInward has no caller |
 | GET | `/methods_of_contact` | Admin/components/ImportCSV.jsx (legacy CRM template; only re-exported from components/forms/index.js:35, never rendered) |
 | DELETE | `/offset-die/:id` | service method offsetDieService.delete has no caller |
 | GET | `/order-mode/:id` | service method orderModeService.getById has no caller |

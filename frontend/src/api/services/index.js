@@ -100,5 +100,3 @@ export {
   inventorySettingsService,
 } from './inventoryModule.service';
 
-// Re-export individual services from manufacturingModule.service.js
-export { jobWorkChallanService } from './manufacturingModule.service';

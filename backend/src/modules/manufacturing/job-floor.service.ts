@@ -12,7 +12,6 @@ import { JobCardService } from '../production/job-card.service';
 import { JobDemandService } from '../production/job-demand.service';
 import { JOB_CARD_RUNNING } from '../production/production-types';
 import { JobReleaseService } from './job-release.service';
-import { inBatches, JobScheduleService, ReadOpen } from './job-schedule.service';
 
 /** The stages of a job, in the order it goes through them */
 const ACTIVE: string[] = [...JOB_CARD_RUNNING];
@@ -21,6 +20,31 @@ const unique = (list: string[]) => [...new Set(list)];
 const ACTIVE_LIMIT = 2000;
 /** The most jobs one collective release takes */
 const RELEASE_AT_ONCE = 50;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A short read transaction, as the caller opens it */
+export type ReadOpen = <T>(work: (ctx: Ctx) => Promise<T>) => Promise<T>;
+const BATCH = 20;
+const SIDE_BY_SIDE = 4;
+
+/** Much reading job by job: in short transactions side by side, so a busy plant's check holds no connection for long */
+export const inBatches = async <T, R>(list: T[], open: ReadOpen, work: (ctx: Ctx, item: T) => Promise<R>): Promise<R[]> => {
+  const batches: T[][] = [];
+  for (let i = 0; i < list.length; i += BATCH) batches.push(list.slice(i, i + BATCH));
+  const out: R[][] = new Array(batches.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(SIDE_BY_SIDE, batches.length) }, async () => {
+    while (next < batches.length) {
+      const at = next;
+      next += 1;
+      out[at] = await open(async (ctx) => {
+        const done: R[] = [];
+        for (const item of batches[at]) done.push(await work(ctx, item));
+        return done;
+      });
+    }
+  }));
+  return out.flat();
+};
 
 /**
  * The Jobs on Floor view (SAP: order information system; Dynamics 365: the production floor workspace): every job at a
@@ -34,8 +58,14 @@ export class JobFloorService {
     private readonly demand: JobDemandService,
     private readonly cards: JobCardService,
     private readonly release: JobReleaseService,
-    private readonly schedule: JobScheduleService,
   ) {}
+
+  /** The plant, to check who may see it */
+  async plantOf(ctx: Ctx, plantId: unknown) {
+    const [plant] = typeof plantId === 'string' && UUID.test(plantId) ? await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants).where(eq(plants.id, plantId)).limit(1) : [];
+    if (!plant) throw new DomainError('Plant not found', 404);
+    return plant;
+  }
 
   private onFlow(plantId: string) {
     return eq(jobCards.plantId, plantId);
@@ -95,8 +125,8 @@ export class JobFloorService {
   }
 
   /**
-   * What each open job waits for, and the released jobs that need a planner's eye, as of now (SAP: an order's missing-parts
-   * status, from its last check). The screens say when it was checked; a job's own page and a release itself check again
+   * What each open job waits for, as of now (SAP: an order's missing-parts status, from its last check). The screens say
+   * when it was checked; a job's own page and a release itself check again
    */
   async signals(plantId: string, open: ReadOpen) {
     const jobs = await open((ctx) => ctx.tx.select({ id: jobCards.id }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(and(this.onFlow(plantId), eq(documents.status, 'open'))));
@@ -110,7 +140,7 @@ export class JobFloorService {
         return { cardId: id, ready: false, waitingFor: [{ label: 'Could not be checked', detail: e.message }], warnings: 0 };
       }
     });
-    return { readiness, attention: await this.schedule.attention(plantId, open) };
+    return { readiness };
   }
 
   /**
@@ -139,7 +169,14 @@ export class JobFloorService {
     return out;
   }
 
-  /** One job as Manufacturing shows it: its figures, what it makes, the documents it came from, its release */
+  /** The presses a job at this plant may print on (an open job made without one chooses it on its page); its own stays listed */
+  private async pressesOf(ctx: Ctx, plantId: string, own: string | null) {
+    const rows = await ctx.tx.select({ id: machines.id, name: machines.name, status: machines.status, outside: machines.outside, operationKinds: machines.operationKinds }).from(machines)
+      .where(eq(machines.plantId, plantId)).orderBy(asc(machines.name));
+    return rows.filter((m) => m.id === own || (m.status === 1 && !m.outside && m.operationKinds.includes('printing'))).map((m) => ({ id: m.id, name: m.name }));
+  }
+
+  /** One job as Manufacturing shows it: its figures, what it makes, the documents it came from, its release, its history */
   async job(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
     const [paper] = await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, card.paperItemId)).limit(1);
@@ -162,6 +199,8 @@ export class JobFloorService {
       rows: card.rows.map((r) => ({ sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, client: r.clientName, product: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty, deliveryDate: dayOf.get(r.orderId) ?? null })),
       documents: flow.filter((f) => !seen.has(f.id) && !!seen.add(f.id)).map((f) => ({ id: f.id, docType: f.docType, label: f.label, status: f.status, depth: f.depth })),
       release: release ?? null,
+      presses: await this.pressesOf(ctx, card.plantId, card.machineId),
+      history: await this.release.historyOf(ctx, id),
     };
   }
 }
