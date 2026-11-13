@@ -15,7 +15,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import {
-  documents, items, jobCardReleases, jobCards, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
+  documents, items, jobCards, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
 } from '../../db/schema';
 import type { DrawingType, RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
 import { TOOL_KINDS } from '../masters/domain/production-masters';
@@ -464,15 +464,13 @@ export class ProcessStepsService {
   }
 
   /**
-   * A wrong Received taken back, with a reason: not once a job went to the floor with it, nor once its tool is kept. A
-   * released job that went without this tool (it warned at release) never relied on it
+   * A wrong Received taken back, with a reason: not once its job is complete, nor once its tool is kept (manufacturing's
+   * rebuild, F2, adds a job submitted to production)
    */
   async undoDone(ctx: Ctx, id: string, reason: string) {
     const { row, doc } = await this.locked(ctx, id);
-    const jobs = await ctx.tx.select({ number: documents.number, status: documents.status, checks: jobCardReleases.checks }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
-      .leftJoin(jobCardReleases, and(eq(jobCardReleases.cardId, jobCards.id), isNull(jobCardReleases.unreleasedAt)))
-      .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['released', 'in_production', 'produced', 'complete'])));
-    const job = jobs.find((j) => j.status !== 'released' || j.checks?.find((c) => c.key === `tool:${STEP_KINDS[row.kind as StepKind].label}`)?.state !== 'warn');
+    const [job] = await ctx.tx.select({ number: documents.number, status: documents.status }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
+      .where(and(eq(jobCards.sheetId, row.sheetId), eq(documents.status, 'complete'))).limit(1);
     if (job) throw new DomainError(`Can't take back ${doc.label}: Job Card ${job.number} is ${label(job.status)}`, 409);
     if (row.toolId) throw new DomainError(`Can't take back ${doc.label}: its tool is registered`, 409);
     await this.docs.transition(ctx, { id, action: row.currentRound ? 'undo_done' : 'undo_done_unsent', reason });

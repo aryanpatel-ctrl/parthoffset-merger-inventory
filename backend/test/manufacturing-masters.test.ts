@@ -23,7 +23,6 @@ import { MrService } from '../src/modules/stock/mr.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
 import { SettingsService } from '../src/core/settings/settings.service';
-import { MANUFACTURING, ManufacturingSettingsService } from '../src/modules/production/manufacturing-settings.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
@@ -433,7 +432,7 @@ describe('material rules (M0f, decision 18)', () => {
   });
 });
 
-describe('the manufacturing movements and settings (M0g)', () => {
+describe('the manufacturing movements (M0g)', () => {
   const inT = <T>(work: (ctx: Parameters<Parameters<DbService['inContext']>[1]>[0]) => Promise<T>) => app.get(DbService).inContext({ tenantId: t.tenantId }, work);
   const refusal = (work: Promise<unknown>) => work.then(() => null, (e: Error) => e.message);
   const JOB = '11111111-2222-4333-8444-555555555555';
@@ -485,16 +484,6 @@ describe('the manufacturing movements and settings (M0g)', () => {
     // The glue: 50 − 20 + 5 back = 35 in the store; the job's 20 all accounted for (5 at the job worker, 10 used, 5 back)
     const glueLots = await inT((ctx) => ledger().balances(ctx, { itemId: glue.id }));
     expect(glueLots.map((l: { location: string; quantity: number }) => [l.location, l.quantity]).sort()).toEqual([['Main store', 35]]);
-  });
-
-  test('the settings: the spec\'s defaults, no switch: every plant follows the one flow; a tenant\'s own for its plants', async () => {
-    const service = () => app.get(ManufacturingSettingsService);
-    const settings = () => app.get(SettingsService);
-    expect(await inT((ctx) => service().of(ctx, t.ahd))).toMatchObject({ overAllowance: 'warn', stepTolerancePct: 0, fgOverReceiptPct: 0, fgQcSkipCategories: [], consumablesRule: 'at_close' });
-    expect(Object.keys(await inT((ctx) => service().of(ctx, t.ahd)))).not.toContain('enabled');
-    await inT((ctx) => settings().set(ctx, MANUFACTURING.overAllowance, 'approve', {}));
-    expect((await inT((ctx) => service().of(ctx, t.vapi))).overAllowance).toBe('approve');
-    expect(await refusal(inT((ctx) => settings().set(ctx, MANUFACTURING.overAllowance, 'maybe', {})))).not.toBeNull();
   });
 });
 

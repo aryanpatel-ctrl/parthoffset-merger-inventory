@@ -31,7 +31,6 @@ import { SobService } from '../sales/sob.service';
 import { askedOf, checkPaperLimit, coloursOf, fitsNote, grownRowOf, increaseOf, inkLinesOf, paperSheetsOf, positionsOf, positiveWhole, ProcessColour, wholeOrZero } from './domain/production-rules';
 import { INK_SIDES, InkPlate, InkSide, platesAgainstCard } from './domain/ink-rules';
 import { InkCalculatorService } from './ink-calculator.service';
-import { JobCardHooks } from './job-card-hooks';
 import { GangJobService } from './gang-job.service';
 import { JobCalculationService } from './job-calculation.service';
 import { deliveryDates } from './delivery-dates';
@@ -66,10 +65,10 @@ const MATERIAL_FIELDS = ['paperItemId', 'wastage', 'paperCut', 'jobSize', 'machi
  */
 export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; jobSheetId?: string; categoryId?: string; paperTypeId?: string };
 /** Before its first production entry: its plan may still change with its order (E1) */
-const BEFORE_PRODUCTION = ['open', 'released'];
+const BEFORE_PRODUCTION = ['open'];
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: [...JOB_CARD_RUNNING] };
 /** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
-export const JOB_CARD_TABS = ['open', 'released', 'in_production', 'produced', 'complete', 'cancelled'] as const;
+export const JOB_CARD_TABS = ['open', 'complete', 'cancelled'] as const;
 const words = (status: string) => status.replace(/_/g, ' ');
 /** What a Job Card keeps of an SOB's process, the same whether it is made from the SOB or follows an edit of it */
 const processOfSob = (s: Awaited<ReturnType<SobService['get']>>): JobCardProcess['sobs'][number] => ({
@@ -86,8 +85,8 @@ const wordsOf = (o: PlannedOperation) => ({ operation: o.operation, label: OPERA
 /**
  * Job Cards (doc type JC, JC-{YYYY}-{####}; a number may be typed for an import): made from a complete Job Sheet
  * whose artworks are all approved, one open card per sheet, keeping the figures of that moment (sheet quantity,
- * wastage, paper cut, paper and its sheets, rows, the SOBs' process). Open → complete; cancelled (with a reason) and
- * revoked back to open; complete and cancel wait until no MR made from it is open. Its MR is made from it (paper and
+ * wastage, paper cut, paper and its sheets, rows, the SOBs' process). Open; cancelled (with a reason) and revoked back
+ * to open; cancel waits until no MR made from it is open (manufacturing's statuses come with its rebuild, F2). Its MR is made from it (paper and
  * inks); the material it needs is shown live (needed, on hand, reserved, free, short), never as a stored status.
  */
 @Injectable()
@@ -109,7 +108,6 @@ export class JobCardService {
     private readonly mrs: MrService,
     private readonly reservations: ReservationService,
     private readonly ink: InkCalculatorService,
-    private readonly hooks: JobCardHooks,
   ) {}
 
   /** A Job Card from a complete Job Sheet (all its artworks approved, no other open or complete card on it) */
@@ -169,8 +167,7 @@ export class JobCardService {
 
   /**
    * The approved material rules changed: every open print run is calculated again, so its demand follows (a rule
-   * newly answering a step makes its demand complete). A released job keeps what it was released with; a product
-   * Job Card follows its print run
+   * newly answering a step makes its demand complete). A product Job Card follows its print run
    */
   async followRules(ctx: Ctx) {
     const open = await ctx.tx.select({ id: documents.id }).from(documents).innerJoin(jobCards, eq(jobCards.id, documents.id))
@@ -178,7 +175,7 @@ export class JobCardService {
     for (const c of open) await this.replan(ctx, c.id);
   }
 
-  /** The steps planned, saved for what reads them before release. What stands in their way is said, and stops nothing until release */
+  /** The steps planned from the routing, saved for the job's calculation and demand. What stands in their way is said, and stops nothing */
   private async replan(ctx: Ctx, id: string) {
     const plan = await this.plans.of(ctx, await this.get(ctx, id));
     await this.savePlan(ctx, id, plan.operations as unknown as Record<string, unknown>[], plan.blocks);
@@ -252,9 +249,6 @@ export class JobCardService {
    */
   async followSob(ctx: Ctx, e: SobChanged) {
     const onCards = (await this.docs.flow(ctx, e.sobId)).filter((f) => f.docType === JC && f.depth === 1);
-    // Released (M1): its operations were made from the process, which stays as it was (unrelease it to change it)
-    const frozen = onCards.find((f) => ['released', 'in_production', 'produced'].includes(f.status));
-    if (frozen) throw new DomainError(`${e.sobNumber} can't be edited: Job Card ${frozen.label} is ${words(frozen.status)} on its process (unrelease it first, before production starts)`, 409);
     const cards = onCards.filter((f) => f.status === 'open');
     for (const c of cards) {
       const [row] = await ctx.tx.select({ id: jobCards.id }).from(jobCards).where(eq(jobCards.id, c.id)).limit(1);
@@ -276,7 +270,7 @@ export class JobCardService {
   /** Edited while open; its paper, wastage, cut, size and machine only while no MR of it is open (its notes always) */
   async update(ctx: Ctx, id: string, input: JobCardInput) {
     const card = await this.locked(ctx, id);
-    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: it can't be edited${card.status === 'released' ? ' (unrelease it first)' : ''}`, 409);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: it can't be edited`, 409);
     const pick = <K extends keyof JobCardInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
     const paperItemId = idOf(pick('paperItemId', card.paperItemId), 'paper');
     let paperName = card.paperName;
@@ -312,12 +306,12 @@ export class JobCardService {
   }
 
   /**
-   * The press of a job not yet released: a card made with none (every moved card) gets it here. It changes nothing an MR
+   * The press of an open job: a card made with none (every moved card) gets it here. It changes nothing an MR
    * asks, so an open MR doesn't stop it
    */
   async setPress(ctx: Ctx, id: string, machineId: string) {
     const card = await this.locked(ctx, id);
-    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: its press changes while it is open${card.status === 'released' ? ' (unrelease it first, or move the step)' : ''}`, 409);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: its press changes while it is open`, 409);
     const chosen = await this.machines.forDocument(ctx, card.plantId, { machineId }, card);
     const machine = await this.machines.get(ctx, chosen.machineId as string);
     if (!machine.operationKinds.includes('printing')) throw new DomainError(`${machine.name} does not print`, 422);
@@ -325,16 +319,6 @@ export class JobCardService {
     await ctx.tx.update(jobCards).set({ ...chosen, updatedAt: new Date() }).where(eq(jobCards.id, id));
     await this.audit.record(ctx, { docType: JC, docId: id, action: 'update', changes: [{ field: 'Step press', from: card.machineName, to: chosen.machineName }] });
     await this.replan(ctx, id);
-    return this.get(ctx, id);
-  }
-
-  /** Complete: only while no MR made from it is still open */
-  async complete(ctx: Ctx, id: string) {
-    const card = await this.locked(ctx, id);
-    if (card.status !== 'produced') throw new DomainError(`${card.number} is ${words(card.status)}: a Job Card is completed once it is produced (released, its production entered)`, 409);
-    await this.docs.transition(ctx, { id, action: 'complete' });
-    await this.moveProducts(ctx, id, 'complete');
-    await ctx.tx.update(jobCards).set({ completedAt: new Date(), updatedAt: new Date() }).where(eq(jobCards.id, id));
     return this.get(ctx, id);
   }
 
@@ -356,7 +340,6 @@ export class JobCardService {
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await this.moveProducts(ctx, id, 'cancel', reason);
     await ctx.tx.update(jobCards).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobCards.id, id));
-    await this.hooks.cancelled(ctx, { cardId: id, reason: reason.trim() });
     return this.get(ctx, id);
   }
 
@@ -433,10 +416,10 @@ export class JobCardService {
     // A job's material is its Job Material Demand, made by the system (final flow): a new main MR is never raised. A job
     // that went the old way finishes on the MR it has
     if (e.stage === 'create' && e.mrType === 'job') throw new DomainError(`${card.number}'s material is its Job Material Demand, made by the system: nothing to raise. For extra material, use Ask extra material on the Job Card`, 409);
-    // The main MR before release (its ready check asks it approved and reserved); a supplementary one while the job runs
-    const allowed = e.mrType === 'job' ? ['open'] : ['open', 'released', 'in_production'];
+    // The main MR and a supplementary one, while the job is open
+    const allowed = ['open'];
     if (!allowed.includes(card.status)) {
-      throw new DomainError(`${card.number} is ${words(card.status)}: ${e.mrType === 'job' ? 'an MR is raised only on an open Job Card' : 'a supplementary MR is raised only before the Job Card is produced'}`, 409);
+      throw new DomainError(`${card.number} is ${words(card.status)}: an MR is raised only on an open Job Card`, 409);
     }
     if (e.plantId !== card.plantId) throw new DomainError(`${card.number} is made at another plant: its MR is for that plant`, 422);
     const others = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.id !== e.mrId && m.status !== 'cancelled');
@@ -617,7 +600,7 @@ export class JobCardService {
    * the card's printing and paper sheets by the printing sheets' rule (production-rules increaseOf)
    */
   private planIncrease(card: Awaited<ReturnType<JobCardService['get']>>, order: Awaited<ReturnType<OrdersService['get']>>) {
-    // Before its production starts (E1): open or released (a released card's operations grow with it)
+    // Before its production starts (E1): while it is open
     if (!BEFORE_PRODUCTION.includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: a Job Card grows with its order only before its production starts`, 409);
     const at = card.rows.findIndex((r) => r.orderId === order.id);
     if (at < 0) throw new DomainError(`${order.number} is not on ${card.number}`, 422);
@@ -663,7 +646,6 @@ export class JobCardService {
         .filter((c) => c.from !== c.to),
       reason: `Order increase: ${order.number} ${row.orderQuantity} → ${order.quantity}`,
     });
-    if (card.status === 'released') await this.hooks.resized(ctx, { cardId: id, extraSheets: inc.extraSheets, extraPaper: inc.extraPaper });
     const main = (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
     const extraInk = inc.extraSheets > 0 ? (await this.readInk(ctx, card, inc.extraSheets, true))?.plan.lines ?? [] : [];
     let mr = null;
@@ -704,26 +686,17 @@ export class JobCardService {
     return new Map(res.rows.map((r) => [r.id, { sobNumbers: r.sob_numbers, customers: r.customers }]));
   }
 
-  /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */
-  /** Back one stage at a time: a job on the floor keeps the main MR its release checked (inventory's hook) */
-  async mrChanging(ctx: Ctx, e: { mrNumber: string; mrType: string; jobDocId: string; action: string }) {
-    if (e.mrType !== 'job') return;
-    const held = await this.locked(ctx, e.jobDocId);
-    if (['released', 'in_production', 'produced'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be ${e.action}: ${held.number} is ${words(held.status)} on it (unrelease it first)`, 409);
-  }
-
   /**
-   * Material goes to a released job (spec D4; SAP: no goods issue before release). The card is locked, so an issue and
-   * an unrelease are taken one at a time (inventory's hook)
+   * Material goes to an open job until manufacturing is rebuilt (backend/docs/manufacturing-erp-flow.md, F3: to a job
+   * submitted to production). The card is locked, so an issue and a cancel are taken one at a time (inventory's hook)
    */
   async mrIssuing(ctx: Ctx, e: { mrNumber: string; jobDocId: string }) {
     const held = await this.locked(ctx, e.jobDocId);
-    if (!['released', 'in_production'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to a released job`, 409);
-    await this.hooks.issuing(ctx, { cardId: held.id, cardNumber: held.number as string, mrNumber: e.mrNumber });
+    if (held.status !== 'open') throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to an open job`, 409);
   }
 
+  /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */
   async mrCancelled(ctx: Ctx, e: MrJobCancelled) {
-    await this.mrChanging(ctx, { ...e, action: 'cancelled' });
     const [inc] = await ctx.tx.select().from(jobCardIncreases).where(and(eq(jobCardIncreases.mrId, e.mrId), isNull(jobCardIncreases.undoneAt))).limit(1);
     if (!inc) return;
     const card = await this.locked(ctx, inc.cardId);
@@ -734,13 +707,12 @@ export class JobCardService {
     await this.takeBack(ctx, card, inc, `${e.mrNumber} cancelled (${e.reason})`);
   }
 
-  /** The card back to what it was before this increase: its figures, its demand, and its steps if it is released */
+  /** The card back to what it was before this increase: its figures and its demand */
   private async takeBack(ctx: Ctx, card: Awaited<ReturnType<JobCardService['get']>>, inc: typeof jobCardIncreases.$inferSelect, reason: string) {
     await ctx.tx.update(jobCards).set({ sheetQuantity: inc.before.sheetQuantity, paperSheets: inc.before.paperSheets, updatedAt: new Date() }).where(eq(jobCards.id, card.id));
     await this.saveRowFigures(ctx, card.id, inc.before.rows);
     await this.replan(ctx, card.id);
     await ctx.tx.update(jobCardIncreases).set({ undoneAt: new Date(), undoReason: reason }).where(eq(jobCardIncreases.id, inc.id));
-    if (card.status === 'released') await this.hooks.resized(ctx, { cardId: card.id, extraSheets: inc.before.sheetQuantity - card.sheetQuantity, extraPaper: inc.before.paperSheets - card.paperSheets });
     await this.audit.record(ctx, {
       docType: JC, docId: card.id, action: 'update',
       changes: [{ field: 'sheetQuantity', from: card.sheetQuantity, to: inc.before.sheetQuantity }, { field: 'paperSheets', from: card.paperSheets, to: inc.before.paperSheets }],
@@ -765,8 +737,8 @@ export class JobCardService {
    * beyond what was produced). Found through the SOB → Job Card links (indexed)
    */
   /**
-   * What these orders' Job Cards produce, for dispatch: a card counts once it is produced (a released job has made nothing
-   * yet: nothing goes out on paper)
+   * What these orders' Job Cards produce, for dispatch: a card counts once it is complete (only moved data's finished jobs
+   * until manufacturing is rebuilt: F7 counts the accepted finished goods instead)
    */
   async productionOf(ctx: Ctx, orderIds: string[]) {
     const out = new Map<string, { total: number; batches: Map<string, number>; cards: string[] }>();
@@ -777,7 +749,7 @@ export class JobCardService {
       join document_links l on l.from_id = s.id and l.relation = 'produced_as'
       join job_cards jc on jc.id = l.to_id
       join documents d on d.id = jc.id
-      where s.order_id in ${orderIds} and d.status in ('produced', 'complete')
+      where s.order_id in ${orderIds} and d.status = 'complete'
       order by d.created_at, jc.id`);
     const wanted = new Set(orderIds);
     const rowsOf = await this.rowsOf(ctx, res.rows.map((c) => c.id));

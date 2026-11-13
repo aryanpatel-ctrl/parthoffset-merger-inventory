@@ -18,9 +18,9 @@ test("the Job Card form's Press lists the printing machines and saves the one ch
   await press.selectOption({ label: name });
   await expect(page.getByText(`Press: ${name}`).first()).toBeVisible({ timeout: 30_000 });
 
-  // Saved on the job: its floor summary names it
-  const job = await api.get(`/job-floor/${card.id}`);
-  expect((job?.data ?? job).press).toBe(name);
+  // Saved on the job: its own read names it
+  const job = await api.get(`/job-card-generate/${card.id}`);
+  expect((job?.data ?? job).machineName).toBe(name);
   // The form shows it when opened again
   await page.reload();
   await expect(page.getByTestId("job-card-press").getByLabel("Press")).toHaveValue(/.+/, { timeout: 30_000 });

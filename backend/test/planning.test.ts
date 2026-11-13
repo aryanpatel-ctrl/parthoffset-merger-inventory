@@ -105,16 +105,13 @@ describe('a job\'s demand buys from its review (owner 2026-11-11: Material Plann
 });
 
 describe('a wrong receipt taken back', () => {
-  test('it may take what an open job holds, which then shows short; a job released to the floor holds firm', async () => {
+  test('it may take what an open job holds, which then shows short', async () => {
     const d = await demand(100);
     const stockDoc = await stock(100);
     // The job holds all of it
     expect((await s.inT((ctx) => mrs().figures(ctx, d.id)))[0].figures.reserved).toBe(100);
     const reverse = (receiptReversal: boolean) => s.inT((ctx) => app.get(StockLedgerService).reverse(ctx, stockDoc.id, 'Wrong consignment', { receiptReversal }), 'ravi');
     expect(await refusal(reverse(false))).toMatch(/reserved/);
-    await owner.query(`update documents set status = 'released' where id = $1`, [d.jobDocId]);
-    expect(await refusal(reverse(true))).toMatch(/reserved/);
-    await owner.query(`update documents set status = 'open' where id = $1`, [d.jobDocId]);
     await reverse(true);
     expect((await s.inT((ctx) => mrs().figures(ctx, d.id)))[0].figures.reserved).toBe(0);
   });

@@ -103,7 +103,6 @@ test("Back after Confirm Issue then Confirm again: never more issued than the MR
   const mrId = idOf(mr);
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved ok" });
-  await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   await page.goto("/admin/inventory/material-issue");
   await page.goto("/admin/inventory/material-issue/new");
   await page.getByRole("button", { name: "Select Job Card", exact: true }).click();

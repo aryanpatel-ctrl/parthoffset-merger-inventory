@@ -12,7 +12,7 @@ import { test, expect } from "./fixtures";
 
 const SCREENS = [
   // Orders and the order flow
-  "/admin/order-received", "/admin/sales-order-booking", "/admin/art-work", "/admin/job-sheet-preparation", "/admin/job-card-generate", "/admin/manufacturing/jobs",
+  "/admin/order-received", "/admin/sales-order-booking", "/admin/art-work", "/admin/job-sheet-preparation", "/admin/job-card-generate",
   "/admin/printing-plate", "/admin/coating-plate", "/admin/die-drawing", "/admin/foils", "/admin/emboss", "/admin/dispatch", "/admin/shipping-label",
   // Inventory, stock, store, QC
   "/admin/inventory/dashboard", "/admin/inventory/material-requisition", "/admin/inventory/review", "/admin/inventory/vendor-rfq", "/admin/inventory/quotation-review",

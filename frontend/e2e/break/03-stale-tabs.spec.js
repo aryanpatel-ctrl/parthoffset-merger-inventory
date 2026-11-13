@@ -153,7 +153,6 @@ test("Material Issue form open in two windows for the whole MR: the second Confi
   const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Two issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for two windows" });
-  await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript((t) => window.localStorage.setItem("admin_accessToken", t), seed.token);
   const b = await ctx.newPage();

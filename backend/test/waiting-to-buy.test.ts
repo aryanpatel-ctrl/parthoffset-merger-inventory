@@ -76,13 +76,12 @@ const sameAsMrFigures = async (list: Record<string, unknown>[]) => {
 };
 
 /** An approved job MR for this much ink, sent for RFQ; its job in the given status */
-const jobInk = async (quantity: number, requiredBy: string, jobStatus?: string) => {
+const jobInk = async (quantity: number, requiredBy: string) => {
   const jobDocId = await s.inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd }); return id; });
   const mr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'job', plantId: s.t.ahd, jobDocId, requiredBy, lines: [{ itemId: s.t.ink, quantity }] }), 'ravi');
   await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
   await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))), 'meena');
   await s.inT(async (ctx) => mrs().sendForRfq(ctx, await s.who('meena'), mr.id), 'meena');
-  if (jobStatus) await owner.query(`update documents set status = $1 where id = $2`, [jobStatus, jobDocId]);
   return s.inT((ctx) => mrs().get(ctx, mr.id));
 };
 
@@ -99,16 +98,6 @@ describe('the list and the MR are one calculation', () => {
     await s.inT(async (ctx) => app.get(RfqService).create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: more.lines[0].id }], suppliers: [s.t.local] }, await s.who('nita')), 'nita');
     expect(await rows(W)).toEqual([]);
     expect(await get(`${W}/counts`)).toMatchObject({ lines: 0, mrs: 0, items: 0 });
-  });
-
-  test('stock stays with the job on the floor: the waiting job with the earlier date is the one short', async () => {
-    const floor = await jobInk(5, inDays(30), 'released');
-    const waiting = await jobInk(5, inDays(5));
-    await opening(s.t.ink, 5);
-    const now = await rows(W);
-    expect(now.map((r) => [r.mrNumber, r.toBuy, r.reserved])).toEqual([[waiting.number, 5, 0]]);
-    expect(now.some((r) => r.mrNumber === floor.number)).toBe(false);
-    await sameAsMrFigures(now);
   });
 
   test('goods bought and received for a job stay with that job: the other job in the queue is the one short', async () => {

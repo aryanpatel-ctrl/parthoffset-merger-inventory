@@ -61,8 +61,9 @@ import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
 import JobCardInk from "./JobCardInk";
-import JobMaterials from "../../manufacturing/components/JobMaterials";
-import JobCardFloorLine from "./JobCardFloorLine";
+import JobMaterials from "../components/JobMaterials";
+import ProductJobCards from "./ProductJobCards";
+import JobCalculation from "./JobCalculation";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
@@ -892,13 +893,13 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
   const [isInkAndChemicalOpen, setIsInkAndChemicalOpen] = useState(false);
   const isDirty = initialJobCard ? !_.isEqual(jobCard, initialJobCard) : false;
 
-  // The card's press, as the job's floor summary has it (the form's own read leaves it out)
+  // The card's press, from its own read
   const [press, setPress] = useState({ id: "", name: "", status: "" });
   useEffect(() => {
     if (!id) return undefined;
     let live = true;
-    apiClient.get(`/job-floor/${id}`)
-      .then((res) => { const j = res?.data ?? {}; if (live) setPress({ id: j.pressId || "", name: j.press || "", status: j.status || "" }); })
+    apiClient.get(`/job-card-generate/${id}`)
+      .then((res) => { const j = res?.data ?? {}; if (live) setPress({ id: j.pressId || "", name: j.machineName || "", status: j.jobCardStatus || "" }); })
       .catch(() => {});
     return () => { live = false; };
   }, [id]);
@@ -4092,9 +4093,16 @@ export default function JobCardForm({ id: propId, isReadOnly = false, onClose, s
               <Divider borderColor="gray.700" my={6} />
             </>
           )}
-          <JobCardFloorLine jobCardId={id} />
           <JobCardInk jobCardId={id} />
           <JobMaterials jobCardId={id} />
+          {/* A ganged print run's product Job Cards, and the job's material calculation (they were on the old job page) */}
+          {id && <ProductJobCards cardId={id} />}
+          {id && (
+            <Box w="100%" mb={3} data-testid="job-card-calculation">
+              <Text fontSize="sm" fontWeight="600" mb={1}>Material calculation</Text>
+              <JobCalculation cardId={id} />
+            </Box>
+          )}
           {/* Printing Front/Back */}
           <SectionLayout>
             <SimpleGrid spacing={0} w="100%">

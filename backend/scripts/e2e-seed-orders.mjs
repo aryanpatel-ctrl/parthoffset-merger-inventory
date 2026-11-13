@@ -154,11 +154,12 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: m.paper.id, storageLocationId, quantity: quantity * 2, rate: 1 }] });
       return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id) };
     }),
-    // A job taken to the stage a spec works from, through its real status moves (issue needs it released, dispatch produced)
+    // A job taken to the stage a spec works from, through its real status moves (complete: what dispatch counts until
+    // manufacturing is rebuilt, backend/docs/manufacturing-erp-flow.md)
     'POST /job-card-stage': async ({ id, stage }) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');
       const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
-      const route = { released: ['release'], produced: ['release', 'start', 'finish'] }[stage];
+      const route = { complete: ['complete'] }[stage];
       if (!route) throw new Error(`No stage ${stage}`);
       for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
       return { ok: true };

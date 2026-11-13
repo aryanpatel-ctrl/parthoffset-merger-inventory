@@ -87,7 +87,7 @@ export class MrService {
     private readonly policies: PlanningPolicyService,
   ) {}
 
-  /** The module owning the MR's job document may refuse an approved MR being taken apart (a job on the floor keeps it) */
+  /** The module owning the MR's job document may refuse an approved MR being taken apart */
   private async jobAllows(ctx: Ctx, mr: { number: string | null; mrType: string; jobDocId: string | null }, action: string) {
     if (!mr.jobDocId) return;
     const job = await this.docs.get(ctx, mr.jobDocId);

@@ -62,7 +62,7 @@ export default function GangJobDoc() {
   const makeCards = async () => {
     const made = await act(() => apiClient.post(`/job-sheet-preparation/create-job-card/${job.sheetId}`, {}), `${job.number}: its Job Cards are made`, "Not made");
     const cardId = made?.data?.jobCard?._id;
-    if (cardId) navigate(`/admin/manufacturing/jobs/${cardId}`);
+    if (cardId) navigate(`/admin/job-card-generate/view/${cardId}`);
   };
   const answer = async (reason) => {
     const done = asking === "reject"
@@ -157,7 +157,7 @@ export default function GangJobDoc() {
               <Text>
                 {"Print run: "}
                 {(job.cards || []).map((c, i) => (
-                  <span key={c._id}>{i ? ", " : ""}<Link color="blue.600" href={`/admin/manufacturing/jobs/${c._id}`} onClick={(e) => { e.preventDefault(); navigate(`/admin/manufacturing/jobs/${c._id}`); }}>{c.number}</Link></span>
+                  <span key={c._id}>{i ? ", " : ""}<Link color="blue.600" href={`/admin/job-card-generate/view/${c._id}`} onClick={(e) => { e.preventDefault(); navigate(`/admin/job-card-generate/view/${c._id}`); }}>{c.number}</Link></span>
                 ))}
               </Text>
               {!!job.productCards?.length && <Text color="gray.600">{`Job Cards: ${job.productCards.map((c) => c.number).join(", ")}`}</Text>}
@@ -200,7 +200,7 @@ export default function GangJobDoc() {
           )}
           {approved && !printRun && mayCard && <CustomButton style={small} onClick={makeCards} isLoading={busy}>Make Job Cards</CustomButton>}
           {approved && printRun && (
-            <CustomButton style={small} onClick={() => navigate(`/admin/manufacturing/jobs/${printRun._id}`)}>{`Open ${printRun.number}`}</CustomButton>
+            <CustomButton style={small} onClick={() => navigate(`/admin/job-card-generate/view/${printRun._id}`)}>{`Open ${printRun.number}`}</CustomButton>
           )}
           {!cancelled && mayChange && <CustomButton style={small} designType={2} onClick={() => setAsking("cancel")}>Cancel Gang Job</CustomButton>}
           <CustomButton style={small} designType={3} onClick={() => navigate("/admin/gang-jobs")}>Close</CustomButton>

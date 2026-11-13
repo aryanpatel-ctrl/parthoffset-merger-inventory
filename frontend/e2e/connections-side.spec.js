@@ -88,7 +88,6 @@ test("Material Issue and Stock Adjustment: Connections in the side panel, no Con
   const mrId = idOf(mr); const mrNumber = mr.requisitionNo || mr.data?.requisitionNo;
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
-  await seed.jobCardStage(jc.id, "released"); // Material goes to a released job
   const issue = await api.post("/inventory/material-issue", { issueDate: day(0), issuedTo: seed.user.id, materialRequisition: mrId, items: [{ itemType: "other", itemName: item, issuedQty: 30, unit: "Kg", mrItemIndex: 0 }] });
   const issueId = idOf(issue);
   await api.post(`/inventory/material-issue/${issueId}/issue`);

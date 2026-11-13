@@ -13,10 +13,8 @@ import { MrService } from '../../../modules/stock/mr.service';
 import { STEP_KINDS, stepKindOf, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { assertFresh } from '../../compat-version';
-import { JobReleaseService } from '../../../modules/manufacturing/job-release.service';
 import { EXPORT_PAGING, parsePaging } from '../../../common/paging';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
-import { JobFloorService } from '../../../modules/manufacturing/job-floor.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
 import { JobCalculationService } from '../../../modules/production/job-calculation.service';
 import { JobAvailabilityService } from '../../../modules/production/job-availability.service';
@@ -115,8 +113,8 @@ const refsAsked = async (ctx: Ctx, filter: unknown, out: Body, withOrders: boole
 
 const SHEET_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
 const CARD_WORDS: Record<string, string[]> = {
-  // The current screens' pending is every status before complete (M1: released, in production, produced too)
-  pending: [...JOB_CARD_RUNNING], open: ['open'], released: ['released'], in_production: ['in_production'], produced: ['produced'], complete: ['complete'], completed: ['complete'],
+  // The current screens' pending is every status before complete
+  pending: [...JOB_CARD_RUNNING], open: ['open'], complete: ['complete'], completed: ['complete'],
   cancelled: ['cancelled'], deleted: ['cancelled'],
 };
 
@@ -485,7 +483,7 @@ export class CompatJobSheetController extends ProductionBase {
  */
 @CompatController('job-card-generate')
 export class CompatJobCardController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService, private readonly calculations: JobCalculationService, private readonly demands: JobDemandService, private readonly availabilities: JobAvailabilityService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly calculations: JobCalculationService, private readonly demands: JobDemandService, private readonly availabilities: JobAvailabilityService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
@@ -540,25 +538,7 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job Card counts', counts);
   }
 
-  /** Whether it may go to the floor, and the steps it would run */
-  @Get(':id/ready-check')
-  @RequirePermission(`${CARD}_read`)
-  async readyCheck(@Auth() who: Principal, @Param('id') id: string) {
-    const check = await readAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
-      return this.release.readyCheck(ctx, uuid);
-    });
-    return oldOk('Ready check', mongoIds(check));
-  }
-
-  @Get(':id/operations')
-  @RequirePermission(`${CARD}_read`)
-  async operations(@Auth() who: Principal, @Param('id') id: string) {
-    const steps = await readAs(this.db, who, async (ctx) => this.release.operationsOf(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
-    return oldOk('Job steps', mongoIds(steps));
-  }
-
-  /** The press of a job not yet released: the Job Sheet's, or chosen here for a card made without one */
+  /** The press of a job: the Job Sheet's, or chosen here for a card made without one */
   @Post(':id/press')
   @HttpCode(200)
   @RequirePermission(`${CARD}_update`)
@@ -577,42 +557,6 @@ export class CompatJobCardController extends ProductionBase {
   async createMr(@Auth() who: Principal, @Param('id') id: string) {
     const done = await runAs(this.db, who, async (ctx) => this.demands.createMr(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
     return oldOk(`${done.number} made: it waits on Review`, mongoIds(done));
-  }
-
-  @Post(':id/hold')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async hold(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => this.release.hold(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND), { reason: body?.reason }));
-    return oldOk('Job on hold', mongoIds(done));
-  }
-
-  @Post(':id/resume')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async resume(@Auth() who: Principal, @Param('id') id: string) {
-    await runAs(this.db, who, async (ctx) => this.release.resume(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
-    return oldOk('Job resumed', null);
-  }
-
-  @Post(':id/release')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async releaseCard(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      await this.release.release(ctx, uuid, { reason: body?.reason });
-      return this.release.operationsOf(ctx, uuid);
-    });
-    return oldOk('Job Card released', mongoIds(done));
-  }
-
-  @Post(':id/unrelease')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async unreleaseCard(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    await runAs(this.db, who, async (ctx) => this.release.unrelease(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND), { reason: body?.reason }));
-    return oldOk('Job Card unreleased', null);
   }
 
   /** What the card's PDFs ask of each ink: none when no PDF was read */
@@ -703,76 +647,5 @@ export class CompatJobCardController extends ProductionBase {
       };
     });
     return oldOk('Job Card full details fetched successfully', mongoIds(out));
-  }
-}
-
-type FloorJob = Awaited<ReturnType<JobFloorService['list']>>['data'][number];
-const JOB_COLUMNS: XlsxColumn<FloorJob>[] = [
-  { header: 'Job', value: 'number' }, { header: 'Customer', value: (j) => j.customers.join(', ') }, { header: 'Product', value: (j) => j.products.join(', ') }, { header: 'SOB', value: (j) => j.sobs.join(', ') },
-  { header: 'Sheets From Store', value: 'paperSheets', type: 'number' }, { header: 'Good Sheets Needed', value: 'sheets', type: 'number' }, { header: 'Pieces', value: 'pieces', type: 'number' }, { header: 'Status', value: (j) => String(j.status).replace(/_/g, ' ') }, { header: 'On hold', value: 'hold' },
-  { header: 'Next step', value: (j) => j.next?.label ?? '' }, { header: 'Machine', value: (j) => j.next?.machine ?? j.press ?? '' },
-  { header: 'Steps', value: (j) => j.steps.total, type: 'number' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
-];
-
-/** Jobs on Floor on the screens: the list first, then what the open jobs wait for */
-@CompatController('job-floor')
-export class CompatJobFloorController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: JobFloorService) {}
-
-  @Get()
-  @RequirePermission(`${CARD}_read`)
-  async list(@Auth() who: Principal, @Query() query: Body) {
-    const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished: query.finished === 'true', cancelled: query.cancelled === 'true', q: textOf(query.q) }, parsePaging(query)));
-    return oldOk('Jobs on floor', mongoIds(jobs));
-  }
-
-  /** The plants this user may see: the page offers a choice only when there are several */
-  @Get('plants')
-  @RequirePermission(`${CARD}_read`)
-  async plants(@Auth() who: Principal) {
-    return oldOk('Plants', mongoIds(await readAs(this.db, who, (ctx) => plantsFor(ctx, who, `${CARD}_read`))));
-  }
-
-  /** The list as a file */
-  @Get('export')
-  @RequirePermission(`${CARD}_read`)
-  async exportJobs(@Auth() who: Principal, @Query() query: Body, @Res() res: Response) {
-    const finished = query.finished === 'true';
-    const jobs = await readAs(this.db, who, async (ctx) => this.floor.list(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), finished, q: textOf(query.q) }, EXPORT_PAGING));
-    await sendXlsx(res, finished ? 'jobs-complete' : 'jobs-on-floor', JOB_COLUMNS, jobs.data, { sheetName: 'Jobs on floor' });
-  }
-
-  /** Several ready jobs released at one go, each on its own */
-  @Post('release')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async releaseMany(@Auth() who: Principal, @Body() body: Body) {
-    const idOf = async (ctx: Ctx, id: string) => {
-      if (typeof id !== 'string') throw new DomainError('That is not a job', 404);
-      try {
-        return await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      } catch (e) {
-        // This job's answer, not the whole call's
-        if (e instanceof CompatError) throw new DomainError(e.message, e.httpStatus as 404);
-        throw e;
-      }
-    };
-    const done = await this.floor.releaseMany({ ids: body?.ids, reason: body?.reason }, (work) => runAs(this.db, who, work), idOf);
-    return oldOk('Jobs released', done);
-  }
-
-  @Get('signals')
-  @RequirePermission(`${CARD}_read`)
-  async signals(@Auth() who: Principal, @Query() query: Body) {
-    const plantId = await readAs(this.db, who, (ctx) => plantFor(ctx, who, `${CARD}_read`, query.plantId));
-    const signals = await this.floor.signals(plantId, (work) => readAs(this.db, who, work));
-    return oldOk('Job signals', mongoIds(signals));
-  }
-
-  @Get(':id')
-  @RequirePermission(`${CARD}_read`)
-  async job(@Auth() who: Principal, @Param('id') id: string) {
-    const job = await readAs(this.db, who, async (ctx) => this.floor.job(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND)));
-    return oldOk('Job', mongoIds(job));
   }
 }

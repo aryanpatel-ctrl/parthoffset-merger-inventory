@@ -244,11 +244,6 @@ export class DashboardService {
       counts.ordersDueSoon = r.soon;
     } else { counts.ordersLate = null; counts.ordersDueSoon = null; }
 
-    const cards = scopeOf(['jobcardgenerate_read']);
-    counts.jobsOnHold = none(cards) ? null : (await ctx.tx.execute<{ n: number }>(sql`
-      select count(distinct h.card_id)::int as n from job_card_holds h join documents d on d.id = h.card_id
-      where h.resumed_at is null and d.status not in ('complete', 'cancelled') and ${inScope(cards, D.company, D.plant)}`)).rows[0].n;
-
     // Plates, dies and blocks: each kind under its own read right; the list opened is the first kind with work waiting
     const steps = await this.processSteps(ctx, who);
     const total = (list: (number | null)[] | undefined) => (list ? list.reduce<number>((t, n) => t + (n ?? 0), 0) : null);

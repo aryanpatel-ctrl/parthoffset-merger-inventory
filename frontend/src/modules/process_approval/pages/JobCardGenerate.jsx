@@ -18,10 +18,7 @@ import JobStatusFilter, { useJobStatus } from "../components/JobStatusFilter";
 // The Job Card's status: the flow sets it, nobody picks it
 const STATUS_CONFIG = {
   open: { color: "gray", label: "Open" },
-  released: { color: "cyan", label: "Released" },
-  in_production: { color: "purple", label: "In production" },
-  produced: { color: "green", label: "Produced" },
-  complete: { color: "teal", label: "Complete" },
+  complete: { color: "gray", label: "Complete" },
   cancelled: { color: "red", label: "Cancelled" },
 };
 

@@ -2,7 +2,7 @@ import type { Type } from '@nestjs/common';
 import { CompatDocumentTrailController } from './compat-document-trail.controller';
 import { CompatGangJobsController } from './production/compat-gang-jobs.controller';
 import { CompatMaterialRulesController } from './production/compat-material-rules.controller';
-import { CompatJobCardController, CompatJobFloorController, CompatJobSheetController } from './production/compat-production.controller';
+import { CompatJobCardController, CompatJobSheetController } from './production/compat-production.controller';
 
 /** Phase S3, production: Job Sheet and Job Card (listed in compat-orders.module.ts) */
-export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatJobFloorController, CompatMaterialRulesController];
+export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatMaterialRulesController];

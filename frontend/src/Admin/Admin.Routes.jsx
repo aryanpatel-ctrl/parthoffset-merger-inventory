@@ -214,7 +214,6 @@ export default function AdminRoutes() {
       {/* Returns / debit notes are created by the GRN quality check, not by hand */}
       <Route path="/inventory/purchase-return/create" element={<Navigate to="/admin/inventory/purchase-return" replace />} />
       <Route path="/inventory/debit-note/create" element={<Navigate to="/admin/inventory/debit-note" replace />} />
-      <Route path="/manufacturing" element={<Navigate to="/admin/manufacturing/jobs" replace />} />
 
       {/* Unknown page: a real 404 (it used to jump silently to the profile) */}
       <Route path="*" element={<NotFoundPage />} />

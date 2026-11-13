@@ -172,10 +172,6 @@ export default function Breadcumb() {
       return inventoryListRouteMap[crumb];
     }
 
-    if (crumbs[0] === "manufacturing" && crumb === "manufacturing") {
-      return "manufacturing/jobs";
-    }
-
     let link = ``;
     crumbs.forEach((crumbName) => {
       if (crumbs.indexOf(crumbName) <= crumbs.indexOf(crumb))
