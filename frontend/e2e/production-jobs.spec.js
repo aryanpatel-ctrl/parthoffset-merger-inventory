@@ -174,4 +174,14 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await page.getByTestId("job-sidebar").getByRole("link", { name: /PRD-\d{4}-\d{4}/ }).click();
   await expect(page.getByTestId("prd-status")).toHaveText("Posted", { timeout: 30_000 });
   await expect(page.getByTestId("prd-pieces")).toContainText("380");
+
+  // Its Quality Check (F6): every check passes, all 380 accepted
+  await page.getByRole("button", { name: "Quality Check" }).click();
+  const qc = page.getByTestId("qc-dialog");
+  await expect(qc.getByTestId("qc-lines")).toContainText("380");
+  await qc.getByRole("button", { name: "Save decision" }).click();
+  await expect(page.getByTestId("prd-sidebar").getByRole("link", { name: /FQC-\d{4}-\d{4}/ })).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId("prd-sidebar").getByRole("link", { name: /FQC-\d{4}-\d{4}/ }).click();
+  await expect(page.getByTestId("fqc-status")).toHaveText("Decided", { timeout: 30_000 });
+  await expect(page.getByTestId("fqc-accepted")).toContainText("380");
 });

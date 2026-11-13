@@ -1,0 +1,206 @@
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { DocumentService } from '../../core/documents/documents.service';
+import { MIN_REASON } from '../../core/documents/lifecycle';
+import { DomainError } from '../../core/domain-error';
+import { OrgService } from '../../core/org/org.service';
+import { localToday } from '../../common/local-dates';
+import type { Ctx } from '../../db/db.service';
+import {
+  companies, documents, FgCheckItem, fgQualityCheckLines, fgQualityChecks, items, productionReceiptLines, productionReceipts, reasons, storageLocations, users,
+} from '../../db/schema';
+import { StockLedgerService } from '../stock/stock-ledger.service';
+
+/** The FG Quality Check's document type (ERPNext: Quality Inspection) */
+export const FQC = 'FQC';
+
+/**
+ * The checks a carton's final inspection asks by default (research_notes/…/carton_qc_and_floor_ui.md: packing and final
+ * inspection), each pass, fail or not applicable. More come with a template per category when the owner sets them
+ */
+export const FG_CHECKS = [
+  'Print and colour against the OK sheet',
+  'Text, barcode and Pharmacode against the approved artwork',
+  'Size and creasing against the die drawing',
+  'Coating, lamination and foil',
+  'Gluing: glue line, bond, squareness',
+  'Count per shipper and labels',
+  'No mixed versions, no damage',
+];
+
+const q3 = (n: number) => Math.round(n * 1000) / 1000;
+
+export interface FgCheckInput {
+  inspectionDate?: string | null;
+  sampleSize?: number | null;
+  checks?: { parameter?: string; result?: string; note?: string | null }[];
+  lines?: { lineNo?: number; accepted?: number; rejected?: number; rejectReasonId?: string | null }[];
+  note?: string | null;
+}
+
+/**
+ * FG Quality Checks (manufacturing F6; ERPNext: Quality Inspection of the finished goods; SAP QM: the inspection lot and
+ * its usage decision): a Production Receipt's pieces wait in the finished goods store as quality stock; the inspection
+ * records its checks and splits each product's lot: accepted to usable stock (dispatch takes it, F7), rejected to the
+ * plant's quarantine as blocked stock, still its order's, with a reason. One per receipt. Cancelled with a reason while
+ * that stock is untouched: the pieces wait for their QC again
+ */
+@Injectable()
+export class FgQualityService {
+  constructor(private readonly docs: DocumentService, private readonly org: OrgService, private readonly ledger: StockLedgerService) {}
+
+  /** The live check of a receipt (none: it waits for one) */
+  async ofReceipt(ctx: Ctx, receiptId: string) {
+    const [c] = await ctx.tx.select({ id: fgQualityChecks.id, number: documents.number, status: documents.status }).from(fgQualityChecks).innerJoin(documents, eq(documents.id, fgQualityChecks.id))
+      .where(and(eq(fgQualityChecks.receiptId, receiptId), sql`${documents.status} <> 'cancelled'`)).limit(1);
+    return c ?? null;
+  }
+
+  /** What the check form offers for a receipt: its products' lots, the default checks, the reject reasons */
+  async form(ctx: Ctx, receiptId: string) {
+    const [r] = await ctx.tx.select({ r: productionReceipts, number: documents.number, status: documents.status }).from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id))
+      .where(eq(productionReceipts.id, receiptId)).limit(1);
+    if (!r) throw new DomainError('Production Receipt not found', 404);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, r.r.companyId));
+    const lines = await ctx.tx.select({ l: productionReceiptLines, itemName: items.name, orderNumber: documents.number }).from(productionReceiptLines)
+      .innerJoin(items, eq(items.id, productionReceiptLines.itemId)).leftJoin(documents, eq(documents.id, productionReceiptLines.orderId))
+      .where(eq(productionReceiptLines.receiptId, receiptId)).orderBy(asc(productionReceiptLines.lineNo));
+    // Only what came in as quality stock waits for its check (a category that skips QC came in usable, D7)
+    const quality = r.r.receiptDocId ? new Set((await ctx.tx.execute<{ item_id: string; special_ref: string }>(sql`
+      select item_id, special_ref from stock_movements where material_doc_id = ${r.r.receiptDocId} and stock_type = 'quality'`)).rows.map((m) => `${m.item_id}|${m.special_ref}`)) : new Set<string>();
+    return {
+      today: localToday(company.timeZone), receipt: { id: receiptId, number: r.number, status: r.status, jobId: r.r.cardId }, done: await this.ofReceipt(ctx, receiptId),
+      lines: lines.filter((x) => quality.has(`${x.l.itemId}|${x.l.orderId}`)).map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity) })),
+      checks: FG_CHECKS.map((parameter) => ({ parameter, result: 'pass' })),
+      rejectReasons: await ctx.tx.select({ id: reasons.id, label: reasons.label }).from(reasons).where(and(eq(reasons.kind, 'qc_reject'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
+    };
+  }
+
+  /** The inspection and its usage decision (SAP QA11): each product's lot split, accepted to usable, rejected to quarantine */
+  async decide(ctx: Ctx, receiptId: string, input: FgCheckInput) {
+    await ctx.tx.execute(sql`select id from production_receipts where id = ${receiptId} for update`);
+    const form = await this.form(ctx, receiptId);
+    if (form.receipt.status !== 'posted') throw new DomainError(`${form.receipt.number} is ${form.receipt.status}: only a posted receipt is inspected`, 409);
+    if (form.done) throw new DomainError(`${form.receipt.number} is already inspected on ${form.done.number}`, 409);
+    if (!form.lines.length) throw new DomainError(`${form.receipt.number} has nothing waiting for its QC (its category skips it, or it received no pieces)`, 409);
+    const [r] = await ctx.tx.select().from(productionReceipts).where(eq(productionReceipts.id, receiptId)).limit(1);
+    const inspectionDate = String(input.inspectionDate || form.today).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inspectionDate) || inspectionDate > form.today || inspectionDate < r.receiptDate) throw new DomainError(`The inspection date is between the receipt (${r.receiptDate}) and today`, 422);
+    const sampleSize = input.sampleSize === undefined || input.sampleSize === null || (input.sampleSize as unknown) === '' ? null : Number(input.sampleSize);
+    if (sampleSize !== null && !(Number.isInteger(sampleSize) && sampleSize >= 0)) throw new DomainError('The sample size is a whole number', 422);
+    const asked: { parameter?: string; result?: string; note?: string | null }[] = input.checks?.length ? input.checks : form.checks;
+    const checks: FgCheckItem[] = asked.map((c) => {
+      const result = ['pass', 'fail', 'na'].includes(String(c?.result)) ? c?.result as FgCheckItem['result'] : null;
+      if (!c?.parameter || !result) throw new DomainError('Each check says what it is and pass, fail or not applicable', 422);
+      return { parameter: String(c.parameter).trim().slice(0, 200), result, note: c?.note?.trim() || null };
+    });
+    const decided = [];
+    for (const l of form.lines) {
+      const d = (input.lines ?? []).find((x) => Number(x?.lineNo) === l.lineNo);
+      const accepted = d?.accepted === undefined ? l.quantity - Number(d?.rejected ?? 0) : Number(d.accepted);
+      const rejected = d?.rejected === undefined ? l.quantity - accepted : Number(d.rejected);
+      if (![accepted, rejected].every((n) => Number.isInteger(n) && n >= 0) || q3(accepted + rejected - l.quantity) !== 0) {
+        throw new DomainError(`${l.itemName}: accepted and rejected are whole pieces that add up to the ${l.quantity} received`, 422);
+      }
+      let rejectReasonId: string | null = null;
+      if (rejected > 0) {
+        if (!d?.rejectReasonId || !form.rejectReasons.some((x) => x.id === d.rejectReasonId)) throw new DomainError(`${l.itemName}: ${rejected} rejected: choose its QC reject reason`, 422);
+        rejectReasonId = d.rejectReasonId;
+      }
+      decided.push({ ...l, accepted, rejected, rejectReasonId });
+    }
+    if (checks.some((c) => c.result === 'fail') && decided.every((l) => l.rejected === 0) && !input.note?.trim()) {
+      throw new DomainError('A check failed and nothing is rejected: say why it is accepted (a note)', 422);
+    }
+
+    const id = crypto.randomUUID();
+    const reg = await this.docs.register(ctx, { id, docType: FQC, companyId: r.companyId, plantId: r.plantId, from: { id: receiptId, relation: 'inspected_as' } });
+    const [fg] = await ctx.tx.select({ storageLocationId: sql<string>`(select b.storage_location_id from stock_movements b where b.material_doc_id = ${r.receiptDocId} limit 1)` }).from(productionReceipts).where(eq(productionReceipts.id, receiptId));
+    const lineRows = await ctx.tx.select().from(productionReceiptLines).where(eq(productionReceiptLines.receiptId, receiptId));
+    const postings = [];
+    const quarantine = decided.some((l) => l.rejected > 0) ? await this.quarantineOf(ctx, r.plantId) : null;
+    for (const l of decided) {
+      const line = lineRows.find((x) => x.lineNo === l.lineNo) as (typeof lineRows)[number];
+      const from = { itemId: line.itemId, storageLocationId: fg.storageLocationId, batch: line.batch, stockType: 'quality', specialStock: 'order', specialRef: line.orderId };
+      if (l.accepted > 0) postings.push({ movementType: 'fg_qc', ...from, quantity: l.accepted, toStockType: 'unrestricted', toSpecialStock: 'order', toSpecialRef: line.orderId });
+      if (l.rejected > 0) postings.push({ movementType: 'fg_qc', ...from, quantity: l.rejected, toStorageLocationId: quarantine as string, toStockType: 'blocked', toSpecialStock: 'order', toSpecialRef: line.orderId });
+    }
+    const doc = await this.ledger.post(ctx, { postingDate: inspectionDate, reference: { docId: id }, idempotencyKey: `FQC:${id}:decision`, reason: `${reg.label}: ${form.receipt.number} inspected`, lines: postings }, { fromDocument: true });
+    await ctx.tx.insert(fgQualityChecks).values({
+      id, tenantId: ctx.tenantId, companyId: r.companyId, plantId: r.plantId, receiptId, cardId: r.cardId, inspectionDate, inspectorId: ctx.userId, sampleSize, checks,
+      note: input.note?.trim() || null, materialDocId: doc.id, createdBy: ctx.userId,
+    });
+    for (const l of decided) {
+      const line = lineRows.find((x) => x.lineNo === l.lineNo) as (typeof lineRows)[number];
+      await ctx.tx.insert(fgQualityCheckLines).values({
+        tenantId: ctx.tenantId, checkId: id, lineNo: l.lineNo, orderId: line.orderId, itemId: line.itemId, batch: line.batch, quantity: String(l.quantity), accepted: String(l.accepted), rejected: String(l.rejected), rejectReasonId: l.rejectReasonId,
+      });
+    }
+    return this.get(ctx, id);
+  }
+
+  /** The plant's quarantine (rejected goods are kept there, blocked) */
+  private async quarantineOf(ctx: Ctx, plantId: string) {
+    const [q] = await ctx.tx.select({ id: storageLocations.id }).from(storageLocations)
+      .where(and(eq(storageLocations.plantId, plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+    if (!q) throw new DomainError('The plant has no quarantine location for rejected goods: set one up first (Organisation)', 409);
+    return q.id;
+  }
+
+  /** One check as its page shows it */
+  async get(ctx: Ctx, id: string) {
+    const [c] = await ctx.tx.select({ c: fgQualityChecks, number: documents.number, status: documents.status, inspector: users.name }).from(fgQualityChecks)
+      .innerJoin(documents, eq(documents.id, fgQualityChecks.id)).leftJoin(users, eq(users.id, fgQualityChecks.inspectorId)).where(eq(fgQualityChecks.id, id)).limit(1);
+    if (!c) throw new DomainError('FG Quality Check not found', 404);
+    const [receipt, job] = await Promise.all([this.docs.get(ctx, c.c.receiptId), this.docs.get(ctx, c.c.cardId)]);
+    const lines = await ctx.tx.select({ l: fgQualityCheckLines, itemName: items.name, orderNumber: documents.number, reason: reasons.label }).from(fgQualityCheckLines)
+      .innerJoin(items, eq(items.id, fgQualityCheckLines.itemId)).leftJoin(documents, eq(documents.id, fgQualityCheckLines.orderId)).leftJoin(reasons, eq(reasons.id, fgQualityCheckLines.rejectReasonId))
+      .where(eq(fgQualityCheckLines.checkId, id)).orderBy(asc(fgQualityCheckLines.lineNo));
+    const out = lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), accepted: Number(x.l.accepted), rejected: Number(x.l.rejected), rejectReason: x.reason }));
+    return {
+      id, number: c.number, status: c.status, inspectionDate: c.c.inspectionDate, inspector: c.inspector, sampleSize: c.c.sampleSize, checks: c.c.checks, note: c.c.note, at: c.c.createdAt,
+      receipt: { id: c.c.receiptId, number: receipt.label }, job: { id: c.c.cardId, number: job.label },
+      lines: out, totals: { quantity: out.reduce((t, l) => t + l.quantity, 0), accepted: out.reduce((t, l) => t + l.accepted, 0), rejected: out.reduce((t, l) => t + l.rejected, 0) },
+    };
+  }
+
+  /** Cancelled with a reason while its stock is untouched: the pieces are quality stock again, waiting for their QC */
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    const why = String(reason ?? '').trim();
+    if (why.length < MIN_REASON) throw new DomainError(`Say why the check is cancelled (at least ${MIN_REASON} characters)`, 422);
+    const [c] = await ctx.tx.select().from(fgQualityChecks).where(eq(fgQualityChecks.id, id)).limit(1);
+    if (!c) throw new DomainError('FG Quality Check not found', 404);
+    const doc = await this.docs.get(ctx, id);
+    if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
+    if (c.materialDocId) await this.ledger.reverse(ctx, c.materialDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
+    await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+    return this.get(ctx, id);
+  }
+
+  /** FG Quality Checks: the receipts waiting for one, then the checks made; by status */
+  async list(ctx: Ctx, input: { plantIds: string[]; view?: string | null; q?: string | null }) {
+    const scope = input.plantIds.length ? inArray(productionReceipts.plantId, input.plantIds) : sql`false`;
+    const q = input.q?.trim();
+    const like = q ? `%${q.replace(/[%_\\]/g, '\\$&')}%` : null;
+    const jobNo = sql`(select d2.number from documents d2 where d2.id = ${productionReceipts.cardId})`;
+    const waiting = await ctx.tx.select({ id: productionReceipts.id, number: documents.number, jobId: productionReceipts.cardId, jobNumber: sql<string>`${jobNo}`, receiptDate: productionReceipts.receiptDate,
+      pieces: sql<string>`(select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})` })
+      .from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id))
+      .where(and(eq(documents.status, 'posted'), scope, sql`exists (select 1 from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})`,
+        sql`not exists (select 1 from fg_quality_checks c join documents cd on cd.id = c.id where c.receipt_id = ${productionReceipts.id} and cd.status <> 'cancelled')`,
+        sql`exists (select 1 from stock_movements m where m.material_doc_id = ${productionReceipts.receiptDocId} and m.stock_type = 'quality')`,
+        like ? sql`(${documents.number} ilike ${like} or ${jobNo} ilike ${like})` : undefined))
+      .orderBy(asc(productionReceipts.receiptDate)).limit(200);
+    const done = await ctx.tx.select({ id: fgQualityChecks.id, number: documents.number, status: documents.status, receiptId: fgQualityChecks.receiptId, jobId: fgQualityChecks.cardId,
+      jobNumber: sql<string>`(select d2.number from documents d2 where d2.id = ${fgQualityChecks.cardId})`, inspectionDate: fgQualityChecks.inspectionDate,
+      accepted: sql<string>`(select coalesce(sum(l.accepted), 0) from fg_quality_check_lines l where l.check_id = ${fgQualityChecks.id})`,
+      rejected: sql<string>`(select coalesce(sum(l.rejected), 0) from fg_quality_check_lines l where l.check_id = ${fgQualityChecks.id})` })
+      .from(fgQualityChecks).innerJoin(documents, eq(documents.id, fgQualityChecks.id))
+      .where(and(input.plantIds.length ? inArray(fgQualityChecks.plantId, input.plantIds) : sql`false`, like ? sql`${documents.number} ilike ${like}` : undefined))
+      .orderBy(desc(fgQualityChecks.createdAt)).limit(200);
+    return {
+      waiting: waiting.map((w) => ({ ...w, pieces: Number(w.pieces) })),
+      checks: done.map((d) => ({ ...d, accepted: Number(d.accepted), rejected: Number(d.rejected) })),
+    };
+  }
+}

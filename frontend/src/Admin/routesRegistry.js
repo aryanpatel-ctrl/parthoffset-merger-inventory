@@ -264,6 +264,8 @@ export const ROUTES = [
   // ---------------- Manufacturing: rebuilt on the ERPNext flow (backend/docs/manufacturing-erp-flow.md) ----------------
   { path: "/manufacturing/jobs", component: P.ProductionJobs, permission: "jobcardgenerate_read", title: "Production Jobs", module: MANUFACTURING },
   { path: "/manufacturing/jobs/:id", component: P.ProductionJobDoc, permission: "jobcardgenerate_read", title: "Production Job", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
+  { path: "/manufacturing/quality", component: P.FgQualityChecks, permission: "jobcardgenerate_read", title: "FG Quality Checks", module: MANUFACTURING },
+  { path: "/manufacturing/quality/:id", component: P.FgQualityCheckDoc, permission: "jobcardgenerate_read", title: "FG Quality Check", module: MANUFACTURING, parent: "/manufacturing/quality", docPage: true },
   { path: "/manufacturing/receipts/:id", component: P.ProductionReceiptDoc, permission: "jobcardgenerate_read", title: "Production Receipt", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
   { path: "/manufacturing/operation-cards", component: P.OperationCards, permission: "jobcardgenerate_read", title: "Operation Cards", module: MANUFACTURING },
   { path: "/manufacturing/operation-cards/:id", component: P.OperationCardDoc, permission: "jobcardgenerate_read", title: "Operation Card", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },

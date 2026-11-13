@@ -1,0 +1,91 @@
+import { useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { Helmet } from "react-helmet";
+import { Box, Flex, Grid, Text } from "@chakra-ui/react";
+import apiClient from "../../../api/client";
+import { usePermission } from "../../../hooks/usePermission";
+import { ReasonDialog } from "../../../shared/doc";
+import DocTabs from "../../../shared/doc/DocTabs";
+import DocLoading from "../../../shared/doc/DocLoading";
+import DocNotFound from "../../../shared/doc/DocNotFound";
+import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
+import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
+import { ErpCard, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+
+const RESULT = { pass: ["Pass", "green"], fail: ["Fail", "red"], na: ["Not applicable", "gray"] };
+
+/**
+ * An FG Quality Check (backend/docs/manufacturing-erp-flow.md F6; ERPNext: the Quality Inspection form): its checks and
+ * its decision, each product's lot accepted to usable stock or rejected to quarantine. Status ▾: Cancel
+ */
+export default function FgQualityCheckDoc() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { hasPermission } = usePermission();
+  const { doc: fqc, error: failed, reload } = useFlowDoc(`/fg-quality-checks/${id}`);
+  const { busy, act } = useDocAction();
+  const [cancelling, setCancelling] = useState(false);
+  if (failed) return <DocNotFound name="FG Quality Check" backTo="/admin/manufacturing/quality" backLabel="Back to FG Quality Checks" error={failed} onRetry={reload} />;
+  if (!fqc) return <DocLoading name="FG Quality Check" />;
+  const t = fqc.totals;
+  const jobId = fqc.job._id ?? fqc.job.id;
+  const receiptId = fqc.receipt._id ?? fqc.receipt.id;
+  const cancel = async (reason) => {
+    setCancelling(false);
+    await act(() => apiClient.post(`/fg-quality-checks/${id}/cancel`, { reason }), `${fqc.number} is cancelled`, "Not cancelled");
+  };
+  return (
+    <Box bg="bg.subtle" minH="100%">
+      <Helmet><title>{`${fqc.number} | Parthoffset`}</title></Helmet>
+      <ErpPageHead title={fqc.number} indicator={<span data-testid="fqc-status"><IndicatorPill type="fgQualityCheck" doc={fqc} /></span>}
+        subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
+        menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || fqc.status !== "decided", onClick: () => setCancelling(true) }] }]}
+        more={[{ label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
+      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
+        <ErpSidebar groups={[
+          { label: "Production Receipt", items: [{ label: fqc.receipt.number, to: `/admin/manufacturing/receipts/${receiptId}` }] },
+          { label: "Job", items: [{ label: fqc.job.number, to: `/admin/manufacturing/jobs/${jobId}` }] },
+        ]} meta={[{ key: "by", text: `Inspected by ${fqc.inspector || "System"}${fqc.at ? ` · ${timeAgo(fqc.at)}` : ""}` }]} />
+        <Box flex="1" minW={0} w="100%">
+          <ErpCard mb={4} p={{ base: 3, md: 5 }}>
+            <Box mb={4}><ErpHeadline color={fqc.status === "cancelled" ? "red" : t.rejected ? "yellow" : "green"}>
+              {fqc.status === "cancelled" ? "Cancelled: its pieces wait for their QC again." : `${formatNumber(t.accepted)} accepted (usable, ready to dispatch)${t.rejected ? `, ${formatNumber(t.rejected)} rejected to quarantine` : ""}.`}
+            </ErpHeadline></Box>
+            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6}>
+              {[["Inspected", t.quantity], ["Accepted", t.accepted], ["Rejected", t.rejected], ["Sample", fqc.sampleSize ?? "—"]].map(([l, v]) => (
+                <Box key={l} data-testid={`fqc-${String(l).toLowerCase()}`}><Text fontSize="xs" color="fg.subtle">{l}</Text><Text fontSize="xl" fontWeight="semibold">{typeof v === "number" ? formatNumber(v) : v}</Text></Box>
+              ))}
+            </Grid>
+          </ErpCard>
+          <ErpCard>
+            <DocTabs stickyTop="64px" tabs={[
+              { key: "decision", label: "Decision", content: (
+                <ErpSection title="Each product's lot">
+                  <ErpGrid testId="fqc-lines" rows={fqc.lines} rowKey={(l) => l.lineNo} columns={[
+                    { key: "itemName", label: "Finished goods" }, { key: "orderNumber", label: "Order" }, { key: "batch", label: "Batch" },
+                    { key: "quantity", label: "Inspected", isNumeric: true, render: (l) => formatNumber(l.quantity) },
+                    { key: "accepted", label: "Accepted", isNumeric: true, render: (l) => formatNumber(l.accepted) },
+                    { key: "rejected", label: "Rejected", isNumeric: true, render: (l) => formatNumber(l.rejected) },
+                    { key: "reason", label: "Reject reason", render: (l) => l.rejectReason || "" },
+                  ]} />
+                  {fqc.note && <Text fontSize="sm" color="fg.muted" mt={3}>{fqc.note}</Text>}
+                </ErpSection>
+              ) },
+              { key: "checks", label: "Checks", content: (
+                <ErpSection title="What was checked">
+                  <ErpGrid testId="fqc-checks" rows={fqc.checks} rowKey={(c) => c.parameter} columns={[
+                    { key: "parameter", label: "Check" },
+                    { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
+                    { key: "note", label: "Note", render: (c) => c.note || "" },
+                  ]} />
+                </ErpSection>
+              ) },
+            ]} />
+          </ErpCard>
+        </Box>
+      </Flex>
+      <ReasonDialog isOpen={cancelling} title={`Cancel ${fqc.number}?`} prompt="Its pieces go back to quality stock, waiting for their QC. Refused once the accepted stock was dispatched."
+        placeholder="Why (e.g. wrong lot inspected)" confirmLabel="Cancel check" colorScheme="red" closeLabel="Keep it" onConfirm={cancel} onClose={() => setCancelling(false)} />
+    </Box>
+  );
+}

@@ -220,3 +220,56 @@ export const productionReceiptLines = pgTable('production_receipt_lines', {
   check('production_receipt_lines_quantity', sql`${t.quantity} > 0 and ${t.value} >= 0`),
   foreignKey({ name: 'production_receipt_lines_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }),
 ]);
+
+/** One check of a finished goods inspection, as it stood */
+export interface FgCheckItem { parameter: string; result: 'pass' | 'fail' | 'na'; note?: string | null }
+
+/**
+ * An FG Quality Check (doc type FQC, FQC-{YYYY}-{####}; manufacturing F6; ERPNext: a Quality Inspection of the finished
+ * goods; SAP: the inspection lot's usage decision): a Production Receipt's pieces inspected, its checks recorded, and
+ * each product's lot split: accepted to usable stock, rejected to the plant's quarantine as blocked stock, still its
+ * order's. Cancelled (its posting reversed) while that stock is untouched
+ */
+export const fgQualityChecks = pgTable('fg_quality_checks', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  receiptId: uuid('receipt_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  inspectionDate: date('inspection_date').notNull(),
+  inspectorId: uuid('inspector_id'),
+  sampleSize: integer('sample_size'),
+  checks: jsonb('checks').$type<FgCheckItem[]>().notNull(),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('fg_quality_checks_tenant_id').on(t.tenantId, t.id),
+  index('fg_quality_checks_receipt').on(t.tenantId, t.receiptId),
+  foreignKey({ name: 'fg_quality_checks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'fg_quality_checks_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }),
+  foreignKey({ name: 'fg_quality_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'fg_quality_checks_inspector_fk', columns: [t.tenantId, t.inspectorId], foreignColumns: [users.tenantId, users.id] }),
+]);
+
+/** Its decision for one product of the receipt: the lot, how much accepted, how much rejected and why */
+export const fgQualityCheckLines = pgTable('fg_quality_check_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  checkId: uuid('check_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  orderId: uuid('order_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  batch: text('batch').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  accepted: numeric('accepted', { precision: 14, scale: 3 }).notNull(),
+  rejected: numeric('rejected', { precision: 14, scale: 3 }).notNull(),
+  rejectReasonId: uuid('reject_reason_id'),
+}, (t) => [
+  index('fg_quality_check_lines_check').on(t.tenantId, t.checkId),
+  check('fg_quality_check_lines_split', sql`${t.accepted} >= 0 and ${t.rejected} >= 0 and ${t.accepted} + ${t.rejected} = ${t.quantity}`),
+  foreignKey({ name: 'fg_quality_check_lines_check_fk', columns: [t.tenantId, t.checkId], foreignColumns: [fgQualityChecks.tenantId, fgQualityChecks.id] }),
+  foreignKey({ name: 'fg_quality_check_lines_reason_fk', columns: [t.tenantId, t.rejectReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+]);
