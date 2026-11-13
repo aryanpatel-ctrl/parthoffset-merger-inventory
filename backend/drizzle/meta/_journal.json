@@ -904,6 +904,13 @@
       "when": 1794808566623,
       "tag": "0128_operation_card_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1794894966623,
+      "tag": "0129_production_receipts",
+      "breakpoints": true
     }
   ]
 }

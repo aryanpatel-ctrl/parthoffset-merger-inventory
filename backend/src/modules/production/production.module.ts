@@ -128,6 +128,9 @@ export class ProductionModule implements OnModuleInit {
           start: { from: ['not_started'], to: 'in_process', label: 'start' },
           withdraw: { from: ['not_started', 'in_process'], to: 'open', label: 'take back to open', requiresReason: true },
           stop: { from: ['not_started', 'in_process'], to: 'stopped', label: 'stop', requiresReason: true },
+          // Every product received, or a final receipt (manufacturing F5); back in process when a receipt is cancelled
+          finish: { from: ['in_process'], to: 'completed', label: 'finish' },
+          resume: { from: ['completed'], to: 'in_process', label: 'resume', requiresReason: true },
           reopen: { from: ['stopped'], to: 'not_started', label: 're-open' },
           complete: { from: ['open'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },

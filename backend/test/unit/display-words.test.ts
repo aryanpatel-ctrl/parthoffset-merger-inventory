@@ -37,7 +37,7 @@ describe('each set\'s words', () => {
     expect(DISPLAY_WORDS.sob).toEqual({ pending: 'Pending', pending_approval: 'Pending Approval', complete: 'Complete', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.artwork).toEqual({ pending: 'Pending', approval_pending: 'Approval Pending', approved: 'Approved', correction_required: 'Correction Required', rejected: 'Rejected', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.jobSheet).toEqual({ pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' });
-    expect(DISPLAY_WORDS.jobCard).toEqual({ open: 'Open', not_started: 'Not started', in_process: 'In process', stopped: 'Stopped', complete: 'Complete', cancelled: 'Cancelled' });
+    expect(DISPLAY_WORDS.jobCard).toEqual({ open: 'Open', not_started: 'Not started', in_process: 'In process', stopped: 'Stopped', completed: 'Completed', complete: 'Complete', cancelled: 'Cancelled' });
   });
 
   test('buying and receiving: MRs, RFQs, reviews, POs, GRNs, returns, debit notes', () => {

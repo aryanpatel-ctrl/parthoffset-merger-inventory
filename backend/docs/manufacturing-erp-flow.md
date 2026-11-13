@@ -214,6 +214,15 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** T-1 goes through printing → die-cut → packing on paper, the sequence rule refuses too much, and the job page shows each step's progress.
 
 ### F5. Finish: Production Receipt (ERPNext: Manufacture entry)
+**Status: built 2026-11-13, not committed.** Migration `0129_production_receipts` adds `production_receipts` (doc type PRD) and `production_receipt_lines`. `production-receipt.service.ts`, compat `/production-jobs/:id/finish-form`, `/finish`, `/production-jobs/receipts/:id` (page, cancel), the Finish dialog and the Production Receipt page in the ERPNext layout.
+- **How much a product may receive:** up to what its last step gave in pieces, less what was received. A sheet-level last step is shared out by UPS. It is also capped at the job's quantity plus `manufacturing.over_production_pct` (default 0).
+- **The FG lots:** `production_receipt` into the plant's FG store as **quality** stock, special stock `order`, batch = the job number, valued at material + machine and labour time.
+- **Material used:** `used_by_job` out of the job's WIP, in the share of what is still to make. A final receipt takes it all.
+- **Operating cost:** each live entry's minutes × (machine cost/hour + labour rate × crew), less what earlier receipts charged, in the same share.
+- **Job status:** Completed when every product is received or on a final receipt.
+- **Cancel:** the latest receipt only, with a reason. It reverses both postings and the job is In process again.
+- **Built differently from the plan:** the cost is split over the products by pieces, not UPS share; pieces from the same sheets give the same split. Dispatch still counts Job Card rows until F7.
+
 - **The Finish button** opens a qty prompt for each product of the job. The most each product can take is the last step's good, less what has already been received.
 - **Refused** until every required step reports at least received + this receipt (ERPNext's "operations not completed" check).
 - **One material document posts:**

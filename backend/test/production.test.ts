@@ -37,6 +37,7 @@ import { MaterialIssueService } from '../src/modules/stock/material-issue.servic
 import { jobComplete } from './fixtures/jobs';
 import { ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/modules/manufacturing/production-job.service';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from '../src/modules/manufacturing/operation-card.service';
+import { ProductionReceiptService } from '../src/modules/manufacturing/production-receipt.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2263,5 +2264,75 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([saved.status, saved.body.message, saved.body.data.status]).toEqual([200, `${sheeting.number}: entry saved`, 'work_in_progress']);
     expect((await http().post(`${P}/${id}/reverse`).set(as('store')).send({ reason: 'wrong count typed' })).status).toBe(403);
     expect((await http().post(`${P}/${id}/reverse`).set(as('planner')).send({ reason: 'wrong count typed' })).body.data.status).toBe('open');
+  });
+
+  // ── F5: Finish, the Production Receipt (ERPNext: the Work Order's Finish, a Manufacture stock entry) ──
+  const receipts = () => app.get(ProductionReceiptService);
+  /** A job whose steps ran: 100 paper sheets cut in two, 200 printed, `packed` pieces packed */
+  const ranJob = async (packed: number) => {
+    const j = await runningJob(100);
+    const [sheeting, printing, packing] = j.ops;
+    await enter(sheeting.id, { good: 100, runningMinutes: 30 });
+    await enter(printing.id, { good: 200, runningMinutes: 60 });
+    if (packed) await enter(packing.id, { good: packed });
+    return j;
+  };
+  const fgLots = (cardNumber: string) => owner.query(
+    `select b.stock_type, b.special_stock, b.quantity::float as quantity, b.value::float as value from stock_balances b join storage_locations l on l.id = b.storage_location_id where l.kind = 'fg' and b.batch = $1 and b.quantity <> 0`, [cardNumber]).then((r) => r.rows);
+  const wipQty = (cardId: string) => owner.query(`select coalesce(sum(b.quantity), 0)::float as q from stock_balances b join storage_locations l on l.id = b.storage_location_id where l.kind = 'wip' and b.special_ref = $1`, [cardId]).then((r) => r.rows[0].q as number);
+
+  test('F5: a product is received up to what its last step gave; its pieces go to the finished goods store as quality stock for its order, valued with the material used and the machine time', async () => {
+    await owner.query('update machines set cost_per_hour = 600 where id = $1', [t.machine]);
+    const { card } = await ranJob(0);
+    const form = await inT((ctx) => receipts().finishForm(ctx, card.id));
+    const [row] = form.rows;
+    expect([row.made, row.received, row.max]).toEqual([0, 0, 0]);
+    expect(await refusal(inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 1 }] })))).toMatch(/at most 0 pieces now: its last step \(3\. packing\) gave 0, 0 received/);
+    const packing = (await inT((ctx) => jobs().job(ctx, card.id))).operations[2];
+    await enter(packing.id, { good: 300 });
+    expect((await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0]).toMatchObject({ made: 300, max: 300 });
+    expect(await refusal(inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 301 }] })))).toMatch(/at most 300 pieces now/);
+    const wipBefore = await wipQty(card.id);
+    const prd = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }] }));
+    expect(prd.number).toMatch(/^PRD-\d{4}-\d{4}$/);
+    expect(prd.lines.map((l) => [l.quantity, l.batch])).toEqual([[300, card.number]]);
+    expect(await fgLots(card.number as string)).toEqual([{ stock_type: 'quality', special_stock: 'order', quantity: 300, value: expect.any(Number) }]);
+    // Its material: out of the work in process in the share of what was still to make; its value with the time not charged yet
+    const share = 300 / form.toMake;
+    expect(wipBefore - (await wipQty(card.id))).toBeCloseTo(wipBefore * share, 2);
+    expect(prd.cost.material).toBeGreaterThan(0);
+    // The press at 600 an hour for its 60 minutes (the cutter has no rate here)
+    expect(prd.cost.operating).toBeCloseTo(600 * 1 * share, 2);
+    expect(prd.cost.total).toBeCloseTo(prd.cost.material + prd.cost.operating, 4);
+    expect((await inT((ctx) => jobs().job(ctx, card.id))).status).toBe('in_process');
+    expect((await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0]).toMatchObject({ received: 300, max: 0 });
+  });
+
+  test('F5: a final receipt completes the job and uses all its work in process; the latest receipt is cancelled with a reason, the job in process again; an earlier one only after it', async () => {
+    const { card } = await ranJob(300);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    const first = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 100 }] }));
+    const last = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 200 }], final: true }));
+    expect((await inT((ctx) => jobs().job(ctx, card.id))).status).toBe('completed');
+    expect(await wipQty(card.id)).toBe(0);
+    expect((await fgLots(card.number as string))[0].quantity).toBe(300);
+    expect(await refusal(inT((ctx) => receipts().cancel(ctx, first.id, 'counted wrong')))).toMatch(new RegExp(`is not ${card.number}'s latest receipt: cancel ${last.number} first`));
+    await inT((ctx) => receipts().cancel(ctx, last.id, 'cartons counted twice'));
+    expect((await inT((ctx) => jobs().job(ctx, card.id))).status).toBe('in_process');
+    expect((await fgLots(card.number as string))[0].quantity).toBe(100);
+    expect(await wipQty(card.id)).toBeGreaterThan(0);
+  });
+
+  test('F5: over the screens\' API: the finish form, a receipt and its page; the job\'s page counts what was received', async () => {
+    const { card } = await ranJob(300);
+    const P = '/compat/admin/production-jobs';
+    const form = (await http().get(`${P}/${legacyId(card.id)}/finish-form`).set(as('planner'))).body.data;
+    expect(form.rows[0]).toMatchObject({ made: 300, max: 300 });
+    const sent = await http().post(`${P}/${legacyId(card.id)}/finish`).set(as('planner')).send({ lines: [{ sobId: form.rows[0].sobId, orderId: form.rows[0].orderId, quantity: 250 }] });
+    expect([sent.status, sent.body.message]).toEqual([200, `${sent.body.data.number}: 250 pieces received`]);
+    const page = (await http().get(`${P}/receipts/${sent.body.data._id}`).set(as('planner'))).body.data;
+    expect([page.status, page.lines[0].quantity, page.cost.pieces]).toEqual(['posted', 250, 250]);
+    const job = (await http().get(`${P}/${legacyId(card.id)}`).set(as('planner'))).body.data;
+    expect([job.received, job.connections.receipts.length]).toEqual([250, 1]);
   });
 });

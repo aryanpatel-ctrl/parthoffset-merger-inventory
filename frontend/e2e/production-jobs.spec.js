@@ -135,3 +135,43 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
   await expect(page.getByTestId("steps-progress-words")).toContainText("1 running");
 });
+
+test("Finish receives the job's pieces from its last step: a Production Receipt, its page, the job completed", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  // Submitted and its paper sent, through the screens
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  // Each step entered, as the floor's supervisor types them
+  const ops = (await api.get(`/production-jobs/${job.id}`)).operations;
+  for (const op of ops) await api.post(`/operation-cards/${op._id}/entries`, { good: 380 }); // eslint-disable-line no-await-in-loop
+
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(page.getByTestId("job-status")).toHaveText("In process", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Finish" }).click();
+  const dialog = page.getByTestId("finish-dialog");
+  await expect(dialog.getByTestId("finish-rows")).toContainText("380");
+  await dialog.getByTestId("finish-final").click();
+  await dialog.getByRole("button", { name: "Receive" }).click();
+  await expect(page.getByTestId("job-status")).toHaveText("Completed", { timeout: 30_000 });
+  await expect(page.getByTestId("job-progress-words")).toContainText("380 received");
+
+  // Its receipt, from the sidebar
+  await page.getByTestId("job-sidebar").getByRole("link", { name: /PRD-\d{4}-\d{4}/ }).click();
+  await expect(page.getByTestId("prd-status")).toHaveText("Posted", { timeout: 30_000 });
+  await expect(page.getByTestId("prd-pieces")).toContainText("380");
+});

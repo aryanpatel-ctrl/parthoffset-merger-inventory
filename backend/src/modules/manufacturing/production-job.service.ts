@@ -19,6 +19,7 @@ import { MrService } from '../stock/mr.service';
 import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
 import { OperationCardService } from './operation-card.service';
+import { ProductionReceiptService } from './production-receipt.service';
 
 /** The Operation Card's document type (ERPNext: Job Card) */
 export const OPC = 'OPC';
@@ -51,6 +52,7 @@ export class ProductionJobService {
     private readonly steps: ProcessStepsService,
     private readonly policies: PlanningPolicyService,
     private readonly opcs: OperationCardService,
+    private readonly receipts: ProductionReceiptService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -251,14 +253,17 @@ export class ProductionJobService {
         mrs: jobMrs.filter((m) => m.status !== 'cancelled').map((m) => ({ id: m.id, number: m.number, status: m.status })),
         issues: issues.map((i) => ({ id: i.id, number: i.number, status: i.status })),
         operationCards: operations.length,
+        receipts: await this.receipts.ofJob(ctx, id),
       },
+      // Its pieces received so far (Production Receipts), of what it makes
+      received: (await this.receipts.finishForm(ctx, id)).received,
       steps: { total: operations.length, byStatus: operations.reduce<Record<string, number>>((t, o) => ({ ...t, [o.status]: (t[o.status] ?? 0) + 1 }), {}) },
     };
   }
 
   /** Production Jobs: the Job Cards by what they are doing, open ones first in need of submit; counts per status */
   async list(ctx: Ctx, input: { plantIds: string[] | 'all'; status?: string | null; q?: string | null; page?: number; limit?: number }) {
-    const shown = ['open', ...JOB_CARD_SUBMITTED];
+    const shown = ['open', ...JOB_CARD_SUBMITTED, 'completed'];
     const statuses = input.status && shown.includes(input.status) ? [input.status] : shown;
     const scope = input.plantIds === 'all' ? sql`true` : input.plantIds.length ? inArray(jobCards.plantId, input.plantIds) : sql`false`;
     const page = Math.max(1, Math.floor(input.page ?? 1));
