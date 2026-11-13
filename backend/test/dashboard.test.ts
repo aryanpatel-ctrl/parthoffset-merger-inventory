@@ -29,7 +29,7 @@ import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
-import { jobProduced } from './fixtures/jobs';
+import { jobComplete } from './fixtures/jobs';
 import { JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -134,8 +134,7 @@ beforeEach(async () => {
     const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 10000 }] });
     await app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF);
     const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
-    await jobProduced(app, ctx, card.id);
-    await app.get(JobCardService).complete(ctx, card.id);
+    await jobComplete(app, ctx, card.id);
     return { sheetId: sheet.id, aw };
   });
   await order({ productId: t.product2, quantity: 500 });
@@ -282,7 +281,7 @@ describe('the home page: what needs attention (owner 2026-11-09)', () => {
     const a = (await home('admin')).data;
     expect(byKey(a.cards)).toMatchObject({
       ordersToComplete: 2, ordersLate: 1, ordersDueSoon: 0, requisitionsToApprove: 3, rfqsWaiting: 1, adjustmentsToApprove: 1, grnsInQc: 1,
-      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 1, stepsWithUs: 0, lowStock: 1, jobsOnHold: 0, jobsNotReleased: 0, cpoToAccept: 0, materialToBuy: 0,
+      dispatchDrafts: 1, readyToDispatch: 1, posOverdue: 1, stepsWithVendor: 1, stepsWithUs: 0, lowStock: 1, cpoToAccept: 0, materialToBuy: 0,
     });
     const card = (key: string) => a.cards.find((c: { key: string }) => c.key === key);
     expect(card('artworksToCorrect')).toMatchObject({ group: 'Sales', tone: 'red', path: '/admin/art-work', tab: 'correction_required' });

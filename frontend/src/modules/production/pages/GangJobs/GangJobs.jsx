@@ -112,7 +112,7 @@ export default function GangJobs() {
             },
             {
               name: "Print Run", value: "printRunNumber", width: "100px", render: (r) => (r.printRunId
-                ? <Link fontSize="11px" color="blue.600" href={`/admin/manufacturing/jobs/${r.printRunId}`} onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/admin/manufacturing/jobs/${r.printRunId}`); }}>{r.printRunNumber}</Link>
+                ? <Link fontSize="11px" color="blue.600" href={`/admin/job-card-generate/view/${r.printRunId}`} onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/admin/job-card-generate/view/${r.printRunId}`); }}>{r.printRunNumber}</Link>
                 : r.status === "approved" ? word("Make its Job Cards", "#B7791F") : "-"),
             },
           ]}

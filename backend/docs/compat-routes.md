@@ -842,11 +842,11 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | mapped (S2) | GET | `/inventory/stock/:id` | `modules/inventory/pages/StockAdjustmentForm.jsx:238`, `modules/inventory/pages/StockLotRedirect.jsx:15` | svc inventoryStockService.getById; S2: one lot by its lot id; 404 InventoryStock not found |
 | mapped (S2) | POST | `/inventory/stock/:id/rebuild` | `modules/inventory/pages/StockReconcile.jsx:50` | svc inventoryStockService.rebuild; S2: no repair on the platform (balances change only with postings): a matching lot says so, a mismatch is refused 400; right stock_read (the ledger check) |
 | mapped (S2) | GET | `/inventory/stock/item/:itemType/:itemId` | `modules/process_approval/pages/JobCardGenerateForm.jsx:2787` | svc inventoryStockService.getByItem; S2: the item's lots as stock rows |
-| mapped (S2) | GET | `/inventory/stock/items` | `modules/manufacturing/pages/InventoryTracking.jsx:251` | Stock Balance list (ListingLayout) ?low=1 \| ?itemType= \| ?zero=hide + list params; S2: Stock Balance: one row per item from the lots (old-stock.ts oldItemRow) |
+| mapped (S2) | GET | `/inventory/stock/items` | `modules/inventory/pages/InventoryTracking.jsx:251` | Stock Balance list (ListingLayout) ?low=1 \| ?itemType= \| ?zero=hide + list params; S2: Stock Balance: one row per item from the lots (old-stock.ts oldItemRow) |
 | mapped (S2) | GET | `/inventory/stock/items/:itemType/:ref` | `modules/inventory/pages/StockItemPage.jsx:151` | svc inventoryStockService.getItem; ref is URL-encoded (item id or name); S2: item page: lots, holders, coming in (projection docs, receipts in QC), every movement with its document |
 | mapped (S2) | GET | `/inventory/stock/quarantine` | `modules/inventory/pages/Quarantine.jsx:29` | svc inventoryStockService.getQuarantine; S2: held lots (blocked / quarantine-kind bins / blocked batch) with their last inflow and the returns holding them (PurchaseReturnService.heldIn) |
 | mapped (S2) | GET | `/inventory/stock/reconcile` | `modules/inventory/pages/StockReconcile.jsx:44` | svc inventoryStockService.reconcile; S2: StockReportsService.ledgerCheck in the current shape |
-| mapped (S2) | GET | `/inventory/stock/summary` | `modules/manufacturing/pages/InventoryTracking.jsx:148` | svc inventoryStockService.getSummary; S2: the Stock Balance KPIs from the same rows |
+| mapped (S2) | GET | `/inventory/stock/summary` | `modules/inventory/pages/InventoryTracking.jsx:148` | svc inventoryStockService.getSummary; S2: the Stock Balance KPIs from the same rows |
 
 ### Settings
 
@@ -898,7 +898,7 @@ The dashboard also reads module list endpoints for counts (`/order-received`, `/
 | Status | Method | Path | Called from | Notes |
 |---|---|---|---|---|
 | mapped (S2) | GET | `/inventory/reports/stock-aging` | `modules/inventory/pages/StockAging.jsx:37` | svc inventoryReportsService.getStockAging; query params passed through; S2: StockReportsService.aging (ids as legacy ids, stockId the lot id) |
-| mapped (S2) | GET | `/inventory/reports/stock-summary` | `modules/manufacturing/pages/InventoryTracking.jsx:62` | svc inventoryReportsService.getStockSummary; query params passed through; S2: StockReportsService.balance |
+| mapped (S2) | GET | `/inventory/reports/stock-summary` | `modules/inventory/pages/InventoryTracking.jsx:62` | svc inventoryReportsService.getStockSummary; query params passed through; S2: StockReportsService.balance |
 
 ## Manufacturing / job work
 

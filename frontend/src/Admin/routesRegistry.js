@@ -37,7 +37,6 @@ const INVENTORY = { name: "Inventory", path: "/inventory/dashboard" };
 // The Stores and Stock sections of the sidebar (inventoryMenu.js): the breadcrumb names the section a page is in
 const STORES = { name: "Stores", path: "/inventory/material-issue" };
 const STOCK = { name: "Stock", path: "/manufacturing/tracking" };
-const MANUFACTURING = { name: "Manufacturing", path: "/manufacturing/jobs" };
 
 /**
  * list + create + edit(/view) routes of an inventory document.
@@ -261,9 +260,7 @@ export const ROUTES = [
   { path: "/inventory/debit-note/view/:id", component: redirectToDoc("/inventory/debit-note"), title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note" },
   { path: "/inventory/debit-note/:id", component: P.DebitNoteDoc, permission: "debitNote_read", title: "Debit Note", module: INVENTORY, parent: "/inventory/debit-note", doc: docOf(I.debitNote, "debitNoteNumber"), docPage: true },
 
-  // ---------------- Manufacturing ----------------
-  { path: "/manufacturing/jobs", component: P.JobsOnFloor, permission: "jobcardgenerate_read", title: "Jobs on Floor", module: MANUFACTURING },
-  { path: "/manufacturing/jobs/:id", component: P.JobFloorDoc, permission: "jobcardgenerate_read", title: "Job on Floor", module: MANUFACTURING, parent: "/manufacturing/jobs" },
+  // ---------------- Manufacturing: rebuilt on the ERPNext flow (backend/docs/manufacturing-erp-flow.md) ----------------
   // The stock list lives in the Inventory menu ("Stock"); the path stays for old links and bookmarks
   { path: "/manufacturing/tracking", component: P.InventoryTracking, permission: "inventoryStock_read", title: "Stock Balance", module: STOCK },
 ];

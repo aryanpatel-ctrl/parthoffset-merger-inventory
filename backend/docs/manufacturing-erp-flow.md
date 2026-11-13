@@ -1,0 +1,257 @@
+# Manufacturing, rebuilt on the ERPNext flow
+
+Decided 2026-11-13: the current manufacturing is removed completely and rebuilt one feature at a time, following ERPNext's manufacturing flow (studied in `erpnext-reference/ERPNEXT-MANUFACTURING-STUDY.md`). Older parts (Job Card, MR, Material Issue, Dispatch) change wherever that makes the new flow right.
+
+This replaces `manufacturing-plan.md` (M0–M8, now marked superseded and kept only as background) and `production-entry-spec.md` (P1, removed).
+
+**How we work:** one feature at a time. Each one is built, tested on `parthoffset_dev`, checked in the browser, reported, and approved before the next. Nothing is committed until the owner says so.
+
+**What stays from before.** These are platform rules, not part of the old manufacturing code:
+- stock moves only through the ledger;
+- a mistake is fixed by a reversal, never by an edit;
+- every posting runs in one transaction, inside an open period, with an idempotency key;
+- figures are frozen when the decision is made;
+- rights are per plant.
+
+---
+
+## 1. The flow, end to end
+
+```
+GRN → QC → stock in Main Store           (built, stays)
+   │
+F2  Job Card  ── Submit to Production ──►  Not Started      ERPNext: Work Order submit
+   │            makes one Operation Card per step
+F3  Material Issue (Start)  Store ──► WIP of the job          ERPNext: Material Transfer for Manufacture
+   │            job → In Process
+F4  Operation Cards: Printing → Lamination → Die-cut → Pasting → Packing
+   │            time rows, good, waste; step n ≤ step n-1      ERPNext: Job Card
+F5  Production Receipt (Finish)  WIP ──► used;  FG Store (quality) +
+   │            refused until every step reported enough       ERPNext: Manufacture entry
+F6  FG Quality Check  quality ──► usable / blocked             ERPNext: Quality Inspection
+   │
+F7  Dispatch  FG ──► out (delivery)                            ERPNext: Delivery Note
+F8  Return leftovers (WIP ──► store) and Close                 ERPNext: Return Components, Close
+F9  Downtime · F10 cost and reports · F11 rework · F12 machine planning · F13 machine screen
+```
+
+## 2. Names
+
+These are defaults; the owner can rename them before F2.
+
+| ERPNext | Here | Number |
+|---|---|---|
+| Work Order | **Job Card** (stays the job) | existing |
+| Job Card (one per operation) | **Operation Card** | OPC-{YYYY}-{####} |
+| Material Transfer for Manufacture | **Material Issue** (changed: it goes to WIP) | MI- (existing) |
+| Manufacture entry | **Production Receipt** | PRD-{YYYY}-{####} |
+| Quality Inspection (finished goods) | **FG Quality Check** | FQC-{YYYY}-{####} |
+| Delivery Note | **Dispatch** (changed: posts stock) | DSP (existing) |
+| Downtime Entry | **Downtime Entry** | DT-{YYYY}-{####} |
+
+## 3. Decisions, with the default used until the owner says otherwise
+
+| # | Question | Default |
+|---|---|---|
+| D1 | Names above | as listed |
+| D2 | Submit to Production needs MR Stock Complete? (ERPNext: no) | **yes**, the owner's rule of 2026-11-05 |
+| D3 | Material sent per job or per Operation Card? | **per job**; ERPNext's default is "transfer against Work Order" |
+| D4 | Ink and glue (floor stock) | **used at the Operation Card from the Production Floor**, not sent to WIP. This is ERPNext's "material consumption" |
+| D5 | Who types the time rows | **supervisor at a desk**; operator Start/Pause comes with F13 |
+| D6 | Waste over the allowance | **warn and ask a reason**, never block |
+| D7 | FG QC for every category? | **yes**, with a setting listing the categories that skip it |
+| D8 | Jobs already complete in moved data | dispatch keeps counting them until F7. F7 gives them opening FG stock |
+| D9 | Ganged sheet with several products | Operation Cards are sheet-level up to die-cut, then **one card per product** from stripping on |
+
+---
+
+## 4. Features, in build order
+
+Each feature lists: what it is in ERPNext, what we build, rules, stock, screens, tests, and done-when.
+
+### F0. Remove the current manufacturing
+**Status: done 2026-11-13, not committed.** Migration `0125_remove_manufacturing`. Until F2 a Job Card is open, complete (moved data only) or cancelled; Material Issue takes an open job; dispatch counts complete cards; the Job Card form shows its product cards and calculation (they were on the job page) and Gang Jobs open the Job Card.
+
+**Backend, removed:**
+- `src/modules/manufacturing/` in full: release, ready check, job floor, holds, controller, module, and the uncommitted production entry files;
+- the matching parts of `src/compat/orders/production/compat-production.controller.ts` and their entries in `docs/compat-routes.md`;
+- the tables `job_card_releases`, `job_card_holds`, `job_card_operations` and `production_entries*`, dropped by a migration;
+- the Job Card lifecycle actions `release`, `unrelease`, `start`, `finish`, `resume` and `complete`;
+- the settings `manufacturing.*` and `stock.floor_use_at_entry`, and env `FLOOR_USE_AT_ENTRY`.
+
+**Backend, changed** (everything that reads `released` / `in_production`):
+- `reservation.service.ts` `ON_THE_FLOOR`;
+- `orders.service.ts:395`;
+- `process-steps.service.ts:474`;
+- `job-card.service.ts`: the issue check, unrelease, `cardResized` and `productionOf`;
+- `material-issue.service.ts`: the floor-stock refusal.
+
+Until F2, a job is simply `open`. Material Issue needs only an approved MR.
+
+**Frontend, removed:**
+- `modules/manufacturing/pages/JobsOnFloor.jsx`, `JobFloorDoc.jsx` and their components;
+- the Manufacturing menu, its routes and its endpoints;
+- the Job Card's "Open in Manufacturing" line.
+
+**Moved, not removed:** the Stock Balance page (`modules/manufacturing/pages/InventoryTracking.jsx`) goes to inventory.
+
+**Tests:**
+- removed: the M1a/M1c/Jobs on Floor/hold/ladder parts of `production.test.ts`, the release parts of `flow-20-jobs.test.ts`, `unit/ready-check.test.ts`, the production entry tests, and the e2e specs `jobs-on-floor` and `issue-floor-stock`;
+- updated: `module-boundaries`.
+
+**Docs:** `manufacturing-plan.md` and `production-entry-spec.md` are replaced by this file.
+
+**Data (`parthoffset_dev`):** the two released cards go back to `open`. MI-2026-0001 and MI-2026-0002 are reversed, so their stock is back in the store for F3.
+
+**Kept**, because these map to ERPNext and the new flow needs them:
+- the masters: machines, routings, operation standards, reasons, shifts, floor people, tools, process master;
+- the `planOperations` calculation, which plays the part of ERPNext copying operations from the routing;
+- the Job Card, MR, buying, stock ledger, the movement types and FG items.
+
+**Done when:** the backend and frontend tests pass, the screen sweep is clean, no route or menu points to removed code, and grep finds no `released`/`in_production` left.
+
+### F1. Masters and settings (ERPNext: Workstation, Operation, Routing, Manufacturing Settings, warehouses)
+- **WIP location** per plant (kind `wip`). MAIN has none today. It is made in plant setup and in the baseline loader.
+- **Default places per plant:** WIP, FG and scrap, read from the location kinds.
+- **New Manufacturing Settings.** Each one is read by code, or it is not added:
+  - `manufacturing.submit_needs_stock_complete`: D2, default true;
+  - `manufacturing.over_production_pct`: default 0;
+  - `manufacturing.fg_qc_skip_categories`: D7, default empty;
+  - `manufacturing.waste_over_allowance`: D6, default warn.
+- **Check the masters** are enough for Operation Cards: each operation kind has a unit in and out and a level (sheet or piece); a machine has a rate per hour and a crew.
+- **UI kit:** add a ProgressBar component and write `docs/ui-standard.md`, which the kit already cites. Status words and colours for the new documents go in `statusRegistry.js` only.
+- **Done when:** a plant shows Store, Production Floor, WIP, FG and Scrap, and the settings screen shows only the settings that act.
+
+### F2. Submit to Production (ERPNext: Work Order submit and status)
+- **Job Card statuses**, ERPNext's set:
+  ```
+  open → not_started → in_process → completed → closed
+  stopped / re-open           cancelled
+  ```
+  After submit, the status is **worked out from counters on every posting**, never typed:
+  - first material in WIP → in_process;
+  - received + loss ≥ qty → completed.
+  The status words `produced` and `complete` go away; dispatch and reports change with them.
+- **Submit checks:** artwork approved; printing plate done or reused; every step has a routing step and a machine; the order is not stopped; MR Stock Complete (D2).
+  - A tool needed only after printing gives a warning with a reason.
+  - The checks are frozen as they stood at submit.
+- **On submit:**
+  - Operation Cards are made from `planOperations`, one per step. Each freezes qty in, waste allowed, qty out, minutes and machine.
+  - The **Required Materials** table is filled from the MR lines, with required / sent / used / returned for each.
+- **Stop / Re-open** (ERPNext) replaces hold, and needs a reason. A stopped job takes no posting.
+- **Cancel:** only while nothing has been sent to WIP. This is ERPNext's rule.
+- **Screens:**
+  - Manufacturing → **Production Jobs**: a list in ERPNext style, with status pills and view buttons Not Started / In Process / Completed / Stopped / Closed.
+  - The **job page** (DocPage), with buttons by status: Submit, Start (F3), Finish (F5), Stop/Re-open, Close (F8).
+  - Two progress bars: received / in process / lost, and steps by status.
+  - Tabs: Required Materials, Operation Cards, Connections, Activity.
+  - The Job Card form stays old style and only links to this page.
+- **Done when:** a test job submits, its Operation Cards exist, and the page shows Not Started.
+
+### F3. Start: Material Issue to the job's WIP (ERPNext: Start / Pick List / Material Transfer for Manufacture)
+- **Material Issue changes.** It posts `issue_to_job`: Store → the plant's WIP, as special stock `job` with the Job Card as ref. One material document per issue.
+  - The issue is partial, up to what each line still needs to issue.
+  - The lot plan, earliest expiry then oldest, is the pick list.
+- The **Start** button on the job page opens it, pre-filled with what is still to send.
+- Sending moves the MR line's hold into WIP. The MR line counts it as issued.
+- **Return** posts `return_from_job` (WIP → store or quarantine) with a reason.
+- **Floor stock** (D4): ink and glue are not sent. They are used at the Operation Card (F4).
+- **Rules:**
+  - The job must be submitted and not stopped.
+  - Cancel is allowed only while the stock is still in WIP.
+  - The first send makes the job In Process.
+- **Screens:**
+  - Material Issue doc page: from Main Store to the WIP of the job, with Print.
+  - New **WIP list** (Inventory → Stock): what each job holds.
+- **Done when:** T-1's paper is in WIP under T-1, Stock Balance shows it in WIP, and a return brings it back.
+
+### F4. Operation Cards (ERPNext: Job Card)
+- **Card fields:** job, seq, operation kind, machine, level (sheet or piece) and product (D9), unit in and out, qty in, waste allowed, qty out, planned minutes.
+  - Counters: good, waste, rework, time.
+  - Status: open → work_in_progress ⇄ on_hold → completed, plus cancelled. It is worked out from its rows.
+- **Time rows:** from–to, shift, machine, operator and crew (floor people), good, and waste lines (phase make-ready or running, reason, qty).
+  - D5: the supervisor types them at a desk.
+  - The buttons Start / Pause / Complete come with F13.
+- **Rules:**
+  - **Material first:** a card can't take rows until the job has material in WIP, and a sheet step can't take more than the sheets sent × paper cut.
+  - **Sequence:** a step's good + waste can't exceed what the step before gave good, converted. At die-cut, sheets × UPS = pieces.
+  - **People and time:** one operator can't be on two cards at the same time, and rows on a card don't overlap.
+  - **Completing a card:** good + waste + not-accounted = qty taken, and not-accounted needs a reason.
+  - **Waste over the allowance** warns and asks for a reason (D6).
+  - **Mistakes:** only a card's latest row is reversed, and not if the next step has already used it.
+- **Ink and glue used** (D4): lines on the card's rows, pre-filled from the job's MR lines for this step. They post from the Production Floor against the MR line, which counts them as issued and frees the hold. The floor must have the stock; if not, move it there first with a Stock Transfer.
+- **Screens:**
+  - Manufacturing → **Operation Cards**: list, filtered by machine, operation and status.
+  - Card page: rows table, an "Add row" dialog, a waste-vs-allowance bar, and Connections (job, Material Issue).
+  - The job page shows its cards in order, each with a progress bar.
+- **Done when:** T-1 goes through printing → die-cut → packing on paper, the sequence rule refuses too much, and the job page shows each step's progress.
+
+### F5. Finish: Production Receipt (ERPNext: Manufacture entry)
+- **The Finish button** opens a qty prompt for each product of the job. The most each product can take is the last step's good, less what has already been received.
+- **Refused** until every required step reports at least received + this receipt (ERPNext's "operations not completed" check).
+- **One material document posts:**
+  - `used_by_job`: WIP is used up in proportion to what was sent (ERPNext's "backflush as transferred").
+  - `production_receipt`: into the FG Store, as stock type **quality** (or usable if the category skips QC, D7), special stock `order` with ref the order, one lot per product and batch.
+- **FG value** = material used + machine time (Operation Card time × machine rate) + labour (crew × rate). For a ganged sheet it is split by each product's UPS share.
+- **Cancel:** only while the FG has not been QC'd or dispatched. It reverses everything.
+- **Status:** received + loss ≥ qty makes the job Completed.
+- **Done when:** T-1's boxes are in the FG Store under the order, and the job reads Completed.
+
+### F6. FG Quality Check (ERPNext: Quality Inspection, plus our gate)
+- **Made** from a Production Receipt.
+- **Fields:** sample qty, check list (by category), photos, inspector, accepted / rejected / rework qty.
+- **Posts** `fg_qc`: quality → usable, and rejected → quarantine as blocked. Rework is held for F11.
+- **Screens:** Inventory → Quality → FG Quality Check, the same look as the GRN Quality Check.
+- **Done when:** only accepted pieces are usable.
+
+### F7. Dispatch from FG (ERPNext: Delivery Note)
+- **Dispatch changes.** Its lines pick FG lots of the order (usable only) and post `delivery`. Cancel reverses it.
+- **"Produced"** for an order = its accepted FG received, no longer Job Card rows.
+- **Moved data** (D8): completed jobs from the data move get opening FG stock, so they keep dispatching.
+- **Done when:** T-1's order dispatches only accepted pieces, and FG stock goes down.
+
+### F8. Return leftovers and Close (ERPNext: Return Components, Close)
+- **Return leftovers** (from the job page): everything still in WIP goes back to the store with a reason.
+- **Close is refused** while:
+  - an Operation Card is open;
+  - WIP is not 0 (return it, or write it off with an approval rule);
+  - FG QC is still open.
+- **On close:** what the MR still holds is freed with a reason, and the job's figures are frozen.
+- **Re-open** after close needs a reason, and only before cost is settled.
+
+### F9. Downtime Entry (ERPNext: Downtime Entry)
+- Fields: machine, operator, from–to, reason (reasons of kind downtime), optional Operation Card, note.
+- Report: downtime by machine and reason.
+
+### F10. Job cost and reports (ERPNext: costing and manufacturing reports)
+- **Job cost sheet:** planned (frozen at submit) against actual (ledger plus Operation Card time), and the variance.
+- **Reports:**
+  - Production Jobs summary;
+  - Operation Card summary;
+  - **Waste vs allowance** by machine and operation (ERPNext: Process Loss);
+  - material planned vs used (ERPNext: BOM Variance);
+  - Downtime;
+  - WIP by job.
+
+### F11. Rework, reprint, cancelled products (ERPNext: Corrective Job Card)
+- **Corrective Operation Card** for rework, with its cost added to the job if a setting says so.
+- **Reprint:** extra sheets on a supplementary MR, and a second pass on the sheet steps.
+- **Stop a product row** on a ganged job: its piece steps are skipped and its pieces count as waste "order cancelled".
+- **FG rework:** blocked FG → WIP → rework card → received again into quality.
+
+### F12. Machine planning (ERPNext: capacity planning, calendar and Gantt)
+Working hours and holidays per machine; Operation Cards booked on machines, with machine capacity respected; a calendar and Gantt of each machine. The owner decides when (the old board was removed on 2026-11-11).
+
+### F13. Machine screen (ERPNext: Workstation dashboard, Plant Floor)
+A page per machine showing its cards with Start / Pause / Complete and a timer, for an operator terminal. Plant Floor shows each machine's status.
+
+---
+
+## 5. Job work (lamination, foil, die-cut outside)
+This is not in ERPNext's core flow. It comes after F5 and before any outside step runs:
+- the Operation Card of an outside step has a challan (Rule 55): `to_job_worker` (WIP → vendor);
+- the inward is that card's row: `back_from_job_worker`, and `used_at_job_worker` for material used up there;
+- ITC-04 data and the 1-year alert come later.
+
+## 6. Order and what each step unlocks
+F0 → F1 → F2 → F3 → F4 → F5 → F6 → F7 gives the first full job, from stock to dispatch. Then F8, then job work, then F9 → F10 → F11 → F12 → F13.

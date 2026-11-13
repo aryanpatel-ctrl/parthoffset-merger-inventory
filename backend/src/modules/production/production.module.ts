@@ -15,11 +15,9 @@ import { DEFAULT_INK_RATES } from './domain/ink-rules';
 import { DEFAULT_MAX_OVER_ORDER } from './domain/production-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { InkReaderService } from './ink-reader.service';
-import { JobCardHooks } from './job-card-hooks';
 import { JobCardService } from './job-card.service';
 import { JobSheetHooks } from './job-sheet-hooks';
 import { JobSheetService } from './job-sheet.service';
-import { MANUFACTURING_SETTINGS, ManufacturingSettingsService } from './manufacturing-settings.service';
 import { JobCardController, JobSheetController } from './production.controller';
 import { GJ, PJC } from './domain/gang-rules';
 import { GangJobService } from './gang-job.service';
@@ -39,8 +37,8 @@ import { MaterialRuleHooks } from '../masters/material-rule-hooks';
 @Module({
   imports: [MastersModule, SalesModule, StockModule],
   controllers: [JobSheetController, JobCardController],
-  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkReaderService, InkCalculatorService],
-  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobCardHooks, JobSheetHooks, ManufacturingSettingsService, InkCalculatorService],
+  providers: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobSheetHooks, InkReaderService, InkCalculatorService],
+  exports: [JobPlanService, JobCalculationService, JobDemandService, JobAvailabilityService, GangJobService, JobSheetService, JobCardService, JobSheetHooks, InkCalculatorService],
 })
 export class ProductionModule implements OnModuleInit {
   constructor(
@@ -58,8 +56,6 @@ export class ProductionModule implements OnModuleInit {
   onModuleInit(): void {
     this.usage.provide('Job Sheets', rowsNaming(jobSheets, jobSheets.paperItemId));
     this.usage.provide('Job Cards', rowsNaming(jobCards, jobCards.paperItemId));
-    // The manufacturing settings (M0g): a plant follows the manufacturing flow once switched on, from its start date
-    for (const def of MANUFACTURING_SETTINGS) this.settings.define(def);
     this.settings.define({
       key: MAX_OVER_ORDER, label: 'A Job Sheet row may plan this many pieces above what is pending', schema: z.number().int().min(0).max(1_000_000),
       default: DEFAULT_MAX_OVER_ORDER, scopes: ['tenant', 'company', 'plant'],
@@ -112,11 +108,9 @@ export class ProductionModule implements OnModuleInit {
       }),
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [] },
     });
-    // Job Cards, one flow for all (owner 2026-11-05): open → released (its ready check; unreleased back while nothing is
-    // issued or entered) → in production (the first entry) → produced (the last operation's final entry; back to in
-    // production when that is undone) → complete (the technical close).
-    // Cancelled (with a reason) from open or released → revoked back to open. Complete and cancel only while no MR made
-    // from it is open
+    // Job Cards: open → cancelled (with a reason) → revoked back to open; cancel only while no MR made from it is open.
+    // Manufacturing is being rebuilt (backend/docs/manufacturing-erp-flow.md): its statuses come with F2. Until then
+    // complete is only the moved data's finished jobs (nothing in the platform completes a card)
     this.types.register({
       type: JC,
       label: 'Job Card',
@@ -126,13 +120,8 @@ export class ProductionModule implements OnModuleInit {
         initial: 'open',
         closed: ['complete', 'cancelled'],
         actions: {
-          release: { from: ['open'], to: 'released', label: 'release' },
-          unrelease: { from: ['released'], to: 'open', label: 'unrelease', requiresReason: true },
-          start: { from: ['released'], to: 'in_production', label: 'start production' },
-          finish: { from: ['in_production'], to: 'produced', label: 'finish production' },
-          resume: { from: ['produced'], to: 'in_production', label: 'resume production', requiresReason: true },
-          complete: { from: ['produced'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
-          cancel: { from: ['open', 'released'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
+          complete: { from: ['open'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
+          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
         },
       }),
@@ -193,7 +182,6 @@ export class ProductionModule implements OnModuleInit {
     this.ruleHooks.onChanged((ctx) => this.cards.followRules(ctx));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
-    this.mrHooks.onChanging(JC, (ctx, e) => this.cards.mrChanging(ctx, e));
     this.mrHooks.onIssuing(JC, (ctx, e) => this.cards.mrIssuing(ctx, e));
     this.mrHooks.onDescribe(JC, (ctx, ids) => this.cards.describeForMrs(ctx, ids));
   }

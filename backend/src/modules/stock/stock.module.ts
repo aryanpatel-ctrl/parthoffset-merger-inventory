@@ -1,5 +1,4 @@
-import { ENV, Env } from '../../config/env';
-import { Inject, Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { materialPlanningPolicies, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
 import { ItemUsageHooks, rowsNaming } from '../masters/item-usage-hooks';
 import { sql } from 'drizzle-orm';
@@ -12,7 +11,7 @@ import { MastersModule } from '../masters/masters.module';
 import { StockBatchController } from './batch.controller';
 import { BatchQualityService } from './batch-quality.service';
 import { BATCH, BatchService } from './batch.service';
-import { FLOOR_USE_AT_ENTRY, MaterialIssueService, MI } from './material-issue.service';
+import { MaterialIssueService, MI } from './material-issue.service';
 import { MrJobHooks } from './mr-job-hooks';
 import { MrController } from './mr.controller';
 import { MrFiguresService } from './mr-figures.service';
@@ -80,7 +79,7 @@ const SERVICES = [
   exports: SERVICES,
 })
 export class StockModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly usage: ItemUsageHooks, @Inject(ENV) private readonly env: Env) {}
+  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly usage: ItemUsageHooks) {}
 
   onModuleInit(): void {
     // The documents keeping an item's quantities in its stock unit (the item master asks before its unit changes)
@@ -92,9 +91,6 @@ export class StockModule implements OnModuleInit {
     ] as const) this.usage.provide(where, rowsNaming(table, column));
     this.settings.define({
       key: OPEN_MONTHS_BACK, label: 'Stock may be posted this many months back (0: this month only)', schema: z.number().int().min(0).max(12), default: 1, scopes: ['tenant', 'company'],
-    });
-    this.settings.define({
-      key: FLOOR_USE_AT_ENTRY, label: 'Floor stock (inks, glue) is not issued to a job: its use is recorded at the job\'s Production Entry', schema: z.boolean(), default: this.env.FLOOR_USE_AT_ENTRY === 'true', scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
       key: PURPOSE_REQUIRED, label: 'An advance purchase (an MR without a job) must say why it is bought ahead', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],

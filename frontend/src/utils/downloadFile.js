@@ -1,4 +1,4 @@
-import { API_BASE_URL, STORAGE_KEYS } from "../../../config/constants";
+import { API_BASE_URL, STORAGE_KEYS } from "../config/constants";
 
 /** A file from the server, saved by the browser under this name. Refused or failed: the error says so */
 export default async function downloadFile(path, name) {

@@ -5,10 +5,10 @@ export const JS = 'JS';
 /** The Job Card's document type (the sales module refuses order / SOB edits while one is open) */
 export const JC = JOB_CARD;
 /**
- * A Job Card's statuses on the way to complete (M1): open, released, in production, produced; the Job Card Scheduling
- * report's pending (not complete) is every one of them
+ * A Job Card's statuses before complete: open only, until manufacturing is rebuilt (backend/docs/manufacturing-erp-flow.md,
+ * F2). The Job Card Scheduling report's pending (not complete) is every one of them
  */
-export const JOB_CARD_RUNNING = ['open', 'released', 'in_production', 'produced'] as const;
+export const JOB_CARD_RUNNING = ['open'] as const;
 /** The ArtWork's document type (the ArtWork module's): 'approved' is ready for production, 'cancelled' closed */
 export const ARTWORK = 'AW';
 export const ARTWORK_APPROVED = 'approved';

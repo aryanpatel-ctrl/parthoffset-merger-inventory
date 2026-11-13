@@ -1,9 +1,10 @@
 /**
- * Twenty jobs through the whole order flow, Customer PO to a released Job Card (owner 2026-11-09: "put 20
+ * Twenty jobs through the whole order flow, Customer PO to a Job Card whose material is all held (owner 2026-11-09: "put 20
  * entries through the full flow and try every scenario, so we know the green flag is right"). One factory, built once;
  * the jobs share its stock, presses and calendar, as on a real floor. Every step is the real one: the client decides on
- * the ArtWork through its link, a plate is marked made, stock comes in, the MR holds it, Release checks it all and makes
- * the job's steps. Nothing is set in the database to get past a step.
+ * the ArtWork through its link, a plate is marked made, stock comes in, the MR holds it (Stock Complete) and the job's
+ * steps are planned from its routing. Manufacturing after that is being rebuilt (backend/docs/manufacturing-erp-flow.md).
+ * Nothing is set in the database to get past a step.
  *
  *   J1   one product, start to finish: the happy path
  *   J2-4 a Customer PO of three products, accepted into three Orders; J3 and J4 ganged on one sheet
@@ -17,13 +18,10 @@
  *   J12  a Gang Job that fails its checks (no press), fixed, approved through a rule
  *   J13  an approved SOB's printing changes: its approved ArtWork goes back to Changes asked
  *   J14  the order grows after its Job Card: the card grows and its demand follows
- *   J15  Release refused while paper is short; released once it comes in
- *   J16  Release refused while the plate is not made
- *   J17  on hold: no Release until resumed
- *   J18  Release with a warning (fewer sheets than the order): needs a reason
- *   J19  unreleased with a reason, its press changed, released again
+ *   J15  not Stock Complete while paper is short; complete once it comes in
+ *   J18  a die-cut job: its steps can't be planned until its routing has a die-cut step
  *   J20  cancelled: refused while its Job Card is open, then the card, then the order
- *   and the floor as a whole: no machine day booked over its hours by two planners at once, stock never held twice
+ *   and all the jobs together: stock never held twice
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -41,7 +39,7 @@ import { Ctx, DbService } from '../src/db/db.service';
 import { localToday } from '../src/common/local-dates';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { AuthService } from '../src/modules/auth/auth.service';
-import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
+import { MrService } from '../src/modules/stock/mr.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
@@ -84,7 +82,7 @@ const dayAfter = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() +
 const svc = {
   orders: () => app.get(OrdersService), flow: () => app.get(OrderFlowService), sobs: () => app.get(SobService), aws: () => app.get(ArtworkService),
   sheets: () => app.get(JobSheetService), gangs: () => app.get(GangJobService), cards: () => app.get(JobCardService), steps: () => app.get(ProcessStepsService),
-  release: () => app.get(JobReleaseService), ledger: () => app.get(StockLedgerService), docs: () => app.get(DocumentService),
+  mrs: () => app.get(MrService), ledger: () => app.get(StockLedgerService), docs: () => app.get(DocumentService),
   workflow: () => app.get(WorkflowService), cpos: () => app.get(CustomerPosService),
 };
 /** An imposed sheet's PDF (four process colours on a quarter of the page each), read as the screen reads it */
@@ -141,9 +139,18 @@ const plateMade = async (sheetId: string) => {
   return inT((ctx) => svc.steps().markDone(ctx, made.steps[0].id, { note: 'plates made in house' }));
 };
 const stockIn = (itemId: string, quantity: number) => inT((ctx) => svc.ledger().post(ctx, { lines: [{ movementType: 'opening', itemId, storageLocationId: f.store, quantity, rate: 2 }] }));
-const check = (cardId: string) => inT((ctx) => svc.release().readyCheck(ctx, cardId));
-const blocksOf = async (cardId: string) => ((await check(cardId)).blocks as string[]);
-const release = (cardId: string, reason?: string) => inT((ctx) => svc.release().release(ctx, cardId, reason ? { reason } : {}), 'planner');
+/** All the job's MR needs is held for it now (Stock Complete) */
+const stockComplete = async (cardId: string) => {
+  const mr = (await inT((ctx) => svc.mrs().ofJob(ctx, cardId))).find((m) => m.mrType === 'job' && m.status !== 'cancelled');
+  return mr ? inT((ctx) => svc.mrs().stockComplete(ctx, mr.id)) : false;
+};
+/** What stops the job's steps being planned from its routing (none: every step has its routing step and machine) */
+const planBlocksOf = async (cardId: string) => ((await inT((ctx) => svc.cards().get(ctx, cardId))).planBlocks ?? []) as string[];
+/** Ready for production as far as the platform goes now: its steps planned and its material all held */
+const ready = async (cardId: string) => {
+  expect(await planBlocksOf(cardId)).toEqual([]);
+  expect(await stockComplete(cardId)).toBe(true);
+};
 /** One job, single product, from its order to a Job Card with its material asked and its plate made */
 const toCard = async (key: string, order: { id: string }, opts: { ups?: number; production?: number; plate?: boolean } = {}) => {
   const a = await toArtwork(order.id);
@@ -211,17 +218,14 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await owner.end(); });
 
 describe('twenty jobs through the whole flow', () => {
-  test('J1 one product, start to finish: order, SOB, the client approves through its link, Job Sheet, Job Card, plate, Release, its steps', async () => {
+  test('J1 one product, start to finish: order, SOB, the client approves through its link, Job Sheet, Job Card, plate, its material held, its steps', async () => {
     const order = await takeOrder({ poNo: 'MPPL/PO/J1', artworkNumber: 'AW-J1' });
     const job = await toCard('J1', order);
     expect(await statusOf(order.id)).toBe('complete');
     expect(job.card.status).toBe('open');
-    expect(await blocksOf(job.card.id)).toEqual([]);
-    await release(job.card.id);
-    expect(await statusOf(job.card.id)).toBe('released');
-    const steps = await inT((ctx) => svc.release().operationsOf(ctx, job.card.id));
-    expect(steps.length).toBeGreaterThan(0);
-    expect(steps.every((s) => s.status === 'planned')).toBe(true);
+    await ready(job.card.id);
+    const card = await inT((ctx) => svc.cards().get(ctx, job.card.id));
+    expect((card.plannedOperations ?? []).length).toBeGreaterThan(0);
   });
 
   test('J2-J4 a Customer PO of three products, accepted into three Orders; J2 alone, J3 and J4 ganged on one sheet through an approved Gang Job', async () => {
@@ -230,8 +234,7 @@ describe('twenty jobs through the whole flow', () => {
     const orderIds = accepted.lines.map((l: { orderId: string | null }) => l.orderId as string);
     expect(orderIds.every(Boolean)).toBe(true);
     await toCard('J2', { id: orderIds[0] }, { production: 8000 });
-    expect(await blocksOf(jobs.J2.cardId as string)).toEqual([]);
-    await release(jobs.J2.cardId as string);
+    await ready(jobs.J2.cardId as string);
 
     const a = await toArtwork(orderIds[1]);
     const b = await toArtwork(orderIds[2]);
@@ -251,17 +254,14 @@ describe('twenty jobs through the whole flow', () => {
     await demandOf(card.id);
     await plateMade(sheet.id);
     jobs.J3 = { cardId: card.id, sheetId: sheet.id, orderIds: orderIds.slice(1), sobIds: [a.sobId, b.sobId], awIds: [a.awId, b.awId] };
-    expect(await blocksOf(card.id)).toEqual([]);
-    await release(card.id);
-    expect(await statusOf(card.id)).toBe('released');
+    await ready(card.id);
   });
 
   test('J5 a repeat order: it names the artwork it repeats, and runs through as any job', async () => {
     expect(await refusal(takeOrder({ artworkKind: 'repeat' }, 4))).toMatch(/names the artwork number it repeats/);
     const order = await takeOrder({ artworkKind: 'repeat', artworkNumber: 'AW-J5-REPEAT' }, 4);
     await toCard('J5', order);
-    await release(jobs.J5.cardId as string);
-    expect(await statusOf(jobs.J5.cardId as string)).toBe('released');
+    await ready(jobs.J5.cardId as string);
   });
 
   test('J6 an order in batches: the sheet plans each batch, and the job runs through', async () => {
@@ -276,8 +276,7 @@ describe('twenty jobs through the whole flow', () => {
     await demandOf(card.id);
     await plateMade(sheet.id);
     jobs.J6 = { cardId: card.id, sheetId: sheet.id, orderIds: [order.id], sobIds: [a.sobId], awIds: [a.awId] };
-    expect(await blocksOf(card.id)).toEqual([]);
-    await release(card.id);
+    await ready(card.id);
   });
 
   test('J7 an SOB under an approval rule: it waits, is sent back with a reason, fixed, approved; only then its ArtWork', async () => {
@@ -425,48 +424,23 @@ describe('twenty jobs through the whole flow', () => {
     expect(after.sheetQuantity).toBeGreaterThan(before);
   });
 
-  test('J15 Release refused while the paper is short; released once it comes in', async () => {
+  test('J15 not Stock Complete while the paper is short; complete once it comes in', async () => {
     const order = await takeOrder({ quantity: 200000 }, 4);
     const job = await toCard('J15', order, { production: 200000, ups: 2 });
-    const blocks = await blocksOf(job.card.id);
-    expect(blocks.join(' ')).toMatch(/Paper|Stock/);
-    expect(await refusal(release(job.card.id))).toBeTruthy();
+    expect(await stockComplete(job.card.id)).toBe(false);
     await stockIn(f.paper, 120000);
-    expect(await blocksOf(job.card.id)).toEqual([]);
-    await release(job.card.id);
-    expect(await statusOf(job.card.id)).toBe('released');
+    await ready(job.card.id);
   });
 
-  test('J16 Release refused while its printing plate is not made', async () => {
-    const order = await takeOrder({}, 5);
-    const job = await toCard('J16', order, { plate: false });
-    expect((await blocksOf(job.card.id)).join(' ')).toMatch(/plate/i);
-    expect(await refusal(release(job.card.id))).toBeTruthy();
-    await plateMade(job.sheet.id);
-    expect(await blocksOf(job.card.id)).toEqual([]);
-    await release(job.card.id);
-  });
-
-  test('J17 a job on hold: no Release until it is resumed', async () => {
-    const order = await takeOrder({}, 0);
-    const job = await toCard('J17', order);
-    await inT((ctx) => svc.release().hold(ctx, job.card.id, { reason: 'client payment pending' }), 'planner');
-    expect((await blocksOf(job.card.id)).join(' ')).toMatch(/hold/i);
-    expect(await refusal(release(job.card.id))).toBeTruthy();
-    await inT((ctx) => svc.release().resume(ctx, job.card.id), 'planner');
-    await release(job.card.id);
-    expect(await statusOf(job.card.id)).toBe('released');
-  });
-
-  test('J18 a die-cut job: refused while its routing has no die-cut step; given a routing that has one, released with a warning (its die is needed only after printing) and a reason', async () => {
-    // Without a die-cut step on its routing, the job's steps can't be planned: Release is refused, saying what to add
+  test('J18 a die-cut job: its steps can\'t be planned while its routing has no die-cut step; given a routing that has one, every step is planned', async () => {
+    // Without a die-cut step on its routing, the job's steps can't be planned: it says what to add
     const first = await takeOrder({}, 1);
     const a1 = await toArtwork(first.id, { ...CMYK, dieCut: true });
     await approvedByClient(a1.awId);
     const s1 = await sheetOf([{ artworkId: a1.awId, ups: 4, productionQty: 10000 }]);
     await completeSheet(s1.id);
     const c1 = await cardOf(s1.id);
-    expect((await blocksOf(c1.id)).join(' ')).toMatch(/routing has no step for Die-cut/);
+    expect((await planBlocksOf(c1.id)).join(' ')).toMatch(/routing has no step for Die-cut/);
     // The product's own routing, with die-cutting and stripping: a new job of it plans every step
     await inT(async (ctx) => {
       const machines = app.get(MachinesService);
@@ -484,25 +458,9 @@ describe('twenty jobs through the whole flow', () => {
     await demandOf(card.id);
     await plateMade(sheet.id);
     jobs.J18 = { cardId: card.id, sheetId: sheet.id, orderIds: [order.id], sobIds: [a.sobId], awIds: [a.awId] };
-    const c = await check(card.id);
-    expect(c.blocks).toEqual([]);
-    expect((c.warnings as string[]).join(' ')).toMatch(/Die/i);
-    expect(await refusal(release(card.id))).toMatch(/Why release it as it stands/);
-    await release(card.id, 'the die comes before printing ends');
-    expect(await statusOf(card.id)).toBe('released');
-  });
-
-  test('J19 unreleased with a reason, its press changed, released again: one open release at a time', async () => {
-    const order = await takeOrder({}, 2);
-    const job = await toCard('J19', order);
-    await release(job.card.id);
-    expect(await refusal(inT((ctx) => svc.release().unrelease(ctx, job.card.id, {}), 'planner'))).toBeTruthy();
-    await inT((ctx) => svc.release().unrelease(ctx, job.card.id, { reason: 'press 1 is down this week' }), 'planner');
-    expect(await statusOf(job.card.id)).toBe('open');
-    await inT((ctx) => svc.cards().setPress(ctx, job.card.id, f.press2), 'planner');
-    await release(job.card.id);
-    const open = (await owner.query('select count(*)::int as n from job_card_releases where card_id = $1 and unreleased_at is null', [job.card.id])).rows[0].n;
-    expect([await statusOf(job.card.id), open]).toEqual(['released', 1]);
+    await ready(card.id);
+    const planned = ((await inT((ctx) => svc.cards().get(ctx, card.id))).plannedOperations ?? []) as { operation: string }[];
+    expect(planned.map((o) => o.operation)).toEqual(expect.arrayContaining(['printing', 'die_cut', 'stripping', 'packing']));
   });
 
   test('J20 cancelled: refused while its Job Card or Job Sheet is open (it names them); once they go, the order takes its SOB and ArtWork with it', async () => {
@@ -521,11 +479,7 @@ describe('twenty jobs through the whole flow', () => {
     expect(why).toBe('client cancelled the order');
   });
 
-  test('the floor as a whole: stock is never held twice; every released job has its steps', async () => {
-    const released = (await owner.query(`select d.id from documents d where d.doc_type = 'JC' and d.status = 'released'`)).rows.map((r) => r.id as string);
-    expect(released.length).toBeGreaterThanOrEqual(10);
-    const without = (await owner.query(`select count(*)::int as n from documents d where d.doc_type = 'JC' and d.status = 'released' and not exists (select 1 from job_card_operations o where o.card_id = d.id)`)).rows[0].n;
-    expect(without).toBe(0);
+  test('all the jobs together: stock is never held twice', async () => {
     // Stock never held twice: what every open job holds of a material, together, is at most what is in store to use
     const open = (await owner.query(`select d.id from documents d where d.doc_type = 'JC' and d.status not in ('cancelled', 'complete')`)).rows.map((r) => r.id as string);
     const held = new Map<string, { held: number; eligible: number; name: string }>();
@@ -539,7 +493,7 @@ describe('twenty jobs through the whole flow', () => {
     expect(held.size).toBeGreaterThan(0);
     const twice = [...held.values()].filter((h) => h.held > h.eligible + 1e-6).map((h) => `${h.name}: ${h.held} held of ${h.eligible}`);
     expect(twice).toEqual([]);
-    // And something is held: the released jobs' paper is set aside for them
+    // And something is held: the jobs' paper is set aside for them
     expect([...held.values()].some((h) => h.held > 0)).toBe(true);
     // Each job's documents link up: its Job Card leads back to its order
     for (const [key, job] of Object.entries(jobs)) {

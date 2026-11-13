@@ -14,7 +14,6 @@ import * as schema from '../src/db/schema';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { RolesService } from '../src/modules/users/roles.service';
 import { UsersService } from '../src/modules/users/users.service';
-import { MANUFACTURING } from '../src/modules/production/manufacturing-settings.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -25,6 +24,7 @@ let tenantId: string;
 const PATH = '/compat/admin/inventory/system-settings';
 const L = (uuid: string) => legacyId(uuid) as string;
 const BATCH = 'receiving.batch_required';
+const OVER = 'receiving.over_receipt_percent';
 const RFQ = 'purchasing.rfq_by_item_type';
 
 const as = (token: string) => ({
@@ -75,14 +75,11 @@ describe('the list', () => {
   });
 
   test('the control follows the value, from the schema: limits, choices in words, default', async () => {
-    expect(await rowOf(MANUFACTURING.stepTolerancePct)).toMatchObject({ control: 'number', min: 0, max: 100, whole: false, value: 0, default: 0, from: 'default' });
+    expect(await rowOf(OVER)).toMatchObject({ control: 'number', min: 0, max: 100, whole: false, value: 0, default: 0, from: 'default' });
     expect(await rowOf('production.max_over_order')).toMatchObject({ control: 'number', min: 0, max: 1000000, whole: true });
     expect(await rowOf(BATCH)).toMatchObject({ control: 'yesNo', value: false, default: false });
     expect(await rowOf('masters.time_zone')).toMatchObject({ control: 'text', value: 'Asia/Kolkata' });
     expect(await rowOf('mail.reply_to')).toMatchObject({ control: 'text', nullable: true, value: null });
-    const over = await rowOf(MANUFACTURING.overAllowance);
-    expect(over.control).toBe('choice');
-    expect(over.choices.map((c: { value: string }) => c.value)).toEqual(['warn', 'approve', 'block']);
     const res = await admin().get();
     for (const r of res.body.data.settings as { control: string; choices?: { value: string; label: string }[] }[]) {
       if (r.control === 'choice') for (const c of r.choices ?? []) expect(c.label).not.toBe(c.value);
@@ -146,24 +143,24 @@ describe('saving', () => {
   });
 
   test('each save is audited with from and to', async () => {
-    await admin().put(MANUFACTURING.overAllowance, { value: 'block', ...company() });
+    await admin().put(OVER, { value: 7.5, ...company() });
     const rows = await inTenant((ctx) => ctx.tx.select().from(schema.changeLog).where(eq(schema.changeLog.docType, 'SETTING')));
     expect(rows.length).toBe(1);
-    expect(JSON.stringify(rows[0])).toContain(MANUFACTURING.overAllowance);
-    expect(JSON.stringify(rows[0])).toContain('block');
+    expect(JSON.stringify(rows[0])).toContain(OVER);
+    expect(JSON.stringify(rows[0])).toContain('7.5');
   });
 
   test('refusals are the schema\'s and SettingsService\'s words, and nothing is saved', async () => {
-    const big = await admin().put(MANUFACTURING.stepTolerancePct, { value: 101, ...company() });
+    const big = await admin().put(OVER, { value: 101, ...company() });
     expect(big.status).toBe(400);
-    expect(big.body.message).toContain('How much an operation may take');
-    expect((await admin().put(MANUFACTURING.overAllowance, { value: 'maybe', ...company() })).status).toBe(400);
-    expect((await admin().put(MANUFACTURING.stepTolerancePct, { ...company() })).status).toBe(400);
+    expect(big.body.message).toContain('A PO line may receive');
+    expect((await admin().put(OVER, { value: 'maybe', ...company() })).status).toBe(400);
+    expect((await admin().put(OVER, { ...company() })).status).toBe(400);
     expect((await admin().put('masters.time_zone', { value: 'Mars/Base' })).body.message).toContain('must be a time zone');
     const level = await admin().put(RFQ, { value: false, ...plant() });
     expect(level.status).toBe(400);
     expect(level.body.message).toContain("can't be set for a plant");
-    expect(await rowOf(MANUFACTURING.stepTolerancePct)).toMatchObject({ value: 0, from: 'default' });
+    expect(await rowOf(OVER)).toMatchObject({ value: 0, from: 'default' });
   });
 
   test('a key not on the screen is refused, even a real one; an unknown plant is 404', async () => {
@@ -180,19 +177,7 @@ describe('saving', () => {
     expect(res.body.message).toContain('another company');
   });
 
-  test('the QC skip categories: picked as the screen holds ids, kept as ids, unknown ones refused, a nullable text cleared', async () => {
-    const category = await inTenant(async (ctx) => (await ctx.tx.insert(schema.categories).values({ tenantId, code: 'BX', name: 'Box' }).returning())[0]);
-    const before = await rowOf(MANUFACTURING.fgQcSkipCategories);
-    expect(before).toMatchObject({ control: 'multiPick', value: [] });
-    expect(before.choices).toEqual([{ value: L(category.id), label: 'Box' }]);
-    const saved = await admin().put(MANUFACTURING.fgQcSkipCategories, { value: [L(category.id)], ...company() });
-    expect(saved.status).toBe(200);
-    expect(saved.body.data.value).toEqual([L(category.id)]);
-    await inTenant(async (ctx) => {
-      expect((await app.get(SettingsService).get(ctx, MANUFACTURING.fgQcSkipCategories, { companyId: s.org.companyId })).value).toEqual([category.id]);
-    });
-    expect((await admin().put(MANUFACTURING.fgQcSkipCategories, { value: ['11111111-1111-4111-8111-111111111111'], ...company() })).status).toBe(404);
-    expect((await admin().put(MANUFACTURING.fgQcSkipCategories, { value: ['a'.repeat(24)], ...company() })).status).toBe(404);
+  test('a nullable text is checked and cleared', async () => {
     expect((await admin().put('mail.reply_to', { value: 'not an email', ...company() })).status).toBe(400);
     expect((await admin().put('mail.reply_to', { value: 'patelaryan2707+buyer@gmail.com', ...company() })).body.data.value).toBe('patelaryan2707+buyer@gmail.com');
     expect((await admin().put('mail.reply_to', { value: null, ...company() })).body.data.value).toBeNull();

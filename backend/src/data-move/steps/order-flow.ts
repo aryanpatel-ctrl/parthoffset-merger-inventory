@@ -208,7 +208,7 @@ export const finishedReason = (job: { number: string; rows: { productName?: unkn
 
 /**
  * An open Job Card the factory has already finished (rule jobcards.finished_at_move, owner 2026-11-05): the current app
- * never records a job's end, so these move as complete and only jobs still running reach Jobs on Floor (a cut-over
+ * never records a job's end, so these move as complete and only jobs still running stay open (a cut-over
  * moves open orders only). A card with an MR stays open (its buying is live), as does a number the owner keeps open
  */
 export const finishedAtMove = (m: Move, card: Doc): string | null => {

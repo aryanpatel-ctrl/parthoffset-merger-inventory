@@ -3,7 +3,7 @@ import { Badge, Box, HStack, Table, Tbody, Td, Text, Th, Thead, Tr, VStack } fro
 import apiClient from "../../../api/client";
 
 const number = (n) => Number(n || 0).toLocaleString("en-IN");
-const STATES = { open: ["Open", "blue"], released: ["Released", "green"], in_production: ["In production", "green"], produced: ["Produced", "green"], complete: ["Complete", "gray"], cancelled: ["Cancelled", "red"] };
+const STATES = { open: ["Open", "blue"], complete: ["Complete", "gray"], cancelled: ["Cancelled", "red"] };
 const steps = (list) => list.map((o) => `${o.label}${o.side ? ` (${o.side})` : ""}`).join(" → ");
 const size = (p) => (p.separatedWidthIn === null ? "" : `${p.separatedWidthIn} × ${p.separatedLengthIn}, ${p.separatedSheetsPerParent} from a printed sheet`);
 

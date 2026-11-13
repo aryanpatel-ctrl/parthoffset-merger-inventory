@@ -1,14 +1,13 @@
 import { Delete, Body, Get, Param, Put, Query } from '@nestjs/common';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { can, Principal, scopesFor } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { SettingDefinition, SettingScope, SettingsService } from '../../../core/settings/settings.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { categories, companies, plants } from '../../../db/schema';
+import { companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { MANUFACTURING } from '../../../modules/production/manufacturing-settings.service';
 import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
@@ -20,11 +19,10 @@ import { AGING_RETEST_DAYS } from '../../../modules/reports/stock-reports.servic
 import { ORDER_LEAD_DAYS, ORDER_MAX_DAYS_BACK } from '../../../modules/sales/orders.service';
 import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
-import { FLOOR_USE_AT_ENTRY } from '../../../modules/stock/material-issue.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
 import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
-import { platformId, platformIds } from '../../compat-ids';
+import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { read, run } from '../shared';
 
@@ -56,14 +54,6 @@ const GENERAL = 'General';
 
 /** The settings a person changes on this screen, in the order shown. Anything else is refused here */
 export const SHOWN: Record<string, Shown> = {
-  [MANUFACTURING.overAllowance]: { group: PRODUCTION, notYetActedOn: true, words: { warn: 'Warn and ask a reason', approve: 'A second person approves', block: 'Block' } },
-  [MANUFACTURING.stepTolerancePct]: { group: PRODUCTION, notYetActedOn: true },
-  [MANUFACTURING.fgOverReceiptPct]: { group: PRODUCTION, notYetActedOn: true },
-  [MANUFACTURING.fgQcSkipCategories]: { group: PRODUCTION, notYetActedOn: true },
-  [MANUFACTURING.consumablesRule]: { group: PRODUCTION, notYetActedOn: true, words: { at_close: 'At close (issued − returned)', per_entry: 'Weighed at each entry' } },
-  [MANUFACTURING.shiftDay]: { group: PRODUCTION, notYetActedOn: true, words: { shift_start: 'The day the shift started', calendar_day: 'The calendar day' } },
-  // Acted on at Release: a material held with no rate anywhere stops it (off: it only warns)
-  [MANUFACTURING.releaseNeedsRates]: { group: PRODUCTION },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
   // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
   [JOB_DEMAND_REVIEW]: { group: PRODUCTION },
@@ -84,8 +74,6 @@ export const SHOWN: Record<string, Shown> = {
   [GST_INPUT_CREDIT]: { group: STOCK },
   [OPEN_MONTHS_BACK]: { group: STOCK },
   [PURPOSE_REQUIRED]: { group: STOCK },
-  // Floor stock (inks, glue) is used at the Production Entry, not issued to a job (owner 2026-11-11)
-  [FLOOR_USE_AT_ENTRY]: { group: STOCK },
   [AGING_RETEST_DAYS]: { group: STOCK },
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },
@@ -118,8 +106,6 @@ export const LEFT_OUT: Record<string, string> = {
   [PROCESS_INKS]: 'has its own screen, Process Inks',
 };
 export const isLeftOut = (key: string) => key in LEFT_OUT || key.startsWith('code_pattern.');
-
-const QC_CATEGORIES: string = MANUFACTURING.fgQcSkipCategories;
 
 interface Level { companyId: string | null; plantId: string | null }
 const kindOf = (at: Level): SettingScope => (at.plantId ? 'plant' : at.companyId ? 'company' : 'tenant');
@@ -179,11 +165,6 @@ export class CompatSystemSettingsController {
     return all.filter((l) => mayRead(who, l));
   }
 
-  private async categoryChoices(ctx: Ctx, held: string[]) {
-    const rows = await ctx.tx.select({ id: categories.id, name: categories.name, status: categories.status }).from(categories).orderBy(asc(categories.name));
-    return rows.filter((c) => c.status === 1 || held.includes(c.id)).map((c) => ({ value: c.id, label: c.status === 1 ? c.name : `${c.name} (inactive)` }));
-  }
-
   private async row(ctx: Ctx, who: Principal, def: SettingDefinition, at: Level) {
     const shown = SHOWN[def.key];
     const { value, from } = await this.settings.get(ctx, def.key, { companyId: at.companyId, plantId: at.plantId });
@@ -192,7 +173,6 @@ export class CompatSystemSettingsController {
     const control = controlOf(def, shown);
     return {
       key: def.key, label: def.label, group: shown.group, value, default: def.default, from, scopes, ...control,
-      ...(def.key === QC_CATEGORIES ? { choices: await this.categoryChoices(ctx, value as string[]) } : {}),
       canChange: setHere && mayManage(who, at),
       clearable: setHere && from === kindOf(at) && mayManage(who, at),
       setUnder: setHere ? null : scopes.map((s) => WHERE[s]).join(' or '),
@@ -203,15 +183,6 @@ export class CompatSystemSettingsController {
   private shownDefinitions() {
     const defs = new Map(this.settings.definitions().map((d) => [d.key, d]));
     return Object.keys(SHOWN).map((key) => defs.get(key)).filter((d): d is SettingDefinition => !!d);
-  }
-
-  /** A multi-pick's ids are sent as the screen holds them: back to platform ids of real rows */
-  private async sentValue(ctx: Ctx, key: string, value: unknown) {
-    if (key !== QC_CATEGORIES || !Array.isArray(value)) return value;
-    const ids = await platformIds(ctx.tx, categories, value, NOT_FOUND);
-    const found = ids.length ? await ctx.tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, ids)) : [];
-    if (found.length !== new Set(ids).size) throw new CompatError(404, NOT_FOUND);
-    return ids;
   }
 
   /** ?companyId or ?plantId, or ?level=tenant for all companies; none of them: the first company the user may see */
@@ -240,7 +211,7 @@ export class CompatSystemSettingsController {
       if (!def) throw new CompatError(404, 'That setting is not changed on this screen');
       const at = await this.levelOf(ctx, body?.companyId, body?.plantId);
       if (!mayManage(who, at)) throw noRight('change the settings', at, MANAGE);
-      await this.settings.set(ctx, key, await this.sentValue(ctx, key, body?.value), { companyId: at.companyId, plantId: at.plantId });
+      await this.settings.set(ctx, key, body?.value, { companyId: at.companyId, plantId: at.plantId });
       return mongoIds(await this.row(ctx, who, def, at));
     }));
   }

@@ -109,7 +109,7 @@ export default function JobCardSchedullingreport() {
       if (fromDate) queryParams.append("fromDate", fromDate);
       if (toDate) queryParams.append("toDate", toDate);
       // The file holds what the list shows: All leaves cancelled cards out, as the list does
-      queryParams.append("status", statusFilter.tab === "all" ? "open,released,in_production,produced,complete" : statusFilter.tab);
+      queryParams.append("status", statusFilter.tab === "all" ? "open,complete" : statusFilter.tab);
 
       const token = localStorage.getItem("admin_accessToken");
       if (!token) {

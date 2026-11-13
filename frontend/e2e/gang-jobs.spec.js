@@ -71,11 +71,11 @@ test("an approved Gang Job makes one print run and a Job Card for each product, 
   await expect(page.getByTestId("gang-state")).toHaveText("Approved");
   await expect(page.getByText("Approved: make its Job Cards")).toBeVisible();
   await page.getByRole("button", { name: "Make Job Cards" }).click();
-  await expect(page).toHaveURL(/\/admin\/manufacturing\/jobs\/[0-9a-f]{24}/, { timeout: 30_000 });
-  const card = page.url().split("/jobs/")[1].split("?")[0];
+  await expect(page).toHaveURL(/\/admin\/job-card-generate\/view\/[0-9a-f]{24}/, { timeout: 30_000 });
+  const card = page.url().split("/view/")[1].split("?")[0];
 
-  // The print run's page: its product cards and its calculation, each on its tab
-  await page.goto(`/admin/manufacturing/jobs/${card}?tab=products`);
+  // The print run's Job Card: its product cards and its calculation
+  await page.goto(`/admin/job-card-generate/view/${card}`);
   const panel = page.getByTestId("product-cards");
   await expect(panel).toContainText(`shared print run of GJ-S-${t}`);
   await expect(page.getByTestId("plan-blocks")).toContainText("no active routing");
@@ -84,7 +84,6 @@ test("an approved Gang Job makes one print run and a Job Card for each product, 
   await expect(panel.getByTestId(`card-JC-S-${t}-2`)).toContainText("11 × 18, 1 from a printed sheet");
 
   // The job calculation: frozen with what it came from, paper and ink counted once
-  await page.getByRole("tab", { name: "Calculation" }).click();
   await expect(page.getByTestId("calculation-revision")).toContainText("Revision 1");
   await expect(page.getByTestId("job-calculation")).toContainText("Imposed PDF: front imposed.pdf");
   await expect(page.getByTestId("calculation-shared")).toContainText("Parent-sheet calculator");
@@ -95,8 +94,7 @@ test("an approved Gang Job makes one print run and a Job Card for each product, 
   await expect(page.getByTestId("calculation-notes")).toContainText("no ink could be worked out");
   await expect(page.getByTestId("calculation-shares")).toContainText("50%");
 
-  // Its material, as the old job page shows it, on its first tab
-  await page.getByRole("tab", { name: "Flow" }).click();
+  // Its material, on the same page
   await expect(page.getByTestId("job-materials")).toBeVisible();
 
   // The list: under Job Cards made, its print run a link; its page names the product cards

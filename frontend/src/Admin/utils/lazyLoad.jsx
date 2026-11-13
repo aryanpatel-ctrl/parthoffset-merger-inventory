@@ -222,9 +222,7 @@ export const BatchTracePage = lazyPage(() => import("../../modules/inventory/pag
 export const StockLotRedirect = lazyPage(() => import("../../modules/inventory/pages/StockLotRedirect"));
 export const QualityCheck = lazyPage(() => import("../../modules/inventory/pages/QualityCheck"));
 export const QualityCheckDoc = lazyPage(() => import("../../modules/inventory/pages/QualityCheckDoc"));
-export const JobsOnFloor = lazyPage(() => import("../../modules/manufacturing/pages/JobsOnFloor"));
-export const JobFloorDoc = lazyPage(() => import("../../modules/manufacturing/pages/JobFloorDoc"));
-export const InventoryTracking = lazyPage(() => import("../../modules/manufacturing/pages/InventoryTracking"));
+export const InventoryTracking = lazyPage(() => import("../../modules/inventory/pages/InventoryTracking"));
 export const StockAdjustment = lazyPage(() => import("../../modules/inventory/pages/StockAdjustment"));
 export const StockAdjustmentForm = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentForm"));
 export const StockAdjustmentDoc = lazyPage(() => import("../../modules/inventory/pages/StockAdjustmentDoc"));

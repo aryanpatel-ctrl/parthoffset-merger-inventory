@@ -876,6 +876,13 @@
       "when": 1794462966623,
       "tag": "0124_remove_bom",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1794549366623,
+      "tag": "0125_remove_manufacturing",
+      "breakpoints": true
     }
   ]
 }

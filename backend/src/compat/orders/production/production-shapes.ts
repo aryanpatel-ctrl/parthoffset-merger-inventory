@@ -182,7 +182,7 @@ export const oldJobSheetRow = (r: { id: string; number: string | null; status: s
 /** The Job Card as the platform's JobCardService.get gives it */
 export interface PlatformCard {
   id: string; number: string; status: string; companyId: string; plantId: string; sheetId: string; sheetNumber: string; sheetRevision: number; typedNumber: boolean;
-  paperItemId: string; paperName: string; jobSize: string | null; machineName: string | null; sheetQuantity: number; wastage: number; paperCut: number; paperSheets: number;
+  paperItemId: string; paperName: string; jobSize: string | null; machineId?: string | null; machineName: string | null; sheetQuantity: number; wastage: number; paperCut: number; paperSheets: number;
   rows: JobCardRow[]; process: JobCardProcess; notes: string | null; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
   increases: unknown[];
 }
@@ -190,7 +190,7 @@ export interface PlatformCard {
 /**
  * The current app's Job Card. jobCardNo is its Job Sheet, populated (the current model's ref), carrying the card's
  * number in its jobCardNo as the current list reads it (row.jobCardNo.jobCardNo); the card's own number is jobCardNumber
- * too. jobCardStatus is its status in the flow (open, released, in_production, produced, complete), set by the flow alone; a
+ * too. jobCardStatus is its status in the flow (open, complete), set by the flow alone; a
  * cancelled card is status 3. mrCreated: an MR made from it that is not cancelled.
  */
 export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: string; number: string; status: string; mrType: string }[]; demandStatus?: string | null } = {}) => {
@@ -231,6 +231,8 @@ export const oldJobCard = (c: PlatformCard, x: ShapeExtras & { mrs?: { id: strin
     sheetSize: sizeText(x.paper),
     jobSize: c.jobSize,
     machineName: c.machineName,
+    // The press it prints on, for the form's Press field
+    pressId: c.machineId ?? null,
     jobSheetQuantity: c.sheetQuantity,
     sheetQuantity: c.sheetQuantity,
     wastage: c.wastage,

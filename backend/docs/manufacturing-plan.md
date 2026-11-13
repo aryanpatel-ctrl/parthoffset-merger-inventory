@@ -1,5 +1,7 @@
 # Manufacturing plan
 
+> **Superseded 2026-11-13.** Manufacturing is rebuilt on the ERPNext flow: see `manufacturing-erp-flow.md`. The release, job steps, schedule and Production Entry described here were removed (F0). This file is kept only as background for its Material planning, Floor material and exception notes; anything it says about Release, statuses or the floor no longer holds.
+
 The agreed plan for the manufacturing module (owner 2026-11-02: "yes all"; job work for lamination, foil and die-cut). Built so far: M0 masters, M1a Job Card statuses, M1b the planner, M1c the release (ready check, frozen job steps), M1d the schedule (a step's machine, day, shift and order after release; the board of each machine's load; what changes under a released job stays on it as a warning). Screens: everything after the Job Card lives in Manufacturing (Jobs on Floor, the job's own page, Job Schedule), never on the Job Card; later phases add tabs to the job's page. Next: M2 onward.
 
 Business: an offset print / packaging factory (cartons, labels). Flow already built on the platform:

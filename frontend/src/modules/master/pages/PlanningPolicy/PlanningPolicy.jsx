@@ -8,7 +8,7 @@ import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
 import apiClient from "../../../../api/client";
-import downloadFile from "../../../manufacturing/components/downloadFile";
+import downloadFile from "../../../../utils/downloadFile";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useRemoteSearch, mergeById } from "../../../../hooks/useRemoteSearch";

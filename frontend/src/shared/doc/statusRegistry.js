@@ -229,17 +229,11 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
-  // A job's stage on the floor: an open one ready or waiting once its check is known, a hold over its stage (floorWords.stageOf)
+  // A Job Card's status (manufacturing's statuses come with its rebuild: backend/docs/manufacturing-erp-flow.md, F2)
   job: {
     field: "status",
     states: {
-      ready: { label: "Ready to release", color: "blue", displayOnly: true },
-      waiting: { label: "Waiting", color: "orange", displayOnly: true },
       open: { label: "Open", color: "gray" },
-      released: { label: "Released", color: "cyan" },
-      hold: { label: "On hold", color: "yellow", displayOnly: true },
-      in_production: { label: "In production", color: "purple" },
-      produced: { label: "Produced", color: "green" },
       complete: { label: "Complete", color: "gray" },
       cancelled: { label: "Cancelled", color: "red" },
     },

@@ -15,7 +15,6 @@ export const testEnv = (extra: Record<string, string> = {}) => loadEnv({
   // of the review switch it on (extra, or the setting production.demand_review)
   JOB_DEMAND_REVIEW: 'false',
   JOB_DEMAND_BUTTON: 'false',
-  FLOOR_USE_AT_ENTRY: 'false',
   ...extra,
 });
 

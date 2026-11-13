@@ -188,18 +188,16 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       params: { limit: 500 },
     },
     users: { endpoint: "/user", params: { status: 1, limit: 500 } },
-    // Live, not a master's list: an MR just approved or a job just released shows at once
+    // Live, not a master's list: an MR just approved shows at once
   }, { useCache: false });
 
   const { materialRequisitions = [], users = [] } = dropdowns;
   const [selectedMR, setSelectedMR] = useState(null);
   const [selectedJobCard, setSelectedJobCard] = useState("");
 
-  // Extract unique Job Cards from approved MRs (exclude fully issued ones). Material goes to a released job: one not yet
-  // released isn't offered, and the form says how many wait for that
-  const { jobCardsWithMR, notReleased } = useMemo(() => {
+  // Extract unique Job Cards from approved MRs (exclude fully issued ones)
+  const { jobCardsWithMR } = useMemo(() => {
     const jobCardMap = new Map();
-    const waiting = new Set();
     (Array.isArray(materialRequisitions) ? materialRequisitions : []).forEach((mr) => {
       if (mr.jobCard && mr.jobCard._id) {
         // Check if this MR has any items with remaining quantity to issue
@@ -209,9 +207,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
           return quantity > issuedQty;
         });
 
-        if (hasRemainingItems && mr.jobCard.jobCardStatus && !["released", "in_production"].includes(mr.jobCard.jobCardStatus)) {
-          waiting.add(mr.jobCard._id);
-        } else if (hasRemainingItems) {
+        if (hasRemainingItems) {
           const jobCardNo = getJobCardNumber(mr.jobCard);
           if (!jobCardMap.has(mr.jobCard._id)) {
             jobCardMap.set(mr.jobCard._id, {
@@ -223,7 +219,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         }
       }
     });
-    return { jobCardsWithMR: Array.from(jobCardMap.values()), notReleased: waiting.size };
+    return { jobCardsWithMR: Array.from(jobCardMap.values()) };
   }, [materialRequisitions]);
 
   // Filter MRs based on selected Job Card
@@ -463,8 +459,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     return () => { cancelled = true; };
   }, [placesMrId, isViewMode, isReturnMode]);
   const placesOf = (item) => places.find((p) => p.mrItemIndex === item.mrItemIndex) || null;
-  // Floor stock (inks, glue): not issued, its use is recorded at the job's Production Entry (owner 2026-11-11)
-  const atEntry = (item) => !!placesOf(item)?.atEntry;
 
   const handleItemChange = (index, field, value) => {
     const updatedItems = [...formData.items];
@@ -495,7 +489,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     if (!formData.issuedTo) newErrors.issuedTo = "Please select who the material is issued to";
     const qty = (item) => Number(item.issuedQuantity) || 0;
     if (formData.items.length === 0) newErrors.items = "At least one item is required";
-    else if (!formData.items.some((item) => !atEntry(item) && qty(item) > 0)) {
+    else if (!formData.items.some((item) => qty(item) > 0)) {
       newErrors.items = "Enter an Issue Qty for at least one item (leave 0 to skip a line)";
     }
 
@@ -505,7 +499,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     }
 
     // Validate each item's issue qty doesn't exceed remaining qty
-    const invalidItems = formData.items.filter((item) => !atEntry(item) && qty(item) > (item.remainingQuantity || 0));
+    const invalidItems = formData.items.filter((item) => qty(item) > (item.remainingQuantity || 0));
     if (invalidItems.length > 0) {
       newErrors.items = `Issue Qty cannot exceed Remaining Qty for: ${invalidItems.map((i) => i.itemName).join(", ")}`;
     }
@@ -518,7 +512,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
   const transformData = (data) => {
     // Only lines with a quantity are issued; a line left at 0 is skipped
     const transformedItems = data.items
-      .filter((item) => !atEntry(item) && (parseFloat(item.issuedQuantity) || 0) > 0)
+      .filter((item) => (parseFloat(item.issuedQuantity) || 0) > 0)
       .map((item) => ({
         itemType: item.itemType,
         item: item.itemId || null,
@@ -779,11 +773,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                     ))}
                   </CustomSelect>
                 )}
-                {!id && notReleased > 0 && (
-                  <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="issue-not-released">
-                    {notReleased} more {notReleased > 1 ? "jobs have" : "job has"} an approved MR but {notReleased > 1 ? "are" : "is"} not released yet: release in Manufacturing first.
-                  </Text>
-                )}
                 {errors.jobCard && (
                   <FormErrorMessage fontSize="xs">{errors.jobCard}</FormErrorMessage>
                 )}
@@ -1000,9 +989,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                 {item.remainingQuantity || 0}
                               </Td>
                               <Td isNumeric>
-                                {!isViewMode && atEntry(item) ? (
-                                  <Text fontSize="0.7rem" color="purple.600" whiteSpace="nowrap" data-testid={`issue-at-entry-${index}`}>Used at Production Entry</Text>
-                                ) : isViewMode ? (
+                                {isViewMode ? (
                                   <Text fontSize="0.75rem">{item.issuedQuantity}</Text>
                                 ) : (
                                   <Tooltip
@@ -1037,9 +1024,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                 )}
                               </Td>
                               <Td data-testid={`issue-from-${index}`}>
-                                {!isViewMode && atEntry(item) ? (
-                                  <Text fontSize="0.65rem" color="gray.500">On the floor</Text>
-                                ) : isViewMode ? (
+                                {isViewMode ? (
                                   <Text fontSize="0.75rem">{item.locationName || "—"}</Text>
                                 ) : (
                                   <>

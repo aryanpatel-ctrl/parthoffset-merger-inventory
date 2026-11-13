@@ -11,15 +11,10 @@ import { ProcurementHooks } from './procurement-hooks';
 export const USABLE_KINDS = ['store', 'production'];
 /** The MR lines that are a job's demand (isJobDemand), on `m` the MR */
 export const JOB_DEMAND = sql`(m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null))`;
-/** A job on the floor: what it holds stays its own */
-const ON_THE_FLOOR = ['released', 'in_production'];
-
 /**
  * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant (not of
  * an expired batch, nor of one a failed retest blocked: such stock covers no MR until a retest releases it) goes
- * to the approved, open job MR lines of the jobs on the floor first (a released job's stock is firm: a newer, more urgent
- * job waits for it, as a confirmed quantity stays confirmed in SAP / Dynamics 365), then by the date the job needs it (the
- * MR's required-by; none: after the dated ones), then by approval time, as SAP / Dynamics 365 allocate by requirement
+ * to the approved, open job MR lines by the date the job needs it (the MR's required-by; none: after the dated ones), then by approval time, as SAP / Dynamics 365 allocate by requirement
  * date; a line not approved (pending, held, rejected) reserves nothing. The rest is free. Anything that takes usable stock out (scrap,
  * a transfer to quarantine, a count difference, an issue without an MR) may take only free stock; an issue for an MR
  * line may also take that line's own reservation (as agreed for the current app on 2026-10-24).
@@ -69,13 +64,11 @@ export class ReservationService {
   private async demandRows(ctx: Ctx, itemIds: string[], plantIds: string[]) {
     // What the line's re-order MRs cover is derived from their lines (the original line is never edited), and a job's
     // re-order line holds in its place: the job's need stays whole, on the two lines together
-    const res = await ctx.tx.execute<{ on_floor: boolean; line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
-      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, coalesce(cover.q, 0) as reordered_qty,
-        coalesce(job.status in ${ON_THE_FLOOR}, false) as on_floor
+    const res = await ctx.tx.execute<{ line_id: string; mr_id: string; item_id: string; plant_id: string; number: string; quantity: string; decision: string; approved_qty: string | null; issued_qty: string; reordered_qty: string }>(sql`
+      select l.id as line_id, m.id as mr_id, l.item_id, m.plant_id, d.number, l.quantity, l.decision, l.approved_qty, l.issued_qty, coalesce(cover.q, 0) as reordered_qty
       from mr_lines l
       join material_requisitions m on m.id = l.mr_id
       join documents d on d.id = m.id
-      left join documents job on job.id = m.job_doc_id
       left join lateral (
         select sum(case when c.decision = 'approved' then coalesce(c.approved_qty, c.quantity) else c.quantity end) as q
         from mr_lines c join material_requisitions cm on cm.id = c.mr_id join documents cd on cd.id = cm.id
@@ -83,15 +76,13 @@ export class ReservationService {
       ) cover on true
       where l.item_id in ${itemIds} and m.plant_id in ${plantIds} and ${JOB_DEMAND}
         and d.status in ${MR_RESERVING} and l.decision = 'approved'
-      order by case when job.status in ${ON_THE_FLOOR} then 0 else 1 end, m.required_by nulls last, l.decided_at, m.id, l.line_no`);
+      order by m.required_by nulls last, l.decided_at, m.id, l.line_no`);
     const received = await this.procurement.received(ctx, res.rows.map((r) => r.line_id));
     return res.rows.map((r) => ({
       lineId: r.line_id,
       key: `${r.item_id}|${r.plant_id}`,
       mrId: r.mr_id,
       number: r.number,
-      // A job released to the floor: what it holds is firm
-      onFloor: r.on_floor,
       quantity: stillToIssue({ quantity: Number(r.quantity), decision: r.decision as never, approvedQty: r.approved_qty === null ? null : Number(r.approved_qty), issuedQty: Number(r.issued_qty), reorderedQty: Number(r.reordered_qty) }),
       // What it bought and received and has not taken yet comes to it first (allocate)
       own: Math.max(0, (received.get(r.line_id) ?? 0) - Number(r.issued_qty)),
@@ -144,9 +135,9 @@ export class ReservationService {
     const a = await this.allocation(ctx, o.itemId, o.plantId);
     // The MR lines whose own reservation this outflow may take (an issue to one; a receipt reversed: its PO's MR lines)
     const mine = [...(o.forMrLineIds ?? []), ...(o.forMrLineId ? [o.forMrLineId] : [])];
-    // A wrong receipt taken back may take what a job not yet released holds: those goods were never really there, and
-    // the job shows short again (INV-09). A job released to the floor holds firm: unrelease it first
-    const soft = o.receiptReversal ? a.demands.filter((d) => !d.onFloor && !mine.includes(d.lineId)).map((d) => d.lineId) : [];
+    // A wrong receipt taken back may take what the jobs hold: those goods were never really there, and the job shows
+    // short again (INV-09). Manufacturing's rebuild (F2) makes a job submitted to production hold firm
+    const soft = o.receiptReversal ? a.demands.filter((d) => !mine.includes(d.lineId)).map((d) => d.lineId) : [];
     const own = [...mine, ...soft].reduce((t, id) => t + (a.reserved.get(id) ?? 0), 0);
     // Fits in what is free (or the stock is simply short, which the lot check refuses with its own message)
     if (roundTo(o.quantity - a.free - own, 3) <= 0 || roundTo(o.quantity - a.onHand, 3) > 0) return;

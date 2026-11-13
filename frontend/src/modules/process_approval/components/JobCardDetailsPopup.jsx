@@ -88,9 +88,6 @@ const getJobCardNumber = (jobCard) => {
 const STATUS_COLORS = {
   pending: { bg: "orange.50", color: "orange.600", label: "Pending" },
   open: { bg: "gray.50", color: "gray.600", label: "Open" },
-  released: { bg: "cyan.50", color: "cyan.700", label: "Released" },
-  in_production: { bg: "purple.50", color: "purple.600", label: "In production" },
-  produced: { bg: "green.50", color: "green.600", label: "Produced" },
   complete: { bg: "teal.50", color: "teal.600", label: "Complete" },
   draft: { bg: "gray.50", color: "gray.600", label: "Draft" },
   pending_approval: { bg: "yellow.50", color: "yellow.600", label: "Pending Approval" },
