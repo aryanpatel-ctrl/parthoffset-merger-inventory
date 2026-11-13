@@ -7,7 +7,7 @@ import "@fontsource/poppins/600.css";
 import "@fontsource/poppins/700.css";
 
 /**
- * App theme: the ERPNext-style UI standard (docs/ui-standard.md §2), with our brand kept (decision D2/D3,
+ * App theme: the ERPNext-style UI standard (frontend/docs/ui-standard.md §7: the status colours), with our brand kept (decision D2/D3,
  * 2026-10-16): Poppins and the blue #275B9B for primary buttons. Everything else follows the standard:
  * neutral greys, semantic colour tokens, sentence case (no uppercase badges / table heads / tabs), one
  * status pill colour set (indicator.*) and the notice-line colours (notice.*).
