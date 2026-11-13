@@ -9,6 +9,7 @@ import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.service';
 import { OPC, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
+import { OVER_PRODUCTION_PCT, PRD, ProductionReceiptService } from './production-receipt.service';
 
 /**
  * Manufacturing, rebuilt on ERPNext's flow (backend/docs/manufacturing-erp-flow.md): a Job Card as the Work Order once
@@ -16,8 +17,8 @@ import { OPC, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from './produc
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService],
-  exports: [ProductionJobService, OperationCardService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -43,6 +44,16 @@ export class ManufacturingModule implements OnModuleInit {
       }),
     });
     // D2 (owner 2026-11-05 kept): no job is submitted short of material; off, a shortage only warns (ERPNext's default)
+    // Production Receipts (ERPNext: a Manufacture stock entry): posted; cancelled (its postings reversed) while its goods are untouched
+    this.types.register({
+      type: PRD,
+      label: 'Production Receipt',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'PRD-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
+    // ERPNext's over production allowance: 0 until the owner sets it
+    this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than it makes', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused
     this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: warn and ask a reason, or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: SUBMIT_NEEDS_STOCK_COMPLETE, label: 'A Job Card is submitted to production only when its MR is Stock Complete (off: a shortage only warns)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });

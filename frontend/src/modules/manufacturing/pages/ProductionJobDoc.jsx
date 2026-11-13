@@ -13,6 +13,7 @@ import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js
 import { ErpCard, ErpConnections, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
 import { FLOW_STEPS, historyWords, metaOf, useDocTrail } from "../../order/components/DocTrail";
 import JobMaterials from "../../process_approval/components/JobMaterials";
+import FinishDialog from "../components/FinishDialog";
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
@@ -53,6 +54,7 @@ export default function ProductionJobDoc() {
   const { trail } = useDocTrail(id);
   const { busy, act } = useDocAction();
   const [asking, setAsking] = useState(null);
+  const [finishing, setFinishing] = useState(false);
 
   if (failed) return <DocNotFound name="Job" backTo="/admin/manufacturing/jobs" backLabel="Back to Production Jobs" error={failed} onRetry={reload} />;
   if (!job) return <DocLoading name="job" />;
@@ -75,21 +77,29 @@ export default function ProductionJobDoc() {
   // Start (ERPNext: the Work Order's Start): the store's Material Issue of the job's MR, into its work in process
   const mayIssue = hasPermission("materialIssue_create") && !!job.mainMrId && ["not_started", "in_process"].includes(status);
   const start = () => navigate(`/admin/inventory/material-issue/new?mrId=${job.mainMrId}`);
+  // Finish (ERPNext: the Work Order's Finish): once its steps gave something, its pieces received
+  const stepsDone = job.steps?.byStatus ?? {};
+  const mayFinish = mayChange && status === "in_process" && ((stepsDone.work_in_progress ?? 0) + (stepsDone.completed ?? 0)) > 0;
+  const finish = async (body) => {
+    if (await act(() => apiClient.post(`/production-jobs/${id}/finish`, body), "Pieces received", "Not received")) setFinishing(false);
+  };
   const primary = mayChange && status === "open" && !blocked ? { label: "Submit to production", onClick: () => (warns ? setAsking("submit") : submit()), isLoading: busy }
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
-      : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
-        : undefined;
+      : mayFinish ? { label: "Finish", onClick: () => setFinishing(true) }
+        : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
+          : undefined;
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
   ] : [];
-  const createMenu = [{ label: "Material Issue", hidden: !mayIssue, onClick: start }];
+  const createMenu = [{ label: "Material Issue", hidden: !mayIssue, onClick: start }, { label: "Production Receipt", hidden: !mayFinish, onClick: () => setFinishing(true) }];
 
   const headline = status === "open"
     ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready to submit, with a warning: see its check below." : "Ready to submit to production." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
-        : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Each step is entered on its Operation Card (the Operation Cards tab)." } : null;
+        : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Each step is entered on its Operation Card (the Operation Cards tab); Finish receives its pieces." }
+          : status === "completed" ? { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received into the finished goods store, waiting for their QC.` } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
@@ -109,9 +119,7 @@ export default function ProductionJobDoc() {
       {headline && <Box mb={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}
       <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={6} mb={5}>
         <ProgressBar label="Pieces" unit="Pcs" total={job.pieces} testId="job-progress" parts={[
-          { key: "received", label: "received", value: 0, color: "green" },
-          { key: "process", label: "in process", value: 0, color: "yellow" },
-          { key: "lost", label: "lost", value: 0, color: "red" },
+          { key: "received", label: "received", value: job.received ?? 0, color: "green" },
         ]} />
         <ProgressBar label="Operation Cards" total={job.steps.total} testId="steps-progress" parts={[
           { key: "completed", label: "completed", value: byStatus.completed ?? 0, color: "green" },
@@ -124,7 +132,7 @@ export default function ProductionJobDoc() {
           { label: "Material Requisition", count: conn.mrs.length, to: mrLink },
           { label: "Material Issue", count: conn.issues.length, to: "/admin/inventory/material-issue" },
         ] },
-        { label: "Production", items: [{ label: "Operation Card", count: conn.operationCards }] },
+        { label: "Production", items: [{ label: "Operation Card", count: conn.operationCards }, { label: "Production Receipt", count: (conn.receipts ?? []).filter((r) => r.status !== "cancelled").length }] },
         { label: "Source", items: [{ label: "Job Card", count: 1, to: `/admin/job-card-generate/view/${id}` }] },
       ]} />
     </ErpCard>
@@ -213,6 +221,7 @@ export default function ProductionJobDoc() {
               { label: "Material Issues", count: conn.issues.length, to: "/admin/inventory/material-issue" },
               { label: "Operation Cards", count: conn.operationCards },
             ] },
+            { label: "Production Receipts", items: (conn.receipts ?? []).map((r) => ({ key: r._id ?? r.id, label: `${r.number} · ${formatNumber(r.pieces)} pcs${r.status === "cancelled" ? " (cancelled)" : ""}`, to: `/admin/manufacturing/receipts/${r._id ?? r.id}` })) },
             { label: "Came from", items: flow.map((d) => ({ key: d._id ?? d.id, label: `${stepOf(d.docType)?.name ?? d.docType} ${d.label || d.number || ""}`, to: stepOf(d.docType)?.page ? stepOf(d.docType).page(d._id ?? d.id) : undefined })) },
           ]}
           meta={metaOf(trail, { by: null, at: null }).map((m) => ({ key: m.key, text: `${m.text}${m.at ? ` · ${timeAgo(m.at)}` : ""}` }))}
@@ -229,6 +238,7 @@ export default function ProductionJobDoc() {
           </ErpCard>
         </Box>
       </Flex>
+      <FinishDialog isOpen={finishing} onClose={() => setFinishing(false)} job={job} onSave={finish} busy={busy} />
       <ReasonDialog
         isOpen={!!ask} title={ask?.title ?? ""} prompt={asking === "submit" ? check?.warnings.join(". ") : ask?.prompt} colorScheme={ask?.color}
         placeholder={ask?.placeholder} confirmLabel={ask?.confirm} closeLabel="Not now" onConfirm={answer} onClose={() => setAsking(null)}

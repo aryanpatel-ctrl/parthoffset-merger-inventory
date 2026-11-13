@@ -69,7 +69,7 @@ export class OperationCardService {
   }
 
   /** Every step of the job's open submission, with its live entries summed */
-  private async stepsOf(ctx: Ctx, submissionId: string) {
+  async stepsOf(ctx: Ctx, submissionId: string) {
     const rows = await ctx.tx.select({ op: operationCards, status: documents.status }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(eq(operationCards.submissionId, submissionId)).orderBy(asc(operationCards.seq));
     const ids = rows.map((r) => r.op.id);
@@ -77,11 +77,11 @@ export class OperationCardService {
       cardId: operationCardRows.cardId, good: sql<string>`coalesce(sum(${operationCardRows.good}), 0)`, waste: sql<string>`coalesce(sum(${operationCardRows.waste}), 0)`,
       notAccounted: sql<string>`coalesce(sum(${operationCardRows.notAccounted}), 0)`, final: sql<boolean>`coalesce(bool_or(${operationCardRows.final}), false)`,
     }).from(operationCardRows).where(and(inArray(operationCardRows.cardId, ids), isNull(operationCardRows.reversedAt))).groupBy(operationCardRows.cardId) : [];
-    return rows.map(({ op, status }): StepFacts & { status: string; operation: string } => {
+    return rows.map(({ op, status }): StepFacts & { status: string; operation: string; unitOut: string } => {
       const s = sums.find((x) => x.cardId === op.id);
       return {
         id: op.id, seq: op.seq, sobId: op.sobId, plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut),
-        good: Number(s?.good ?? 0), waste: Number(s?.waste ?? 0), notAccounted: Number(s?.notAccounted ?? 0), final: !!s?.final, status, operation: op.operation,
+        good: Number(s?.good ?? 0), waste: Number(s?.waste ?? 0), notAccounted: Number(s?.notAccounted ?? 0), final: !!s?.final, status, operation: op.operation, unitOut: op.unitOut,
       };
     });
   }

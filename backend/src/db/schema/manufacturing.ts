@@ -170,3 +170,53 @@ export const operationCardRowMaterials = pgTable('operation_card_row_materials',
   foreignKey({ name: 'operation_card_row_materials_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
   foreignKey({ name: 'operation_card_row_materials_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
 ]);
+
+/**
+ * A Production Receipt (doc type PRD, PRD-{YYYY}-{####}; manufacturing F5; ERPNext: the Work Order's Finish, a Manufacture
+ * stock entry): the job's finished pieces received into its finished goods store, waiting for their QC (F6). Its
+ * material is used out of the job's work in process in the same share, and its value is that material and the steps'
+ * machine and labour time not charged yet. Cancelled (its postings reversed) while its goods are untouched
+ */
+export const productionReceipts = pgTable('production_receipts', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  receiptDate: date('receipt_date').notNull(),
+  // The job's last receipt: nothing more is made (what is left in its work in process goes back with Return)
+  final: boolean('final').notNull().default(false),
+  materialValue: numeric('material_value', { precision: 18, scale: 4 }).notNull().default('0'),
+  operatingCost: numeric('operating_cost', { precision: 18, scale: 4 }).notNull().default('0'),
+  consumptionDocId: uuid('consumption_doc_id'),
+  receiptDocId: uuid('receipt_doc_id'),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('production_receipts_tenant_id').on(t.tenantId, t.id),
+  index('production_receipts_card').on(t.tenantId, t.cardId),
+  check('production_receipts_values', sql`${t.materialValue} >= 0 and ${t.operatingCost} >= 0`),
+  foreignKey({ name: 'production_receipts_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'production_receipts_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'production_receipts_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+]);
+
+/** A product the receipt took in: its order, its finished goods item, how many pieces, at what value */
+export const productionReceiptLines = pgTable('production_receipt_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  receiptId: uuid('receipt_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  sobId: uuid('sob_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  batch: text('batch').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  value: numeric('value', { precision: 18, scale: 4 }).notNull(),
+}, (t) => [
+  index('production_receipt_lines_receipt').on(t.tenantId, t.receiptId),
+  index('production_receipt_lines_order').on(t.tenantId, t.orderId),
+  check('production_receipt_lines_quantity', sql`${t.quantity} > 0 and ${t.value} >= 0`),
+  foreignKey({ name: 'production_receipt_lines_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }),
+]);

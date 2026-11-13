@@ -1,0 +1,79 @@
+import { useEffect, useState } from "react";
+import {
+  Box, Button, Checkbox, FormControl, FormLabel, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Text,
+} from "@chakra-ui/react";
+import apiClient from "../../../api/client";
+import { formatNumber } from "../../../shared/doc/format.js";
+import { ErpGrid } from "../../../shared/erp";
+
+const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
+
+/**
+ * Finish (manufacturing F5; ERPNext: the Work Order's Finish): how many pieces of each product the job gives now, never
+ * more than its last step gave less what was received; a final receipt completes the job
+ */
+export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
+  const [form, setForm] = useState(null);
+  const [qty, setQty] = useState({});
+  const [final, setFinal] = useState(false);
+  const [date, setDate] = useState("");
+  useEffect(() => {
+    if (!isOpen || !job) return undefined;
+    let live = true;
+    setForm(null);
+    setFinal(false);
+    apiClient.get(`/production-jobs/${job._id ?? job.id}/finish-form`).then((res) => {
+      if (!live) return;
+      setForm(res.data);
+      setDate(res.data.today);
+      setQty(Object.fromEntries(res.data.rows.map((r, i) => [i, r.max > 0 ? String(r.max) : ""])));
+    }).catch(() => live && setForm({ failed: true }));
+    return () => { live = false; };
+  }, [isOpen, job]);
+  if (!job) return null;
+  const rows = form?.rows ?? [];
+  const over = rows.some((r, i) => Number(qty[i] || 0) > r.max);
+  const pieces = rows.reduce((t, r, i) => t + Number(qty[i] || 0), 0);
+  const save = () => onSave({ receiptDate: date, final, lines: rows.map((r, i) => ({ sobId: r.sobId, orderId: r.orderId, quantity: Number(qty[i] || 0) })).filter((l) => l.quantity > 0) });
+
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} size="3xl">
+      <ModalOverlay />
+      <ModalContent data-testid="finish-dialog">
+        <ModalHeader fontSize="lg">{`Finish: ${job.number}`}</ModalHeader>
+        <ModalCloseButton />
+        <ModalBody>
+          {!form && <Text fontSize="sm" color="fg.subtle">Reading what it gave…</Text>}
+          {form?.failed && <Text fontSize="sm" color="indicator.red.fg">Could not read what the job gave.</Text>}
+          {form && !form.failed && (
+            <Box display="grid" gap={4}>
+              <Box px={4} py={2.5} borderRadius="md" bg="notice.blue.bg" color="notice.blue.fg" fontSize="sm">
+                Each product's pieces go to the finished goods store, waiting for their QC. Its material is used out of the job's work in process in the same share.
+              </Box>
+              <ErpGrid testId="finish-rows" rows={rows} rowKey={(r, i) => `${r.sobId}-${i}`} columns={[
+                { key: "product", label: "Product", render: (r) => <><Text fontSize="sm">{r.productName}</Text><Text fontSize="xs" color="fg.subtle">{`${r.orderNumber} · ${r.sobNumber}`}</Text></> },
+                { key: "made", label: "Its last step gave", isNumeric: true, render: (r) => formatNumber(r.made) },
+                { key: "received", label: "Received", isNumeric: true, render: (r) => formatNumber(r.received) },
+                { key: "qty", label: "Receive now", isNumeric: true, render: (r) => {
+                  const i = rows.indexOf(r);
+                  return (
+                    <Input type="number" min={0} max={r.max} {...field} w="7rem" textAlign="right" value={qty[i] ?? ""} aria-label={`Receive ${r.productName}`}
+                      borderColor={Number(qty[i] || 0) > r.max ? "indicator.red.fg" : "border.default"} onChange={(e) => setQty((q) => ({ ...q, [i]: e.target.value }))} />
+                  );
+                } },
+                { key: "max", label: "At most", isNumeric: true, render: (r) => formatNumber(r.max) },
+              ]} />
+              <FormControl w="12rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Date</FormLabel><Input type="date" {...field} value={date} max={form.today} onChange={(e) => setDate(e.target.value)} /></FormControl>
+              <Checkbox isChecked={final} onChange={(e) => setFinal(e.target.checked)} data-testid="finish-final">The last receipt: the job makes nothing more (it completes, its work in process all used)</Checkbox>
+              <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than a product's last step gave" : `${formatNumber(pieces)} pieces received now; ${formatNumber(form.received)} of ${formatNumber(form.toMake)} before`}</Text>
+            </Box>
+          )}
+        </ModalBody>
+        <ModalFooter gap={2}>
+          <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button size="sm" variant="primary" onClick={save} isLoading={busy} isDisabled={!form || form.failed || over || (pieces <= 0 && !final)}>Receive</Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}

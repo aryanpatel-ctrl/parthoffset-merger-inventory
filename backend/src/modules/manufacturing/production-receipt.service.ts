@@ -1,0 +1,239 @@
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { DocumentService } from '../../core/documents/documents.service';
+import { MIN_REASON } from '../../core/documents/lifecycle';
+import { DomainError } from '../../core/domain-error';
+import { OrgService } from '../../core/org/org.service';
+import { SettingsService } from '../../core/settings/settings.service';
+import { localToday } from '../../common/local-dates';
+import type { Ctx } from '../../db/db.service';
+import {
+  companies, documents, items, jobCardSubmissions, ordersReceived, productionReceiptLines, productionReceipts, products, stockBalances, storageLocations, users,
+} from '../../db/schema';
+import { ItemsService } from '../masters/items.service';
+import { JobCardService } from '../production/job-card.service';
+import { StockLedgerService } from '../stock/stock-ledger.service';
+import { givenBy } from './domain/step-flow';
+import { OperationCardService } from './operation-card.service';
+
+/** The Production Receipt's document type (ERPNext: a Manufacture stock entry) */
+export const PRD = 'PRD';
+/** The setting: a job may receive this % more than it makes before it is refused (ERPNext: over production allowance) */
+export const OVER_PRODUCTION_PCT = 'manufacturing.over_production_pct';
+
+const q3 = (n: number) => Math.round(n * 1000) / 1000;
+const q4 = (n: number) => Math.round(n * 10000) / 10000;
+const words = (s: string) => s.replace(/_/g, ' ');
+
+/**
+ * Production Receipts (manufacturing F5; ERPNext: the Work Order's Finish, a Manufacture stock entry): a job's finished
+ * pieces into its finished goods store, as quality stock waiting for their QC (F6), kept for their order (special stock
+ * order), batch the job's number. Never more of a product than its last step gave, less what was received (ERPNext:
+ * refused until the operations are complete), nor above the job's quantity and the plant's over-production allowance.
+ * Its material comes out of the job's work in process in the share of what is still to make (ERPNext: backflush as
+ * transferred; the last receipt takes it all), at its value; with the steps' machine and labour time not charged yet, it
+ * is the pieces' value. The job is completed when every product is received, or with a final receipt. The latest receipt
+ * is cancelled with a reason while its goods are untouched; the job is in process again
+ */
+@Injectable()
+export class ProductionReceiptService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly settings: SettingsService,
+    private readonly org: OrgService,
+    private readonly cards: JobCardService,
+    private readonly items: ItemsService,
+    private readonly ledger: StockLedgerService,
+    private readonly opcs: OperationCardService,
+  ) {}
+
+  /** The live receipts of the job, newest first */
+  private async receiptsOf(ctx: Ctx, cardId: string) {
+    return ctx.tx.select({ r: productionReceipts, number: documents.number, status: documents.status }).from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id))
+      .where(and(eq(productionReceipts.cardId, cardId), sql`${documents.status} <> 'cancelled'`)).orderBy(desc(productionReceipts.createdAt));
+  }
+
+  /** What each product of the job may be received now: what its last step gave in pieces, less what was received */
+  async finishForm(ctx: Ctx, cardId: string) {
+    const card = await this.cards.get(ctx, cardId);
+    const [submission] = await ctx.tx.select({ id: jobCardSubmissions.id }).from(jobCardSubmissions).where(and(eq(jobCardSubmissions.cardId, cardId), sql`${jobCardSubmissions.withdrawnAt} is null`)).limit(1);
+    const steps = submission ? await this.opcs.stepsOf(ctx, submission.id) : [];
+    const live = await this.receiptsOf(ctx, cardId);
+    const lines = live.length ? await ctx.tx.select().from(productionReceiptLines).where(inArray(productionReceiptLines.receiptId, live.map((x) => x.r.id))) : [];
+    const pct = Number((await this.settings.get<number>(ctx, OVER_PRODUCTION_PCT, { companyId: card.companyId, plantId: card.plantId })).value ?? 0);
+    const totalUps = card.rows.reduce((t, r) => t + r.ups, 0) || 1;
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, card.companyId));
+    const rows = card.rows.map((r) => {
+      const mine = steps.filter((s) => s.sobId === null || s.sobId === r.sobId).sort((a, b) => b.seq - a.seq);
+      const last = mine[0];
+      // The last step's good in pieces: its own when it is the product's; a sheet-level one shared by the products' UPS
+      const given = last ? givenBy(last) : 0;
+      const made = !last ? 0 : last.unitOut === 'Pcs' ? (last.sobId ? given : given * (r.ups / totalUps)) : given * r.ups;
+      const received = q3(lines.filter((l) => l.sobId === r.sobId && l.orderId === r.orderId).reduce((t, l) => t + Number(l.quantity), 0));
+      const cap = Math.floor(r.productionQty * (1 + pct / 100));
+      return {
+        sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, productionQty: r.productionQty,
+        lastStep: last ? `${last.seq}. ${last.operation.replace(/_/g, ' ')}` : null, made: Math.floor(q3(made)), received, max: Math.max(0, Math.min(Math.floor(q3(made)) - received, cap - received)),
+      };
+    });
+    return { today: localToday(company.timeZone), rows, toMake: card.rows.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.reduce((t, l) => t + Number(l.quantity), 0)) };
+  }
+
+  /** The job's operating cost so far: each live entry's minutes at its machine's rate and its crew's labour */
+  private async operatingCostOf(ctx: Ctx, cardId: string) {
+    const [r] = (await ctx.tx.execute<{ cost: string }>(sql`
+      select coalesce(sum((coalesce(e.make_ready_minutes, 0) + coalesce(e.running_minutes, 0)) / 60.0
+        * (coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))), 0) as cost
+      from operation_card_rows e join operation_cards o on o.id = e.card_id
+      join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null
+      left join machines m on m.id = coalesce(e.machine_id, o.machine_id)
+      where o.card_id = ${cardId} and e.reversed_at is null`)).rows;
+    return Number(r.cost);
+  }
+
+  /** The job's lots in its work in process */
+  private async wipLotsOf(ctx: Ctx, cardId: string) {
+    return ctx.tx.select({ itemId: stockBalances.itemId, storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity, uom: items.stockUom })
+      .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId)).innerJoin(items, eq(items.id, stockBalances.itemId))
+      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, cardId), sql`${stockBalances.quantity} > 0`));
+  }
+
+  /** Finish (ERPNext: the Work Order's Finish): what each product gives now, into the finished goods store */
+  async finish(ctx: Ctx, cardId: string, input: { receiptDate?: string | null; lines?: { sobId?: string; orderId?: string; quantity?: number }[]; final?: boolean; note?: string | null }) {
+    const job = await this.cards.locked(ctx, cardId);
+    if (job.status === 'stopped') throw new DomainError(`${job.number} is stopped: open it again first`, 409);
+    if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: a job receives its pieces while it is in process`, 409);
+    const form = await this.finishForm(ctx, cardId);
+    const receiptDate = String(input.receiptDate || form.today).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(receiptDate) || receiptDate > form.today) throw new DomainError(`The receipt date is a date like ${form.today}, not in the future`, 422);
+    const asked = (input.lines ?? []).filter((l) => Number(l?.quantity) > 0);
+    if (!asked.length && !input.final) throw new DomainError('Enter how many pieces of a product it gives', 422);
+    const lines = [];
+    for (const a of asked) {
+      const row = form.rows.find((r) => r.sobId === a.sobId && (!a.orderId || r.orderId === a.orderId));
+      if (!row) throw new DomainError('That product is not one this job makes', 422);
+      const quantity = Number(a.quantity);
+      if (!Number.isInteger(quantity)) throw new DomainError(`${row.productName}: pieces are whole`, 422);
+      if (quantity > row.max) {
+        throw new DomainError(`${row.productName} (${row.orderNumber}): at most ${row.max} pieces now: its last step (${row.lastStep ?? 'none'}) gave ${row.made}, ${row.received} received, the job makes ${row.productionQty}`, 422);
+      }
+      lines.push({ ...row, quantity });
+    }
+    const pieces = lines.reduce((t, l) => t + l.quantity, 0);
+    const left = Math.max(1, form.toMake - form.received);
+    const share = input.final ? 1 : Math.min(1, pieces / left);
+
+    const prdId = crypto.randomUUID();
+    const reg = await this.docs.register(ctx, { id: prdId, docType: PRD, companyId: job.companyId, plantId: job.plantId, from: { id: cardId, relation: 'received_as' } });
+    const places = await this.org.manufacturingPlaces(ctx, job.plantId);
+    // The material: out of the job's work in process, in the share of what is still to make (all of it on the last)
+    const used = (await this.wipLotsOf(ctx, cardId)).map((l) => ({ ...l, take: share >= 1 ? Number(l.quantity) : q3(Number(l.quantity) * share) })).filter((l) => l.take > 0);
+    let materialValue = 0;
+    let consumptionDocId: string | null = null;
+    if (used.length) {
+      const doc = await this.ledger.post(ctx, {
+        postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:used`, reason: `${reg.label}: ${job.number}'s material used`,
+        lines: used.map((l) => ({ movementType: 'used_by_job', itemId: l.itemId, storageLocationId: l.storageLocationId, batch: l.batch, specialStock: 'job', specialRef: cardId, quantity: l.take, uom: l.uom })),
+      }, { fromDocument: true });
+      materialValue = q4(-doc.movements.reduce((t, m) => t + m.value, 0));
+      consumptionDocId = doc.id;
+    }
+    // The steps' machine and labour time not charged yet, in the same share
+    const charged = (await this.receiptsOf(ctx, cardId)).reduce((t, x) => t + Number(x.r.operatingCost), 0);
+    const operatingCost = q4(Math.max(0, (await this.operatingCostOf(ctx, cardId)) - charged) * share);
+    const value = materialValue + operatingCost;
+
+    let receiptDocId: string | null = null;
+    const values = lines.map((l) => (pieces > 0 ? q4((value * l.quantity) / pieces) : 0));
+    if (lines.length) {
+      const productRows = await ctx.tx.select({ orderId: ordersReceived.id, productId: products.id, name: products.name, status: products.status }).from(ordersReceived)
+        .innerJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, lines.map((l) => l.orderId)));
+      const fg: string[] = [];
+      for (const l of lines) {
+        const p = productRows.find((x) => x.orderId === l.orderId);
+        if (!p) throw new DomainError(`${l.orderNumber} has no product: its finished goods can't be received`, 409);
+        fg.push((await this.items.finishedFor(ctx, { id: p.productId, name: p.name, status: p.status })).id);
+      }
+      const doc = await this.ledger.post(ctx, {
+        postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:received`, reason: `${reg.label}: ${job.number}'s pieces received`,
+        lines: lines.map((l, i) => ({
+          movementType: 'production_receipt', itemId: fg[i], storageLocationId: places.fg.id, stockType: 'quality', specialStock: 'order', specialRef: l.orderId,
+          batch: job.number as string, quantity: l.quantity, rate: l.quantity > 0 ? values[i] / l.quantity : 0,
+        })),
+      }, { fromDocument: true });
+      receiptDocId = doc.id;
+      await ctx.tx.insert(productionReceipts).values({
+        id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: !!input.final,
+        materialValue: String(materialValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId,
+      });
+      for (const [i, l] of lines.entries()) {
+        await ctx.tx.insert(productionReceiptLines).values({ tenantId: ctx.tenantId, receiptId: prdId, lineNo: i + 1, sobId: l.sobId, orderId: l.orderId, itemId: fg[i], batch: job.number as string, quantity: String(l.quantity), value: String(values[i]) });
+      }
+    } else {
+      // A final receipt with nothing more to take in: the material and time left are the job's loss
+      await ctx.tx.insert(productionReceipts).values({
+        id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: true,
+        materialValue: String(materialValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId,
+      });
+    }
+    const after = await this.finishForm(ctx, cardId);
+    if (input.final || after.rows.every((r) => r.received >= r.productionQty)) await this.docs.transition(ctx, { id: cardId, action: 'finish' });
+    return this.get(ctx, prdId);
+  }
+
+  /** One receipt as its page shows it */
+  async get(ctx: Ctx, id: string) {
+    const [r] = await ctx.tx.select({ r: productionReceipts, number: documents.number, status: documents.status, by: users.name }).from(productionReceipts)
+      .innerJoin(documents, eq(documents.id, productionReceipts.id)).leftJoin(users, eq(users.id, productionReceipts.createdBy)).where(eq(productionReceipts.id, id)).limit(1);
+    if (!r) throw new DomainError('Production Receipt not found', 404);
+    const job = await this.docs.get(ctx, r.r.cardId);
+    const lines = await ctx.tx.select({ l: productionReceiptLines, itemName: items.name, orderNumber: documents.number }).from(productionReceiptLines)
+      .innerJoin(items, eq(items.id, productionReceiptLines.itemId)).leftJoin(documents, eq(documents.id, productionReceiptLines.orderId))
+      .where(eq(productionReceiptLines.receiptId, id)).orderBy(asc(productionReceiptLines.lineNo));
+    const used = r.r.consumptionDocId ? (await this.ledger.get(ctx, r.r.consumptionDocId)).movements : [];
+    const usedNames = used.length ? await ctx.tx.select({ id: items.id, name: items.name, uom: items.stockUom }).from(items).where(inArray(items.id, [...new Set(used.map((m) => m.itemId))])) : [];
+    const pieces = lines.reduce((t, x) => t + Number(x.l.quantity), 0);
+    const total = Number(r.r.materialValue) + Number(r.r.operatingCost);
+    return {
+      id, number: r.number, status: r.status, job: { id: r.r.cardId, number: job.label, status: job.status }, receiptDate: r.r.receiptDate, final: r.r.final, note: r.r.note,
+      by: r.by, at: r.r.createdAt,
+      lines: lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), value: Number(x.l.value), rate: Number(x.l.quantity) ? q4(Number(x.l.value) / Number(x.l.quantity)) : 0 })),
+      used: used.map((m) => ({ itemName: usedNames.find((n) => n.id === m.itemId)?.name ?? '', uom: usedNames.find((n) => n.id === m.itemId)?.uom ?? '', batch: m.batch, quantity: -m.quantity, value: -m.value })),
+      cost: { material: Number(r.r.materialValue), operating: Number(r.r.operatingCost), total, perPiece: pieces ? q4(total / pieces) : 0, pieces },
+    };
+  }
+
+  /** The job's receipts (its page), newest first */
+  async ofJob(ctx: Ctx, cardId: string) {
+    const rows = await ctx.tx.select({ id: productionReceipts.id, number: documents.number, status: documents.status, receiptDate: productionReceipts.receiptDate, final: productionReceipts.final,
+      pieces: sql<string>`(select coalesce(sum(l.quantity), 0) from production_receipt_lines l where l.receipt_id = ${productionReceipts.id})` })
+      .from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id)).where(eq(productionReceipts.cardId, cardId)).orderBy(desc(productionReceipts.createdAt));
+    return rows.map((x) => ({ ...x, pieces: Number(x.pieces) }));
+  }
+
+  /** The job's latest receipt cancelled with a reason: its postings reversed while its goods are untouched; the job in process again */
+  async cancel(ctx: Ctx, id: string, reason: string) {
+    const why = String(reason ?? '').trim();
+    if (why.length < MIN_REASON) throw new DomainError(`Say why the receipt is cancelled (at least ${MIN_REASON} characters)`, 422);
+    const [r] = await ctx.tx.select().from(productionReceipts).where(eq(productionReceipts.id, id)).limit(1);
+    if (!r) throw new DomainError('Production Receipt not found', 404);
+    const job = await this.cards.locked(ctx, r.cardId);
+    const doc = await this.docs.get(ctx, id);
+    if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
+    const [latest] = await this.receiptsOf(ctx, r.cardId);
+    if (latest?.r.id !== id) throw new DomainError(`${doc.label} is not ${job.number}'s latest receipt: cancel ${latest?.number} first`, 409);
+    if (r.receiptDocId) await this.ledger.reverse(ctx, r.receiptDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
+    if (r.consumptionDocId) await this.ledger.reverse(ctx, r.consumptionDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
+    await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
+    if (job.status === 'completed') await this.docs.transition(ctx, { id: r.cardId, action: 'resume', reason: `${doc.label} cancelled: ${why}` });
+    return this.get(ctx, id);
+  }
+
+  /** The job of a receipt */
+  async jobOf(ctx: Ctx, id: string) {
+    const [r] = await ctx.tx.select({ cardId: productionReceipts.cardId }).from(productionReceipts).where(eq(productionReceipts.id, id)).limit(1);
+    if (!r) throw new DomainError('Production Receipt not found', 404);
+    return r.cardId;
+  }
+}
+

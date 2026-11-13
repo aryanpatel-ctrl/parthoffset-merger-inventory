@@ -239,7 +239,16 @@ const REGISTRY = {
       not_started: { label: "Not started", color: "orange" },
       in_process: { label: "In process", color: "yellow" },
       stopped: { label: "Stopped", color: "red" },
+      completed: { label: "Completed", color: "green" },
       complete: { label: "Complete", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // A Production Receipt (ERPNext: a Manufacture stock entry): posted, cancelled
+  productionReceipt: {
+    field: "status",
+    states: {
+      posted: { label: "Posted", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },

@@ -4,6 +4,9 @@ import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { ProductionJobService } from '../../../modules/manufacturing/production-job.service';
+import { PRD, ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
+import { platformId } from '../../compat-ids';
+import { salesOrderBookings, ordersReceived } from '../../../db/schema';
 import { JOB_CARD } from '../../../modules/sales/order-flow-hooks';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
@@ -20,7 +23,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService) {}
 
   /** The list: ?status= one of open, not_started, in_process, stopped (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
@@ -77,6 +80,46 @@ export class CompatProductionJobsController {
   async stop(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => this.jobs.stop(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
     return oldOk(`${done.number} stopped`, mongoIds(done));
+  }
+
+  /** What each product may be received now (Finish) */
+  @Get(':id/finish-form')
+  @RequirePermission(`${CARD}_read`)
+  async finishForm(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Finish form', mongoIds(await readAs(this.db, who, async (ctx) => this.receipts.finishForm(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
+  }
+
+  /** Finish: { receiptDate, lines: [{ sobId, orderId, quantity }], final, note } */
+  @Post(':id/finish')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async finish(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND);
+      const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
+      return this.receipts.finish(ctx, uuid, {
+        receiptDate: textOf(body?.receiptDate) || null, final: body?.final === true, note: textOf(body?.note) || null,
+        lines: await Promise.all(lines.map(async (l) => ({
+          sobId: await platformId(ctx.tx, salesOrderBookings, l.sobId, 'SOB not found'), orderId: textOf(l.orderId) ? await platformId(ctx.tx, ordersReceived, l.orderId, 'Order not found') : undefined, quantity: Number(l.quantity),
+        }))),
+      });
+    });
+    return oldOk(`${done.number}: ${done.cost.pieces} pieces received`, mongoIds(done));
+  }
+
+  @Get('receipts/:receiptId')
+  @RequirePermission(`${CARD}_read`)
+  async receipt(@Auth() who: Principal, @Param('receiptId') receiptId: string) {
+    return oldOk('Production Receipt', mongoIds(await readAs(this.db, who, async (ctx) => this.receipts.get(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_read`, 'Production Receipt not found')))));
+  }
+
+  /** The job's latest receipt cancelled: { reason } */
+  @Post('receipts/:receiptId/cancel')
+  @HttpCode(200)
+  @RequirePermission(`${CARD}_update`)
+  async cancelReceipt(@Auth() who: Principal, @Param('receiptId') receiptId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.receipts.cancel(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, `${CARD}_update`, 'Production Receipt not found'), textOf(body?.reason)));
+    return oldOk(`${done.number} is cancelled`, mongoIds(done));
   }
 
   @Post(':id/reopen')
