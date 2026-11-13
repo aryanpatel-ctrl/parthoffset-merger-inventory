@@ -65,7 +65,8 @@ export const submitCheckOf = (f: SubmitFacts): { items: SubmitCheckItem[]; block
   add('output', 'Enough sheets for the order', under.length ? 'warn' : 'ok', under.length
     ? `${under.map((o) => `${o.sob}: the steps give ${number(o.planned)} of ${number(o.asked)} pieces`).join(', ')}. Add Extra Sheet on the Job Card, or go on knowing it will fall short`
     : 'The steps give at least what the job makes');
-  for (const [i, note] of f.notes.entries()) add(`note:${i}`, 'To check', 'warn', note);
+  // Each note once (the calculation may say one twice: a colour asked on both sides)
+  for (const [i, note] of [...new Set(f.notes)].entries()) add(`note:${i}`, 'To check', 'warn', note);
 
   if (f.demand) add('demand', 'Material demand complete', f.demand.completeness === 'complete' ? 'ok' : 'block', f.demand.completeness === 'complete' ? `${f.demand.number}: every material answered` : `${f.demand.number}: ${f.demand.unanswered.join('. ')}`);
   if (f.planBlocks.length) for (const [i, b] of f.planBlocks.entries()) add(`plan:${i}`, 'Job steps', 'block', b);

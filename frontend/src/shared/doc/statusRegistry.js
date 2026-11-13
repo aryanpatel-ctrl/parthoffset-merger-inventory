@@ -235,7 +235,8 @@ const REGISTRY = {
     field: "status",
     states: {
       open: { label: "Open", color: "gray" },
-      not_started: { label: "Not started", color: "blue" },
+      // ERPNext's Work Order colours: Not Started orange, In Process yellow, Stopped red, Completed green
+      not_started: { label: "Not started", color: "orange" },
       in_process: { label: "In process", color: "yellow" },
       stopped: { label: "Stopped", color: "red" },
       complete: { label: "Complete", color: "green" },
