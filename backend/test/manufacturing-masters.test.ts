@@ -325,6 +325,22 @@ describe('the manufacturing places (M0d)', () => {
     expect(await bad(`insert into storage_locations (tenant_id, plant_id, code, name, kind) values ($1, $2, 'K3', 'K', 'wip')`, [t.tenantId, t.ahd])).toMatch(/storage_locations_one_wip/);
   });
 
+  test('a plant\'s manufacturing places (F1): its work in process, finished goods store and scrap yard, made the first time, then the same; its first active one by code; its production floor only when it has one', async () => {
+    const first = await inT((ctx) => org().manufacturingPlaces(ctx, t.ahd));
+    expect([first.wip.kind, first.fg.kind, first.scrap.kind, first.production]).toEqual(['wip', 'fg', 'scrap', null]);
+    expect([first.fg.code, first.fg.name, first.scrap.code, first.scrap.name]).toEqual(['FG', 'Finished goods store', 'SCRAP', 'Scrap yard']);
+    const again = await inT((ctx) => org().manufacturingPlaces(ctx, t.ahd));
+    expect([again.wip.id, again.fg.id, again.scrap.id]).toEqual([first.wip.id, first.fg.id, first.scrap.id]);
+    // The plant's own: an earlier code wins, an inactive one never; a production floor once it has one
+    const bay = await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FA', name: 'Finished goods (bay A)', kind: 'fg' }));
+    const floor = await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'FLOOR', name: 'Production floor', kind: 'production' }));
+    const now = await inT((ctx) => org().manufacturingPlaces(ctx, t.ahd));
+    expect([now.fg.id, now.production?.id]).toEqual([bay.id, floor.id]);
+    // Vapi: its own places, never Ahmedabad's
+    const vapi = await inT((ctx) => org().manufacturingPlaces(ctx, t.vapi));
+    expect([vapi.wip.plantId, vapi.fg.plantId, vapi.scrap.plantId]).toEqual([t.vapi, t.vapi, t.vapi]);
+  });
+
   test('only manufacturing documents post there: opening stock, a transfer or an issue into or out of them is refused; the current screens never list them', async () => {
     const store = await inT((ctx) => org().createStorageLocation(ctx, { plantId: t.ahd, code: 'STORE', name: 'Main store' }));
     const wip = await inT((ctx) => org().wipOf(ctx, t.ahd));
@@ -561,6 +577,8 @@ describe('standard values, the standard routing and the starting values', () => 
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
     expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([23, [], ['Day', 'Night']]);
     expect(r.materialRules).toMatch(/^Not loaded/);
+    // Its manufacturing places, made as they were missing
+    expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
     // The estimates are marked so, the factory's printing figure untouched
     const standards = (await get('viewer', '/operation-standards')).body.data;
     expect(standards.find((s: { operation: string }) => s.operation === 'printing')).toMatchObject({ speedPerHour: 8000, source: 'factory', makeReadyWaste: null });
@@ -573,6 +591,7 @@ describe('standard values, the standard routing and the starting values', () => 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;
     expect([twice.standards.added, twice.workAreas.added, twice.routing.added, twice.routing.id, twice.reasons.added, twice.shifts.kept]).toEqual([[], [], false, r.routing.id, [], ['Day', 'Night']]);
+    expect([twice.places.added, twice.places.kept]).toEqual([[], ['Work in process', 'Finished goods store', 'Scrap yard']]);
     // Vapi: the standards are every plant's already; its own routing; its General shift kept
     const vapi = (await post('head', '/manufacturing-baseline', { plantId: t.vapi })).body.data;
     expect([vapi.standards.added.length, vapi.routing.added, vapi.shifts.added, vapi.shifts.kept]).toEqual([0, true, [], ['General']]);

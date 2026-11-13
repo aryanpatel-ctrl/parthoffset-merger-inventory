@@ -3,8 +3,9 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { can, Principal, scopesFor } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { mainPlant } from '../../core/org/main-plant';
+import { OrgService } from '../../core/org/org.service';
 import { Ctx } from '../../db/db.service';
-import { machines, operationStandards, plants, reasons, routings, shifts } from '../../db/schema';
+import { machines, operationStandards, plants, reasons, routings, shifts, storageLocations } from '../../db/schema';
 import { idOf } from '../../common/fields';
 import { OPERATION_KIND_LIST, OPERATION_KINDS } from './domain/operations';
 import { BASELINE_REASONS, BASELINE_SHIFTS, BASELINE_WORK_AREAS, ESTIMATED_STANDARDS, standardRoutingSteps, WORK_AREA_TYPE } from './domain/standard-values';
@@ -20,7 +21,8 @@ const ESTIMATE_NOTE = 'ERP estimate (manufacturing baseline), not measured at th
  * The manufacturing baseline (SAP Best Practices content; owner 2026-11-02: "take the values according to you"): the
  * starting values a plant is set up with, each through its own master's service (so each keeps its checks and change
  * document): the estimated standard values per operation for every plant (source estimate), the plant's standard
- * routing, the starting reasons and the plant's two shifts. It only adds what is missing, never changes a value the
+ * routing, the starting reasons, the plant's two shifts and its manufacturing places (work in process, finished goods
+ * store, scrap yard: OrgService.manufacturingPlaces). It only adds what is missing, never changes a value the
  * factory has (loading it again adds nothing). Material rules are not loaded: they name the store's own items.
  */
 @Injectable()
@@ -31,6 +33,7 @@ export class ManufacturingBaselineService {
     private readonly reasons: ReasonsService,
     private readonly shifts: ShiftsService,
     private readonly machinesSvc: MachinesService,
+    private readonly org: OrgService,
   ) {}
 
   async load(ctx: Ctx, actor: Principal, input: { plantId?: string }) {
@@ -53,6 +56,7 @@ export class ManufacturingBaselineService {
       routing: { added: false, id: null as string | null, stepsWithoutMachine: [] as string[] },
       reasons: { added: [] as string[], kept: [] as string[] },
       shifts: { added: [] as string[], kept: [] as string[] },
+      places: { added: [] as string[], kept: [] as string[] },
       materialRules: 'Not loaded: a material rule names the store\'s own item (film, foil, glue, plates); add them under material rules',
     };
 
@@ -101,6 +105,10 @@ export class ManufacturingBaselineService {
         report.shifts.added.push(s.name);
       }
     }
+
+    const before = new Set((await ctx.tx.select({ id: storageLocations.id }).from(storageLocations).where(eq(storageLocations.plantId, plant.id))).map((l) => l.id));
+    const places = await this.org.manufacturingPlaces(ctx, plant.id);
+    for (const l of [places.wip, places.fg, places.scrap]) (before.has(l.id) ? report.places.kept : report.places.added).push(l.name);
     return report;
   }
 

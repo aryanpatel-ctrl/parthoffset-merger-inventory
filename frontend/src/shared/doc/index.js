@@ -1,5 +1,5 @@
 /**
- * Document page kit: the ERPNext-style UI standard (docs/ui-standard.md, §3 and §7), app-wide.
+ * Document page kit: the ERPNext-style UI standard (frontend/docs/ui-standard.md), app-wide.
  * First user: Material Requisition (modules/inventory/pages/MaterialRequisitionDoc.jsx); the other inventory
  * documents move to it in the rollout (§8).
  *
@@ -17,6 +17,8 @@
  *   DocSidePanel       created / submitted / approved ... by whom, when (MetaLines below lg)
  *   ActivityFeed       activity log: one relative time per entry, grouped field changes
  *   DocNotFound        "<Document> not found" + Back to the list (unknown / malformed / other-type id)
+ *   ProgressBar        a quantity as one bar of parts (received / in process / lost), with the same figures in words
+ *   progress.js        the bar's arithmetic (progressOf, progressWords)                                    pure
  *   docNames.js        model names in words ("PurchaseOrder not found" -> "Purchase Order not found")     pure
  *
  * Pure modules use explicit ".js" import paths so node smoke tests (npm run test:mr-ui) can load them.
@@ -39,3 +41,5 @@ export * from "./format.js";
 export { default as ReasonDialog } from "./ReasonDialog";
 export { default as FactsRow } from "./FactsRow";
 export { default as DocLoading } from "./DocLoading";
+export { default as ProgressBar } from "./ProgressBar";
+export * from "./progress.js";

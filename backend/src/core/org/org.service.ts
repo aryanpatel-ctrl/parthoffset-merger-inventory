@@ -185,6 +185,28 @@ export class OrgService {
     return this.createStorageLocation(ctx, { plantId, code: await this.freeCode(ctx, plantId, 'WIP'), name: LOCATION_KINDS.wip, kind: 'wip' });
   }
 
+  /**
+   * The places a plant's manufacturing posts to (backend/docs/manufacturing-erp-flow.md, F1; ERPNext: the default work in
+   * progress, finished goods and scrap warehouses): its work in process (one per plant), its finished goods store and its
+   * scrap yard, each the first active one by code and made the first time it is needed; its production floor (floor
+   * stock: inks, glue) when it has one, never made here
+   */
+  async manufacturingPlaces(ctx: Ctx, plantId: string) {
+    const wip = await this.wipOf(ctx, plantId);
+    const fg = await this.firstOrMade(ctx, plantId, 'fg', 'FG', 'Finished goods store');
+    const scrap = await this.firstOrMade(ctx, plantId, 'scrap', 'SCRAP', 'Scrap yard');
+    const [production] = await ctx.tx.select().from(storageLocations)
+      .where(and(eq(storageLocations.plantId, plantId), eq(storageLocations.kind, 'production'), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+    return { wip, fg, scrap, production: production ?? null };
+  }
+
+  private async firstOrMade(ctx: Ctx, plantId: string, kind: 'fg' | 'scrap', code: string, name: string) {
+    const [found] = await ctx.tx.select().from(storageLocations)
+      .where(and(eq(storageLocations.plantId, plantId), eq(storageLocations.kind, kind), eq(storageLocations.status, 1))).orderBy(asc(storageLocations.code)).limit(1);
+    if (found) return found;
+    return this.createStorageLocation(ctx, { plantId, code: await this.freeCode(ctx, plantId, code), name, kind });
+  }
+
   /** A job worker's place at the plant (one per job worker and plant), made the first time it is needed */
   async vendorPlaceOf(ctx: Ctx, plantId: string, supplier: { id: string; code: string; name: string }) {
     const [found] = await ctx.tx.select().from(storageLocations).where(and(

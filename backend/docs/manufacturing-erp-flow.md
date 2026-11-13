@@ -111,16 +111,16 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 **Done when:** the backend and frontend tests pass, the screen sweep is clean, no route or menu points to removed code, and grep finds no `released`/`in_production` left.
 
 ### F1. Masters and settings (ERPNext: Workstation, Operation, Routing, Manufacturing Settings, warehouses)
-- **WIP location** per plant (kind `wip`). MAIN has none today. It is made in plant setup and in the baseline loader.
-- **Default places per plant:** WIP, FG and scrap, read from the location kinds.
-- **New Manufacturing Settings.** Each one is read by code, or it is not added:
-  - `manufacturing.submit_needs_stock_complete`: D2, default true;
-  - `manufacturing.over_production_pct`: default 0;
-  - `manufacturing.fg_qc_skip_categories`: D7, default empty;
-  - `manufacturing.waste_over_allowance`: D6, default warn.
-- **Check the masters** are enough for Operation Cards: each operation kind has a unit in and out and a level (sheet or piece); a machine has a rate per hour and a crew.
+**Status: built 2026-11-13, not committed.**
+- **A plant's manufacturing places:** `OrgService.manufacturingPlaces(plantId)` gives its WIP (one per plant), its finished goods store and its scrap yard. Each is the first active one by code, and is made the first time something needs it. It also gives the production floor when the plant has one; that one is never made here. The baseline loader (`POST /manufacturing-baseline`) makes them too, and reports what it added and what it kept.
+- **Settings arrive with the feature that reads them**, never before, so the settings screen never shows one that does nothing:
+  - `manufacturing.submit_needs_stock_complete`: D2, default true, in F2;
+  - `manufacturing.waste_over_allowance`: D6, default warn, in F4;
+  - `manufacturing.over_production_pct`: default 0, in F5;
+  - `manufacturing.fg_qc_skip_categories`: D7, default empty, in F6.
+- **Masters checked: enough for Operation Cards.** Every operation kind has a unit in, a unit out and a stage (`masters/domain/operations.ts`). Every machine has a rate per hour, a crew size and a labour rate. Nothing was added.
 - **UI kit:** add a ProgressBar component and write `docs/ui-standard.md`, which the kit already cites. Status words and colours for the new documents go in `statusRegistry.js` only.
-- **Done when:** a plant shows Store, Production Floor, WIP, FG and Scrap, and the settings screen shows only the settings that act.
+- **Done when:** a plant shows Store, Production Floor, WIP, FG and Scrap; the settings screen shows only the settings that act; the kit has ProgressBar; and `frontend/docs/ui-standard.md` exists.
 
 ### F2. Submit to Production (ERPNext: Work Order submit and status)
 - **Job Card statuses**, ERPNext's set:
