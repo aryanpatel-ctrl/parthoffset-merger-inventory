@@ -244,6 +244,14 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
+  // An FG Quality Check (ERPNext: Quality Inspection): decided, cancelled
+  fgQualityCheck: {
+    field: "status",
+    states: {
+      decided: { label: "Decided", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
   // A Production Receipt (ERPNext: a Manufacture stock entry): posted, cancelled
   productionReceipt: {
     field: "status",

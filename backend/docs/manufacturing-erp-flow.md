@@ -234,6 +234,13 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** T-1's boxes are in the FG Store under the order, and the job reads Completed.
 
 ### F6. FG Quality Check (ERPNext: Quality Inspection, plus our gate)
+**Status: built 2026-11-13, not committed.** Migration `0130_fg_quality_checks` adds `fg_quality_checks` (doc type FQC) and `fg_quality_check_lines`. `fg-quality.service.ts`, compat `/fg-quality-checks`, screens Manufacturing → FG Quality Checks (to inspect / checked), the check page and the inspection dialog (also from the receipt page), all in the ERPNext layout.
+- **One check per receipt:** default carton checks, each pass, fail or not applicable. A failed check with nothing rejected needs a note.
+- **The decision splits each product's lot** (`fg_qc`): accepted → usable FG, rejected → the plant's quarantine as blocked stock, with a QC reject reason. Both stay the order's.
+- **Cancel:** reverses the posting while that stock is untouched. A receipt is not cancelled once it is inspected.
+- **Skipping QC (D7):** the setting `manufacturing.fg_qc_skip_categories` (category multi-pick on the Settings screen) lets a category's pieces come in usable and skip QC.
+- **Rework:** rejected → rework waits for F11.
+
 - **Made** from a Production Receipt.
 - **Fields:** sample qty, check list (by category), photos, inspector, accepted / rejected / rework qty.
 - **Posts** `fg_qc`: quality → usable, and rejected → quarantine as blocked. Rework is held for F11.
@@ -241,11 +248,6 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** only accepted pieces are usable.
 
 ### F7. Dispatch from FG (ERPNext: Delivery Note)
-- **Dispatch changes.** Its lines pick FG lots of the order (usable only) and post `delivery`. Cancel reverses it.
-- **"Produced"** for an order = its accepted FG received, no longer Job Card rows.
-- **Moved data** (D8): completed jobs from the data move get opening FG stock, so they keep dispatching.
-- **Done when:** T-1's order dispatches only accepted pieces, and FG stock goes down.
-
 ### F8. Return leftovers and Close (ERPNext: Return Components, Close)
 - **Return leftovers** (from the job page): everything still in WIP goes back to the store with a reason.
 - **Close is refused** while:

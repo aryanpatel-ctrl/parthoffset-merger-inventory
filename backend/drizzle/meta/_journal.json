@@ -911,6 +911,13 @@
       "when": 1794894966623,
       "tag": "0129_production_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1794981366623,
+      "tag": "0130_fg_quality_checks",
+      "breakpoints": true
     }
   ]
 }

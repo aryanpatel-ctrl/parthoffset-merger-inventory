@@ -9,7 +9,8 @@ import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.service';
 import { OPC, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
-import { OVER_PRODUCTION_PCT, PRD, ProductionReceiptService } from './production-receipt.service';
+import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService } from './production-receipt.service';
+import { FgQualityService, FQC } from './fg-quality.service';
 
 /**
  * Manufacturing, rebuilt on ERPNext's flow (backend/docs/manufacturing-erp-flow.md): a Job Card as the Work Order once
@@ -17,8 +18,8 @@ import { OVER_PRODUCTION_PCT, PRD, ProductionReceiptService } from './production
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -52,6 +53,16 @@ export class ManufacturingModule implements OnModuleInit {
       numberPattern: 'PRD-{YYYY}-{####}',
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
     });
+    // FG Quality Checks (ERPNext: Quality Inspection; SAP: the usage decision): decided; cancelled while its stock is untouched
+    this.types.register({
+      type: FQC,
+      label: 'FG Quality Check',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'FQC-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'decided', closed: ['cancelled'], actions: { cancel: { from: ['decided'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
+    // D7: every category's finished pieces are checked until the owner says which skip it
+    this.settings.define({ key: FG_QC_SKIP_CATEGORIES, label: 'The categories whose finished pieces skip their QC (none: every category is checked)', schema: z.array(z.string().uuid()).max(500), default: [], scopes: ['tenant', 'company', 'plant'] });
     // ERPNext's over production allowance: 0 until the owner sets it
     this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than it makes', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // D6: waste above a step's allowance warns and asks a reason, or is refused

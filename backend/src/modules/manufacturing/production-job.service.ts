@@ -227,6 +227,19 @@ export class ProductionJobService {
     return rows.map((r) => ({ ...r, quantity: Number(r.quantity), value: Number(r.value) }));
   }
 
+  /** The job's FG Quality Checks, newest first, with what each accepted and rejected */
+  private async qcOf(ctx: Ctx, cardId: string) {
+    const rows = (await ctx.tx.execute<{ id: string; number: string; status: string; accepted: string; rejected: string }>(sql`
+      select c.id, d.number, d.status, coalesce(sum(l.accepted), 0) as accepted, coalesce(sum(l.rejected), 0) as rejected
+      from fg_quality_checks c join documents d on d.id = c.id left join fg_quality_check_lines l on l.check_id = c.id
+      where c.card_id = ${cardId} group by c.id, d.number, d.status, c.created_at order by c.created_at desc`)).rows;
+    const live = rows.filter((r) => r.status !== 'cancelled');
+    return {
+      checks: rows.map((r) => ({ id: r.id, number: r.number, status: r.status, accepted: Number(r.accepted), rejected: Number(r.rejected) })),
+      accepted: live.reduce((t, r) => t + Number(r.accepted), 0), rejected: live.reduce((t, r) => t + Number(r.rejected), 0),
+    };
+  }
+
   /** One job as the Production Jobs page shows it: its figures, its check (frozen once submitted, and now), its Operation Cards, its material */
   async job(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
@@ -255,6 +268,8 @@ export class ProductionJobService {
         operationCards: operations.length,
         receipts: await this.receipts.ofJob(ctx, id),
       },
+      // Its QC (F6): its checks, what they accepted and rejected
+      qc: await this.qcOf(ctx, id),
       // Its pieces received so far (Production Receipts), of what it makes
       received: (await this.receipts.finishForm(ctx, id)).received,
       steps: { total: operations.length, byStatus: operations.reduce<Record<string, number>>((t, o) => ({ ...t, [o.status]: (t[o.status] ?? 0) + 1 }), {}) },

@@ -1,17 +1,17 @@
 import { Delete, Body, Get, Param, Put, Query } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { can, Principal, scopesFor } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { SettingDefinition, SettingScope, SettingsService } from '../../../core/settings/settings.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { companies, plants } from '../../../db/schema';
+import { categories, companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
 import { SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
 import { WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
-import { OVER_PRODUCTION_PCT } from '../../../modules/manufacturing/production-receipt.service';
+import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT } from '../../../modules/manufacturing/production-receipt.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
 import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
@@ -25,7 +25,7 @@ import { PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { OPEN_MONTHS_BACK } from '../../../modules/stock/stock-ledger.service';
 import { LETTERHEAD, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
-import { platformId } from '../../compat-ids';
+import { platformId, platformIds } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { read, run } from '../shared';
 
@@ -63,6 +63,8 @@ export const SHOWN: Record<string, Shown> = {
   [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Warn and ask a reason', block: 'Block it' } },
   // Acted on at a Production Receipt (manufacturing F5)
   [OVER_PRODUCTION_PCT]: { group: PRODUCTION },
+  // Acted on at a Production Receipt (manufacturing F6, D7): these categories' pieces skip their QC
+  [FG_QC_SKIP_CATEGORIES]: { group: PRODUCTION },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
   // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
   [JOB_DEMAND_REVIEW]: { group: PRODUCTION },
@@ -174,6 +176,21 @@ export class CompatSystemSettingsController {
     return all.filter((l) => mayRead(who, l));
   }
 
+  /** The categories a multi-pick offers: the active ones, and an inactive one it holds */
+  private async categoryChoices(ctx: Ctx, held: string[]) {
+    const rows = await ctx.tx.select({ id: categories.id, name: categories.name, status: categories.status }).from(categories).orderBy(asc(categories.name));
+    return rows.filter((c) => c.status === 1 || held.includes(c.id)).map((c) => ({ value: c.id, label: c.status === 1 ? c.name : `${c.name} (inactive)` }));
+  }
+
+  /** A multi-pick's ids are sent as the screen holds them: back to platform ids of real rows */
+  private async sentValue(ctx: Ctx, key: string, value: unknown) {
+    if (key !== FG_QC_SKIP_CATEGORIES || !Array.isArray(value)) return value;
+    const ids = await platformIds(ctx.tx, categories, value, NOT_FOUND);
+    const found = ids.length ? await ctx.tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, ids)) : [];
+    if (found.length !== new Set(ids).size) throw new CompatError(404, NOT_FOUND);
+    return ids;
+  }
+
   private async row(ctx: Ctx, who: Principal, def: SettingDefinition, at: Level) {
     const shown = SHOWN[def.key];
     const { value, from } = await this.settings.get(ctx, def.key, { companyId: at.companyId, plantId: at.plantId });
@@ -182,6 +199,7 @@ export class CompatSystemSettingsController {
     const control = controlOf(def, shown);
     return {
       key: def.key, label: def.label, group: shown.group, value, default: def.default, from, scopes, ...control,
+      ...(def.key === FG_QC_SKIP_CATEGORIES ? { choices: await this.categoryChoices(ctx, value as string[]) } : {}),
       canChange: setHere && mayManage(who, at),
       clearable: setHere && from === kindOf(at) && mayManage(who, at),
       setUnder: setHere ? null : scopes.map((s) => WHERE[s]).join(' or '),
@@ -220,7 +238,7 @@ export class CompatSystemSettingsController {
       if (!def) throw new CompatError(404, 'That setting is not changed on this screen');
       const at = await this.levelOf(ctx, body?.companyId, body?.plantId);
       if (!mayManage(who, at)) throw noRight('change the settings', at, MANAGE);
-      await this.settings.set(ctx, key, body?.value, { companyId: at.companyId, plantId: at.plantId });
+      await this.settings.set(ctx, key, await this.sentValue(ctx, key, body?.value), { companyId: at.companyId, plantId: at.plantId });
       return mongoIds(await this.row(ctx, who, def, at));
     }));
   }

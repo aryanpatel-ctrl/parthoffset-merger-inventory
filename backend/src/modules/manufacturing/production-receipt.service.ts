@@ -20,6 +20,8 @@ import { OperationCardService } from './operation-card.service';
 export const PRD = 'PRD';
 /** The setting: a job may receive this % more than it makes before it is refused (ERPNext: over production allowance) */
 export const OVER_PRODUCTION_PCT = 'manufacturing.over_production_pct';
+/** The setting (D7): the categories whose finished pieces skip their QC (none: every category is checked) */
+export const FG_QC_SKIP_CATEGORIES = 'manufacturing.fg_qc_skip_categories';
 
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const q4 = (n: number) => Math.round(n * 10000) / 10000;
@@ -146,7 +148,8 @@ export class ProductionReceiptService {
     let receiptDocId: string | null = null;
     const values = lines.map((l) => (pieces > 0 ? q4((value * l.quantity) / pieces) : 0));
     if (lines.length) {
-      const productRows = await ctx.tx.select({ orderId: ordersReceived.id, productId: products.id, name: products.name, status: products.status }).from(ordersReceived)
+      const skip = new Set((await this.settings.get<string[]>(ctx, FG_QC_SKIP_CATEGORIES, { companyId: job.companyId, plantId: job.plantId })).value ?? []);
+      const productRows = await ctx.tx.select({ orderId: ordersReceived.id, productId: products.id, name: products.name, status: products.status, categoryId: ordersReceived.categoryId }).from(ordersReceived)
         .innerJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, lines.map((l) => l.orderId)));
       const fg: string[] = [];
       for (const l of lines) {
@@ -157,7 +160,8 @@ export class ProductionReceiptService {
       const doc = await this.ledger.post(ctx, {
         postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:received`, reason: `${reg.label}: ${job.number}'s pieces received`,
         lines: lines.map((l, i) => ({
-          movementType: 'production_receipt', itemId: fg[i], storageLocationId: places.fg.id, stockType: 'quality', specialStock: 'order', specialRef: l.orderId,
+          // Quality stock waiting for its QC (F6), or usable at once for a category that skips it (D7)
+          movementType: 'production_receipt', itemId: fg[i], storageLocationId: places.fg.id, stockType: skip.has(productRows.find((x) => x.orderId === l.orderId)?.categoryId ?? '') ? 'unrestricted' : 'quality', specialStock: 'order', specialRef: l.orderId,
           batch: job.number as string, quantity: l.quantity, rate: l.quantity > 0 ? values[i] / l.quantity : 0,
         })),
       }, { fromDocument: true });
@@ -196,6 +200,9 @@ export class ProductionReceiptService {
     const total = Number(r.r.materialValue) + Number(r.r.operatingCost);
     return {
       id, number: r.number, status: r.status, job: { id: r.r.cardId, number: job.label, status: job.status }, receiptDate: r.r.receiptDate, final: r.r.final, note: r.r.note,
+      // Its QC (F6): the check that decided it, or what still waits for one
+      check: (await ctx.tx.execute<{ id: string; number: string }>(sql`select c.id, d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows[0] ?? null,
+      awaitingQc: r.r.receiptDocId ? Number((await ctx.tx.execute<{ q: string }>(sql`select coalesce(sum(quantity), 0) as q from stock_movements where material_doc_id = ${r.r.receiptDocId} and stock_type = 'quality'`)).rows[0].q) : 0,
       by: r.by, at: r.r.createdAt,
       lines: lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), value: Number(x.l.value), rate: Number(x.l.quantity) ? q4(Number(x.l.value) / Number(x.l.quantity)) : 0 })),
       used: used.map((m) => ({ itemName: usedNames.find((n) => n.id === m.itemId)?.name ?? '', uom: usedNames.find((n) => n.id === m.itemId)?.uom ?? '', batch: m.batch, quantity: -m.quantity, value: -m.value })),
@@ -222,6 +229,8 @@ export class ProductionReceiptService {
     if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
     const [latest] = await this.receiptsOf(ctx, r.cardId);
     if (latest?.r.id !== id) throw new DomainError(`${doc.label} is not ${job.number}'s latest receipt: cancel ${latest?.number} first`, 409);
+    const [inspected] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
+    if (inspected) throw new DomainError(`${doc.label} is inspected on ${inspected.number}: cancel that first`, 409);
     if (r.receiptDocId) await this.ledger.reverse(ctx, r.receiptDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.consumptionDocId) await this.ledger.reverse(ctx, r.consumptionDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });

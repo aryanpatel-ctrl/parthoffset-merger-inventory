@@ -99,7 +99,7 @@ export default function ProductionJobDoc() {
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
         : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Each step is entered on its Operation Card (the Operation Cards tab); Finish receives its pieces." }
-          : status === "completed" ? { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received into the finished goods store, waiting for their QC.` } : null;
+          : status === "completed" ? { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received; ${formatNumber(job.qc?.accepted ?? 0)} accepted by QC${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}.` } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
@@ -132,7 +132,7 @@ export default function ProductionJobDoc() {
           { label: "Material Requisition", count: conn.mrs.length, to: mrLink },
           { label: "Material Issue", count: conn.issues.length, to: "/admin/inventory/material-issue" },
         ] },
-        { label: "Production", items: [{ label: "Operation Card", count: conn.operationCards }, { label: "Production Receipt", count: (conn.receipts ?? []).filter((r) => r.status !== "cancelled").length }] },
+        { label: "Production", items: [{ label: "Operation Card", count: conn.operationCards }, { label: "Production Receipt", count: (conn.receipts ?? []).filter((r) => r.status !== "cancelled").length }, { label: "FG Quality Check", count: (job.qc?.checks ?? []).filter((x) => x.status !== "cancelled").length, to: "/admin/manufacturing/quality?view=checked" }] },
         { label: "Source", items: [{ label: "Job Card", count: 1, to: `/admin/job-card-generate/view/${id}` }] },
       ]} />
     </ErpCard>

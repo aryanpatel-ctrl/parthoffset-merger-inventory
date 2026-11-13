@@ -37,7 +37,8 @@ import { MaterialIssueService } from '../src/modules/stock/material-issue.servic
 import { jobComplete } from './fixtures/jobs';
 import { ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/modules/manufacturing/production-job.service';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from '../src/modules/manufacturing/operation-card.service';
-import { ProductionReceiptService } from '../src/modules/manufacturing/production-receipt.service';
+import { FG_QC_SKIP_CATEGORIES, ProductionReceiptService } from '../src/modules/manufacturing/production-receipt.service';
+import { FgQualityService } from '../src/modules/manufacturing/fg-quality.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2334,5 +2335,68 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([page.status, page.lines[0].quantity, page.cost.pieces]).toEqual(['posted', 250, 250]);
     const job = (await http().get(`${P}/${legacyId(card.id)}`).set(as('planner'))).body.data;
     expect([job.received, job.connections.receipts.length]).toEqual([250, 1]);
+  });
+
+  // ── F6: the FG Quality Check (ERPNext: Quality Inspection; SAP: the usage decision) ──
+  const qc = () => app.get(FgQualityService);
+  /** A job's 300 pieces received as quality stock: its receipt */
+  const received = async () => {
+    const j = await ranJob(300);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    return { ...j, prd };
+  };
+  const fgByType = (cardNumber: string) => owner.query(
+    `select l.kind, b.stock_type, b.quantity::float as quantity from stock_balances b join storage_locations l on l.id = b.storage_location_id where b.batch = $1 and b.quantity <> 0 and l.kind in ('fg', 'quarantine') order by l.kind, b.stock_type`, [cardNumber]).then((r) => r.rows);
+  const quarantine = () => inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'QC', name: 'QC area', kind: 'quarantine' }));
+
+  test('F6: the receipt\'s pieces wait as quality stock; the check splits them: accepted usable, rejected to quarantine blocked with a reason; once inspected the receipt is not cancelled', async () => {
+    await quarantine();
+    const crushed = await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'qc_reject', code: 'CRUSHED', label: 'Crushed cartons' } as never));
+    const { card, prd } = await received();
+    expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'quality', quantity: 300 }]);
+    const form = await inT((ctx) => qc().form(ctx, prd.id));
+    expect([form.lines.map((l) => l.quantity), form.checks.length]).toEqual([[300], 7]);
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 290, rejected: 10 }] })))).toMatch(/10 rejected: choose its QC reject reason/);
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 290, rejected: 5 }] })))).toMatch(/add up to the 300 received/);
+    const done = await inT((ctx) => qc().decide(ctx, prd.id, { sampleSize: 50, lines: [{ lineNo: 1, accepted: 290, rejected: 10, rejectReasonId: crushed.id }] }));
+    expect([done.number, done.totals]).toEqual([expect.stringMatching(/^FQC-\d{4}-\d{4}$/), { quantity: 300, accepted: 290, rejected: 10 }]);
+    expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'unrestricted', quantity: 290 }, { kind: 'quarantine', stock_type: 'blocked', quantity: 10 }]);
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, {})))).toMatch(/is already inspected on FQC-/);
+    expect(await refusal(inT((ctx) => receipts().cancel(ctx, prd.id, 'counted twice')))).toMatch(/is inspected on FQC-.*: cancel that first/);
+    expect((await inT((ctx) => jobs().job(ctx, card.id))).qc).toMatchObject({ accepted: 290, rejected: 10 });
+    // Cancelled: the pieces wait for their QC again; then the receipt may go
+    await inT((ctx) => qc().cancel(ctx, done.id, 'wrong lot inspected'));
+    expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'quality', quantity: 300 }]);
+    await inT((ctx) => receipts().cancel(ctx, prd.id, 'counted twice'));
+    expect(await fgByType(card.number as string)).toEqual([]);
+  });
+
+  test('F6: a failed check with nothing rejected needs a note; a category the plant lets skip QC comes in usable and waits for no check', async () => {
+    const { prd } = await received();
+    const checks = (await inT((ctx) => qc().form(ctx, prd.id))).checks.map((c, i) => ({ ...c, result: i === 0 ? 'fail' : 'pass' }));
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { checks })))).toMatch(/A check failed and nothing is rejected: say why it is accepted/);
+    expect((await inT((ctx) => qc().decide(ctx, prd.id, { checks, note: 'colour within the customer\'s tolerance' }))).totals.accepted).toBe(300);
+    // The product's category skips QC (D7)
+    const [{ category_id: categoryId }] = (await owner.query('select category_id from products where id = $1', [t.product])).rows;
+    await inT((ctx) => app.get(SettingsService).set(ctx, FG_QC_SKIP_CATEGORIES, [categoryId]));
+    const next = await received();
+    expect(await fgByType(next.card.number as string)).toEqual([{ kind: 'fg', stock_type: 'unrestricted', quantity: 300 }]);
+    expect((await inT((ctx) => qc().form(ctx, next.prd.id))).lines).toEqual([]);
+    expect(await refusal(inT((ctx) => qc().decide(ctx, next.prd.id, {})))).toMatch(/has nothing waiting for its QC/);
+    expect((await inT((ctx) => qc().list(ctx, { plantIds: [t.ahd] }))).waiting.map((w) => w.id)).not.toContain(next.prd.id);
+  });
+
+  test('F6: over the screens\' API: the receipts waiting, the form, the decision and its page', async () => {
+    const { prd } = await received();
+    const P = '/compat/admin/fg-quality-checks';
+    const list = (await http().get(P).set(as('planner'))).body.data;
+    expect(list.waiting.map((w: { number: string }) => w.number)).toContain(prd.number);
+    const form = (await http().get(`${P}/form/${legacyId(prd.id)}`).set(as('planner'))).body.data;
+    expect(form.lines[0].quantity).toBe(300);
+    const sent = await http().post(`${P}/receipt/${legacyId(prd.id)}`).set(as('planner')).send({ lines: [{ lineNo: 1, accepted: 300, rejected: 0 }] });
+    expect([sent.status, sent.body.message]).toEqual([200, `${sent.body.data.number}: 300 accepted, 0 rejected`]);
+    expect((await http().get(`${P}/${sent.body.data._id}`).set(as('planner'))).body.data.status).toBe('decided');
+    expect((await http().post(`${P}/${sent.body.data._id}/cancel`).set(as('store')).send({ reason: 'wrong lot inspected' })).status).toBe(403);
   });
 });

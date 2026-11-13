@@ -1,0 +1,80 @@
+import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Principal } from '../../../core/authz/authz';
+import { DocumentService } from '../../../core/documents/documents.service';
+import { DbService } from '../../../db/db.service';
+import { reasons } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { FgQualityService, FQC } from '../../../modules/manufacturing/fg-quality.service';
+import { PRD } from '../../../modules/manufacturing/production-receipt.service';
+import { platformId } from '../../compat-ids';
+import { CompatController, oldOk } from '../../compat-http';
+import { mongoIds } from '../../compat-shapes';
+import { ownedDoc, plantFor, plantsFor, readAs, runAs, textOf } from '../orders-shared';
+
+const READ = 'jobcardgenerate_read';
+const DECIDE = 'jobcardgenerate_update';
+type Body = Record<string, unknown> | undefined;
+
+/**
+ * FG Quality Checks (backend/docs/manufacturing-erp-flow.md F6; ERPNext: Quality Inspection): the receipts waiting for
+ * one, the checks made, a check's page, its usage decision and its cancel. Read with jobcardgenerate_read, decided and
+ * cancelled with jobcardgenerate_update, at the plant
+ */
+@CompatController('fg-quality-checks')
+export class CompatFgQualityController {
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService) {}
+
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const plantIds = query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
+      return this.checks.list(ctx, { plantIds, q: textOf(query.q) });
+    });
+    return oldOk('FG Quality Checks', mongoIds(out));
+  }
+
+  /** What the check of a receipt offers: its products' lots, the default checks, the reject reasons */
+  @Get('form/:receiptId')
+  @RequirePermission(READ)
+  async form(@Auth() who: Principal, @Param('receiptId') receiptId: string) {
+    return oldOk('Check form', mongoIds(await readAs(this.db, who, async (ctx) => this.checks.form(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, READ, 'Production Receipt not found')))));
+  }
+
+  /** The inspection and its decision: { inspectionDate, sampleSize, checks: [{ parameter, result, note }], lines: [{ lineNo, accepted, rejected, rejectReasonId }], note } */
+  @Post('receipt/:receiptId')
+  @HttpCode(200)
+  @RequirePermission(DECIDE)
+  async decide(@Auth() who: Principal, @Param('receiptId') receiptId: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, receiptId, PRD, DECIDE, 'Production Receipt not found');
+      const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
+      return this.checks.decide(ctx, uuid, {
+        inspectionDate: textOf(body?.inspectionDate) || null,
+        sampleSize: body?.sampleSize === undefined || body?.sampleSize === '' ? null : Number(body?.sampleSize),
+        checks: Array.isArray(body?.checks) ? (body?.checks as Record<string, unknown>[]).map((c) => ({ parameter: textOf(c.parameter), result: textOf(c.result), note: textOf(c.note) || null })) : undefined,
+        lines: await Promise.all(lines.map(async (l) => ({
+          lineNo: Number(l.lineNo), accepted: l.accepted === undefined ? undefined : Number(l.accepted), rejected: l.rejected === undefined ? undefined : Number(l.rejected),
+          rejectReasonId: textOf(l.rejectReasonId) ? await platformId(ctx.tx, reasons, l.rejectReasonId, 'Reason not found') : null,
+        }))),
+        note: textOf(body?.note) || null,
+      });
+    });
+    return oldOk(`${done.number}: ${done.totals.accepted} accepted, ${done.totals.rejected} rejected`, mongoIds(done));
+  }
+
+  @Get(':id')
+  @RequirePermission(READ)
+  async check(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('FG Quality Check', mongoIds(await readAs(this.db, who, async (ctx) => this.checks.get(ctx, await ownedDoc(this.docs, ctx, who, id, FQC, READ, 'FG Quality Check not found')))));
+  }
+
+  /** Cancelled: { reason } */
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermission(DECIDE)
+  async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.checks.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, FQC, DECIDE, 'FG Quality Check not found'), textOf(body?.reason)));
+    return oldOk(`${done.number} is cancelled`, mongoIds(done));
+  }
+}
