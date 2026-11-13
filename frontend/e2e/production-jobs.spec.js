@@ -58,3 +58,34 @@ test("a ready job is submitted to production, stopped, opened again and taken ba
   await page.goto("/admin/manufacturing/jobs?tab=not_started");
   await expect(page.getByTestId(`job-${job.jobCardNo}`)).toHaveCount(0);
 });
+
+test("Start sends the job's material from the store into its work in process: the job is in process and its page shows what is there", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const dialog = page.getByRole("alertdialog");
+  if (await dialog.isVisible().catch(() => false)) {
+    await dialog.getByRole("textbox").fill("the client takes what comes");
+    await dialog.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+
+  // Start: the Material Issue form, its MR already chosen
+  await page.getByRole("button", { name: "Start" }).click();
+  await expect(page).toHaveURL(/\/admin\/inventory\/material-issue\/new\?mrId=/);
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const row = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await row.getByRole("spinbutton").fill("400");
+  await row.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+
+  // The job: in process, its paper in its work in process
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("In process", { timeout: 30_000 });
+  await expect(page.getByTestId("job-wip")).toContainText("Art Card - 300 GSM");
+  await expect(page.getByTestId("job-wip")).toContainText("400");
+  await expect(page.getByRole("button", { name: "Send more material" })).toBeVisible();
+});

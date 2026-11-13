@@ -222,6 +222,7 @@ test("Material Issue: 0 and -5 cannot be issued (Confirm held or refused)", asyn
   const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Zero issue kraft", quantity: 20, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved zero test" });
+  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   await page.goto("/admin/inventory/material-issue/new");
   await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
   await page.getByRole("menuitem", { name: jc.jobCardNo }).click();

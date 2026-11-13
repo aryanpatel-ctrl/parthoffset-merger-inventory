@@ -139,12 +139,15 @@ export const materialIssueLots = pgTable('material_issue_lots', {
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
   value: numeric('value', { precision: 18, scale: 4 }).notNull(),
   materialDocId: uuid('material_doc_id').notNull(),
+  // Into the job's work in process (manufacturing F3): that WIP; none: issued plainly out of the store
+  wipLocationId: uuid('wip_location_id'),
 }, (t) => [
   unique('material_issue_lots_tenant_id').on(t.tenantId, t.id),
   index('material_issue_lots_line').on(t.tenantId, t.lineId),
   foreignKey({ name: 'material_issue_lots_line_fk', columns: [t.tenantId, t.lineId], foreignColumns: [materialIssueLines.tenantId, materialIssueLines.id] }).onDelete('cascade'),
   foreignKey({ name: 'material_issue_lots_location_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
   foreignKey({ name: 'material_issue_lots_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'material_issue_lots_wip_fk', columns: [t.tenantId, t.wipLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
 ]);
 
 /**

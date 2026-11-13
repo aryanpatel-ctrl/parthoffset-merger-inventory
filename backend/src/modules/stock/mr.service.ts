@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
+import { OrgService } from '../../core/org/org.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -85,6 +86,7 @@ export class MrService {
     private readonly projected: ProjectedStockService,
     private readonly mrFigures: MrFiguresService,
     private readonly policies: PlanningPolicyService,
+    private readonly org: OrgService,
   ) {}
 
   /** The module owning the MR's job document may refuse an approved MR being taken apart */
@@ -750,20 +752,26 @@ export class MrService {
     assertUnitDecimals(input.quantity, unitOf(input.uom || line.uom), `Line ${line.lineNo}`);
     const asked = roundTo(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), UNITS[line.uom].decimals);
     if (roundTo(asked - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more (${asked} asked)`, 422);
-    if (mr.jobDocId) await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId });
+    const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId }) : { intoWip: false };
+    // Into the job's work in process (manufacturing F3; ERPNext: Material Transfer for Manufacture, SAP 311 to the order):
+    // its own lots at the plant's WIP, still stock until a step uses it; else plainly out of the store (SAP 261)
+    const wip = way.intoWip && mr.jobDocId ? await this.org.wipOf(ctx, mr.plantId) : null;
     // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)
     const posted = await this.ledger.post(ctx, {
       postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,
-      lines: [{ movementType: 'issue', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom }],
-    }, { actor, forMrLineId: line.id });
-    const issued = -posted.movements.reduce((t, m) => t + m.quantity, 0);
+      lines: [wip
+        ? { movementType: 'issue_to_job', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom, toStorageLocationId: wip.id, toSpecialStock: 'job', toSpecialRef: mr.jobDocId as string }
+        : { movementType: 'issue', itemId: line.itemId, storageLocationId: input.storageLocationId, batch: input.batch, quantity: input.quantity, uom: input.uom }],
+    }, { actor, forMrLineId: line.id, ...(wip ? { fromDocument: true } : {}) });
+    // What left the store (a transfer's legs add up to nothing)
+    const issued = -posted.movements.filter((m) => m.quantity < 0).reduce((t, m) => t + m.quantity, 0);
     await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${issued}` }).where(eq(mrLines.id, line.id));
     // Every line decided and every approved one issued in full: the MR is fulfilled (SAP: final issue)
     const after = await this.get(ctx, mr.id);
     if (after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0))) {
       await this.docs.transition(ctx, { id: mr.id, action: 'fulfil' });
     }
-    return { materialDocument: posted, mr: await this.get(ctx, mr.id) };
+    return { materialDocument: posted, mr: await this.get(ctx, mr.id), wipLocationId: wip?.id ?? null };
   }
 
   /**

@@ -20,6 +20,13 @@ test("Job Card MR → reserved stock → Material Issue form → return screen �
   // Approved MRs reach the RFQ page once sent from Inventory › Review (nothing to buy: refused, harmless)
   await approver.post(`/inventory/material-requisition/${mrId}/send-for-rfq`).catch(() => {});
 
+  // Not submitted to production yet: the Material Issue form doesn't offer it, and says why
+  await page.goto("/admin/inventory/material-issue/new");
+  await expect(page.getByTestId("issue-not-submitted")).toContainText("1 more job has an approved MR", { timeout: 30000 });
+  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: jc.jobCardNo })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   // The MR page: approved, and its stock is reserved (40 of the 60; 20 free)
   await page.goto(`/admin/inventory/material-requisition/${mrId}`);
   await expect(page.getByRole("heading", { name: mrNumber })).toBeVisible();
@@ -103,6 +110,7 @@ test("A draft issue is cancelled with no reason, as its dialog says", async ({ p
   const mrId = idOf(mr);
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
+  await seed.jobCardStage(jc.id, "submitted");
   const me = await api.get("/auth/me").catch(() => null);
   const slip = await api.post("/inventory/material-issue", { materialRequisition: mrId, issuedTo: me?.data?._id || me?._id || seed.approver.id, items: [{ mrItemIndex: 0, issuedQty: 10, unit: "Kg" }], saveAsDraft: true });
   await page.goto(`/admin/inventory/material-issue/${idOf(slip)}`);

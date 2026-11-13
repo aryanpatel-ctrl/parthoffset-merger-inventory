@@ -66,18 +66,22 @@ export default function ProductionJobDoc() {
     else if (kind === "stop") await post("stop", { reason }, `${job.number} stopped`, "Not stopped");
   };
 
-  const primary = !mayChange ? undefined
-    : status === "open" && !blocked ? { label: "Submit to production", onClick: () => (warns ? setAsking("submit") : submit()), isLoading: busy }
-      : status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
+  // Start (ERPNext: the Work Order's Start): the store's Material Issue of the job's MR, into its work in process
+  const mayIssue = hasPermission("materialIssue_create") && !!job.mainMrId && ["not_started", "in_process"].includes(status);
+  const start = () => navigate(`/admin/inventory/material-issue/new?mrId=${job.mainMrId}`);
+  const primary = mayChange && status === "open" && !blocked ? { label: "Submit to production", onClick: () => (warns ? setAsking("submit") : submit()), isLoading: busy }
+    : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
+      : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
         : undefined;
   const transitions = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
-    { label: "Back to open…", danger: true, hidden: status !== "not_started", onClick: () => setAsking("withdraw") },
+    { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
   ] : [];
   const notice = status === "open"
     ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? `Ready to submit, with a warning: ${check.warnings.join(". ")}` : "Ready to submit to production." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
-      : status === "not_started" ? { color: "blue", text: "Submitted to production: its material goes to it next (Start, coming with F3)." } : null;
+      : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
+        : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Its steps are entered on its Operation Cards (coming with F4)." } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const facts = [
@@ -103,6 +107,14 @@ export default function ProductionJobDoc() {
             ]} />
           )}
         </Box>
+      </FieldSection>
+      <FieldSection label="In its work in process" hidden={!job.wip?.length}>
+        <Table size="sm" data-testid="job-wip">
+          <Thead><Tr>{["Material", "Batch", "Quantity"].map((h) => <Th key={h} isNumeric={h === "Quantity"}>{h}</Th>)}</Tr></Thead>
+          <Tbody>{(job.wip ?? []).map((w, i) => (
+            <Tr key={`${w.itemName}-${w.batch}-${i}`}><Td>{w.itemName}</Td><Td>{w.batch || "—"}</Td><Td isNumeric>{`${formatNumber(w.quantity)} ${w.uom}`}</Td></Tr>
+          ))}</Tbody>
+        </Table>
       </FieldSection>
       <FieldSection label={status === "open" ? "Ready to submit?" : "Check at submit"}>
         {status === "open" ? <CheckList items={check.items} testId="submit-check" /> : job.submitted && (
