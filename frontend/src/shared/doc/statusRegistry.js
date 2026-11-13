@@ -243,11 +243,14 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
-  // An Operation Card (ERPNext: Job Card), one step of a submitted job: what it does comes with F4
+  // An Operation Card (ERPNext: Job Card), one step of a submitted job: open, work in progress (its entries), completed
+  // (its final entry)
   operationCard: {
     field: "status",
     states: {
       open: { label: "Open", color: "gray" },
+      work_in_progress: { label: "Work in progress", color: "yellow" },
+      completed: { label: "Completed", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },

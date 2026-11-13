@@ -737,7 +737,7 @@ export class MrService {
   }
 
   /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */
-  async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string; referenceDocId?: string; idempotencyKey?: string; reason?: string }, actor?: Principal) {
+  async issue(ctx: Ctx, input: { mrId: string; lineId: string; storageLocationId: string; quantity: number; uom?: string; batch?: string; postingDate?: string; referenceDocId?: string; idempotencyKey?: string; reason?: string; usedAtStep?: boolean }, actor?: Principal) {
     await this.lock(ctx, input.mrId);
     const mr = await this.get(ctx, input.mrId);
     if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
@@ -755,7 +755,8 @@ export class MrService {
     const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId }) : { intoWip: false };
     // Into the job's work in process (manufacturing F3; ERPNext: Material Transfer for Manufacture, SAP 311 to the order):
     // its own lots at the plant's WIP, still stock until a step uses it; else plainly out of the store (SAP 261)
-    const wip = way.intoWip && mr.jobDocId ? await this.org.wipOf(ctx, mr.plantId) : null;
+    // Floor stock used at a job's step (manufacturing F4, D4): plainly out of the Production Floor, never into the WIP
+    const wip = way.intoWip && mr.jobDocId && !input.usedAtStep ? await this.org.wipOf(ctx, mr.plantId) : null;
     // Posted from the MR, or from the issue slip that carries it (MaterialIssueService)
     const posted = await this.ledger.post(ctx, {
       postingDate: input.postingDate, reference: { docId: input.referenceDocId ?? mr.id }, idempotencyKey: input.idempotencyKey, reason: input.reason,

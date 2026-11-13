@@ -3,7 +3,8 @@ import { CompatDocumentTrailController } from './compat-document-trail.controlle
 import { CompatGangJobsController } from './production/compat-gang-jobs.controller';
 import { CompatMaterialRulesController } from './production/compat-material-rules.controller';
 import { CompatProductionJobsController } from './production/compat-production-jobs.controller';
+import { CompatOperationCardsController } from './production/compat-operation-cards.controller';
 import { CompatJobCardController, CompatJobSheetController } from './production/compat-production.controller';
 
 /** Phase S3, production: Job Sheet and Job Card (listed in compat-orders.module.ts) */
-export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatProductionJobsController, CompatMaterialRulesController];
+export const COMPAT_PRODUCTION_CONTROLLERS: Type[] = [CompatDocumentTrailController, CompatGangJobsController, CompatJobSheetController, CompatJobCardController, CompatProductionJobsController, CompatOperationCardsController, CompatMaterialRulesController];

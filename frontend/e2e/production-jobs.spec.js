@@ -89,3 +89,49 @@ test("Start sends the job's material from the store into its work in process: th
   await expect(page.getByTestId("job-wip")).toContainText("400");
   await expect(page.getByRole("button", { name: "Send more material" })).toBeVisible();
 });
+
+test("an Operation Card takes an entry from its page: the step's good, its status and the job's progress follow", async ({ page, seed }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const dialog = page.getByRole("alertdialog");
+  if (await dialog.isVisible().catch(() => false)) {
+    await dialog.getByRole("textbox").fill("the client takes what comes");
+    await dialog.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const row = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await row.getByRole("spinbutton").fill("400");
+  await row.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+
+  // The job's first Operation Card, from its Operation Cards tab
+  await page.goto(`/admin/manufacturing/jobs/${job.id}?tab=operations`);
+  await page.getByTestId("opc-1").click();
+  await expect(page).toHaveURL(/\/admin\/manufacturing\/operation-cards\/[0-9a-f]{24}/);
+  await expect(page.getByTestId("opc-status")).toHaveText("Open", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-headline")).toContainText("It may take 400");
+
+  // New entry: more than it may take is held; 380 good is saved
+  await page.getByRole("button", { name: "New entry" }).click();
+  const entry = page.getByTestId("entry-dialog");
+  await entry.getByLabel("Good").fill("401");
+  await expect(entry.getByTestId("entry-words")).toContainText("more than the 400 it may take");
+  await expect(entry.getByRole("button", { name: "Save entry" })).toBeDisabled();
+  await entry.getByLabel("Good").fill("380");
+  await expect(entry.getByTestId("entry-words")).toContainText("Takes 380 of 400; 20 left");
+  await entry.getByRole("button", { name: "Save entry" }).click();
+  await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-headline")).toContainText("It may take 20");
+  await page.getByRole("tab", { name: /Entries/ }).click();
+  await expect(page.getByTestId("entry-1")).toContainText("380");
+
+  // The job's page: its Operation Cards running
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(page.getByTestId("steps-progress-words")).toContainText("1 running");
+});

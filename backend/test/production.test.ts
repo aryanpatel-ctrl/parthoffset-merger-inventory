@@ -36,6 +36,8 @@ import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { jobComplete } from './fixtures/jobs';
 import { ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/modules/manufacturing/production-job.service';
+import { OperationCardService, WASTE_OVER_ALLOWANCE } from '../src/modules/manufacturing/operation-card.service';
+import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
@@ -2158,5 +2160,108 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     await issueOf(main.id, t.paper, 10);
     await inT((ctx) => jobs().stop(ctx, card.id, { reason: 'client payment pending' }));
     expect((await inT((ctx) => jobs().reopen(ctx, card.id))).status).toBe('in_process');
+  });
+
+  // ── F4: Operation Cards, each step's entries (ERPNext: Job Card time logs) ──
+  const opcs = () => app.get(OperationCardService);
+  const reason = (code: string, label: string) => inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'waste', code, label } as never));
+  /** A job submitted and in process: its paper issued; its Operation Cards in their order */
+  const runningJob = async (paper = 100) => {
+    const j = await openJob();
+    await inT((ctx) => jobs().submit(ctx, j.card.id));
+    await issueOf(j.mr.id, t.paper, paper);
+    const ops = (await inT((ctx) => jobs().job(ctx, j.card.id))).operations;
+    return { ...j, ops };
+  };
+  const enter = (opcId: string, input: Record<string, unknown>) => inT((ctx) => opcs().addEntry(ctx, opcId, input as never));
+
+  test('F4: a step is entered only once its material went to the job; its first step takes the paper issued, each next what the step before it gave; never more', async () => {
+    const j = await openJob();
+    await inT((ctx) => jobs().submit(ctx, j.card.id));
+    const [cut] = (await inT((ctx) => jobs().job(ctx, j.card.id))).operations;
+    expect(await refusal(enter(cut.id, { good: 10 }))).toBe(`${j.card.number} is not started: send its material first (Start, on its Production Job page)`);
+    await issueOf(j.mr.id, t.paper, 100);
+    const [sheeting, printing, packing] = (await inT((ctx) => jobs().job(ctx, j.card.id))).operations;
+    expect([sheeting.label, printing.label, packing.label]).toEqual(['Sheeting', 'Printing', 'Packing']);
+    expect((await inT((ctx) => opcs().get(ctx, sheeting.id))).totals.available).toBe(100);
+    expect(await refusal(enter(sheeting.id, { good: 101 }))).toBe(`${sheeting.number} can take at most 100 Sheets now: the paper issued to the job, less what it took (101 entered)`);
+    const after = await enter(sheeting.id, { good: 100 });
+    expect([after.status, after.totals.taken, after.totals.given, after.totals.available]).toEqual(['work_in_progress', 100, 200, 0]);
+    // Printing takes what sheeting gave: 100 paper sheets cut in two
+    const p = await inT((ctx) => opcs().get(ctx, printing.id));
+    expect([p.totals.available, p.source.label]).toEqual([200, 'Sheeting']);
+    expect(await refusal(enter(printing.id, { good: 150, waste: [] }))).toBeNull();
+    // Packing counts pieces: the 150 printed sheets give 600 at 4 UPS (the plan's own ratio, as no die-cut is asked)
+    expect(await refusal(enter(packing.id, { good: 601 }))).toMatch(/can take at most 600 Pcs now: what the step before it gave/);
+  });
+
+  test('F4: waste by reason; above the allowance it asks a reason (or the plant blocks it); a final entry closes the step and says what it did not account for', async () => {
+    const tear = await reason('TEAR', 'Paper tear');
+    const setup = await reason('SETUP', 'Make-ready sheets');
+    const { ops: [sheeting, printing] } = await runningJob(100);
+    // The cutter has no waste allowance here: any waste is above it
+    expect(await refusal(enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 4 }] }))).toMatch(/^The waste is 4 Sheets above the allowance of 0: why: choose its waste reason$/);
+    await inT((ctx) => app.get(SettingsService).set(ctx, WASTE_OVER_ALLOWANCE, 'block'));
+    expect(await refusal(enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 4 }], overWasteReasonId: tear.id }))).toMatch(/waste would be 4 Sheets above its allowance of 0: the plant does not allow it/);
+    await inT((ctx) => app.get(SettingsService).set(ctx, WASTE_OVER_ALLOWANCE, 'warn'));
+    const one = await enter(sheeting.id, { good: 90, waste: [{ phase: 'running', reasonId: tear.id, quantity: 4 }], overWasteReasonId: tear.id });
+    expect([one.totals.waste, one.totals.available, one.rows[0].waste_lines]).toEqual([4, 6, [{ phase: 'running', reason: 'Paper tear', quantity: 4 }]]);
+    // Final: the 6 left are not accounted for, with a reason; the step takes no more
+    expect(await refusal(enter(sheeting.id, { good: 0, final: true, overWasteReasonId: tear.id }))).toMatch(/6 Sheets not accounted for on the final entry: choose its waste reason/);
+    const closed = await enter(sheeting.id, { good: 0, final: true, notAccountedReasonId: setup.id, overWasteReasonId: tear.id });
+    expect([closed.status, closed.totals.notAccounted, closed.totals.available]).toEqual(['completed', 6, 0]);
+    expect(await refusal(enter(sheeting.id, { good: 1 }))).toMatch(/is completed: it has its final entry/);
+    // Printing has the 180 sheets the 90 gave
+    expect((await inT((ctx) => opcs().get(ctx, printing.id))).totals.available).toBe(180);
+  });
+
+  test('F4: the latest entry is reversed with a reason, never once the next step took what it gave; a job with entries does not go back to open', async () => {
+    const { card, ops: [sheeting, printing] } = await runningJob(100);
+    await enter(sheeting.id, { good: 50 });
+    await enter(sheeting.id, { good: 50 });
+    await enter(printing.id, { good: 150 });
+    expect(await refusal(inT((ctx) => opcs().reverseLast(ctx, sheeting.id, 'typed twice')))).toMatch(/can't be reversed: the next step has already taken 150, more than this step would give without it \(100\)/);
+    expect(await refusal(inT((ctx) => jobs().withdraw(ctx, card.id, { reason: 'wrong press chosen' })))).toMatch(/has material issued|has entries on its Operation Cards/);
+    await inT((ctx) => opcs().reverseLast(ctx, printing.id, 'wrong count typed'));
+    const back = await inT((ctx) => opcs().reverseLast(ctx, sheeting.id, 'typed twice'));
+    expect([back.status, back.totals.good, back.rows.map((r) => !!r.reversed)]).toEqual(['work_in_progress', 50, [false, true]]);
+    expect((await inT((ctx) => opcs().get(ctx, printing.id))).status).toBe('open');
+  });
+
+  test('F4: floor stock (ink) used at a step: from the Production Floor against the job\'s MR line, which counts it issued; back with the entry\'s reversal', async () => {
+    await owner.query(`update items set stock_section = 'floor' where id = $1`, [t.inks.c]);
+    const floor = await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'FLOOR', name: 'Production floor', kind: 'production' }));
+    await inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: t.inks.c, storageLocationId: floor.id, quantity: 3, rate: 600 }] }));
+    const { mr: main, ops: [sheeting, printing] } = await runningJob(100);
+    await enter(sheeting.id, { good: 100 });
+    const form = await inT((ctx) => opcs().entryForm(ctx, printing.id));
+    const cyan = form.floorStock.find((l) => l.itemId === t.inks.c) as { mrLineId: string; stillToUse: number };
+    expect(cyan.stillToUse).toBeGreaterThan(0);
+    expect(await refusal(enter(printing.id, { good: 100, materials: [{ mrLineId: cyan.mrLineId, quantity: cyan.stillToUse + 1 }] }))).toMatch(/the job holds .* of it .*: raise a supplementary MR for more/);
+    const used = Math.min(0.5, cyan.stillToUse);
+    const done = await enter(printing.id, { good: 100, materials: [{ mrLineId: cyan.mrLineId, quantity: used }] });
+    expect(done.rows[0].materials).toEqual([{ itemName: expect.any(String), batch: '', quantity: used, uom: 'Kg' }]);
+    const issued = async () => (await inT((ctx) => mrs().get(ctx, main.id))).lines.find((l: { itemId: string }) => l.itemId === t.inks.c)?.issuedQty;
+    expect(await issued()).toBe(used);
+    expect((await lotsOf(t.inks.c)).find((l) => l.kind === 'production')?.quantity).toBe(3 - used);
+    await inT((ctx) => opcs().reverseLast(ctx, printing.id, 'ink typed on the wrong job'));
+    expect(await issued()).toBe(0);
+    expect((await lotsOf(t.inks.c)).find((l) => l.kind === 'production')?.quantity).toBe(3);
+  });
+
+  test('F4: over the screens\' API: the list with its counts, a card\'s page and its entry form, an entry and its reversal; the rights', async () => {
+    const { ops: [sheeting] } = await runningJob(100);
+    const P = '/compat/admin/operation-cards';
+    const list = await http().get(`${P}?status=open`).set(as('planner'));
+    expect(list.status).toBe(200);
+    expect(list.body.data.data.map((r: { number: string }) => r.number)).toContain(sheeting.number);
+    expect((await http().get(`${P}/counts`).set(as('planner'))).body.data).toMatchObject({ open: 3, work_in_progress: 0, completed: 0, all: 3 });
+    const id = legacyId(sheeting.id);
+    expect((await http().get(`${P}/${id}`).set(as('planner'))).body.data.totals.available).toBe(100);
+    expect((await http().get(`${P}/${id}/entry-form`).set(as('planner'))).body.data).toMatchObject({ today: expect.any(String), machines: [expect.objectContaining({ name: 'Cutter' })] });
+    const saved = await http().post(`${P}/${id}/entries`).set(as('planner')).send({ good: 100 });
+    expect([saved.status, saved.body.message, saved.body.data.status]).toEqual([200, `${sheeting.number}: entry saved`, 'work_in_progress']);
+    expect((await http().post(`${P}/${id}/reverse`).set(as('store')).send({ reason: 'wrong count typed' })).status).toBe(403);
+    expect((await http().post(`${P}/${id}/reverse`).set(as('planner')).send({ reason: 'wrong count typed' })).body.data.status).toBe('open');
   });
 });

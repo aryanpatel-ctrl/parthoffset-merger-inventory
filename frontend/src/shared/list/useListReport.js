@@ -72,6 +72,8 @@ export function useListReport({ name, path, countsPath, tabs, filters = [], tabO
     page, setPage: (n) => change({ page: n > 1 ? n : "" }),
     filterValues, setFilter: (key, value, also = {}) => change({ [key]: value, ...also }),
     list: rows.data?.data ?? [],
+    // The rest of the list's answer (a list may send more than its rows: the Operation Cards' workstations)
+    response: rows.data ?? null,
     paging: rows.data?.pagination ?? null,
     counts: counts.data,
     isLoading: rows.isLoading,

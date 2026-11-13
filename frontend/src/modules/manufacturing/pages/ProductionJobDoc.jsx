@@ -89,7 +89,7 @@ export default function ProductionJobDoc() {
     ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready to submit, with a warning: see its check below." : "Ready to submit to production." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
-        : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Its steps are entered on its Operation Cards (coming with F4)." } : null;
+        : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Each step is entered on its Operation Card (the Operation Cards tab)." } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
@@ -171,7 +171,7 @@ export default function ProductionJobDoc() {
   const operations = (
     <Box px={{ base: 3, md: 5 }} py={4} data-testid="operation-cards">
       {job.operations.length === 0 ? <Text fontSize="sm" color="fg.subtle">Its Operation Cards are made when it is submitted to production, one for each step of its routing.</Text> : (
-        <ErpGrid rows={job.operations} rowTestId={(o) => `opc-${o.seq}`} columns={[
+        <ErpGrid rows={job.operations} rowTestId={(o) => `opc-${o.seq}`} onRowClick={(o) => navigate(`/admin/manufacturing/operation-cards/${o._id ?? o.id}`)} columns={[
           { key: "number", label: "Operation Card", render: (o) => <Text as="span" fontWeight="medium">{o.number}</Text> },
           { key: "label", label: "Operation", render: (o) => [o.label, o.side, o.sobNumber].filter(Boolean).join(" · ") },
           { key: "machine", label: "Workstation", render: (o) => o.machineName || (o.outside ? "Outside" : "—") },
