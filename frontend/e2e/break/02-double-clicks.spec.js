@@ -252,6 +252,7 @@ test("Material Issue: burst on Confirm Issue → one issue, stock out once", asy
   const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Burst issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the burst" });
+  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   await page.goto("/admin/inventory/material-issue/new");
   await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
   await page.getByRole("menuitem", { name: jc.jobCardNo }).click();

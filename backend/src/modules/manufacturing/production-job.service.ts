@@ -6,7 +6,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
-import { changeLog, documents, jobCards, jobCardSubmissions, machines, operationCards, users } from '../../db/schema';
+import { changeLog, documents, items, jobCards, jobCardSubmissions, machines, operationCards, stockBalances, storageLocations, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PlannedOperation } from '../production/domain/operations-plan';
@@ -155,7 +155,7 @@ export class ProductionJobService {
    */
   async withdraw(ctx: Ctx, id: string, input: { reason?: string | null }) {
     const card = await this.cards.locked(ctx, id);
-    if (card.status !== 'not_started') throw new DomainError(`${card.number} is ${words(card.status)}: a job goes back to open only before anything is sent to it`, 409);
+    if (!['not_started', 'in_process'].includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: a job goes back to open only before anything is sent to it`, 409);
     const reason = input.reason?.trim() ?? '';
     await this.cards.assertNothingIssued(ctx, card);
     await this.docs.transition(ctx, { id, action: 'withdraw', reason });
@@ -176,10 +176,11 @@ export class ProductionJobService {
     return this.job(ctx, id);
   }
 
-  /** Opened again (ERPNext: Re-open): back where it was before it stopped */
+  /** Opened again (ERPNext: Re-open): back where it was before it stopped, in process when material went to it */
   async reopen(ctx: Ctx, id: string) {
     await this.cards.locked(ctx, id);
     await this.docs.transition(ctx, { id, action: 'reopen' });
+    if (await this.cards.anythingIssued(ctx, id)) await this.docs.transition(ctx, { id, action: 'start' });
     return this.job(ctx, id);
   }
 
@@ -212,6 +213,15 @@ export class ProductionJobService {
     return r ?? null;
   }
 
+  /** What is in the job's work in process now (manufacturing F3: issued into it, not used yet), per item and batch */
+  async wipOf(ctx: Ctx, cardId: string) {
+    const rows = await ctx.tx.select({ itemId: stockBalances.itemId, itemName: items.name, uom: items.stockUom, batch: stockBalances.batch, quantity: stockBalances.quantity, value: stockBalances.value })
+      .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId)).innerJoin(items, eq(items.id, stockBalances.itemId))
+      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, cardId), sql`${stockBalances.quantity} > 0`))
+      .orderBy(asc(items.name), asc(stockBalances.batch));
+    return rows.map((r) => ({ ...r, quantity: Number(r.quantity), value: Number(r.value) }));
+  }
+
   /** One job as the Production Jobs page shows it: its figures, its check (frozen once submitted, and now), its Operation Cards, its material */
   async job(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
@@ -227,6 +237,9 @@ export class ProductionJobService {
       submitted: submission ? { at: submission.submittedAt, by: submitter?.name ?? null, checks: submission.checks, warningReason: submission.warningReason } : null,
       stopped: card.status === 'stopped' ? await this.stoppedWhy(ctx, id) : null,
       operations,
+      wip: await this.wipOf(ctx, id),
+      // The MR its Start (Material Issue into its work in process) is made from: the job's main MR, approved
+      mainMrId: (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status === 'approved')?.id ?? null,
       steps: { total: operations.length, byStatus: operations.reduce<Record<string, number>>((t, o) => ({ ...t, [o.status]: (t[o.status] ?? 0) + 1 }), {}) },
     };
   }

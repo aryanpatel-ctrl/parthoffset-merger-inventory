@@ -289,6 +289,8 @@ export class CompatMaterialIssueController {
         mrItemId: L(p.mrLineId), mrItemIndex: theMr.lines.findIndex((l) => l.id === p.mrLineId), item: L(p.itemId), unit: p.uom,
         issueLocation: p.issueLocationId ? { _id: L(p.issueLocationId), name: p.issueLocationName } : null,
         places: p.places.map((x) => ({ _id: L(x.storageLocationId), name: x.locationName, quantity: x.quantity, isIssueLocation: x.storageLocationId === p.issueLocationId })),
+        // Floor stock (inks, glue): used at the job's Operation Card, not issued (manufacturing D4)
+        atStep: !!p.atStep,
       })));
     }));
   }

@@ -699,13 +699,22 @@ export class JobCardService {
   }
 
   /**
-   * Material goes to an open job or one submitted to production, never a stopped one (ERPNext: no stock entry against a
-   * stopped Work Order); F3 makes it the job's WIP and only after its submit. The card is locked, so an issue and a
-   * cancel are taken one at a time (inventory's hook)
+   * Material goes to a job submitted to production, into its work in process (manufacturing F3; ERPNext: Material
+   * Transfer for Manufacture, only on a submitted Work Order, never a stopped one). The first that goes starts it: in
+   * process. The card is locked, so an issue and a cancel or back to open are taken one at a time (inventory's hook)
    */
   async mrIssuing(ctx: Ctx, e: { mrNumber: string; jobDocId: string }) {
     const held = await this.locked(ctx, e.jobDocId);
-    if (!['open', 'not_started', 'in_process'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}${held.status === 'stopped' ? ': open it again first' : ''}`, 409);
+    if (held.status === 'open') throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is open, submit it to production first (Manufacturing, Production Jobs)`, 409);
+    if (held.status === 'stopped') throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is stopped: open it again first`, 409);
+    if (!['not_started', 'in_process'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}`, 409);
+    if (held.status === 'not_started') await this.docs.transition(ctx, { id: held.id, action: 'start' });
+    return { intoWip: true };
+  }
+
+  /** Anything of any MR of the job (a supplementary one's own items too) is out with it */
+  async anythingIssued(ctx: Ctx, cardId: string) {
+    return (await this.mrs.ofJob(ctx, cardId)).filter((m) => m.status !== 'cancelled').some((m) => m.lines.some((l) => l.issuedQty > 0));
   }
 
   /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */

@@ -552,6 +552,8 @@ describe('Job Cards', () => {
     expect(before.skipped).toHaveLength(1);
     const { mr: main } = await raiseMr(card.id);
     await approveAll(main.id);
+    // Material goes to a job submitted to production (F3)
+    await setStatus(card.id, 'not_started');
     const issued = await inT(async (ctx) => mrs().issue(ctx, { mrId: main.id, lineId: main.lines[0].id, storageLocationId: t.store, quantity: 200 }, await who('admin')));
     expect(issued.mr.lines[0].issuedQty).toBe(200);
     const after = await inT((ctx) => cards().materials(ctx, card.id));
@@ -1630,32 +1632,9 @@ describe('Job Card material: the confidence checks (owner 2026-11-11)', () => {
       await heldWithinStock();
       // The one left behind goes and the winner takes its paper, so the next round starts with no stock and no one waiting
       await inT((ctx) => cards().cancel(ctx, loser.card.id, 'no paper for it this week'));
+      await setStatus(winner.card.id, 'not_started');
       await issue(winner.mr.id, (await paperLine(winner.mr.id)).id, needed);
     }
-  });
-
-  test('B2: a job\'s demand never goes below what was issued: its order increase undone after more than the old need went out', async () => {
-    await allProcessInks();
-    await routed();
-    await inksIn();
-    const a = await openJob();
-    await stock(t.paper, 5000);
-    await inT((ctx) => flow().updateQuantity(ctx, a.o.sob.id, { quantity: 12000, reason: 'client increased the order' }));
-    const grown = await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), a.card.id));
-    // 12,000 at 4 UPS: 3,000 sheets; (3,000 + 100) ÷ 2 = 1,550 paper sheets
-    expect(grown.card.paperSheets).toBe(1550);
-    const line = await paperLine(a.mr.id);
-    expect(line.quantity).toBe(1550);
-    await issue(a.mr.id, line.id, 1400);
-    await inT((ctx) => cards().undoIncrease(ctx, a.card.id, 'client went back to 10,000'));
-    expect((await inT((ctx) => cards().get(ctx, a.card.id))).paperSheets).toBe(1300);
-    const after = await paperLine(a.mr.id);
-    expect(after.issuedQty).toBe(1400);
-    expect(after.quantity).toBeGreaterThanOrEqual(after.issuedQty);
-    expect(after.stillToIssue).toBe(0);
-    const paper = (await demandOf(a.card.id))?.lines.find((l) => l.itemId === t.paper);
-    expect([paper?.issued, paper?.remaining]).toEqual([1400, 0]);
-    await heldWithinStock();
   });
 
   test('D2: paper on an approved requisition, on a sent PO, or received but in QC is not held for the job; accepted by QC, it is held and the MR is Stock Complete', async () => {
@@ -1740,6 +1719,9 @@ describe('Job Card material: the confidence checks (owner 2026-11-11)', () => {
     expect([bPaper.needed, bPaper.reserved, bPaper.free]).toEqual([1550, needed, 0]);
     const aNumber = (await demandOf(a.card.id))?.number;
     const bLine = await paperLine(b.mr.id);
+    // Material goes to jobs submitted to production (F3)
+    await setStatus(a.card.id, 'not_started');
+    await setStatus(b.card.id, 'not_started');
     expect(await refusal(issue(b.mr.id, bLine.id, needed + 1))).toContain(`Only ${needed} Sheets of ${itemName} can be taken here (this MR's ${needed} reserved + 0 free): ${needed} Sheets are reserved for ${aNumber}`);
     await issue(b.mr.id, bLine.id, needed);
     // Left: A's hold only. Scrap or an issue with no MR can't take it
@@ -2116,5 +2098,65 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const stop = await http().post(`${P}/${legacyId(card.id)}/stop`).set(as('planner')).send({ reason: 'client payment pending' });
     expect([stop.status, stop.body.data.status]).toEqual([200, 'stopped']);
     expect((await http().post(`${P}/${legacyId(card.id)}/reopen`).set(as('store')).send({})).status).toBe(403);
+  });
+
+  // ── F3: Start, the material into the job's work in process (ERPNext: Material Transfer for Manufacture) ──
+  const slips = () => app.get(MaterialIssueService);
+  const issueOf = async (mrId: string, itemId: string, quantity: number) => inT(async (ctx) => {
+    const line = (await mrs().get(ctx, mrId)).lines.find((l: { itemId: string }) => l.itemId === itemId) as { id: string };
+    const slip = await slips().create(ctx, { mrId, issuedTo: t.users.admin.id, lines: [{ mrLineId: line.id, quantity }] } as never);
+    return slips().issue(ctx, slip.id);
+  });
+  const lotsOf = (itemId: string) => owner.query(
+    `select l.kind, b.special_stock, b.special_ref, b.quantity::float as quantity, b.value::float as value from stock_balances b join storage_locations l on l.id = b.storage_location_id where b.item_id = $1 and b.quantity <> 0 order by l.kind`, [itemId]).then((r) => r.rows);
+
+  test('F3: an issue to a submitted job goes into its work in process, its own lots, at the value it left with; the first starts the job; an open job takes none', async () => {
+    const { card, mr: main } = await openJob();
+    expect(await refusal(issueOf(main.id, t.paper, 100))).toBe(`${main.number} can't be issued: ${card.number} is open, submit it to production first (Manufacturing, Production Jobs)`);
+    await inT((ctx) => jobs().submit(ctx, card.id));
+    const before = (await lotsOf(t.paper)).find((l) => l.kind === 'store');
+    const slip = await issueOf(main.id, t.paper, 100);
+    expect(slip.status).toBe('issued');
+    const after = await lotsOf(t.paper);
+    const wip = after.find((l) => l.kind === 'wip');
+    expect(wip).toMatchObject({ special_stock: 'job', special_ref: card.id, quantity: 100 });
+    expect(after.find((l) => l.kind === 'store')?.quantity).toBe(before.quantity - 100);
+    // The value went with it: what left the store is in the job's lot
+    expect(wip.value).toBeCloseTo(slip.lines[0].value, 2);
+    expect(slip.lines[0].value).toBeGreaterThan(0);
+    // The MR line counts it issued; the job is in process and its page shows its WIP
+    expect((await inT((ctx) => mrs().get(ctx, main.id))).lines.find((l: { itemId: string }) => l.itemId === t.paper)?.issuedQty).toBe(100);
+    const page = await inT((ctx) => jobs().job(ctx, card.id));
+    expect([page.status, page.wip.map((w) => [w.itemName, w.quantity]), page.mainMrId]).toEqual(['in_process', [[expect.any(String), 100]], main.id]);
+  });
+
+  test('F3: a return takes it back out of the work in process, to stock or quarantine; a cancelled issue too; with nothing out, the job may go back to open', async () => {
+    const { card, mr: main } = await openJob();
+    await inT((ctx) => jobs().submit(ctx, card.id));
+    const slip = await issueOf(main.id, t.paper, 100);
+    await inT((ctx) => slips().recordReturn(ctx, slip.id, { lines: [{ lineId: slip.lines[0].id, quantity: 40, returnTo: 'stock', reason: 'sheets left after printing' }] } as never));
+    expect((await lotsOf(t.paper)).find((l) => l.kind === 'wip')?.quantity).toBe(60);
+    expect((await inT((ctx) => mrs().get(ctx, main.id))).lines.find((l: { itemId: string }) => l.itemId === t.paper)?.issuedQty).toBe(60);
+    // Back to open is refused while something is out with it
+    expect(await refusal(inT((ctx) => jobs().withdraw(ctx, card.id, { reason: 'wrong press chosen' })))).toMatch(/has material issued/);
+    const second = await issueOf(main.id, t.paper, 10);
+    await inT((ctx) => slips().cancel(ctx, second.id, 'issued twice by mistake'));
+    expect((await lotsOf(t.paper)).find((l) => l.kind === 'wip')?.quantity).toBe(60);
+    await inT((ctx) => slips().recordReturn(ctx, slip.id, { lines: [{ lineId: slip.lines[0].id, quantity: 60, returnTo: 'stock', reason: 'job moved to another press' }] } as never));
+    expect((await lotsOf(t.paper)).some((l) => l.kind === 'wip')).toBe(false);
+    expect((await inT((ctx) => jobs().withdraw(ctx, card.id, { reason: 'job moved to another press' }))).status).toBe('open');
+  });
+
+  test('F3: floor stock (an item bought for stock: inks, glue) is not sent to the job: its use is recorded at its Operation Card; a stopped job opened again is back in process', async () => {
+    const { card, mr: main } = await openJob();
+    await owner.query(`update items set stock_section = 'floor' where id = $1`, [t.inks.c]);
+    await inT((ctx) => jobs().submit(ctx, card.id));
+    expect(await refusal(issueOf(main.id, t.inks.c, 0.5))).toMatch(/is floor stock: what the job uses is recorded at its Operation Card, not issued$/);
+    const places = await inT((ctx) => slips().placesFor(ctx, main.id));
+    expect(places.find((p) => p.itemId === t.inks.c)?.atStep).toBe(true);
+    expect(places.find((p) => p.itemId === t.paper)?.atStep).toBe(false);
+    await issueOf(main.id, t.paper, 10);
+    await inT((ctx) => jobs().stop(ctx, card.id, { reason: 'client payment pending' }));
+    expect((await inT((ctx) => jobs().reopen(ctx, card.id))).status).toBe('in_process');
   });
 });

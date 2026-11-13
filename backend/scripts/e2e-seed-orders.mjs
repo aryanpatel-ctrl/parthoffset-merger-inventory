@@ -154,12 +154,13 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: m.paper.id, storageLocationId, quantity: quantity * 2, rate: 1 }] });
       return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id) };
     }),
-    // A job taken to the stage a spec works from, through its real status moves (complete: what dispatch counts until
-    // manufacturing is rebuilt, backend/docs/manufacturing-erp-flow.md)
+    // A job taken to the stage a spec works from, through its real status moves (submitted: material goes to it, F3;
+    // complete: what dispatch counts until F5/F7, backend/docs/manufacturing-erp-flow.md)
     'POST /job-card-stage': async ({ id, stage }) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');
       const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
-      const route = { complete: ['complete'] }[stage];
+      // submitted: as Submit to Production leaves it (its check and Operation Cards are F2's own tests)
+      const route = { submitted: ['submit'], complete: ['complete'] }[stage];
       if (!route) throw new Error(`No stage ${stage}`);
       for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
       return { ok: true };

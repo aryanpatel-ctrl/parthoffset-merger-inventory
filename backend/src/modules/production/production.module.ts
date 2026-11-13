@@ -110,7 +110,8 @@ export class ProductionModule implements OnModuleInit {
     });
     // Job Cards (backend/docs/manufacturing-erp-flow.md F2; ERPNext's Work Order): open → submitted to production (not
     // started; its check passed, its Operation Cards made) → back to open with a reason while nothing is sent to it;
-    // stopped with a reason and opened again. In process comes with F3, completed and closed with F5 and F8; complete is
+    // stopped with a reason and opened again; in process once material went to it (F3). Completed and closed come with
+    // F5 and F8; complete is
     // the moved data's finished jobs until then. Cancelled (with a reason) from open → revoked back to open; cancel only
     // while no MR made from it is open
     this.types.register({
@@ -123,7 +124,9 @@ export class ProductionModule implements OnModuleInit {
         closed: ['complete', 'cancelled'],
         actions: {
           submit: { from: ['open'], to: 'not_started', label: 'submit to production' },
-          withdraw: { from: ['not_started'], to: 'open', label: 'take back to open', requiresReason: true },
+          // The first material sent to it (Material Issue into its work in process)
+          start: { from: ['not_started'], to: 'in_process', label: 'start' },
+          withdraw: { from: ['not_started', 'in_process'], to: 'open', label: 'take back to open', requiresReason: true },
           stop: { from: ['not_started', 'in_process'], to: 'stopped', label: 'stop', requiresReason: true },
           reopen: { from: ['stopped'], to: 'not_started', label: 're-open' },
           complete: { from: ['open'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },

@@ -158,6 +158,15 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** a test job submits, its Operation Cards exist, and the page shows Not Started.
 
 ### F3. Start: Material Issue to the job's WIP (ERPNext: Start / Pick List / Material Transfer for Manufacture)
+**Status: built 2026-11-13, not committed.** Migration `0127_issue_into_wip` adds `material_issue_lots.wip_location_id`.
+- **The issue:** an issue on a job's MR posts `issue_to_job` (store → the plant's WIP, special stock job). It is refused while the job is open or stopped, and the first issue moves the job to In process. Its value is the value that left the store.
+- **Returns and cancels:** a return posts `return_from_job` out of WIP, to stock or quarantine. A cancel reverses the issue.
+- **Back to open:** allowed from In process once nothing is left out with the job.
+- **Re-open** puts a job back to In process when material went to it.
+- **Floor stock (D4):** ink and glue, the items bought for stock, are refused on a job's issue. The form marks them "Used at its Operation Card", which comes with F4.
+- **Job page:** Start (later "Send more material") opens the Material Issue form with the job's main MR, and the page shows what is in its WIP.
+- **Not built:** the WIP list under Inventory. What a job holds shows on its own page; the WIP list waits for F10's reports.
+
 - **Material Issue changes.** It posts `issue_to_job`: Store → the plant's WIP, as special stock `job` with the Job Card as ref. One material document per issue.
   - The issue is partial, up to what each line still needs to issue.
   - The lot plan, earliest expiry then oldest, is the pick list.

@@ -16,6 +16,8 @@ import { unusableWhy } from './domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { MrService } from './mr.service';
+import { PlanningPolicyService } from './planning-policy.service';
+import { isJobDemand, MrType } from './domain/mr-rules';
 import { USABLE_KINDS } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 import { StoragePolicyService } from './storage-policy.service';
@@ -54,7 +56,18 @@ export class MaterialIssueService {
     private readonly batches: BatchService,
     private readonly audit: AuditService,
     private readonly storage: StoragePolicyService,
+    private readonly policies: PlanningPolicyService,
   ) {}
+
+  /**
+   * The lines of a job's MR not sent to its work in process but used at its Operation Card (manufacturing F3/F4, D4):
+   * floor stock (inks, glue; the items bought for stock), as ERPNext's material consumption and SAP's production
+   * supply area. Their MR line still holds them
+   */
+  async usedAtStep(ctx: Ctx, mr: { mrType: string; jobDocId: string | null; plantId: string; lines: { itemId: string }[] }): Promise<Set<string>> {
+    if (!isJobDemand(mr.mrType as MrType, mr.jobDocId)) return new Set();
+    return this.policies.boughtForStock(ctx, [...new Set(mr.lines.map((l) => l.itemId))], [mr.plantId]);
+  }
 
   private async today(ctx: Ctx, companyId: string) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
@@ -82,9 +95,11 @@ export class MaterialIssueService {
     if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Add at least one item to issue', 422);
     const seen = new Set<string>();
     const lines = [];
+    const atStep = await this.usedAtStep(ctx, mr);
     for (const [i, l] of input.lines.entries()) {
       const line = mr.lines.find((x) => x.id === l?.mrLineId);
       if (!line) throw new DomainError(`Line ${i + 1} is not a line of ${mr.number}`, 422);
+      if (atStep.has(line.itemId)) throw new DomainError(`"${line.itemName}" is floor stock: what the job uses is recorded at its Operation Card, not issued`, 422);
       if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is on the slip twice: change the quantity there instead`, 422);
       seen.add(line.id);
       if (line.decision !== 'approved') throw new DomainError(`"${line.itemName}" is ${line.decision} on ${mr.number}: only approved lines are issued`, 409);
@@ -191,6 +206,7 @@ export class MaterialIssueService {
     const mr = await this.mrs.get(ctx, mrId);
     const today = await this.today(ctx, mr.companyId);
     const out = [];
+    const atStep = await this.usedAtStep(ctx, mr);
     for (const line of mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0)) {
       const [item] = await ctx.tx.select({ itemType: items.itemType }).from(items).where(eq(items.id, line.itemId)).limit(1);
       const lots = await this.lotsFor(ctx, mr.companyId, mr.plantId, { itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null }, today);
@@ -202,7 +218,7 @@ export class MaterialIssueService {
         places.set(l.storageLocationId, at);
       }
       const [issueAt] = issueLocationId ? await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, issueLocationId)).limit(1) : [];
-      out.push({ mrLineId: line.id, itemId: line.itemId, uom: line.uom, issueLocationId, issueLocationName: issueAt?.name ?? null, places: [...places.values()] });
+      out.push({ mrLineId: line.id, itemId: line.itemId, uom: line.uom, issueLocationId, issueLocationName: issueAt?.name ?? null, places: [...places.values()], atStep: atStep.has(line.itemId) });
     }
     return out;
   }
@@ -219,12 +235,13 @@ export class MaterialIssueService {
       for (const [n, lot] of lots.entries()) {
         if (left <= 0) break;
         const take = lot.quantity === null ? left : Math.min(left, lot.quantity);
-        const { materialDocument } = await this.mrs.issue(ctx, {
+        const { materialDocument, wipLocationId } = await this.mrs.issue(ctx, {
           mrId: mi.mrId, lineId: line.mrLineId, storageLocationId: lot.storageLocationId, batch: lot.batch, quantity: q3(take), uom: line.stockUom, postingDate: mi.issueDate,
           referenceDocId: id, idempotencyKey: `MI:${id}:line-${line.lineNo}:lot-${n}`, reason: `${mi.number}: issued to ${mi.issuedToName ?? 'the floor'} for ${mi.mrNumber}`,
         }, actor);
-        const value = -materialDocument.movements.reduce((t, m) => t + m.value, 0);
-        await ctx.tx.insert(materialIssueLots).values({ tenantId: ctx.tenantId, lineId: line.id, storageLocationId: lot.storageLocationId, batch: lot.batch, quantity: String(q3(take)), value: String(roundTo(value, 4)), materialDocId: materialDocument.id });
+        // What left the store, at its value (a transfer into the job's work in process carries it there)
+        const value = -materialDocument.movements.filter((m) => m.quantity < 0).reduce((t, m) => t + m.value, 0);
+        await ctx.tx.insert(materialIssueLots).values({ tenantId: ctx.tenantId, lineId: line.id, storageLocationId: lot.storageLocationId, batch: lot.batch, quantity: String(q3(take)), value: String(roundTo(value, 4)), materialDocId: materialDocument.id, wipLocationId });
         left = q3(left - take);
       }
       if (left > 0) {
@@ -259,6 +276,8 @@ export class MaterialIssueService {
     const returnDate = await this.day(ctx, mi.companyId, input.returnDate, 'The return date');
     if (returnDate < mi.issueDate) throw new DomainError(`The return date ${returnDate} is before the issue (${mi.issueDate})`, 422);
     let no = mi.returns.length;
+    // The job whose work in process an issue into it went to
+    const { jobDocId } = await this.mrs.get(ctx, mi.mrId);
     for (const r of input.lines.filter((x) => Number(x?.quantity) > 0)) {
       const line = mi.lines.find((l) => l.id === r.lineId);
       if (!line) throw new DomainError('That line is not on this issue', 422);
@@ -277,7 +296,12 @@ export class MaterialIssueService {
         const room = q3(lot.quantity - lot.returned);
         if (room <= 0) continue;
         const take = Math.min(left, room);
-        legs.push({
+        // Out of the job's work in process (SAP 312; ERPNext: a return of components), its value with it; else back
+        // from the floor at the value per unit it left with (SAP 262)
+        legs.push(lot.wipLocationId ? {
+          movementType: 'return_from_job', itemId: line.itemId, storageLocationId: lot.wipLocationId, batch: lot.batch, specialStock: 'job', specialRef: jobDocId as string,
+          quantity: q3(take), uom: line.stockUom, toStorageLocationId: quarantine ?? lot.storageLocationId, toStockType: quarantine ? 'blocked' : 'unrestricted', toSpecialStock: '',
+        } : {
           movementType: 'issue_return', itemId: line.itemId, storageLocationId: quarantine ?? lot.storageLocationId, batch: lot.batch, stockType: quarantine ? 'blocked' : 'unrestricted',
           quantity: q3(take), uom: line.stockUom, rate: lot.quantity > 0 ? lot.value / lot.quantity : 0,
         });
@@ -403,7 +427,7 @@ export class MaterialIssueService {
         const returnedQty = q3(live.filter((r) => r.lineId === l.id).reduce((t, r) => t + Number(r.quantity), 0));
         // What came back into each lot (the last one first), for the next return's room
         let back = returnedQty;
-        const lotRows = mine.map((x) => ({ storageLocationId: x.lot.storageLocationId, locationName: x.locationName, batch: x.lot.batch, quantity: Number(x.lot.quantity), value: Number(x.lot.value), materialDocId: x.lot.materialDocId, returned: 0 }));
+        const lotRows = mine.map((x) => ({ storageLocationId: x.lot.storageLocationId, locationName: x.locationName, batch: x.lot.batch, quantity: Number(x.lot.quantity), value: Number(x.lot.value), materialDocId: x.lot.materialDocId, wipLocationId: x.lot.wipLocationId, returned: 0 }));
         for (const lot of [...lotRows].reverse()) { const r = Math.min(back, lot.quantity); lot.returned = q3(r); back = q3(back - r); }
         const value = mine.reduce((t, x) => t + Number(x.lot.value), 0);
         return {
