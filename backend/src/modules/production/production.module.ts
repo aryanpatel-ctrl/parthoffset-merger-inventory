@@ -108,9 +108,11 @@ export class ProductionModule implements OnModuleInit {
       }),
       approval: { submit: 'submit', approve: 'approve', reject: 'reject', defaultSteps: [] },
     });
-    // Job Cards: open → cancelled (with a reason) → revoked back to open; cancel only while no MR made from it is open.
-    // Manufacturing is being rebuilt (backend/docs/manufacturing-erp-flow.md): its statuses come with F2. Until then
-    // complete is only the moved data's finished jobs (nothing in the platform completes a card)
+    // Job Cards (backend/docs/manufacturing-erp-flow.md F2; ERPNext's Work Order): open → submitted to production (not
+    // started; its check passed, its Operation Cards made) → back to open with a reason while nothing is sent to it;
+    // stopped with a reason and opened again. In process comes with F3, completed and closed with F5 and F8; complete is
+    // the moved data's finished jobs until then. Cancelled (with a reason) from open → revoked back to open; cancel only
+    // while no MR made from it is open
     this.types.register({
       type: JC,
       label: 'Job Card',
@@ -120,6 +122,10 @@ export class ProductionModule implements OnModuleInit {
         initial: 'open',
         closed: ['complete', 'cancelled'],
         actions: {
+          submit: { from: ['open'], to: 'not_started', label: 'submit to production' },
+          withdraw: { from: ['not_started'], to: 'open', label: 'take back to open', requiresReason: true },
+          stop: { from: ['not_started', 'in_process'], to: 'stopped', label: 'stop', requiresReason: true },
+          reopen: { from: ['stopped'], to: 'not_started', label: 're-open' },
           complete: { from: ['open'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
@@ -182,6 +188,7 @@ export class ProductionModule implements OnModuleInit {
     this.ruleHooks.onChanged((ctx) => this.cards.followRules(ctx));
     this.mrHooks.onCheck(JC, (ctx, e) => this.cards.checkMr(ctx, e));
     this.mrHooks.onCancelled(JC, (ctx, e) => this.cards.mrCancelled(ctx, e));
+    this.mrHooks.onChanging(JC, (ctx, e) => this.cards.mrChanging(ctx, e));
     this.mrHooks.onIssuing(JC, (ctx, e) => this.cards.mrIssuing(ctx, e));
     this.mrHooks.onDescribe(JC, (ctx, ids) => this.cards.describeForMrs(ctx, ids));
   }

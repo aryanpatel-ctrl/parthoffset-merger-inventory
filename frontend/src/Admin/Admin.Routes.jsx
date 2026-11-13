@@ -211,6 +211,7 @@ export default function AdminRoutes() {
       {/* Module roots and moved / retired URLs */}
       <Route path="/inventory" element={<Navigate to="/admin/inventory/dashboard" replace />} />
       <Route path="/inventory/tracking" element={<RedirectToManufacturing />} />
+      <Route path="/manufacturing" element={<Navigate to="/admin/manufacturing/jobs" replace />} />
       {/* Returns / debit notes are created by the GRN quality check, not by hand */}
       <Route path="/inventory/purchase-return/create" element={<Navigate to="/admin/inventory/purchase-return" replace />} />
       <Route path="/inventory/debit-note/create" element={<Navigate to="/admin/inventory/debit-note" replace />} />

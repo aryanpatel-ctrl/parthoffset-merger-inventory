@@ -18,7 +18,7 @@ import {
   BiBrush,
   BiPackage,
 } from "react-icons/bi";
-import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
+import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
 import {
   GiCardboardBoxClosed,
   GiChemicalDrop,
@@ -36,7 +36,7 @@ import { AiOutlineFileDone } from "react-icons/ai";
 import { LuBlocks, LuUsers } from "react-icons/lu";
 import { PiUserCircleGearLight } from "react-icons/pi";
 import { RiShapesLine, RiTextBlock } from "react-icons/ri";
-import { MdDraw } from "react-icons/md";
+import { MdDraw, MdPrecisionManufacturing } from "react-icons/md";
 import Navitem from "../Navitem";
 import { inventorySections } from "../../navigation/inventoryMenu";
 import GlobalSearch from "../GlobalSearch";
@@ -516,6 +516,16 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
     // Inventory, Stores, Stock: three sections in the order of the work, each link gated by its page's permission
     // (src/Admin/navigation/inventoryMenu.js)
     ...inventorySections({ permissionSet, isSuperAdmin }),
+
+    // Manufacturing (backend/docs/manufacturing-erp-flow.md): the jobs in production, ERPNext's Work Orders
+    {
+      name: "Manufacturing",
+      icon: MdPrecisionManufacturing,
+      link: "/admin",
+      subComponents: [
+        ...(checkPerms("jobcardgenerate") ? [{ name: "Production Jobs", icon: FiActivity, link: "/manufacturing/jobs" }] : []),
+      ],
+    },
 
     {
       name: "Settings",

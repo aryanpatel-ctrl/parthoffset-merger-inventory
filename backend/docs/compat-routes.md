@@ -1012,6 +1012,20 @@ Screens that had none before; every path **mapped**. Added after the list above 
 | GET, PUT, DELETE | `/inventory/system-settings`, `/:key` | System Settings |
 | GET, POST, PUT | `/inventory/material-rules`, `/options`, `/export`, `/:id`, `/:id/approve`, `/:id/status` | Material Rules |
 
+## Manufacturing F2: Production Jobs (2026-11-13)
+
+`modules/manufacturing/pages/ProductionJobs.jsx` (the list) and `ProductionJobDoc.jsx` (a job's page); backend/docs/manufacturing-erp-flow.md F2. Read with `jobcardgenerate_read`, moved with `jobcardgenerate_update`, at the job's plant.
+
+| Method | Path | Screen |
+|---|---|---|
+| GET | `/production-jobs` | The list: `?status=` open, not_started, in_process, stopped (none: all), `?q=`, `?plantId=`, `?page=`, `?limit=`; `{ data, pagination, counts }` |
+| GET | `/production-jobs/counts` | The tabs' counts with the same search: `{ open, not_started, in_process, stopped, all }` |
+| GET | `/production-jobs/:id` | A job's page: figures, products, its check (open) or the check frozen at submit, why it is stopped, its Operation Cards |
+| POST | `/production-jobs/:id/submit` | Submit to production `{ reason }` (asked when the check warns); refused while it blocks |
+| POST | `/production-jobs/:id/withdraw` | Back to open `{ reason }`: its Operation Cards cancelled; refused once material went to it |
+| POST | `/production-jobs/:id/stop` | Stop `{ reason }` |
+| POST | `/production-jobs/:id/reopen` | Re-open a stopped job |
+
 ## Defined in the frontend but never called: not needed
 
 Paths in `frontend/src` that no screen reaches (service methods without a caller, dead constants in `api/endpoints.js`, components never rendered). Not to be mapped unless a screen starts calling them.

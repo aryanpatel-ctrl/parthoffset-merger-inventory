@@ -9,6 +9,7 @@ import { companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
+import { SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
 import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
@@ -54,6 +55,8 @@ const GENERAL = 'General';
 
 /** The settings a person changes on this screen, in the order shown. Anything else is refused here */
 export const SHOWN: Record<string, Shown> = {
+  // Acted on at Submit to Production (manufacturing F2): short material stops it, or only warns
+  [SUBMIT_NEEDS_STOCK_COMPLETE]: { group: PRODUCTION },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
   // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
   [JOB_DEMAND_REVIEW]: { group: PRODUCTION },

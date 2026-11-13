@@ -123,6 +123,15 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** a plant shows Store, Production Floor, WIP, FG and Scrap; the settings screen shows only the settings that act; the kit has ProgressBar; and `frontend/docs/ui-standard.md` exists.
 
 ### F2. Submit to Production (ERPNext: Work Order submit and status)
+**Status: built 2026-11-13, not committed.** Migration `0126_submit_to_production` adds `job_card_submissions` (the check frozen at submit, and back to open) and `operation_cards` (doc type OPC). `modules/manufacturing/production-job.service.ts`, compat `/production-jobs`, screens Manufacturing → Production Jobs (list and job page). Built differently from the plan below:
+- **Statuses:** `in_process` is defined but nothing reaches it until F3. The rename of `complete` waits for F5/F8, when completed and closed become reachable.
+- **Back to open** (withdraw, with a reason): added. ERPNext would cancel and amend instead. It is refused once material went to the job, and it cancels the job's Operation Cards.
+- **Cancel:** stays open-only; a submitted job goes back to open first.
+- **Required materials:** the existing `JobMaterials` view (live from the MR lines), not a stored table.
+- **Material Issue:** takes an open, not started or in process job, never a stopped one, until F3.
+- **Firm holds:** a submitted job's holds come first, and a wrong receipt can't take them.
+- **The setting:** `manufacturing.submit_needs_stock_complete` (D2, default on).
+
 - **Job Card statuses**, ERPNext's set:
   ```
   open → not_started → in_process → completed → closed

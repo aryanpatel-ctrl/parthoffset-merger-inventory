@@ -229,12 +229,24 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
-  // A Job Card's status (manufacturing's statuses come with its rebuild: backend/docs/manufacturing-erp-flow.md, F2)
+  // A Job Card's status (backend/docs/manufacturing-erp-flow.md; ERPNext's Work Order): open, then submitted to
+  // production: not started, in process (F3), stopped; complete is the moved data's finished jobs until F5
   job: {
     field: "status",
     states: {
       open: { label: "Open", color: "gray" },
-      complete: { label: "Complete", color: "gray" },
+      not_started: { label: "Not started", color: "blue" },
+      in_process: { label: "In process", color: "yellow" },
+      stopped: { label: "Stopped", color: "red" },
+      complete: { label: "Complete", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
+  // An Operation Card (ERPNext: Job Card), one step of a submitted job: what it does comes with F4
+  operationCard: {
+    field: "status",
+    states: {
+      open: { label: "Open", color: "gray" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },

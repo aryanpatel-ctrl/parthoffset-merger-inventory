@@ -35,6 +35,7 @@ import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { jobComplete } from './fixtures/jobs';
+import { ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/modules/manufacturing/production-job.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
@@ -1987,5 +1988,133 @@ describe('A Job Card\'s MR is made by its Create MR button and reviewed item by 
     expect(await statusOf(demandId)).toBe('cancelled');
     await inT((ctx) => cards().revoke(ctx, card.id, 'client came back'));
     expect(await statusOf(demandId)).toBe('draft');
+  });
+});
+
+describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, stop and re-open)', () => {
+  const jobs = () => app.get(ProductionJobService);
+  const statusOf = async (id: string) => (await owner.query('select status from documents where id = $1', [id])).rows[0].status as string;
+  const stock = (itemId: string, quantity: number) => inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId, storageLocationId: t.store, quantity, rate: 1 }] }));
+  const routed = async () => {
+    const actor = await who('admin');
+    await owner.query(`update machines set operation_kinds = '{printing}', max_colours = 6, speed_per_hour = 8000, make_ready_minutes = 30, make_ready_waste_sheets = 0, running_waste_pct = 0 where id = $1`, [t.machine]);
+    await inT(async (ctx) => {
+      const machines = app.get(MachinesService);
+      const bench = await machines.create(ctx, { name: 'Packing bench', machineType: 'Packing', operationKinds: ['packing'] } as never);
+      const cutter = await machines.create(ctx, { name: 'Cutter', machineType: 'Cutting', operationKinds: ['sheeting'] } as never);
+      const [{ category_id: categoryId }] = (await owner.query('select category_id from products where id = $1', [t.product])).rows;
+      await app.get(RoutingsService).create(ctx, actor, { categoryId, plantId: t.ahd, steps: [{ operation: 'sheeting', workCentreId: cutter.id }, { operation: 'printing' }, { operation: 'packing', workCentreId: bench.id, required: true }] } as never);
+    });
+  };
+  const plateDone = async (sheetId: string) => {
+    const made = await inT((ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: sheetId, kind: 'printing_plate' }));
+    await setStatus(made.steps[0].id, 'done');
+  };
+  /** An open job: routed, its MR made; its plate made and its material in stock unless asked not to */
+  const openJob = async ({ plate = true, stocked = true } = {}) => {
+    await allProcessInks();
+    const o = await order();
+    const { card, sheet } = await cardFor(o);
+    if (plate) await plateDone(sheet.id);
+    const { mr } = await raiseMr(card.id);
+    if (stocked) for (const l of mr.lines) await stock(l.itemId, l.quantity);
+    return { o, card, sheet, mr };
+  };
+  const opcRows = (cardId: string) => owner.query(`select o.seq, o.operation, d.number, d.status, o.planned_in from operation_cards o join documents d on d.id = o.id where o.card_id = $1 order by o.created_at, o.seq`, [cardId]).then((r) => r.rows);
+
+  beforeEach(async () => { await routed(); });
+
+  test('refused while its check blocks, saying each block; once the plate is made and the stock held it goes, freezing the check and making one Operation Card per step', async () => {
+    const { card, sheet } = await openJob({ plate: false, stocked: false });
+    const before = await inT((ctx) => jobs().check(ctx, card.id));
+    expect(before.items.filter((i) => i.state === 'block').map((i) => i.key)).toEqual(expect.arrayContaining(['tool:Printing Plate', 'mr', 'materials']));
+    expect(await refusal(inT((ctx) => jobs().submit(ctx, card.id)))).toMatch(new RegExp(`^${card.number} can't be submitted to production\\. .*Printing Plate: Not made yet.*stock not complete`));
+    expect(await statusOf(card.id)).toBe('open');
+    await plateDone(sheet.id);
+    for (const l of (await inT((ctx) => mrs().ofJob(ctx, card.id)))[0].lines) await stock(l.itemId, l.quantity);
+    const done = await inT((ctx) => jobs().submit(ctx, card.id), 'planner');
+    expect(done.status).toBe('not_started');
+    expect(done.operations.map((o) => [o.operation, o.status, o.machineName])).toEqual([['sheeting', 'open', 'Cutter'], ['printing', 'open', expect.any(String)], ['packing', 'open', 'Packing bench']]);
+    expect(done.operations.every((o) => /^OPC-\d{4}-\d{4}$/.test(o.number as string))).toBe(true);
+    expect(done.operations[1].plannedIn).toBeGreaterThan(0);
+    expect(done.submitted?.checks.every((c) => c.state !== 'block')).toBe(true);
+    // Its Operation Cards are documents of the job's flow
+    const flowOf = await inT((ctx) => app.get(DocumentService).flow(ctx, card.id));
+    expect(flowOf.filter((f) => f.docType === 'OPC').length).toBe(3);
+    // Submitted once: again is refused
+    expect(await refusal(inT((ctx) => jobs().submit(ctx, card.id)))).toBe(`${card.number} is not started: only an open Job Card is submitted to production`);
+  });
+
+  test('a warning needs a reason; the plant may let a short job start (D2 off): the shortage only warns', async () => {
+    const { card } = await openJob({ stocked: false });
+    await inT((ctx) => app.get(SettingsService).set(ctx, SUBMIT_NEEDS_STOCK_COMPLETE, false));
+    const check = await inT((ctx) => jobs().check(ctx, card.id));
+    expect(check.blocks).toEqual([]);
+    expect(check.warnings.join(' ')).toMatch(/stock not complete \(the plant lets a job start short\)/);
+    expect(await refusal(inT((ctx) => jobs().submit(ctx, card.id)))).toMatch(/^Why submit it as it stands\? .*\(a reason of 5 characters or more\)$/);
+    const done = await inT((ctx) => jobs().submit(ctx, card.id, { reason: 'paper comes tomorrow morning' }));
+    expect([done.status, done.submitted?.warningReason]).toEqual(['not_started', 'paper comes tomorrow morning']);
+  });
+
+  test('submitted: the card and its SOB are frozen; a supplementary MR still goes; back to open with a reason cancels its Operation Cards, and submitted again makes new ones', async () => {
+    const { o, card } = await openJob();
+    await inT((ctx) => jobs().submit(ctx, card.id));
+    expect(await refusal(inT((ctx) => cards().update(ctx, card.id, { wastage: 120 })))).toBe(`${card.number} is not started: it can't be edited (take it back to open first, on its Production Job page)`);
+    expect(await refusal(inT((ctx) => app.get(SobService).update(ctx, o.sob.id, { sizeInMm: '125x60x70', reason: 'client asked for a new size' }))))
+      .toBe(`${o.sob.number} can't be edited: Job Card ${card.number} is not started on its process (take it back to open first, on its Production Job page)`);
+    expect((await mr({ mrType: 'supplementary', purposeCategory: 'wastage', purpose: 'press waste', jobDocId: card.id, lines: [{ itemId: t.paper, quantity: 10 }] })).mrType).toBe('supplementary');
+    expect(await refusal(inT((ctx) => jobs().withdraw(ctx, card.id, { reason: '' })))).toMatch(/A reason is required to take back to open/);
+    const back = await inT((ctx) => jobs().withdraw(ctx, card.id, { reason: 'press 1 is down this week' }));
+    expect([back.status, back.operations]).toEqual(['open', []]);
+    expect((await opcRows(card.id)).map((r) => r.status)).toEqual(['cancelled', 'cancelled', 'cancelled']);
+    await inT((ctx) => jobs().submit(ctx, card.id));
+    expect((await opcRows(card.id)).map((r) => r.status)).toEqual(['cancelled', 'cancelled', 'cancelled', 'open', 'open', 'open']);
+    const [{ n }] = (await owner.query('select count(*)::int as n from job_card_submissions where card_id = $1', [card.id])).rows;
+    expect(n).toBe(2);
+  });
+
+  test('back to open is refused once material went to the job; stopped with a reason takes no issue until it is opened again', async () => {
+    const { card, mr: main } = await openJob();
+    await inT((ctx) => jobs().submit(ctx, card.id));
+    expect(await refusal(inT((ctx) => jobs().stop(ctx, card.id, { reason: '' })))).toMatch(/A reason is required to stop/);
+    const stopped = await inT((ctx) => jobs().stop(ctx, card.id, { reason: 'client payment pending' }));
+    expect([stopped.status, stopped.stopped?.reason]).toEqual(['stopped', 'client payment pending']);
+    const issue = (quantity: number) => inT(async (ctx) => {
+      const slips = app.get(MaterialIssueService);
+      const line = (await mrs().get(ctx, main.id)).lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string };
+      const slip = await slips.create(ctx, { mrId: main.id, issuedTo: t.users.admin.id, lines: [{ mrLineId: line.id, quantity }] } as never);
+      return slips.issue(ctx, slip.id);
+    });
+    expect(await refusal(issue(10))).toMatch(new RegExp(`${card.number} is stopped: open it again first`));
+    expect((await inT((ctx) => jobs().reopen(ctx, card.id))).status).toBe('not_started');
+    await issue(10);
+    expect(await refusal(inT((ctx) => jobs().withdraw(ctx, card.id, { reason: 'wrong press chosen' })))).toMatch(/has material issued \(.+\): return it first/);
+  });
+
+  test('a submitted job holds firm: a newer job needed sooner waits for stock of its own', async () => {
+    const a = await openJob();
+    await inT((ctx) => jobs().submit(ctx, a.card.id));
+    const b = await openJob({ stocked: false });
+    await owner.query('update material_requisitions set required_by = $2 where id = $1', [b.mr.id, localToday('Asia/Kolkata')]);
+    const paperOf = async (cardId: string) => (await inT((ctx) => cards().materials(ctx, cardId))).materials.find((m: { itemId: string }) => m.itemId === t.paper) as { needed: number; reserved: number };
+    expect((await paperOf(a.card.id)).reserved).toBe((await paperOf(a.card.id)).needed);
+    expect((await paperOf(b.card.id)).reserved).toBe(0);
+  });
+
+  test('over the screens\' API: the list by status with its counts, the job page, submit and stop with their words; the rights', async () => {
+    const { card } = await openJob();
+    const P = '/compat/admin/production-jobs';
+    const list = await http().get(`${P}?status=open`).set(as('planner'));
+    expect(list.status).toBe(200);
+    expect(list.body.data.data.map((r: { number: string }) => r.number)).toContain(card.number);
+    expect(list.body.data.counts).toMatchObject({ open: expect.any(Number), not_started: 0, in_process: 0, stopped: 0 });
+    const page = await http().get(`${P}/${legacyId(card.id)}`).set(as('planner'));
+    expect([page.status, page.body.data.status, page.body.data.check.blocks]).toEqual([200, 'open', []]);
+    const sent = await http().post(`${P}/${legacyId(card.id)}/submit`).set(as('planner')).send({});
+    expect([sent.status, sent.body.message]).toEqual([200, `${card.number} submitted to production: 3 Operation Cards made`]);
+    expect((await http().get(`${P}?status=not_started`).set(as('planner'))).body.data.counts.not_started).toBe(1);
+    const stop = await http().post(`${P}/${legacyId(card.id)}/stop`).set(as('planner')).send({ reason: 'client payment pending' });
+    expect([stop.status, stop.body.data.status]).toEqual([200, 'stopped']);
+    expect((await http().post(`${P}/${legacyId(card.id)}/reopen`).set(as('store')).send({})).status).toBe(403);
   });
 });

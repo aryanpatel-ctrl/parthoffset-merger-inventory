@@ -391,6 +391,9 @@ export class OrdersService {
   /** Fully dispatched (the dispatch module asks, in its own step): closed, nothing more goes against it */
   async close(ctx: Ctx, id: string, reason: string) {
     await this.lock(ctx, id);
+    // Back one stage at a time: its job comes out of production first (a job submitted to production, manufacturing F2)
+    const running = (await this.docs.openSuccessors(ctx, id)).filter((o) => ['not_started', 'in_process', 'stopped'].includes(o.status));
+    if (running.length) throw new DomainError(`Can't close this order: ${running.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} is in production. Take it back to open first`, 409);
     await this.docs.transition(ctx, { id, action: 'close', reason });
     return this.get(ctx, id);
   }
