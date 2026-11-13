@@ -114,7 +114,7 @@ const refsAsked = async (ctx: Ctx, filter: unknown, out: Body, withOrders: boole
 const SHEET_WORDS: Record<string, string[]> = { pending: ['pending'], complete: ['complete'], completed: ['complete'], cancelled: ['cancelled'], deleted: ['cancelled'] };
 const CARD_WORDS: Record<string, string[]> = {
   // The current screens' pending is every status before complete
-  pending: [...JOB_CARD_RUNNING], open: ['open'], complete: ['complete'], completed: ['complete'],
+  pending: [...JOB_CARD_RUNNING], open: ['open'], not_started: ['not_started'], in_process: ['in_process'], stopped: ['stopped'], complete: ['complete'], completed: ['complete'],
   cancelled: ['cancelled'], deleted: ['cancelled'],
 };
 

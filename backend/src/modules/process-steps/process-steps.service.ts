@@ -15,7 +15,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import {
-  documents, items, jobCards, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
+  documents, items, jobCards, jobCardSubmissions, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
 } from '../../db/schema';
 import type { DrawingType, RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
 import { TOOL_KINDS } from '../masters/domain/production-masters';
@@ -464,13 +464,15 @@ export class ProcessStepsService {
   }
 
   /**
-   * A wrong Received taken back, with a reason: not once its job is complete, nor once its tool is kept (manufacturing's
-   * rebuild, F2, adds a job submitted to production)
+   * A wrong Received taken back, with a reason: not once a job went into production with it or is complete, nor once its
+   * tool is kept. A job submitted without this tool (it warned at its submit) never relied on it
    */
   async undoDone(ctx: Ctx, id: string, reason: string) {
     const { row, doc } = await this.locked(ctx, id);
-    const [job] = await ctx.tx.select({ number: documents.number, status: documents.status }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
-      .where(and(eq(jobCards.sheetId, row.sheetId), eq(documents.status, 'complete'))).limit(1);
+    const jobs = await ctx.tx.select({ number: documents.number, status: documents.status, checks: jobCardSubmissions.checks }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
+      .leftJoin(jobCardSubmissions, and(eq(jobCardSubmissions.cardId, jobCards.id), isNull(jobCardSubmissions.withdrawnAt)))
+      .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['not_started', 'in_process', 'stopped', 'complete'])));
+    const job = jobs.find((j) => j.status === 'complete' || j.checks?.find((c) => c.key === `tool:${STEP_KINDS[row.kind as StepKind].label}`)?.state !== 'warn');
     if (job) throw new DomainError(`Can't take back ${doc.label}: Job Card ${job.number} is ${label(job.status)}`, 409);
     if (row.toolId) throw new DomainError(`Can't take back ${doc.label}: its tool is registered`, 409);
     await this.docs.transition(ctx, { id, action: row.currentRound ? 'undo_done' : 'undo_done_unsent', reason });

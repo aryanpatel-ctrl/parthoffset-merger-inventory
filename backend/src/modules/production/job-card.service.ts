@@ -42,7 +42,7 @@ import { PlannedOperation } from './domain/operations-plan';
 import { revisionOf } from '../artwork/domain/artwork-rules';
 import { OPERATION_KINDS } from '../masters/domain/operations';
 import { JobSheetService } from './job-sheet.service';
-import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, JOB_CARD_RUNNING, PROCESS_INKS } from './production-types';
+import { DISPATCH, DISPATCH_GONE, DISPATCHED_AS, JC, JOB_CARD_RUNNING, JOB_CARD_SUBMITTED, PROCESS_INKS } from './production-types';
 
 export interface JobCardInput {
   paperItemId?: string;
@@ -68,7 +68,9 @@ export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId
 const BEFORE_PRODUCTION = ['open'];
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: [...JOB_CARD_RUNNING] };
 /** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
-export const JOB_CARD_TABS = ['open', 'complete', 'cancelled'] as const;
+export const JOB_CARD_TABS = [...JOB_CARD_RUNNING, 'complete', 'cancelled'] as const;
+const SUBMITTED: readonly string[] = JOB_CARD_SUBMITTED;
+const backToOpen = (status: string) => (SUBMITTED.includes(status) ? ' (take it back to open first, on its Production Job page)' : '');
 const words = (status: string) => status.replace(/_/g, ' ');
 /** What a Job Card keeps of an SOB's process, the same whether it is made from the SOB or follows an edit of it */
 const processOfSob = (s: Awaited<ReturnType<SobService['get']>>): JobCardProcess['sobs'][number] => ({
@@ -249,6 +251,9 @@ export class JobCardService {
    */
   async followSob(ctx: Ctx, e: SobChanged) {
     const onCards = (await this.docs.flow(ctx, e.sobId)).filter((f) => f.docType === JC && f.depth === 1);
+    // Submitted to production: its Operation Cards were made from the process, which stays as it was
+    const frozen = onCards.find((f) => SUBMITTED.includes(f.status));
+    if (frozen) throw new DomainError(`${e.sobNumber} can't be edited: Job Card ${frozen.label} is ${words(frozen.status)} on its process${backToOpen(frozen.status)}`, 409);
     const cards = onCards.filter((f) => f.status === 'open');
     for (const c of cards) {
       const [row] = await ctx.tx.select({ id: jobCards.id }).from(jobCards).where(eq(jobCards.id, c.id)).limit(1);
@@ -270,7 +275,7 @@ export class JobCardService {
   /** Edited while open; its paper, wastage, cut, size and machine only while no MR of it is open (its notes always) */
   async update(ctx: Ctx, id: string, input: JobCardInput) {
     const card = await this.locked(ctx, id);
-    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: it can't be edited`, 409);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: it can't be edited${backToOpen(card.status)}`, 409);
     const pick = <K extends keyof JobCardInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
     const paperItemId = idOf(pick('paperItemId', card.paperItemId), 'paper');
     let paperName = card.paperName;
@@ -311,7 +316,7 @@ export class JobCardService {
    */
   async setPress(ctx: Ctx, id: string, machineId: string) {
     const card = await this.locked(ctx, id);
-    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: its press changes while it is open`, 409);
+    if (card.status !== 'open') throw new DomainError(`${card.number} is ${words(card.status)}: its press changes while it is open${backToOpen(card.status)}`, 409);
     const chosen = await this.machines.forDocument(ctx, card.plantId, { machineId }, card);
     const machine = await this.machines.get(ctx, chosen.machineId as string);
     if (!machine.operationKinds.includes('printing')) throw new DomainError(`${machine.name} does not print`, 422);
@@ -416,10 +421,10 @@ export class JobCardService {
     // A job's material is its Job Material Demand, made by the system (final flow): a new main MR is never raised. A job
     // that went the old way finishes on the MR it has
     if (e.stage === 'create' && e.mrType === 'job') throw new DomainError(`${card.number}'s material is its Job Material Demand, made by the system: nothing to raise. For extra material, use Ask extra material on the Job Card`, 409);
-    // The main MR and a supplementary one, while the job is open
-    const allowed = ['open'];
+    // The main MR while the job is open; a supplementary one until it is done
+    const allowed = e.mrType === 'job' ? ['open'] : ['open', ...SUBMITTED];
     if (!allowed.includes(card.status)) {
-      throw new DomainError(`${card.number} is ${words(card.status)}: an MR is raised only on an open Job Card`, 409);
+      throw new DomainError(`${card.number} is ${words(card.status)}: ${e.mrType === 'job' ? 'an MR is raised only on an open Job Card' : 'a supplementary MR is raised only while the job is open or in production'}`, 409);
     }
     if (e.plantId !== card.plantId) throw new DomainError(`${card.number} is made at another plant: its MR is for that plant`, 422);
     const others = (await this.mrs.ofJob(ctx, card.id)).filter((m) => m.id !== e.mrId && m.status !== 'cancelled');
@@ -686,17 +691,26 @@ export class JobCardService {
     return new Map(res.rows.map((r) => [r.id, { sobNumbers: r.sob_numbers, customers: r.customers }]));
   }
 
+  /** Back one stage at a time: a job submitted to production keeps the main MR its check passed on (inventory's hook) */
+  async mrChanging(ctx: Ctx, e: { mrNumber: string; mrType: string; jobDocId: string; action: string }) {
+    if (e.mrType !== 'job') return;
+    const held = await this.locked(ctx, e.jobDocId);
+    if (SUBMITTED.includes(held.status)) throw new DomainError(`${e.mrNumber} can't be ${e.action}: ${held.number} is ${words(held.status)} on it${backToOpen(held.status)}`, 409);
+  }
+
   /**
-   * Material goes to an open job until manufacturing is rebuilt (backend/docs/manufacturing-erp-flow.md, F3: to a job
-   * submitted to production). The card is locked, so an issue and a cancel are taken one at a time (inventory's hook)
+   * Material goes to an open job or one submitted to production, never a stopped one (ERPNext: no stock entry against a
+   * stopped Work Order); F3 makes it the job's WIP and only after its submit. The card is locked, so an issue and a
+   * cancel are taken one at a time (inventory's hook)
    */
   async mrIssuing(ctx: Ctx, e: { mrNumber: string; jobDocId: string }) {
     const held = await this.locked(ctx, e.jobDocId);
-    if (held.status !== 'open') throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}, material goes to an open job`, 409);
+    if (!['open', 'not_started', 'in_process'].includes(held.status)) throw new DomainError(`${e.mrNumber} can't be issued: ${held.number} is ${words(held.status)}${held.status === 'stopped' ? ': open it again first' : ''}`, 409);
   }
 
   /** An MR of the card was cancelled (inventory's hook): an order increase's MR takes the increase back, newest first */
   async mrCancelled(ctx: Ctx, e: MrJobCancelled) {
+    await this.mrChanging(ctx, { ...e, action: 'cancelled' });
     const [inc] = await ctx.tx.select().from(jobCardIncreases).where(and(eq(jobCardIncreases.mrId, e.mrId), isNull(jobCardIncreases.undoneAt))).limit(1);
     if (!inc) return;
     const card = await this.locked(ctx, inc.cardId);

@@ -5,7 +5,8 @@ import { Box, HStack, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 
 const TABS = [
-  ["all", "All"], ["open", "Open"], ["complete", "Complete"], ["cancelled", "Cancelled"],
+  ["all", "All"], ["open", "Open"], ["not_started", "Not started"], ["in_process", "In process"], ["stopped", "Stopped"],
+  ["complete", "Complete"], ["cancelled", "Cancelled"],
 ];
 
 /**

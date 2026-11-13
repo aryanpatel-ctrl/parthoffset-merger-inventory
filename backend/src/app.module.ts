@@ -7,6 +7,7 @@ import { ArtworkModule } from './modules/artwork/artwork.module';
 import { AuthGuard } from './modules/auth/auth.guard';
 import { AuthModule } from './modules/auth/auth.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { ManufacturingModule } from './modules/manufacturing/manufacturing.module';
 import { DispatchModule } from './modules/dispatch/dispatch.module';
 import { IntegrationModule } from './integration/integration.module';
 import { HealthController } from './modules/health/health.controller';
@@ -31,7 +32,7 @@ export class AppModule {
       module: AppModule,
       imports: [
         CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, StockModule, PurchasingModule, ReceivingModule,
-        ProductionModule, PlanningModule, ProcessStepsModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
+        ProductionModule, PlanningModule, ProcessStepsModule, ManufacturingModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
         // The current screens' paths and shapes under /compat/admin (src/compat)
         CompatModule,
       ],
