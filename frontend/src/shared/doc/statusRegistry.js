@@ -230,7 +230,7 @@ const REGISTRY = {
     },
   },
   // A Job Card's status (backend/docs/manufacturing-erp-flow.md; ERPNext's Work Order): open, then submitted to
-  // production: not started, in process (F3), stopped; complete is the moved data's finished jobs until F5
+  // production: not started, in process (F3), stopped; completed by its final receipt (F5), as a finished job the move brought
   job: {
     field: "status",
     states: {
@@ -240,7 +240,6 @@ const REGISTRY = {
       in_process: { label: "In process", color: "yellow" },
       stopped: { label: "Stopped", color: "red" },
       completed: { label: "Completed", color: "green" },
-      complete: { label: "Complete", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },

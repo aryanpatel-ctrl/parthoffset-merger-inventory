@@ -473,7 +473,7 @@ describe('the Job Sheet and the Job Card', () => {
     expect((await http().get(`/admin/process-steps/by-sheet/${sheet.id}`).set(as('planner'))).body.data.steps).toHaveLength(2);
     expect((await get(plate.id)).jobCards).toEqual([{ id: card.id, number: card.number, status: 'open' }]);
     // The card completes while the plate is still at the vendor
-    expect((await inT((ctx) => jobComplete(app, ctx, card.id))).status).toBe('complete');
+    expect((await inT((ctx) => jobComplete(app, ctx, card.id))).status).toBe('completed');
     // The sheet goes back or is cancelled only once its open steps are dealt with (the current app deleted them with it)
     const o = await fullOrder({ productId: t.product2 });
     const other = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);

@@ -5,8 +5,8 @@ import { optionalText } from '../../../common/fields';
  * Dispatch rules (domain: no database), as the current app's Dispatch form and service have them, with the
  * platform's checks on top:
  *  - a line is an order (or one of its batches: an order in batches is dispatched per batch) of the dispatch's
- *    client and plant; its ordered quantity is the order's (the batch's), the produced quantity what its Job Cards
- *    (not cancelled) produce for it
+ *    client and plant; its ordered quantity is the order's (the batch's), the produced quantity what went and what it
+ *    may take of the order's usable finished goods (shareOf)
  *  - more than ordered may go, as the current app's "Completed (Extra)", up to what its Job Cards produced (the
  *    over-delivery limit, as SAP's over-delivery tolerance; owner decision 2026-10-31): also once the order (batch) is
  *    fully dispatched, when its Job Cards produce more (a reopened order on a new Job Sheet). Nothing produced beyond
@@ -73,7 +73,14 @@ export const dispatchStatusOf = (positions: Position[]): 'not_dispatched' | 'par
 /** What is still to go and what went beyond the order, per position */
 export const pendingOf = (p: Position) => ({ pending: Math.max(0, p.ordered - p.dispatched), extra: Math.max(0, p.dispatched - p.ordered) });
 
-/** What may still go of a position: what its Job Cards produced and has not gone (beyond the order too: Completed (Extra)) */
+/**
+ * What a position (the order, or one of its batches) may take of the order's usable finished goods (manufacturing F7:
+ * the stock is the order's, shared by its batches): up to what it still needs, and beyond that (Completed (Extra)) only
+ * what the other batches don't still need
+ */
+export const shareOf = (usable: number, pending: number, othersPending: number): number => Math.max(0, Math.min(usable, Math.max(pending, usable - othersPending)));
+
+/** What may still go of a position: what was produced for it and has not gone (beyond the order too: Completed (Extra)) */
 export const canGoOf = (p: { produced: number; dispatched: number }) => Math.max(0, p.produced - p.dispatched);
 
 /** The challan number: required, as typed (trimmed), up to 50 characters */

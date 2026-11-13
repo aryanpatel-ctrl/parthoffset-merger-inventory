@@ -330,7 +330,7 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get(`/job-card-generate/${ids.card}`))).jobCardStatus).toBe('open');
     // The list's filter: each status with its count, and each status finds its cards
     const counts = await ok(api().get('/job-card-generate/status-counts'));
-    expect(counts.byStatus).toMatchObject({ open: 1, complete: 0 });
+    expect(counts.byStatus).toMatchObject({ open: 1, completed: 0 });
     const rows = async (status: string) => (await ok(api().get(`/job-card-generate?filter=${encodeURIComponent(JSON.stringify({ jobCardStatus: status, status: 1 }))}`)));
     expect(JSON.stringify(await rows('open'))).toContain(ids.card);
     expect(JSON.stringify(await rows('complete'))).not.toContain(ids.card);

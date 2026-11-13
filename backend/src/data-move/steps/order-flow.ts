@@ -41,7 +41,7 @@ export const FLOW: Record<string, FlowType> = {
   },
   jobsheetpreparations: { docType: 'JS', label: 'Job Sheet', field: 'jobSheetStatus', numberField: 'jobCardNo', emptyIs: 'pending', map: { pending: 'pending', complete: 'complete', completed: 'complete' } },
   // stock_available / stock_shortfall: the current app's stock check on an open card (the platform shows it live)
-  jobcardgenerates: { docType: 'JC', label: 'Job Card', field: 'jobCardStatus', numberField: '', emptyIs: 'pending', map: { pending: 'open', stock_available: 'open', stock_shortfall: 'open', complete: 'complete' } },
+  jobcardgenerates: { docType: 'JC', label: 'Job Card', field: 'jobCardStatus', numberField: '', emptyIs: 'pending', map: { pending: 'open', stock_available: 'open', stock_shortfall: 'open', complete: 'completed' } },
 };
 
 export type Mapped = { status: string; cancelReason: string | null; problem?: undefined } | { problem: string; status?: undefined; cancelReason?: undefined };
@@ -931,7 +931,7 @@ export const jobCardsStep: Step = {
       if (finished) closed.push(`${at}: ${finished}`);
       else if (s.status === 'open') stayOpen.push(at);
       b.doc({
-        id, docType: 'JC', number: flowNumber(m, 'jobcardgenerates', card), status: finished ? 'complete' : s.status, createdBy, createdAt: card.createdAt ?? null, updatedAt: card.updatedAt ?? null,
+        id, docType: 'JC', number: flowNumber(m, 'jobcardgenerates', card), status: finished ? 'completed' : s.status, createdBy, createdAt: card.createdAt ?? null, updatedAt: card.updatedAt ?? null,
         source: { collection: 'jobcardgenerates', id: String(card._id), status: sourceStatus('jobcardgenerates', card) },
         note: finished ? `closed at the move: ${finished}` : undefined,
         from: [{ id: sheetId, relation: 'produced_as' }, ...sobIds.map((sid) => ({ id: sid, relation: 'produced_as' }))],

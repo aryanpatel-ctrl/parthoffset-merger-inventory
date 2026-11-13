@@ -39,6 +39,7 @@ import { ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/module
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from '../src/modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, ProductionReceiptService } from '../src/modules/manufacturing/production-receipt.service';
 import { FgQualityService } from '../src/modules/manufacturing/fg-quality.service';
+import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-opening.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2398,5 +2399,56 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([sent.status, sent.body.message]).toEqual([200, `${sent.body.data.number}: 300 accepted, 0 rejected`]);
     expect((await http().get(`${P}/${sent.body.data._id}`).set(as('planner'))).body.data.status).toBe('decided');
     expect((await http().post(`${P}/${sent.body.data._id}/cancel`).set(as('store')).send({ reason: 'wrong lot inspected' })).status).toBe(403);
+  });
+  // ── F7: Dispatch from FG (ERPNext: Delivery Note) ──
+  const fgOf = (orderId: string) => owner.query(
+    `select b.stock_type, b.quantity::float as quantity from stock_balances b join storage_locations l on l.id = b.storage_location_id where l.kind = 'fg' and b.special_ref = $1 and b.quantity <> 0 order by b.stock_type`, [orderId]).then((r) => r.rows);
+  let challans = 0;
+  const dispatchOf = (orderId: string, dispatchQty: number) => {
+    challans += 1;
+    return inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo: `DC/F7/${challans}`, lines: [{ orderId, dispatchQty }], dispatchNow: true }));
+  };
+
+  test('F7: a dispatch takes only accepted pieces: what waits for QC or was rejected does not go; dispatched, they leave the finished goods store; cancelled, they come back', async () => {
+    await quarantine();
+    const crushed = await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'qc_reject', code: 'CRUSHED', label: 'Crushed cartons' } as never));
+    const { o, prd } = await received();
+    const orderId = o.order.id;
+    expect(await refusal(dispatchOf(orderId, 100))).toBe(`Line 1: ${o.order.number}: nothing is produced for it yet. 300 more are in finished goods waiting for their QC`);
+    await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 290, rejected: 10, rejectReasonId: crushed.id }] }));
+    expect(await refusal(dispatchOf(orderId, 291))).toBe(`Line 1: ${o.order.number}: at most 290 more can go (290 produced, 0 dispatched)`);
+    const dsp = await dispatchOf(orderId, 200);
+    expect([dsp.status, dsp.lines[0].dispatchQty, dsp.materialDocId]).toEqual(['dispatched', 200, expect.any(String)]);
+    expect(await fgOf(orderId)).toEqual([{ stock_type: 'unrestricted', quantity: 90 }]);
+    const doc = await inT((ctx) => app.get(StockLedgerService).get(ctx, dsp.materialDocId as string));
+    expect(doc.movements.map((m) => [m.movementType, m.quantity, m.batch])).toEqual([['delivery', -200, prd.lines[0].batch]]);
+    const status = await inT((ctx) => app.get(DispatchService).orderStatus(ctx, orderId));
+    expect([status.produced, status.dispatched, status.inStock, status.waitingQc]).toEqual([290, 200, 90, 0]);
+    expect(await refusal(dispatchOf(orderId, 91))).toBe(`Line 1: ${o.order.number}: at most 90 more can go (290 produced, 200 dispatched)`);
+    // Cancelled: the delivery is reversed, the pieces in the store again
+    await inT((ctx) => app.get(DispatchService).cancel(ctx, dsp.id, 'vehicle did not leave'));
+    expect(await fgOf(orderId)).toEqual([{ stock_type: 'unrestricted', quantity: 290 }]);
+    expect((await inT((ctx) => app.get(DispatchService).orderStatus(ctx, orderId))).produced).toBe(290);
+  });
+
+  test('F7: a job the move brought finished is completed; its pieces still to go come once as opening finished goods stock, and go from there', async () => {
+    // A rebuilt job (one with a Production Receipt) brings its own pieces in: never counted here
+    const { o: rebuilt } = await received();
+    const o = await order({ quantity: 1000 });
+    const moved = await cardFor(o);
+    await setStatus(moved.card.id, 'completed');
+    // No stock yet: nothing goes
+    expect(await refusal(dispatchOf(o.order.id, 100))).toBe(`Line 1: ${o.order.number}: nothing is produced for it yet`);
+    const opening = () => inT((ctx) => app.get(FinishedGoodsOpeningService).openMoved(ctx));
+    const first = await opening();
+    expect(first.posted.map((p) => [p.orderNumber, p.quantity])).toEqual([[o.order.number, 1000]]);
+    expect(await fgOf(o.order.id)).toEqual([{ stock_type: 'unrestricted', quantity: 1000 }]);
+    // Once per order: again, nothing more comes in
+    await opening();
+    expect(await fgOf(o.order.id)).toEqual([{ stock_type: 'unrestricted', quantity: 1000 }]);
+    const sent = await dispatchOf(o.order.id, 400);
+    expect(sent.materialDocId).toEqual(expect.any(String));
+    expect(await fgOf(o.order.id)).toEqual([{ stock_type: 'unrestricted', quantity: 600 }]);
+    expect(first.posted.map((p) => p.orderNumber)).not.toContain(rebuilt.order.number);
   });
 });

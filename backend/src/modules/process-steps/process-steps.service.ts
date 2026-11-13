@@ -471,8 +471,8 @@ export class ProcessStepsService {
     const { row, doc } = await this.locked(ctx, id);
     const jobs = await ctx.tx.select({ number: documents.number, status: documents.status, checks: jobCardSubmissions.checks }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
       .leftJoin(jobCardSubmissions, and(eq(jobCardSubmissions.cardId, jobCards.id), isNull(jobCardSubmissions.withdrawnAt)))
-      .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['not_started', 'in_process', 'stopped', 'complete'])));
-    const job = jobs.find((j) => j.status === 'complete' || j.checks?.find((c) => c.key === `tool:${STEP_KINDS[row.kind as StepKind].label}`)?.state !== 'warn');
+      .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['not_started', 'in_process', 'stopped', 'completed'])));
+    const job = jobs.find((j) => j.status === 'completed' || j.checks?.find((c) => c.key === `tool:${STEP_KINDS[row.kind as StepKind].label}`)?.state !== 'warn');
     if (job) throw new DomainError(`Can't take back ${doc.label}: Job Card ${job.number} is ${label(job.status)}`, 409);
     if (row.toolId) throw new DomainError(`Can't take back ${doc.label}: its tool is registered`, 409);
     await this.docs.transition(ctx, { id, action: row.currentRound ? 'undo_done' : 'undo_done_unsent', reason });

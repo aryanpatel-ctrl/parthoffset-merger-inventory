@@ -11,7 +11,8 @@ import { orderBatches, ordersReceived, salesOrderBookings } from './sales';
  * plant for a client against which orders, under the challan made in the billing software (its number typed or read
  * from its PDF), with the vehicle, LR and e-way bill. Draft (edited) → dispatched (counts against its orders; an
  * order fully dispatched is closed) → cancelled with a reason. Number, status and flow (order → dispatch) are in the
- * document registry. No finished goods stock is kept (the current app keeps none): nothing is posted to the ledger.
+ * document registry. Dispatched, its pieces leave the finished goods store (manufacturing F7, ERPNext: Delivery Note):
+ * the order's usable lots, posted as one `delivery` material document.
  */
 export const dispatches = pgTable('dispatches', {
   id: uuid('id').primaryKey(),
@@ -39,6 +40,8 @@ export const dispatches = pgTable('dispatches', {
   dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   cancelReason: text('cancel_reason'),
+  // Its delivery out of the finished goods store (reversed when it is cancelled); none on a dispatch the move brought
+  materialDocId: uuid('material_doc_id'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

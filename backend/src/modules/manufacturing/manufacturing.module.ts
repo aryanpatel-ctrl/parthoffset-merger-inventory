@@ -11,6 +11,7 @@ import { OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.ser
 import { OPC, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService } from './production-receipt.service';
 import { FgQualityService, FQC } from './fg-quality.service';
+import { FinishedGoodsOpeningService } from './fg-opening.service';
 
 /**
  * Manufacturing, rebuilt on ERPNext's flow (backend/docs/manufacturing-erp-flow.md): a Job Card as the Work Order once
@@ -18,8 +19,8 @@ import { FgQualityService, FQC } from './fg-quality.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}

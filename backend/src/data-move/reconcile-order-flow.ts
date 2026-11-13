@@ -33,7 +33,7 @@ const documentsOf = async (c: CheckCtx, coll: string, table: string) => {
     const s = flowStatus(coll, d);
     // An order dispatched in full is closed at the move (lead, 2026-11-01), as the platform's dispatch closes it
     // So is an open Job Card the factory has finished (owner 2026-11-05)
-    const want = (coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) && 'closed') || (coll === 'jobcardgenerates' && finishedAtMove(c.move, d) && 'complete') || (s.status ?? s.problem);
+    const want = (coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) && 'closed') || (coll === 'jobcardgenerates' && finishedAtMove(c.move, d) && 'completed') || (s.status ?? s.problem);
     same(c, `${at}: status`, want, r.status);
     const own = rows.get(c.id(coll, d._id));
     if (own && s.status === 'cancelled' && !text(own.cancel_reason)) c.diff(`${at}: cancel reason`, s.cancelReason, own.cancel_reason);

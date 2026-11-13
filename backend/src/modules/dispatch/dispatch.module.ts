@@ -6,6 +6,7 @@ import { defineLifecycle } from '../../core/documents/lifecycle';
 import { ProductionModule } from '../production/production.module';
 import { OrderFlowHooks } from '../sales/order-flow-hooks';
 import { SalesModule } from '../sales/sales.module';
+import { StockModule } from '../stock/stock.module';
 import { DispatchController, ShippingLabelController } from './dispatch.controller';
 import { DispatchService, DSP } from './dispatch.service';
 import { SHIPPING_LABEL, ShippingLabelService } from './shipping-label.service';
@@ -13,11 +14,11 @@ import { SHIPPING_LABEL, ShippingLabelService } from './shipping-label.service';
 /**
  * Dispatch (SAP SD shipping: outbound delivery and goods issue): dispatches against orders (order → dispatch in the
  * document flow), closing an order once fully dispatched (sales closes it), and the shipping labels printed for the
- * shippers. Takes part in the order flow through the sales hook (an order's quantity never below what went). No
- * finished goods stock: the current app keeps none, so nothing is posted to the stock ledger.
+ * shippers. Takes part in the order flow through the sales hook (an order's quantity never below what went). A
+ * dispatch takes its pieces out of the finished goods store (manufacturing F7: a delivery on the stock ledger).
  */
 @Module({
-  imports: [SalesModule, ProductionModule],
+  imports: [SalesModule, ProductionModule, StockModule],
   controllers: [DispatchController, ShippingLabelController],
   providers: [DispatchService, ShippingLabelService],
   exports: [DispatchService, ShippingLabelService],

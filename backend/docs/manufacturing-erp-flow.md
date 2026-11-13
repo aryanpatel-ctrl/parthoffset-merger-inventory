@@ -248,6 +248,19 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** only accepted pieces are usable.
 
 ### F7. Dispatch from FG (ERPNext: Delivery Note)
+**Status: built 2026-11-13, not committed.** Migration `0131_dispatch_from_fg` adds `dispatches.material_doc_id`, and turns the current app's "complete" Job Cards into `completed`. The Job Card's `complete` action is gone (owner 2026-11-13: none of the old app's manufacturing is carried).
+- **What can go:** an order's dispatch takes only what is usable for it in the finished goods store: unrestricted FG lots, accepted by QC or of a skip-QC category. Pieces waiting for QC or rejected never go, and the refusal says how many are waiting.
+- **Dispatched:** the pieces leave the plant's FG store as one `delivery` material document on the challan date, oldest batch first.
+- **Cancelled:** the delivery is reversed.
+- **Batches:** an order's stock is shared by its batches. A batch takes what it still needs; beyond that it takes only what the other batches don't still need (`shareOf`).
+- **"Produced"** for an order = dispatched + usable now. The order status also shows `inStock` and `waitingQc`.
+- **Moved data (D8):** a job the move brought finished is `completed`. `FinishedGoodsOpeningService.openMoved` posts each open order's pieces still to go (its moved jobs' production less what was dispatched) as opening FG stock: usable, at no value, once per order. It runs as the data move's step `finished-goods-opening`, after the orders dispatched in full are closed.
+
+- **Dispatch changes.** Its lines pick FG lots of the order (usable only) and post `delivery`. Cancel reverses it.
+- **"Produced"** for an order = its accepted FG received, no longer Job Card rows.
+- **Moved data** (D8): completed jobs from the data move get opening FG stock, so they keep dispatching.
+- **Done when:** T-1's order dispatches only accepted pieces, and FG stock goes down.
+
 ### F8. Return leftovers and Close (ERPNext: Return Components, Close)
 - **Return leftovers** (from the job page): everything still in WIP goes back to the store with a reason.
 - **Close is refused** while:

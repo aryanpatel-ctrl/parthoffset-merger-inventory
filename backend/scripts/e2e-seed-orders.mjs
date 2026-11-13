@@ -155,12 +155,12 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id) };
     }),
     // A job taken to the stage a spec works from, through its real status moves (submitted: material goes to it, F3;
-    // complete: what dispatch counts until F5/F7, backend/docs/manufacturing-erp-flow.md)
+    // backend/docs/manufacturing-erp-flow.md)
     'POST /job-card-stage': async ({ id, stage }) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');
       const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
       // submitted: as Submit to Production leaves it (its check and Operation Cards are F2's own tests)
-      const route = { submitted: ['submit'], complete: ['complete'] }[stage];
+      const route = { submitted: ['submit'] }[stage];
       if (!route) throw new Error(`No stage ${stage}`);
       for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
       return { ok: true };

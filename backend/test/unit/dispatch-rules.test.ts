@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
 import {
-  balanceOf, boxesOf, canGoOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, lineStatusOf, pendingOf, transportText,
+  balanceOf, boxesOf, canGoOf, challanNoOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, lineStatusOf, pendingOf, shareOf, transportText,
 } from '../../src/modules/dispatch/domain/dispatch-rules';
 
 const refused = (f: () => unknown) => {
@@ -85,5 +85,16 @@ describe('the header', () => {
   test('a line\'s pieces: whole, more than 0', () => {
     expect(dispatchQtyOf(500, 1)).toBe(500);
     for (const bad of [0, -5, 2.5, '500', null]) expect(refused(() => dispatchQtyOf(bad, 2))).toBe('Line 2: the dispatch quantity is a whole number of pieces, more than 0');
+  });
+
+  test('a position takes of its order\'s usable stock what it still needs, and beyond that only what the other batches don\'t need (manufacturing F7)', () => {
+    // An order without batches: all of it
+    expect(shareOf(800, 500, 0)).toBe(800);
+    // B1 sent in full, B2 still needs 4000 of the 4000 in stock: nothing more for B1
+    expect(shareOf(4000, 0, 4000)).toBe(0);
+    // 400 more than B2 needs: B1 may take that much extra
+    expect(shareOf(4400, 0, 4000)).toBe(400);
+    // Less in stock than it needs: what there is
+    expect([shareOf(300, 500, 4000), shareOf(0, 500, 0)]).toEqual([300, 0]);
   });
 });
