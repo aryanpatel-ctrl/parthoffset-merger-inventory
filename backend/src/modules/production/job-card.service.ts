@@ -793,16 +793,6 @@ export class JobCardService {
     return out;
   }
 
-  /** The orders that moved after the card was made for them (each row keeps the order's quantity it was made for) */
-  async orderChanges(ctx: Ctx, id: string) {
-    const out: { number: string; madeFor: number; now: number }[] = [];
-    for (const r of (await this.get(ctx, id)).rows) {
-      const order = await this.orders.get(ctx, r.orderId);
-      if (order.quantity !== r.orderQuantity) out.push({ number: order.number as string, madeFor: r.orderQuantity, now: order.quantity });
-    }
-    return out;
-  }
-
   /**
    * The day each card is due: the earliest of its orders' delivery dates. An order's delivery date is its date plus its ETC
    * days (Estimated Time of Completion, 15 by default), worked out and never stored, so it follows both

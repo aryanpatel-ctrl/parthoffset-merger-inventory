@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { documents, jobCardHolds, jobCardOperations, jobCardReleases, machines, shifts, users } from '../../db/schema';
+import { changeLog, documents, jobCardHolds, jobCardOperations, jobCardReleases, machines, shifts, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { ManufacturingSettingsService } from '../production/manufacturing-settings.service';
@@ -21,6 +21,8 @@ import { ReadyFacts, readyCheckOf } from './domain/ready-check';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
 const CLOSED_STEP = ['done', 'approved', 'reused'];
+/** How much of a job's history a screen shows, newest first */
+const HISTORY = 500;
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /**
@@ -116,16 +118,12 @@ export class JobReleaseService {
     });
   }
 
-  /** The tools its released steps still lack with nothing being made: a job can go out before a later step's tool is in */
-  async toolsUnmade(ctx: Ctx, card: Card) {
-    const rows = await ctx.tx.select({ seq: jobCardOperations.baselineSeq, operation: jobCardOperations.operation, toolSteps: jobCardOperations.toolSteps }).from(jobCardOperations).where(eq(jobCardOperations.cardId, card.id));
-    return (await this.toolsOf(ctx, card, rows as PlannedOperation[])).filter((t) => !t.ready && !t.open.length);
-  }
-
-  /** Its tools being made (a first die after release, a plate made again): the steps wait for them */
-  async toolsInWork(ctx: Ctx, sheetId: string) {
-    const { steps } = await this.steps.ofSheet(ctx, sheetId);
-    return steps.filter((s) => s.status !== 'cancelled' && !CLOSED_STEP.includes(s.status));
+  /** Who released, held, resumed and unreleased the job, newest first, in names as they were */
+  async historyOf(ctx: Ctx, cardId: string) {
+    const rows = await ctx.tx.select({ action: changeLog.action, changes: changeLog.changes, reason: changeLog.reason, at: changeLog.at, by: users.name }).from(changeLog)
+      .leftJoin(users, eq(users.id, changeLog.userId)).where(and(eq(changeLog.docId, cardId), inArray(changeLog.action, ['update', 'transition']))).orderBy(desc(changeLog.seq)).limit(HISTORY);
+    const shown = (c: unknown) => /^(Step |status|Hold)/.test((c as { field: string }).field);
+    return rows.map((r) => ({ ...r, changes: (r.changes as { field: string; from: unknown; to: unknown }[]).filter(shown) })).filter((r) => r.changes.length);
   }
 
   /** The card's steps as released, with their machines */

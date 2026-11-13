@@ -131,6 +131,7 @@ try {
     // A Job Card's MR approved as it is made unless a test switches the review on (setting production.demand_review)
     JOB_DEMAND_REVIEW: 'false',
     JOB_DEMAND_BUTTON: 'false',
+    FLOOR_USE_AT_ENTRY: 'false',
     DATABASE_URL: withDatabase(ADMIN_URL, dbName, { name: APP_ROLE, password: APP_PASSWORD }),
     JWT_SECRET: randomBytes(32).toString('hex'), DEFAULT_TENANT_CODE: 'test',
     MAIL_TRANSPORT: 'disabled', MAIL_ALLOWED_RECIPIENTS: OWNER_EMAILS, WHATSAPP_ENABLED: 'false', WHATSAPP_TRANSPORT: 'disabled',

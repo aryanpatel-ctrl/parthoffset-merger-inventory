@@ -1,9 +1,9 @@
 /**
- * Twenty jobs through the whole order flow, Customer PO to a released, scheduled Job Card (owner 2026-11-09: "put 20
+ * Twenty jobs through the whole order flow, Customer PO to a released Job Card (owner 2026-11-09: "put 20
  * entries through the full flow and try every scenario, so we know the green flag is right"). One factory, built once;
  * the jobs share its stock, presses and calendar, as on a real floor. Every step is the real one: the client decides on
- * the ArtWork through its link, a plate is marked made, stock comes in, the MR holds it, Release checks it all, the
- * days are planned against the presses' hours. Nothing is set in the database to get past a step.
+ * the ArtWork through its link, a plate is marked made, stock comes in, the MR holds it, Release checks it all and makes
+ * the job's steps. Nothing is set in the database to get past a step.
  *
  *   J1   one product, start to finish: the happy path
  *   J2-4 a Customer PO of three products, accepted into three Orders; J3 and J4 ganged on one sheet
@@ -42,7 +42,6 @@ import { localToday } from '../src/common/local-dates';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
-import { JobScheduleService } from '../src/modules/manufacturing/job-schedule.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
@@ -85,7 +84,7 @@ const dayAfter = (n: number) => localToday('Asia/Kolkata', new Date(Date.now() +
 const svc = {
   orders: () => app.get(OrdersService), flow: () => app.get(OrderFlowService), sobs: () => app.get(SobService), aws: () => app.get(ArtworkService),
   sheets: () => app.get(JobSheetService), gangs: () => app.get(GangJobService), cards: () => app.get(JobCardService), steps: () => app.get(ProcessStepsService),
-  release: () => app.get(JobReleaseService), schedule: () => app.get(JobScheduleService), ledger: () => app.get(StockLedgerService), docs: () => app.get(DocumentService),
+  release: () => app.get(JobReleaseService), ledger: () => app.get(StockLedgerService), docs: () => app.get(DocumentService),
   workflow: () => app.get(WorkflowService), cpos: () => app.get(CustomerPosService),
 };
 /** An imposed sheet's PDF (four process colours on a quarter of the page each), read as the screen reads it */
@@ -145,7 +144,6 @@ const stockIn = (itemId: string, quantity: number) => inT((ctx) => svc.ledger().
 const check = (cardId: string) => inT((ctx) => svc.release().readyCheck(ctx, cardId));
 const blocksOf = async (cardId: string) => ((await check(cardId)).blocks as string[]);
 const release = (cardId: string, reason?: string) => inT((ctx) => svc.release().release(ctx, cardId, reason ? { reason } : {}), 'planner');
-const planDays = (cardId: string, from = dayAfter(1)) => inT((ctx) => svc.schedule().autoPlan(ctx, cardId, { from }), 'planner');
 /** One job, single product, from its order to a Job Card with its material asked and its plate made */
 const toCard = async (key: string, order: { id: string }, opts: { ups?: number; production?: number; plate?: boolean } = {}) => {
   const a = await toArtwork(order.id);
@@ -213,7 +211,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await owner.end(); });
 
 describe('twenty jobs through the whole flow', () => {
-  test('J1 one product, start to finish: order, SOB, the client approves through its link, Job Sheet, Job Card, plate, Release, days planned', async () => {
+  test('J1 one product, start to finish: order, SOB, the client approves through its link, Job Sheet, Job Card, plate, Release, its steps', async () => {
     const order = await takeOrder({ poNo: 'MPPL/PO/J1', artworkNumber: 'AW-J1' });
     const job = await toCard('J1', order);
     expect(await statusOf(order.id)).toBe('complete');
@@ -221,8 +219,9 @@ describe('twenty jobs through the whole flow', () => {
     expect(await blocksOf(job.card.id)).toEqual([]);
     await release(job.card.id);
     expect(await statusOf(job.card.id)).toBe('released');
-    const planned = await planDays(job.card.id);
-    expect(planned.steps.every((s: { plannedDay: string | null }) => !!s.plannedDay)).toBe(true);
+    const steps = await inT((ctx) => svc.release().operationsOf(ctx, job.card.id));
+    expect(steps.length).toBeGreaterThan(0);
+    expect(steps.every((s) => s.status === 'planned')).toBe(true);
   });
 
   test('J2-J4 a Customer PO of three products, accepted into three Orders; J2 alone, J3 and J4 ganged on one sheet through an approved Gang Job', async () => {
@@ -522,24 +521,11 @@ describe('twenty jobs through the whole flow', () => {
     expect(why).toBe('client cancelled the order');
   });
 
-  test('the floor as a whole: two planners at once never book a press over its hours; stock is never held twice; every released job is planned', async () => {
+  test('the floor as a whole: stock is never held twice; every released job has its steps', async () => {
     const released = (await owner.query(`select d.id from documents d where d.doc_type = 'JC' and d.status = 'released'`)).rows.map((r) => r.id as string);
     expect(released.length).toBeGreaterThanOrEqual(10);
-    // Every released job planned at once, by two planners side by side
-    const half = Math.ceil(released.length / 2);
-    await Promise.all([
-      (async () => { for (const id of released.slice(0, half)) await planDays(id); })(),
-      (async () => { for (const id of released.slice(half)) await planDays(id); })(),
-    ]);
-    const unplanned = (await owner.query(`select count(*)::int as n from job_card_operations o join documents d on d.id = o.card_id where d.status = 'released' and o.status = 'planned' and o.planned_day is null`)).rows[0].n;
-    expect(unplanned).toBe(0);
-    // No press day over its hours
-    const over = (await owner.query(`
-      select o.machine_id, o.planned_day, sum(o.setup_minutes + o.run_minutes) as minutes, max(m.capacity_hours_per_day) * 60 as capacity
-      from job_card_operations o join machines m on m.id = o.machine_id join documents d on d.id = o.card_id
-      where d.status = 'released' and o.planned_day is not null and m.capacity_hours_per_day is not null
-      group by o.machine_id, o.planned_day having sum(o.setup_minutes + o.run_minutes) > max(m.capacity_hours_per_day) * 60 and count(*) > 1`)).rows;
-    expect(over).toEqual([]);
+    const without = (await owner.query(`select count(*)::int as n from documents d where d.doc_type = 'JC' and d.status = 'released' and not exists (select 1 from job_card_operations o where o.card_id = d.id)`)).rows[0].n;
+    expect(without).toBe(0);
     // Stock never held twice: what every open job holds of a material, together, is at most what is in store to use
     const open = (await owner.query(`select d.id from documents d where d.doc_type = 'JC' and d.status not in ('cancelled', 'complete')`)).rows.map((r) => r.id as string);
     const held = new Map<string, { held: number; eligible: number; name: string }>();

@@ -22,6 +22,8 @@ const schema = z.object({
   JOB_DEMAND_REVIEW: z.enum(['true', 'false']).default('true'),
   /** A Job Card's MR is made by its Create MR button (owner 2026-11-11); false: made with the Job Card */
   JOB_DEMAND_BUTTON: z.enum(['true', 'false']).default('true'),
+  /** Floor stock (inks, glue) is not issued to a job: its use is recorded at the job's Production Entry (owner 2026-11-11) */
+  FLOOR_USE_AT_ENTRY: z.enum(['true', 'false']).default('true'),
   // The websites that may call this API from a browser (comma-separated origins: the current screens on another host
   // or port, through the compatibility layer /compat/admin). Not set: no cross-origin calls are answered
   CORS_ORIGINS: z.string().optional().transform((v, issue) => {

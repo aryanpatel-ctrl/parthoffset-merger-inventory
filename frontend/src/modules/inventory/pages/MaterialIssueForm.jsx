@@ -463,6 +463,8 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     return () => { cancelled = true; };
   }, [placesMrId, isViewMode, isReturnMode]);
   const placesOf = (item) => places.find((p) => p.mrItemIndex === item.mrItemIndex) || null;
+  // Floor stock (inks, glue): not issued, its use is recorded at the job's Production Entry (owner 2026-11-11)
+  const atEntry = (item) => !!placesOf(item)?.atEntry;
 
   const handleItemChange = (index, field, value) => {
     const updatedItems = [...formData.items];
@@ -493,7 +495,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     if (!formData.issuedTo) newErrors.issuedTo = "Please select who the material is issued to";
     const qty = (item) => Number(item.issuedQuantity) || 0;
     if (formData.items.length === 0) newErrors.items = "At least one item is required";
-    else if (!formData.items.some((item) => qty(item) > 0)) {
+    else if (!formData.items.some((item) => !atEntry(item) && qty(item) > 0)) {
       newErrors.items = "Enter an Issue Qty for at least one item (leave 0 to skip a line)";
     }
 
@@ -503,7 +505,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     }
 
     // Validate each item's issue qty doesn't exceed remaining qty
-    const invalidItems = formData.items.filter((item) => qty(item) > (item.remainingQuantity || 0));
+    const invalidItems = formData.items.filter((item) => !atEntry(item) && qty(item) > (item.remainingQuantity || 0));
     if (invalidItems.length > 0) {
       newErrors.items = `Issue Qty cannot exceed Remaining Qty for: ${invalidItems.map((i) => i.itemName).join(", ")}`;
     }
@@ -516,7 +518,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
   const transformData = (data) => {
     // Only lines with a quantity are issued; a line left at 0 is skipped
     const transformedItems = data.items
-      .filter((item) => (parseFloat(item.issuedQuantity) || 0) > 0)
+      .filter((item) => !atEntry(item) && (parseFloat(item.issuedQuantity) || 0) > 0)
       .map((item) => ({
         itemType: item.itemType,
         item: item.itemId || null,
@@ -998,7 +1000,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                 {item.remainingQuantity || 0}
                               </Td>
                               <Td isNumeric>
-                                {isViewMode ? (
+                                {!isViewMode && atEntry(item) ? (
+                                  <Text fontSize="0.7rem" color="purple.600" whiteSpace="nowrap" data-testid={`issue-at-entry-${index}`}>Used at Production Entry</Text>
+                                ) : isViewMode ? (
                                   <Text fontSize="0.75rem">{item.issuedQuantity}</Text>
                                 ) : (
                                   <Tooltip
@@ -1033,7 +1037,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                 )}
                               </Td>
                               <Td data-testid={`issue-from-${index}`}>
-                                {isViewMode ? (
+                                {!isViewMode && atEntry(item) ? (
+                                  <Text fontSize="0.65rem" color="gray.500">On the floor</Text>
+                                ) : isViewMode ? (
                                   <Text fontSize="0.75rem">{item.locationName || "—"}</Text>
                                 ) : (
                                   <>

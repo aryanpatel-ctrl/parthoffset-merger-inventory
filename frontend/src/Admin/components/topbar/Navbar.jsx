@@ -18,7 +18,7 @@ import {
   BiBrush,
   BiPackage,
 } from "react-icons/bi";
-import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiTruck, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
+import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
 import {
   GiCardboardBoxClosed,
   GiChemicalDrop,
@@ -528,24 +528,6 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               name: "Jobs on Floor",
               icon: FiActivity,
               link: "/manufacturing/jobs",
-            }, {
-              name: "Job Schedule",
-              icon: FiCalendar,
-              link: "/manufacturing/job-schedule",
-            }]
-          : []),
-        ...(checkPerms("jobWorkOutward")
-          ? [{
-              name: "Job Work Outward",
-              icon: FiTruck,
-              link: "/manufacturing/job-work-outward",
-            }]
-          : []),
-        ...(checkPerms("jobWorkInward")
-          ? [{
-              name: "Job Work Inward",
-              icon: FiBox,
-              link: "/manufacturing/job-work-inward",
             }]
           : []),
       ],

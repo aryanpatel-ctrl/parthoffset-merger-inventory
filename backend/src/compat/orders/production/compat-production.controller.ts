@@ -6,7 +6,7 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { artworks, categories, documents, gangJobs, inkReadings, items, jobCardOperations, jobMaterialDemands, machines, orderBatches, paperTypes, shifts } from '../../../db/schema';
+import { artworks, categories, documents, gangJobs, inkReadings, items, jobMaterialDemands, machines, orderBatches, paperTypes } from '../../../db/schema';
 import { FilesService } from '../../../integration/files/files.service';
 import { Auth, RequirePermission, RightInService } from '../../../modules/auth/auth.guard';
 import { MrService } from '../../../modules/stock/mr.service';
@@ -17,7 +17,6 @@ import { JobReleaseService } from '../../../modules/manufacturing/job-release.se
 import { EXPORT_PAGING, parsePaging } from '../../../common/paging';
 import { sendXlsx, XlsxColumn } from '../../../integration/excel/xlsx';
 import { JobFloorService } from '../../../modules/manufacturing/job-floor.service';
-import { JobScheduleService, StepChange } from '../../../modules/manufacturing/job-schedule.service';
 import { InkCalculatorService } from '../../../modules/production/ink-calculator.service';
 import { JobCalculationService } from '../../../modules/production/job-calculation.service';
 import { JobAvailabilityService } from '../../../modules/production/job-availability.service';
@@ -486,7 +485,7 @@ export class CompatJobSheetController extends ProductionBase {
  */
 @CompatController('job-card-generate')
 export class CompatJobCardController extends ProductionBase {
-  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService, private readonly schedule: JobScheduleService, private readonly calculations: JobCalculationService, private readonly demands: JobDemandService, private readonly availabilities: JobAvailabilityService) {
+  constructor(db: DbService, docs: DocumentService, sheets: JobSheetService, cards: JobCardService, sobs: SobService, steps: ProcessStepsService, mrs: MrService, private readonly release: JobReleaseService, private readonly calculations: JobCalculationService, private readonly demands: JobDemandService, private readonly availabilities: JobAvailabilityService) {
     super(db, docs, sheets, cards, sobs, steps, mrs);
   }
 
@@ -559,50 +558,6 @@ export class CompatJobCardController extends ProductionBase {
     return oldOk('Job steps', mongoIds(steps));
   }
 
-  /** The machines and shifts of the job's plant, to plan its steps with; what its plan warns of, its version and history */
-  @Get(':id/plan-options')
-  @RequirePermission(`${CARD}_read`)
-  async planOptions(@Auth() who: Principal, @Param('id') id: string) {
-    const options = await readAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, CARD_NOT_FOUND);
-      const { warnings, version } = await this.schedule.planOf(ctx, uuid);
-      return { ...await this.schedule.options(ctx, (await this.docs.get(ctx, uuid)).plantId as string), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
-    });
-    return oldOk('Plan options', mongoIds(options));
-  }
-
-  /** A released job's step: its machine (with a reason), day and shift */
-  @Patch(':id/operations/:stepId')
-  @RequirePermission(`${CARD}_update`)
-  async changeStep(@Auth() who: Principal, @Param('id') id: string, @Param('stepId') stepId: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      const step = await platformId(ctx.tx, jobCardOperations, stepId, 'That step is not on this job');
-      const change: StepChange = { reason: body?.reason };
-      if (body?.machineId !== undefined) change.machineId = blank(body.machineId) ? null : await platformId(ctx.tx, machines, body.machineId, 'Machine not found');
-      if (body?.plannedDay !== undefined) change.plannedDay = blank(body.plannedDay) ? null : String(body.plannedDay);
-      if (body?.plannedShiftId !== undefined) change.plannedShiftId = blank(body.plannedShiftId) ? null : await platformId(ctx.tx, shifts, body.plannedShiftId, 'Shift not found');
-      await assertFresh(ctx, 'job_cards', uuid, body, 'This job');
-      const { warnings, version } = await this.schedule.changeStep(ctx, uuid, step, change);
-      return { steps: await this.release.operationsOf(ctx, uuid), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
-    });
-    return oldOk('Step changed', mongoIds(done));
-  }
-
-  @Post(':id/operations/order')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async reorderSteps(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      const order = await platformIds(ctx.tx, jobCardOperations, Array.isArray(body?.order) ? body.order : [], 'That step is not on this job');
-      await assertFresh(ctx, 'job_cards', uuid, body, 'This job');
-      const { warnings, version } = await this.schedule.reorder(ctx, uuid, order);
-      return { steps: await this.release.operationsOf(ctx, uuid), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
-    });
-    return oldOk('Step order changed', mongoIds(done));
-  }
-
   /** The press of a job not yet released: the Job Sheet's, or chosen here for a card made without one */
   @Post(':id/press')
   @HttpCode(200)
@@ -622,20 +577,6 @@ export class CompatJobCardController extends ProductionBase {
   async createMr(@Auth() who: Principal, @Param('id') id: string) {
     const done = await runAs(this.db, who, async (ctx) => this.demands.createMr(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND)));
     return oldOk(`${done.number} made: it waits on Review`, mongoIds(done));
-  }
-
-  /** The days of the steps with none, planned forward from a day */
-  @Post(':id/operations/plan-forward')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async planForward(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => {
-      const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, CARD_NOT_FOUND);
-      await assertFresh(ctx, 'job_cards', uuid, body, 'This job');
-      const { warnings, version } = await this.schedule.autoPlan(ctx, uuid, { from: body?.from });
-      return { steps: await this.release.operationsOf(ctx, uuid), warnings, __v: version, history: await this.schedule.historyOf(ctx, uuid) };
-    });
-    return oldOk('Steps planned', mongoIds(done));
   }
 
   @Post(':id/hold')
@@ -765,61 +706,13 @@ export class CompatJobCardController extends ProductionBase {
   }
 }
 
-const DAY_COLUMNS: XlsxColumn<Body>[] = [
-  { header: 'Machine', value: 'machine' }, { header: 'Group', value: 'group' }, { header: 'Day', value: 'day', type: 'date' }, { header: 'Job', value: 'job' }, { header: 'Step', value: 'step' },
-  { header: 'SOB', value: 'sobNumber' }, { header: 'Shift', value: 'shift' }, { header: 'Minutes', value: 'minutes', type: 'number' }, { header: 'On hold', value: 'onHold' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
-];
 type FloorJob = Awaited<ReturnType<JobFloorService['list']>>['data'][number];
 const JOB_COLUMNS: XlsxColumn<FloorJob>[] = [
   { header: 'Job', value: 'number' }, { header: 'Customer', value: (j) => j.customers.join(', ') }, { header: 'Product', value: (j) => j.products.join(', ') }, { header: 'SOB', value: (j) => j.sobs.join(', ') },
   { header: 'Sheets From Store', value: 'paperSheets', type: 'number' }, { header: 'Good Sheets Needed', value: 'sheets', type: 'number' }, { header: 'Pieces', value: 'pieces', type: 'number' }, { header: 'Status', value: (j) => String(j.status).replace(/_/g, ' ') }, { header: 'On hold', value: 'hold' },
-  { header: 'Next step', value: (j) => j.next?.label ?? '' }, { header: 'Machine', value: (j) => j.next?.machine ?? j.press ?? '' }, { header: 'Day', value: (j) => j.next?.day ?? '', type: 'date' },
-  { header: 'Steps planned', value: (j) => j.steps.planned, type: 'number' }, { header: 'Steps', value: (j) => j.steps.total, type: 'number' }, { header: 'Late steps', value: (j) => j.steps.late, type: 'number' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
+  { header: 'Next step', value: (j) => j.next?.label ?? '' }, { header: 'Machine', value: (j) => j.next?.machine ?? j.press ?? '' },
+  { header: 'Steps', value: (j) => j.steps.total, type: 'number' }, { header: 'Delivery date', value: 'deliveryDate', type: 'date' },
 ];
-
-/** The schedule board on the screens: GET /job-schedule?from&to */
-@CompatController('job-schedule')
-export class CompatJobScheduleController {
-  constructor(private readonly db: DbService, private readonly schedule: JobScheduleService) {}
-
-  /** The board as a file: one row for each step on each day it runs */
-  @Get('export')
-  @RequirePermission(`${CARD}_read`)
-  async exportBoard(@Auth() who: Principal, @Query() query: Body, @Res() res: Response) {
-    const board = await readAs(this.db, who, async (ctx) => this.schedule.board(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), from: textOf(query.from), to: textOf(query.to) }));
-    const rows = board.machines.flatMap((m) => m.days.flatMap((d) => d.steps.map((s) => ({ machine: m.name, group: m.group, day: d.day, job: s.job, step: `${s.label}${s.side ? ` (${s.side})` : ''}`, sobNumber: s.sobNumber, shift: s.shift, minutes: s.minutes, onHold: s.onHold, deliveryDate: s.deliveryDate }))));
-    await sendXlsx(res, `job-schedule-${board.from}`, DAY_COLUMNS, rows, { sheetName: 'Job schedule' });
-  }
-
-  @Post('run-order')
-  @HttpCode(200)
-  @RequirePermission(`${CARD}_update`)
-  async runOrder(@Auth() who: Principal, @Body() body: Body) {
-    const done = await runAs(this.db, who, async (ctx) => {
-      const plantId = await plantFor(ctx, who, `${CARD}_update`, body?.plantId);
-      const machineId = await platformId(ctx.tx, machines, body?.machineId, 'Machine not found');
-      const order = await platformIds(ctx.tx, jobCardOperations, Array.isArray(body?.order) ? body.order : [], 'That step is not on this day');
-      return this.schedule.runOrder(ctx, plantId, { machineId, day: body?.day, order });
-    });
-    return oldOk('Run order set', mongoIds(done));
-  }
-
-  @Get()
-  @RequirePermission(`${CARD}_read`)
-  async board(@Auth() who: Principal, @Query() query: Body) {
-    const board = await readAs(this.db, who, async (ctx) => this.schedule.board(ctx, { plantId: await plantFor(ctx, who, `${CARD}_read`, query.plantId), from: textOf(query.from), to: textOf(query.to) }));
-    return oldOk('Schedule', mongoIds(board));
-  }
-
-  /** The released jobs that need a planner's eye: asked apart, so the board itself stays quick */
-  @Get('attention')
-  @RequirePermission(`${CARD}_read`)
-  async attention(@Auth() who: Principal, @Query() query: Body) {
-    const plantId = await readAs(this.db, who, (ctx) => plantFor(ctx, who, `${CARD}_read`, query.plantId));
-    const jobs = await this.schedule.attention(plantId, (work) => readAs(this.db, who, work));
-    return oldOk('Jobs needing attention', mongoIds(jobs));
-  }
-}
 
 /** Jobs on Floor on the screens: the list first, then what the open jobs wait for */
 @CompatController('job-floor')

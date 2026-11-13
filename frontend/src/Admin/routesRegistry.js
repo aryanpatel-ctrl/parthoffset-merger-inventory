@@ -264,13 +264,6 @@ export const ROUTES = [
   // ---------------- Manufacturing ----------------
   { path: "/manufacturing/jobs", component: P.JobsOnFloor, permission: "jobcardgenerate_read", title: "Jobs on Floor", module: MANUFACTURING },
   { path: "/manufacturing/jobs/:id", component: P.JobFloorDoc, permission: "jobcardgenerate_read", title: "Job on Floor", module: MANUFACTURING, parent: "/manufacturing/jobs" },
-  { path: "/manufacturing/job-schedule", component: P.JobSchedule, permission: "jobcardgenerate_read", title: "Job Schedule", module: MANUFACTURING },
-  { path: "/manufacturing/job-work-outward", component: P.JobWorkOutward, permission: "jobWorkOutward_read", title: "Job Work Outward", module: MANUFACTURING },
-  { path: "/manufacturing/job-work-outward/create", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_create"], title: "New Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },
-  { path: "/manufacturing/job-work-outward/edit/:id", component: P.JobWorkChallanForm, permission: ["jobWorkOutward_read", "jobWorkOutward_update"], title: "Job Work Outward", module: MANUFACTURING, parent: "/manufacturing/job-work-outward" },
-  { path: "/manufacturing/job-work-inward", component: P.JobWorkInward, permission: "jobWorkInward_read", title: "Job Work Inward", module: MANUFACTURING },
-  { path: "/manufacturing/job-work-inward/create", component: P.JobWorkChallanForm, permission: ["jobWorkInward_read", "jobWorkInward_create"], title: "New Job Work Inward", module: MANUFACTURING, parent: "/manufacturing/job-work-inward" },
-  { path: "/manufacturing/job-work-inward/edit/:id", component: P.JobWorkChallanForm, permission: ["jobWorkInward_read", "jobWorkInward_update"], title: "Job Work Inward", module: MANUFACTURING, parent: "/manufacturing/job-work-inward" },
   // The stock list lives in the Inventory menu ("Stock"); the path stays for old links and bookmarks
   { path: "/manufacturing/tracking", component: P.InventoryTracking, permission: "inventoryStock_read", title: "Stock Balance", module: STOCK },
 ];

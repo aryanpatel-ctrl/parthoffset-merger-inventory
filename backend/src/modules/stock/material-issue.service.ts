@@ -16,6 +16,9 @@ import { unusableWhy } from './domain/batch-rules';
 import { roundTo } from '../../common/numbers';
 import { localToday } from '../../common/local-dates';
 import { MrService } from './mr.service';
+import { PlanningPolicyService } from './planning-policy.service';
+import { SettingsService } from '../../core/settings/settings.service';
+import { reservesStock, MrType } from './domain/mr-rules';
 import { USABLE_KINDS } from './reservation.service';
 import { StockLedgerService } from './stock-ledger.service';
 import { StoragePolicyService } from './storage-policy.service';
@@ -44,6 +47,9 @@ export interface IssueListQuery { q?: string; status?: string; mrId?: string }
  * issue with nothing back is cancelled by reversing its postings; a return is cancelled the same way. Rights: stock_read
  * to see, stock_post to make, issue, return and cancel (the current keys read in by rights-map.ts).
  */
+/** The setting: floor stock is used at the Production Entry, not issued to a job (owner 2026-11-11) */
+export const FLOOR_USE_AT_ENTRY = 'stock.floor_use_at_entry';
+
 @Injectable()
 export class MaterialIssueService {
   constructor(
@@ -54,7 +60,19 @@ export class MaterialIssueService {
     private readonly batches: BatchService,
     private readonly audit: AuditService,
     private readonly storage: StoragePolicyService,
+    private readonly policies: PlanningPolicyService,
+    private readonly settings: SettingsService,
   ) {}
+
+  /**
+   * The lines of a job's MR not issued but used at its Production Entry (owner 2026-11-11): floor stock (inks, glue; the
+   * items bought for stock) already on the floor, as SAP's production supply area. Their MR line still holds them
+   */
+  async usedAtEntry(ctx: Ctx, mr: { mrType: string; plantId: string; companyId: string; lines: { itemId: string }[] }): Promise<Set<string>> {
+    if (!reservesStock(mr.mrType as MrType)) return new Set();
+    if ((await this.settings.get<boolean>(ctx, FLOOR_USE_AT_ENTRY, { companyId: mr.companyId, plantId: mr.plantId })).value !== true) return new Set();
+    return this.policies.boughtForStock(ctx, [...new Set(mr.lines.map((l) => l.itemId))], [mr.plantId]);
+  }
 
   private async today(ctx: Ctx, companyId: string) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId));
@@ -82,9 +100,11 @@ export class MaterialIssueService {
     if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Add at least one item to issue', 422);
     const seen = new Set<string>();
     const lines = [];
+    const atEntry = await this.usedAtEntry(ctx, mr);
     for (const [i, l] of input.lines.entries()) {
       const line = mr.lines.find((x) => x.id === l?.mrLineId);
       if (!line) throw new DomainError(`Line ${i + 1} is not a line of ${mr.number}`, 422);
+      if (atEntry.has(line.itemId)) throw new DomainError(`"${line.itemName}" is floor stock: what the job uses is recorded at its Production Entry, not issued`, 422);
       if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is on the slip twice: change the quantity there instead`, 422);
       seen.add(line.id);
       if (line.decision !== 'approved') throw new DomainError(`"${line.itemName}" is ${line.decision} on ${mr.number}: only approved lines are issued`, 409);
@@ -191,6 +211,7 @@ export class MaterialIssueService {
     const mr = await this.mrs.get(ctx, mrId);
     const today = await this.today(ctx, mr.companyId);
     const out = [];
+    const atEntry = await this.usedAtEntry(ctx, mr);
     for (const line of mr.lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0)) {
       const [item] = await ctx.tx.select({ itemType: items.itemType }).from(items).where(eq(items.id, line.itemId)).limit(1);
       const lots = await this.lotsFor(ctx, mr.companyId, mr.plantId, { itemId: line.itemId, itemName: line.itemName, itemType: item.itemType, storageLocationId: null, batch: null }, today);
@@ -202,7 +223,7 @@ export class MaterialIssueService {
         places.set(l.storageLocationId, at);
       }
       const [issueAt] = issueLocationId ? await ctx.tx.select({ name: storageLocations.name }).from(storageLocations).where(eq(storageLocations.id, issueLocationId)).limit(1) : [];
-      out.push({ mrLineId: line.id, itemId: line.itemId, uom: line.uom, issueLocationId, issueLocationName: issueAt?.name ?? null, places: [...places.values()] });
+      out.push({ mrLineId: line.id, itemId: line.itemId, uom: line.uom, issueLocationId, issueLocationName: issueAt?.name ?? null, places: [...places.values()], atEntry: atEntry.has(line.itemId) });
     }
     return out;
   }

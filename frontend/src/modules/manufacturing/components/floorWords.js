@@ -1,4 +1,4 @@
-/** Pieces the manufacturing pages share: where a job opens, its stage in words, the time, and the band of figures */
+/** Pieces the manufacturing pages share: where a job opens, its stage in words, the time */
 export const jobPath = (id, tab) => `/admin/manufacturing/jobs/${id}${tab ? `?tab=${tab}` : ""}`;
 
 const STAGES = {
@@ -24,13 +24,6 @@ export const timeText = (minutes) => {
   const m = Math.round(Number(minutes) || 0);
   if (m < 60) return `${m} min`;
   return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
-};
-
-/** The same, where a board has no room: 5h46 */
-export const timeShort = (minutes) => {
-  const m = Math.round(Number(minutes) || 0);
-  if (m < 60) return `${m}m`;
-  return `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, "0") : ""}`;
 };
 
 export const shortDay = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });

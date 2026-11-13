@@ -6,12 +6,12 @@ const words = (v) => (Array.isArray(v) ? v.join(", ") : v === null || v === unde
 
 const SHOWN = 500;
 
-/** Who changed the job's plan and released it: what it was, what it became, and why. Past what is shown, it says so */
+/** Who released, held, resumed and unreleased the job: what it was, what it became, and why. Past what is shown, it says so */
 export default function JobPlanHistory({ history }) {
   return (
     <FieldSection data-testid="plan-history">
       {history.length >= SHOWN && <Text fontSize="xs" color="fg.subtle" mb={2}>The latest {SHOWN} changes. Older ones are kept in Audit Logs.</Text>}
-      {history.length === 0 ? <Text fontSize="sm" color="fg.subtle">Nothing has changed on this job's plan yet.</Text> : (
+      {history.length === 0 ? <Text fontSize="sm" color="fg.subtle">Nothing has happened to this job yet.</Text> : (
         <Table size="sm">
           <Thead><Tr><Th w="170px">When</Th><Th w="130px">Who</Th><Th>What changed</Th><Th>Why</Th></Tr></Thead>
           <Tbody>

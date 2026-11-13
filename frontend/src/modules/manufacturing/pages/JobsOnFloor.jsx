@@ -1,13 +1,13 @@
 /**
  * Jobs on Floor (manufacturing): every job at the plant, the ones that want a decision first. The
- * band of figures is also the filter. A job opens on its own page, where it is released and planned. The list reads first;
- * what each open job waits for and what needs a planner's eye follows, so the page stays quick with many jobs.
+ * band of figures is also the filter. A job opens on its own page, where it is released. The list reads first;
+ * what each open job waits for follows, so the page stays quick with many jobs.
  */
 import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Box, Button, Checkbox, CloseButton, Flex, HStack, Icon, IconButton, Input, InputGroup, InputLeftElement, Link, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
-import { FiAlertTriangle, FiCalendar, FiDownload, FiSearch } from "react-icons/fi";
+import { FiAlertTriangle, FiDownload, FiSearch } from "react-icons/fi";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { StatusIndicator } from "../../../shared/doc";
@@ -23,7 +23,7 @@ const clock = (at) => new Date(at).toLocaleTimeString("en-IN", { hour: "2-digit"
 const listStage = (j) => { const s = stageOf(j.status, j.readiness, j.hold); return j.readiness?.ready ? { ...s, label: "Ready" } : s; };
 const inRow = (list) => (list.length > 1 ? `${list[0]} +${list.length - 1}` : list[0] ?? "-");
 // What wants a decision comes first
-const urgency = (j) => (j.warnings.length || j.steps.late || j.overdue ? 0 : j.readiness && !j.readiness.ready ? 1 : j.readiness?.ready ? 2 : j.status === "released" ? 3 : 4);
+const urgency = (j) => (j.overdue ? 0 : j.readiness && !j.readiness.ready ? 1 : j.readiness?.ready ? 2 : j.status === "released" ? 3 : 4);
 
 const PAGE = 100;
 const FILTERS = {
@@ -33,12 +33,11 @@ const FILTERS = {
   hold: (j) => !!j.hold,
   in_production: (j) => j.status === "in_production",
   produced: (j) => j.status === "produced",
-  attention: (j) => j.warnings.length > 0,
-  late: (j) => j.steps.late > 0 || j.overdue,
+  late: (j) => j.overdue,
 };
 const NOTHING = {
   ready: "No job is ready to release.", waiting: "No job is waiting.", released: "No job is released.", hold: "No job is on hold.", in_production: "No job is in production.",
-  produced: "No job is produced and waiting to close.", complete: "No job is complete.", attention: "No job needs attention.", late: "No step is late.",
+  produced: "No job is produced and waiting to close.", complete: "No job is complete.", late: "No job is past its delivery date.",
 };
 
 /** What this job needs next, in one line */
@@ -58,17 +57,6 @@ const NextUp = ({ job, checking }) => {
   if (job.hold) return <Tooltip label={job.hold} placement="top-start"><Text as="span" color="indicator.yellow.fg">{job.hold}</Text></Tooltip>;
   if (!job.next) return "-";
   return <Text as="span">{stepWords(job.next)}</Text>;
-};
-
-const PlanBar = ({ steps }) => {
-  if (!steps.total) return "-";
-  const share = Math.round((steps.planned / steps.total) * 100);
-  return (
-    <HStack spacing={1} minW="70px">
-      <Box flex="1" h="4px" bg="bg.muted" borderRadius="full" overflow="hidden"><Box h="100%" w={`${share}%`} bg="brand.500" /></Box>
-      <Text fontSize="xs" whiteSpace="nowrap" sx={{ fontVariantNumeric: "tabular-nums" }}>{steps.planned}/{steps.total}</Text>
-    </HStack>
-  );
 };
 
 export default function JobsOnFloor() {
@@ -118,8 +106,7 @@ export default function JobsOnFloor() {
 
   const jobs = useMemo(() => {
     const ready = new Map((signals.data?.readiness ?? []).map((r) => [r.cardId, r]));
-    const flagged = new Map((signals.data?.attention ?? []).map((a) => [a.cardId, a.warnings]));
-    return (list.data?.data ?? []).map((j) => ({ ...j, readiness: ready.get(j._id), warnings: flagged.get(j._id) ?? [] }));
+    return (list.data?.data ?? []).map((j) => ({ ...j, readiness: ready.get(j._id) }));
   }, [list.data, signals.data]);
 
   const checking = signals.isLoading;
@@ -135,7 +122,6 @@ export default function JobsOnFloor() {
     { key: "in_production", label: "In production", value: count("in_production") },
     { key: "produced", label: "Produced", value: count("produced") },
     { key: "complete", label: "Complete", value: list.data?.counts?.complete ?? 0 },
-    { key: "attention", label: "Attention", value: known(count("attention")), tone: "warn" },
     { key: "late", label: "Late", value: count("late"), tone: "alert" },
   ];
   const select = (key) => {
@@ -146,7 +132,7 @@ export default function JobsOnFloor() {
   };
 
   const shown = view === "complete"
-    ? (finished.data?.data ?? []).map((j) => ({ ...j, warnings: [] }))
+    ? finished.data?.data ?? []
     : [...(FILTERS[view] ? jobs.filter(FILTERS[view]) : jobs)].sort((a, b) => urgency(a) - urgency(b));
   const pages = Math.max(1, Math.ceil(shown.length / PAGE));
   const paging = view === "complete" ? finished.data?.pagination : { page, totalPages: pages, hasPrevPage: page > 1, hasNextPage: page < pages };
@@ -185,7 +171,6 @@ export default function JobsOnFloor() {
             <Input h="28px" aria-label="Search jobs" placeholder="Job, customer, product, SOB" value={typed} onChange={(e) => setTyped(e.target.value)} />
           </InputGroup>
           <Tooltip label="Download as Excel"><IconButton size="sm" variant="outline" aria-label="Download as Excel" icon={<FiDownload />} onClick={toExcel} /></Tooltip>
-          <Button size="sm" variant="outline" leftIcon={<FiCalendar />} onClick={() => navigate("/admin/manufacturing/job-schedule")}>Job schedule</Button>
         </HStack>
       </Flex>
 
@@ -228,15 +213,15 @@ export default function JobsOnFloor() {
           <Thead position="sticky" top={0} zIndex={1}>
             <Tr>
               {canRelease && <Th w="28px" px={1} aria-label="Choose" />}
-              <Th w="24px" px={1} aria-label="Needs attention" />
+              <Th w="24px" px={1} aria-label="Late" />
               <Th>Job</Th><Th>Customer</Th><Th>Product</Th><Th isNumeric>Sheets From Store</Th><Th isNumeric>Good Sheets Needed</Th>
-              <Th>Stage</Th><Th>Next</Th><Th>Machine</Th><Th>Day</Th><Th>Planned</Th><Th>Delivery</Th>
+              <Th>Stage</Th><Th>Next</Th><Th>Machine</Th><Th>Delivery</Th>
             </Tr>
           </Thead>
           <Tbody>
-            {list.isLoading && [0, 1, 2, 3, 4].map((i) => <Tr key={i}><Td colSpan={14}><Skeleton h="14px" /></Td></Tr>)}
+            {list.isLoading && [0, 1, 2, 3, 4].map((i) => <Tr key={i}><Td colSpan={11}><Skeleton h="14px" /></Td></Tr>)}
             {!list.isLoading && rows.map((j) => {
-              const alerts = [...(j.overdue ? [`Delivery date ${shortDay(j.deliveryDate)} has passed`] : []), ...(j.steps.late ? [`${j.steps.late} step${j.steps.late > 1 ? "s" : ""} past their day`] : []), ...j.warnings];
+              const alerts = j.overdue ? [`Delivery date ${shortDay(j.deliveryDate)} has passed`] : [];
               return (
                 <Tr key={j._id} data-testid="floor-job" cursor="pointer" _hover={{ bg: "bg.subtle" }} onClick={() => navigate(jobPath(j._id))}>
                   {canRelease && (
@@ -248,7 +233,7 @@ export default function JobsOnFloor() {
                     {alerts.length > 0 && (
                       <Tooltip label={alerts.join(" · ")} placement="top-start">
                         <Box as="span" display="inline-flex" data-testid="floor-alert" aria-label={alerts.join(". ")}>
-                          <Icon as={FiAlertTriangle} boxSize="14px" color={j.steps.late || j.overdue ? "indicator.red.fg" : "indicator.orange.fg"} />
+                          <Icon as={FiAlertTriangle} boxSize="14px" color="indicator.red.fg" />
                         </Box>
                       </Tooltip>
                     )}
@@ -263,15 +248,13 @@ export default function JobsOnFloor() {
                   <Td><StatusIndicator indicator={listStage(j)} /></Td>
                   <Td whiteSpace="nowrap"><NextUp job={j} checking={checking} /></Td>
                   <Td maxW="110px" isTruncated title={j.next?.machine ?? j.press ?? ""}>{j.next?.machine ?? j.press ?? "-"}</Td>
-                  <Td whiteSpace="nowrap">{j.next?.day ? shortDay(j.next.day) : "-"}</Td>
-                  <Td><PlanBar steps={j.steps} /></Td>
                   <Td whiteSpace="nowrap" color={j.overdue ? "indicator.red.fg" : undefined} fontWeight={j.overdue ? "medium" : undefined}>{j.deliveryDate ? shortDay(j.deliveryDate) : "-"}</Td>
                 </Tr>
               );
             })}
             {!list.isLoading && !shown.length && (
-              <Tr><Td colSpan={14} py={6} textAlign="center" color="fg.subtle" data-testid="floor-empty">
-                {q ? `No job matches "${q}".` : unknown && ["ready", "waiting", "attention"].includes(view) ? "Not known: the check could not be read." : NOTHING[view] ?? "No jobs yet."}
+              <Tr><Td colSpan={11} py={6} textAlign="center" color="fg.subtle" data-testid="floor-empty">
+                {q ? `No job matches "${q}".` : unknown && ["ready", "waiting"].includes(view) ? "Not known: the check could not be read." : NOTHING[view] ?? "No jobs yet."}
               </Td></Tr>
             )}
           </Tbody>

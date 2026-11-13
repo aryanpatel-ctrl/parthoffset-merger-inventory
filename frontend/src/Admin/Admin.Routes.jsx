@@ -210,13 +210,11 @@ export default function AdminRoutes() {
 
       {/* Module roots and moved / retired URLs */}
       <Route path="/inventory" element={<Navigate to="/admin/inventory/dashboard" replace />} />
-      <Route path="/inventory/job-work-outward/*" element={<RedirectToManufacturing />} />
-      <Route path="/inventory/job-work-inward/*" element={<RedirectToManufacturing />} />
       <Route path="/inventory/tracking" element={<RedirectToManufacturing />} />
       {/* Returns / debit notes are created by the GRN quality check, not by hand */}
       <Route path="/inventory/purchase-return/create" element={<Navigate to="/admin/inventory/purchase-return" replace />} />
       <Route path="/inventory/debit-note/create" element={<Navigate to="/admin/inventory/debit-note" replace />} />
-      <Route path="/manufacturing" element={<Navigate to="/admin/manufacturing/job-work-outward" replace />} />
+      <Route path="/manufacturing" element={<Navigate to="/admin/manufacturing/jobs" replace />} />
 
       {/* Unknown page: a real 404 (it used to jump silently to the profile) */}
       <Route path="*" element={<NotFoundPage />} />

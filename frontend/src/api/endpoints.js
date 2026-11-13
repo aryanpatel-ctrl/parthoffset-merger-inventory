@@ -304,31 +304,6 @@ export const ENDPOINTS = {
     PLACES: (mrId) => `/inventory/material-issue/places?materialRequisition=${encodeURIComponent(mrId)}`,
   },
 
-  // Job Work Challan
-  JOB_WORK_CHALLAN: {
-    LIST: '/manufacturing/job-work',
-    DETAIL: (id) => `/manufacturing/job-work/${id}`,
-    UPDATE: (id) => `/manufacturing/job-work/${id}`,
-    DELETE: (id) => `/manufacturing/job-work/${id}`,
-    CREATE_OUTWARD: '/manufacturing/job-work/outward',
-    CREATE_INWARD: '/manufacturing/job-work/inward',
-    PENDING_OUTWARD: '/manufacturing/job-work/pending-outward',
-    READY_FOR_INWARD: '/manufacturing/job-work/ready-for-inward',
-    BY_VENDOR: (vendorId) => `/manufacturing/job-work/by-vendor/${vendorId}`,
-    BY_JOB_CARD: (jobCardId) => `/manufacturing/job-work/by-job-card/${jobCardId}`,
-    // Job Work Reservation System endpoints
-    JOB_CARDS_WITH_ITEMS: '/manufacturing/job-work/job-cards-with-items',
-    AVAILABLE_ITEMS: (jobCardId) => `/manufacturing/job-work/available-items/${jobCardId}`,
-    MATERIAL_ISSUES: (jobCardId) => `/manufacturing/job-work/material-issues/${jobCardId}`,
-    VALIDATE: (id) => `/manufacturing/job-work/${id}/validate`,
-    SEND: (id) => `/manufacturing/job-work/${id}/send`,
-    ACKNOWLEDGE: (id) => `/manufacturing/job-work/${id}/acknowledge`,
-    UPDATE_STATUS: (id) => `/manufacturing/job-work/${id}/update-status`,
-    RECEIVE: (id) => `/manufacturing/job-work/${id}/receive`,
-    CLOSE: (id) => `/manufacturing/job-work/${id}/close`,
-    CANCEL: (id) => `/manufacturing/job-work/${id}/cancel`,
-  },
-
   STOCK_TRANSFER: {
     ...createCrudEndpoints('/inventory/stock-transfers'),
     SUBMIT: (id) => `/inventory/stock-transfers/${id}/submit`,

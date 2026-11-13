@@ -31,13 +31,11 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { MrInput, MrService } from '../src/modules/stock/mr.service';
 import { kgOfGrams } from '../src/modules/production/domain/ink-rules';
 import { InkCalculatorService } from '../src/modules/production/ink-calculator.service';
-import { ShiftsService } from '../src/modules/masters/shifts.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
-import { JobFloorService } from '../src/modules/manufacturing/job-floor.service';
+import { inBatches, JobFloorService } from '../src/modules/manufacturing/job-floor.service';
 import { JobReleaseService } from '../src/modules/manufacturing/job-release.service';
-import { inBatches, JobScheduleService, StepChange } from '../src/modules/manufacturing/job-schedule.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
 import { RoutingsService } from '../src/modules/masters/routings.service';
@@ -1763,19 +1761,11 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     expect(await refusal(inT((ctx) => release().release(ctx, card.id)))).toMatch(/^Why release it as it stands\? Die Drawing/);
     await inT((ctx) => release().release(ctx, card.id, { reason: 'die comes next week, printing can start' }));
     expect((await inT((ctx) => cards().get(ctx, card.id))).status).toBe('released');
-    // The released job keeps saying so until the die is in, in true words
-    const warned = async () => (await inT((ctx) => app.get(JobScheduleService).planOf(ctx, card.id))).warnings.filter((w: string) => /Die Drawing/.test(w));
-    expect(await warned()).toEqual(['Die Drawing: not made yet, its step waits for it']);
     // The die can still be made and finished on a released job
     const steps = app.get(ProcessStepsService);
     const made = await inT((ctx) => steps.makeFromSheet(ctx, { jobSheetId: job.sheet.id, kind: 'die_drawing' }));
-    expect(await warned()).toEqual([expect.stringMatching(/^Die Drawing .+ is still being made \(pending\): its step waits for it$/)]);
     await inT((ctx) => steps.markDone(ctx, made.steps[0].id, {}));
     expect((await owner.query('select status from documents where id = $1', [made.steps[0].id])).rows[0].status).toBe('done');
-    expect(await warned()).toEqual([]);
-    // Marked by mistake: it went to the floor without this die, so it can be taken back
-    await inT((ctx) => steps.undoDone(ctx, made.steps[0].id, 'the die has not come in yet'));
-    expect(await warned()).toEqual([expect.stringMatching(/is still being made/)]);
   });
 
   test('a card lists what stands in the way, and is refused until it is clear', async () => {
@@ -2123,225 +2113,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
     expect((await http().get(`${url}/ready-check`).set(as('planner'))).body.data.status).toBe('open');
   });
 
-  describe('the schedule of a released job (M1d)', () => {
-    const schedule = () => app.get(JobScheduleService);
-    const releasedJob = async () => {
-      await allProcessInks();
-      const job = await jobReady();
-      await clear(job);
-      await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
-      return job;
-    };
-    const steps = (id: string) => inT((ctx) => release().operationsOf(ctx, id));
-    const stepOf = async (id: string, operation: string) => (await steps(id)).find((o) => o.operation === operation) as Awaited<ReturnType<typeof steps>>[number];
-    const change = (cardId: string, stepId: string, input: StepChange) => inT((ctx) => schedule().changeStep(ctx, cardId, stepId, input));
-    const dayAfter = (n: number) => new Date(new Date(`${localToday('Asia/Kolkata')}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
-    const press = (over: Record<string, unknown> = {}) => inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Komori 2', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 4000, makeReadyMinutes: 60, ...over } as never));
-    const shift = async (name: string, plantId = t.ahd) => inT(async (ctx) => app.get(ShiftsService).create(ctx, await who('admin'), { plantId, name, startsAt: '06:00', endsAt: '14:00' } as never));
-    const board = (from = dayAfter(0), to = dayAfter(6)) => inT((ctx) => schedule().board(ctx, { plantId: t.ahd, from, to }));
-
-    test('a step planned on a day and shift goes on the board; a machine over its hours is said, not refused', async () => {
-      const job = await releasedJob();
-      const printing = await stepOf(job.card.id, 'printing');
-      const first = await board();
-      expect(first.unscheduled.map((s) => s.operation)).toEqual(['sheeting', 'printing', 'packing']);
-      // The steps of each order say whose they are; the sheet's are the whole job's
-      expect(first.unscheduled.map((s) => s.sobNumber)).toEqual([null, null, job.o.sob.number]);
-      expect((await stepOf(job.card.id, 'packing')).sobNumber).toBe(job.o.sob.number);
-      expect(first.machines.flatMap((m) => m.days.flatMap((d) => d.steps))).toEqual([]);
-      const morning = await shift('Morning');
-      await change(job.card.id, printing.id, { plannedDay: dayAfter(2), plannedShiftId: morning.id });
-      await owner.query('update machines set capacity_hours_per_day = 1 where id = $1', [t.machine]);
-      const after = await board();
-      expect(after.unscheduled.map((s) => s.operation)).toEqual(['sheeting', 'packing']);
-      const heidelberg = after.machines.find((m) => m.id === t.machine) as (typeof after.machines)[number];
-      const planned = heidelberg.days[2];
-      const minutes = Math.round(Number(printing.setupMinutes) + Number(printing.runMinutes));
-      expect([planned.day, planned.steps.map((s) => [s.job, s.operation, s.shift]), planned.minutes, heidelberg.capacityMinutes, planned.over]).toEqual([dayAfter(2), [[job.card.number, 'printing', 'Morning']], minutes, 60, false]);
-      expect(heidelberg.days[1]).toMatchObject({ minutes: 0, over: false, steps: [] });
-      // A second step on that machine that day: over its hours, said and not refused
-      const packing = await stepOf(job.card.id, 'packing');
-      await owner.query('update job_card_operations set machine_id = $2, setup_minutes = 0, run_minutes = 40 where id = $1', [packing.id, t.machine]);
-      await change(job.card.id, packing.id, { plannedDay: dayAfter(2) });
-      const crowded = (await board()).machines.find((m) => m.id === t.machine)?.days[2];
-      expect([crowded?.minutes, crowded?.over]).toEqual([minutes + 40, true]);
-      const audit = (await owner.query(`select changes from change_log where doc_id = $1 and action = 'update' order by seq desc limit 1`, [job.card.id])).rows[0];
-      expect(JSON.stringify(audit.changes)).toContain(dayAfter(2));
-    });
-
-    test('a machine change needs a reason, keeps the baseline, takes the new machine\'s time; its quantities stay', async () => {
-      const job = await releasedJob();
-      const before = await stepOf(job.card.id, 'printing');
-      const komori = await press();
-      expect(await refusal(change(job.card.id, before.id, { machineId: komori.id }))).toMatch(/say why the machine changes/);
-      await change(job.card.id, before.id, { machineId: komori.id, reason: 'Heidelberg breakdown' });
-      const after = await stepOf(job.card.id, 'printing');
-      expect([after.machineId, after.machineName, after.baselineMachineId]).toEqual([komori.id, 'Komori 2', t.machine]);
-      expect([after.plannedIn, after.allowance, after.plannedOut]).toEqual([before.plannedIn, before.allowance, before.plannedOut]);
-      expect([after.setupMinutes, after.runMinutes]).toEqual([60, Math.round((before.plannedIn / 4000) * 60 * 100) / 100]);
-      const history = (await owner.query(`select reason from change_log where doc_id = $1 and reason = 'Heidelberg breakdown'`, [job.card.id])).rows;
-      expect(history).toHaveLength(1);
-    });
-
-    test('refused: a machine of the wrong kind, inactive, at another plant, of too few colours, or outside for a step that stays in', async () => {
-      const job = await releasedJob();
-      const printing = await stepOf(job.card.id, 'printing');
-      const moved = (machineId: string) => refusal(change(job.card.id, printing.id, { machineId, reason: 'try another press' }));
-      const bench = (await steps(job.card.id)).find((o) => o.operation === 'packing')?.machineId as string;
-      expect(await moved(bench)).toMatch(/Packing bench does not run printing/);
-      expect(await moved((await press({ name: 'Mono', maxColours: 2 })).id)).toMatch(/Mono prints 2 colours at once, this pass has \d/);
-      const old = await press({ name: 'Old press' });
-      await owner.query('update machines set status = 0 where id = $1', [old.id]);
-      expect(await moved(old.id)).toMatch(/Old press is inactive/);
-      const vapi = await inT((ctx) => app.get(MachinesService).create(ctx, { plantId: t.vapi, name: 'Vapi press', machineType: 'Printing', operationKinds: ['printing'] } as never));
-      expect(await moved(vapi.id)).toMatch(/that machine is not at this plant/);
-      const outside = await press({ name: 'Outside press' });
-      const worker = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Sabka Printers', gstin: gstin('24AABCS5678C1Z') }));
-      await owner.query('update machines set outside = true, supplier_id = $2 where id = $1', [outside.id, worker.id]);
-      expect(await moved(outside.id)).toMatch(/this step does not run outside/);
-      await expect(moved('not-a-machine')).resolves.toMatch(/that machine is not at this plant/);
-      expect(await refusal(change(job.card.id, printing.id, { machineId: null, reason: 'no machine at all' }))).toMatch(/which machine runs it/);
-      expect((await stepOf(job.card.id, 'printing')).machineId).toBe(t.machine);
-    });
-
-    test('the day: not gone by, a real date; a shift needs a day and its plant; clearing the day clears the shift', async () => {
-      const job = await releasedJob();
-      const { id } = await stepOf(job.card.id, 'printing');
-      expect(await refusal(change(job.card.id, id, { plannedDay: dayAfter(-1) }))).toMatch(/has passed/);
-      for (const bad of ['2026-13-45', 'tomorrow', '2026-02-30', 5 as never]) expect(await refusal(change(job.card.id, id, { plannedDay: bad }))).toMatch(/the day is a date/);
-      await change(job.card.id, id, { plannedDay: dayAfter(0) });
-      const morning = await shift('Morning');
-      expect(await refusal(change(job.card.id, id, { plannedShiftId: (await shift('Vapi night', t.vapi)).id }))).toMatch(/that shift is not at this plant/);
-      expect(await refusal(change(job.card.id, id, { plannedShiftId: 'junk' }))).toMatch(/that shift is not at this plant/);
-      await change(job.card.id, id, { plannedShiftId: morning.id });
-      expect((await stepOf(job.card.id, 'printing')).plannedShiftId).toBe(morning.id);
-      await change(job.card.id, id, { plannedDay: null });
-      const cleared = await stepOf(job.card.id, 'printing');
-      expect([cleared.plannedDay, cleared.plannedShiftId]).toEqual([null, null]);
-      expect(await refusal(change(job.card.id, id, { plannedShiftId: morning.id }))).toMatch(/choose the day first/);
-    });
-
-    test('a day gone by shows as late and can be moved on; a day before the step it waits for is said, not refused', async () => {
-      const job = await releasedJob();
-      const [sheeting, printing] = await steps(job.card.id);
-      const { warnings } = await inT(async (ctx) => {
-        await schedule().changeStep(ctx, job.card.id, sheeting.id, { plannedDay: dayAfter(3) });
-        return schedule().changeStep(ctx, job.card.id, printing.id, { plannedDay: dayAfter(1) });
-      });
-      expect(warnings).toEqual([`Printing is planned on ${dayAfter(1)}, before Sheeting on ${dayAfter(3)}`]);
-      await owner.query('update job_card_operations set planned_day = $2 where id = $1', [printing.id, dayAfter(-2)]);
-      expect((await board()).late.map((s) => s.operation)).toEqual(['printing']);
-      // A later change of its machine leaves the old day alone; the day itself moves on
-      const komori = await press();
-      await change(job.card.id, printing.id, { machineId: komori.id, reason: 'Heidelberg breakdown' });
-      await change(job.card.id, printing.id, { plannedDay: dayAfter(4) });
-      expect((await board()).late).toEqual([]);
-    });
-
-    test('the order: every step once, nothing against the job; the same order twice changes nothing; quantities stay', async () => {
-      const job = await releasedJob();
-      const all = await steps(job.card.id);
-      const ids = all.map((s) => s.id);
-      const order = (o: string[]) => refusal(inT((ctx) => schedule().reorder(ctx, job.card.id, o)));
-      expect(await order(ids.slice(1))).toMatch(/every step of the job, once/);
-      expect(await order([ids[0], ids[0], ids[1]])).toMatch(/every step of the job, once/);
-      expect(await order('junk' as never)).toMatch(/every step of the job, once/);
-      expect(await order([ids[1], ids[0], ids[2]])).toMatch(/Printing .*can't run before Sheeting/);
-      expect(await order([ids[2], ids[1], ids[0]])).toMatch(/can't run before/);
-      const audited = async () => (await owner.query(`select count(*)::int as n from change_log where doc_id = $1 and action = 'update'`, [job.card.id])).rows[0].n;
-      const was = await audited();
-      expect(await order(ids)).toBeNull();
-      expect(await audited()).toBe(was);
-      expect(await steps(job.card.id)).toEqual(all);
-    });
-
-    test('a step started is left alone', async () => {
-      const job = await releasedJob();
-      const printing = await stepOf(job.card.id, 'printing');
-      await owner.query(`update job_card_operations set status = 'in_progress' where id = $1`, [printing.id]);
-      expect(await refusal(change(job.card.id, printing.id, { plannedDay: dayAfter(1) }))).toMatch(/has started/);
-      expect(await refusal(change(job.card.id, printing.id, { machineId: (await press()).id, reason: 'Heidelberg breakdown' }))).toMatch(/has started/);
-    });
-
-    test('forward and back: an open job can\'t be planned; unrelease drops the plan; released again starts clean; a cancelled job leaves the board', async () => {
-      await allProcessInks();
-      const job = await jobReady();
-      await clear(job);
-      expect(await refusal(inT((ctx) => schedule().reorder(ctx, job.card.id, [])))).toMatch(/only a released job's steps are planned/);
-      const go = () => inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
-      await go();
-      const printing = await stepOf(job.card.id, 'printing');
-      await change(job.card.id, printing.id, { plannedDay: dayAfter(1), machineId: (await press()).id, reason: 'Heidelberg breakdown' });
-      await inT((ctx) => release().unrelease(ctx, job.card.id, { reason: 'going back' }));
-      expect(await refusal(change(job.card.id, printing.id, { plannedDay: dayAfter(2) }))).toMatch(/only a released job's steps are planned/);
-      expect((await board()).unscheduled).toEqual([]);
-      await go();
-      const fresh = await stepOf(job.card.id, 'printing');
-      expect([fresh.plannedDay, fresh.machineId]).toEqual([null, t.machine]);
-      await owner.query(`update documents set status = 'fulfilled' where id = $1`, [job.mr.id]);
-      await inT((ctx) => cards().cancel(ctx, job.card.id, 'client cancelled the job'));
-      const after = await board();
-      expect([after.unscheduled, after.machines.flatMap((m) => m.days.flatMap((d) => d.steps))]).toEqual([[], []]);
-    });
-
-    test('an order increase keeps the plan and grows the time; undone, the time comes back', async () => {
-      const job = await releasedJob();
-      const before = await stepOf(job.card.id, 'printing');
-      await change(job.card.id, before.id, { plannedDay: dayAfter(1) });
-      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 12000, reason: 'client increased the order' }));
-      await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), job.card.id));
-      const after = await stepOf(job.card.id, 'printing');
-      expect(after.plannedDay).toBe(dayAfter(1));
-      expect(after.runMinutes).toBeCloseTo(((before.plannedIn + 500) / 8000) * 60, 1);
-      await inT((ctx) => cards().undoIncrease(ctx, job.card.id, 'client changed their mind'));
-      const back = await stepOf(job.card.id, 'printing');
-      expect([back.plannedIn, back.runMinutes, back.plannedDay]).toEqual([before.plannedIn, before.runMinutes, dayAfter(1)]);
-    });
-
-    test('two people at the same moment: both days land in turn, one order, nothing lost', async () => {
-      const job = await releasedJob();
-      const [sheeting, printing] = await steps(job.card.id);
-      await Promise.all([change(job.card.id, sheeting.id, { plannedDay: dayAfter(1) }), change(job.card.id, printing.id, { plannedDay: dayAfter(2) })]);
-      expect((await steps(job.card.id)).map((s) => s.plannedDay)).toEqual([dayAfter(1), dayAfter(2), null]);
-      const twice = await Promise.all([change(job.card.id, sheeting.id, { plannedDay: dayAfter(3) }), change(job.card.id, sheeting.id, { plannedDay: dayAfter(3) })]);
-      expect(twice).toHaveLength(2);
-      expect((await owner.query(`select count(*)::int as n from change_log where doc_id = $1 and action = 'update' and changes::text like $2`, [job.card.id, `%${dayAfter(3)}%`])).rows[0].n).toBe(1);
-    });
-
-    test('on the screens and the API: by right and plant; another job\'s step is refused; the board by plant', async () => {
-      const job = await releasedJob();
-      const other = await inT(async () => (await cardFor(await order())).card);
-      const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
-      const list = (await http().get(`${url}/operations`).set(as('planner'))).body.data as { _id: string; operation: string }[];
-      const printing = list.find((o) => o.operation === 'printing') as { _id: string };
-      const body = { plannedDay: dayAfter(1) };
-      expect((await http().patch(`${url}/operations/${printing._id}`).set(as('store')).send(body)).status).toBe(403);
-      const done = await http().patch(`${url}/operations/${printing._id}`).set(as('planner')).send(body);
-      expect([done.status, done.body.data.steps.find((o: { _id: string }) => o._id === printing._id).plannedDay]).toEqual([200, dayAfter(1)]);
-      // A step is reached only through its own job
-      await setStatus(other.id, 'released');
-      expect((await http().patch(`/compat/admin/job-card-generate/${legacyId(other.id)}/operations/${printing._id}`).set(as('planner')).send({ plannedDay: dayAfter(5) })).status).toBe(404);
-      const order2 = await http().post(`${url}/operations/order`).set(as('planner')).send({ order: list.map((o) => o._id) });
-      expect(order2.status).toBe(200);
-      expect((await http().post(`${url}/operations/order`).set(as('planner')).send({ order: [...list].reverse().map((o) => o._id) })).status).toBe(400);
-      const compat = await http().get('/compat/admin/job-schedule').query({ from: dayAfter(0), to: dayAfter(6) }).set(as('planner'));
-      expect([compat.status, compat.body.data.unscheduled.map((s: { operation: string }) => s.operation)]).toEqual([200, ['sheeting', 'packing']]);
-      const options = await http().get(`${url}/plan-options`).set(as('planner'));
-      expect(options.body.data.machines.map((m: { name: string }) => m.name)).toContain('Heidelberg CD 102');
-      expect(options.body.data.warnings).toEqual([]);
-      expect((await http().get('/compat/admin/job-schedule').query({ from: 'x', to: dayAfter(6) }).set(as('planner'))).status).toBe(400);
-      expect((await http().get('/compat/admin/job-schedule').query({ from: dayAfter(0), to: dayAfter(6) }).set(as('store'))).status).toBe(403);
-      // The platform's own routes
-      const platform = await http().get('/admin/job-schedule').query({ plantId: t.ahd, from: dayAfter(0), to: dayAfter(6) }).set(as('planner'));
-      expect(platform.status).toBe(200);
-      expect((await http().get('/admin/job-schedule').query({ plantId: t.vapi, from: dayAfter(0), to: dayAfter(6) }).set(as('planner'))).status).toBe(403);
-      expect((await http().get('/admin/job-schedule').query({ plantId: 'junk', from: dayAfter(0), to: dayAfter(6) }).set(as('planner'))).status).toBe(404);
-      expect((await http().get('/admin/job-schedule').query({ plantId: t.ahd, from: dayAfter(0), to: dayAfter(90) }).set(as('planner'))).status).toBe(422);
-    });
-  });
-
   describe('what the floor does to a released job (attacks 2026-11-05)', () => {
-    const schedule = () => app.get(JobScheduleService);
     const releasedJob = async () => {
       await allProcessInks();
       const job = await jobReady();
@@ -2350,7 +2122,6 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       return job;
     };
     const steps = (id: string) => inT((ctx) => release().operationsOf(ctx, id));
-    const warnings = (id: string) => inT((ctx) => schedule().warningsOf(ctx, id));
     const dayAfter = (n: number) => new Date(new Date(`${localToday('Asia/Kolkata')}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
     const statusOf = async (id: string) => (await owner.query('select status from documents where id = $1', [id])).rows[0].status;
     const paperOf = async (cardId: string) => (await inT((ctx) => cards().materials(ctx, cardId))).materials.find((m) => m.itemId === t.paper) as { needed: number; reserved: number; issued: number; short: number };
@@ -2423,63 +2194,11 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(await refusal(close())).toBeNull();
     });
 
-    test('the order changes under it: said on the job, both ways, until it is dealt with', async () => {
+    test('the job\'s history says who released it, when and why, in names', async () => {
       const job = await releasedJob();
-      expect(await warnings(job.card.id)).toEqual([]);
-      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));
-      expect(await warnings(job.card.id)).toEqual([expect.stringMatching(/now asks 6,000, this job still makes 10,000: unrelease it/)]);
-      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 12000, reason: 'client wants more now' }));
-      expect(await warnings(job.card.id)).toEqual([expect.stringMatching(/now asks 12,000, this job was made for 10,000: use the order increase/)]);
-      await inT(async (ctx) => cards().orderIncrease(ctx, await who('admin'), job.card.id));
-      expect((await warnings(job.card.id)).filter((w) => /now asks/.test(w))).toEqual([]);
-    });
-
-    test('paper lost after release, a machine or shift taken out of use: said on the job and the plant\'s list; the shift keeps its name', async () => {
-      const job = await releasedJob();
-      const [first] = await steps(job.card.id);
-      const morning = await inT(async (ctx) => app.get(ShiftsService).create(ctx, await who('admin'), { plantId: t.ahd, name: 'Morning', startsAt: '06:00', endsAt: '14:00' } as never));
-      await inT((ctx) => schedule().changeStep(ctx, job.card.id, first.id, { plannedDay: dayAfter(1), plannedShiftId: morning.id }));
-      await owner.query('update stock_balances set quantity = 100 where item_id = $1', [t.paper]);
-      await owner.query('update shifts set status = 0 where id = $1', [morning.id]);
-      await inT((ctx) => app.get(MachinesService).setStatus(ctx, t.machine, 0, 'sold it off'));
-      const said = await warnings(job.card.id);
-      expect(said).toEqual(expect.arrayContaining([expect.stringMatching(/Art Card.+1,200 Sheets short for this job/), expect.stringMatching(/Printing is on Heidelberg CD 102, which is not in use/), expect.stringMatching(/on the Morning shift, which is not in use/)]));
-      expect(await schedule().attention(t.ahd, inT)).toEqual([{ cardId: job.card.id, job: job.card.number, warnings: said }]);
-      const [planned] = await steps(job.card.id);
-      expect(planned.shiftName).toBe('Morning');
-      const board = await inT((ctx) => schedule().board(ctx, { plantId: t.ahd, from: dayAfter(0), to: dayAfter(6) }));
-      expect(board.machines.flatMap((m) => m.days.flatMap((d) => d.steps)).map((s) => s.shift)).toEqual(['Morning']);
-      expect(board.machines.find((m) => m.id === t.machine)).toMatchObject({ active: false });
-    });
-
-    test('a stale screen is refused: a second planner\'s change is never overwritten unseen', async () => {
-      const job = await releasedJob();
-      const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
-      const list = (await http().get(`${url}/operations`).set(as('planner'))).body.data as { _id: string }[];
-      const opened = (await http().get(`${url}/plan-options`).set(as('planner'))).body.data.__v;
-      const first = await http().patch(`${url}/operations/${list[0]._id}`).set(as('planner')).send({ plannedDay: dayAfter(1), __v: opened });
-      expect(first.status).toBe(200);
-      expect(first.body.data.__v).toBeGreaterThan(opened);
-      // The second planner still holds the plan as it was when both opened it
-      const stale = await http().patch(`${url}/operations/${list[1]._id}`).set(as('planner')).send({ plannedDay: dayAfter(2), __v: opened });
-      expect([stale.status, stale.body.errorCode]).toEqual([409, 'ERR_3004']);
-      expect((await steps(job.card.id))[1].plannedDay).toBeNull();
-      const staleOrder = await http().post(`${url}/operations/order`).set(as('planner')).send({ order: list.map((o) => o._id), __v: opened });
-      expect(staleOrder.status).toBe(409);
-      // With the latest copy it goes through; a script that sends no version is not checked
-      expect((await http().patch(`${url}/operations/${list[1]._id}`).set(as('planner')).send({ plannedDay: dayAfter(2), __v: first.body.data.__v })).status).toBe(200);
-      expect((await http().patch(`${url}/operations/${list[1]._id}`).set(as('planner')).send({ plannedDay: dayAfter(3) })).status).toBe(200);
-    });
-
-    test('the plan\'s history says who, when and why, in names', async () => {
-      const job = await releasedJob();
-      const printing = (await steps(job.card.id)).find((o) => o.operation === 'printing') as { id: string };
-      const komori = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Komori 2', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6 } as never));
-      await inT((ctx) => schedule().changeStep(ctx, job.card.id, printing.id, { machineId: komori.id, reason: 'Heidelberg breakdown' }));
-      const [last, ...older] = await inT((ctx) => schedule().historyOf(ctx, job.card.id));
-      expect(last).toMatchObject({ reason: 'Heidelberg breakdown', by: 'admin' });
-      expect(last.changes).toEqual([{ field: 'Step 2 Printing: machine', from: 'Heidelberg CD 102', to: 'Komori 2' }]);
-      expect(older.some((h) => h.changes.some((c) => c.field === 'status' && c.to === 'released'))).toBe(true);
+      const [last] = await inT((ctx) => release().historyOf(ctx, job.card.id));
+      expect(last).toMatchObject({ reason: 'the client takes what comes', by: 'admin' });
+      expect(last.changes).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'status', to: 'released' })]));
     });
 
     test('the database itself refuses two steps at one place in the order, and a negative quantity', async () => {
@@ -2489,15 +2208,14 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       await expect(owner.query('update job_card_operations set planned_in = -1 where id = $1', [a.id])).rejects.toThrow(/job_card_operations_quantities/);
     });
 
-    test('a plate made again after release: the job says so until it is ready, its steps as they were', async () => {
+    test('a plate made again after release: the job stays released, its steps as they were', async () => {
       const job = await releasedJob();
       const before = await steps(job.card.id);
       const again = await inT((ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: job.sheet.id, kind: 'printing_plate' }));
-      expect(await warnings(job.card.id)).toEqual([expect.stringMatching(/is still being made \(pending\): its step waits for it/)]);
       expect(await statusOf(job.card.id)).toBe('released');
       expect(await steps(job.card.id)).toEqual(before);
       await setStatus(again.steps[0].id, 'done');
-      expect(await warnings(job.card.id)).toEqual([]);
+      expect(await statusOf(job.card.id)).toBe('released');
     });
 
     test('the dashboard counts a Job Card as pending until it is complete, a released one too', async () => {
@@ -2509,13 +2227,6 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect((await http().get('/compat/admin/dashboard/summary-counts').set(as('admin'))).body.data.pendingItems.jobcard).toBe(1);
     });
 
-    test('on the screens: the list of jobs that need attention, by right', async () => {
-      const job = await releasedJob();
-      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));
-      const res = await http().get('/compat/admin/job-schedule/attention').set(as('planner'));
-      expect([res.status, res.body.data.map((j: { job: string }) => j.job)]).toEqual([200, [job.card.number]]);
-      expect((await http().get('/compat/admin/job-schedule/attention').set(as('store'))).status).toBe(403);
-    });
   });
 
   describe('Jobs on Floor', () => {
@@ -2588,7 +2299,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect([gone.data.map((j) => j.number), gone.counts.cancelled]).toEqual([[job.card.number], 1]);
     });
 
-    test('what an open job waits for, and whether it is ready; a released job needing attention', async () => {
+    test('what an open job waits for, and whether it is ready; a released job is no longer checked', async () => {
       await allProcessInks();
       const job = await jobReady();
       const waiting = await signals();
@@ -2598,9 +2309,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       await clear(job);
       expect((await signals()).readiness[0]).toMatchObject({ ready: true, waitingFor: [] });
       await inT((ctx) => release().release(ctx, job.card.id, { reason: 'the client takes what comes' }));
-      await inT((ctx) => flow().updateQuantity(ctx, job.o.sob.id, { quantity: 6000, reason: 'client reduced it' }));
-      const after = await signals();
-      expect([after.readiness, after.attention.map((a) => a.job)]).toEqual([[], [job.card.number]]);
+      expect(await signals()).toEqual({ readiness: [] });
     });
 
     test('one job: what it makes, the documents it came from, its release as it stood', async () => {
@@ -2611,6 +2320,10 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(seen.documents.map((d) => d.docType)).toEqual(expect.arrayContaining(['OR', 'SOB', 'AW', 'JS', 'JMD']));
       expect(new Set(seen.documents.map((d) => d.id)).size).toBe(seen.documents.length);
       expect(seen.release).toMatchObject({ warningReason: 'the client takes what comes', by: 'admin' });
+      // The presses its page offers, and who did what to it
+      expect(seen.presses.map((p) => p.name)).toContain('Heidelberg CD 102');
+      expect(seen.presses.map((p) => p.name)).not.toContain('Cutter');
+      expect(seen.history.some((h) => h.changes.some((c) => c.field === 'status' && c.to === 'released'))).toBe(true);
     });
 
     test('on the screens and the API: by right and plant', async () => {
@@ -2628,15 +2341,11 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect((await http().get('/admin/job-floor').query({ plantId: t.vapi }).set(as('planner'))).status).toBe(403);
       expect((await http().get('/admin/job-floor').query({ plantId: 'junk' }).set(as('planner'))).status).toBe(404);
       expect((await http().get(`/admin/job-floor/${job.card.id}`).set(as('planner'))).status).toBe(200);
-      const board = await http().get('/compat/admin/job-schedule').query({ from: localToday('Asia/Kolkata'), to: localToday('Asia/Kolkata') }).set(as('planner'));
-      expect(board.body.data.machines.map((m: { group: string }) => m.group).slice(0, 2)).toEqual(['Cutting', 'Printing']);
     });
   });
 
-  describe('what a planner needs beside the board (owner 2026-11-05)', () => {
-    const schedule = () => app.get(JobScheduleService);
+  describe('what a planner needs on the floor (owner 2026-11-05)', () => {
     const floor = () => app.get(JobFloorService);
-    const steps = (id: string) => inT((ctx) => release().operationsOf(ctx, id));
     const dayAfter = (n: number) => new Date(new Date(`${localToday('Asia/Kolkata')}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
     const released = async () => {
       await allProcessInks();
@@ -2651,17 +2360,13 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const slip = await slips.create(ctx, { mrId, issuedTo: t.users.admin.id, lines: [{ mrLineId: lineId, quantity }] } as never);
       return slips.issue(ctx, slip.id);
     });
-    const board = () => inT((ctx) => schedule().board(ctx, { plantId: t.ahd, from: dayAfter(0), to: dayAfter(6) }));
 
-    test('delivery date: the order\'s date plus its ETC; a ganged job takes the earliest; a plan past it is said', async () => {
+    test('delivery date: the order\'s date plus its ETC; a ganged job takes the earliest', async () => {
       const job = await released();
       await owner.query('update orders_received set order_date = $2, etc_days = 3 where id = $1', [job.o.order.id, dayAfter(0)]);
       const seen = await inT((ctx) => floor().job(ctx, job.card.id));
       expect([seen.deliveryDate, seen.rows[0].deliveryDate]).toEqual([dayAfter(3), dayAfter(3)]);
       expect((await inT((ctx) => floor().list(ctx, { plantId: t.ahd }, { page: 1, limit: 10, offset: 0 }))).data[0]).toMatchObject({ deliveryDate: dayAfter(3), overdue: false });
-      const [first] = await steps(job.card.id);
-      await inT((ctx) => schedule().changeStep(ctx, job.card.id, first.id, { plannedDay: dayAfter(5) }));
-      expect(await inT((ctx) => schedule().warningsOf(ctx, job.card.id))).toContain(`Its last step ends on ${dayAfter(5)}, after its delivery date ${dayAfter(3)}`);
       // Super Admin edits the ETC: it follows, nothing is stored to go stale
       await owner.query('update orders_received set etc_days = 30 where id = $1', [job.o.order.id]);
       expect((await inT((ctx) => floor().job(ctx, job.card.id))).deliveryDate).toBe(dayAfter(30));
@@ -2684,7 +2389,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       await inT((ctx) => release().resume(ctx, job.card.id));
       expect(await refusal(inT((ctx) => release().resume(ctx, job.card.id)))).toMatch(/is not on hold/);
       await issue(job.mr.id, line.id, 10);
-      const history = await inT((ctx) => schedule().historyOf(ctx, job.card.id));
+      const history = await inT((ctx) => release().historyOf(ctx, job.card.id));
       expect(history.flatMap((h) => h.changes.map((c) => `${c.field}: ${c.from} > ${c.to}`))).toEqual(expect.arrayContaining(['Hold: on hold > running', 'Hold: running > on hold']));
       expect(history.find((h) => h.changes.some((c) => c.to === 'on hold'))?.reason).toBe('client payment pending');
     });
@@ -2699,78 +2404,6 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(await refusal(go())).toMatch(/Not on hold: On hold: \w+ person\. Resume it first/);
       await inT((ctx) => release().resume(ctx, job.card.id));
       expect((await go()).card.status).toBe('released');
-    });
-
-    test('run order: every step of the day once; it shows on the board; a step moved off the day loses its place', async () => {
-      const a = await released();
-      const second = await cardFor(await order());
-      const { mr } = await raiseMr(second.card.id);
-      await plateDone(second.sheet.id);
-      await approveAll(mr.id);
-      await inT((ctx) => release().release(ctx, second.card.id, { reason: 'the client takes what comes' }));
-      const stepA = (await steps(a.card.id)).find((s) => s.operation === 'printing') as { id: string };
-      const stepB = (await steps(second.card.id)).find((s) => s.operation === 'printing') as { id: string };
-      await inT(async (ctx) => { await schedule().changeStep(ctx, a.card.id, stepA.id, { plannedDay: dayAfter(1) }); });
-      await inT(async (ctx) => { await schedule().changeStep(ctx, second.card.id, stepB.id, { plannedDay: dayAfter(1) }); });
-      const order_ = (ids: string[]) => inT((ctx) => schedule().runOrder(ctx, t.ahd, { machineId: t.machine, day: dayAfter(1), order: ids }));
-      const onBoard = async () => (await board()).machines.find((m) => m.id === t.machine)?.days[1].steps.map((s) => s.id);
-      expect(await onBoard()).toEqual([stepA.id, stepB.id]);
-      expect(await refusal(order_([stepB.id]))).toMatch(/This day's plan changed/);
-      expect(await refusal(order_([stepB.id, stepB.id]))).toMatch(/This day's plan changed/);
-      await order_([stepB.id, stepA.id]);
-      expect(await onBoard()).toEqual([stepB.id, stepA.id]);
-      expect(await refusal(inT((ctx) => schedule().runOrder(ctx, t.ahd, { machineId: 'junk', day: dayAfter(1), order: [] })))).toMatch(/Say which machine and day/);
-      expect(await refusal(inT((ctx) => schedule().runOrder(ctx, t.vapi, { machineId: t.machine, day: dayAfter(1), order: [] })))).toMatch(/not at this plant/);
-      const history = await inT((ctx) => schedule().historyOf(ctx, second.card.id));
-      expect(JSON.stringify(history)).toContain('place on Heidelberg CD 102');
-      await inT(async (ctx) => { await schedule().changeStep(ctx, second.card.id, stepB.id, { plannedDay: dayAfter(2) }); });
-      expect((await steps(second.card.id)).find((s) => s.id === stepB.id)?.runPosition).toBeNull();
-      await inT(async (ctx) => { await schedule().changeStep(ctx, second.card.id, stepB.id, { plannedDay: dayAfter(1) }); });
-      expect(await onBoard()).toEqual([stepA.id, stepB.id]);
-    });
-
-    test('a long step: on the board each day with its share; no false overload; the next step waits for its end', async () => {
-      const job = await released();
-      await owner.query('update machines set capacity_hours_per_day = 1 where id = $1', [t.machine]);
-      const list = await steps(job.card.id);
-      const printing = list.find((s) => s.operation === 'printing') as { id: string };
-      await owner.query('update job_card_operations set setup_minutes = 0, run_minutes = 150 where id = $1', [printing.id]);
-      const packing = list.find((s) => s.operation === 'packing') as { id: string };
-      await inT(async (ctx) => { await schedule().changeStep(ctx, job.card.id, printing.id, { plannedDay: dayAfter(1) }); });
-      await inT(async (ctx) => { await schedule().changeStep(ctx, job.card.id, packing.id, { plannedDay: dayAfter(2) }); });
-      const heidelberg = (await board()).machines.find((m) => m.id === t.machine) as { days: { minutes: number; over: boolean; steps: { part: unknown; totalMinutes: number }[] }[] };
-      expect(heidelberg.days.slice(1, 4).map((d) => [d.minutes, d.over])).toEqual([[60, false], [60, false], [30, false]]);
-      expect(heidelberg.days[2].steps[0]).toMatchObject({ part: { at: 2, of: 3 }, totalMinutes: 150 });
-      expect(await inT((ctx) => schedule().warningsOf(ctx, job.card.id))).toEqual([expect.stringMatching(/Packing is planned on .+, before Printing ends on/)]);
-    });
-
-    test('two planners at once (owner 2026-11-09, the ERP check): two jobs planned forward together never book the same hours of a machine', async () => {
-      const a = await released();
-      const b = await cardFor(await order());
-      await raiseMr(b.card.id);
-      await plateDone(b.sheet.id);
-      await inT((ctx) => release().release(ctx, b.card.id, { reason: 'the client takes what comes' }));
-      await owner.query('update machines set capacity_hours_per_day = 1 where id = $1', [t.machine]);
-      const printingOf = async (cardId: string) => (await steps(cardId)).find((s) => s.operation === 'printing') as { id: string; plannedDay: string | null };
-      for (const job of [a, b]) await owner.query('update job_card_operations set setup_minutes = 0, run_minutes = 60 where id = $1', [(await printingOf(job.card.id)).id]);
-      // Each printing fills the press's day: planned at the same moment, the second is moved to the next day, not put on top
-      await Promise.all([a, b].map((job) => inT((ctx) => schedule().autoPlan(ctx, job.card.id, { from: dayAfter(1) }))));
-      const days = [(await printingOf(a.card.id)).plannedDay, (await printingOf(b.card.id)).plannedDay].sort();
-      expect(days).toEqual([dayAfter(1), dayAfter(2)]);
-    });
-
-    test('planned forward: the steps with no day, in order; refused from a day gone by; twice changes nothing', async () => {
-      const job = await released();
-      const plan = (from?: unknown) => inT((ctx) => schedule().autoPlan(ctx, job.card.id, { from }));
-      expect(await refusal(plan(dayAfter(-1)))).toMatch(/has passed/);
-      expect(await refusal(plan('tomorrow'))).toMatch(/is a date/);
-      await plan(dayAfter(2));
-      const days = (await steps(job.card.id)).map((s) => s.plannedDay);
-      expect(days).toEqual([dayAfter(2), dayAfter(2), dayAfter(2)]);
-      const history = await inT((ctx) => schedule().historyOf(ctx, job.card.id));
-      expect(history[0].reason).toBe(`Planned forward from ${dayAfter(2)}`);
-      await plan(dayAfter(9));
-      expect((await steps(job.card.id)).map((s) => s.plannedDay)).toEqual(days);
     });
 
     test('several released at one go: each on its own, one refused leaves the others; by right', async () => {
@@ -2798,24 +2431,15 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect((await inT((ctx) => cards().get(ctx, stuck.card.id))).status).toBe('open');
     });
 
-    test('on the screens: hold and resume, the order of a day, planning forward, the files, the plants; by right', async () => {
+    test('on the screens: hold and resume, the file, the plants; by right', async () => {
       const job = await released();
       const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
       expect((await http().post(`${url}/hold`).set(as('store')).send({ reason: 'not mine to hold' })).status).toBe(403);
       expect((await http().post(`${url}/hold`).set(as('planner')).send({ reason: 'client payment pending' })).status).toBe(200);
       expect((await http().post(`${url}/resume`).set(as('planner')).send({})).status).toBe(200);
-      const planned = await http().post(`${url}/operations/plan-forward`).set(as('planner')).send({ from: dayAfter(1) });
-      expect([planned.status, planned.body.data.steps.map((s: { plannedDay: string }) => s.plannedDay)]).toEqual([200, [dayAfter(1), dayAfter(1), dayAfter(1)]]);
-      expect((await http().post(`${url}/operations/plan-forward`).set(as('planner')).send({ __v: 1 })).status).toBe(409);
-      const list = (await http().get(`${url}/operations`).set(as('planner'))).body.data as { _id: string; operation: string; machineId: string }[];
-      const printing = list.find((o) => o.operation === 'printing') as { _id: string; machineId: string };
-      const order_ = await http().post('/compat/admin/job-schedule/run-order').set(as('planner')).send({ machineId: printing.machineId, day: dayAfter(1), order: [printing._id] });
-      expect(order_.status).toBe(200);
       const file = await http().get('/compat/admin/job-floor/export').set(as('planner')).buffer(true).parse((res, cb) => { const b: Buffer[] = []; res.on('data', (c: Buffer) => b.push(c)); res.on('end', () => cb(null, Buffer.concat(b))); });
       expect([file.status, file.headers['content-type']]).toEqual([200, expect.stringContaining('spreadsheetml')]);
       expect((await http().get('/compat/admin/job-floor/export').set(as('store'))).status).toBe(403);
-      const sheet = await http().get('/compat/admin/job-schedule/export').query({ from: dayAfter(0), to: dayAfter(6) }).set(as('planner')).buffer(true).parse((res, cb) => { const b: Buffer[] = []; res.on('data', (c: Buffer) => b.push(c)); res.on('end', () => cb(null, Buffer.concat(b))); });
-      expect(sheet.status).toBe(200);
       expect((await http().get('/compat/admin/job-floor/plants').set(as('planner'))).body.data.map((p: { name: string }) => p.name)).toEqual(['Ahmedabad']);
       expect((await http().get('/compat/admin/job-floor/plants').set(as('admin'))).body.data).toHaveLength(2);
       expect((await http().post(`/admin/job-cards/${job.card.id}/hold`).set(as('planner')).send({ reason: 'client payment pending' })).status).toBe(201);
@@ -2824,9 +2448,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
   });
 
   describe('forward and back with everything on it (attacks 2026-11-05)', () => {
-    const schedule = () => app.get(JobScheduleService);
     const steps = (id: string) => inT((ctx) => release().operationsOf(ctx, id));
-    const dayAfter = (n: number) => new Date(new Date(`${localToday('Asia/Kolkata')}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
     const statusOf = async (id: string) => (await owner.query('select status from documents where id = $1', [id])).rows[0].status;
     const released = async () => {
       await allProcessInks();
@@ -2853,13 +2475,9 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(openRelease).toBe(['released', 'in_production', 'produced'].includes(status) ? 1 : 0);
     };
 
-    test('the whole ladder: planned, ordered, held, issued, returned, back to open and forward again: nothing left behind', async () => {
+    test('the whole ladder: held, issued, returned, back to open and forward again: nothing left behind', async () => {
       const job = await released();
       const id = job.card.id;
-      await inT((ctx) => schedule().autoPlan(ctx, id, { from: dayAfter(1) }));
-      const [first] = await steps(id);
-      await inT((ctx) => schedule().runOrder(ctx, t.ahd, { machineId: first.machineId, day: dayAfter(1), order: [first.id] }));
-      expect((await steps(id))[0].runPosition).toBe(1);
       await inT((ctx) => release().hold(ctx, id, { reason: 'client payment pending' }));
       await sound(id);
       const line = (await inT((ctx) => mrs().get(ctx, job.mr.id))).lines.find((l: { itemId: string }) => l.itemId === t.paper) as { id: string };
@@ -2882,7 +2500,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       expect(await inT((ctx) => release().holdOf(ctx, id))).toBeNull();
     });
 
-    test('everything at the same moment: the same job held, unreleased, planned and reordered: one at a time, and it stays sound', async () => {
+    test('everything at the same moment: the same job held, unreleased and resumed: one at a time, and it stays sound', async () => {
       for (let round = 0; round < 3; round += 1) {
         const job = await (round === 0 ? released() : (async () => {
           const o = await order();
@@ -2894,13 +2512,9 @@ describe('the release of a Job Card to the floor (M1c)', () => {
           return { card: made.card };
         })());
         const id = job.card.id;
-        const list = await steps(id);
         await Promise.allSettled([
           inT((ctx) => release().hold(ctx, id, { reason: 'first planner holds' })),
           inT((ctx) => release().unrelease(ctx, id, { reason: 'second planner goes back' })),
-          inT((ctx) => schedule().autoPlan(ctx, id, { from: dayAfter(1) })),
-          inT((ctx) => schedule().changeStep(ctx, id, list[0].id, { plannedDay: dayAfter(3) })),
-          inT((ctx) => schedule().reorder(ctx, id, list.map((s) => s.id))),
           inT((ctx) => release().resume(ctx, id)),
         ]);
         await sound(id);
@@ -2950,8 +2564,7 @@ describe('the release of a Job Card to the floor (M1c)', () => {
       const job = await released();
       const reader = 'store';
       const url = `/compat/admin/job-card-generate/${legacyId(job.card.id)}`;
-      const [step] = (await http().get(`${url}/operations`).set(as('planner'))).body.data as { _id: string }[];
-      for (const [how, path] of [['post', `${url}/hold`], ['post', `${url}/resume`], ['post', `${url}/unrelease`], ['post', `${url}/operations/plan-forward`], ['post', `${url}/operations/order`], ['patch', `${url}/operations/${step._id}`], ['post', '/compat/admin/job-schedule/run-order'], ['post', '/compat/admin/job-floor/release']] as const) {
+      for (const [how, path] of [['post', `${url}/hold`], ['post', `${url}/resume`], ['post', `${url}/unrelease`], ['post', '/compat/admin/job-floor/release']] as const) {
         expect((await http()[how](path).set(as(reader)).send({ reason: 'not mine to do', ids: [] })).status, path).toBe(403);
       }
       await sound(job.card.id);

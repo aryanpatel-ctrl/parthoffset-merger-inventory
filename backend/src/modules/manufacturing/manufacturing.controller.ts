@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ok } from '../../common/http';
 import { parsePaging } from '../../common/paging';
 import { assertCan, can, Principal } from '../../core/authz/authz';
@@ -8,7 +8,6 @@ import { Ctx, DbService } from '../../db/db.service';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { JobFloorService } from './job-floor.service';
 import { JobReleaseService } from './job-release.service';
-import { JobScheduleService, StepChange } from './job-schedule.service';
 
 const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 
@@ -18,7 +17,7 @@ const UPDATE = 'jobcardgenerate_update';
 
 @Controller('admin/job-cards')
 export class JobReleaseController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly release: JobReleaseService, private readonly schedule: JobScheduleService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly release: JobReleaseService) {}
 
   private run<T>(who: Principal, permission: string, id: string, work: (ctx: Ctx) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
@@ -46,24 +45,6 @@ export class JobReleaseController {
     return ok('Job Card released', await this.run(who, UPDATE, id, (ctx) => this.release.release(ctx, id, { reason: body?.reason })));
   }
 
-  @Patch(':id/operations/:stepId')
-  @RequirePermission(UPDATE)
-  async changeStep(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Param('stepId', ParseUUIDPipe) stepId: string, @Body() body: StepChange) {
-    return ok('Step changed', await this.run(who, UPDATE, id, (ctx) => this.schedule.changeStep(ctx, id, stepId, body ?? {})));
-  }
-
-  @Post(':id/operations/order')
-  @RequirePermission(UPDATE)
-  async reorder(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { order?: string[] }) {
-    return ok('Step order changed', await this.run(who, UPDATE, id, (ctx) => this.schedule.reorder(ctx, id, body?.order ?? [])));
-  }
-
-  @Post(':id/operations/plan-forward')
-  @RequirePermission(UPDATE)
-  async planForward(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { from?: unknown }) {
-    return ok('Steps planned', await this.run(who, UPDATE, id, (ctx) => this.schedule.autoPlan(ctx, id, body ?? {})));
-  }
-
   @Post(':id/hold')
   @RequirePermission(UPDATE)
   async hold(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: unknown }) {
@@ -83,41 +64,14 @@ export class JobReleaseController {
   }
 }
 
-/** The schedule board: each machine's load by day, for who may read Job Cards */
-@Controller('admin/job-schedule')
-export class JobScheduleController {
-  constructor(private readonly db: DbService, private readonly schedule: JobScheduleService) {}
-
-  /** The order on a machine's day: every job on it is changed, so the right is asked at its plant */
-  @Post('run-order')
-  @RequirePermission(UPDATE)
-  async runOrder(@Auth() who: Principal, @Body() body: { plantId?: string; machineId?: unknown; day?: unknown; order?: unknown }) {
-    return ok('Run order set', await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
-      const plant = await this.schedule.plantOf(ctx, body?.plantId);
-      assertCan(who, UPDATE, { companyId: plant.companyId, plantId: plant.id }, 'plan this plant\'s machines');
-      return this.schedule.runOrder(ctx, plant.id, body ?? {});
-    }));
-  }
-
-  @Get()
-  @RequirePermission(READ)
-  async board(@Auth() who: Principal, @Query() query: { plantId: string; from: string; to: string }) {
-    return ok('Schedule', await this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
-      const plant = await this.schedule.plantOf(ctx, query.plantId);
-      assertCan(who, READ, { companyId: plant.companyId, plantId: plant.id }, 'see this plant\'s schedule');
-      return this.schedule.board(ctx, query);
-    }));
-  }
-}
-
 /** Jobs on Floor: every job on the manufacturing flow at a plant, for who may read Job Cards */
 @Controller('admin/job-floor')
 export class JobFloorController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly schedule: JobScheduleService, private readonly floor: JobFloorService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: JobFloorService) {}
 
   private atPlant<T>(who: Principal, plantId: unknown, work: (ctx: Ctx, plantId: string) => Promise<T>) {
     return this.db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
-      const plant = await this.schedule.plantOf(ctx, plantId);
+      const plant = await this.floor.plantOf(ctx, plantId);
       assertCan(who, READ, { companyId: plant.companyId, plantId: plant.id }, 'see this plant\'s jobs');
       return work(ctx, plant.id);
     });

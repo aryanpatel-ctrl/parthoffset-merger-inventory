@@ -10,15 +10,13 @@ export default function JobPrintSheet({ job, steps }) {
       <Text fontSize="sm">{[...new Set(job.rows.map((r) => r.client))].join(", ")}</Text>
       <Text fontSize="sm" mb={2}>{formatNumber(job.sheets)} sheets · {job.paper} · Delivery {job.deliveryDate ? formatDate(job.deliveryDate) : "-"}</Text>
       <Table size="sm">
-        <Thead><Tr><Th>#</Th><Th>Step</Th><Th>Machine</Th><Th>Day</Th><Th>Shift</Th><Th isNumeric>In</Th><Th isNumeric>Out</Th><Th isNumeric>Time</Th></Tr></Thead>
+        <Thead><Tr><Th>#</Th><Th>Step</Th><Th>Machine</Th><Th isNumeric>In</Th><Th isNumeric>Out</Th><Th isNumeric>Time</Th></Tr></Thead>
         <Tbody>
           {steps.map((s) => (
             <Tr key={s._id}>
               <Td>{s.liveSeq}</Td>
               <Td>{s.label}{s.side ? ` (${s.side})` : ""}{s.sobNumber ? ` ${s.sobNumber}` : ""}</Td>
               <Td>{s.machineName ?? "-"}</Td>
-              <Td>{s.plannedDay ? formatDate(s.plannedDay) : "-"}</Td>
-              <Td>{s.shiftName ?? "-"}</Td>
               <Td isNumeric>{formatNumber(s.plannedIn)} {s.unitIn}</Td>
               <Td isNumeric>{formatNumber(s.plannedOut)} {s.unitOut}</Td>
               <Td isNumeric>{timeText((Number(s.setupMinutes) || 0) + (Number(s.runMinutes) || 0))}</Td>
