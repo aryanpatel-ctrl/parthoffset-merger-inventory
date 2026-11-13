@@ -1,43 +1,49 @@
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Flex, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Box, Flex, Grid, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
-import { DocPage, FactsRow, FieldSection, ProgressBar, ReasonDialog, StatusIndicator } from "../../../shared/doc";
+import { ProgressBar, ReasonDialog } from "../../../shared/doc";
+import DocTabs from "../../../shared/doc/DocTabs";
 import DocLoading from "../../../shared/doc/DocLoading";
 import DocNotFound from "../../../shared/doc/DocNotFound";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
-import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { ChangeHistory, FlowPath, metaOf, useDocTrail } from "../../order/components/DocTrail";
+import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
+import { ErpCard, ErpConnections, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
+import { FLOW_STEPS, historyWords, metaOf, useDocTrail } from "../../order/components/DocTrail";
 import JobMaterials from "../../process_approval/components/JobMaterials";
 
-const STATE = { ok: ["✓", "indicator.green.fg"], warn: ["!", "indicator.orange.fg"], block: ["✕", "indicator.red.fg"] };
+const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
   submit: { title: "Submit it as it stands?", placeholder: "Why it goes as it stands (e.g. the die comes before printing ends)", confirm: "Submit to production", color: "blue" },
-  withdraw: { title: "Take it back to open?", placeholder: "Why (e.g. press 1 is down this week)", confirm: "Back to open", color: "red", prompt: "Its Operation Cards are cancelled; it can be corrected and submitted again. Refused once material has gone to it." },
+  withdraw: { title: "Take it back to open?", placeholder: "Why (e.g. press 1 is down this week)", confirm: "Back to open", color: "red", prompt: "Its Operation Cards are cancelled; it can be corrected and submitted again. Refused while material is out with it." },
   stop: { title: "Stop this job?", placeholder: "Why (e.g. client payment pending)", confirm: "Stop", color: "red", prompt: "No material goes to it and none of its steps is entered until it is opened again." },
 };
 
-/** The check, each line with its state: what stops Submit, what only warns */
+/** The check, what stops it first, then what warns, then what passed; each line with its state */
 function CheckList({ items, testId }) {
+  const sorted = [...items].sort((a, b) => STATE[a.state][2] - STATE[b.state][2]);
   return (
     <Box data-testid={testId}>
-      {items.map((i) => (
-        <Flex key={i.key} gap={3} py={1} align="baseline" data-state={i.state} data-testid={`check-${i.key}`}>
-          <Text as="span" w="1.25rem" textAlign="center" fontWeight="semibold" color={STATE[i.state][1]} aria-label={i.state}>{STATE[i.state][0]}</Text>
-          <Text as="span" fontSize="sm" fontWeight="medium" minW="12rem">{i.label}</Text>
-          <Text as="span" fontSize="sm" color="fg.muted">{i.detail}</Text>
-        </Flex>
+      {sorted.map((i) => (
+        <Grid key={i.key} templateColumns={{ base: "20px 1fr", md: "20px 14rem 1fr" }} columnGap={3} py={1.5} borderBottom="1px solid" borderColor="border.default" _last={{ borderBottom: "none" }}
+          data-state={i.state} data-testid={`check-${i.key}`} alignItems="baseline">
+          <Text as="span" fontWeight="semibold" color={STATE[i.state][1]} aria-label={i.state}>{STATE[i.state][0]}</Text>
+          <Text as="span" fontSize="sm" fontWeight="medium" color="fg.heading">{i.label}</Text>
+          <Text as="span" fontSize="sm" color="fg.muted" gridColumn={{ base: "2", md: "auto" }}>{i.detail}</Text>
+        </Grid>
       ))}
     </Box>
   );
 }
 
 /**
- * A Job Card in production (backend/docs/manufacturing-erp-flow.md F2; ERPNext: the Work Order form): open, its check
- * and its one action, Submit to production; submitted, its Operation Cards (one per step), Stop, Back to open; stopped,
- * Re-open. Its material, its place in the order flow and its history on their tabs
+ * A Job Card in production (backend/docs/manufacturing-erp-flow.md F2/F3; ERPNext: the Work Order form, owner 2026-11-13:
+ * the global ERP's screens). The page head: the job, its status pill, Status ▾ (Stop, Back to open), Create ▾ (Material
+ * Issue) and the one primary action (Submit to production, Start, Re-open). On the left its connections and where it came
+ * from. The form: its dashboard (what stands, its progress, its linked documents), then Details (the job, what it makes,
+ * its work in process, its check), Operations (its Operation Cards), Required Items (its material) and Activity
  */
 export default function ProductionJobDoc() {
   const { id } = useParams();
@@ -73,116 +79,160 @@ export default function ProductionJobDoc() {
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
       : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
         : undefined;
-  const transitions = mayChange ? [
+  const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
     { label: "Back to open…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("withdraw") },
   ] : [];
-  const notice = status === "open"
-    ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? `Ready to submit, with a warning: ${check.warnings.join(". ")}` : "Ready to submit to production." })
+  const createMenu = [{ label: "Material Issue", hidden: !mayIssue, onClick: start }];
+
+  const headline = status === "open"
+    ? (blocked ? { color: "orange", text: `Not ready to submit: ${check.blocks.join(". ")}` } : { color: "blue", text: warns ? "Ready to submit, with a warning: see its check below." : "Ready to submit to production." })
     : status === "stopped" ? { color: "red", text: `Stopped${job.stopped?.reason ? `: ${job.stopped.reason}` : ""}. Re-open it to go on.` }
       : status === "not_started" ? { color: "blue", text: "Submitted to production: Start sends its material from the store into its work in process." }
         : status === "in_process" ? { color: "yellow", text: "In process: its material is in its work in process. Its steps are entered on its Operation Cards (coming with F4)." } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
-  const facts = [
-    { label: "Pieces", value: formatNumber(job.pieces) },
-    { label: "Good sheets", value: formatNumber(job.sheets) },
-    { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
-    { label: "Press", value: job.press || "—" },
-  ];
+  const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
+  const firstMr = conn.mrs[0];
+  const mrLink = firstMr ? `/admin/inventory/material-requisition/${firstMr._id ?? firstMr.id}` : undefined;
+  // Where it came from in the order flow (the job itself left out), each opening its page
+  const flow = (trail?.flow || []).filter((d) => d.depth !== 0 && FLOW_STEPS.some((s) => s.type === d.docType))
+    // Each once (the flow reaches an order by more than one path), in the flow's order
+    .filter((d, i, all) => all.findIndex((x) => (x._id ?? x.id) === (d._id ?? d.id)) === i)
+    .sort((a, b) => FLOW_STEPS.findIndex((s) => s.type === a.docType) - FLOW_STEPS.findIndex((s) => s.type === b.docType));
+  const stepOf = (type) => FLOW_STEPS.find((s) => s.type === type);
+  const checks = status === "open" ? check?.items : job.submitted?.checks;
+  const productNames = [...new Set(job.products.map((p) => p.productName))].join(", ");
+
+  const dashboard = (
+    <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="job-dashboard">
+      {headline && <Box mb={4}><ErpHeadline color={headline.color} testId="job-headline">{headline.text}</ErpHeadline></Box>}
+      <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={6} mb={5}>
+        <ProgressBar label="Pieces" unit="Pcs" total={job.pieces} testId="job-progress" parts={[
+          { key: "received", label: "received", value: 0, color: "green" },
+          { key: "process", label: "in process", value: 0, color: "yellow" },
+          { key: "lost", label: "lost", value: 0, color: "red" },
+        ]} />
+        <ProgressBar label="Operation Cards" total={job.steps.total} testId="steps-progress" parts={[
+          { key: "completed", label: "completed", value: byStatus.completed ?? 0, color: "green" },
+          { key: "running", label: "running", value: byStatus.work_in_progress ?? 0, color: "yellow" },
+        ]} />
+      </Grid>
+      <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={3}>Connections</Text>
+      <ErpConnections groups={[
+        { label: "Material", items: [
+          { label: "Material Requisition", count: conn.mrs.length, to: mrLink },
+          { label: "Material Issue", count: conn.issues.length, to: "/admin/inventory/material-issue" },
+        ] },
+        { label: "Production", items: [{ label: "Operation Card", count: conn.operationCards }] },
+        { label: "Source", items: [{ label: "Job Card", count: 1, to: `/admin/job-card-generate/view/${id}` }] },
+      ]} />
+    </ErpCard>
+  );
+
   const details = (
-    <Box data-testid="production-job">
-      <FactsRow facts={facts} testId="job-facts" />
-      <FieldSection label="Production">
-        <Box maxW="40rem" display="grid" gap={4}>
-          <ProgressBar label="Pieces" unit="Pcs" total={job.pieces} testId="job-progress" parts={[
-            { key: "received", label: "received", value: 0, color: "green" },
-            { key: "process", label: "in process", value: 0, color: "yellow" },
-            { key: "lost", label: "lost", value: 0, color: "red" },
-          ]} />
-          {job.steps.total > 0 && (
-            <ProgressBar label="Operation Cards" total={job.steps.total} testId="steps-progress" parts={[
-              { key: "completed", label: "completed", value: byStatus.completed ?? 0, color: "green" },
-              { key: "running", label: "running", value: byStatus.work_in_progress ?? 0, color: "yellow" },
-            ]} />
-          )}
-        </Box>
-      </FieldSection>
-      <FieldSection label="In its work in process" hidden={!job.wip?.length}>
-        <Table size="sm" data-testid="job-wip">
-          <Thead><Tr>{["Material", "Batch", "Quantity"].map((h) => <Th key={h} isNumeric={h === "Quantity"}>{h}</Th>)}</Tr></Thead>
-          <Tbody>{(job.wip ?? []).map((w, i) => (
-            <Tr key={`${w.itemName}-${w.batch}-${i}`}><Td>{w.itemName}</Td><Td>{w.batch || "—"}</Td><Td isNumeric>{`${formatNumber(w.quantity)} ${w.uom}`}</Td></Tr>
-          ))}</Tbody>
-        </Table>
-      </FieldSection>
-      <FieldSection label={status === "open" ? "Ready to submit?" : "Check at submit"}>
-        {status === "open" ? <CheckList items={check.items} testId="submit-check" /> : job.submitted && (
-          <>
-            <Text fontSize="sm" color="fg.subtle" mb={2}>{`Submitted ${formatDate(job.submitted.at)}${job.submitted.by ? ` by ${job.submitted.by}` : ""}${job.submitted.warningReason ? `. Warning accepted: ${job.submitted.warningReason}` : ""}`}</Text>
-            <CheckList items={job.submitted.checks} testId="submitted-check" />
-          </>
-        )}
-      </FieldSection>
-      <FieldSection label="What it makes">
-        <Table size="sm" data-testid="job-products">
-          <Thead><Tr>{["SOB", "Order", "Product", "UPS", "Pieces"].map((h) => <Th key={h} isNumeric={["UPS", "Pieces"].includes(h)}>{h}</Th>)}</Tr></Thead>
-          <Tbody>{job.products.map((p, i) => (
-            <Tr key={`${p.sobNumber}-${i}`}><Td>{p.sobNumber}</Td><Td>{p.orderNumber}</Td><Td>{p.productName}</Td><Td isNumeric>{p.ups}</Td><Td isNumeric>{formatNumber(p.pieces)}</Td></Tr>
-          ))}</Tbody>
-        </Table>
-      </FieldSection>
+    <Box>
+      <ErpSection title="Job">
+        <ErpFields columns={[
+          [
+            { label: "Job Card", value: job.number },
+            { label: "Customer", value: job.customers.join(", ") },
+            { label: "Product", value: productNames },
+            { label: "Press", value: job.press },
+          ],
+          [
+            { label: "Pieces to make", value: `${formatNumber(job.pieces)} Pcs` },
+            { label: "Good sheets", value: formatNumber(job.sheets) },
+            { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
+            { label: "Paper", value: job.paperName },
+          ],
+        ]} />
+      </ErpSection>
+      <ErpSection title="What it makes">
+        <ErpGrid testId="job-products" rows={job.products} rowKey={(p, i) => `${p.sobNumber}-${i}`} columns={[
+          { key: "sobNumber", label: "SOB" }, { key: "orderNumber", label: "Order" }, { key: "productName", label: "Product" },
+          { key: "ups", label: "UPS", isNumeric: true }, { key: "pieces", label: "Pieces", isNumeric: true, render: (p) => formatNumber(p.pieces) },
+        ]} />
+      </ErpSection>
+      <ErpSection title="In its work in process" hidden={!job.wip?.length}>
+        <ErpGrid testId="job-wip" rows={job.wip ?? []} rowKey={(w, i) => `${w.itemName}-${w.batch}-${i}`} columns={[
+          { key: "itemName", label: "Material" }, { key: "batch", label: "Batch", render: (w) => w.batch || "—" },
+          { key: "quantity", label: "Quantity", isNumeric: true, render: (w) => `${formatNumber(w.quantity)} ${w.uom}` },
+        ]} />
+      </ErpSection>
+      <ErpSection title={status === "open" ? "Ready to submit?" : "Check at submit"} collapsible defaultOpen
+        right={job.submitted && <Text fontSize="xs" color="fg.subtle">{`Submitted ${formatDate(job.submitted.at)}${job.submitted.by ? ` by ${job.submitted.by}` : ""}`}</Text>}>
+        {job.submitted?.warningReason && status !== "open" && <Text fontSize="sm" color="fg.muted" mb={2}>{`Warning accepted: ${job.submitted.warningReason}`}</Text>}
+        {checks && <CheckList items={checks} testId={status === "open" ? "submit-check" : "submitted-check"} />}
+      </ErpSection>
     </Box>
   );
+
   const operations = (
-    <Box px={{ base: 2, md: 4 }} py={3} data-testid="operation-cards">
+    <Box px={{ base: 3, md: 5 }} py={4} data-testid="operation-cards">
       {job.operations.length === 0 ? <Text fontSize="sm" color="fg.subtle">Its Operation Cards are made when it is submitted to production, one for each step of its routing.</Text> : (
-        <Table size="sm">
-          <Thead><Tr>{["#", "Operation Card", "Step", "Machine", "In", "Waste allowed", "Out", "Minutes", "Status"].map((h) => <Th key={h} isNumeric={["In", "Waste allowed", "Out", "Minutes"].includes(h)}>{h}</Th>)}</Tr></Thead>
-          <Tbody>{job.operations.map((o) => (
-            <Tr key={o._id ?? o.id} data-testid={`opc-${o.seq}`}>
-              <Td>{o.seq}</Td>
-              <Td>{o.number}</Td>
-              <Td>{[o.label, o.side, o.sobNumber].filter(Boolean).join(" · ")}</Td>
-              <Td>{o.machineName || (o.outside ? "Outside" : "—")}</Td>
-              <Td isNumeric>{`${formatNumber(o.plannedIn)} ${o.unitIn}`}</Td>
-              <Td isNumeric>{formatNumber(o.allowance)}</Td>
-              <Td isNumeric>{`${formatNumber(o.plannedOut)} ${o.unitOut}`}</Td>
-              <Td isNumeric>{o.setupMinutes || o.runMinutes ? formatNumber(Math.round((o.setupMinutes ?? 0) + (o.runMinutes ?? 0))) : ""}</Td>
-              <Td><StatusIndicator docType="operationCard" doc={o} /></Td>
-            </Tr>
-          ))}</Tbody>
-        </Table>
+        <ErpGrid rows={job.operations} rowTestId={(o) => `opc-${o.seq}`} columns={[
+          { key: "number", label: "Operation Card", render: (o) => <Text as="span" fontWeight="medium">{o.number}</Text> },
+          { key: "label", label: "Operation", render: (o) => [o.label, o.side, o.sobNumber].filter(Boolean).join(" · ") },
+          { key: "machine", label: "Workstation", render: (o) => o.machineName || (o.outside ? "Outside" : "—") },
+          { key: "in", label: "For quantity", isNumeric: true, render: (o) => `${formatNumber(o.plannedIn)} ${o.unitIn}` },
+          { key: "allowance", label: "Waste allowed", isNumeric: true, render: (o) => formatNumber(o.allowance) },
+          { key: "out", label: "Gives", isNumeric: true, render: (o) => `${formatNumber(o.plannedOut)} ${o.unitOut}` },
+          { key: "minutes", label: "Minutes", isNumeric: true, render: (o) => (o.setupMinutes || o.runMinutes ? formatNumber(Math.round((o.setupMinutes ?? 0) + (o.runMinutes ?? 0))) : "") },
+          { key: "status", label: "Status", render: (o) => <IndicatorPill type="operationCard" doc={o} /> },
+        ]} />
       )}
+    </Box>
+  );
+
+  const activity = (
+    <Box px={{ base: 3, md: 5 }} py={4}>
+      <ErpTimeline testId="job-activity" when={(at) => timeAgo(at)}
+        items={[...(trail?.history || [])].reverse().map((h, i) => ({ key: `${h.at}-${i}`, by: h.by, text: historyWords(h).replace(/^(\w)/, (c) => c.toLowerCase()), at: h.at, detail: h.reason || undefined }))} />
     </Box>
   );
 
   const ask = asking ? ASKS[asking] : null;
   return (
-    <>
+    <Box bg="bg.subtle" minH="100%">
       <Helmet><title>{`${job.number} | Parthoffset`}</title></Helmet>
-      <DocPage
+      <ErpPageHead
         title={job.number}
-        subtitle={[job.customers.join(", "), [...new Set(job.products.map((p) => p.productName))].join(", ")].filter(Boolean).join(" · ")}
-        indicator={<span data-testid="job-status"><StatusIndicator size="md" docType="job" doc={job} /></span>}
-        primaryAction={primary}
-        extraActions={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/view/${id}`) }]}
-        actionsMenu={transitions}
+        indicator={<span data-testid="job-status"><IndicatorPill type="job" doc={job} /></span>}
+        subtitle={[job.customers.join(", "), productNames].filter(Boolean).join(" · ")}
+        primary={primary}
+        menus={[{ label: "Status", items: statusMenu }, { label: "Create", items: createMenu }]}
+        more={[{ label: "Open Job Card", onClick: () => navigate(`/admin/job-card-generate/view/${id}`) }, { label: "Reload", onClick: reload }]}
         busy={busy}
-        notice={notice}
-        stepBar={<FlowPath trail={trail} current="JC" />}
-        tabs={[
-          { key: "details", label: "Job", content: details },
-          { key: "operations", label: `Operation Cards${job.operations.length ? ` (${job.operations.length})` : ""}`, content: operations },
-          { key: "material", label: "Material", content: <Box px={{ base: 2, md: 4 }} py={3}><JobMaterials jobCardId={id} /></Box> },
-          { key: "history", label: "History", content: <ChangeHistory trail={trail} /> },
-        ]}
-        meta={metaOf(trail, { by: null, at: null })}
       />
+      <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
+        <ErpSidebar testId="job-sidebar"
+          groups={[
+            { label: "Connections", items: [
+              { label: "Material Requisitions", count: conn.mrs.length, to: mrLink },
+              { label: "Material Issues", count: conn.issues.length, to: "/admin/inventory/material-issue" },
+              { label: "Operation Cards", count: conn.operationCards },
+            ] },
+            { label: "Came from", items: flow.map((d) => ({ key: d._id ?? d.id, label: `${stepOf(d.docType)?.name ?? d.docType} ${d.label || d.number || ""}`, to: stepOf(d.docType)?.page ? stepOf(d.docType).page(d._id ?? d.id) : undefined })) },
+          ]}
+          meta={metaOf(trail, { by: null, at: null }).map((m) => ({ key: m.key, text: `${m.text}${m.at ? ` · ${timeAgo(m.at)}` : ""}` }))}
+        />
+        <Box flex="1" minW={0} w="100%">
+          {dashboard}
+          <ErpCard>
+            <DocTabs stickyTop="64px" tabs={[
+              { key: "details", label: "Details", content: details },
+              { key: "operations", label: `Operation Cards${job.operations.length ? ` (${job.operations.length})` : ""}`, content: operations },
+              { key: "material", label: "Required Items", content: <Box px={{ base: 3, md: 5 }} py={4}><JobMaterials jobCardId={id} /></Box> },
+              { key: "activity", label: "Activity", content: activity },
+            ]} />
+          </ErpCard>
+        </Box>
+      </Flex>
       <ReasonDialog
         isOpen={!!ask} title={ask?.title ?? ""} prompt={asking === "submit" ? check?.warnings.join(". ") : ask?.prompt} colorScheme={ask?.color}
         placeholder={ask?.placeholder} confirmLabel={ask?.confirm} closeLabel="Not now" onConfirm={answer} onClose={() => setAsking(null)}
       />
-    </>
+    </Box>
   );
 }

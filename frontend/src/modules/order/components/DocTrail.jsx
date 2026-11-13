@@ -117,6 +117,9 @@ const changeWords = (c) => {
 // What making it set is said by "Made"; its own fields need no list
 const changesOf = (h) => (h.action === "create" ? [] : h.changes || []);
 
+/** One change in words (the history table's What), for a timeline: "Moved: status open → not started" */
+export const historyWords = (h) => `${ACTION[h.action] || statusWords(h.action)}${changesOf(h).length ? `: ${changesOf(h).slice(0, 4).map(changeWords).join("; ")}${changesOf(h).length > 4 ? ` (+${changesOf(h).length - 4} more)` : ""}` : ""}`;
+
 /** Who changed what, when and why, newest first */
 export function ChangeHistory({ trail }) {
   const rows = [...(trail?.history || [])].reverse();

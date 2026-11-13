@@ -1,0 +1,220 @@
+/**
+ * The ERPNext (Frappe desk) look, for the screens rebuilt on its flow (backend/docs/manufacturing-erp-flow.md; owner
+ * 2026-11-13: "follow the global ERP's screens"). The parts of a Frappe list and form, in our theme's tokens:
+ *
+ *   IndicatorPill    a status as Frappe's indicator pill: a dot and the word, coloured by the status registry
+ *   ErpPageHead      the page head: title, its pill, a line under it; on the right ⋯, the dropdowns (Status ▾, Create ▾), the primary button
+ *   ErpSidebar       the left sidebar: groups of links with counts (a list's group-by, a form's connections), then meta lines
+ *   ErpCard          a white card with a 1px border, as Frappe's layout blocks
+ *   ErpHeadline      the form dashboard's headline: one coloured sentence on what stands and what to do
+ *   ErpConnections   the form dashboard's Connections: groups of linked documents, each with its count
+ *   ErpSection       a form section: its title, then its fields or table; collapsible
+ *   ErpFields        read-only fields in columns: the label small and grey above, the value in Frappe's grey control box
+ *   ErpGrid          a child table as Frappe's grid: bordered, a grey head, a No. column
+ *   ErpTimeline      the activity timeline: a dot per entry on a line, who did what and when
+ */
+import { useState } from "react";
+import { Link as RouterLink } from "react-router-dom";
+import {
+  Box, Button, Collapse, Flex, Grid, HStack, IconButton, Link, Menu, MenuButton, MenuItem, MenuList, Table, Tbody, Td, Text, Th, Thead, Tr,
+} from "@chakra-ui/react";
+import { FiChevronDown, FiChevronRight, FiMoreHorizontal } from "react-icons/fi";
+import { getIndicator } from "../doc/statusRegistry.js";
+
+const LINE = "border.default";
+
+export function IndicatorPill({ type, doc, label, color, testId }) {
+  const ind = type ? getIndicator(type, doc) : null;
+  const c = ind?.color ?? color ?? "gray";
+  const word = ind?.label ?? label;
+  if (!word) return null;
+  return (
+    <Box as="span" display="inline-flex" alignItems="center" gap="6px" h="22px" px="10px" borderRadius="full" bg={`indicator.${c}.bg`} color={`indicator.${c}.fg`}
+      fontSize="12px" fontWeight="medium" whiteSpace="nowrap" data-testid={testId} data-indicator={c}>
+      <Box as="span" w="6px" h="6px" borderRadius="full" bg="currentColor" flexShrink={0} />
+      {word}
+    </Box>
+  );
+}
+
+const visible = (items) => (items || []).filter((i) => i && !i.hidden);
+
+/** A dropdown of the head (Status ▾, Create ▾): left out when it has nothing */
+function HeadMenu({ label, items, busy }) {
+  const shown = visible(items);
+  if (!shown.length) return null;
+  return (
+    <Menu placement="bottom-end">
+      <MenuButton as={Button} size="sm" variant="secondary" rightIcon={<FiChevronDown />} isDisabled={busy}>{label}</MenuButton>
+      <MenuList fontSize="sm" minW="12rem">
+        {shown.map((i) => <MenuItem key={i.label} onClick={i.onClick} color={i.danger ? "indicator.red.fg" : undefined}>{i.label}</MenuItem>)}
+      </MenuList>
+    </Menu>
+  );
+}
+
+export function ErpPageHead({ title, indicator, subtitle, primary, menus = [], more = [], busy = false }) {
+  const extra = visible(more);
+  return (
+    <Flex px={{ base: 3, md: 5 }} py={3} align={{ base: "start", md: "center" }} gap={3} direction={{ base: "column", md: "row" }} borderBottom="1px solid" borderColor={LINE} bg="bg.page"
+      position="sticky" top={0} zIndex={3}>
+      <Box minW={0} flex="1">
+        <HStack spacing={3} minW={0}>
+          <Text as="h1" fontSize="xl" fontWeight="semibold" color="fg.heading" noOfLines={1}>{title}</Text>
+          {indicator}
+        </HStack>
+        {subtitle && <Text fontSize="sm" color="fg.subtle" noOfLines={1} mt={0.5}>{subtitle}</Text>}
+      </Box>
+      <HStack spacing={2} flexShrink={0}>
+        {extra.length > 0 && (
+          <Menu placement="bottom-end">
+            <MenuButton as={IconButton} size="sm" variant="secondary" icon={<FiMoreHorizontal />} aria-label="More" isDisabled={busy} />
+            <MenuList fontSize="sm">{extra.map((i) => <MenuItem key={i.label} onClick={i.onClick}>{i.label}</MenuItem>)}</MenuList>
+          </Menu>
+        )}
+        {menus.map((m) => <HeadMenu key={m.label} label={m.label} items={m.items} busy={busy} />)}
+        {primary && <Button size="sm" variant="primary" onClick={primary.onClick} isLoading={primary.isLoading} isDisabled={busy && !primary.isLoading}>{primary.label}</Button>}
+      </HStack>
+    </Flex>
+  );
+}
+
+export function ErpSidebar({ groups = [], meta = [], testId }) {
+  return (
+    <Box w={{ base: "100%", lg: "220px" }} flexShrink={0} data-testid={testId}>
+      {groups.filter((g) => g && g.items?.length).map((g) => (
+        <Box key={g.label} mb={5}>
+          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="none" mb={1.5}>{g.label}</Text>
+          {g.items.map((i) => {
+            const body = (
+              <Flex align="center" justify="space-between" px={2} py={1.5} borderRadius="md" bg={i.active ? "bg.subtle" : undefined} _hover={{ bg: "bg.subtle" }}
+                fontSize="sm" fontWeight={i.active ? "semibold" : "normal"} color="fg.heading" data-testid={i.testId}>
+                <Text as="span" noOfLines={1}>{i.label}</Text>
+                {i.count !== undefined && i.count !== null && <Text as="span" fontSize="xs" color="fg.subtle" ml={2}>{i.count}</Text>}
+              </Flex>
+            );
+            if (i.to) return <Link key={i.key ?? i.label} as={RouterLink} to={i.to} _hover={{ textDecoration: "none" }} display="block">{body}</Link>;
+            if (i.onClick) return <Box key={i.key ?? i.label} as="button" type="button" w="100%" textAlign="left" onClick={i.onClick}>{body}</Box>;
+            return <Box key={i.key ?? i.label}>{body}</Box>;
+          })}
+        </Box>
+      ))}
+      {meta.length > 0 && (
+        <Box borderTop="1px solid" borderColor={LINE} pt={3}>
+          {meta.map((m) => <Text key={m.key ?? m.text} fontSize="xs" color="fg.subtle" mb={1.5}>{m.text}</Text>)}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+export function ErpCard({ children, testId, ...rest }) {
+  return <Box bg="white" border="1px solid" borderColor={LINE} borderRadius="lg" data-testid={testId} {...rest}>{children}</Box>;
+}
+
+const HEADLINE = { blue: "notice.blue", green: "notice.green", yellow: "notice.yellow", orange: "notice.orange", red: "notice.red" };
+export function ErpHeadline({ color = "blue", children, testId }) {
+  const t = HEADLINE[color] ?? HEADLINE.blue;
+  return <Box px={4} py={2.5} borderRadius="md" bg={`${t}.bg`} color={`${t}.fg`} fontSize="sm" data-testid={testId}>{children}</Box>;
+}
+
+export function ErpConnections({ groups = [], testId = "connections" }) {
+  const shown = groups.filter((g) => g && g.items?.length);
+  if (!shown.length) return null;
+  return (
+    <Grid templateColumns={{ base: "1fr", md: `repeat(${Math.min(shown.length, 3)}, 1fr)` }} gap={6} data-testid={testId}>
+      {shown.map((g) => (
+        <Box key={g.label}>
+          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" mb={2}>{g.label}</Text>
+          {g.items.map((i) => (
+            <Flex key={i.label} align="center" gap={2} mb={1.5} fontSize="sm">
+              <Box as="span" minW="22px" h="20px" px={1.5} borderRadius="md" bg={i.count ? "bg.subtle" : "transparent"} border="1px solid" borderColor={LINE}
+                fontSize="xs" textAlign="center" lineHeight="18px" color="fg.heading">{i.count ?? 0}</Box>
+              {i.to ? <Link as={RouterLink} to={i.to} color="fg.heading" _hover={{ color: "blue.600" }}>{i.label}</Link> : <Text as="span" color="fg.heading">{i.label}</Text>}
+            </Flex>
+          ))}
+        </Box>
+      ))}
+    </Grid>
+  );
+}
+
+export function ErpSection({ title, children, collapsible = false, defaultOpen = true, right, hidden = false, testId }) {
+  const [open, setOpen] = useState(defaultOpen);
+  if (hidden) return null;
+  return (
+    <Box px={{ base: 3, md: 5 }} py={4} borderTop="1px solid" borderColor={LINE} _first={{ borderTop: "none" }} data-testid={testId}>
+      {title && (
+        <Flex align="center" justify="space-between" mb={open ? 3 : 0}>
+          <HStack as={collapsible ? "button" : "div"} type={collapsible ? "button" : undefined} spacing={1} onClick={collapsible ? () => setOpen((o) => !o) : undefined}>
+            {collapsible && <Box as={open ? FiChevronDown : FiChevronRight} color="fg.subtle" />}
+            <Text fontSize="sm" fontWeight="semibold" color="fg.heading">{title}</Text>
+          </HStack>
+          {right}
+        </Flex>
+      )}
+      <Collapse in={open} animateOpacity>{children}</Collapse>
+    </Box>
+  );
+}
+
+/** columns: [[{ label, value, testId }]], each inner list one column; an empty value is hidden */
+export function ErpFields({ columns }) {
+  const cols = columns.map((c) => c.filter((f) => f && f.value !== undefined && f.value !== null && f.value !== ""));
+  return (
+    <Grid templateColumns={{ base: "1fr", md: `repeat(${columns.length}, 1fr)` }} columnGap={8} rowGap={4}>
+      {cols.map((col, n) => (
+        <Box key={n} display="grid" gap={4} alignContent="start">
+          {col.map((f) => (
+            <Box key={f.label} data-testid={f.testId}>
+              <Text fontSize="xs" color="fg.subtle" mb={1}>{f.label}</Text>
+              <Box bg="bg.subtle" borderRadius="md" px={3} py={1.5} minH="32px" fontSize="sm" color="fg.heading" display="flex" alignItems="center">{f.value}</Box>
+            </Box>
+          ))}
+        </Box>
+      ))}
+    </Grid>
+  );
+}
+
+/** columns: [{ key, label, isNumeric?, render(row) }]; rows numbered as Frappe's grid */
+export function ErpGrid({ columns, rows, rowKey = (r, i) => r._id ?? r.id ?? i, rowTestId, empty = "No rows", testId, onRowClick }) {
+  return (
+    <Box border="1px solid" borderColor={LINE} borderRadius="md" overflowX="auto" data-testid={testId}>
+      <Table size="sm">
+        <Thead bg="bg.subtle">
+          <Tr>
+            <Th w="44px" color="fg.subtle" fontWeight="medium" textTransform="none" fontSize="xs" borderColor={LINE}>No.</Th>
+            {columns.map((c) => <Th key={c.key} isNumeric={c.isNumeric} color="fg.subtle" fontWeight="medium" textTransform="none" fontSize="xs" letterSpacing="normal" borderColor={LINE}>{c.label}</Th>)}
+          </Tr>
+        </Thead>
+        <Tbody>
+          {rows.length === 0 && <Tr><Td colSpan={columns.length + 1} textAlign="center" color="fg.subtle" fontSize="sm" py={6} borderColor={LINE}>{empty}</Td></Tr>}
+          {rows.map((r, i) => (
+            <Tr key={rowKey(r, i)} data-testid={rowTestId?.(r)} onClick={onRowClick ? () => onRowClick(r) : undefined} cursor={onRowClick ? "pointer" : undefined} _hover={onRowClick ? { bg: "bg.subtle" } : undefined}>
+              <Td color="fg.subtle" fontSize="xs" borderColor={LINE}>{i + 1}</Td>
+              {columns.map((c) => <Td key={c.key} isNumeric={c.isNumeric} fontSize="sm" borderColor={LINE}>{c.render ? c.render(r) : r[c.key]}</Td>)}
+            </Tr>
+          ))}
+        </Tbody>
+      </Table>
+    </Box>
+  );
+}
+
+/** items: [{ key, by, text, at (Date|string), detail? }], newest first */
+export function ErpTimeline({ items = [], testId = "timeline", when }) {
+  if (!items.length) return <Text fontSize="sm" color="fg.subtle">Nothing yet.</Text>;
+  return (
+    <Box position="relative" pl={5} data-testid={testId}>
+      <Box position="absolute" left="5px" top={1} bottom={1} w="1px" bg={LINE} />
+      {items.map((i) => (
+        <Box key={i.key} position="relative" mb={4}>
+          <Box position="absolute" left="-19px" top="6px" w="9px" h="9px" borderRadius="full" bg="white" border="2px solid" borderColor="border.strong" />
+          <Text fontSize="sm" color="fg.heading"><Text as="span" fontWeight="semibold">{i.by || "System"}</Text>{` ${i.text}`}<Text as="span" color="fg.subtle">{i.at ? ` · ${when ? when(i.at) : String(i.at)}` : ""}</Text></Text>
+          {i.detail && <Text fontSize="xs" color="fg.subtle" mt={0.5}>{i.detail}</Text>}
+        </Box>
+      ))}
+    </Box>
+  );
+}

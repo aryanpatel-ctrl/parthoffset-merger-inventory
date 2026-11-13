@@ -36,7 +36,7 @@ test("a ready job is submitted to production, stopped, opened again and taken ba
   await expect(page.getByTestId("opc-1")).toContainText("Open");
 
   // Stop with a reason, then Re-open
-  await page.getByRole("button", { name: "Actions" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
   await page.getByRole("menuitem", { name: "Stop…" }).click();
   await page.getByRole("alertdialog").getByRole("textbox").fill("client payment pending");
   await page.getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
@@ -46,7 +46,7 @@ test("a ready job is submitted to production, stopped, opened again and taken ba
   await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
 
   // Back to open with a reason: open again, its Operation Cards gone from its page
-  await page.getByRole("button", { name: "Actions" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
   await page.getByRole("menuitem", { name: "Back to open…" }).click();
   await page.getByRole("alertdialog").getByRole("textbox").fill("press 1 is down this week");
   await page.getByRole("alertdialog").getByRole("button", { name: "Back to open" }).click();

@@ -6,7 +6,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
-import { changeLog, documents, items, jobCards, jobCardSubmissions, machines, operationCards, stockBalances, storageLocations, users } from '../../db/schema';
+import { changeLog, documents, items, jobCards, jobCardSubmissions, machines, materialIssues, operationCards, stockBalances, storageLocations, users } from '../../db/schema';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PlannedOperation } from '../production/domain/operations-plan';
@@ -228,6 +228,9 @@ export class ProductionJobService {
     const submission = await this.openSubmission(ctx, id);
     const [submitter] = submission?.submittedBy ? await ctx.tx.select({ name: users.name }).from(users).where(eq(users.id, submission.submittedBy)).limit(1) : [];
     const operations = await this.operationsOf(ctx, id);
+    const jobMrs = await this.mrs.ofJob(ctx, id);
+    const issues = jobMrs.length ? await ctx.tx.select({ id: materialIssues.id, number: documents.number, status: documents.status }).from(materialIssues)
+      .innerJoin(documents, eq(documents.id, materialIssues.id)).where(and(inArray(materialIssues.mrId, jobMrs.map((m) => m.id)), sql`${documents.status} <> 'cancelled'`)).orderBy(asc(documents.number)) : [];
     const products = card.rows.map((r) => ({ sobNumber: r.sobNumber, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, pieces: r.productionQty }));
     return {
       id, number: card.number, status: card.status, plantId: card.plantId, companyId: card.companyId,
@@ -239,7 +242,13 @@ export class ProductionJobService {
       operations,
       wip: await this.wipOf(ctx, id),
       // The MR its Start (Material Issue into its work in process) is made from: the job's main MR, approved
-      mainMrId: (await this.mrs.ofJob(ctx, id)).find((m) => m.mrType === 'job' && m.status === 'approved')?.id ?? null,
+      mainMrId: jobMrs.find((m) => m.mrType === 'job' && m.status === 'approved')?.id ?? null,
+      // Its linked documents (ERPNext: the form's Connections): its MRs, the issues made from them, its Operation Cards
+      connections: {
+        mrs: jobMrs.filter((m) => m.status !== 'cancelled').map((m) => ({ id: m.id, number: m.number, status: m.status })),
+        issues: issues.map((i) => ({ id: i.id, number: i.number, status: i.status })),
+        operationCards: operations.length,
+      },
       steps: { total: operations.length, byStatus: operations.reduce<Record<string, number>>((t, o) => ({ ...t, [o.status]: (t[o.status] ?? 0) + 1 }), {}) },
     };
   }
