@@ -27,6 +27,7 @@ import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
@@ -78,9 +79,28 @@ const card = async (rows: JobSheetInput['rows'], aws: string[], plantId = t.ahd)
   const done = await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF));
   if (done.rows.length > 1) await inT((ctx) => gangApproved(ctx, app.get(DocumentService), done));
   const made = await inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
-  // Finished, as the moved data's jobs are until manufacturing is rebuilt (F5, F7): what dispatch counts
-  await setStatus(made.id, 'complete');
+  await finished(made.id);
   return inT((ctx) => app.get(JobCardService).get(ctx, made.id));
+};
+/**
+ * The card completed, its pieces (each row's production) in its plant's finished goods store as its orders' usable
+ * stock, as its final receipt and QC would leave them (manufacturing F5–F7; their own tests are production.test's).
+ * Once per card: completed again, nothing more comes in
+ */
+const finished = async (cardId: string) => {
+  await setStatus(cardId, 'completed');
+  await inT(async (ctx) => {
+    const card = await app.get(JobCardService).get(ctx, cardId);
+    const rows = await app.get(JobCardService).rowsOfCard(ctx, cardId);
+    const fg = (await app.get(OrgService).manufacturingPlaces(ctx, card.plantId)).fg;
+    const lines = [];
+    for (const r of rows) {
+      const [p] = (await owner.query('select p.id, p.name, p.status from products p join orders_received o on o.product_id = p.id where o.id = $1', [r.orderId])).rows;
+      const item = await app.get(ItemsService).finishedFor(ctx, p);
+      lines.push({ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted' as const, specialStock: 'order' as const, specialRef: r.orderId, batch: card.number as string, quantity: r.productionQty, rate: 1 });
+    }
+    await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG:${cardId}`, lines }, { fromDocument: true });
+  });
 };
 /** An order with its Job Card producing `production` pieces */
 const produced = async (input: Partial<OrderInput> = {}, production = 10500) => {
@@ -316,10 +336,10 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const cancelCard = async () => {
       await setStatus(jc.id, 'open');
       const refused = await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')));
-      if (refused) await setStatus(jc.id, 'complete');
+      if (refused) await setStatus(jc.id, 'completed');
       return refused;
     };
-    expect(await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')))).toBe(`Can't cancel ${jc.number}: it is complete`);
+    expect(await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')))).toBe(`Can't cancel ${jc.number}: it is completed`);
     // A draft has not gone out: it never holds the card
     const drafted = await draft([{ orderId: a.order.id, dispatchQty: 500 }]);
     const a1 = await send([{ orderId: a.order.id, dispatchQty: 4000 }]);
@@ -333,20 +353,21 @@ describe('production after dispatch (owner decisions 2026-10-30)', () => {
     const res = await http().post(`/admin/job-cards/${jc.id}/cancel`).set(as('admin')).send({ reason: 'press broke down' });
     expect([res.status, res.body]).toEqual([409, { status: false, message: both }]);
     expect((await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).status).toBe('open');
-    await setStatus(jc.id, 'complete');
+    await setStatus(jc.id, 'completed');
     // A cancelled dispatch gave its pieces back: no longer named
     await inT((ctx) => dispatches().cancel(ctx, b1.id, 'cartons came back'));
     expect(await cancelCard()).toBe(`Can't cancel ${jc.number}: ${a.order.number} is dispatched on ${a1.number}; ${b.order.number} is dispatched on ${b2.number}. Cancel the dispatches first.`);
     await inT((ctx) => dispatches().cancel(ctx, a1.id, 'cartons came back'));
     await inT((ctx) => dispatches().cancel(ctx, b2.id, 'cartons came back'));
-    // Every dispatch cancelled (the draft left): the card is cancelled, and the draft has nothing produced to go
+    // Every dispatch cancelled (the draft left): the card is cancelled; what is in the finished goods store stays the
+    // order's (manufacturing F7), so the draft still goes
     expect(await cancelCard()).toBeNull();
     expect((await inT((ctx) => app.get(JobCardService).get(ctx, jc.id))).status).toBe('cancelled');
-    expect(await refusal(inT((ctx) => dispatches().dispatch(ctx, drafted.id)))).toBe(`Line 1: ${a.order.number}: nothing is produced for it yet`);
+    expect(await refusal(inT((ctx) => dispatches().dispatch(ctx, drafted.id)))).toBeNull();
     // A complete card is refused by its lifecycle, as before
     expect(await refusal(inT((ctx) => app.get(JobCardService).revoke(ctx, jc.id)))).toBeNull();
-    await setStatus(jc.id, 'complete');
-    expect(await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')))).toBe(`Can't cancel ${jc.number}: it is complete`);
+    await setStatus(jc.id, 'completed');
+    expect(await refusal(inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'press broke down')))).toBe(`Can't cancel ${jc.number}: it is completed`);
   });
 
   test('a dispatch and the cancel of a second Job Card of its order at once: taken one at a time, the order never left wrong', async () => {

@@ -206,7 +206,7 @@ export class DashboardService {
       from documents d
       join sales_order_bookings s on s.order_id = d.id
       join document_links l on l.from_id = s.id and l.relation = 'produced_as'
-      join documents jc on jc.id = l.to_id and jc.status = 'complete'
+      join documents jc on jc.id = l.to_id and jc.status = 'completed'
       where d.doc_type = 'OR' and d.status = 'complete' and ${inScope(scope, D.company, D.plant)}`)).rows;
     return { readyToDispatch: r.n, drafts };
   }

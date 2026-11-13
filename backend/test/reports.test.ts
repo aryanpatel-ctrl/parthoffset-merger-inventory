@@ -27,6 +27,7 @@ import { ProductsService } from '../src/modules/masters/products.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { JobCardService } from '../src/modules/production/job-card.service';
 import { jobComplete } from './fixtures/jobs';
+import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-opening.service';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -386,7 +387,7 @@ describe('Product-Wise Progress', () => {
     expect(detail.stages.map((s: Record<string, unknown>) => [s.name, s.status])).toEqual([
       ['Order Received', 'Completed'], ['SOB', 'Completed'], ['ArtWork', 'Completed'], ['Job Sheet', 'Completed'], ['Job Card', 'Completed'], ['Dispatch', 'Pending Dispatch'],
     ]);
-    expect(detail.stages[4].documents).toEqual([{ id: jc.id, number: jc.number, status: 'complete' }]);
+    expect(detail.stages[4].documents).toEqual([{ id: jc.id, number: jc.number, status: 'completed' }]);
     expect(detail.stages[5].note).toBeNull(); // dispatch is built: nothing dispatched yet
     expect((await http().get(`/admin/reports/product-progress/${atDispatch.order.id}`).set(as('vapiCloser'))).body).toEqual({ status: false, message: 'Order not found' });
   });
@@ -416,6 +417,8 @@ describe('Product-Wise Progress', () => {
     await complete(sheet.id);
     const jc = await card(sheet.id);
     await inT((ctx) => jobComplete(app, ctx, jc.id));
+    // Its pieces in the finished goods store, as a finished job the move brought (manufacturing F7)
+    await inT((ctx) => app.get(FinishedGoodsOpeningService).openMoved(ctx));
     const send = (dispatchQty: number, challanNo: string) => inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo, lines: [{ orderId: a.order.id, dispatchQty }], dispatchNow: true }));
     const stages = async () => (await http().get(`/admin/reports/product-progress/${a.order.id}`).set(as('admin'))).body.data.stages;
     const doc = (d: { id: string; number: string | null }) => ({ id: d.id, number: d.number, status: 'dispatched' });

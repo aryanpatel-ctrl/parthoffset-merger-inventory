@@ -481,7 +481,7 @@ describe('twenty jobs through the whole flow', () => {
 
   test('all the jobs together: stock is never held twice', async () => {
     // Stock never held twice: what every open job holds of a material, together, is at most what is in store to use
-    const open = (await owner.query(`select d.id from documents d where d.doc_type = 'JC' and d.status not in ('cancelled', 'complete')`)).rows.map((r) => r.id as string);
+    const open = (await owner.query(`select d.id from documents d where d.doc_type = 'JC' and d.status not in ('cancelled', 'completed')`)).rows.map((r) => r.id as string);
     const held = new Map<string, { held: number; eligible: number; name: string }>();
     for (const id of open) {
       const report = await inT((ctx) => app.get(JobAvailabilityService).ofCard(ctx, id));

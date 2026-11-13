@@ -110,10 +110,9 @@ export class ProductionModule implements OnModuleInit {
     });
     // Job Cards (backend/docs/manufacturing-erp-flow.md F2; ERPNext's Work Order): open → submitted to production (not
     // started; its check passed, its Operation Cards made) → back to open with a reason while nothing is sent to it;
-    // stopped with a reason and opened again; in process once material went to it (F3). Completed and closed come with
-    // F5 and F8; complete is
-    // the moved data's finished jobs until then. Cancelled (with a reason) from open → revoked back to open; cancel only
-    // while no MR made from it is open
+    // stopped with a reason and opened again; in process once material went to it (F3); completed by its final receipt
+    // (F5), in process again when that is cancelled. A job the move brought finished is completed too. Cancelled (with a
+    // reason) from open → revoked back to open; cancel only while no MR made from it is open
     this.types.register({
       type: JC,
       label: 'Job Card',
@@ -121,7 +120,7 @@ export class ProductionModule implements OnModuleInit {
       numberPattern: 'JC-{YYYY}-{####}',
       lifecycle: defineLifecycle({
         initial: 'open',
-        closed: ['complete', 'cancelled'],
+        closed: ['completed', 'cancelled'],
         actions: {
           submit: { from: ['open'], to: 'not_started', label: 'submit to production' },
           // The first material sent to it (Material Issue into its work in process)
@@ -132,7 +131,6 @@ export class ProductionModule implements OnModuleInit {
           finish: { from: ['in_process'], to: 'completed', label: 'finish' },
           resume: { from: ['completed'], to: 'in_process', label: 'resume', requiresReason: true },
           reopen: { from: ['stopped'], to: 'not_started', label: 're-open' },
-          complete: { from: ['open'], to: 'complete', label: 'complete', requiresNoOpenSuccessors: true },
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
           revoke: { from: ['cancelled'], to: 'open', label: 'revoke' },
         },

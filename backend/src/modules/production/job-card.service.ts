@@ -68,7 +68,7 @@ export type JobCardListQuery = ListFilterQuery & { paperItemId?: string; plantId
 const BEFORE_PRODUCTION = ['open'];
 const JOB_CARD_STATUS_ALIASES = { ...STATUS_ALIASES, pending: [...JOB_CARD_RUNNING] };
 /** The Job Card list's tabs for its counts: its statuses (the Job Card Scheduling report's pending / completed / deleted) */
-export const JOB_CARD_TABS = [...JOB_CARD_RUNNING, 'complete', 'cancelled'] as const;
+export const JOB_CARD_TABS = [...JOB_CARD_RUNNING, 'completed', 'cancelled'] as const;
 const SUBMITTED: readonly string[] = JOB_CARD_SUBMITTED;
 const backToOpen = (status: string) => (SUBMITTED.includes(status) ? ' (take it back to open first, on its Production Job page)' : '');
 const words = (status: string) => status.replace(/_/g, ' ');
@@ -772,7 +772,7 @@ export class JobCardService {
       join document_links l on l.from_id = s.id and l.relation = 'produced_as'
       join job_cards jc on jc.id = l.to_id
       join documents d on d.id = jc.id
-      where s.order_id in ${orderIds} and d.status = 'complete'
+      where s.order_id in ${orderIds} and d.status = 'completed'
       order by d.created_at, jc.id`);
     const wanted = new Set(orderIds);
     const rowsOf = await this.rowsOf(ctx, res.rows.map((c) => c.id));

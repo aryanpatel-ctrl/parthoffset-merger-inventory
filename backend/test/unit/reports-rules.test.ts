@@ -107,7 +107,7 @@ describe('Product-Wise Progress', () => {
     expect(stageOf(trail())).toMatchObject({ step: 5, since: at('2026-10-05T09:00:00') });
     expect(stageOf(trail({ cards: [] })).step).toBe(5);
     // Every card complete: waiting for Dispatch (not built yet)
-    expect(stageOf(trail({ cards: [{ ...doc('jc', 'complete', '2026-10-06T06:00:00'), completedAt: at('2026-10-08T06:00:00'), sheetId: 'js' }] }))).toMatchObject({ step: 6, since: at('2026-10-08T06:00:00') });
+    expect(stageOf(trail({ cards: [{ ...doc('jc', 'completed', '2026-10-06T06:00:00'), completedAt: at('2026-10-08T06:00:00'), sheetId: 'js' }] }))).toMatchObject({ step: 6, since: at('2026-10-08T06:00:00') });
   });
 
   test('timing: age counts the first day as 1; due = order date + ETC (15 when none); Overdue above the ETC, At Risk with 2 days or fewer left', () => {

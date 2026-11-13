@@ -348,7 +348,7 @@ export default function JobCardSchedullingreport() {
             value: "jobCardStatus",
             render: (row) => {
               const s = String(row.jobCardStatus || "open").toLowerCase();
-              const color = s === "complete" ? "#1BC5BD" : s === "cancelled" ? "#F64E60" : "#FFA800";
+              const color = s === "completed" ? "#1BC5BD" : s === "cancelled" ? "#F64E60" : "#FFA800";
               return <span style={{ color, fontSize: "12px", fontWeight: 500, textTransform: "capitalize" }}>{s.replace(/_/g, " ")}</span>;
             }
           },
