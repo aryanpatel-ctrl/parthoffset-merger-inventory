@@ -38,7 +38,7 @@ export default function ProductionJobs() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="production-jobs">
       <Helmet><title>Production Jobs | Parthoffset</title></Helmet>
-      <ErpPageHead title="Production Jobs" subtitle="Job Cards in production, as ERPNext's Work Orders" more={[{ label: "Reload", onClick: report.refetch }]} />
+      <ErpPageHead title="Production Jobs" subtitle="Every Job Card from submit to close: what is running, stopped, done" more={[{ label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="jobs-sidebar" groups={[
           { label: "Status", items: TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `status-${t.key}` })) },

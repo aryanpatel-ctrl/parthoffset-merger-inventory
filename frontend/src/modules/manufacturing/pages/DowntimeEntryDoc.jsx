@@ -112,8 +112,10 @@ export default function DowntimeEntryDoc() {
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="dte-sidebar" groups={[
-          { label: "Operation Card", items: doc?.opcId ? [{ label: doc.opcNumber, to: `/admin/manufacturing/operation-cards/${idOf(doc.opcId)}` }] : [] },
-          { label: "Job", items: doc?.jobId ? [{ label: doc.jobNumber, to: `/admin/manufacturing/jobs/${idOf(doc.jobId)}` }] : [] },
+          { label: "Workstation", items: doc?.machineId ? [{ label: doc.machineName, sub: "Its machine screen", to: `/admin/manufacturing/machines/${idOf(doc.machineId)}` }] : [] },
+          { label: "Stopped", items: doc?.opcId ? [{ label: doc.opcNumber, sub: "Operation Card", to: `/admin/manufacturing/operation-cards/${idOf(doc.opcId)}` }] : [], empty: isNew ? undefined : "No Operation Card" },
+          { label: "Job", items: doc?.jobId ? [{ label: doc.jobNumber, sub: "Production Job", to: `/admin/manufacturing/jobs/${idOf(doc.jobId)}` }] : [] },
+          { label: "Related", items: [{ label: "Downtime Analysis", to: "/admin/manufacturing/downtime-analysis" }, { label: "Downtime Entries", to: "/admin/manufacturing/downtime" }] },
         ]} meta={isNew ? [] : [{ key: "by", text: `Entered by ${doc.by || "System"}${doc.at ? ` · ${timeAgo(doc.at)}` : ""}` }]} />
         <ErpCard flex="1" minW={0} w="100%" testId="dte-form">
           {headline && <Box px={{ base: 3, md: 5 }} pt={4}><ErpHeadline color={headline.color} testId="dte-headline">{headline.text}</ErpHeadline></Box>}
@@ -157,6 +159,7 @@ export default function DowntimeEntryDoc() {
               <FormControl gridColumn={{ md: "1 / -1" }} isRequired={!!reason?.needsNote}><FormLabel {...label}>Remarks</FormLabel>
                 <Textarea size="sm" rows={2} bg="bg.subtle" value={v.note} onChange={set("note")} isDisabled={!editable} maxLength={1000} aria-label="Remarks" placeholder={reason?.needsNote ? "Say what happened" : ""} /></FormControl>
             </Grid>
+            {form && !form.failed && !form.none && (form.reasons ?? []).length === 0 && <Text mt={3} fontSize="xs" color="indicator.orange.fg">No downtime reasons yet: add them under Master → Reasons (kind Downtime).</Text>}
             {editable && missing && <Text mt={3} fontSize="xs" color="fg.subtle" data-testid="dte-missing">{missing}</Text>}
           </ErpSection>
         </ErpCard>

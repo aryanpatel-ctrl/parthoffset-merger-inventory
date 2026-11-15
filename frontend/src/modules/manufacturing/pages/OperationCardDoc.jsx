@@ -15,6 +15,8 @@ import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
 import { ChallanDialog } from "../components/JobWorkDialogs";
 
+/** A date and time, short: 16 Nov, 08:00 */
+const when = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 const minutesOf = (r) => (r.makeReadyMinutes || r.runningMinutes ? formatNumber((r.makeReadyMinutes ?? 0) + (r.runningMinutes ?? 0)) : "");
 
 /**
@@ -72,7 +74,7 @@ export default function OperationCardDoc() {
     : card.status === "completed" ? { color: "green", text: `Completed: ${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste. It takes no more.` }
       : card.job.status === "not_started" ? { color: "orange", text: `Its job ${card.job.number} is not started: send its material first (Start, on the job's page).` }
         : card.job.status === "stopped" ? { color: "red", text: `Its job ${card.job.number} is stopped: open it again first.` }
-          : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `It may take ${formatNumber(t.available)} ${card.unitIn} now: ${card.source.label} gave ${formatNumber(card.source.given)}.` : `Nothing to take yet: ${card.source.label} has given ${formatNumber(card.source.given)}, all taken.` };
+          : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `Ready for ${formatNumber(t.available)} more ${card.unitIn}: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken so far.` : `Waiting: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken. Enter more once it gives more.` };
 
   const details = (
     <Box>
@@ -83,7 +85,7 @@ export default function OperationCardDoc() {
             { label: "Job", value: card.job.number },
             { label: "Product (SOB)", value: card.sobNumber },
             { label: "Workstation", value: card.machineName || (card.outside ? "Outside" : "") },
-            { label: "Booked", value: card.plannedStart ? `${new Date(card.plannedStart).toLocaleString("en-IN", { hour12: false })} – ${new Date(card.plannedEnd).toLocaleString("en-IN", { hour12: false })}` : "Not booked", testId: "opc-booked" },
+            { label: "Booked", value: card.plannedStart ? `${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked", testId: "opc-booked" },
           ],
           [
             { label: `For quantity (${card.unitIn})`, value: formatNumber(card.plannedIn) },
@@ -175,9 +177,13 @@ export default function OperationCardDoc() {
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="opc-sidebar" groups={[
-          { label: "Job", items: [{ label: `${card.job.number}`, to: `/admin/manufacturing/jobs/${jobId}` }] },
-          { label: "Job Work Challans", items: (card.challans ?? []).map((c) => ({ key: c._id ?? c.id, label: `${c.number} · ${String(c.status).replace(/_/g, " ")}`, to: `/admin/manufacturing/job-work/${c._id ?? c.id}` })) },
-          { label: "Takes from", items: [card.source._id || card.source.id ? { label: card.source.label, to: `/admin/manufacturing/operation-cards/${card.source._id ?? card.source.id}` } : { label: card.source.label }] },
+          { label: "Job", items: [{ label: card.job.number, sub: "Production Job", status: { type: "job", doc: card.job }, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Takes from", items: [card.source._id || card.source.id ? { label: card.source.label, sub: kind === "step" ? "The step before it" : "The step it reworks", to: `/admin/manufacturing/operation-cards/${card.source._id ?? card.source.id}` } : { label: card.source.label, sub: `${formatNumber(card.source.given)} ${card.unitIn}` }] },
+          { label: "Workstation", items: card.machineId ? [{ label: card.machineName ?? "Its machine", sub: card.outside ? "At a job worker" : "Its machine screen", to: card.outside ? undefined : `/admin/manufacturing/machines/${card.machineId}` }] : [], empty: card.outside ? undefined : "No workstation" },
+          { label: "Corrective cards", count: (card.correctives ?? []).length || undefined, items: (card.correctives ?? []).map((c) => ({ key: c._id ?? c.id, label: c.number, status: { type: "operationCard", doc: c }, to: `/admin/manufacturing/operation-cards/${c._id ?? c.id}` })) },
+          { label: "Job work", count: (card.challans ?? []).length || undefined, items: (card.challans ?? []).map((c) => ({ key: c._id ?? c.id, label: c.number, sub: "Job Work Challan", status: { type: "jobWork", doc: c }, to: `/admin/manufacturing/job-work/${c._id ?? c.id}` })) },
+          { label: "Downtime", count: stops.length || undefined, items: stops.map((d) => ({ key: d._id ?? d.id, label: d.number, sub: `${d.reason} · ${formatNumber(d.minutes)} min`, status: { type: "downtime", doc: d }, to: `/admin/manufacturing/downtime/${d._id ?? d.id}` })),
+            action: mayEnter && card.status !== "cancelled" && card.machineId ? { label: "+ Downtime", to: `/admin/manufacturing/downtime/new?opcId=${id}` } : undefined, empty: card.machineId && !card.outside ? "None" : undefined },
         ]} meta={[{ key: "entries", text: `${live.length} ${live.length === 1 ? "entry" : "entries"}` }]} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="opc-dashboard">

@@ -69,7 +69,7 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
                 <FormControl w="12rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Date</FormLabel><Input type="date" {...field} value={date} max={form.today} onChange={(e) => setDate(e.target.value)} /></FormControl>
                 <FormControl w="14rem"><FormLabel fontSize="xs" color="fg.subtle" mb={1}>Scrap to the scrap yard (Kg)</FormLabel>
                   <Input type="number" min={0} step="0.001" {...field} value={scrapKg} onChange={(e) => setScrapKg(e.target.value)} aria-label="Scrap Kg" data-testid="finish-scrap" />
-                  <Text fontSize="xs" color="fg.subtle" mt={1}>{form.scrapWeighable ? `Its steps' waste since the last receipt weighs ${formatNumber(form.scrapKg)} Kg: type what the bin weighs` : "Its paper has no size or GSM: weigh the scrap"}</Text></FormControl>
+                  <Text fontSize="xs" color="fg.subtle" mt={1}>{form.scrapWeighable ? `${formatNumber(form.scrapKg)} Kg from its steps' waste since the last receipt. Weigh the bin and type it if different.` : "Its paper has no size or GSM: weigh the scrap and type it."}</Text></FormControl>
               </Box>
               <Checkbox isChecked={final} onChange={(e) => setFinal(e.target.checked)} data-testid="finish-final">The last receipt: the job makes nothing more (it completes, its work in process all used)</Checkbox>
               <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than a product's last step gave" : `${formatNumber(pieces)} pieces received now; ${formatNumber(form.received)} of ${formatNumber(form.toMake)} before`}</Text>

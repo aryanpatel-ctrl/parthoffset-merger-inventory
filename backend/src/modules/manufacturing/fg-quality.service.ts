@@ -161,6 +161,10 @@ export class FgQualityService {
       id, number: c.number, status: c.status, inspectionDate: c.c.inspectionDate, inspector: c.inspector, sampleSize: c.c.sampleSize, checks: c.c.checks, note: c.c.note, at: c.c.createdAt,
       receipt: { id: c.c.receiptId, number: receipt.label }, job: { id: c.c.cardId, number: job.label, status: job.status },
       lines: out, totals: { quantity: out.reduce((t, l) => t + l.quantity, 0), accepted: out.reduce((t, l) => t + l.accepted, 0), rejected: out.reduce((t, l) => t + l.rejected, 0) },
+      // The rework cards made of its rejected pieces (F11)
+      reworks: (await ctx.tx.execute<{ id: string; number: string; status: string; quantity: string }>(sql`
+        select o.id, d.number, d.status, o.planned_in as quantity from operation_cards o join documents d on d.id = o.id where o.kind = 'rework' and o.rework_of->>'checkId' = ${id}::text order by o.created_at`)).rows
+        .map((r) => ({ ...r, quantity: Number(r.quantity) })),
     };
   }
 

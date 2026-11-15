@@ -60,8 +60,11 @@ export default function JobWorkChallanDoc() {
         more={[{ label: "Print challan", onClick: () => window.print() }, { label: "Open the Operation Card", onClick: () => navigate(`/admin/manufacturing/operation-cards/${opcId}`) }, { label: "Reload", onClick: reload }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="jwc-sidebar" groups={[
-          { label: "Job", items: [{ label: ch.jobNumber, to: `/admin/manufacturing/jobs/${jobId}` }] },
-          { label: "Operation Card", items: [{ label: ch.opcNumber, to: `/admin/manufacturing/operation-cards/${opcId}` }] },
+          { label: "Job worker", items: [{ label: ch.supplierName, sub: ch.gstin ? `GSTIN ${ch.gstin}` : "Unregistered" }] },
+          { label: "For", items: [{ label: ch.opcNumber, sub: `${ch.operation} · Operation Card`, to: `/admin/manufacturing/operation-cards/${opcId}` }, { label: ch.jobNumber, sub: "Production Job", to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Inwards", count: ch.inwards.filter((w) => !w.cancelledAt).length || undefined, items: ch.inwards.filter((w) => !w.cancelledAt).map((w) => ({ key: w.inwardNo, label: `Inward ${w.inwardNo}`, sub: `${formatDate(w.inwardDate)}${w.supplierDocNo ? ` · ${w.supplierDocNo}` : ""}` })),
+            empty: "Nothing back yet", action: mayChange && out ? { label: "+ Inward", onClick: () => setReceiving(true) } : undefined },
+          { label: "Related", items: [{ label: "ITC-04", to: "/admin/manufacturing/reports/itc04" }, { label: "Job Work Challans", to: "/admin/manufacturing/job-work" }] },
         ]} meta={[{ key: "at", text: `Made ${timeAgo(ch.at)}` }]} />
         <Box flex="1" minW={0} w="100%">
           <ErpCard mb={4} p={{ base: 3, md: 5 }} testId="jwc-dashboard">

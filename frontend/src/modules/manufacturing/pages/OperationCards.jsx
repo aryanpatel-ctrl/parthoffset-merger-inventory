@@ -34,7 +34,7 @@ export default function OperationCards() {
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="operation-cards-list">
       <Helmet><title>Operation Cards | Parthoffset</title></Helmet>
-      <ErpPageHead title="Operation Cards" subtitle="Each step of the jobs in production, as ERPNext's Job Cards" more={[{ label: "Reload", onClick: report.refetch }]} />
+      <ErpPageHead title="Operation Cards" subtitle="Each step of every job in production: what it may take, what it gave, what it wasted" more={[{ label: "Reload", onClick: report.refetch }]} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="opc-list-sidebar" groups={[
           { label: "Status", items: TABS.map((t) => ({ key: t.key, label: t.label, count: t.count(report.counts) ?? 0, active: report.tab === t.key, onClick: () => report.setTab(t.key), testId: `opc-status-${t.key}` })) },

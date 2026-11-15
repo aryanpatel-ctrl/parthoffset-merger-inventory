@@ -4,7 +4,7 @@
  *
  *   IndicatorPill    a status as Frappe's indicator pill: a dot and the word, coloured by the status registry
  *   ErpPageHead      the page head: title, its pill, a line under it; on the right ⋯, the dropdowns (Status ▾, Create ▾), the primary button
- *   ErpSidebar       the left sidebar: groups of links with counts (a list's group-by, a form's connections), then meta lines
+ *   ErpSidebar       the left panel: groups of links with counts and status dots (a list's group-by, a form's connections), then meta lines
  *   ErpCard          a white card with a 1px border, as Frappe's layout blocks
  *   ErpHeadline      the form dashboard's headline: one coloured sentence on what stands and what to do
  *   ErpConnections   the form dashboard's Connections: groups of linked documents, each with its count
@@ -79,17 +79,36 @@ export function ErpPageHead({ title, indicator, subtitle, primary, menus = [], m
   );
 }
 
+/**
+ * The left panel (owner 2026-11-15: a document's connections on the left, nowhere else). `groups`: [{ label, items,
+ * count?, action?: { label, onClick | to }, empty? }]: an item { label, to | onClick, count?, active?, status?: { type, doc }
+ * (its document's status as a dot), sub? (a small second line) }. A group with `empty` shows that line when it has no
+ * item (a connection with nothing yet); one without is left out
+ */
 export function ErpSidebar({ groups = [], meta = [], testId }) {
   return (
-    <Box w={{ base: "100%", lg: "220px" }} flexShrink={0} data-testid={testId}>
-      {groups.filter((g) => g && g.items?.length).map((g) => (
-        <Box key={g.label} mb={5}>
-          <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="none" mb={1.5}>{g.label}</Text>
-          {g.items.map((i) => {
+    <Box w={{ base: "100%", lg: "240px" }} flexShrink={0} data-testid={testId} position={{ lg: "sticky" }} top={{ lg: "80px" }}>
+      {groups.filter((g) => g && (g.items?.length || g.empty)).map((g) => (
+        <Box key={g.label} mb={5} data-testid={testId ? `${testId}-${g.label.toLowerCase().replace(/[^a-z]+/g, "-")}` : undefined}>
+          <Flex align="center" justify="space-between" mb={1.5} px={2}>
+            <Text fontSize="xs" fontWeight="semibold" color="fg.subtle" textTransform="uppercase" letterSpacing="0.04em">
+              {g.label}{g.count !== undefined && g.count !== null ? <Text as="span" ml={1.5} fontWeight="normal">{g.count}</Text> : null}
+            </Text>
+            {g.action && (g.action.to
+              ? <Link as={RouterLink} to={g.action.to} fontSize="xs" color="fg.link" fontWeight="medium">{g.action.label}</Link>
+              : <Text as="button" type="button" onClick={g.action.onClick} fontSize="xs" color="fg.link" fontWeight="medium">{g.action.label}</Text>)}
+          </Flex>
+          {!g.items?.length && <Text px={2} py={1} fontSize="sm" color="fg.subtle">{g.empty}</Text>}
+          {(g.items ?? []).map((i) => {
+            const ind = i.status ? getIndicator(i.status.type, i.status.doc) : null;
             const body = (
-              <Flex align="center" justify="space-between" px={2} py={1.5} borderRadius="md" bg={i.active ? "bg.subtle" : undefined} _hover={{ bg: "bg.subtle" }}
+              <Flex align="center" gap={2} px={2} py={1.5} borderRadius="md" bg={i.active ? "bg.subtle" : undefined} _hover={{ bg: "bg.subtle" }}
                 fontSize="sm" fontWeight={i.active ? "semibold" : "normal"} color="fg.heading" data-testid={i.testId}>
-                <Text as="span" noOfLines={1}>{i.label}</Text>
+                {ind && <Box as="span" w="7px" h="7px" borderRadius="full" bg={`indicator.${ind.color}.fg`} flexShrink={0} title={ind.label} />}
+                <Box minW={0} flex="1">
+                  <Text noOfLines={1}>{i.label}</Text>
+                  {(i.sub || ind) && <Text fontSize="xs" color="fg.subtle" noOfLines={1}>{[ind?.label, i.sub].filter(Boolean).join(" · ")}</Text>}
+                </Box>
                 {i.count !== undefined && i.count !== null && <Text as="span" fontSize="xs" color="fg.subtle" ml={2}>{i.count}</Text>}
               </Flex>
             );
@@ -100,7 +119,7 @@ export function ErpSidebar({ groups = [], meta = [], testId }) {
         </Box>
       ))}
       {meta.length > 0 && (
-        <Box borderTop="1px solid" borderColor={LINE} pt={3}>
+        <Box borderTop="1px solid" borderColor={LINE} pt={3} px={2}>
           {meta.map((m) => <Text key={m.key ?? m.text} fontSize="xs" color="fg.subtle" mb={1.5}>{m.text}</Text>)}
         </Box>
       )}
