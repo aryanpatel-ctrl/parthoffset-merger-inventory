@@ -15,7 +15,7 @@ const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v));
  * people, the minutes, what the step gave good and its waste by reason, the floor stock it used, and whether it is the
  * step's final entry. What the step may take is said, and the words under it say what is left and what goes over.
  */
-export default function EntryDialog({ isOpen, onClose, card, onSave, busy }) {
+export default function EntryDialog({ isOpen, onClose, card, onSave, busy, initial = null, title = null }) {
   const [form, setForm] = useState(null);
   const [entry, setEntry] = useState(null);
   useEffect(() => {
@@ -29,10 +29,12 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy }) {
       setEntry({
         entryDate: f.today, shiftId: f.shifts[0]?._id ?? "", machineId: card.machineId ?? f.machines[0]?._id ?? "", operatorId: "", makeReadyMinutes: "", runningMinutes: "",
         good: "", waste: [], final: false, notAccountedReasonId: "", overWasteReasonId: "", materials: f.floorStock.map((l) => ({ mrLineId: l._id ?? l.mrLineId, quantity: "" })), note: "",
+        // F13: what the machine screen's timer measured (its minutes, its machine and operator)
+        ...(initial ?? {}),
       });
     }).catch(() => live && setForm({ failed: true }));
     return () => { live = false; };
-  }, [isOpen, card]);
+  }, [isOpen, card]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (k, v) => setEntry((e) => ({ ...e, [k]: v }));
   const waste = useMemo(() => (entry?.waste ?? []).reduce((t, w) => t + n(w.quantity), 0), [entry]);
@@ -53,7 +55,7 @@ export default function EntryDialog({ isOpen, onClose, card, onSave, busy }) {
     <Modal isOpen={isOpen} onClose={onClose} size="3xl" scrollBehavior="inside">
       <ModalOverlay />
       <ModalContent data-testid="entry-dialog">
-        <ModalHeader fontSize="lg">{`New entry: ${card.number} · ${card.label}`}</ModalHeader>
+        <ModalHeader fontSize="lg">{title ?? `New entry: ${card.number} · ${card.label}`}</ModalHeader>
         <ModalCloseButton />
         <ModalBody>
           {!form && <Text fontSize="sm" color="fg.subtle">Reading the form…</Text>}

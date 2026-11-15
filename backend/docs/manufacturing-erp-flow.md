@@ -365,6 +365,16 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 Working hours and holidays per machine; Operation Cards booked on machines, with machine capacity respected; a calendar and Gantt of each machine. The owner said go ahead on 2026-11-15 (the old board was removed on 2026-11-11).
 
 ### F13. Machine screen (ERPNext: Workstation dashboard, Plant Floor)
+**Status: built 2026-11-15, not committed.** Migration `0137_machine_timers` adds `operation_card_timers` (each run of a card on a machine from–to; one running per machine and per card; the entry it became). `machine-screen.service.ts`, compat `/machine-screen/floor`, `/machine-screen/:machineId`, `/operation-cards/:id/start`, `/pause`, `/complete`. Screens: Manufacturing → Plant Floor (a tile per machine), a machine's screen (`/manufacturing/machines/:id`; also from an Operation Card's ⋯ Its machine screen).
+- **The machine screen** (for an operator terminal):
+  - the card running with its timer (Pause, Complete);
+  - its queue: its cards not completed of jobs in production, the booked first, with Start (Resume for one paused, Complete for one paused with time);
+  - a banner while the machine is down.
+- **Start** is refused while the machine runs another card or is down (a running downtime), or the job is not in process. A downtime entered as still down pauses what runs on the machine.
+- **Complete** ends the run and makes the card's entry (the entry dialog, its good, waste and final as at the desk). Its running minutes are what its runs measured unless typed; its machine and operator are the run's. Reversing that entry makes its runs count again.
+- **The Plant Floor:** each active machine running (its card, job, operator, minutes), paused, down (its reason) or idle, and its next booked card; read again every 30 seconds.
+- **D5 still holds:** a supervisor may type entries at the desk; the machine screen is the operator's way to the same entry.
+
 A page per machine showing its cards with Start / Pause / Complete and a timer, for an operator terminal. Plant Floor shows each machine's status.
 
 ---

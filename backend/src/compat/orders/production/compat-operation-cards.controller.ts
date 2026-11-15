@@ -5,10 +5,11 @@ import { DbService } from '../../../db/db.service';
 import { floorPeople, machines, mrLines, reasons, shifts } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DowntimeService } from '../../../modules/manufacturing/downtime.service';
-import { OperationCardService } from '../../../modules/manufacturing/operation-card.service';
+import { EntryInput, OperationCardService } from '../../../modules/manufacturing/operation-card.service';
 import { ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
+import { MachineScreenService } from '../../../modules/manufacturing/machine-screen.service';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -27,7 +28,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('operation-cards')
 export class CompatOperationCardsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService, private readonly rework: ReworkService, private readonly receipts: ProductionReceiptService, private readonly planning: MachinePlanningService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService, private readonly rework: ReworkService, private readonly receipts: ProductionReceiptService, private readonly planning: MachinePlanningService, private readonly screen: MachineScreenService) {}
 
   private async plantIdsOf(ctx: Parameters<Parameters<typeof readAs>[2]>[0], who: Principal, query: Record<string, unknown>) {
     return query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
@@ -78,30 +79,35 @@ export class CompatOperationCardsController {
   @HttpCode(200)
   @RequirePermission(ENTER)
   async addEntry(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const b = body ?? {};
     const done = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
-      const ref = async <T extends Parameters<typeof platformId>[1]>(table: T, v: unknown, what: string) => (textOf(v) ? platformId(ctx.tx, table, v, `${what} not found`) : null);
-      const waste = Array.isArray(b.waste) ? b.waste as Record<string, unknown>[] : [];
-      const materials = Array.isArray(b.materials) ? b.materials as Record<string, unknown>[] : [];
-      return this.cards.addEntry(ctx, uuid, {
-        entryDate: textOf(b.entryDate) || null,
-        shiftId: await ref(shifts, b.shiftId, 'Shift'),
-        machineId: await ref(machines, b.machineId, 'Machine'),
-        operatorId: await ref(floorPeople, b.operatorId, 'Operator'),
-        crewIds: Array.isArray(b.crewIds) ? await Promise.all((b.crewIds as unknown[]).map((c) => platformId(ctx.tx, floorPeople, c, 'Crew member not found'))) : [],
-        makeReadyMinutes: b.makeReadyMinutes === undefined || b.makeReadyMinutes === '' ? null : Number(b.makeReadyMinutes),
-        runningMinutes: b.runningMinutes === undefined || b.runningMinutes === '' ? null : Number(b.runningMinutes),
-        good: Number(b.good ?? 0),
-        waste: await Promise.all(waste.map(async (w) => ({ phase: textOf(w.phase), reasonId: (await ref(reasons, w.reasonId, 'Waste reason')) ?? undefined, quantity: Number(w.quantity) }))),
-        final: b.final === true,
-        notAccountedReasonId: await ref(reasons, b.notAccountedReasonId, 'Reason'),
-        overWasteReasonId: await ref(reasons, b.overWasteReasonId, 'Reason'),
-        materials: await Promise.all(materials.map(async (m) => ({ mrLineId: (await ref(mrLines, m.mrLineId, 'MR line')) ?? undefined, quantity: Number(m.quantity) }))),
-        note: textOf(b.note) || null,
-      });
+      return this.cards.addEntry(ctx, uuid, await this.entryOf(ctx, body));
     });
     return oldOk(`${done.number}: entry saved`, mongoIds(done));
+  }
+
+  /** An entry's fields from the body, the old ids made the platform's */
+  private async entryOf(ctx: Parameters<Parameters<typeof runAs>[2]>[0], body: Body): Promise<EntryInput> {
+    const b = body ?? {};
+    const ref = async <T extends Parameters<typeof platformId>[1]>(table: T, v: unknown, what: string) => (textOf(v) ? platformId(ctx.tx, table, v, `${what} not found`) : null);
+    const waste = Array.isArray(b.waste) ? b.waste as Record<string, unknown>[] : [];
+    const materials = Array.isArray(b.materials) ? b.materials as Record<string, unknown>[] : [];
+    return {
+      entryDate: textOf(b.entryDate) || null,
+      shiftId: await ref(shifts, b.shiftId, 'Shift'),
+      machineId: await ref(machines, b.machineId, 'Machine'),
+      operatorId: await ref(floorPeople, b.operatorId, 'Operator'),
+      crewIds: Array.isArray(b.crewIds) ? await Promise.all((b.crewIds as unknown[]).map((c) => platformId(ctx.tx, floorPeople, c, 'Crew member not found'))) : [],
+      makeReadyMinutes: b.makeReadyMinutes === undefined || b.makeReadyMinutes === '' ? null : Number(b.makeReadyMinutes),
+      runningMinutes: b.runningMinutes === undefined || b.runningMinutes === '' || b.runningMinutes === null ? null : Number(b.runningMinutes),
+      good: Number(b.good ?? 0),
+      waste: await Promise.all(waste.map(async (w) => ({ phase: textOf(w.phase), reasonId: (await ref(reasons, w.reasonId, 'Waste reason')) ?? undefined, quantity: Number(w.quantity) }))),
+      final: b.final === true,
+      notAccountedReasonId: await ref(reasons, b.notAccountedReasonId, 'Reason'),
+      overWasteReasonId: await ref(reasons, b.overWasteReasonId, 'Reason'),
+      materials: await Promise.all(materials.map(async (m) => ({ mrLineId: (await ref(mrLines, m.mrLineId, 'MR line')) ?? undefined, quantity: Number(m.quantity) }))),
+      note: textOf(b.note) || null,
+    };
   }
 
   /** The latest entry reversed: { reason } */
@@ -154,5 +160,37 @@ export class CompatOperationCardsController {
   async unbook(@Auth() who: Principal, @Param('id') id: string) {
     await runAs(this.db, who, async (ctx) => this.planning.unbook(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND)));
     return oldOk('Booking taken off', null);
+  }
+
+  /** Started (or resumed) on its machine, the machine screen's Start (F13): { operatorId? } */
+  @Post(':id/start')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async start(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      const operatorId = textOf(body?.operatorId) ? await platformId(ctx.tx, floorPeople, body?.operatorId, 'Operator not found') : null;
+      return this.screen.start(ctx, uuid, { operatorId });
+    });
+    return oldOk('Started', mongoIds(done));
+  }
+
+  @Post(':id/pause')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async pause(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Paused', mongoIds(await runAs(this.db, who, async (ctx) => this.screen.pause(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND)))));
+  }
+
+  /** Completed for now: its run becomes its entry (the entry's fields, its minutes measured unless given) */
+  @Post(':id/complete')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async complete(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      return this.screen.complete(ctx, uuid, await this.entryOf(ctx, body));
+    });
+    return oldOk(`${done.number}: entry saved`, mongoIds(done));
   }
 }

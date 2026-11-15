@@ -363,3 +363,48 @@ test("Machine Planning: a job submitted is booked on its machines; its bar opens
   await page.getByRole("button", { name: "Add holiday" }).click();
   await expect(page.getByTestId(`holiday-${holidayDay}`)).toBeVisible({ timeout: 30_000 });
 });
+
+test("The machine screen: Start, Pause, Resume and Complete a card on the press, its timer becoming its entry; the Plant Floor shows the press", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+
+  // The press's screen: its card in the queue; Start runs it with its timer
+  await page.goto(`/admin/manufacturing/machines/${job.press}`);
+  const row = page.getByTestId(`queue-${printing.number}`);
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.getByRole("button", { name: "Start" }).click();
+  await expect(page.getByTestId("machine-running")).toContainText(printing.number, { timeout: 30_000 });
+  await expect(page.getByTestId("machine-state")).toHaveText("Running");
+  await expect(page.getByTestId("machine-timer")).toHaveText(/^\d{2}:\d{2}$/);
+  // Paused: back in the queue to Resume; resumed; completed with what it gave
+  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page.getByTestId(`queue-${printing.number}`).getByRole("button", { name: "Resume" })).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId(`queue-${printing.number}`).getByRole("button", { name: "Resume" }).click();
+  await expect(page.getByTestId("machine-running")).toContainText(printing.number, { timeout: 30_000 });
+  await page.goto("/admin/manufacturing/floor");
+  await expect(page.getByTestId(`floor-${job.press}`)).toContainText("Running", { timeout: 30_000 });
+  await page.getByTestId(`floor-${job.press}`).click();
+  await page.getByTestId("machine-running").getByRole("button", { name: "Complete" }).click();
+  await page.getByLabel("Good").fill("380");
+  await page.getByRole("button", { name: "Save entry" }).click();
+  await expect(page.getByTestId("machine-running")).toContainText("Nothing running", { timeout: 30_000 });
+  const card = await api.get(`/operation-cards/${printing._id}`);
+  expect(card.totals.good).toBe(380);
+});

@@ -323,6 +323,8 @@ export class OperationCardService {
       await this.mrs.takeReturn(ctx, m.mrId, m.mrLineId, Number(m.quantity));
     }
     await ctx.tx.update(operationCardRows).set({ reversedAt: new Date(), reversedBy: ctx.userId, reverseReason: why }).where(eq(operationCardRows.id, last.id));
+    // The machine screen's runs it was made of (F13) count again for the next entry
+    await ctx.tx.execute(sql`update operation_card_timers set row_id = null where row_id = ${last.id}`);
     if (last.final && op.status === 'completed') await this.docs.transition(ctx, { id, action: 'reopen', reason: why });
     const [{ live }] = (await ctx.tx.execute<{ live: number }>(sql`select count(*)::int as live from operation_card_rows where card_id = ${id} and reversed_at is null`)).rows;
     if (Number(live) === 0) await this.docs.transition(ctx, { id, action: 'unstart' });
