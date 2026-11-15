@@ -1,0 +1,158 @@
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { DomainError } from '../../core/domain-error';
+import type { Ctx } from '../../db/db.service';
+import { documents, downtimeEntries, floorPeople, machines, operationCardRows, operationCards, operationCardTimers, reasons } from '../../db/schema';
+import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { EntryInput, OperationCardService } from './operation-card.service';
+
+const words = (s: string) => s.replace(/_/g, ' ');
+const minutesBetween = (a: Date, b: Date) => Math.max(0, (b.getTime() - a.getTime()) / 60000);
+
+/**
+ * The machine screen and the Plant Floor (backend/docs/manufacturing-erp-flow.md F13; ERPNext: the Job Card's Start /
+ * Pause / Complete with its time logs, the Workstation dashboard and the Plant Floor). An operator starts a card on its
+ * machine, pauses and resumes it; Complete closes its run and makes its entry (the step's good and waste, as a desk
+ * entry), its minutes what the runs measured. A machine runs one card at a time, never while it is down
+ */
+@Injectable()
+export class MachineScreenService {
+  constructor(private readonly opcs: OperationCardService) {}
+
+  private async card(ctx: Ctx, opcId: string) {
+    const [c] = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, machineName: machines.name, jobStatus: sql<string>`(select status from documents jd where jd.id = ${operationCards.cardId})`, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})` })
+      .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId)).where(eq(operationCards.id, opcId)).limit(1);
+    if (!c) throw new DomainError('Operation Card not found', 404);
+    return c;
+  }
+
+  /** Its runs not entered yet: their minutes (a running one's up to now) and whether one runs */
+  async timerOf(ctx: Ctx, opcId: string) {
+    const runs = await ctx.tx.select().from(operationCardTimers).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.rowId))).orderBy(asc(operationCardTimers.startedAt));
+    const now = new Date();
+    const running = runs.find((r) => !r.endedAt) ?? null;
+    return { running: !!running, startedAt: running?.startedAt ?? null, minutes: Math.round(runs.reduce((t, r) => t + minutesBetween(r.startedAt, r.endedAt ?? now), 0)), runs: runs.length, operatorId: runs.at(-1)?.operatorId ?? null, machineId: runs.at(-1)?.machineId ?? null };
+  }
+
+  /** Started (or resumed) on its machine: refused while the machine is down or runs another card, or the job is not in process */
+  async start(ctx: Ctx, opcId: string, input: { operatorId?: string | null } = {}) {
+    const c = await this.card(ctx, opcId);
+    if (['completed', 'cancelled'].includes(c.status)) throw new DomainError(`${c.number} is ${c.status}`, 409);
+    if (c.jobStatus !== 'in_process') throw new DomainError(`${c.jobNumber} is ${words(c.jobStatus)}: its steps run while it is in process (its material sent)`, 409);
+    if (!c.op.machineId) throw new DomainError(`${c.number} has no workstation: it is entered at the desk`, 422);
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`machine-timer:${ctx.tenantId}:${c.op.machineId}`}, 0))`);
+    const [down] = await ctx.tx.select({ number: documents.number, reason: reasons.label }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
+      .where(and(eq(downtimeEntries.machineId, c.op.machineId), eq(documents.status, 'running'))).limit(1);
+    if (down) throw new DomainError(`${c.machineName} is down (${down.number}: ${down.reason}): end its downtime first`, 409);
+    const [other] = await ctx.tx.select({ opcId: operationCardTimers.opcId, number: documents.number }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
+      .where(and(eq(operationCardTimers.machineId, c.op.machineId), isNull(operationCardTimers.endedAt))).limit(1);
+    if (other?.opcId === opcId) throw new DomainError(`${c.number} is running already`, 409);
+    if (other) throw new DomainError(`${c.machineName} runs ${other.number}: pause or complete it first`, 409);
+    let operatorId = input.operatorId || (await this.timerOf(ctx, opcId)).operatorId;
+    if (operatorId) {
+      const [p] = await ctx.tx.select({ plantId: floorPeople.plantId }).from(floorPeople).where(eq(floorPeople.id, operatorId)).limit(1);
+      if (!p || p.plantId !== c.op.plantId) throw new DomainError('The operator is not one of this plant\'s floor people', 422);
+    } else operatorId = null;
+    await ctx.tx.insert(operationCardTimers).values({ tenantId: ctx.tenantId, opcId, machineId: c.op.machineId, operatorId, startedAt: new Date(), startedBy: ctx.userId });
+    return this.timerOf(ctx, opcId);
+  }
+
+  /** Paused: its run ends now */
+  async pause(ctx: Ctx, opcId: string) {
+    const c = await this.card(ctx, opcId);
+    const [run] = await ctx.tx.select({ id: operationCardTimers.id }).from(operationCardTimers).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt))).limit(1);
+    if (!run) throw new DomainError(`${c.number} is not running`, 409);
+    await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(eq(operationCardTimers.id, run.id));
+    return this.timerOf(ctx, opcId);
+  }
+
+  /**
+   * Completed for now: its run ends and becomes the card's entry (its good, waste, final as a desk entry; its running
+   * minutes what its runs measured, unless given; its machine and operator the run's)
+   */
+  async complete(ctx: Ctx, opcId: string, input: EntryInput) {
+    const c = await this.card(ctx, opcId);
+    const timer = await this.timerOf(ctx, opcId);
+    if (!timer.runs) throw new DomainError(`${c.number} has not been started on its machine: Start it, or enter it at the desk`, 409);
+    await ctx.tx.update(operationCardTimers).set({ endedAt: new Date() }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.endedAt)));
+    const measured = (await this.timerOf(ctx, opcId)).minutes;
+    const done = await this.opcs.addEntry(ctx, opcId, {
+      ...input, runningMinutes: input.runningMinutes ?? measured, machineId: input.machineId || timer.machineId, operatorId: input.operatorId || timer.operatorId,
+    });
+    const [row] = await ctx.tx.select({ id: operationCardRows.id }).from(operationCardRows).where(eq(operationCardRows.cardId, opcId)).orderBy(desc(operationCardRows.rowNo)).limit(1);
+    await ctx.tx.update(operationCardTimers).set({ rowId: row.id }).where(and(eq(operationCardTimers.opcId, opcId), isNull(operationCardTimers.rowId)));
+    return done;
+  }
+
+  /**
+   * A machine's screen (ERPNext: the Workstation dashboard): the machine, its downtime running, the card running on it,
+   * and its queue (its cards not completed of jobs in production, the booked first in their order)
+   */
+  async machine(ctx: Ctx, machineId: string) {
+    const [m] = await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId, status: machines.status }).from(machines).where(eq(machines.id, machineId)).limit(1);
+    if (!m) throw new DomainError('Machine not found', 404);
+    const [down] = await ctx.tx.select({ id: downtimeEntries.id, number: documents.number, reason: reasons.label, from: downtimeEntries.fromAt }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
+      .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(eq(downtimeEntries.machineId, machineId), eq(documents.status, 'running'))).limit(1);
+    const cards = await ctx.tx.select({ op: operationCards, number: documents.number, status: documents.status, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})`, jobStatus: sql<string>`(select status from documents jd where jd.id = ${operationCards.cardId})` })
+      .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
+      .where(and(eq(operationCards.machineId, machineId), inArray(documents.status, ['open', 'work_in_progress']),
+        sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`,
+        sql`(select status from documents jd where jd.id = ${operationCards.cardId}) in ('not_started', 'in_process', 'stopped')`))
+      .orderBy(sql`${operationCards.plannedStart} asc nulls last`, asc(documents.createdAt), asc(operationCards.seq)).limit(50);
+    const queue = [];
+    for (const c of cards) {
+      const t = await this.timerOf(ctx, c.op.id);
+      const facts = await this.opcs.get(ctx, c.op.id);
+      queue.push({
+        id: c.op.id, number: c.number, status: c.status, kind: c.op.kind, jobId: c.op.cardId, jobNumber: c.jobNumber, jobStatus: c.jobStatus,
+        operation: OPERATION_KINDS[c.op.operation as OperationKind]?.label ?? c.op.operation, unitIn: c.op.unitIn, plannedIn: Number(c.op.plannedIn), good: facts.totals.good, available: facts.totals.available,
+        plannedStart: c.op.plannedStart, plannedEnd: c.op.plannedEnd, timer: t,
+      });
+    }
+    const running = queue.find((q) => q.timer.running) ?? null;
+    return { machine: m, down: down ?? null, running, queue: queue.filter((q) => q !== running), now: new Date() };
+  }
+
+  /** The Plant Floor (ERPNext: Plant Floor): each active machine of the plants, down, running, paused or idle, and what is on it and next */
+  async floor(ctx: Ctx, plantIds: string[]) {
+    if (!plantIds.length) return { machines: [] };
+    const list = await ctx.tx.select({ id: machines.id, name: machines.name, type: machines.machineType }).from(machines).where(and(inArray(machines.plantId, plantIds), eq(machines.status, 1))).orderBy(asc(machines.name));
+    const ids = list.map((m) => m.id);
+    if (!ids.length) return { machines: [] };
+    const down = await ctx.tx.select({ machineId: downtimeEntries.machineId, number: documents.number, reason: reasons.label, from: downtimeEntries.fromAt }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
+      .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(inArray(downtimeEntries.machineId, ids), eq(documents.status, 'running')));
+    const running = await ctx.tx.select({ machineId: operationCardTimers.machineId, opcId: operationCardTimers.opcId, startedAt: operationCardTimers.startedAt, number: documents.number, operation: operationCards.operation, operator: floorPeople.name, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})` })
+      .from(operationCardTimers).innerJoin(operationCards, eq(operationCards.id, operationCardTimers.opcId)).innerJoin(documents, eq(documents.id, operationCardTimers.opcId)).leftJoin(floorPeople, eq(floorPeople.id, operationCardTimers.operatorId))
+      .where(and(inArray(operationCardTimers.machineId, ids), isNull(operationCardTimers.endedAt)));
+    const paused = await ctx.tx.select({ machineId: operationCardTimers.machineId, opcId: operationCardTimers.opcId, number: documents.number }).from(operationCardTimers).innerJoin(documents, eq(documents.id, operationCardTimers.opcId))
+      .where(and(inArray(operationCardTimers.machineId, ids), isNull(operationCardTimers.rowId), sql`${operationCardTimers.endedAt} is not null`, sql`${documents.status} in ('open', 'work_in_progress')`));
+    const next = await ctx.tx.select({ machineId: operationCards.machineId, number: documents.number, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})`, from: operationCards.plannedStart, operation: operationCards.operation })
+      .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
+      .where(and(inArray(operationCards.machineId, ids), inArray(documents.status, ['open', 'work_in_progress']), sql`${operationCards.plannedStart} is not null`, sql`${operationCards.plannedEnd} >= now()`))
+      .orderBy(asc(operationCards.plannedStart));
+    const now = new Date();
+    return {
+      now,
+      machines: list.map((m) => {
+        const d = down.find((x) => x.machineId === m.id);
+        const r = running.find((x) => x.machineId === m.id);
+        const p = paused.find((x) => x.machineId === m.id && x.opcId !== r?.opcId);
+        const n = next.find((x) => x.machineId === m.id && x.number !== r?.number);
+        return {
+          id: m.id, name: m.name, type: m.type, state: d ? 'down' : r ? 'running' : p ? 'paused' : 'idle',
+          down: d ? { number: d.number, reason: d.reason, since: d.from } : null,
+          running: r ? { opcId: r.opcId, number: r.number, jobNumber: r.jobNumber, operation: OPERATION_KINDS[r.operation as OperationKind]?.label ?? r.operation, operator: r.operator, since: r.startedAt, minutes: Math.round(minutesBetween(r.startedAt, now)) } : null,
+          paused: p ? { opcId: p.opcId, number: p.number } : null,
+          next: n ? { number: n.number, jobNumber: n.jobNumber, operation: OPERATION_KINDS[n.operation as OperationKind]?.label ?? n.operation, from: n.from } : null,
+        };
+      }),
+    };
+  }
+
+  /** A machine's plant (for the rights) */
+  async plantOfMachine(ctx: Ctx, machineId: string) {
+    const [m] = await ctx.tx.select({ plantId: machines.plantId }).from(machines).where(eq(machines.id, machineId)).limit(1);
+    if (!m) throw new DomainError('Machine not found', 404);
+    return m.plantId;
+  }
+}

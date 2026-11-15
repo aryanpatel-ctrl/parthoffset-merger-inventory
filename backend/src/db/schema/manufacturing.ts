@@ -432,3 +432,29 @@ export const plantHolidays = pgTable('plant_holidays', {
   uniqueIndex('plant_holidays_day').on(t.tenantId, t.plantId, t.day),
   foreignKey({ name: 'plant_holidays_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);
+
+/**
+ * A run of an Operation Card on a machine (F13; ERPNext: the Job Card's time log): started on the machine screen, paused
+ * or completed; one running per machine and per card. Its entry (rowId) is the card's entry its runs became
+ */
+export const operationCardTimers = pgTable('operation_card_timers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  opcId: uuid('opc_id').notNull(),
+  machineId: uuid('machine_id').notNull(),
+  operatorId: uuid('operator_id'),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  rowId: uuid('row_id'),
+  startedBy: uuid('started_by'),
+}, (t) => [
+  unique('operation_card_timers_tenant_id').on(t.tenantId, t.id),
+  index('operation_card_timers_opc').on(t.tenantId, t.opcId),
+  uniqueIndex('operation_card_timers_running_machine').on(t.tenantId, t.machineId).where(sql`${t.endedAt} is null`),
+  uniqueIndex('operation_card_timers_running_card').on(t.tenantId, t.opcId).where(sql`${t.endedAt} is null`),
+  check('operation_card_timers_times', sql`${t.endedAt} is null or ${t.endedAt} >= ${t.startedAt}`),
+  foreignKey({ name: 'operation_card_timers_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'operation_card_timers_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+  foreignKey({ name: 'operation_card_timers_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'operation_card_timers_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+]);

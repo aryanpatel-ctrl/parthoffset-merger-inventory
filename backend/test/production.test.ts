@@ -45,6 +45,7 @@ import { JobCostService } from '../src/modules/manufacturing/job-cost.service';
 import { ManufacturingReportsService } from '../src/modules/manufacturing/manufacturing-reports.service';
 import { ReworkService } from '../src/modules/manufacturing/rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT } from '../src/modules/manufacturing/machine-planning.service';
+import { MachineScreenService } from '../src/modules/manufacturing/machine-screen.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2877,5 +2878,73 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const holiday = await http().post('/compat/admin/machine-planning/holidays').set(as('planner')).send({ day: '2026-12-25', name: 'Christmas' });
     expect([holiday.status, holiday.body.message]).toEqual([201, '2026-12-25 is a holiday: Christmas']);
     expect((await http().post(`/compat/admin/machine-planning/holidays/${holiday.body.data._id}/remove`).set(as('planner'))).status).toBe(200);
+  });
+
+  // ── F13: the machine screen and the Plant Floor (ERPNext: Job Card Start / Pause / Complete, Workstation, Plant Floor) ──
+  const screen = () => app.get(MachineScreenService);
+  /** The card's runs moved back: started `ago` minutes ago (a run ended, `long` minutes long) */
+  const runsBack = (opcId: string, ago: number, long?: number) => owner.query(
+    `update operation_card_timers set started_at = now() - make_interval(mins => $2), ended_at = case when ended_at is null then null else now() - make_interval(mins => $2) + make_interval(mins => $3) end where opc_id = $1 and row_id is null and started_at > now() - interval '1 minute'`,
+    [opcId, ago, long ?? 0]);
+
+  test('F13: Start, Pause, Resume and Complete on the machine: its runs are measured and become its entry; one card at a time on a machine', async () => {
+    const j = await runningJob(100);
+    const [sheeting, printingOp] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    expect(await refusal(inT((ctx) => screen().complete(ctx, printingOp.id, { good: 10 })))).toMatch(/has not been started on its machine/);
+    expect((await inT((ctx) => screen().start(ctx, printingOp.id))).running).toBe(true);
+    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toMatch(/is running already/);
+    // A second job's printing on the same press waits
+    const other = await runningJob(100);
+    expect(await refusal(inT((ctx) => screen().start(ctx, other.ops[1].id)))).toBe(`Heidelberg CD 102 runs ${printingOp.number}: pause or complete it first`);
+    // 30 minutes, paused; resumed for 15 more; completed: one entry of 45 running minutes
+    await inT((ctx) => screen().pause(ctx, printingOp.id));
+    await runsBack(printingOp.id, 60, 30);
+    expect(await refusal(inT((ctx) => screen().pause(ctx, printingOp.id)))).toMatch(/is not running/);
+    await inT((ctx) => screen().start(ctx, printingOp.id));
+    await runsBack(printingOp.id, 15);
+    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).minutes).toBe(45);
+    const done = await inT((ctx) => screen().complete(ctx, printingOp.id, { good: 150 }));
+    expect([done.rows.at(-1)?.runningMinutes, done.rows.at(-1)?.machineName, done.totals.good]).toEqual([45, 'Heidelberg CD 102', 150]);
+    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id)))).toMatchObject({ running: false, minutes: 0, runs: 0 });
+    // Its entry reversed: its runs count again
+    await inT((ctx) => opcs().reverseLast(ctx, printingOp.id, 'wrong count on the press'));
+    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).minutes).toBe(45);
+  });
+
+  test('F13: a machine down takes no Start and pauses what runs on it; a job not in process takes none; the machine screen and the Plant Floor say what each machine does', async () => {
+    const power = await downReason('POWER', 'Power cut');
+    const j = await runningJob(100);
+    const printingOp = j.ops[1];
+    await inT((ctx) => screen().start(ctx, printingOp.id));
+    const shown = await inT((ctx) => screen().machine(ctx, t.machine));
+    expect([shown.running?.number, shown.down]).toEqual([printingOp.number, null]);
+    let floor = await inT((ctx) => screen().floor(ctx, [t.ahd]));
+    expect(floor.machines.find((m) => m.name === 'Heidelberg CD 102')).toMatchObject({ state: 'running', running: { number: printingOp.number, jobNumber: j.card.number } });
+    // The press stops: its downtime pauses the card, and no Start until it ends
+    const dt = await inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, from: new Date(Date.now() - 60000).toISOString() }));
+    expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).running).toBe(false);
+    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toBe(`Heidelberg CD 102 is down (${dt.number}: Power cut): end its downtime first`);
+    floor = await inT((ctx) => screen().floor(ctx, [t.ahd]));
+    expect(floor.machines.find((m) => m.name === 'Heidelberg CD 102')).toMatchObject({ state: 'down', down: { number: dt.number, reason: 'Power cut' } });
+    await inT((ctx) => downtime().end(ctx, dt.id, {}));
+    expect(floor.machines.find((m) => m.name === 'Cutter')?.state).toBe('idle');
+    // A job stopped takes no Start
+    await inT((ctx) => jobs().stop(ctx, j.card.id, { reason: 'client payment pending' }));
+    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toMatch(/is stopped: its steps run while it is in process/);
+  });
+
+  test('F13: over the screens\' API: the Plant Floor, a machine\'s screen, Start, Pause and Complete; the rights', async () => {
+    const j = await runningJob(100);
+    const [sheeting] = j.ops;
+    const S = '/compat/admin/operation-cards';
+    expect((await http().post(`${S}/${legacyId(sheeting.id)}/start`).set(as('store')).send({})).status).toBe(403);
+    expect((await http().post(`${S}/${legacyId(sheeting.id)}/start`).set(as('planner')).send({})).body.data.running).toBe(true);
+    const machine = (await http().get(`/compat/admin/machine-screen/${legacyId(sheeting.machineId as string)}`).set(as('planner'))).body.data;
+    expect([machine.machine.name, machine.running.number]).toEqual(['Cutter', sheeting.number]);
+    expect((await http().get('/compat/admin/machine-screen/floor').set(as('planner'))).body.data.machines.find((m: { name: string }) => m.name === 'Cutter').state).toBe('running');
+    expect((await http().post(`${S}/${legacyId(sheeting.id)}/pause`).set(as('planner'))).body.data.running).toBe(false);
+    const done = await http().post(`${S}/${legacyId(sheeting.id)}/complete`).set(as('planner')).send({ good: 40 });
+    expect([done.status, done.body.message, done.body.data.totals.good]).toEqual([200, `${sheeting.number}: entry saved`, 40]);
   });
 });

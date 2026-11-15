@@ -168,7 +168,7 @@ export default function OperationCardDoc() {
             { label: "Receipt of reworked pieces", hidden: !mayEnter || !jobRunning || kind !== "rework" || card.status === "cancelled", onClick: () => setAsking("receive") },
           ] },
         ]}
-        more={[{ label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Reload", onClick: reload }]}
+        more={[{ label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Its machine screen", hidden: !card.machineId, onClick: () => navigate(`/admin/manufacturing/machines/${card.machineId}`) }, { label: "Reload", onClick: reload }]}
         busy={busy}
       />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">

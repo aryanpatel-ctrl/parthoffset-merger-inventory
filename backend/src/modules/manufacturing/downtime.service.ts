@@ -136,6 +136,8 @@ export class DowntimeService {
       operatorId: v.operatorId, shiftId: v.shiftId, opcId: v.opcId, note: v.note, createdBy: ctx.userId,
     });
     if (v.toAt) await this.docs.transition(ctx, { id, action: 'end' });
+    // The machine is down now: the card running on it (the machine screen, F13) is paused
+    else await ctx.tx.execute(sql`update operation_card_timers set ended_at = greatest(started_at, now()) where machine_id = ${v.machine.id} and ended_at is null`);
     return this.get(ctx, id);
   }
 
