@@ -119,14 +119,19 @@ export class JobCostService {
       from operation_cards o join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null
       left join operation_card_rows e on e.card_id = o.id and e.reversed_at is null left join machines m on m.id = coalesce(e.machine_id, o.machine_id)
       where o.card_id = ${cardId} group by o.seq order by o.seq`)).rows;
+    // An outside step's cost: what its job worker charged on its inwards (ERPNext: the subcontracted service's cost)
+    const charged = new Map((await ctx.tx.execute<{ seq: number; amount: string }>(sql`
+      select o.seq, coalesce(sum(w.service_amount), 0) as amount from job_work_inwards w join job_work_challans c on c.id = w.challan_id join operation_cards o on o.id = c.opc_id
+      where c.card_id = ${cardId} and w.cancelled_at is null group by o.seq`)).rows.map((r) => [r.seq, Number(r.amount)]));
     const seqs = [...new Set([...planned.operations.map((o) => o.seq), ...time.map((x) => x.seq)])].sort((a, b) => a - b);
     const operations = seqs.map((seq) => {
       const p = planned.operations.find((o) => o.seq === seq);
       const a = time.find((x) => x.seq === seq);
       const minutes = q2(Number(a?.minutes ?? 0));
-      const value = q2(Number(a?.value ?? 0));
+      const jobWork = q2(charged.get(seq) ?? 0);
+      const value = q2(Number(a?.value ?? 0) + jobWork);
       return {
-        seq, label: p?.label ?? `Step ${seq}`, machineName: p?.machineName ?? null, good: Number(a?.good ?? 0), waste: Number(a?.waste ?? 0),
+        seq, label: p?.label ?? `Step ${seq}`, machineName: p?.machineName ?? null, good: Number(a?.good ?? 0), waste: Number(a?.waste ?? 0), jobWork,
         planned: { minutes: p?.minutes ?? 0, value: p?.value ?? 0 }, actual: { minutes, value }, variance: { minutes: q2(minutes - (p?.minutes ?? 0)), value: q2(value - (p?.value ?? 0)) },
       };
     });

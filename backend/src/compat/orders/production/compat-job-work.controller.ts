@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
-import { floorPeople, items, machines, reasons, shifts } from '../../../db/schema';
+import { floorPeople, items, machines, reasons, shifts, storageLocations } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { JobWorkService, JWC } from '../../../modules/manufacturing/job-work.service';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
@@ -43,7 +43,10 @@ export class CompatJobWorkController {
     return oldOk('Job work form', mongoIds(await readAs(this.db, who, async (ctx) => this.work.form(ctx, await ownedDoc(this.docs, ctx, who, opcId, OPC, SEND, 'Operation Card not found')))));
   }
 
-  /** A challan from an outside step: { challanDate?, dueBack?, vehicleNo?, note?, lines: [{ itemId, batch, quantity, description? }] } */
+  /**
+   * A challan from an outside step: { challanDate?, dueBack?, vehicleNo?, note?, rate? (a unit of the step's good), lines: [{
+   * itemId, batch, quantity, description?, source? (store: store material, with its storageLocationId) }] }
+   */
   @Post('opc/:opcId')
   @HttpCode(201)
   @RequirePermission(SEND)
@@ -53,7 +56,12 @@ export class CompatJobWorkController {
       const lines = Array.isArray(body?.lines) ? body?.lines as Record<string, unknown>[] : [];
       return this.work.create(ctx, uuid, {
         challanDate: textOf(body?.challanDate) || null, dueBack: textOf(body?.dueBack) || null, vehicleNo: textOf(body?.vehicleNo) || null, note: textOf(body?.note) || null,
-        lines: await Promise.all(lines.map(async (l) => ({ itemId: await platformId(ctx.tx, items, l.itemId, 'Item not found'), batch: textOf(l.batch), quantity: Number(l.quantity), description: textOf(l.description) || null }))),
+        rate: body?.rate === undefined || body?.rate === null || body?.rate === '' ? null : Number(body?.rate),
+        lines: await Promise.all(lines.map(async (l) => ({
+          itemId: await platformId(ctx.tx, items, l.itemId, 'Item not found'), batch: textOf(l.batch), quantity: Number(l.quantity), description: textOf(l.description) || null,
+          source: textOf(l.source) === 'store' ? 'store' as const : 'wip' as const,
+          storageLocationId: textOf(l.storageLocationId) ? await platformId(ctx.tx, storageLocations, l.storageLocationId, 'Store location not found') : null,
+        }))),
       });
     });
     return oldOk(`${done.number}: sent to ${done.supplierName}`, mongoIds(done));
@@ -106,5 +114,24 @@ export class CompatJobWorkController {
   async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => this.work.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND), textOf(body?.reason)));
     return oldOk(`${done.number} is cancelled`, mongoIds(done));
+  }
+
+  /** The job worker's bill: { billNo, billDate, amount (taxable), taxAmount?, note? } */
+  @Post(':id/bills')
+  @HttpCode(201)
+  @RequirePermission(SEND)
+  async addBill(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.work.addBill(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND), {
+      billNo: textOf(body?.billNo), billDate: textOf(body?.billDate) || null, amount: Number(body?.amount), taxAmount: body?.taxAmount === undefined || body?.taxAmount === '' ? 0 : Number(body?.taxAmount), note: textOf(body?.note) || null,
+    }));
+    return oldOk(`Bill ${textOf(body?.billNo)} recorded on ${done.number}`, mongoIds(done));
+  }
+
+  @Post(':id/bills/:billNo/cancel')
+  @HttpCode(200)
+  @RequirePermission(SEND)
+  async cancelBill(@Auth() who: Principal, @Param('id') id: string, @Param('billNo') billNo: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.work.cancelBill(ctx, await ownedDoc(this.docs, ctx, who, id, JWC, SEND, NOT_FOUND), billNo, textOf(body?.reason)));
+    return oldOk(`Bill ${billNo} cancelled`, mongoIds(done));
   }
 }

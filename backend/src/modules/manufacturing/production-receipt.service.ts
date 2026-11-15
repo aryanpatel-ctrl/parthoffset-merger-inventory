@@ -134,6 +134,12 @@ export class ProductionReceiptService {
         * (coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))), 0) as cost
       from operation_cards o join operation_card_rows e on e.card_id = o.id and e.reversed_at is null left join machines m on m.id = coalesce(e.machine_id, o.machine_id)
       where o.submission_id = ${submission.id} and o.kind in ('step', 'corrective') group by o.id, o.kind`)).rows.map((r) => [r.id, { kind: r.kind, cost: Number(r.cost) }]));
+    // An outside step's cost: what its job worker charged on its inwards (ERPNext: the service cost in the finished good's rate)
+    for (const r of (await ctx.tx.execute<{ opc_id: string; amount: string }>(sql`
+      select c.opc_id, coalesce(sum(w.service_amount), 0) as amount from job_work_inwards w join job_work_challans c on c.id = w.challan_id
+      where c.card_id = ${cardId} and w.cancelled_at is null group by c.opc_id`)).rows) {
+      cost.set(r.opc_id, { kind: cost.get(r.opc_id)?.kind ?? 'step', cost: (cost.get(r.opc_id)?.cost ?? 0) + Number(r.amount) });
+    }
     const live = (await this.receiptsOf(ctx, cardId)).map((x) => x.r);
     const charged = new Map((live.length ? await ctx.tx.select({ opcId: productionReceiptOperations.opcId, pieces: sql<string>`sum(${productionReceiptOperations.pieces})`, cost: sql<string>`sum(${productionReceiptOperations.cost})` })
       .from(productionReceiptOperations).where(inArray(productionReceiptOperations.receiptId, live.map((r) => r.id))).groupBy(productionReceiptOperations.opcId) : [])
