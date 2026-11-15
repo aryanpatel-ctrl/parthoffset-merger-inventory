@@ -12,6 +12,7 @@ import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
+import FieldsDialog from "../components/FieldsDialog";
 
 const minutesOf = (r) => (r.makeReadyMinutes || r.runningMinutes ? formatNumber((r.makeReadyMinutes ?? 0) + (r.runningMinutes ?? 0)) : "");
 
@@ -29,6 +30,7 @@ export default function OperationCardDoc() {
   const { busy, act } = useDocAction();
   const [entering, setEntering] = useState(false);
   const [reversing, setReversing] = useState(false);
+  const [asking, setAsking] = useState(null);
 
   if (failed) return <DocNotFound name="Operation Card" backTo="/admin/manufacturing/operation-cards" backLabel="Back to Operation Cards" error={failed} onRetry={reload} />;
   if (!card) return <DocLoading name="Operation Card" />;
@@ -45,8 +47,22 @@ export default function OperationCardDoc() {
     setReversing(false);
     await act(() => apiClient.post(`/operation-cards/${id}/reverse`, { reason }), `${card.number}: its latest entry is reversed`, "Not reversed");
   };
-  const primary = mayEnter && jobRunning && card.status !== "completed" && card.status !== "cancelled" ? { label: "New entry", onClick: () => setEntering(true) } : undefined;
-  const headline = card.status === "cancelled" ? { color: "red", text: "Cancelled: its job went back to open." }
+  // F11: a corrective card (rework at a step) or a rework of rejected finished goods
+  const kind = card.kind ?? "step";
+  const toReceive = kind === "rework" ? Math.max(0, t.good - (card.reworkReceived ?? 0)) : 0;
+  const corrective = async (v) => {
+    const made = await act(() => apiClient.post(`/operation-cards/${id}/corrective`, { quantity: Number(v.quantity), note: v.note }), "Corrective card made", "Not made");
+    if (made) { setAsking(null); navigate(`/admin/manufacturing/operation-cards/${made.data._id}`); }
+  };
+  const receiveRework = async (v) => {
+    const done = await act(() => apiClient.post(`/operation-cards/${id}/rework-receipt`, { quantity: Number(v.quantity || 0), final: !!v.final }), "Reworked pieces received", "Not received");
+    if (done) { setAsking(null); navigate(`/admin/manufacturing/receipts/${done.data._id}`); }
+  };
+  const primary = mayEnter && jobRunning && card.status !== "completed" && card.status !== "cancelled" ? { label: "New entry", onClick: () => setEntering(true) }
+    : mayEnter && jobRunning && kind === "rework" && (toReceive > 0 || card.status === "completed") ? { label: "Receive reworked pieces", onClick: () => setAsking("receive") } : undefined;
+  const headline = kind === "corrective" && card.status !== "cancelled" && card.status !== "completed" ? { color: "yellow", text: `Corrective card: reworks ${formatNumber(card.plannedIn)} ${card.unitIn} of ${card.corrects?.number ?? "a step"}${card.note ? ` (${card.note})` : ""}. It feeds no step.` }
+    : kind === "rework" && card.status !== "cancelled" ? { color: "yellow", text: `Rework of ${formatNumber(card.reworkOf?.quantity ?? card.plannedIn)} pieces rejected on ${card.reworkOf?.checkNumber ?? "a QC check"}${card.note ? ` (${card.note})` : ""}: ${formatNumber(t.good)} reworked, ${formatNumber(card.reworkReceived ?? 0)} received again.` }
+    : card.status === "cancelled" ? { color: "red", text: "Cancelled: its job went back to open." }
     : card.status === "completed" ? { color: "green", text: `Completed: ${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste. It takes no more.` }
       : card.job.status === "not_started" ? { color: "orange", text: `Its job ${card.job.number} is not started: send its material first (Start, on the job's page).` }
         : card.job.status === "stopped" ? { color: "red", text: `Its job ${card.job.number} is stopped: open it again first.` }
@@ -136,7 +152,11 @@ export default function OperationCardDoc() {
         primary={primary}
         menus={[
           { label: "Status", items: [{ label: "Reverse the latest entry…", danger: true, hidden: !mayEnter || live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) }] },
-          { label: "Create", items: [{ label: "Downtime Entry", hidden: !mayEnter || card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) }] },
+          { label: "Create", items: [
+            { label: "Downtime Entry", hidden: !mayEnter || card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) },
+            { label: "Corrective Operation Card", hidden: !mayEnter || !jobRunning || kind !== "step" || card.status === "cancelled", onClick: () => setAsking("corrective") },
+            { label: "Receipt of reworked pieces", hidden: !mayEnter || !jobRunning || kind !== "rework" || card.status === "cancelled", onClick: () => setAsking("receive") },
+          ] },
         ]}
         more={[{ label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Reload", onClick: reload }]}
         busy={busy}
@@ -169,6 +189,15 @@ export default function OperationCardDoc() {
           </ErpCard>
         </Box>
       </Flex>
+      <FieldsDialog isOpen={asking === "corrective"} onClose={() => setAsking(null)} title={`Corrective Operation Card for ${card.number}`} testId="corrective-dialog" busy={busy} saveLabel="Make card"
+        prompt={`Rework at this step (${card.label}): its time is in the job's cost. It takes only what it reworks and feeds no step.`}
+        fields={[{ key: "quantity", label: `${card.unitOut} to rework`, type: "number", min: 1, required: true }, { key: "note", label: "Why", type: "textarea", required: true, placeholder: "e.g. ink set-off on 20 sheets" }]}
+        check={(v) => (Number(v.quantity) > 0 ? (String(v.note ?? "").trim().length < 5 ? "Say why (5 characters or more)" : "") : "How many?")} onSave={corrective} />
+      <FieldsDialog isOpen={asking === "receive"} onClose={() => setAsking(null)} title={`Receive reworked pieces: ${card.number}`} testId="rework-receive-dialog" busy={busy} saveLabel="Receive"
+        prompt={`${formatNumber(toReceive)} reworked pieces may come in again, waiting for their QC. The last receipt sends what was not reworked back to quarantine.`}
+        initial={{ quantity: String(toReceive) }}
+        fields={[{ key: "quantity", label: "Pieces", type: "number", min: 0 }, { key: "final", label: "The last: what was not reworked goes back to quarantine", type: "checkbox" }]}
+        check={(v) => (Number(v.quantity || 0) > toReceive ? `At most ${toReceive}` : !Number(v.quantity) && !v.final ? "How many come in?" : "")} onSave={receiveRework} />
       <EntryDialog isOpen={entering} onClose={() => setEntering(false)} card={card} onSave={save} busy={busy} />
       <ReasonDialog isOpen={reversing} title="Reverse the latest entry?" prompt="Its good and waste come off the step, and any floor stock it used goes back. Refused once the next step took what it gave."
         placeholder="Why (e.g. wrong count typed)" confirmLabel="Reverse" colorScheme="red" closeLabel="Not now" onConfirm={reverse} onClose={() => setReversing(false)} />

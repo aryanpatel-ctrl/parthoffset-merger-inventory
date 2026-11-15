@@ -47,6 +47,9 @@ export const jobCardSubmissions = pgTable('job_card_submissions', {
   foreignKey({ name: 'job_card_submissions_withdrawn_by_fk', columns: [t.tenantId, t.withdrawnBy], foreignColumns: [users.tenantId, users.id] }),
 ]);
 
+/** What a rework card took back to rework: rejected finished goods of a QC check, out of quarantine into the job's work in process */
+export interface ReworkOf { checkId: string; checkNumber: string; orderId: string; itemId: string; batch: string; quantity: number; materialDocId: string }
+
 /**
  * An Operation Card (doc type OPC, OPC-{YYYY}-{####}; ERPNext: the Job Card, one per operation of a Work Order): one step
  * of a submitted job, made at its submit from its planned steps and frozen then: the step, its machine, what it takes in,
@@ -83,9 +86,17 @@ export const operationCards = pgTable('operation_cards', {
   toolSteps: text('tool_steps').array().notNull().default(sql`'{}'::text[]`),
   // The figures taken from the ERP's estimates, not the factory's
   estimates: text('estimates').array().notNull().default(sql`'{}'::text[]`),
+  // F11 (ERPNext: Corrective Job Card): a step of the plan; a corrective card (rework at a step, `correctsId` the card it
+  // corrects); or a rework of rejected finished goods (`reworkOf`: what was taken back for it). Neither of the last two
+  // is a step of the chain: each takes only its own planned quantity and feeds no step
+  kind: text('kind').notNull().default('step'),
+  correctsId: uuid('corrects_id'),
+  reworkOf: jsonb('rework_of').$type<ReworkOf>(),
+  note: text('note'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('operation_cards_tenant_id').on(t.tenantId, t.id),
+  check('operation_cards_kind', sql`${t.kind} in ('step', 'corrective', 'rework')`),
   uniqueIndex('operation_cards_seq').on(t.submissionId, t.seq),
   index('operation_cards_card').on(t.tenantId, t.cardId),
   index('operation_cards_machine').on(t.tenantId, t.machineId),
@@ -199,6 +210,10 @@ export const productionReceipts = pgTable('production_receipts', {
   final: boolean('final').notNull().default(false),
   // The material it used: out of the work in process, and the floor stock used at the steps (floorValue, part of it)
   materialValue: numeric('material_value', { precision: 18, scale: 4 }).notNull().default('0'),
+  // A rework receipt (F11): the rework card whose reworked pieces it takes back into finished goods
+  reworkCardId: uuid('rework_card_id'),
+  // Its last rework receipt: what was not reworked, back to quarantine
+  leftoverDocId: uuid('leftover_doc_id'),
   floorValue: numeric('floor_value', { precision: 18, scale: 4 }).notNull().default('0'),
   operatingCost: numeric('operating_cost', { precision: 18, scale: 4 }).notNull().default('0'),
   consumptionDocId: uuid('consumption_doc_id'),
@@ -356,4 +371,42 @@ export const downtimeEntries = pgTable('downtime_entries', {
   foreignKey({ name: 'downtime_entries_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
   foreignKey({ name: 'downtime_entries_shift_fk', columns: [t.tenantId, t.shiftId], foreignColumns: [shifts.tenantId, shifts.id] }),
   foreignKey({ name: 'downtime_entries_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+]);
+
+/** A reprint of a job (F11): extra sheets asked on a supplementary MR, why, and the steps it re-opened for their second pass */
+export const jobReprints = pgTable('job_reprints', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  sheets: integer('sheets').notNull(),
+  reasonId: uuid('reason_id').notNull(),
+  note: text('note'),
+  mrId: uuid('mr_id'),
+  reopenedOpcIds: jsonb('reopened_opc_ids').$type<string[]>().notNull().default([]),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_reprints_tenant_id').on(t.tenantId, t.id),
+  index('job_reprints_card').on(t.tenantId, t.cardId),
+  check('job_reprints_sheets', sql`${t.sheets} > 0`),
+  foreignKey({ name: 'job_reprints_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'job_reprints_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+]);
+
+/** A product of a ganged job stopped (F11): its order went away; its untouched steps cancelled; resumed, they come back */
+export const jobProductStops = pgTable('job_product_stops', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  sobId: uuid('sob_id').notNull(),
+  reason: text('reason').notNull(),
+  cancelledOpcIds: jsonb('cancelled_opc_ids').$type<string[]>().notNull().default([]),
+  stoppedBy: uuid('stopped_by'),
+  stoppedAt: timestamp('stopped_at', { withTimezone: true }).notNull().defaultNow(),
+  resumedBy: uuid('resumed_by'),
+  resumedAt: timestamp('resumed_at', { withTimezone: true }),
+}, (t) => [
+  unique('job_product_stops_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('job_product_stops_open').on(t.tenantId, t.cardId, t.sobId).where(sql`${t.resumedAt} is null`),
+  foreignKey({ name: 'job_product_stops_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
 ]);

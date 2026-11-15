@@ -2,9 +2,10 @@ import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
-import { reasons } from '../../../db/schema';
+import { machines, reasons } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { FgQualityService, FQC } from '../../../modules/manufacturing/fg-quality.service';
+import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { PRD } from '../../../modules/manufacturing/production-receipt.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -22,7 +23,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('fg-quality-checks')
 export class CompatFgQualityController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService) {}
 
   @Get()
   @RequirePermission(READ)
@@ -76,5 +77,19 @@ export class CompatFgQualityController {
   async cancel(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => this.checks.cancel(ctx, await ownedDoc(this.docs, ctx, who, id, FQC, DECIDE, 'FG Quality Check not found'), textOf(body?.reason)));
     return oldOk(`${done.number} is cancelled`, mongoIds(done));
+  }
+
+  /** Its rejected pieces reworked (F11): { lineNo, quantity, operation?, machineId?, note } — a rework card on the job */
+  @Post(':id/rework')
+  @HttpCode(201)
+  @RequirePermission(DECIDE)
+  async rework(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, FQC, DECIDE, 'FG Quality Check not found');
+      const machineId = body?.machineId === undefined ? undefined : textOf(body.machineId) ? await platformId(ctx.tx, machines, body.machineId, 'Machine not found') : null;
+      const made = await this.reworks.fgRework(ctx, uuid, { lineNo: Number(body?.lineNo ?? 1), quantity: Number(body?.quantity), operation: textOf(body?.operation) || null, machineId, note: textOf(body?.note) });
+      return { id: made.id, number: (await this.docs.get(ctx, made.id)).label };
+    });
+    return oldOk(`${done.number}: rework card made`, mongoIds(done));
   }
 }

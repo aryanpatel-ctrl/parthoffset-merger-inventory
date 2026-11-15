@@ -290,3 +290,53 @@ test("A job's cost sheet, planned at its submit, and the manufacturing reports i
   await expect(page).toHaveURL(/\/manufacturing\/reports\/operations$/);
   await expect(page.getByTestId("report-operations-rows")).toContainText(job.jobCardNo, { timeout: 30_000 });
 });
+
+test("Rework and reprint: a corrective card from a step's page, a reprint from the job's page", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  const reason = `Colour off E2E ${Date.now() % 100000}`;
+  await api.post("/inventory/reasons", { kind: "reprint", code: `RP${Date.now() % 100000}`, label: reason });
+  // Submitted and started through the screens, as Finish's test
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+  await api.post(`/operation-cards/${printing._id}/entries`, { good: 380 });
+
+  // Its printing step: Create ▾ Corrective Operation Card, 20 sheets printed again
+  await page.goto(`/admin/manufacturing/operation-cards/${printing._id}`);
+  await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "Corrective Operation Card" }).click();
+  const dialog = page.getByTestId("corrective-dialog");
+  await dialog.getByLabel(/Sheets to rework/).fill("20");
+  await dialog.getByLabel("Why").fill("ink set-off on 20 sheets");
+  await dialog.getByRole("button", { name: "Make card" }).click();
+  await expect(page.getByTestId("opc-headline")).toContainText("Corrective card: reworks 20 Sheets", { timeout: 30_000 });
+
+  // The job's page: Status ▾ Reprint…, 40 sheets with its reason
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("In process", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "Reprint…" }).click();
+  const reprint = page.getByTestId("reprint-dialog");
+  await reprint.getByLabel("Printing sheets to reprint").fill("40");
+  await reprint.getByLabel("Why").selectOption({ label: reason });
+  await reprint.getByRole("button", { name: "Ask the reprint" }).click();
+  await expect(page.getByTestId("job-reprints")).toContainText(reason, { timeout: 30_000 });
+  await page.getByRole("tab", { name: /Operation Cards/ }).click();
+  await expect(page.getByTestId("operation-cards")).toContainText("corrective");
+});

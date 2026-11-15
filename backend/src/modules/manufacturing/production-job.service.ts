@@ -21,6 +21,7 @@ import { MrService } from '../stock/mr.service';
 import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
 import { JobCostService } from './job-cost.service';
+import { ReworkService } from './rework.service';
 import { OperationCardService } from './operation-card.service';
 import { ProductionReceiptService } from './production-receipt.service';
 
@@ -63,6 +64,7 @@ export class ProductionJobService {
     private readonly receipts: ProductionReceiptService,
     private readonly issues: MaterialIssueService,
     private readonly costs: JobCostService,
+    private readonly rework: ReworkService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -249,7 +251,7 @@ export class ProductionJobService {
     if (waiting.length) blocks.push(`${waiting.join(', ')} ${them(waiting.length, 'waits', 'wait')} for ${them(waiting.length, 'its', 'their')} QC: inspect ${them(waiting.length, 'it', 'them')} first (FG Quality Checks)`);
     if (card.status !== 'completed') {
       const form = await this.receipts.finishForm(ctx, id);
-      const notIn = form.rows.filter((r) => r.made > r.received);
+      const notIn = form.rows.filter((r) => !r.stopped && r.made > r.received);
       if (notIn.length) blocks.push(`Its last step gave pieces not received yet (${notIn.map((r) => `${r.productName}: ${r.made - r.received}`).join(', ')}): receive them first (Finish)`);
     }
     const jobMrs = await this.mrs.ofJob(ctx, id);
@@ -334,6 +336,8 @@ export class ProductionJobService {
       .where(eq(operationCards.submissionId, submission.id)).orderBy(asc(operationCards.seq));
     const sobNumbers = await this.sobNumbers(ctx, rows.map((r) => r.op.sobId).filter((x): x is string => !!x));
     return rows.map(({ op, number, status, machineName }) => ({
+      // F11: a step of the plan, a corrective card or a rework card
+      kind: op.kind, correctsId: op.correctsId,
       id: op.id, number, status, seq: op.seq, operation: op.operation, label: OPERATION_KINDS[op.operation as OperationKind].label, side: op.side, passNo: op.passNo,
       colours: op.colours, sobId: op.sobId, sobNumber: op.sobId ? sobNumbers.get(op.sobId) ?? null : null, required: op.required,
       machineId: op.machineId, machineName, outside: op.outside, unitIn: op.unitIn, unitOut: op.unitOut,
@@ -385,7 +389,12 @@ export class ProductionJobService {
     const jobMrs = await this.mrs.ofJob(ctx, id);
     const issues = jobMrs.length ? await ctx.tx.select({ id: materialIssues.id, number: documents.number, status: documents.status }).from(materialIssues)
       .innerJoin(documents, eq(documents.id, materialIssues.id)).where(and(inArray(materialIssues.mrId, jobMrs.map((m) => m.id)), sql`${documents.status} <> 'cancelled'`)).orderBy(asc(documents.number)) : [];
-    const products = card.rows.map((r) => ({ sobNumber: r.sobNumber, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, pieces: r.productionQty }));
+    const stopped = await this.rework.stoppedOf(ctx, id);
+    const products = card.rows.map((r) => ({
+      sobId: r.sobId, sobNumber: r.sobNumber, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, pieces: r.productionQty,
+      // F11: stopped on the job (its order went away), and why
+      stopped: stopped.has(r.sobId) ? { reason: stopped.get(r.sobId)?.reason, at: stopped.get(r.sobId)?.stoppedAt } : null,
+    }));
     return {
       id, number: card.number, status: card.status, plantId: card.plantId, companyId: card.companyId,
       sheets: card.sheetQuantity, wastage: card.wastage, paperSheets: card.paperSheets, paperCut: card.paperCut, paperName: card.paperName, press: card.machineName,
@@ -408,6 +417,8 @@ export class ProductionJobService {
       },
       // Its QC (F6): its checks, what they accepted and rejected
       qc: await this.qcOf(ctx, id),
+      // Its reprints (F11)
+      reprints: await this.rework.reprintsOf(ctx, id),
       // Its pieces received so far (Production Receipts), of what it makes
       received: (await this.receipts.finishForm(ctx, id)).received,
       steps: { total: operations.length, byStatus: operations.reduce<Record<string, number>>((t, o) => ({ ...t, [o.status]: (t[o.status] ?? 0) + 1 }), {}) },

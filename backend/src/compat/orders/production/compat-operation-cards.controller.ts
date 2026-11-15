@@ -6,6 +6,8 @@ import { floorPeople, machines, mrLines, reasons, shifts } from '../../../db/sch
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DowntimeService } from '../../../modules/manufacturing/downtime.service';
 import { OperationCardService } from '../../../modules/manufacturing/operation-card.service';
+import { ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
+import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -24,7 +26,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('operation-cards')
 export class CompatOperationCardsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService, private readonly rework: ReworkService, private readonly receipts: ProductionReceiptService) {}
 
   private async plantIdsOf(ctx: Parameters<Parameters<typeof readAs>[2]>[0], who: Principal, query: Record<string, unknown>) {
     return query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
@@ -108,5 +110,30 @@ export class CompatOperationCardsController {
   async reverse(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => this.cards.reverseLast(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND), textOf(body?.reason)));
     return oldOk(`${done.number}: its latest entry is reversed`, mongoIds(done));
+  }
+
+  /** A corrective Operation Card for rework at this step (F11): { quantity, operation?, machineId?, note } */
+  @Post(':id/corrective')
+  @HttpCode(201)
+  @RequirePermission(ENTER)
+  async corrective(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND);
+      const machineId = body?.machineId === undefined ? undefined : textOf(body.machineId) ? await platformId(ctx.tx, machines, body.machineId, 'Machine not found') : null;
+      const made = await this.rework.corrective(ctx, uuid, { quantity: Number(body?.quantity), operation: textOf(body?.operation) || null, machineId, note: textOf(body?.note) });
+      return this.cards.get(ctx, made.id);
+    });
+    return oldOk(`${done.number}: corrective card made`, mongoIds(done));
+  }
+
+  /** A rework card's reworked pieces received again (F11): { quantity, final?, receiptDate?, note? } */
+  @Post(':id/rework-receipt')
+  @HttpCode(200)
+  @RequirePermission(ENTER)
+  async reworkReceipt(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => this.receipts.receiveRework(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, ENTER, NOT_FOUND), {
+      quantity: Number(body?.quantity ?? 0), final: body?.final === true, receiptDate: textOf(body?.receiptDate) || null, note: textOf(body?.note) || null,
+    }));
+    return oldOk(`${done.number}: ${done.cost.pieces} reworked pieces received`, mongoIds(done));
   }
 }

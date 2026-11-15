@@ -159,7 +159,7 @@ export class FgQualityService {
     const out = lines.map((x) => ({ lineNo: x.l.lineNo, itemName: x.itemName, orderNumber: x.orderNumber, batch: x.l.batch, quantity: Number(x.l.quantity), accepted: Number(x.l.accepted), rejected: Number(x.l.rejected), rejectReason: x.reason }));
     return {
       id, number: c.number, status: c.status, inspectionDate: c.c.inspectionDate, inspector: c.inspector, sampleSize: c.c.sampleSize, checks: c.c.checks, note: c.c.note, at: c.c.createdAt,
-      receipt: { id: c.c.receiptId, number: receipt.label }, job: { id: c.c.cardId, number: job.label },
+      receipt: { id: c.c.receiptId, number: receipt.label }, job: { id: c.c.cardId, number: job.label, status: job.status },
       lines: out, totals: { quantity: out.reduce((t, l) => t + l.quantity, 0), accepted: out.reduce((t, l) => t + l.accepted, 0), rejected: out.reduce((t, l) => t + l.rejected, 0) },
     };
   }

@@ -20,6 +20,8 @@ import { availableTo, conversionOf, givenBy, reversalRefusal, sourceOf, StepFact
 /** The setting (D6): waste above a step's allowance warns and asks a reason (warn) or is refused (block) */
 export const WASTE_OVER_ALLOWANCE = 'manufacturing.waste_over_allowance';
 
+/** What a corrective or rework card may still take: its own planned quantity, less what it took (F11) */
+const extraAvailable = (s: StepFacts) => (s.final ? 0 : Math.max(0, Math.floor((s.plannedIn - s.good - s.waste - s.notAccounted) * 1000) / 1000));
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const words = (s: string) => s.replace(/_/g, ' ');
@@ -68,10 +70,19 @@ export class OperationCardService {
     return { ...r.op, number: r.number as string, status: r.status };
   }
 
-  /** Every step of the job's open submission, with its live entries summed */
+  /** Every step of the job's open submission (its plan's: not a corrective or rework card, F11), with its live entries summed */
   async stepsOf(ctx: Ctx, submissionId: string) {
+    return this.factsOf(ctx, and(eq(operationCards.submissionId, submissionId), eq(operationCards.kind, 'step')));
+  }
+
+  /** A corrective or rework card (F11): outside the chain, it takes only its own planned quantity */
+  private async extraOf(ctx: Ctx, id: string) {
+    return (await this.factsOf(ctx, eq(operationCards.id, id)))[0];
+  }
+
+  private async factsOf(ctx: Ctx, where: ReturnType<typeof and>) {
     const rows = await ctx.tx.select({ op: operationCards, status: documents.status }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
-      .where(eq(operationCards.submissionId, submissionId)).orderBy(asc(operationCards.seq));
+      .where(where).orderBy(asc(operationCards.seq));
     const ids = rows.map((r) => r.op.id);
     const sums = ids.length ? await ctx.tx.select({
       cardId: operationCardRows.cardId, good: sql<string>`coalesce(sum(${operationCardRows.good}), 0)`, waste: sql<string>`coalesce(sum(${operationCardRows.waste}), 0)`,
@@ -112,9 +123,11 @@ export class OperationCardService {
     const job = await this.docs.get(ctx, op.cardId);
     const card = await this.cards.get(ctx, op.cardId);
     const steps = await this.stepsOf(ctx, op.submissionId);
-    const me = steps.find((s) => s.id === id) as StepFacts;
-    const source = sourceOf(steps, me);
+    const isStep = op.kind === 'step';
+    const me = isStep ? steps.find((s) => s.id === id) as StepFacts : await this.extraOf(ctx, id);
+    const source = isStep ? sourceOf(steps, me) : null;
     const paper = await this.paperOf(ctx, op.cardId);
+    const corrects = op.correctsId ? await this.docs.get(ctx, op.correctsId) : null;
     const [machine] = op.machineId ? await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, op.machineId)).limit(1) : [];
     const [sob] = op.sobId ? await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, op.sobId)).limit(1) : [];
     const rows = await ctx.tx.select({ r: operationCardRows, shiftName: shifts.name, machineName: machines.name, operatorName: floorPeople.name, by: users.name })
@@ -134,8 +147,13 @@ export class OperationCardService {
       machineId: op.machineId, machineName: machine?.name ?? null, outside: op.outside, unitIn: op.unitIn, unitOut: op.unitOut,
       plannedIn: Number(op.plannedIn), allowance: Number(op.allowance), plannedOut: Number(op.plannedOut), setupMinutes: num(op.setupMinutes), runMinutes: num(op.runMinutes),
       conversion: conversionOf(me),
-      source: source ? { id: source.id, seq: source.seq, label: OPERATION_KINDS[(steps.find((s) => s.id === source.id) as { operation: OperationKind }).operation].label, given: givenBy(source) } : { id: null, seq: null, label: 'Paper issued to the job', given: paper.paperIssued },
-      totals: { good: me.good, waste: me.waste, notAccounted: me.notAccounted, taken: takenBy(me), given: givenBy(me), available: availableTo(steps, me, paper), final: me.final, overWaste: q3(me.waste + me.notAccounted - me.allowance) > 0 },
+      source: !isStep ? { id: op.correctsId ?? null, seq: null, label: op.kind === 'corrective' ? `Rework of ${corrects?.label ?? 'a step'}` : `Rejected pieces of ${op.reworkOf?.checkNumber ?? 'a QC check'}`, given: Number(op.plannedIn) }
+        : source ? { id: source.id, seq: source.seq, label: OPERATION_KINDS[(steps.find((s) => s.id === source.id) as { operation: OperationKind }).operation].label, given: givenBy(source) } : { id: null, seq: null, label: 'Paper issued to the job', given: paper.paperIssued },
+      totals: { good: me.good, waste: me.waste, notAccounted: me.notAccounted, taken: takenBy(me), given: givenBy(me), available: isStep ? availableTo(steps, me, paper) : extraAvailable(me), final: me.final, overWaste: q3(me.waste + me.notAccounted - me.allowance) > 0 },
+      // F11: a step of the plan, a corrective card (the one it corrects) or a rework of rejected finished goods (and what of it came in again)
+      kind: op.kind, corrects: corrects ? { id: op.correctsId, number: corrects.label } : null, reworkOf: op.reworkOf, note: op.note,
+      reworkReceived: op.kind === 'rework' ? Number((await ctx.tx.execute<{ q: string }>(sql`
+        select coalesce(sum(l.quantity), 0) as q from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id where r.rework_card_id = ${id} and d.status <> 'cancelled'`)).rows[0].q) : 0,
       rows: await Promise.all(rows.map(async ({ r, shiftName, machineName, operatorName, by }) => ({
         rowNo: r.rowNo, entryDate: r.entryDate, shiftName, machineName, operatorName, makeReadyMinutes: num(r.makeReadyMinutes), runningMinutes: num(r.runningMinutes),
         good: Number(r.good), waste: Number(r.waste), final: r.final, notAccounted: Number(r.notAccounted), notAccountedReason: await reasonName(r.notAccountedReasonId),
@@ -217,11 +235,13 @@ export class OperationCardService {
     if (good + waste <= 0 && !final) throw new DomainError('Enter what the step gave good, or its waste', 422);
 
     const steps = await this.stepsOf(ctx, op.submissionId);
-    const me = steps.find((s) => s.id === id) as StepFacts;
-    const available = availableTo(steps, me, await this.paperOf(ctx, op.cardId));
+    const isStep = op.kind === 'step';
+    const me = isStep ? steps.find((s) => s.id === id) as StepFacts : await this.extraOf(ctx, id);
+    const available = isStep ? availableTo(steps, me, await this.paperOf(ctx, op.cardId)) : extraAvailable(me);
     if (q3(good + waste - available) > 0) {
-      const source = sourceOf(steps, me);
-      throw new DomainError(`${op.number} can take at most ${available} ${op.unitIn} now: ${source ? 'what the step before it gave' : 'the paper issued to the job'}, less what it took (${q3(good + waste)} entered)`, 422);
+      const source = isStep ? sourceOf(steps, me) : null;
+      const from = !isStep ? `its ${Number(op.plannedIn)} ${op.unitIn} to rework` : source ? 'what the step before it gave' : 'the paper issued to the job';
+      throw new DomainError(`${op.number} can take at most ${available} ${op.unitIn} now: ${from}, less what it took (${q3(good + waste)} entered)`, 422);
     }
     const notAccounted = final ? q3(available - good - waste) : 0;
     const notAccountedReasonId = notAccounted > 0 ? await this.wasteReason(ctx, input.notAccountedReasonId, `${notAccounted} ${op.unitIn} not accounted for on the final entry`) : null;
@@ -287,7 +307,14 @@ export class OperationCardService {
     const [last] = await ctx.tx.select().from(operationCardRows).where(and(eq(operationCardRows.cardId, id), isNull(operationCardRows.reversedAt))).orderBy(desc(operationCardRows.rowNo)).limit(1);
     if (!last) throw new DomainError(`${op.number} has no entry to reverse`, 409);
     const steps = await this.stepsOf(ctx, op.submissionId);
-    const refused = reversalRefusal(steps, steps.find((s) => s.id === id) as StepFacts, Number(last.good));
+    const refused = op.kind === 'step' ? reversalRefusal(steps, steps.find((s) => s.id === id) as StepFacts, Number(last.good)) : null;
+    if (op.kind === 'rework') {
+      // Never below what came in again of its reworked pieces
+      const [{ good, received }] = (await ctx.tx.execute<{ good: string; received: string }>(sql`
+        select (select coalesce(sum(good), 0) from operation_card_rows where card_id = ${id} and reversed_at is null) as good,
+          (select coalesce(sum(l.quantity), 0) from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id where r.rework_card_id = ${id} and d.status <> 'cancelled') as received`)).rows;
+      if (Number(good) - Number(last.good) < Number(received)) throw new DomainError(`Entry ${last.rowNo} of ${op.number} can't be reversed: ${Number(received)} of its reworked pieces came in again. Cancel that receipt first`, 409);
+    }
     if (refused) throw new DomainError(`Entry ${last.rowNo} of ${op.number} can't be reversed: ${refused}. Reverse the next step's entry first`, 409);
     for (const m of await ctx.tx.select().from(operationCardRowMaterials).where(eq(operationCardRowMaterials.rowId, last.id))) {
       await this.ledger.reverse(ctx, m.materialDocId, `${op.number}: entry ${last.rowNo} reversed: ${why}`, { fromDocument: true });

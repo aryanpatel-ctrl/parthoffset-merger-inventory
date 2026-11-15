@@ -43,6 +43,7 @@ import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-ope
 import { DowntimeService } from '../src/modules/manufacturing/downtime.service';
 import { JobCostService } from '../src/modules/manufacturing/job-cost.service';
 import { ManufacturingReportsService } from '../src/modules/manufacturing/manufacturing-reports.service';
+import { ReworkService } from '../src/modules/manufacturing/rework.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2687,5 +2688,119 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const sheet = await inT((ctx) => costs().sheet(ctx, j.card.id));
     expect(sheet.actual.material).toBeCloseTo(prd.cost.material, 2);
     expect(sheet.materials.find((m) => m.itemId === t.inks.c)).toMatchObject({ atSteps: used, actual: { quantity: used, value: used * 600 } });
+  });
+
+  // ── F11: Rework, reprint, cancelled products (ERPNext: Corrective Job Card) ──
+  const rework = () => app.get(ReworkService);
+  const cardStatus = (id: string) => owner.query('select status from documents where id = $1', [id]).then((r) => r.rows[0].status as string);
+
+  test('F11: a corrective card reworks pieces at a step: it takes only its own quantity, feeds no step, and its time is in the receipt\'s value (unless the plant says not)', async () => {
+    await owner.query('update machines set cost_per_hour = 600 where id = $1', [t.machine]);
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100, runningMinutes: 30 });
+    await enter(printingOp.id, { good: 200, runningMinutes: 60 });
+    expect(await refusal(inT((ctx) => rework().corrective(ctx, printingOp.id, { quantity: 20, note: 'no' })))).toMatch(/Say why they are reworked/);
+    const { id } = await inT((ctx) => rework().corrective(ctx, printingOp.id, { quantity: 20, note: 'ink set-off on 20 sheets, printed again' }));
+    const card = await inT((ctx) => opcs().get(ctx, id));
+    expect([card.kind, card.corrects?.number, card.totals.available, card.machineId]).toEqual(['corrective', printingOp.number, 20, t.machine]);
+    expect(await refusal(enter(id, { good: 21 }))).toMatch(/can take at most 20 Sheets now: its 20 Sheets to rework/);
+    await enter(id, { good: 20, runningMinutes: 30, final: true });
+    // The chain is as it was: packing takes what printing gave, not the rework's
+    const before = (await inT((ctx) => opcs().get(ctx, packing.id))).totals.available;
+    expect(before).toBeGreaterThan(0);
+    expect((await inT((ctx) => jobs().job(ctx, j.card.id))).operations.map((o) => o.kind)).toEqual(['step', 'step', 'step', 'corrective']);
+    await enter(packing.id, { good: 300 });
+    const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    // 60 minutes of printing and 30 of rework on the press at 600 an hour
+    expect(prd.cost.operating).toBeCloseTo(900, 2);
+  });
+
+  test('F11: rejected finished goods reworked: out of quarantine into the job\'s work in process, a rework card, received again into quality; what was not saved back to quarantine', async () => {
+    await quarantine();
+    const crushed = await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'qc_reject', code: 'CRUSHED', label: 'Crushed cartons' } as never));
+    const { card, prd, o } = await received();
+    const check = await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 290, rejected: 10, rejectReasonId: crushed.id }] }));
+    expect(await cardStatus(card.id)).toBe('completed');
+    expect(await refusal(inT((ctx) => rework().fgRework(ctx, check.id, { lineNo: 1, quantity: 11, note: 'flatten and re-glue' })))).toBe(`Only 10 of ${check.number}'s rejected pieces are still in quarantine`);
+    const { id } = await inT((ctx) => rework().fgRework(ctx, check.id, { lineNo: 1, quantity: 6, note: 'flatten and re-glue' }));
+    expect(await cardStatus(card.id)).toBe('in_process');
+    expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'unrestricted', quantity: 290 }, { kind: 'quarantine', stock_type: 'blocked', quantity: 4 }]);
+    const rc = await inT((ctx) => opcs().get(ctx, id));
+    expect([rc.kind, rc.totals.available, rc.reworkOf?.quantity, rc.unitIn]).toEqual(['rework', 6, 6, 'Pcs']);
+    await enter(id, { good: 5 });
+    expect(await refusal(inT((ctx) => receipts().receiveRework(ctx, id, { quantity: 6 })))).toMatch(/reworked 5 good pieces, 0 received: at most 5 now/);
+    const again = await inT((ctx) => receipts().receiveRework(ctx, id, { quantity: 5, final: true }));
+    expect([again.rework?.number, again.lines[0].quantity, again.awaitingQc]).toEqual([rc.number, 5, 5]);
+    // 5 back in quality waiting for their QC, the 1 not saved back in quarantine; the job completed again
+    expect(await fgByType(card.number as string)).toEqual([{ kind: 'fg', stock_type: 'quality', quantity: 5 }, { kind: 'fg', stock_type: 'unrestricted', quantity: 290 }, { kind: 'quarantine', stock_type: 'blocked', quantity: 5 }]);
+    expect(await cardStatus(card.id)).toBe('completed');
+    // What the job made is as it was: the rework receipt is not new production
+    expect((await inT((ctx) => receipts().finishForm(ctx, card.id))).received).toBe(300);
+    expect((await inT((ctx) => qc().form(ctx, again.id))).lines.map((l) => l.quantity)).toEqual([5]);
+    expect(o.order.id).toEqual(expect.any(String));
+  });
+
+  test('F11: a product of a ganged job stopped: its untouched steps cancelled, its pieces asked no more; resumed, they come back; a job of one product is not stopped this way', async () => {
+    await allProcessInks();
+    const a = await order();
+    const b = await order({ productId: t.product2 });
+    const sheet = await plan([{ artworkId: a.aw, ups: 2, productionQty: 10000 }, { artworkId: b.aw, ups: 2, productionQty: 10000 }]);
+    await setStatus(a.aw, 'approved');
+    await setStatus(b.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    await gangApproved(sheet.id);
+    const card = await inT((ctx) => cards().generate(ctx, { jobSheetId: sheet.id }));
+    await plateDone(sheet.id);
+    const { mr: main } = await raiseMr(card.id);
+    for (const l of main.lines) await stock(l.itemId, l.quantity);
+    await inT((ctx) => jobs().submit(ctx, card.id, { reason: 'the client takes what comes' }));
+    const ops = (await inT((ctx) => jobs().job(ctx, card.id))).operations;
+    const bSteps = ops.filter((o) => o.sobId === b.sob.id);
+    expect(bSteps.length).toBeGreaterThan(0);
+    expect(await refusal(inT((ctx) => rework().stopProduct(ctx, card.id, b.sob.id, { reason: 'no' })))).toMatch(/Say why the product is stopped/);
+    expect(await inT((ctx) => rework().stopProduct(ctx, card.id, b.sob.id, { reason: 'the client cancelled its order' }))).toEqual({ cancelled: bSteps.length });
+    const after = await inT((ctx) => jobs().job(ctx, card.id));
+    expect(after.operations.filter((o) => o.sobId === b.sob.id).map((o) => o.status)).toEqual(bSteps.map(() => 'cancelled'));
+    expect(after.products.find((p) => p.sobNumber === b.sob.number)?.stopped?.reason).toBe('the client cancelled its order');
+    expect((await inT((ctx) => receipts().finishForm(ctx, card.id))).rows.find((r) => r.sobId === b.sob.id)).toMatchObject({ stopped: true, max: 0 });
+    expect(await refusal(inT((ctx) => rework().stopProduct(ctx, card.id, a.sob.id, { reason: 'and this one too' })))).toMatch(/makes nothing else: stop or close the job instead/);
+    await inT((ctx) => rework().resumeProduct(ctx, card.id, b.sob.id, { reason: 'the client wants it after all' }));
+    expect((await inT((ctx) => jobs().job(ctx, card.id))).operations.filter((o) => o.sobId === b.sob.id).map((o) => o.status)).toEqual(bSteps.map(() => 'open'));
+  });
+
+  test('F11: a reprint asks its sheets\' paper and inks on a supplementary MR and opens the finished steps for their second pass, keeping what they counted', async () => {
+    const misprint = await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'reprint', code: 'MISPRINT', label: 'Colour off on a run' } as never));
+    const j = await runningJob(100);
+    const [sheeting, printingOp] = j.ops;
+    const tear = await reason('TEAR', 'Paper tear');
+    const setup = await reason('SETUP', 'Make-ready sheets');
+    await enter(sheeting.id, { good: 100, final: true, notAccountedReasonId: setup.id, overWasteReasonId: tear.id });
+    expect(await cardStatus(sheeting.id)).toBe('completed');
+    expect(await refusal(inT((ctx) => rework().reprint(ctx, j.card.id, { sheets: 40 })))).toBe('Choose why it is reprinted (a reprint reason)');
+    const done = await inT((ctx) => rework().reprint(ctx, j.card.id, { sheets: 40, reasonId: misprint.id }));
+    expect([done.paper, done.reopened]).toEqual([20, 1]);
+    const supplementary = await inT((ctx) => mrs().get(ctx, done.mrId));
+    expect([supplementary.mrType, supplementary.status, supplementary.purposeCategory, supplementary.lines.find((l) => l.itemId === t.paper)?.quantity]).toEqual(['supplementary', 'draft', 'wastage', 20]);
+    // Its sheeting is open again for its second pass; what it counted stays
+    const again = await inT((ctx) => opcs().get(ctx, sheeting.id));
+    expect([again.status, again.totals.good, again.totals.final]).toEqual(['work_in_progress', 100, false]);
+    expect((await inT((ctx) => jobs().job(ctx, j.card.id))).reprints.map((r) => [r.sheets, r.reason])).toEqual([[40, 'Colour off on a run']]);
+    expect(printingOp.id).toEqual(expect.any(String));
+  });
+
+  test('F11: over the screens\' API: a corrective card, the reprint form and a reprint, a product stopped; the rights', async () => {
+    await inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'reprint', code: 'MISPRINT', label: 'Colour off on a run' } as never));
+    const j = await runningJob(100);
+    const [sheeting] = j.ops;
+    await enter(sheeting.id, { good: 50 });
+    const made = await http().post(`/compat/admin/operation-cards/${legacyId(sheeting.id)}/corrective`).set(as('planner')).send({ quantity: 10, note: 'trimmed again, edges uneven' });
+    expect([made.status, made.body.data.kind]).toEqual([201, 'corrective']);
+    expect((await http().post(`/compat/admin/operation-cards/${legacyId(sheeting.id)}/corrective`).set(as('store')).send({ quantity: 10, note: 'trimmed again' })).status).toBe(403);
+    const form = (await http().get(`/compat/admin/production-jobs/${legacyId(j.card.id)}/reprint-form`).set(as('planner'))).body.data;
+    expect(form.reasons.map((r: { label: string }) => r.label)).toEqual(['Colour off on a run']);
+    const reprint = await http().post(`/compat/admin/production-jobs/${legacyId(j.card.id)}/reprint`).set(as('planner')).send({ sheets: 20, reasonId: form.reasons[0]._id });
+    expect([reprint.status, reprint.body.message]).toEqual([200, expect.stringMatching(new RegExp(`^${j.card.number}: reprint of 10 paper sheets asked on MR-`))]);
   });
 });

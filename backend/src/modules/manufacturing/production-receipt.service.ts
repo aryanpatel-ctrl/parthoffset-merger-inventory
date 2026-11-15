@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
@@ -8,7 +8,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, items, jobCardSubmissions, ordersReceived, productionReceiptLines, productionReceipts, products, stockBalances, storageLocations, users,
+  companies, documents, items, jobCardSubmissions, jobProductStops, operationCards, ordersReceived, productionReceiptLines, productionReceipts, products, stockBalances, storageLocations, users,
 } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { JobCardService } from '../production/job-card.service';
@@ -22,6 +22,8 @@ export const PRD = 'PRD';
 export const OVER_PRODUCTION_PCT = 'manufacturing.over_production_pct';
 /** The setting (D7): the categories whose finished pieces skip their QC (none: every category is checked) */
 export const FG_QC_SKIP_CATEGORIES = 'manufacturing.fg_qc_skip_categories';
+/** The setting (F11; ERPNext: Add Corrective Operation Cost in Finished Good Valuation): rework time is in the finished goods' value */
+export const REWORK_COST_IN_FG = 'manufacturing.rework_cost_in_fg';
 
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const q4 = (n: number) => Math.round(n * 10000) / 10000;
@@ -49,10 +51,10 @@ export class ProductionReceiptService {
     private readonly opcs: OperationCardService,
   ) {}
 
-  /** The live receipts of the job, newest first */
-  private async receiptsOf(ctx: Ctx, cardId: string) {
+  /** The live receipts of the job, newest first: its receipts of what it made (none: a rework receipt's too, F11) */
+  private async receiptsOf(ctx: Ctx, cardId: string, which: 'made' | 'all' = 'made') {
     return ctx.tx.select({ r: productionReceipts, number: documents.number, status: documents.status }).from(productionReceipts).innerJoin(documents, eq(documents.id, productionReceipts.id))
-      .where(and(eq(productionReceipts.cardId, cardId), sql`${documents.status} <> 'cancelled'`)).orderBy(desc(productionReceipts.createdAt));
+      .where(and(eq(productionReceipts.cardId, cardId), sql`${documents.status} <> 'cancelled'`, which === 'made' ? isNull(productionReceipts.reworkCardId) : undefined)).orderBy(desc(productionReceipts.createdAt));
   }
 
   /** What each product of the job may be received now: what its last step gave in pieces, less what was received */
@@ -65,6 +67,8 @@ export class ProductionReceiptService {
     const pct = Number((await this.settings.get<number>(ctx, OVER_PRODUCTION_PCT, { companyId: card.companyId, plantId: card.plantId })).value ?? 0);
     const totalUps = card.rows.reduce((t, r) => t + r.ups, 0) || 1;
     const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, card.companyId));
+    // A product stopped on the job (F11) is asked no more
+    const stopped = new Set((await ctx.tx.select({ sobId: jobProductStops.sobId }).from(jobProductStops).where(and(eq(jobProductStops.cardId, cardId), isNull(jobProductStops.resumedAt)))).map((x) => x.sobId));
     const rows = card.rows.map((r) => {
       const mine = steps.filter((s) => s.sobId === null || s.sobId === r.sobId).sort((a, b) => b.seq - a.seq);
       const last = mine[0];
@@ -75,21 +79,30 @@ export class ProductionReceiptService {
       const cap = Math.floor(r.productionQty * (1 + pct / 100));
       return {
         sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber, productName: r.productName, ups: r.ups, productionQty: r.productionQty,
-        lastStep: last ? `${last.seq}. ${last.operation.replace(/_/g, ' ')}` : null, made: Math.floor(q3(made)), received, max: Math.max(0, Math.min(Math.floor(q3(made)) - received, cap - received)),
+        lastStep: last ? `${last.seq}. ${last.operation.replace(/_/g, ' ')}` : null, made: Math.floor(q3(made)), received, stopped: stopped.has(r.sobId),
+        max: stopped.has(r.sobId) ? 0 : Math.max(0, Math.min(Math.floor(q3(made)) - received, cap - received)),
       };
     });
-    return { today: localToday(company.timeZone), rows, toMake: card.rows.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.reduce((t, l) => t + Number(l.quantity), 0)) };
+    const asked = rows.filter((r) => !r.stopped);
+    return { today: localToday(company.timeZone), rows, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)) };
   }
 
-  /** The job's operating cost so far: each live entry's minutes at its machine's rate and its crew's labour */
-  private async operatingCostOf(ctx: Ctx, cardId: string) {
+  /**
+   * The job's operating cost so far: each live entry's minutes at its machine's rate and its crew's labour; of its steps,
+   * and of its corrective cards when the plant puts rework in the finished goods' value (F11). `reworkCardId`: that
+   * rework card's own
+   */
+  private async operatingCostOf(ctx: Ctx, cardId: string, reworkCardId?: string) {
+    const job = await this.cards.get(ctx, cardId);
+    const withRework = (await this.settings.get<boolean>(ctx, REWORK_COST_IN_FG, { companyId: job.companyId, plantId: job.plantId })).value !== false;
+    const kinds = reworkCardId ? sql`o.id = ${reworkCardId}` : withRework ? sql`o.kind in ('step', 'corrective')` : sql`o.kind = 'step'`;
     const [r] = (await ctx.tx.execute<{ cost: string }>(sql`
       select coalesce(sum((coalesce(e.make_ready_minutes, 0) + coalesce(e.running_minutes, 0)) / 60.0
         * (coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))), 0) as cost
       from operation_card_rows e join operation_cards o on o.id = e.card_id
       join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null
       left join machines m on m.id = coalesce(e.machine_id, o.machine_id)
-      where o.card_id = ${cardId} and e.reversed_at is null`)).rows;
+      where o.card_id = ${cardId} and e.reversed_at is null and ${kinds}`)).rows;
     return Number(r.cost);
   }
 
@@ -106,7 +119,8 @@ export class ProductionReceiptService {
   private async wipLotsOf(ctx: Ctx, cardId: string) {
     return ctx.tx.select({ itemId: stockBalances.itemId, storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity, uom: items.stockUom })
       .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId)).innerJoin(items, eq(items.id, stockBalances.itemId))
-      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, cardId), sql`${stockBalances.quantity} > 0`));
+      // Its material, not finished goods taken back to be reworked (F11: those go with their rework receipt)
+      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, cardId), sql`${stockBalances.quantity} > 0`, ne(items.itemType, 'finished')));
   }
 
   /** Finish (ERPNext: the Work Order's Finish): what each product gives now, into the finished goods store */
@@ -195,7 +209,7 @@ export class ProductionReceiptService {
       });
     }
     const after = await this.finishForm(ctx, cardId);
-    if (input.final || after.rows.every((r) => r.received >= r.productionQty)) await this.docs.transition(ctx, { id: cardId, action: 'finish' });
+    if (input.final || after.rows.every((r) => r.stopped || r.received >= r.productionQty)) await this.docs.transition(ctx, { id: cardId, action: 'finish' });
     return this.get(ctx, prdId);
   }
 
@@ -214,6 +228,8 @@ export class ProductionReceiptService {
     const total = Number(r.r.materialValue) + Number(r.r.operatingCost);
     return {
       id, number: r.number, status: r.status, job: { id: r.r.cardId, number: job.label, status: job.status }, receiptDate: r.r.receiptDate, final: r.r.final, note: r.r.note,
+      // A rework receipt (F11): the rework card it takes the reworked pieces of
+      rework: r.r.reworkCardId ? { id: r.r.reworkCardId, number: (await this.docs.get(ctx, r.r.reworkCardId)).label } : null,
       // Its QC (F6): the check that decided it, or what still waits for one
       check: (await ctx.tx.execute<{ id: string; number: string }>(sql`select c.id, d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows[0] ?? null,
       awaitingQc: r.r.receiptDocId ? Number((await ctx.tx.execute<{ q: string }>(sql`select coalesce(sum(quantity), 0) as q from stock_movements where material_doc_id = ${r.r.receiptDocId} and stock_type = 'quality'`)).rows[0].q) : 0,
@@ -242,11 +258,12 @@ export class ProductionReceiptService {
     const doc = await this.docs.get(ctx, id);
     if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
     if (job.status === 'closed') throw new DomainError(`${job.number} is closed: its figures are frozen. Re-open it first`, 409);
-    const [latest] = await this.receiptsOf(ctx, r.cardId);
+    const [latest] = await this.receiptsOf(ctx, r.cardId, 'all');
     if (latest?.r.id !== id) throw new DomainError(`${doc.label} is not ${job.number}'s latest receipt: cancel ${latest?.number} first`, 409);
     const [inspected] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
     if (inspected) throw new DomainError(`${doc.label} is inspected on ${inspected.number}: cancel that first`, 409);
     if (r.receiptDocId) await this.ledger.reverse(ctx, r.receiptDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
+    if (r.leftoverDocId) await this.ledger.reverse(ctx, r.leftoverDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.consumptionDocId) await this.ledger.reverse(ctx, r.consumptionDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     if (job.status === 'completed') await this.docs.transition(ctx, { id: r.cardId, action: 'resume', reason: `${doc.label} cancelled: ${why}` });
@@ -255,8 +272,93 @@ export class ProductionReceiptService {
 
   /** What the job's live receipts charged: the material they used and the machine and labour time */
   async costOf(ctx: Ctx, cardId: string) {
-    const live = await this.receiptsOf(ctx, cardId);
+    const live = await this.receiptsOf(ctx, cardId, 'all');
     return { material: q4(live.reduce((t, x) => t + Number(x.r.materialValue), 0)), operating: q4(live.reduce((t, x) => t + Number(x.r.operatingCost), 0)) };
+  }
+
+  /**
+   * Reworked pieces received again (F11; ERPNext: the corrective job card's finished goods): up to what the rework card
+   * gave good, less what was received of it. The finished goods taken back for it are used out of the work in process
+   * one for one, with the card's time when the plant puts rework in the finished goods' value; they come into the
+   * finished goods store waiting for their QC again. Its last receipt (`final`) sends what was not reworked back to
+   * quarantine, blocked, and the job is completed again once its own last receipt is in
+   */
+  async receiveRework(ctx: Ctx, reworkCardId: string, input: { quantity?: number; final?: boolean; receiptDate?: string | null; note?: string | null }) {
+    const [op] = await ctx.tx.select().from(operationCards).where(eq(operationCards.id, reworkCardId)).limit(1);
+    if (!op || op.kind !== 'rework' || !op.reworkOf) throw new DomainError('That is not a rework card', 422);
+    const job = await this.cards.locked(ctx, op.cardId);
+    if (job.status !== 'in_process') throw new DomainError(`${job.number} is ${words(job.status)}: reworked pieces come in while it is in process`, 409);
+    const of = op.reworkOf;
+    const opDoc = await this.docs.get(ctx, reworkCardId);
+    const good = Number((await ctx.tx.execute<{ g: string }>(sql`select coalesce(sum(good), 0) as g from operation_card_rows where card_id = ${reworkCardId} and reversed_at is null`)).rows[0].g);
+    const before = (await this.receiptsOf(ctx, op.cardId, 'all')).filter((x) => x.r.reworkCardId === reworkCardId);
+    const lineRows = before.length ? await ctx.tx.select().from(productionReceiptLines).where(inArray(productionReceiptLines.receiptId, before.map((x) => x.r.id))) : [];
+    const received = lineRows.reduce((t, l) => t + Number(l.quantity), 0);
+    const quantity = Number(input.quantity ?? 0);
+    if (!Number.isInteger(quantity) || quantity < 0) throw new DomainError('Pieces are whole, 0 or more', 422);
+    if (quantity === 0 && !input.final) throw new DomainError('Enter how many reworked pieces come in', 422);
+    if (quantity > good - received) throw new DomainError(`${opDoc.label} reworked ${good} good pieces, ${received} received: at most ${good - received} now`, 422);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, job.companyId));
+    const today = localToday(company.timeZone);
+    const receiptDate = String(input.receiptDate || today).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(receiptDate) || receiptDate > today) throw new DomainError(`The receipt date is a date like ${today}, not in the future`, 422);
+    const places = await this.org.manufacturingPlaces(ctx, job.plantId);
+    const lots = await ctx.tx.select({ storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity, uom: items.stockUom })
+      .from(stockBalances).innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId)).innerJoin(items, eq(items.id, stockBalances.itemId))
+      .where(and(eq(storageLocations.kind, 'wip'), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, op.cardId), eq(stockBalances.itemId, of.itemId), eq(stockBalances.batch, of.batch), sql`${stockBalances.quantity} > 0`));
+    const inWip = lots.reduce((t, l) => t + Number(l.quantity), 0);
+    if (quantity > inWip) throw new DomainError(`Only ${inWip} of the pieces taken back for ${opDoc.label} are still in the work in process`, 409);
+    const prdId = crypto.randomUUID();
+    const reg = await this.docs.register(ctx, { id: prdId, docType: PRD, companyId: job.companyId, plantId: job.plantId, from: { id: reworkCardId, relation: 'received_as' } });
+    let materialValue = 0;
+    let consumptionDocId: string | null = null;
+    if (quantity > 0) {
+      const used = await this.ledger.post(ctx, {
+        postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:used`, reason: `${reg.label}: the pieces ${opDoc.label} reworked`,
+        lines: [{ movementType: 'used_by_job', itemId: of.itemId, storageLocationId: lots[0].storageLocationId, batch: of.batch, specialStock: 'job', specialRef: op.cardId, quantity, uom: lots[0].uom }],
+      }, { fromDocument: true });
+      materialValue = q4(-used.movements.reduce((t, m) => t + m.value, 0));
+      consumptionDocId = used.id;
+    }
+    const withRework = (await this.settings.get<boolean>(ctx, REWORK_COST_IN_FG, { companyId: job.companyId, plantId: job.plantId })).value !== false;
+    const charged = before.reduce((t, x) => t + Number(x.r.operatingCost), 0);
+    const operatingCost = withRework && quantity > 0 ? q4(Math.max(0, (await this.operatingCostOf(ctx, op.cardId, reworkCardId)) - charged)) : 0;
+    let receiptDocId: string | null = null;
+    if (quantity > 0) {
+      const doc = await this.ledger.post(ctx, {
+        postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:received`, reason: `${reg.label}: ${opDoc.label}'s reworked pieces received`,
+        lines: [{ movementType: 'production_receipt', itemId: of.itemId, storageLocationId: places.fg.id, stockType: 'quality', specialStock: 'order', specialRef: of.orderId, batch: of.batch, quantity, rate: (materialValue + operatingCost) / quantity }],
+      }, { fromDocument: true });
+      receiptDocId = doc.id;
+    }
+    // Its last: what was not reworked goes back to quarantine, blocked, the order's
+    let leftoverDocId: string | null = null;
+    const left = inWip - quantity;
+    if (input.final && left > 0) {
+      const quarantine = (await ctx.tx.select({ id: storageLocations.id }).from(storageLocations).where(and(eq(storageLocations.plantId, job.plantId), eq(storageLocations.kind, 'quarantine'), eq(storageLocations.status, 1))).limit(1))[0];
+      if (!quarantine) throw new DomainError('The plant has no quarantine location for the pieces not reworked', 409);
+      const back = await this.ledger.post(ctx, {
+        postingDate: receiptDate, reference: { docId: prdId }, idempotencyKey: `PRD:${prdId}:leftover`, reason: `${reg.label}: not reworked, back to quarantine`,
+        lines: [{ movementType: 'from_rework', itemId: of.itemId, storageLocationId: lots[0].storageLocationId, batch: of.batch, specialStock: 'job', specialRef: op.cardId, quantity: left, uom: lots[0].uom,
+          toStorageLocationId: quarantine.id, toStockType: 'blocked', toSpecialStock: 'order', toSpecialRef: of.orderId }],
+      }, { fromDocument: true });
+      leftoverDocId = back.id;
+    }
+    await ctx.tx.insert(productionReceipts).values({
+      id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId: op.cardId, receiptDate, final: !!input.final, reworkCardId,
+      materialValue: String(materialValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, leftoverDocId, note: input.note?.trim() || null, createdBy: ctx.userId,
+    });
+    if (quantity > 0) {
+      const sob = (await this.cards.get(ctx, op.cardId)).rows.find((r) => r.orderId === of.orderId);
+      await ctx.tx.insert(productionReceiptLines).values({ tenantId: ctx.tenantId, receiptId: prdId, lineNo: 1, sobId: sob?.sobId ?? (op.sobId as string), orderId: of.orderId, itemId: of.itemId, batch: of.batch, quantity: String(quantity), value: String(q4(materialValue + operatingCost)) });
+    }
+    // The job's own last receipt is in and no rework is still to come in: completed again
+    const madeFinal = (await this.receiptsOf(ctx, op.cardId)).some((x) => x.r.final);
+    const reworkOpen = (await ctx.tx.execute<{ n: number }>(sql`
+      select count(*)::int as n from operation_cards o join documents d on d.id = o.id where o.card_id = ${op.cardId} and o.kind = 'rework' and d.status <> 'cancelled'
+        and not exists (select 1 from production_receipts r join documents rd on rd.id = r.id where r.rework_card_id = o.id and r.final and rd.status <> 'cancelled')`)).rows[0].n;
+    if (madeFinal && Number(reworkOpen) === 0) await this.docs.transition(ctx, { id: op.cardId, action: 'finish' });
+    return this.get(ctx, prdId);
   }
 
   /** The job of a receipt */
