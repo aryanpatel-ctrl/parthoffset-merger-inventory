@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Flex, Grid, Text } from "@chakra-ui/react";
@@ -13,10 +13,26 @@ import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
+import StartDialog from "../components/StartDialog";
 import { ChallanDialog } from "../components/JobWorkDialogs";
 
 /** A date and time, short: 16 Nov, 08:00 */
 const when = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+/** HH:MM:SS of seconds (ERPNext: the Job Card's timer) */
+const clock = (sec) => [Math.floor(sec / 3600), Math.floor((sec % 3600) / 60), Math.floor(sec % 60)].map((n) => String(n).padStart(2, "0")).join(":");
+/** The timer's seconds now: what its runs measured when read, and the run going on since */
+function useTimer(timer) {
+  const [now, setNow] = useState(Date.now());
+  const [readAt, setReadAt] = useState(Date.now());
+  useEffect(() => { setReadAt(Date.now()); }, [timer]);
+  useEffect(() => {
+    if (!timer?.running) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [timer?.running]);
+  if (!timer) return 0;
+  return (timer.seconds ?? timer.minutes * 60) + (timer.running ? Math.max(0, (now - readAt) / 1000) : 0);
+}
 const minutesOf = (r) => (r.makeReadyMinutes || r.runningMinutes ? formatNumber((r.makeReadyMinutes ?? 0) + (r.runningMinutes ?? 0)) : "");
 
 /**
@@ -34,6 +50,8 @@ export default function OperationCardDoc() {
   const [entering, setEntering] = useState(false);
   const [reversing, setReversing] = useState(false);
   const [asking, setAsking] = useState(null);
+  const [completing, setCompleting] = useState(false);
+  const seconds = useTimer(card?.time?.timer);
 
   if (failed) return <DocNotFound name="Operation Card" backTo="/admin/manufacturing/operation-cards" backLabel="Back to Operation Cards" error={failed} onRetry={reload} />;
   if (!card) return <DocLoading name="Operation Card" />;
@@ -66,12 +84,34 @@ export default function OperationCardDoc() {
     const done = await act(() => apiClient.post(`/operation-cards/${id}/rework-receipt`, { quantity: Number(v.quantity || 0), final: !!v.final }), "Reworked pieces received", "Not received");
     if (done) { setAsking(null); navigate(`/admin/manufacturing/receipts/${done.data._id}`); }
   };
-  const primary = mayEnter && jobRunning && card.status !== "completed" && card.status !== "cancelled" ? { label: "New entry", onClick: () => setEntering(true) }
-    : mayEnter && jobRunning && kind === "rework" && (toReceive > 0 || card.status === "completed") ? { label: "Receive reworked pieces", onClick: () => setAsking("receive") } : undefined;
+  // Start / Pause / Resume / Complete on its machine (ERPNext: the Job Card's Start Job, Pause Job, Resume Job, Complete Job)
+  const timer = card.time?.timer ?? { running: false, runs: 0 };
+  const liveCard = !["completed", "cancelled"].includes(card.status);
+  const onMachine = mayEnter && jobRunning && liveCard && !!card.machineId && !card.outside;
+  const paused = !timer.running && timer.runs > 0;
+  const startIt = async (body) => {
+    setAsking(null);
+    await act(() => apiClient.post(`/operation-cards/${id}/start`, body), paused ? `${card.number} resumed` : `${card.number} started`, "Not started");
+  };
+  const pauseIt = () => act(() => apiClient.post(`/operation-cards/${id}/pause`, {}), `${card.number} paused`, "Not paused");
+  const completeIt = async (entry) => {
+    if (await act(() => apiClient.post(`/operation-cards/${id}/complete`, entry), `${card.number}: entry saved`, "Not saved")) setCompleting(false);
+  };
+  const primary = onMachine && timer.running ? { label: "Complete", onClick: () => setCompleting(true) }
+    : onMachine ? { label: paused ? "Resume" : "Start", onClick: () => setAsking("start") }
+      : mayEnter && jobRunning && liveCard ? { label: "New entry", onClick: () => setEntering(true) }
+        : mayEnter && jobRunning && kind === "rework" && (toReceive > 0 || card.status === "completed") ? { label: "Receive reworked pieces", onClick: () => setAsking("receive") } : undefined;
+  const secondary = [
+    { label: "Pause", hidden: !onMachine || !timer.running, onClick: pauseIt },
+    { label: "Complete", hidden: !onMachine || !paused, onClick: () => setCompleting(true) },
+    { label: "New entry", hidden: !onMachine || timer.running, onClick: () => setEntering(true) },
+  ];
   const headline = kind === "corrective" && card.status !== "cancelled" && card.status !== "completed" ? { color: "yellow", text: `Corrective card: reworks ${formatNumber(card.plannedIn)} ${card.unitIn} of ${card.corrects?.number ?? "a step"}${card.note ? ` (${card.note})` : ""}. It feeds no step.` }
     : kind === "rework" && card.status !== "cancelled" ? { color: "yellow", text: `Rework of ${formatNumber(card.reworkOf?.quantity ?? card.plannedIn)} pieces rejected on ${card.reworkOf?.checkNumber ?? "a QC check"}${card.note ? ` (${card.note})` : ""}: ${formatNumber(t.good)} reworked, ${formatNumber(card.reworkReceived ?? 0)} received again.` }
     : card.status === "cancelled" ? { color: "red", text: "Cancelled: its job went back to open." }
-    : card.status === "completed" ? { color: "green", text: `Completed: ${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste. It takes no more.` }
+    : card.status === "completed" ? { color: "green", text: `Completed: ${formatNumber(t.good)} good, ${formatNumber(t.waste + t.notAccounted)} waste${card.time?.minutes ? ` in ${formatNumber(card.time.minutes)} minutes` : ""}. It takes no more.` }
+    : timer.running && jobRunning ? { color: "orange", text: `Running on ${card.machineName}${timer.operator ? ` by ${timer.operator}` : ""} since ${when(timer.runningSince)}: Pause stops its timer, Complete enters what it gave.` }
+    : paused && jobRunning ? { color: "blue", text: `On hold: paused at ${clock(seconds)}${timer.operator ? ` (${timer.operator})` : ""}. Resume goes on; Complete enters what it gave in that time.` }
       : card.job.status === "not_started" ? { color: "orange", text: `Its job ${card.job.number} is not started: send its material first (Start, on the job's page).` }
         : card.job.status === "stopped" ? { color: "red", text: `Its job ${card.job.number} is stopped: open it again first.` }
           : { color: t.available > 0 ? "blue" : "yellow", text: t.available > 0 ? `Ready for ${formatNumber(t.available)} more ${card.unitIn}: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, ${formatNumber(t.taken)} taken so far.` : `Waiting: ${card.source.label.toLowerCase()} gave ${formatNumber(card.source.given)}, all of it taken. Enter more once it gives more.` };
@@ -86,12 +126,15 @@ export default function OperationCardDoc() {
             { label: "Product (SOB)", value: card.sobNumber },
             { label: "Workstation", value: card.machineName || (card.outside ? "Outside" : "") },
             { label: "Booked", value: card.plannedStart ? `${when(card.plannedStart)} – ${when(card.plannedEnd)}` : "Not booked", testId: "opc-booked" },
+            { label: "Actual start", value: card.time?.startedAt ? when(card.time.startedAt) : "Not started" },
+            { label: "Actual end", value: card.time?.completedAt ? when(card.time.completedAt) : "" },
           ],
           [
             { label: `For quantity (${card.unitIn})`, value: formatNumber(card.plannedIn) },
             { label: "Waste allowed", value: formatNumber(card.allowance) },
             { label: `Gives (${card.unitOut})`, value: formatNumber(card.plannedOut) },
             { label: "Planned minutes", value: card.setupMinutes || card.runMinutes ? formatNumber(Math.round((card.setupMinutes ?? 0) + (card.runMinutes ?? 0))) : "" },
+            { label: "Total time (minutes)", value: formatNumber(card.time?.minutes ?? 0), testId: "opc-total-time" },
           ],
         ]} />
       </ErpSection>
@@ -159,6 +202,8 @@ export default function OperationCardDoc() {
         indicator={<span data-testid="opc-status"><IndicatorPill type="operationCard" doc={card} /></span>}
         subtitle={[card.label, card.job.number, card.machineName].filter(Boolean).join(" · ")}
         primary={primary}
+        secondary={secondary}
+        aside={(timer.running || paused) && <Text fontFamily="mono" fontSize="lg" fontWeight="semibold" color={timer.running ? "indicator.orange.fg" : "fg.subtle"} data-testid="opc-timer" px={2}>{clock(seconds)}</Text>}
         menus={[
           { label: "Status", items: [
             { label: "Reverse the latest entry…", danger: true, hidden: !mayEnter || live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) },
@@ -226,6 +271,8 @@ export default function OperationCardDoc() {
         fields={[{ key: "quantity", label: "Pieces", type: "number", min: 0 }, { key: "final", label: "The last: what was not reworked goes back to quarantine", type: "checkbox" }]}
         check={(v) => (Number(v.quantity || 0) > toReceive ? `At most ${toReceive}` : !Number(v.quantity) && !v.final ? "How many come in?" : "")} onSave={receiveRework} />
       <EntryDialog isOpen={entering} onClose={() => setEntering(false)} card={card} onSave={save} busy={busy} />
+      {completing && <EntryDialog isOpen onClose={() => setCompleting(false)} card={card} onSave={completeIt} busy={busy} title={`Complete: ${card.number} · ${card.label}`} initial={{ runningMinutes: String(Math.round(seconds / 60)) }} />}
+      {asking === "start" && <StartDialog card={card} resume={paused} operatorId={timer.operatorId ?? ""} onClose={() => setAsking(null)} onStart={startIt} busy={busy} />}
       <ReasonDialog isOpen={reversing} title="Reverse the latest entry?" prompt="Its good and waste come off the step, and any floor stock it used goes back. Refused once the next step took what it gave."
         placeholder="Why (e.g. wrong count typed)" confirmLabel="Reverse" colorScheme="red" closeLabel="Not now" onConfirm={reverse} onClose={() => setReversing(false)} />
     </Box>

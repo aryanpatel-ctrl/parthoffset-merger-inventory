@@ -8,13 +8,14 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, items, jobCardSubmissions, jobProductStops, operationCards, ordersReceived, productionReceiptLines, productionReceipts, products, stockBalances, storageLocations, users,
+  companies, documents, items, jobCardSubmissions, jobProductStops, operationCards, ordersReceived, productionReceiptLines, productionReceiptOperations, productionReceipts, products, stockBalances, storageLocations, users,
 } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { JobCardService } from '../production/job-card.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { givenBy } from './domain/step-flow';
 import { OperationCardService } from './operation-card.service';
+import { JobHoldsService } from './job-holds.service';
 import { ScrapService } from './scrap.service';
 
 /** The Production Receipt's document type (ERPNext: a Manufacture stock entry) */
@@ -51,6 +52,7 @@ export class ProductionReceiptService {
     private readonly ledger: StockLedgerService,
     private readonly opcs: OperationCardService,
     private readonly scrap: ScrapService,
+    private readonly holds: JobHoldsService,
   ) {}
 
   /** The live receipts of the job, newest first: its receipts of what it made (none: a rework receipt's too, F11) */
@@ -88,7 +90,11 @@ export class ProductionReceiptService {
     const asked = rows.filter((r) => !r.stopped);
     // Its waste since the receipt before, by weight: what this receipt posts into the scrap yard (weighed, it may differ)
     const est = await this.scrap.estimate(ctx, cardId);
-    return { today: localToday(company.timeZone), rows, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)), scrapKg: est.newKg, scrapWeighable: est.weighable };
+    return {
+      today: localToday(company.timeZone), rows, toMake: asked.reduce((t, r) => t + r.productionQty, 0), received: q3(lines.filter((l) => !stopped.has(l.sobId)).reduce((t, l) => t + Number(l.quantity), 0)),
+      // What its last receipt found short (ERPNext: the Work Order's process loss)
+      processLoss: q3(live.reduce((t, x) => t + Number(x.r.processLoss), 0)), scrapKg: est.newKg, scrapWeighable: est.weighable,
+    };
   }
 
   /**
@@ -108,6 +114,68 @@ export class ProductionReceiptService {
       left join machines m on m.id = coalesce(e.machine_id, o.machine_id)
       where o.card_id = ${cardId} and e.reversed_at is null and ${kinds}`)).rows;
     return Number(r.cost);
+  }
+
+  /**
+   * The steps' machine and labour time a receipt carries (backend/docs/erpnext-gap-review.md W6; ERPNext: the Manufacture
+   * entry's operating cost, operation by operation). Of each step: what is left of its actual cost over what is left of
+   * its output, in pieces, for the pieces received (a step of one product for that product's pieces); its planned cost a
+   * piece while it has given nothing yet; on the last receipt all that is left of it. Corrective cards (when the plant
+   * puts rework in the goods' value) in the share received, all on the last
+   */
+  private async operationsCharge(ctx: Ctx, cardId: string, lines: { sobId: string; quantity: number }[], final: boolean, share: number) {
+    const job = await this.cards.get(ctx, cardId);
+    const [submission] = await ctx.tx.select({ id: jobCardSubmissions.id, plannedCost: jobCardSubmissions.plannedCost }).from(jobCardSubmissions)
+      .where(and(eq(jobCardSubmissions.cardId, cardId), isNull(jobCardSubmissions.withdrawnAt))).limit(1);
+    if (!submission) return { total: 0, rows: [] as { opcId: string; pieces: number; cost: number }[] };
+    const withRework = (await this.settings.get<boolean>(ctx, REWORK_COST_IN_FG, { companyId: job.companyId, plantId: job.plantId })).value !== false;
+    const cost = new Map((await ctx.tx.execute<{ id: string; kind: string; cost: string }>(sql`
+      select o.id, o.kind, coalesce(sum((coalesce(e.make_ready_minutes, 0) + coalesce(e.running_minutes, 0)) / 60.0
+        * (coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))), 0) as cost
+      from operation_cards o join operation_card_rows e on e.card_id = o.id and e.reversed_at is null left join machines m on m.id = coalesce(e.machine_id, o.machine_id)
+      where o.submission_id = ${submission.id} and o.kind in ('step', 'corrective') group by o.id, o.kind`)).rows.map((r) => [r.id, { kind: r.kind, cost: Number(r.cost) }]));
+    const live = (await this.receiptsOf(ctx, cardId)).map((x) => x.r);
+    const charged = new Map((live.length ? await ctx.tx.select({ opcId: productionReceiptOperations.opcId, pieces: sql<string>`sum(${productionReceiptOperations.pieces})`, cost: sql<string>`sum(${productionReceiptOperations.cost})` })
+      .from(productionReceiptOperations).where(inArray(productionReceiptOperations.receiptId, live.map((r) => r.id))).groupBy(productionReceiptOperations.opcId) : [])
+      .map((r) => [r.opcId, { pieces: Number(r.pieces), cost: Number(r.cost) }]));
+    // A receipt made before charges were kept step by step: what it charged spread over the steps by their cost
+    const kept = new Set(live.length ? (await ctx.tx.select({ id: productionReceiptOperations.receiptId }).from(productionReceiptOperations).where(inArray(productionReceiptOperations.receiptId, live.map((r) => r.id)))).map((r) => r.id) : []);
+    const legacy = live.filter((r) => !kept.has(r.id) && Number(r.operatingCost) > 0).reduce((t, r) => t + Number(r.operatingCost), 0);
+    const allCost = [...cost.values()].reduce((t, c) => t + c.cost, 0);
+    const steps = await this.opcs.stepsOf(ctx, submission.id);
+    const planned = (submission.plannedCost as { operations?: { seq: number; value: number }[] } | null)?.operations ?? [];
+    const target = (sobId: string | null) => job.rows.filter((r) => !sobId || r.sobId === sobId).reduce((t, r) => t + r.productionQty, 0);
+    const piecesOf = (sobId: string | null) => lines.filter((l) => !sobId || l.sobId === sobId).reduce((t, l) => t + l.quantity, 0);
+    const rows: { opcId: string; pieces: number; cost: number }[] = [];
+    for (const st of steps) {
+      const c = cost.get(st.id)?.cost ?? 0;
+      const before = charged.get(st.id) ?? { pieces: 0, cost: 0 };
+      const ch = { pieces: before.pieces, cost: before.cost + (allCost > 0 ? (legacy * c) / allCost : 0) };
+      const goal = target(st.sobId);
+      const pieces = piecesOf(st.sobId);
+      const goodIn = st.plannedIn - st.allowance;
+      const done = goodIn > 0 && goal > 0 ? (st.good / goodIn) * goal : 0;
+      let amount = 0;
+      let qty = pieces;
+      if (final) amount = Math.max(0, c - ch.cost);
+      else if (done > 0) {
+        const remCost = c - ch.cost;
+        const remQty = done - ch.pieces;
+        if (remCost <= 0 || remQty <= 0 || pieces <= 0) continue;
+        qty = Math.min(remQty, pieces);
+        amount = (remCost / remQty) * qty;
+      } else amount = goal > 0 ? ((planned.find((o) => o.seq === st.seq)?.value ?? 0) / goal) * pieces : 0;
+      if (amount > 0 || qty > 0) rows.push({ opcId: st.id, pieces: q3(qty), cost: q4(amount) });
+    }
+    if (withRework) {
+      for (const [opcId, c] of cost) {
+        if (c.kind !== 'corrective') continue;
+        const left = Math.max(0, c.cost - (charged.get(opcId)?.cost ?? 0));
+        const amount = final ? left : left * share;
+        if (amount > 0) rows.push({ opcId, pieces: 0, cost: q4(amount) });
+      }
+    }
+    return { total: q4(rows.reduce((t, r) => t + r.cost, 0)), rows };
   }
 
   /** The floor stock its steps used so far (their live entries), at the value it left the floor with */
@@ -137,7 +205,7 @@ export class ProductionReceiptService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(receiptDate) || receiptDate > form.today) throw new DomainError(`The receipt date is a date like ${form.today}, not in the future`, 422);
     const asked = (input.lines ?? []).filter((l) => Number(l?.quantity) > 0);
     if (!asked.length && !input.final) throw new DomainError('Enter how many pieces of a product it gives', 422);
-    const lines = [];
+    const lines: ((typeof form.rows)[number] & { quantity: number })[] = [];
     for (const a of asked) {
       const row = form.rows.find((r) => r.sobId === a.sobId && (!a.orderId || r.orderId === a.orderId));
       if (!row) throw new DomainError('That product is not one this job makes', 422);
@@ -172,9 +240,11 @@ export class ProductionReceiptService {
       materialValue = q4(-doc.movements.reduce((t, m) => t + m.value, 0));
       consumptionDocId = doc.id;
     }
-    // The steps' machine and labour time not charged yet, in the same share
-    const charged = (await this.receiptsOf(ctx, cardId)).reduce((t, x) => t + Number(x.r.operatingCost), 0);
-    const operatingCost = q4(Math.max(0, (await this.operatingCostOf(ctx, cardId)) - charged) * share);
+    // The steps' machine and labour time it carries, step by step (W6)
+    const charge = await this.operationsCharge(ctx, cardId, lines.map((l) => ({ sobId: l.sobId, quantity: l.quantity })), !!input.final, share);
+    const operatingCost = charge.total;
+    // The last receipt: what is short of each product the job makes is its process loss (ERPNext: Consider Process Loss)
+    const processLoss = input.final ? form.rows.filter((r) => !r.stopped).reduce((t, r) => t + Math.max(0, r.productionQty - r.received - lines.filter((l) => l.sobId === r.sobId && l.orderId === r.orderId).reduce((x, l) => x + l.quantity, 0)), 0) : 0;
     // The floor stock used at its steps (ink, glue: D4) not charged yet, in the same share (owner 2026-11-15: the
     // finished goods carry the job's whole cost)
     const floorCharged = (await this.receiptsOf(ctx, cardId)).reduce((t, x) => t + Number(x.r.floorValue), 0);
@@ -190,7 +260,7 @@ export class ProductionReceiptService {
     const pool = made.reduce((t, x) => t + Number(x.r.scrapValue) - Number(x.r.scrapCredit), 0) + scrap.value;
     const scrapCredit = q4(Math.max(0, pool) * share);
     const value = Math.max(0, materialValue + operatingCost - scrapCredit);
-    const scrapCols = { scrapKg: String(scrap.kg), scrapCountedKg: String(est.newKg), scrapValue: String(scrap.value), scrapDocId: scrap.docId, scrapCredit: String(scrapCredit) };
+    const scrapCols = { scrapKg: String(scrap.kg), scrapCountedKg: String(est.newKg), scrapValue: String(scrap.value), scrapDocId: scrap.docId, scrapCredit: String(scrapCredit), processLoss: String(processLoss) };
 
     let receiptDocId: string | null = null;
     const values = lines.map((l) => (pieces > 0 ? q4((value * l.quantity) / pieces) : 0));
@@ -227,8 +297,13 @@ export class ProductionReceiptService {
         materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId, ...scrapCols,
       });
     }
+    for (const o of charge.rows) await ctx.tx.insert(productionReceiptOperations).values({ tenantId: ctx.tenantId, receiptId: prdId, opcId: o.opcId, pieces: String(o.pieces), cost: String(o.cost) });
     const after = await this.finishForm(ctx, cardId);
-    if (input.final || after.rows.every((r) => r.stopped || r.received >= r.productionQty)) await this.docs.transition(ctx, { id: cardId, action: 'finish' });
+    if (input.final || after.rows.every((r) => r.stopped || r.received >= r.productionQty)) {
+      await this.docs.transition(ctx, { id: cardId, action: 'finish' });
+      // Completed: what its MRs still hold is freed (ERPNext: the reservation released at Completed)
+      await this.holds.release(ctx, cardId, 'completed', `${job.number} completed (${reg.label})`);
+    }
     return this.get(ctx, prdId);
   }
 
@@ -277,6 +352,7 @@ export class ProductionReceiptService {
     const doc = await this.docs.get(ctx, id);
     if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is already cancelled`, 409);
     if (job.status === 'closed') throw new DomainError(`${job.number} is closed: its figures are frozen. Re-open it first`, 409);
+    if (job.status === 'stopped') throw new DomainError(`${job.number} is stopped: open it again first`, 409);
     const [latest] = await this.receiptsOf(ctx, r.cardId, 'all');
     if (latest?.r.id !== id) throw new DomainError(`${doc.label} is not ${job.number}'s latest receipt: cancel ${latest?.number} first`, 409);
     const [inspected] = (await ctx.tx.execute<{ number: string }>(sql`select d.number from fg_quality_checks c join documents d on d.id = c.id where c.receipt_id = ${id} and d.status <> 'cancelled' limit 1`)).rows;
@@ -286,7 +362,10 @@ export class ProductionReceiptService {
     if (r.leftoverDocId) await this.ledger.reverse(ctx, r.leftoverDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     if (r.consumptionDocId) await this.ledger.reverse(ctx, r.consumptionDocId, `${doc.label} cancelled: ${why}`, { fromDocument: true });
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
-    if (job.status === 'completed') await this.docs.transition(ctx, { id: r.cardId, action: 'resume', reason: `${doc.label} cancelled: ${why}` });
+    if (job.status === 'completed') {
+      await this.docs.transition(ctx, { id: r.cardId, action: 'resume', reason: `${doc.label} cancelled: ${why}` });
+      await this.holds.restore(ctx, r.cardId, 'completed', `${job.number} in process again: ${doc.label} cancelled`);
+    }
     return this.get(ctx, id);
   }
 

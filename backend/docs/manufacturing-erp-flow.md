@@ -184,6 +184,8 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** T-1's paper is in WIP under T-1, Stock Balance shows it in WIP, and a return brings it back.
 
 ### F4. Operation Cards (ERPNext: Job Card)
+**Added 2026-11-15** (docs/erpnext-gap-review.md J1–J3): the On hold status, Start / Pause / Resume / Complete on the card's page, and one card per operator.
+
 **Status: built 2026-11-13, not committed.** Migration `0128_operation_card_entries` adds `operation_card_rows` (entries), `operation_card_row_waste` and `operation_card_row_materials`. `operation-card.service.ts`, `domain/step-flow.ts`, compat `/operation-cards`, screens Manufacturing → Operation Cards (list and page) with the entry dialog, all in the ERPNext layout.
 - **What a step converts:** read from its frozen plan (planned out ÷ (planned in − allowance)).
 - **What a step may take:** what its source step gave, scaled by planned in ÷ the source's planned out. The first step takes the paper issued to the job.
@@ -262,6 +264,8 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Done when:** T-1's order dispatches only accepted pieces, and FG stock goes down.
 
 ### F8. Return leftovers and Close (ERPNext: Return Components, Close)
+**Changed 2026-11-15** by the second ERPNext review (docs/erpnext-gap-review.md W2–W5): Close is only to end a job short (not after Completed), it is allowed with material in WIP, leftovers return after it, and a closed job is re-opened only with the setting `manufacturing.reopen_closed`. A job's MR holds are freed on Stop and at completion.
+
 **Status: built 2026-11-15, not committed.** Migration `0132_job_close` adds `job_card_closures`: the close, its reason, the status it closed from, its frozen figures, the MRs it freed and the Operation Cards it cancelled, then the re-open. Job Card actions: `close` (from not started, in process, stopped or completed), `unclose_completed` and `unclose`; Operation Card action `restore`. Compat endpoints: `/production-jobs/:id/return-leftovers`, `close-check`, `close`, `reopen-closed`. On the job page: Create ▾ Return of leftovers, Status ▾ Close… (the primary button once completed), Re-open once closed, a Close dialog and "Frozen at close".
 - **Return leftovers:** each lot still in the job's WIP goes back on the issue slip it came on (newest slip first), to the place it left or to quarantine as blocked stock, with a reason. The slip records it as a return, and its MR line asks for it again (`MaterialIssueService.returnFromWip`).
 - **Close is refused while:**
@@ -348,6 +352,8 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **FG rework:** blocked FG → WIP → rework card → received again into quality.
 
 ### F12. Machine planning (ERPNext: capacity planning, calendar and Gantt)
+**Added 2026-11-15** (docs/erpnext-gap-review.md J4): machine working hours, minutes between operations, overtime, production on holidays and capacity planning days; a gang job's products are booked side by side.
+
 **Status: built 2026-11-15, not committed.** Migration `0136_machine_planning`: `operation_cards.planned_start` / `planned_end` / `booked_by` / `booked_at`, and the table `plant_holidays`. `domain/machine-calendar.ts` (rules), `machine-planning.service.ts`, compat `/machine-planning` (the board, holidays), `/production-jobs/:id/plan`, `/operation-cards/:id/book` and `/unbook`. Screens: Manufacturing → Machine Planning (the Gantt of each machine), the job page's Status ▾ Plan on machines and its cards' booked times, an Operation Card's Status ▾ Book on its machine… / Take the booking off.
 - **Working time:** the plant's active shifts on its working days (setting `manufacturing.working_days`, Monday to Saturday by default), less its holidays. A plant with no shift works round the clock.
 - **A booking** takes the card's planned minutes (setup + run) of working time from its start, across shifts and days.

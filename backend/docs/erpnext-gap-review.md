@@ -60,3 +60,28 @@ WIP, the order's own FG stock, connections in the left panel).
 3. W1–W10: the job's process loss, Close, returns, holds, cost, dashboard.
 4. Item 4 with J5, Q1: check lists.
 5. Item 5 (Q2), item 6 (Q3), then Q4 and the reports (Q5).
+
+## Status
+**Built 2026-11-15** (migrations `0140_machine_hours`, `0141_job_flow`):
+- **Item 3 with J4:**
+  - `machine_working_hours`: a machine's own hours, set from its row on Machine Planning (none: the plant's shifts).
+  - Settings `manufacturing.mins_between_operations` (10), `allow_overtime` (off: booking ignores the hours when on), `production_on_holidays` (off) and `capacity_planning_days` (30).
+  - Each step is booked after the step it takes from plus the gap, so a gang job's products run side by side.
+  - Downtime holds the machine: a hand booking over it is refused.
+  - The board shows each machine's hours and its own working time, and the planning rules in the left panel.
+- **J1–J3, J6:**
+  - Operation Card statuses: Open (red), Work in progress (orange), On hold (blue), Completed, Cancelled. `OperationCardService.settle` sets the status from the card's runs and entries: Start → work in progress, Pause or downtime → on hold, Resume → back.
+  - Start asks the operator when the plant has floor people, and refuses one already running another card.
+  - The card's page has Start / Pause / Resume / Complete with an HH:MM:SS timer, and shows its total time and actual start / end.
+  - The list has an On hold tab and a Booked column.
+- **W1–W10:**
+  - A final receipt short of the job books the shortfall as process loss (`production_receipts.process_loss`), shown on the job and in the Finish dialog.
+  - Close is only for not started, in process or stopped jobs, and is allowed while material is still in WIP. Return leftovers works on completed and closed jobs (a closed job's frozen figures take the return).
+  - A closed job is re-opened only with the setting `manufacturing.reopen_closed` (off).
+  - `JobHoldsService` frees the job's MR holds on Stop, at completion and on returns after it, and holds them again on Re-open or a receipt cancel (`job_hold_releases`).
+  - A receipt charges each step's time as ERPNext does (`production_receipt_operations`).
+  - Submit is refused when an order is closed or cancelled. A stopped job takes no receipt cancel and no return.
+  - The job shows a received / process-loss bar, the Operation Cards bar (in progress, on hold), and actual start, end and lead time.
+  - List colours: Not started red, In process orange.
+
+**Next:** item 4 (check lists, J5, Q1), item 5 (Q2), item 6 (Q3), then Q4 and the reports (Q5).

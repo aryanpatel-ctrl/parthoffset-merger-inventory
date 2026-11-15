@@ -4,6 +4,7 @@ import { DomainError } from '../../core/domain-error';
 import { addDays, fromLocalDateTime, localToday } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import { OPERATION_KINDS, OperationKind } from '../masters/domain/operations';
+import { LIVE_CARD } from './operation-card.service';
 
 const q2 = (n: number) => Math.round(n * 100) / 100;
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -82,7 +83,7 @@ export class ManufacturingReportsService {
   /** Operation Card summary (ERPNext: Job Card Summary): each live step of the jobs submitted in the days, planned against done */
   async operations(ctx: Ctx, q: ReportQuery) {
     const r = await this.range(ctx, q);
-    const status = q.status && ['open', 'work_in_progress', 'completed'].includes(q.status) ? [q.status] : ['open', 'work_in_progress', 'completed'];
+    const status = q.status && [...LIVE_CARD, 'completed'].includes(q.status) ? [q.status] : [...LIVE_CARD, 'completed'];
     const rows = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
       select o.id, d.number, d.status, o.seq, o.operation, o.side, o.unit_in, o.unit_out, o.planned_in, o.allowance, o.planned_out,
         coalesce(o.setup_minutes, 0) + coalesce(o.run_minutes, 0) as planned_minutes, jd.number as job_number, m.name as machine_name,

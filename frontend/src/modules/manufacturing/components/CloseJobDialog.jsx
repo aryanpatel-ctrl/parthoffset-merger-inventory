@@ -67,9 +67,10 @@ export default function CloseJobDialog({ isOpen, onClose, job, onSave, busy }) {
                 </Box>
               ) : (
                 <Box px={4} py={2.5} borderRadius="md" bg="notice.blue.bg" color="notice.blue.fg" fontSize="sm" data-testid="close-does">
-                  Nothing more goes to it, comes from it or changes on it until it is re-opened.
+                  Close ends the job short: nothing more is made on it, and a closed job is final.
                   {check.cancels.length > 0 && ` Its untouched Operation Cards are cancelled (${check.cancels.join(", ")}).`}
                   {check.frees.length > 0 && ` What its MRs still hold is freed (${check.frees.join(", ")}).`}
+                  {(check.leftovers ?? []).length > 0 && ` Its work in process still holds ${check.leftovers.join(", ")}: after the close, Return leftovers sends it back to the store.`}
                 </Box>
               )}
               <Box>

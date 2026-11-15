@@ -160,8 +160,8 @@ export class ReworkService {
     const submission = await this.openSubmission(ctx, cardId);
     const own = await ctx.tx.select({ id: operationCards.id, number: documents.number, status: documents.status }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .where(and(eq(operationCards.submissionId, submission.id), eq(operationCards.sobId, sobId)));
-    const running = own.filter((o) => o.status === 'work_in_progress');
-    if (running.length) throw new DomainError(`${running.map((o) => o.number).join(', ')} of that product ${running.length === 1 ? 'has' : 'have'} entries: finish ${running.length === 1 ? 'it' : 'them'} with a final entry, or reverse ${running.length === 1 ? 'its' : 'their'} entries`, 409);
+    const running = own.filter((o) => o.status === 'work_in_progress' || o.status === 'on_hold');
+    if (running.length) throw new DomainError(`${running.map((o) => o.number).join(', ')} of that product ${running.length === 1 ? 'is' : 'are'} in progress: finish ${running.length === 1 ? 'it' : 'them'} with a final entry, or reverse ${running.length === 1 ? 'its' : 'their'} entries`, 409);
     const cancelled: string[] = [];
     for (const o of own.filter((x) => x.status === 'open')) {
       await this.docs.transition(ctx, { id: o.id, action: 'cancel', reason: `Product stopped: ${reason}` });

@@ -35,7 +35,7 @@ import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { jobComplete } from './fixtures/jobs';
-import { ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/modules/manufacturing/production-job.service';
+import { REOPEN_CLOSED, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from '../src/modules/manufacturing/production-job.service';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from '../src/modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, ProductionReceiptService } from '../src/modules/manufacturing/production-receipt.service';
 import { FgQualityService } from '../src/modules/manufacturing/fg-quality.service';
@@ -44,7 +44,7 @@ import { DowntimeService } from '../src/modules/manufacturing/downtime.service';
 import { JobCostService } from '../src/modules/manufacturing/job-cost.service';
 import { ManufacturingReportsService } from '../src/modules/manufacturing/manufacturing-reports.service';
 import { ReworkService } from '../src/modules/manufacturing/rework.service';
-import { MachinePlanningService, PLAN_ON_SUBMIT } from '../src/modules/manufacturing/machine-planning.service';
+import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, MachinePlanningService, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS } from '../src/modules/manufacturing/machine-planning.service';
 import { MachineScreenService } from '../src/modules/manufacturing/machine-screen.service';
 import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
 import { ScrapService } from '../src/modules/manufacturing/scrap.service';
@@ -2311,8 +2311,11 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     const share = 300 / form.toMake;
     expect(wipBefore - (await wipQty(card.id))).toBeCloseTo(wipBefore * share, 2);
     expect(prd.cost.material).toBeGreaterThan(0);
-    // The press at 600 an hour for its 60 minutes (the cutter has no rate here)
-    expect(prd.cost.operating).toBeCloseTo(600 * 1 * share, 2);
+    // The press at 600 an hour for its 60 minutes (the cutter has no rate here), carried as ERPNext does: its time for
+    // the pieces received out of the pieces its 200 good sheets are worth
+    const { rows: [press] } = await owner.query(`select planned_in, allowance from operation_cards where card_id = $1 and operation = 'printing'`, [card.id]);
+    const pressPieces = (200 / (Number(press.planned_in) - Number(press.allowance))) * form.toMake;
+    expect(prd.cost.operating).toBeCloseTo(600 * Math.min(1, 300 / pressPieces), 2);
     expect(prd.cost.total).toBeCloseTo(prd.cost.material + prd.cost.operating, 4);
     expect((await inT((ctx) => jobs().job(ctx, card.id))).status).toBe('in_process');
     expect((await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0]).toMatchObject({ received: 300, max: 0 });
@@ -2483,54 +2486,98 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await refusal(inT((ctx) => jobs().returnLeftovers(ctx, card.id, { reason: 'once more please' })))).toBe('Nothing is left in its work in process');
   });
 
-  test('F8: Close is refused while a step is running, its work in process holds material, pieces wait for QC or are not received; closed, its figures are frozen and its MR holds freed; re-opened, they come back', async () => {
+  test('F8: Close is refused while a step is in progress, pieces are not received or wait for QC; a completed job is done (no Close); its MR holds freed at completion and held again when its receipt is cancelled', async () => {
     const { card, mr, ops } = await ranJob(300);
     const check = await inT((ctx) => jobs().closeCheck(ctx, card.id));
-    expect(check.blocks.join(' | ')).toMatch(/have entries and are not completed.*Its work in process still holds.*Its last step gave pieces not received yet/);
+    expect(check.blocks.join(' | ')).toMatch(/are in progress, not completed.*Its last step gave pieces not received yet/);
+    expect(check.blocks.join(' | ')).not.toMatch(/Its work in process still holds/);
     expect(await refusal(inT((ctx) => jobs().close(ctx, card.id, { reason: 'client took what was made' })))).toMatch(new RegExp(`^${card.number} can't be closed\\. `));
     await finals(ops);
     const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    expect(await docStatus(mr.id)).toBe('approved');
     const prd = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
-    expect((await inT((ctx) => jobs().closeCheck(ctx, card.id))).blocks).toEqual([`${prd.number} waits for its QC: inspect it first (FG Quality Checks)`]);
-    await inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, accepted: 300, rejected: 0 }] }));
-    const ready = await inT((ctx) => jobs().closeCheck(ctx, card.id));
-    expect([ready.blocks, ready.frees]).toEqual([[], [mr.number]]);
-    expect(await refusal(inT((ctx) => jobs().close(ctx, card.id, { reason: 'no' })))).toMatch(/Say why .* is closed/);
-    const closed = await inT((ctx) => jobs().close(ctx, card.id, { reason: 'all 300 made and accepted' }));
-    expect([closed.status, closed.closure?.fromStatus, closed.closure?.figures]).toEqual(['closed', 'completed', expect.objectContaining({ toMake: expect.any(Number), received: 300, accepted: 300, rejected: 0 })]);
-    expect(closed.closure?.figures.total).toBeGreaterThan(0);
+    // Completed: done; what its MR held is freed (ERPNext: the reservation released at Completed)
+    const done = await inT((ctx) => jobs().job(ctx, card.id));
+    expect([done.status, done.processLoss, !!done.actualStart, !!done.actualEnd]).toEqual(['completed', row.productionQty - 300, true, true]);
     expect(await docStatus(mr.id)).toBe('closed');
-    // Frozen: nothing of it changes until it is re-opened
-    expect(await refusal(inT((ctx) => receipts().cancel(ctx, prd.id, 'counted twice')))).toMatch(/is closed: its figures are frozen\. Re-open it first/);
-    const back = await inT((ctx) => jobs().reopenClosed(ctx, card.id, { reason: 'client wants a recount' }));
-    expect([back.status, await docStatus(mr.id), back.closure]).toEqual(['completed', 'approved', null]);
+    expect((await inT((ctx) => jobs().closeCheck(ctx, card.id))).blocks).toEqual([`${card.number} is completed: it is done and needs no Close (Close ends a job short)`, `${prd.number} waits for its QC: inspect it first (FG Quality Checks)`]);
+    expect(await refusal(inT((ctx) => jobs().close(ctx, card.id, { reason: 'all 300 made and accepted' })))).toMatch(/is completed: it is done and needs no Close/);
+    // Its receipt cancelled: in process again, the MR holds again
+    await inT((ctx) => receipts().cancel(ctx, prd.id, 'counted twice on the floor'));
+    expect([(await inT((ctx) => jobs().job(ctx, card.id))).status, await docStatus(mr.id)]).toEqual(['in_process', 'approved']);
   });
 
-  test('F8: a job closed short: its leftovers returned first; its untouched Operation Cards are cancelled with the close; re-opened, it comes back stopped with them open again', async () => {
+  test('W1: the last receipt short of the job books what is short as its process loss', async () => {
+    const { card, ops } = await ranJob(300);
+    await finals(ops);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 250 }], final: true }));
+    const done = await inT((ctx) => jobs().job(ctx, card.id));
+    expect([done.status, done.received, done.processLoss]).toEqual(['completed', 250, row.productionQty - 250]);
+  });
+
+  test('W6: a receipt carries each step\'s time in the share of its output received; the last carries what is left; together they carry all of it', async () => {
+    await owner.query('update machines set cost_per_hour = 600 where id = $1', [t.machine]);
+    const { card, ops } = await ranJob(300);
+    const row = (await inT((ctx) => receipts().finishForm(ctx, card.id))).rows[0];
+    const first = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 100 }] }));
+    const { rows: [{ total }] } = await owner.query(`select coalesce(sum((coalesce(e.make_ready_minutes, 0) + coalesce(e.running_minutes, 0)) / 60.0 * (coalesce(m.cost_per_hour, 0) + coalesce(m.labour_rate_per_hour, 0) * greatest(coalesce(m.crew_size, 1), 1))), 0) as total
+      from operation_card_rows e join operation_cards o on o.id = e.card_id left join machines m on m.id = coalesce(e.machine_id, o.machine_id) where o.card_id = $1 and e.reversed_at is null`, [card.id]);
+    const { rows: charged } = await owner.query(`select opc_id, pieces, cost from production_receipt_operations where receipt_id = $1`, [first.id]);
+    expect(charged.length).toBeGreaterThan(0);
+    expect(charged.every((c: { pieces: string }) => Number(c.pieces) <= 100)).toBe(true);
+    const { rows: [{ operating_cost: firstCost }] } = await owner.query('select operating_cost from production_receipts where id = $1', [first.id]);
+    expect(Number(firstCost)).toBeCloseTo(charged.reduce((t: number, c: { cost: string }) => t + Number(c.cost), 0), 2);
+    // A third of the pieces carries no more than the steps' whole time
+    expect(Number(firstCost)).toBeLessThan(Number(total));
+    await finals(ops);
+    const last = await inT((ctx) => receipts().finish(ctx, card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 200 }], final: true }));
+    const { rows: [{ sum }] } = await owner.query(`select coalesce(sum(o.cost), 0) as sum from production_receipt_operations o where o.receipt_id in ($1, $2)`, [first.id, last.id]);
+    expect(Number(sum)).toBeCloseTo(Number(total), 2);
+  });
+
+  test('W5: a stopped job frees what its MR holds; opened again, it holds again', async () => {
+    const j = await runningJob(10);
+    expect(await docStatus(j.mr.id)).toBe('approved');
+    const stopped = await inT((ctx) => jobs().stop(ctx, j.card.id, { reason: 'client payment pending' }));
+    expect([stopped.status, await docStatus(j.mr.id)]).toEqual(['stopped', 'closed']);
+    // A stopped job takes nothing: no leftovers back, no receipt cancelled
+    expect(await refusal(inT((ctx) => jobs().returnLeftovers(ctx, j.card.id, { reason: 'not needed now' })))).toMatch(/is stopped: its leftovers go back while it is in process, completed or closed/);
+    const back = await inT((ctx) => jobs().reopen(ctx, j.card.id));
+    expect([back.status, await docStatus(j.mr.id)]).toEqual(['in_process', 'approved']);
+  });
+
+  test('F8: a job closed short with material still in its work in process: its leftovers go back after the close (ERPNext: Return Components); a closed job is re-opened only where the plant allows it', async () => {
     const j = await runningJob(100);
-    expect((await inT((ctx) => jobs().closeCheck(ctx, j.card.id))).blocks).toEqual([expect.stringMatching(/^Its work in process still holds 100 Sheets Art Card.*: return it first \(Return leftovers\)$/)]);
-    await inT((ctx) => jobs().returnLeftovers(ctx, j.card.id, { reason: 'order cut by the client' }));
+    const check = await inT((ctx) => jobs().closeCheck(ctx, j.card.id));
+    expect([check.blocks, check.leftovers]).toEqual([[], [expect.stringMatching(/^100 Sheets Art Card/)]]);
     const closed = await inT((ctx) => jobs().close(ctx, j.card.id, { reason: 'order cut by the client' }));
     expect([closed.status, closed.operations.map((o) => o.status)]).toEqual(['closed', ['cancelled', 'cancelled', 'cancelled']]);
-    expect(closed.closure?.figures).toMatchObject({ received: 0, materialIssued: expect.any(Number), materialReturned: expect.any(Number) });
-    expect(closed.closure?.figures.materialReturned).toBeCloseTo(closed.closure?.figures.materialIssued as number, 2);
-    const back = await inT((ctx) => jobs().reopenClosed(ctx, j.card.id, { reason: 'the client wants it after all' }));
-    expect([back.status, back.operations.map((o) => o.status)]).toEqual(['stopped', ['open', 'open', 'open']]);
+    expect(await docStatus(j.mr.id)).toBe('closed');
+    const back = await inT((ctx) => jobs().returnLeftovers(ctx, j.card.id, { reason: 'order cut by the client' }));
+    expect(back.closure?.figures.materialReturned).toBeCloseTo(back.closure?.figures.materialIssued as number, 2);
+    expect(await docStatus(j.mr.id)).toBe('closed');
+    expect(await refusal(inT((ctx) => jobs().reopenClosed(ctx, j.card.id, { reason: 'the client wants it after all' })))).toMatch(/a closed job is not re-opened\. The setting Re-open closed jobs/);
+    await inT((ctx) => app.get(SettingsService).set(ctx, REOPEN_CLOSED, true));
+    const again = await inT((ctx) => jobs().reopenClosed(ctx, j.card.id, { reason: 'the client wants it after all' }));
+    expect([again.status, again.operations.map((o) => o.status)]).toEqual(['stopped', ['open', 'open', 'open']]);
     // Everything went back: nothing is out with it, so it is not started again
     expect((await inT((ctx) => jobs().reopen(ctx, j.card.id))).status).toBe('not_started');
   });
 
-  test('F8: over the screens\' API: return leftovers, the close check, close and re-open; the rights', async () => {
+  test('F8: over the screens\' API: the close check, close, return leftovers after it, and re-open where allowed; the rights', async () => {
     const j = await runningJob(100);
     const P = '/compat/admin/production-jobs';
     const id = legacyId(j.card.id);
-    expect((await http().post(`${P}/${id}/return-leftovers`).set(as('store')).send({ reason: 'not needed now' })).status).toBe(403);
-    const back = await http().post(`${P}/${id}/return-leftovers`).set(as('planner')).send({ reason: 'not needed now' });
-    expect([back.status, back.body.message]).toEqual([200, expect.stringMatching(/: 1 item back from its work in process \(MI-/)]);
     expect((await http().get(`${P}/${id}/close-check`).set(as('planner'))).body.data.blocks).toEqual([]);
     const closed = await http().post(`${P}/${id}/close`).set(as('planner')).send({ reason: 'order cut by the client' });
     expect([closed.status, closed.body.message, closed.body.data.status]).toEqual([200, `${j.card.number} closed`, 'closed']);
+    expect((await http().post(`${P}/${id}/return-leftovers`).set(as('store')).send({ reason: 'not needed now' })).status).toBe(403);
+    const back = await http().post(`${P}/${id}/return-leftovers`).set(as('planner')).send({ reason: 'not needed now' });
+    expect([back.status, back.body.message]).toEqual([200, expect.stringMatching(/: 1 item back from its work in process \(MI-/)]);
     expect((await http().get(`${P}?status=closed`).set(as('planner'))).body.data.data.map((r: { number: string }) => r.number)).toContain(j.card.number);
+    expect((await http().post(`${P}/${id}/reopen-closed`).set(as('planner')).send({ reason: 'client wants it again' })).status).toBe(409);
+    await inT((ctx) => app.get(SettingsService).set(ctx, REOPEN_CLOSED, true));
     const again = await http().post(`${P}/${id}/reopen-closed`).set(as('planner')).send({ reason: 'client wants it again' });
     expect([again.status, again.body.message]).toEqual([200, `${j.card.number} re-opened: stopped`]);
   });
@@ -2882,6 +2929,60 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await http().post(`/compat/admin/machine-planning/holidays/${holiday.body.data._id}/remove`).set(as('planner'))).status).toBe(200);
   });
 
+  test('Machine hours and the planning settings (ERPNext: the Workstation\'s working hours, Manufacturing Settings): a machine\'s own hours; minutes between operations; products side by side; overtime; production on holidays', async () => {
+    await shiftsAt();
+    const j = await runningJob(100);
+    await setStatus(j.card.id, 'not_started');
+    await owner.query(`update documents set status = 'open' where id in (select id from operation_cards where card_id = $1)`, [j.card.id]);
+    const { rows: [press] } = await owner.query(`select id, machine_id from operation_cards where card_id = $1 and operation = 'printing'`, [j.card.id]);
+    // Its hours: checked, overlap refused; none back to the plant's shifts
+    expect(await refusal(inT((ctx) => planning().setHours(ctx, press.machine_id, { hours: [{ startsAt: '9', endsAt: '13:00' }] })))).toBe('Row 1: give the from and to times (HH:mm)');
+    expect(await refusal(inT((ctx) => planning().setHours(ctx, press.machine_id, { hours: [{ startsAt: '08:00', endsAt: '12:00' }, { startsAt: '11:00', endsAt: '14:00' }] })))).toMatch(/^Rows 1 and 2 overlap/);
+    expect(await refusal(inT((ctx) => planning().setHours(ctx, press.machine_id, { hours: [{ startsAt: '22:00', endsAt: '06:00' }, { startsAt: '05:00', endsAt: '07:00' }] })))).toMatch(/^Rows 1 and 2 overlap/);
+    expect((await inT((ctx) => planning().setHours(ctx, press.machine_id, { hours: [{ startsAt: '09:00', endsAt: '13:00' }] }))).hours).toEqual([{ startsAt: '09:00', endsAt: '13:00' }]);
+    // Planned: the press only in its hours; each step 10 minutes (the default) after the one it takes from
+    const at = (local: string) => new Date(`${local}:00Z`).getTime();
+    const plan = await inT((ctx) => planning().planJob(ctx, j.card.id, { from: '2026-11-23T08:00' }));
+    const printing = plan.booked.find((b) => b.id === press.id) as { from: string; to: string };
+    expect(printing.from.slice(11) >= '09:00' && printing.from.slice(11) < '13:00' && printing.to.slice(11) <= '13:00').toBe(true);
+    for (let i = 1; i < plan.booked.length; i += 1) expect(at(plan.booked[i].from) - at(plan.booked[i - 1].to)).toBeGreaterThanOrEqual(10 * 60000);
+    const board = await inT((ctx) => planning().board(ctx, { plantIds: [t.ahd], from: '2026-11-23', days: 2 }));
+    const row = board.machines.find((m) => m.id === press.machine_id) as (typeof board.machines)[number];
+    expect([row.hours, row.windows?.[0]]).toEqual([[{ startsAt: '09:00', endsAt: '13:00' }], { from: '2026-11-23T09:00', to: '2026-11-23T13:00' }]);
+    expect(board.rules).toEqual({ gapMinutes: 10, overtime: false, onHolidays: false, days: 30 });
+    // A step taking from the sheets, not from printing (a ganged product): booked beside printing, not after it
+    await inT((ctx) => app.get(SettingsService).set(ctx, MINS_BETWEEN_OPERATIONS, 0));
+    await owner.query(`update operation_cards set sob_id = (select sob_id from operation_cards where card_id = $1 and sob_id is not null limit 1) where id = $2`, [j.card.id, press.id]);
+    await owner.query(`update operation_cards set sob_id = null where card_id = $1 and operation <> 'printing'`, [j.card.id]);
+    const cutter = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Polar 115', machineType: 'Cutting' } as never));
+    await owner.query(`update operation_cards set machine_id = $2, setup_minutes = 0, run_minutes = 30 where card_id = $1 and operation <> 'printing'`, [j.card.id, cutter.id]);
+    const side = await inT((ctx) => planning().planJob(ctx, j.card.id, { from: '2026-11-23T08:00' }));
+    const [sheeting, , packing] = j.ops;
+    const sheetingAt = side.booked.find((b) => b.id === sheeting.id) as { to: string };
+    const packingAt = side.booked.find((b) => b.id === packing.id) as { from: string };
+    const printingAt = side.booked.find((b) => b.id === press.id) as { to: string };
+    expect([!!sheetingAt, !!packingAt, !!printingAt]).toEqual([true, true, true]);
+    expect(packingAt.from >= sheetingAt.to).toBe(true);
+    expect(packingAt.from < printingAt.to).toBe(true);
+    // By hand: night refused, then allowed with overtime; a holiday and a Sunday refused, then allowed with production on holidays
+    expect(await refusal(inT((ctx) => planning().bookCard(ctx, press.id, { start: '2026-11-25T03:00' })))).toMatch(/is not .*'s working time \(its working hours, working days and holidays\)/);
+    await inT((ctx) => app.get(SettingsService).set(ctx, ALLOW_OVERTIME, true));
+    expect((await inT((ctx) => planning().bookCard(ctx, press.id, { start: '2026-11-25T03:00' }))).from).toBe('2026-11-25T03:00');
+    await inT((ctx) => app.get(SettingsService).set(ctx, ALLOW_OVERTIME, false));
+    await inT((ctx) => planning().addHoliday(ctx, t.ahd, { day: '2026-11-26', name: 'Gurpurab' }));
+    expect(await refusal(inT((ctx) => planning().bookCard(ctx, press.id, { start: '2026-11-26T10:00' })))).toMatch(/is not .*'s working time/);
+    expect(await refusal(inT((ctx) => planning().bookCard(ctx, press.id, { start: '2026-11-29T10:00' })))).toMatch(/is not .*'s working time/);
+    await inT((ctx) => app.get(SettingsService).set(ctx, PRODUCTION_ON_HOLIDAYS, true));
+    expect((await inT((ctx) => planning().bookCard(ctx, press.id, { start: '2026-11-26T10:00' }))).from).toBe('2026-11-26T10:00');
+    expect((await inT((ctx) => planning().bookCard(ctx, press.id, { start: '2026-11-29T10:00' }))).from).toBe('2026-11-29T10:00');
+    // Over the API, the planner sets the hours; the store may not
+    const id = legacyId(press.machine_id);
+    const set = await http().post(`/compat/admin/machine-planning/machines/${id}/hours`).set(as('planner')).send({ hours: [] });
+    expect([set.status, set.body.message]).toEqual([200, expect.stringMatching(/works the plant's shifts$/)]);
+    expect((await http().post(`/compat/admin/machine-planning/machines/${id}/hours`).set(as('store')).send({ hours: [] })).status).toBe(403);
+    expect((await http().get(`/compat/admin/machine-planning/machines/${id}/hours`).set(as('planner'))).body.data.hours).toEqual([]);
+  });
+
   // ── F13: the machine screen and the Plant Floor (ERPNext: Job Card Start / Pause / Complete, Workstation, Plant Floor) ──
   const screen = () => app.get(MachineScreenService);
   /** The card's runs moved back: started `ago` minutes ago (a run ended, `long` minutes long) */
@@ -2912,6 +3013,45 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     // Its entry reversed: its runs count again
     await inT((ctx) => opcs().reverseLast(ctx, printingOp.id, 'wrong count on the press'));
     expect((await inT((ctx) => screen().timerOf(ctx, printingOp.id))).minutes).toBe(45);
+  });
+
+  test('The Operation Card\'s status (ERPNext: Job Card Open, Work In Progress, On Hold): Start makes it work in progress, Pause on hold, Resume back; an operator runs one card at a time; downtime puts it on hold', async () => {
+    const status = async (id: string) => (await inT((ctx) => opcs().get(ctx, id))).status;
+    const j = await runningJob(100);
+    const [sheeting, printingOp] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    expect(await status(printingOp.id)).toBe('open');
+    await inT((ctx) => screen().start(ctx, printingOp.id));
+    expect(await status(printingOp.id)).toBe('work_in_progress');
+    const time = (await inT((ctx) => opcs().get(ctx, printingOp.id))).time;
+    expect([time.timer.running, !!time.startedAt, time.completedAt]).toEqual([true, true, null]);
+    await inT((ctx) => screen().pause(ctx, printingOp.id));
+    expect(await status(printingOp.id)).toBe('on_hold');
+    // On hold it is still live: on the list, and the job is not closed over it
+    expect((await inT((ctx) => opcs().list(ctx, { plantIds: [t.ahd], status: 'on_hold' }))).data.map((c: { id: string }) => c.id)).toContain(printingOp.id);
+    expect((await inT((ctx) => jobs().closeCheck(ctx, j.card.id))).blocks.join(' | ')).toMatch(new RegExp(`${printingOp.number}.* in progress, not completed`));
+    await inT((ctx) => screen().start(ctx, printingOp.id));
+    expect(await status(printingOp.id)).toBe('work_in_progress');
+    const entered = await inT((ctx) => screen().complete(ctx, printingOp.id, { good: 50 }));
+    expect(entered.status).toBe('work_in_progress');
+    // Its only entry reversed: its runs count again, on hold
+    await inT((ctx) => opcs().reverseLast(ctx, printingOp.id, 'wrong count on the press'));
+    expect(await status(printingOp.id)).toBe('on_hold');
+    // The plant has floor people: Start asks the operator; one operator, one card at a time
+    await owner.query(`insert into floor_people (tenant_id, plant_id, code, name) values ($1, $2, 'OPR901', 'Ramesh'), ($1, $2, 'OPR902', 'Suresh')`, [t.tenantId, t.ahd]);
+    const { rows: [ramesh] } = await owner.query(`select id from floor_people where code = 'OPR901'`);
+    const other = await runningJob(100);
+    await enter(other.ops[0].id, { good: 100 });
+    const cutter = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Polar 92', machineType: 'Cutting' } as never));
+    await owner.query(`update operation_cards set machine_id = $2 where id = $1`, [other.ops[2].id, cutter.id]);
+    await owner.query(`update operation_card_timers set operator_id = null where opc_id = $1`, [printingOp.id]);
+    expect(await refusal(inT((ctx) => screen().start(ctx, printingOp.id)))).toBe('Who runs it? Choose the operator');
+    await inT((ctx) => screen().start(ctx, printingOp.id, { operatorId: ramesh.id }));
+    expect(await refusal(inT((ctx) => screen().start(ctx, other.ops[2].id, { operatorId: ramesh.id })))).toMatch(new RegExp(`^Ramesh is running ${printingOp.number} on Heidelberg CD 102: pause or complete it first`));
+    // The press goes down: what runs on it is paused, on hold
+    const power = await downReason('POWER', 'Power cut');
+    await inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, from: new Date(Date.now() - 60000).toISOString() }));
+    expect(await status(printingOp.id)).toBe('on_hold');
   });
 
   test('F13: a machine down takes no Start and pauses what runs on it; a job not in process takes none; the machine screen and the Plant Floor say what each machine does', async () => {

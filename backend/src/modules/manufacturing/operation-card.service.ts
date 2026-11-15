@@ -25,6 +25,8 @@ const extraAvailable = (s: StepFacts) => (s.final ? 0 : Math.max(0, Math.floor((
 const q3 = (n: number) => Math.round(n * 1000) / 1000;
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const words = (s: string) => s.replace(/_/g, ' ');
+/** An Operation Card still to work on: not started, running, or paused (ERPNext: Open, Work In Progress, On Hold) */
+export const LIVE_CARD = ['open', 'work_in_progress', 'on_hold'];
 
 export interface EntryInput {
   entryDate?: string | null;
@@ -154,6 +156,9 @@ export class OperationCardService {
       kind: op.kind, corrects: corrects ? { id: op.correctsId, number: corrects.label } : null, reworkOf: op.reworkOf, note: op.note,
       // F12: booked on its machine from-to
       plannedStart: op.plannedStart, plannedEnd: op.plannedEnd,
+      // Its time (ERPNext: the Job Card's total time, actual start and end, the timer): its entries' minutes; its first run
+      // or entry; its completion; its runs on the machine not entered yet (a running one up to now)
+      time: await this.timeOf(ctx, id, op.status),
       reworkReceived: op.kind === 'rework' ? Number((await ctx.tx.execute<{ q: string }>(sql`
         select coalesce(sum(l.quantity), 0) as q from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id where r.rework_card_id = ${id} and d.status <> 'cancelled'`)).rows[0].q) : 0,
       rows: await Promise.all(rows.map(async ({ r, shiftName, machineName, operatorName, by }) => ({
@@ -192,7 +197,7 @@ export class OperationCardService {
   }
 
   /** The step's entry for one shift (D5): checked against what the step may take, its waste against its allowance */
-  async addEntry(ctx: Ctx, id: string, input: EntryInput) {
+  async addEntry(ctx: Ctx, id: string, input: EntryInput, opts: { settle?: boolean } = {}) {
     const op = await this.head(ctx, id);
     const job = await this.cards.locked(ctx, op.cardId);
     await ctx.tx.execute(sql`select id from operation_cards where id = ${id} for update`);
@@ -266,9 +271,53 @@ export class OperationCardService {
     for (const w of wasteLines) await ctx.tx.insert(operationCardRowWaste).values({ tenantId: ctx.tenantId, rowId: row.id, phase: w.phase, reasonId: w.reasonId, quantity: String(w.quantity) });
     await this.useFloorStock(ctx, op, job.number as string, row.id, Number(next), form.floorStock, input.materials ?? []);
 
-    if (op.status === 'open') await this.docs.transition(ctx, { id, action: 'start' });
-    if (final) await this.docs.transition(ctx, { id, action: 'complete' });
+    if (final) {
+      if (op.status === 'open') await this.docs.transition(ctx, { id, action: 'start' });
+      await this.docs.transition(ctx, { id, action: 'complete' });
+    } else if (opts.settle !== false) await this.settle(ctx, id);
     return this.get(ctx, id);
+  }
+
+  private async timeOf(ctx: Ctx, id: string, status: string) {
+    const [t] = (await ctx.tx.execute<{ minutes: string; first_row: Date | null; last_final: Date | null; first_run: Date | null; running_since: Date | null; pending: string; runs: number; operator_id: string | null; operator: string | null }>(sql`
+      select (select coalesce(sum(coalesce(make_ready_minutes, 0) + coalesce(running_minutes, 0)), 0) from operation_card_rows where card_id = ${id} and reversed_at is null) as minutes,
+        (select min(created_at) from operation_card_rows where card_id = ${id} and reversed_at is null) as first_row,
+        (select max(created_at) from operation_card_rows where card_id = ${id} and reversed_at is null and final) as last_final,
+        (select min(started_at) from operation_card_timers where opc_id = ${id}) as first_run,
+        (select started_at from operation_card_timers where opc_id = ${id} and ended_at is null limit 1) as running_since,
+        (select coalesce(sum(extract(epoch from (coalesce(ended_at, now()) - started_at)) / 60), 0) from operation_card_timers where opc_id = ${id} and row_id is null) as pending,
+        (select count(*)::int from operation_card_timers where opc_id = ${id} and row_id is null) as runs,
+        (select operator_id from operation_card_timers where opc_id = ${id} order by started_at desc limit 1) as operator_id,
+        (select p.name from operation_card_timers x join floor_people p on p.id = x.operator_id where x.opc_id = ${id} order by x.started_at desc limit 1) as operator`)).rows;
+    const at = (d: Date | string | null) => (d ? new Date(d) : null);
+    const starts = [at(t.first_row), at(t.first_run)].filter(Boolean) as Date[];
+    return {
+      minutes: Math.round(Number(t.minutes)), startedAt: starts.length ? new Date(Math.min(...starts.map((d) => d.getTime()))) : null,
+      completedAt: status === 'completed' ? at(t.last_final) : null,
+      timer: { running: !!t.running_since, runningSince: at(t.running_since), minutes: Math.round(Number(t.pending)), seconds: Math.round(Number(t.pending) * 60), runs: Number(t.runs), operatorId: t.operator_id, operator: t.operator, readAt: new Date() },
+    };
+  }
+
+  /**
+   * The card's status from what it has (ERPNext: Job Card set_status), but completed or cancelled: work in progress while
+   * a run of it is on its machine; on hold while its runs are paused and not entered yet; work in progress once it has
+   * an entry; open with none of these
+   */
+  async settle(ctx: Ctx, id: string) {
+    const [d] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, id)).limit(1);
+    if (!d || !LIVE_CARD.includes(d.status)) return d?.status ?? null;
+    const [f] = (await ctx.tx.execute<{ running: number; paused: number; live: number }>(sql`
+      select (select count(*)::int from operation_card_timers where opc_id = ${id} and ended_at is null) as running,
+        (select count(*)::int from operation_card_timers where opc_id = ${id} and ended_at is not null and row_id is null) as paused,
+        (select count(*)::int from operation_card_rows where card_id = ${id} and reversed_at is null) as live`)).rows;
+    const want = Number(f.running) > 0 ? 'work_in_progress' : Number(f.paused) > 0 ? 'on_hold' : Number(f.live) > 0 ? 'work_in_progress' : 'open';
+    if (want === d.status) return want;
+    const path: Record<string, string[]> = {
+      'open>work_in_progress': ['start'], 'open>on_hold': ['start', 'hold'], 'work_in_progress>on_hold': ['hold'], 'on_hold>work_in_progress': ['resume'],
+      'work_in_progress>open': ['unstart'], 'on_hold>open': ['unstart'],
+    };
+    for (const action of path[`${d.status}>${want}`] ?? []) await this.docs.transition(ctx, { id, action });
+    return want;
   }
 
   /** Floor stock the entry used (D4): out of the plant's Production Floor against the job's MR line, its oldest lots first */
@@ -330,8 +379,7 @@ export class OperationCardService {
     // The machine screen's runs it was made of (F13) count again for the next entry
     await ctx.tx.execute(sql`update operation_card_timers set row_id = null where row_id = ${last.id}`);
     if (last.final && op.status === 'completed') await this.docs.transition(ctx, { id, action: 'reopen', reason: why });
-    const [{ live }] = (await ctx.tx.execute<{ live: number }>(sql`select count(*)::int as live from operation_card_rows where card_id = ${id} and reversed_at is null`)).rows;
-    if (Number(live) === 0) await this.docs.transition(ctx, { id, action: 'unstart' });
+    await this.settle(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -344,7 +392,7 @@ export class OperationCardService {
 
   /** Operation Cards (ERPNext: the Job Card list): by status and machine, of the jobs still in production */
   async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; machineId?: string | null; q?: string | null; page?: number; limit?: number }) {
-    const shown = ['open', 'work_in_progress', 'completed'];
+    const shown = [...LIVE_CARD, 'completed'];
     const statuses = input.status && shown.includes(input.status) ? [input.status] : shown;
     const page = Math.max(1, Math.floor(input.page ?? 1));
     const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
@@ -366,7 +414,7 @@ export class OperationCardService {
     const counts = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id)).where(countWhere).groupBy(documents.status);
     const byMachine = await ctx.tx.select({ id: machines.id, name: machines.name, n: sql<number>`count(*)::int` }).from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
       .innerJoin(machines, eq(machines.id, operationCards.machineId))
-      .where(and(inArray(documents.status, ['open', 'work_in_progress']), input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`,
+      .where(and(inArray(documents.status, LIVE_CARD), input.plantIds.length ? inArray(operationCards.plantId, input.plantIds) : sql`false`,
         sql`exists (select 1 from job_card_submissions s where s.id = ${operationCards.submissionId} and s.withdrawn_at is null)`))
       .groupBy(machines.id, machines.name).orderBy(asc(machines.name));
     const ids = rows.map((r) => r.op.id);
@@ -379,6 +427,8 @@ export class OperationCardService {
           id: r.op.id, number: r.number, status: r.status, jobId: r.op.cardId, jobNumber: r.jobNumber, seq: r.op.seq, operation: r.op.operation,
           label: `${OPERATION_KINDS[r.op.operation as OperationKind].label}${r.op.side ? ` (${r.op.side})` : ''}`, machineName: r.machineName, unitIn: r.op.unitIn,
           plannedIn: Number(r.op.plannedIn), good: Number(s?.good ?? 0), waste: Number(s?.waste ?? 0), createdAt: r.createdAt,
+          // ERPNext: the Job Card list's expected start and end
+          plannedStart: r.op.plannedStart, plannedEnd: r.op.plannedEnd,
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },

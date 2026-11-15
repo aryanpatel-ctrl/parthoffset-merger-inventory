@@ -8,11 +8,12 @@ import { ProcessStepsModule } from '../process-steps/process-steps.module';
 import { ProductionModule } from '../production/production.module';
 import { StockModule } from '../stock/stock.module';
 import { OperationCardService, WASTE_OVER_ALLOWANCE } from './operation-card.service';
-import { OPC, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
+import { OPC, ProductionJobService, REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService, REWORK_COST_IN_FG } from './production-receipt.service';
 import { ReworkService } from './rework.service';
-import { MachinePlanningService, PLAN_ON_SUBMIT, WORKING_DAYS } from './machine-planning.service';
+import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, MachinePlanningService, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from './machine-planning.service';
 import { MachineScreenService } from './machine-screen.service';
+import { JobHoldsService } from './job-holds.service';
 import { JobWorkService, JWC } from './job-work.service';
 import { SCRAP_ITEM, ScrapService, SCS } from './scrap.service';
 import { FgQualityService, FQC } from './fg-quality.service';
@@ -27,15 +28,16 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  providers: [JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  exports: [JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
 
   onModuleInit(): void {
-    // Operation Cards (ERPNext: Job Card): made open at the job's submit; work in progress from its first entry, completed
-    // by its final entry (back with its reversal); cancelled when the job goes back to open
+    // Operation Cards (ERPNext: Job Card): made open at the job's submit; work in progress once started on its machine or
+    // from its first entry; on hold while paused (its runs not entered yet); completed by its final entry (back with its
+    // reversal); cancelled when the job goes back to open. OperationCardService.settle keeps it right
     this.types.register({
       type: OPC,
       label: 'Operation Card',
@@ -46,8 +48,10 @@ export class ManufacturingModule implements OnModuleInit {
         closed: ['cancelled'],
         actions: {
           start: { from: ['open'], to: 'work_in_progress', label: 'start' },
-          unstart: { from: ['work_in_progress'], to: 'open', label: 'back to open' },
-          complete: { from: ['work_in_progress'], to: 'completed', label: 'complete' },
+          hold: { from: ['work_in_progress'], to: 'on_hold', label: 'pause' },
+          resume: { from: ['on_hold'], to: 'work_in_progress', label: 'resume' },
+          unstart: { from: ['work_in_progress', 'on_hold'], to: 'open', label: 'back to open' },
+          complete: { from: ['work_in_progress', 'on_hold'], to: 'completed', label: 'complete' },
           reopen: { from: ['completed'], to: 'work_in_progress', label: 're-open', requiresReason: true },
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
           // Back with its job's re-open after a close cancelled it untouched (F8)
@@ -119,6 +123,11 @@ export class ManufacturingModule implements OnModuleInit {
     // F12 (ERPNext: capacity planning): the plant's working days, and a job's steps booked on their machines at its submit
     this.settings.define({ key: WORKING_DAYS, label: 'The plant\'s working days (0 Sunday … 6 Saturday)', schema: z.array(z.number().int().min(0).max(6)).max(7), default: [1, 2, 3, 4, 5, 6], scopes: ['tenant', 'company', 'plant'] });
     this.settings.define({ key: PLAN_ON_SUBMIT, label: 'A job\'s steps are booked on their machines when it is submitted to production', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: REOPEN_CLOSED, label: 'Re-open closed jobs: a closed job may be re-opened with a reason (off: closed is final)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: MINS_BETWEEN_OPERATIONS, label: 'Minutes between operations: a job\'s next step is booked this long after the one it takes from', schema: z.number().int().min(0).max(1440), default: 10, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: ALLOW_OVERTIME, label: 'Allow overtime: booking ignores the working hours (a card runs round the clock)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: PRODUCTION_ON_HOLIDAYS, label: 'Allow production on holidays: holidays and the days off are booked as working days', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
+    this.settings.define({ key: PLANNING_DAYS, label: 'Capacity planning for (days): how far ahead a step is booked', schema: z.number().int().min(1).max(366), default: 30, scopes: ['tenant', 'company', 'plant'] });
     // The item a job's waste goes into the scrap yard as (made once, "Paper scrap" in Kg, when none is set)
     this.settings.define({ key: SCRAP_ITEM, label: 'The item a job\'s waste goes into the scrap yard as', schema: z.string().uuid().nullable(), default: null, scopes: ['tenant'] });
     this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'A job may receive this % more pieces than it makes', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });

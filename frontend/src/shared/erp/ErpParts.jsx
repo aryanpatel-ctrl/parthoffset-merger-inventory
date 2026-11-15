@@ -53,7 +53,7 @@ function HeadMenu({ label, items, busy }) {
   );
 }
 
-export function ErpPageHead({ title, indicator, subtitle, primary, menus = [], more = [], busy = false }) {
+export function ErpPageHead({ title, indicator, subtitle, primary, secondary = [], aside, menus = [], more = [], busy = false }) {
   const extra = visible(more);
   return (
     <Flex px={{ base: 3, md: 5 }} py={3} align={{ base: "start", md: "center" }} gap={3} direction={{ base: "column", md: "row" }} borderBottom="1px solid" borderColor={LINE} bg="bg.page"
@@ -73,6 +73,8 @@ export function ErpPageHead({ title, indicator, subtitle, primary, menus = [], m
           </Menu>
         )}
         {menus.map((m) => <HeadMenu key={m.label} label={m.label} items={m.items} busy={busy} />)}
+        {aside}
+        {visible(secondary).map((b) => <Button key={b.label} size="sm" variant="secondary" onClick={b.onClick} isDisabled={busy}>{b.label}</Button>)}
         {primary && <Button size="sm" variant="primary" onClick={primary.onClick} isLoading={primary.isLoading} isDisabled={busy && !primary.isLoading}>{primary.label}</Button>}
       </HStack>
     </Flex>

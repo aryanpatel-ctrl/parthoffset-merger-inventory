@@ -133,7 +133,7 @@ test("an Operation Card takes an entry from its page: the step's good, its statu
 
   // The job's page: its Operation Cards running
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
-  await expect(page.getByTestId("steps-progress-words")).toContainText("1 running");
+  await expect(page.getByTestId("steps-progress-words")).toContainText("1 in progress");
 });
 
 test("Finish receives the job's pieces from its last step: a Production Receipt, its page, the job completed", async ({ page, seed, api }) => {
@@ -201,7 +201,7 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await expect(page.getByTestId("yard-sales")).toContainText("Shree Kabadi", { timeout: 30_000 });
 });
 
-test("A job closed short: its leftovers returned, closed with its figures frozen, re-opened stopped", async ({ page, seed }) => {
+test("A job closed short with its paper in its work in process: closed, its leftovers returned after, final (no Re-open)", async ({ page, seed }) => {
   const job = await seed.seedFloorJob();
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
   await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
@@ -221,35 +221,30 @@ test("A job closed short: its leftovers returned, closed with its figures frozen
   await page.getByRole("button", { name: "Confirm Issue" }).click();
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
 
-  // The client cut the order: its paper goes back (Create ▾ Return of leftovers)
+  // The client cut the order: Status ▾ Close… ends it short with its paper still in its work in process
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
   await expect(status(page)).toHaveText("In process", { timeout: 30_000 });
-  await page.getByRole("button", { name: "Create" }).click();
-  await page.getByRole("menuitem", { name: "Return of leftovers" }).click();
+  await page.getByRole("button", { name: "Status" }).click();
+  await page.getByRole("menuitem", { name: "Close…" }).click();
+  const close = page.getByTestId("close-dialog");
+  await expect(close.getByTestId("close-does")).toContainText("Operation Cards are cancelled");
+  await expect(close.getByTestId("close-does")).toContainText("Return leftovers sends it back");
+  await expect(close.getByTestId("close-figures")).toContainText("Material issued");
+  await close.getByRole("textbox").fill("order cut by the client");
+  await close.getByRole("button", { name: "Close job" }).click();
+  await expect(status(page)).toHaveText("Closed", { timeout: 30_000 });
+  await expect(page.getByTestId("job-headline")).toContainText("Closed: order cut by the client");
+  await expect(page.getByTestId("job-headline")).toContainText("Return leftovers sends them back");
+
+  // Its paper goes back after the close (ERPNext: Return Components); a closed job is final: no Re-open
+  await page.getByRole("button", { name: "Return leftovers" }).click();
   const back = page.getByRole("alertdialog");
   await expect(back.getByTestId("leftovers-form")).toContainText("Art Card");
   await back.getByRole("textbox").fill("order cut by the client");
   await back.getByRole("button", { name: "Return" }).click();
   await expect(page.getByTestId("job-wip")).toHaveCount(0, { timeout: 30_000 });
-
-  // Status ▾ Close…: nothing stops it; its figures shown; closed with a reason
-  await page.getByRole("button", { name: "Status" }).click();
-  await page.getByRole("menuitem", { name: "Close…" }).click();
-  const close = page.getByTestId("close-dialog");
-  await expect(close.getByTestId("close-does")).toContainText("Operation Cards are cancelled");
-  await expect(close.getByTestId("close-figures")).toContainText("Material returned");
-  await close.getByRole("textbox").fill("order cut by the client");
-  await close.getByRole("button", { name: "Close job" }).click();
-  await expect(status(page)).toHaveText("Closed", { timeout: 30_000 });
-  await expect(page.getByTestId("job-headline")).toContainText("Closed: order cut by the client");
-  await expect(page.getByTestId("job-closure")).toContainText("Material issued");
-
-  // Re-opened with a reason: back stopped
-  await page.getByRole("button", { name: "Re-open" }).click();
-  const reopen = page.getByRole("alertdialog");
-  await reopen.getByRole("textbox").fill("the client wants it after all");
-  await reopen.getByRole("button", { name: "Re-open" }).click();
-  await expect(status(page)).toHaveText("Stopped", { timeout: 30_000 });
+  await expect(page.getByTestId("job-closure")).toContainText("Material returned");
+  await expect(page.getByRole("button", { name: "Re-open" })).toHaveCount(0);
 });
 
 test("A machine stopped: a Downtime Entry from its Operation Card, ended, in the list and the Downtime Analysis", async ({ page, seed, api }) => {
@@ -356,7 +351,7 @@ test("Rework and reprint: a corrective card from a step's page, a reprint from t
   await expect(page.getByTestId("operation-cards")).toContainText("corrective");
 });
 
-test("Machine Planning: a job submitted is booked on its machines; its bar opens its card; a holiday added", async ({ page, seed, api }) => {
+test("Machine Planning: a job submitted is booked on its machines; its bar opens its card; a holiday added; a machine's own working hours", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
   await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
   const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
@@ -377,7 +372,39 @@ test("Machine Planning: a job submitted is booked on its machines; its bar opens
   await page.getByLabel("Holiday name").fill("E2E holiday");
   await page.getByRole("button", { name: "Add holiday" }).click();
   await expect(page.getByTestId(`holiday-${holidayDay}`)).toBeVisible({ timeout: 30_000 });
+
+  // The press's own working hours, set from its row (ERPNext: the Workstation's working hours); then the plant's shifts again
+  await expect(page.getByTestId("planning-sidebar")).toContainText("min between operations");
+  const press = printing.machineName;
+  await page.getByRole("button", { name: `Hours of ${press}` }).click();
+  const hours = page.getByTestId("hours-dialog");
+  await hours.getByLabel("Row 1 from").fill("09:00");
+  await hours.getByLabel("Row 1 to").fill("13:00");
+  await hours.getByRole("button", { name: "+ Add row" }).click();
+  await hours.getByLabel("Row 2 from").fill("12:00");
+  await hours.getByLabel("Row 2 to").fill("15:00");
+  await hours.getByRole("button", { name: "Save hours" }).click();
+  await expect(page.getByText(/Rows 1 and 2 overlap/).first()).toBeVisible({ timeout: 30_000 });
+  await hours.getByLabel("Row 2 from").fill("14:00");
+  await hours.getByLabel("Row 2 to").fill("18:00");
+  await hours.getByRole("button", { name: "Save hours" }).click();
+  await expect(page.getByTestId(`hours-${press}`)).toHaveText("09:00–13:00, 14:00–18:00", { timeout: 30_000 });
+  await page.getByRole("button", { name: `Hours of ${press}` }).click();
+  await hours.getByRole("button", { name: "Remove row 2" }).click();
+  await hours.getByRole("button", { name: "Remove row 1" }).click();
+  await hours.getByRole("button", { name: "Use the plant's shifts" }).click();
+  await expect(page.getByTestId(`hours-${press}`)).toHaveText("plant shifts", { timeout: 30_000 });
 });
+
+/** Start (or Resume) pressed; the operator chosen when the plant asks one (ERPNext: Start Job asks the employee) */
+const pressStart = async (page, button) => {
+  await button.click();
+  const ask = page.getByTestId("start-dialog");
+  if (await ask.waitFor({ state: "visible", timeout: 3_000 }).then(() => true).catch(() => false)) {
+    await ask.getByLabel("Operator").selectOption({ index: 1 });
+    await ask.getByRole("button", { name: /^(Start|Resume)$/ }).click();
+  }
+};
 
 test("The machine screen: Start, Pause, Resume and Complete a card on the press, its timer becoming its entry; the Plant Floor shows the press", async ({ page, seed, api }) => {
   const job = await seed.seedFloorJob();
@@ -404,15 +431,20 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   await page.goto(`/admin/manufacturing/machines/${job.press}`);
   const row = page.getByTestId(`queue-${printing.number}`);
   await expect(row).toBeVisible({ timeout: 30_000 });
-  await row.getByRole("button", { name: "Start" }).click();
+  await pressStart(page, row.getByRole("button", { name: "Start" }));
   await expect(page.getByTestId("machine-running")).toContainText(printing.number, { timeout: 30_000 });
   await expect(page.getByTestId("machine-state")).toHaveText("Running");
-  await expect(page.getByTestId("machine-timer")).toHaveText(/^\d{2}:\d{2}$/);
-  // Paused: back in the queue to Resume; resumed; completed with what it gave
+  await expect(page.getByTestId("machine-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+  // Paused: on hold, back in the queue to Resume
   await page.getByRole("button", { name: "Pause" }).click();
   await expect(page.getByTestId(`queue-${printing.number}`).getByRole("button", { name: "Resume" })).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId(`queue-${printing.number}`).getByRole("button", { name: "Resume" }).click();
-  await expect(page.getByTestId("machine-running")).toContainText(printing.number, { timeout: 30_000 });
+  // Its own page (ERPNext: the Job Card's Resume Job, Pause Job): on hold; resumed there, its timer running
+  await page.goto(`/admin/manufacturing/operation-cards/${printing._id}`);
+  await expect(page.getByTestId("opc-status")).toHaveText("On hold", { timeout: 30_000 });
+  await pressStart(page, page.getByRole("button", { name: "Resume" }));
+  await expect(page.getByTestId("opc-status")).toHaveText("Work in progress", { timeout: 30_000 });
+  await expect(page.getByTestId("opc-timer")).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+  await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
   await page.goto("/admin/manufacturing/floor");
   await expect(page.getByTestId(`floor-${job.press}`)).toContainText("Running", { timeout: 30_000 });
   await page.getByTestId(`floor-${job.press}`).click();
