@@ -13,6 +13,7 @@ import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptServi
 import { ReworkService } from './rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT, WORKING_DAYS } from './machine-planning.service';
 import { MachineScreenService } from './machine-screen.service';
+import { JobWorkService, JWC } from './job-work.service';
 import { FgQualityService, FQC } from './fg-quality.service';
 import { FinishedGoodsOpeningService } from './fg-opening.service';
 import { DowntimeService, DTE } from './downtime.service';
@@ -25,8 +26,8 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -75,6 +76,24 @@ export class ManufacturingModule implements OnModuleInit {
         actions: {
           end: { from: ['running'], to: 'ended', label: 'end' },
           cancel: { from: ['running', 'ended'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Job Work Challans (section 5; GST Rule 55): sent to the job worker; partly received; received (all back or used up
+    // there), and back as an inward is cancelled; cancelled with a reason while nothing came back
+    this.types.register({
+      type: JWC,
+      label: 'Job Work Challan',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'JWC-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'sent',
+        closed: ['received', 'cancelled'],
+        actions: {
+          part_back: { from: ['sent', 'received'], to: 'partly_received', label: 'receive part' },
+          all_back: { from: ['sent', 'partly_received'], to: 'received', label: 'receive all' },
+          none_back: { from: ['partly_received', 'received'], to: 'sent', label: 'take the inward back' },
+          cancel: { from: ['sent'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });

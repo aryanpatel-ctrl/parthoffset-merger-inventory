@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants, users } from './core';
 import { documents } from './documents';
-import { suppliers } from './masters';
+import { items, suppliers } from './masters';
 import { plants } from './org';
 import { jobCards } from './production';
 import { floorPeople, machines, reasons, shifts } from './production-masters';
@@ -457,4 +457,83 @@ export const operationCardTimers = pgTable('operation_card_timers', {
   foreignKey({ name: 'operation_card_timers_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
   foreignKey({ name: 'operation_card_timers_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
   foreignKey({ name: 'operation_card_timers_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
+]);
+
+/** What an inward brought back of one challan line: back into the work in process, and used up at the job worker */
+export interface JobWorkInwardLine { lineNo: number; back: number; used: number }
+
+/**
+ * A Job Work Challan (doc type JWC; GST Rule 55 delivery challan): a job's work in process sent to a job worker for an
+ * outside step (its Operation Card), posted `to_job_worker` (the job's still, at the job worker's place). Due back within
+ * a year (section 143); its inwards bring it back
+ */
+export const jobWorkChallans = pgTable('job_work_challans', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  supplierId: uuid('supplier_id').notNull(),
+  challanDate: date('challan_date').notNull(),
+  dueBack: date('due_back').notNull(),
+  vehicleNo: text('vehicle_no'),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_work_challans_tenant_id').on(t.tenantId, t.id),
+  index('job_work_challans_card').on(t.tenantId, t.cardId),
+  index('job_work_challans_supplier').on(t.tenantId, t.supplierId, t.challanDate),
+  foreignKey({ name: 'job_work_challans_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'job_work_challans_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+  foreignKey({ name: 'job_work_challans_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'job_work_challans_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+]);
+
+/** A lot on a challan: its item and batch, how much went, at what value, as the challan describes it */
+export const jobWorkChallanLines = pgTable('job_work_challan_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  challanId: uuid('challan_id').notNull(),
+  lineNo: integer('line_no').notNull(),
+  itemId: uuid('item_id').notNull(),
+  batch: text('batch').notNull().default(''),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  value: numeric('value', { precision: 18, scale: 4 }).notNull().default('0'),
+  description: text('description'),
+}, (t) => [
+  unique('job_work_challan_lines_tenant_id').on(t.tenantId, t.id),
+  index('job_work_challan_lines_challan').on(t.tenantId, t.challanId),
+  check('job_work_challan_lines_quantity', sql`${t.quantity} > 0`),
+  foreignKey({ name: 'job_work_challan_lines_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }).onDelete('cascade'),
+  foreignKey({ name: 'job_work_challan_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * An inward from the job worker against a challan: per line what came back (`back_from_job_worker`, into the job's work
+ * in process) and what was used up there (`used_at_job_worker`), and the outside step's entry it made (its good and
+ * waste). Cancelled with a reason while that entry is the step's latest
+ */
+export const jobWorkInwards = pgTable('job_work_inwards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  challanId: uuid('challan_id').notNull(),
+  inwardNo: integer('inward_no').notNull(),
+  inwardDate: date('inward_date').notNull(),
+  supplierDocNo: text('supplier_doc_no'),
+  lines: jsonb('lines').$type<JobWorkInwardLine[]>().notNull(),
+  rowId: uuid('row_id'),
+  backDocId: uuid('back_doc_id'),
+  usedDocId: uuid('used_doc_id'),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_work_inwards_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('job_work_inwards_no').on(t.tenantId, t.challanId, t.inwardNo),
+  foreignKey({ name: 'job_work_inwards_challan_fk', columns: [t.tenantId, t.challanId], foreignColumns: [jobWorkChallans.tenantId, jobWorkChallans.id] }),
+  foreignKey({ name: 'job_work_inwards_row_fk', columns: [t.tenantId, t.rowId], foreignColumns: [operationCardRows.tenantId, operationCardRows.id] }),
 ]);

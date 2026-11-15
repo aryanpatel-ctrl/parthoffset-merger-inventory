@@ -46,6 +46,7 @@ import { ManufacturingReportsService } from '../src/modules/manufacturing/manufa
 import { ReworkService } from '../src/modules/manufacturing/rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT } from '../src/modules/manufacturing/machine-planning.service';
 import { MachineScreenService } from '../src/modules/manufacturing/machine-screen.service';
+import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2946,5 +2947,68 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await http().post(`${S}/${legacyId(sheeting.id)}/pause`).set(as('planner'))).body.data.running).toBe(false);
     const done = await http().post(`${S}/${legacyId(sheeting.id)}/complete`).set(as('planner')).send({ good: 40 });
     expect([done.status, done.body.message, done.body.data.totals.good]).toEqual([200, `${sheeting.number}: entry saved`, 40]);
+  });
+
+  // ── Job work (section 5; GST Rule 55, section 143, ITC-04) ──
+  const work = () => app.get(JobWorkService);
+  const atPlace = (cardId: string, kind: string) => owner.query(`select coalesce(sum(b.quantity), 0)::float as q from stock_balances b join storage_locations l on l.id = b.storage_location_id where l.kind = $2 and b.special_ref = $1`, [cardId, kind]).then((r) => r.rows[0].q as number);
+  /** The job's packing done outside, at a job worker (its outside work centre) */
+  const packedOutside = async (packingId: string) => {
+    const worker = await inT((ctx) => app.get(SuppliersService).create(ctx, { name: 'Shree Packers', gstin: gstin('24AABCS9876K1Z'), city: 'Ahmedabad', roles: ['job_work'] } as never));
+    const centre = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Shree Packers (job work)', machineType: 'Packing', supplierId: worker.id, operationKinds: ['packing'] } as never));
+    await owner.query('update operation_cards set outside = true, supplier_id = $2, machine_id = $3 where id = $1', [packingId, worker.id, centre.id]);
+    return worker;
+  };
+
+  test('job work: a challan sends the job\'s work in process to the job worker; the inward brings it back as the outside step\'s entry; nothing of the job finishes or closes while it is out', async () => {
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    await enter(printingOp.id, { good: 200 });
+    expect(await refusal(inT((ctx) => work().create(ctx, printingOp.id, { lines: [{ itemId: t.paper, quantity: 10 }] })))).toMatch(/is done in the plant: only an outside step goes to a job worker/);
+    await packedOutside(packing.id);
+    const form = await inT((ctx) => work().form(ctx, packing.id));
+    expect([form.supplier?.name, form.lots.find((l) => l.itemId === t.paper)?.quantity]).toEqual(['Shree Packers', 100]);
+    expect(await refusal(inT((ctx) => work().create(ctx, packing.id, { lines: [{ itemId: t.paper, quantity: 101 }] })))).toMatch(/only 100 of .* is in the job's work in process/);
+    const ch = await inT((ctx) => work().create(ctx, packing.id, { vehicleNo: 'gj01ab1234', lines: [{ itemId: t.paper, quantity: 60, description: 'Printed cartons, sheets, for packing' }] }));
+    expect([ch.number, ch.status, ch.vehicleNo, ch.value, ch.lines[0].outstanding, ch.dueBack > ch.challanDate]).toEqual([expect.stringMatching(/^JWC-\d{4}-\d{4}$/), 'sent', 'GJ01AB1234', 60, 60, true]);
+    expect([await atPlace(j.card.id, 'wip'), await atPlace(j.card.id, 'vendor')]).toEqual([40, 60]);
+    // Out at the job worker: no last receipt, no close
+    expect((await inT((ctx) => jobs().closeCheck(ctx, j.card.id))).blocks.join(' | ')).toMatch(new RegExp(`Its work is still at the job worker on ${ch.number}`));
+    // The inward: 55 sheets back, 5 used up there; the step's entry 300 good
+    expect(await refusal(inT((ctx) => work().inward(ctx, ch.id, { lines: [{ lineNo: 1, back: 61 }], entry: { good: 300 } })))).toMatch(/only 60 .* is still at Shree Packers/);
+    const back = await inT((ctx) => work().inward(ctx, ch.id, { supplierDocNo: 'SP/45', lines: [{ lineNo: 1, back: 55, used: 5 }], entry: { good: 300 } }));
+    expect([back.status, back.lines[0].back, back.lines[0].used, back.lines[0].outstanding]).toEqual(['received', 55, 5, 0]);
+    expect([await atPlace(j.card.id, 'wip'), await atPlace(j.card.id, 'vendor')]).toEqual([95, 0]);
+    expect((await inT((ctx) => opcs().get(ctx, packing.id))).totals.good).toBe(300);
+    // Its entry goes only with its inward
+    expect(await refusal(inT((ctx) => opcs().reverseLast(ctx, packing.id, 'counted wrong')))).toMatch(new RegExp(`is ${ch.number}'s inward 1: cancel that inward on its challan`));
+    const undone = await inT((ctx) => work().cancelInward(ctx, ch.id, 1, 'counted at the gate twice'));
+    expect([undone.status, undone.lines[0].outstanding, await atPlace(j.card.id, 'vendor'), (await inT((ctx) => opcs().get(ctx, packing.id))).totals.good]).toEqual(['sent', 60, 60, 0]);
+    // Nothing came back: the challan cancels, its goods back in the work in process
+    const gone = await inT((ctx) => work().cancel(ctx, ch.id, 'the job worker could not take it'));
+    expect([gone.status, await atPlace(j.card.id, 'wip')]).toEqual(['cancelled', 100]);
+  });
+
+  test('job work: the ITC-04 data (sent and received back, with the job worker\'s GSTIN), the challans\' list, over the screens\' API; the rights', async () => {
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    await enter(printingOp.id, { good: 200 });
+    await packedOutside(packing.id);
+    const P = '/compat/admin/job-work';
+    const form = (await http().get(`${P}/form/${legacyId(packing.id)}`).set(as('planner'))).body.data;
+    const paperLot = form.lots.find((l: { itemName: string }) => /Art Card/.test(l.itemName));
+    expect((await http().post(`${P}/opc/${legacyId(packing.id)}`).set(as('store')).send({ lines: [] })).status).toBe(403);
+    const made = await http().post(`${P}/opc/${legacyId(packing.id)}`).set(as('planner')).send({ lines: [{ itemId: paperLot.itemId, batch: paperLot.batch, quantity: 50 }] });
+    expect([made.status, made.body.message]).toEqual([201, `${made.body.data.number}: sent to Shree Packers`]);
+    const list = (await http().get(`${P}?status=out`).set(as('planner'))).body.data;
+    expect([list.data.map((c: { number: string }) => c.number), list.counts.out]).toEqual([[made.body.data.number], 1]);
+    const inward = await http().post(`${P}/${made.body.data._id}/inwards`).set(as('planner')).send({ lines: [{ lineNo: 1, back: 50 }], entry: { good: 300 } });
+    expect([inward.status, inward.body.data.status]).toEqual([200, 'received']);
+    const itc = await inT((ctx) => reports().itc04(ctx, { plantIds: [t.ahd] }));
+    expect(itc.data.map((r) => [r.challan, r.gstin, r.quantity, r.value])).toEqual([[made.body.data.number, gstin('24AABCS9876K1Z'), 50, 50]]);
+    expect(itc.received.map((r) => [r.challan, r.back, r.used])).toEqual([[made.body.data.number, 50, 0]]);
+    expect((await http().get('/compat/admin/manufacturing-reports/itc04').set(as('planner'))).status).toBe(200);
   });
 });

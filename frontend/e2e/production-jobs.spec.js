@@ -408,3 +408,52 @@ test("The machine screen: Start, Pause, Resume and Complete a card on the press,
   const card = await api.get(`/operation-cards/${printing._id}`);
   expect(card.totals.good).toBe(380);
 });
+
+test("Job work: an outside step's challan sends the job's work to the job worker; its inward brings it back as the step's entry", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(status(page)).toHaveText("Open", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Submit to production" }).click();
+  const ask = page.getByRole("alertdialog");
+  if (await ask.isVisible().catch(() => false)) {
+    await ask.getByRole("textbox").fill("the client takes what comes");
+    await ask.getByRole("button", { name: "Submit to production" }).click();
+  }
+  await expect(status(page)).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Select Person" }).click();
+  await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
+  const paper = page.getByRole("row", { name: /Art Card - 300 GSM/ });
+  await paper.getByRole("spinbutton").fill("400");
+  await paper.getByRole("spinbutton").press("Tab");
+  await page.getByRole("button", { name: "Confirm Issue" }).click();
+  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  const ops = (await api.get(`/production-jobs/${job.id}`)).operations;
+  const printing = ops.find((o) => o.operation === "printing");
+  const guillotine = ops.find((o) => o.operation === "guillotine");
+  await api.post(`/operation-cards/${printing._id}/entries`, { good: 380 });
+  const { supplierName } = await seed.makeOutside(guillotine._id);
+
+  // The guillotine step at the job worker: Create ▾ Job Work Challan
+  await page.goto(`/admin/manufacturing/operation-cards/${guillotine._id}`);
+  await expect(page.getByTestId("opc-status")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "Job Work Challan" }).click();
+  const dialog = page.getByTestId("challan-dialog");
+  await expect(dialog.getByTestId("challan-lots")).toContainText("Art Card", { timeout: 30_000 });
+  await dialog.getByLabel("Vehicle").fill("gj01ab1234");
+  await dialog.getByRole("button", { name: "Send to job worker" }).click();
+  await expect(page).toHaveURL(/\/manufacturing\/job-work\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  await expect(page.getByTestId("jwc-status")).toHaveText("At job worker");
+  await expect(page.getByTestId("jwc-headline")).toContainText(supplierName);
+
+  // The inward: everything back, the step's 380 good
+  await page.getByRole("button", { name: "Record inward" }).click();
+  const inward = page.getByTestId("inward-dialog");
+  await inward.getByLabel("Good").fill("380");
+  await inward.getByLabel("Their document").fill("JW/77");
+  await inward.getByRole("button", { name: "Record inward" }).click();
+  await expect(page.getByTestId("jwc-status")).toHaveText("Received", { timeout: 30_000 });
+  await expect(page.getByTestId("jwc-inwards")).toContainText("JW/77");
+  expect((await api.get(`/operation-cards/${guillotine._id}`)).totals.good).toBe(380);
+});

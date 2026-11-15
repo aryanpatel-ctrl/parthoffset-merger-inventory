@@ -1,4 +1,5 @@
 import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
@@ -63,7 +64,9 @@ export class CompatOperationCardsController {
     return oldOk('Operation Card', mongoIds(await readAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND);
       // Its downtime (F9): the machine stopped while it ran
-      return { ...(await this.cards.get(ctx, uuid)), downtime: await this.downtime.ofOperationCard(ctx, uuid) };
+      // Its job work challans (an outside step)
+      const challans = (await ctx.tx.execute<{ id: string; number: string; status: string }>(sql`select c.id, d.number, d.status from job_work_challans c join documents d on d.id = c.id where c.opc_id = ${uuid} order by c.created_at`)).rows;
+      return { ...(await this.cards.get(ctx, uuid)), downtime: await this.downtime.ofOperationCard(ctx, uuid), challans };
     })));
   }
 

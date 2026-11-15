@@ -13,6 +13,7 @@ import { formatDate, formatNumber, timeAgo } from "../../../shared/doc/format.js
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, ErpTimeline, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
 import FieldsDialog from "../components/FieldsDialog";
+import { ChallanDialog } from "../components/JobWorkDialogs";
 
 const minutesOf = (r) => (r.makeReadyMinutes || r.runningMinutes ? formatNumber((r.makeReadyMinutes ?? 0) + (r.runningMinutes ?? 0)) : "");
 
@@ -164,6 +165,7 @@ export default function OperationCardDoc() {
           ] },
           { label: "Create", items: [
             { label: "Downtime Entry", hidden: !mayEnter || card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) },
+            { label: "Job Work Challan", hidden: !mayEnter || !jobRunning || !card.outside || ["completed", "cancelled"].includes(card.status), onClick: () => setAsking("challan") },
             { label: "Corrective Operation Card", hidden: !mayEnter || !jobRunning || kind !== "step" || card.status === "cancelled", onClick: () => setAsking("corrective") },
             { label: "Receipt of reworked pieces", hidden: !mayEnter || !jobRunning || kind !== "rework" || card.status === "cancelled", onClick: () => setAsking("receive") },
           ] },
@@ -174,6 +176,7 @@ export default function OperationCardDoc() {
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="opc-sidebar" groups={[
           { label: "Job", items: [{ label: `${card.job.number}`, to: `/admin/manufacturing/jobs/${jobId}` }] },
+          { label: "Job Work Challans", items: (card.challans ?? []).map((c) => ({ key: c._id ?? c.id, label: `${c.number} · ${String(c.status).replace(/_/g, " ")}`, to: `/admin/manufacturing/job-work/${c._id ?? c.id}` })) },
           { label: "Takes from", items: [card.source._id || card.source.id ? { label: card.source.label, to: `/admin/manufacturing/operation-cards/${card.source._id ?? card.source.id}` } : { label: card.source.label }] },
         ]} meta={[{ key: "entries", text: `${live.length} ${live.length === 1 ? "entry" : "entries"}` }]} />
         <Box flex="1" minW={0} w="100%">
@@ -203,6 +206,10 @@ export default function OperationCardDoc() {
         prompt={`Rework at this step (${card.label}): its time is in the job's cost. It takes only what it reworks and feeds no step.`}
         fields={[{ key: "quantity", label: `${card.unitOut} to rework`, type: "number", min: 1, required: true }, { key: "note", label: "Why", type: "textarea", required: true, placeholder: "e.g. ink set-off on 20 sheets" }]}
         check={(v) => (Number(v.quantity) > 0 ? (String(v.note ?? "").trim().length < 5 ? "Say why (5 characters or more)" : "") : "How many?")} onSave={corrective} />
+      <ChallanDialog isOpen={asking === "challan"} onClose={() => setAsking(null)} opcId={id} busy={busy} onSave={async (body) => {
+        const made = await act(() => apiClient.post(`/job-work/opc/${id}`, body), "Sent to the job worker", "Not sent");
+        if (made) { setAsking(null); navigate(`/admin/manufacturing/job-work/${made.data._id}`); }
+      }} />
       <FieldsDialog isOpen={asking === "book"} onClose={() => setAsking(null)} title={`Book ${card.number} on ${card.machineName ?? "its machine"}`} testId="book-dialog" busy={busy} saveLabel="Book"
         prompt="It takes its planned minutes of the machine's working time from then (its shifts, working days and holidays); never over another card's booking."
         fields={[{ key: "start", label: "Start", type: "text", required: true, placeholder: "YYYY-MM-DDTHH:mm", hint: "The plant's local time, e.g. 2026-11-23T08:00" }]}

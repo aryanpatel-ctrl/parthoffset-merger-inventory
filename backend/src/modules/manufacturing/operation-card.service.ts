@@ -308,6 +308,10 @@ export class OperationCardService {
     if (why.length < MIN_REASON) throw new DomainError(`Say why the entry is reversed (at least ${MIN_REASON} characters)`, 422);
     const [last] = await ctx.tx.select().from(operationCardRows).where(and(eq(operationCardRows.cardId, id), isNull(operationCardRows.reversedAt))).orderBy(desc(operationCardRows.rowNo)).limit(1);
     if (!last) throw new DomainError(`${op.number} has no entry to reverse`, 409);
+    // An entry a job worker's inward made goes with that inward (its stock with it)
+    const [inward] = (await ctx.tx.execute<{ number: string; inward_no: number }>(sql`
+      select d.number, i.inward_no from job_work_inwards i join documents d on d.id = i.challan_id where i.row_id = ${last.id} and i.cancelled_at is null limit 1`)).rows;
+    if (inward) throw new DomainError(`Entry ${last.rowNo} of ${op.number} is ${inward.number}'s inward ${inward.inward_no}: cancel that inward on its challan`, 409);
     const steps = await this.stepsOf(ctx, op.submissionId);
     const refused = op.kind === 'step' ? reversalRefusal(steps, steps.find((s) => s.id === id) as StepFacts, Number(last.good)) : null;
     if (op.kind === 'rework') {

@@ -11,7 +11,7 @@ import { mongoIds } from '../../compat-shapes';
 import { plantFor, plantsFor, readAs, textOf } from '../orders-shared';
 
 const READ = 'jobcardgenerate_read';
-const REPORTS = ['jobs', 'operations', 'waste', 'material', 'wip'] as const;
+const REPORTS = ['jobs', 'operations', 'waste', 'material', 'wip', 'itc04'] as const;
 
 /**
  * Manufacturing reports (backend/docs/manufacturing-erp-flow.md F10; ERPNext: Work Order Summary, Job Card Summary,
