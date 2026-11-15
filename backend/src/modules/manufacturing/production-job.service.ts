@@ -21,6 +21,7 @@ import { MrService } from '../stock/mr.service';
 import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
 import { JobCostService } from './job-cost.service';
+import { JobHoldsService } from './job-holds.service';
 import { ReworkService } from './rework.service';
 import { MachinePlanningService, PLAN_ON_SUBMIT } from './machine-planning.service';
 import { OperationCardService } from './operation-card.service';
@@ -30,6 +31,8 @@ import { ProductionReceiptService } from './production-receipt.service';
 export const OPC = 'OPC';
 /** The setting (D2): short material stops Submit to Production (on) or only warns (off) */
 export const SUBMIT_NEEDS_STOCK_COMPLETE = 'manufacturing.submit_needs_stock_complete';
+/** The setting (W3): a closed job may be re-opened (off: ERPNext's way, a closed Work Order can't be resumed) */
+export const REOPEN_CLOSED = 'manufacturing.reopen_closed';
 
 type Card = Awaited<ReturnType<JobCardService['get']>>;
 /** A plate, die or block step that is finished or reused */
@@ -38,8 +41,8 @@ const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const words = (s: string) => s.replace(/_/g, ' ');
 const q2 = (n: number) => Math.round(n * 100) / 100;
 const q4 = (n: number) => Math.round(n * 10000) / 10000;
-/** The statuses a job closes from (ERPNext: Close a submitted Work Order) */
-const CLOSABLE = ['not_started', 'in_process', 'stopped', 'completed'];
+/** The statuses a job closes from (ERPNext: Close, to end a Work Order short; a completed one is done) */
+const CLOSABLE = ['not_started', 'in_process', 'stopped'];
 const them = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 /**
@@ -67,6 +70,7 @@ export class ProductionJobService {
     private readonly costs: JobCostService,
     private readonly rework: ReworkService,
     private readonly planning: MachinePlanningService,
+    private readonly holds: JobHoldsService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -119,7 +123,7 @@ export class ProductionJobService {
       short: shortItems.map((m) => ({ name: m.itemName, short: m.short, uom: m.uom, forStock: forStock.has(m.itemId) })),
       output: this.outputOf(card, plan.operations),
       notes: skipped,
-      planBlocks: plan.blocks,
+      planBlocks: [...plan.blocks, ...await this.orderBlocks(ctx, card)],
       demand: demand ? { number: demand.number, completeness: demand.completeness, unanswered: demand.unanswered } : null,
       stockMustBeComplete: (await this.settings.get<boolean>(ctx, SUBMIT_NEEDS_STOCK_COMPLETE, { companyId: card.companyId, plantId: card.plantId })).value !== false,
     };
@@ -127,6 +131,14 @@ export class ProductionJobService {
       jobCardId: id, number: card.number, status: card.status, ...submitCheckOf(facts),
       operations: plan.operations.map((o) => ({ ...o, label: OPERATION_KINDS[o.operation].label, machineName: o.workCentreId ? plan.machineNames.get(o.workCentreId) ?? null : null })),
     };
+  }
+
+  /** Its orders closed or cancelled (ERPNext: a Work Order's Sales Order closed or on hold stops its submit) */
+  private async orderBlocks(ctx: Ctx, card: Card) {
+    const ids = [...new Set(card.rows.map((r) => r.orderId).filter(Boolean))] as string[];
+    if (!ids.length) return [];
+    const rows = await ctx.tx.select({ number: documents.number, status: documents.status }).from(documents).where(and(inArray(documents.id, ids), inArray(documents.status, ['closed', 'cancelled'])));
+    return rows.map((r) => `Order ${r.number} is ${r.status}: nothing more is made for it`);
   }
 
   /** The open submission of the card (none: it is open) */
@@ -194,29 +206,56 @@ export class ProductionJobService {
 
   /** Stopped with a reason (ERPNext: Stop): no material goes to it and none of its steps is entered until it is opened again */
   async stop(ctx: Ctx, id: string, input: { reason?: string | null }) {
-    await this.cards.locked(ctx, id);
-    await this.docs.transition(ctx, { id, action: 'stop', reason: input.reason?.trim() ?? '' });
-    return this.job(ctx, id);
+    const card = await this.cards.locked(ctx, id);
+    const reason = input.reason?.trim() ?? '';
+    await this.docs.transition(ctx, { id, action: 'stop', reason });
+    // What its MRs hold is freed while it is stopped (ERPNext: the reservation released at Stopped)
+    const { stillHolding } = await this.holds.release(ctx, id, 'stopped', `${card.number} stopped: ${reason}`);
+    return { ...(await this.job(ctx, id)), stillHolding };
   }
 
   /** Opened again (ERPNext: Re-open): back where it was before it stopped, in process when material went to it */
   async reopen(ctx: Ctx, id: string) {
-    await this.cards.locked(ctx, id);
+    const card = await this.cards.locked(ctx, id);
     await this.docs.transition(ctx, { id, action: 'reopen' });
+    await this.holds.restore(ctx, id, 'stopped', `${card.number} opened again`);
     if (await this.cards.anythingIssued(ctx, id)) await this.docs.transition(ctx, { id, action: 'start' });
     return this.job(ctx, id);
   }
 
   /**
    * Everything still in its work in process back to the store (or quarantine) with a reason (F8; ERPNext: Return
-   * Components): each lot on the issue slip it came on, its MR line asking it again. A closed or open job has none
+   * Components, on a job in process, completed or closed): each lot on the issue slip it came on, its MR line asking it
+   * again while the job goes on. A completed or closed job's MRs hold nothing again; a closed one's frozen figures take
+   * the return. A stopped job takes none (ERPNext: no entry against a stopped Work Order)
    */
   async returnLeftovers(ctx: Ctx, id: string, input: { reason?: string | null; returnTo?: 'stock' | 'quarantine'; returnDate?: string | null }) {
     const card = await this.cards.locked(ctx, id);
-    if (!['in_process', 'stopped', 'completed'].includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: its leftovers go back while it is in process, stopped or completed`, 409);
+    if (!['in_process', 'completed', 'closed'].includes(card.status)) throw new DomainError(`${card.number} is ${words(card.status)}: its leftovers go back while it is in process, completed or closed`, 409);
     const mrIds = (await this.mrs.ofJob(ctx, id)).filter((m) => m.status !== 'cancelled').map((m) => m.id);
     const returned = await this.issues.returnFromWip(ctx, id, mrIds, input);
+    if (card.status !== 'in_process') {
+      // An MR the return made unfulfilled would hold again for a job that is done: freed
+      await this.holds.release(ctx, id, card.status === 'closed' ? 'closed' : 'completed', `${card.number} ${card.status}: leftovers returned`);
+      if (card.status === 'closed') await ctx.tx.update(jobCardClosures).set({ figures: await this.figuresOf(ctx, id) }).where(and(eq(jobCardClosures.cardId, id), isNull(jobCardClosures.reopenedAt)));
+    }
     return { ...(await this.job(ctx, id)), returned };
+  }
+
+  /**
+   * How far it is (ERPNext: the Work Order's produced, process loss, actual start and end dates): its pieces received,
+   * what its last receipt found short, its first run or entry on a step, and once done its last receipt
+   */
+  private async progressOf(ctx: Ctx, id: string, status: string) {
+    const form = await this.receipts.finishForm(ctx, id);
+    const [t] = (await ctx.tx.execute<{ first_entry: Date | null; first_run: Date | null; last_receipt: Date | null }>(sql`
+      select (select min(e.created_at) from operation_card_rows e join operation_cards o on o.id = e.card_id join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null where o.card_id = ${id} and e.reversed_at is null) as first_entry,
+        (select min(x.started_at) from operation_card_timers x join operation_cards o on o.id = x.opc_id join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null where o.card_id = ${id}) as first_run,
+        (select max(r.created_at) from production_receipts r join documents d on d.id = r.id where r.card_id = ${id} and d.status <> 'cancelled') as last_receipt`)).rows;
+    const starts = [t.first_entry, t.first_run].filter(Boolean).map((d) => new Date(d as Date).getTime());
+    const actualStart = starts.length ? new Date(Math.min(...starts)) : null;
+    const actualEnd = ['completed', 'closed'].includes(status) && t.last_receipt ? new Date(t.last_receipt) : null;
+    return { received: form.received, toMake: form.toMake, processLoss: form.processLoss, actualStart, actualEnd, leadMinutes: actualStart && actualEnd ? Math.max(0, Math.round((actualEnd.getTime() - actualStart.getTime()) / 60000)) : null };
   }
 
   /** The job's figures now, as its close freezes them */
@@ -240,12 +279,11 @@ export class ProductionJobService {
   async closeCheck(ctx: Ctx, id: string) {
     const card = await this.cards.get(ctx, id);
     const blocks: string[] = [];
-    if (!CLOSABLE.includes(card.status)) blocks.push(`${card.number} is ${words(card.status)}: a job is closed once it is submitted to production`);
+    if (card.status === 'completed') blocks.push(`${card.number} is completed: it is done and needs no Close (Close ends a job short)`);
+    else if (!CLOSABLE.includes(card.status)) blocks.push(`${card.number} is ${words(card.status)}: a job is closed once it is submitted to production`);
     const operations = await this.operationsOf(ctx, id);
-    const running = operations.filter((o) => o.status === 'work_in_progress');
-    if (running.length) blocks.push(`${running.map((o) => o.number).join(', ')} ${them(running.length, 'has entries and is', 'have entries and are')} not completed: finish ${them(running.length, 'it', 'them')} with a final entry, or reverse ${them(running.length, 'its', 'their')} entries`);
-    const wip = await this.wipOf(ctx, id);
-    if (wip.length) blocks.push(`Its work in process still holds ${wip.map((w) => `${w.quantity} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ''}`).join(', ')}: return ${them(wip.length, 'it', 'them')} first (Return leftovers)`);
+    const running = operations.filter((o) => o.status === 'work_in_progress' || o.status === 'on_hold');
+    if (running.length) blocks.push(`${running.map((o) => o.number).join(', ')} ${them(running.length, 'is', 'are')} in progress, not completed: finish ${them(running.length, 'it', 'them')} with a final entry, or reverse ${them(running.length, 'its', 'their')} entries`);
     const out = (await ctx.tx.execute<{ number: string }>(sql`
       select d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${id} and d.status in ('sent', 'partly_received') order by d.number`)).rows.map((r) => r.number);
     if (out.length) blocks.push(`Its work is still at the job worker on ${out.join(', ')}: record ${them(out.length, 'its', 'their')} inward first`);
@@ -262,8 +300,11 @@ export class ProductionJobService {
       if (notIn.length) blocks.push(`Its last step gave pieces not received yet (${notIn.map((r) => `${r.productName}: ${r.made - r.received}`).join(', ')}): receive them first (Finish)`);
     }
     const jobMrs = await this.mrs.ofJob(ctx, id);
+    // What its work in process still holds stays there: returned after the close (ERPNext: Return Components)
+    const wip = await this.wipOf(ctx, id);
     return {
       jobCardId: id, number: card.number, status: card.status, blocks,
+      leftovers: wip.map((w) => `${w.quantity} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ''}`),
       cancels: operations.filter((o) => o.status === 'open').map((o) => o.number as string),
       frees: jobMrs.filter((m) => m.status === 'approved').map((m) => m.number as string),
       figures: await this.figuresOf(ctx, id),
@@ -306,13 +347,17 @@ export class ProductionJobService {
   }
 
   /**
-   * Re-opened with a reason: completed again when it closed completed, else stopped (opened again from there as any
-   * stopped job). The MRs its close freed hold again and its cancelled Operation Cards are open again. (Once its cost is
-   * settled, F12, it stays closed.)
+   * Re-opened with a reason, only where the plant allows it (setting manufacturing.reopen_closed, off: ERPNext's way, a
+   * closed Work Order can't be resumed): completed again when it closed completed (a close before 2026-11-15), else
+   * stopped (opened again from there as any stopped job). The MRs its close freed hold again and its cancelled Operation
+   * Cards are open again
    */
   async reopenClosed(ctx: Ctx, id: string, input: { reason?: string | null }) {
     const card = await this.cards.locked(ctx, id);
     if (card.status !== 'closed') throw new DomainError(`${card.number} is ${words(card.status)}: only a closed job is re-opened`, 409);
+    if ((await this.settings.get<boolean>(ctx, REOPEN_CLOSED, { companyId: card.companyId, plantId: card.plantId })).value !== true) {
+      throw new DomainError(`${card.number} is closed: a closed job is not re-opened. The setting Re-open closed jobs (System Settings › Production) allows it`, 409);
+    }
     const reason = input.reason?.trim() ?? '';
     if (reason.length < MIN_REASON) throw new DomainError(`Say why ${card.number} is re-opened (at least ${MIN_REASON} characters)`, 422);
     const [closure] = await ctx.tx.select().from(jobCardClosures).where(and(eq(jobCardClosures.cardId, id), isNull(jobCardClosures.reopenedAt))).limit(1);
@@ -323,6 +368,7 @@ export class ProductionJobService {
       if ((await this.docs.get(ctx, mrId)).status === 'closed') await this.docs.transition(ctx, { id: mrId, action: 'reopen', reason: why });
     }
     for (const opcId of closure?.cancelledOpcIds ?? []) await this.docs.transition(ctx, { id: opcId, action: 'restore', reason: why });
+    await this.holds.restore(ctx, id, 'closed', why);
     if (closure) await ctx.tx.update(jobCardClosures).set({ reopenedBy: ctx.userId, reopenedAt: new Date(), reopenReason: reason }).where(eq(jobCardClosures.id, closure.id));
     return this.job(ctx, id);
   }
@@ -434,8 +480,10 @@ export class ProductionJobService {
       qc: await this.qcOf(ctx, id),
       // Its reprints (F11)
       reprints: await this.rework.reprintsOf(ctx, id),
-      // Its pieces received so far (Production Receipts), of what it makes
-      received: (await this.receipts.finishForm(ctx, id)).received,
+      // Its pieces received so far (Production Receipts), of what it makes; its process loss; its actual start and end
+      ...await this.progressOf(ctx, id, card.status),
+      // Whether the plant lets a closed job be re-opened (W3)
+      reopenClosedAllowed: (await this.settings.get<boolean>(ctx, REOPEN_CLOSED, { companyId: card.companyId, plantId: card.plantId })).value === true,
       steps: { total: operations.length, byStatus: operations.reduce<Record<string, number>>((t, o) => ({ ...t, [o.status]: (t[o.status] ?? 0) + 1 }), {}) },
     };
   }

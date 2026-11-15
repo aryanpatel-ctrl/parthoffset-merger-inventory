@@ -9,6 +9,7 @@ import { DomainError } from '../../core/domain-error';
 import { addDays, fromLocalDateTime, localToday, toLocalDateTime } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
 import { companies, documents, downtimeEntries, floorPeople, jobCards, machines, operationCards, plants, reasons, shifts, users } from '../../db/schema';
+import { LIVE_CARD, OperationCardService } from './operation-card.service';
 
 /** The Downtime Entry's document type (ERPNext: Downtime Entry) */
 export const DTE = 'DTE';
@@ -38,7 +39,7 @@ const FIELDS = ['machineId', 'reasonId', 'fromAt', 'toAt', 'operatorId', 'shiftI
  */
 @Injectable()
 export class DowntimeService {
-  constructor(private readonly docs: DocumentService, private readonly audit: AuditService) {}
+  constructor(private readonly docs: DocumentService, private readonly audit: AuditService, private readonly opcs: OperationCardService) {}
 
   private async plantOf(ctx: Ctx, plantId: string) {
     const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId))
@@ -58,7 +59,7 @@ export class DowntimeService {
       shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
       operationCards: await ctx.tx.select({ id: operationCards.id, number: documents.number, operation: operationCards.operation, machineId: operationCards.machineId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${operationCards.cardId})` })
         .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
-        .where(and(eq(operationCards.plantId, plantId), inArray(documents.status, ['open', 'work_in_progress']))).orderBy(desc(documents.createdAt)).limit(200),
+        .where(and(eq(operationCards.plantId, plantId), inArray(documents.status, LIVE_CARD))).orderBy(desc(documents.createdAt)).limit(200),
     };
   }
 
@@ -137,7 +138,11 @@ export class DowntimeService {
     });
     if (v.toAt) await this.docs.transition(ctx, { id, action: 'end' });
     // The machine is down now: the card running on it (the machine screen, F13) is paused
-    else await ctx.tx.execute(sql`update operation_card_timers set ended_at = greatest(started_at, now()) where machine_id = ${v.machine.id} and ended_at is null`);
+    else {
+      // What runs on it is paused: its card on hold
+      const paused = (await ctx.tx.execute<{ opc_id: string }>(sql`update operation_card_timers set ended_at = greatest(started_at, now()) where machine_id = ${v.machine.id} and ended_at is null returning opc_id`)).rows;
+      for (const r of paused) await this.opcs.settle(ctx, r.opc_id);
+    }
     return this.get(ctx, id);
   }
 

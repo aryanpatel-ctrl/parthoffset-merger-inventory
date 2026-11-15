@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { DbService } from '../../../db/db.service';
-import { plantHolidays } from '../../../db/schema';
+import { machines, plantHolidays } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { MachinePlanningService } from '../../../modules/manufacturing/machine-planning.service';
 import { platformId } from '../../compat-ids';
@@ -56,5 +56,30 @@ export class CompatMachinePlanningController {
       return this.planning.removeHoliday(ctx, uuid);
     });
     return oldOk('Holiday removed', null);
+  }
+
+  /** A machine's own working hours (none: the plant's shifts) */
+  @Get('machines/:id/hours')
+  @RequirePermission(READ)
+  async hours(@Auth() who: Principal, @Param('id') id: string) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const uuid = await platformId(ctx.tx, machines, id, 'Machine not found');
+      await plantFor(ctx, who, READ, await this.planning.machinePlant(ctx, uuid));
+      return { hours: await this.planning.hoursOf(ctx, uuid) };
+    });
+    return oldOk('Working hours', out);
+  }
+
+  /** A machine's working hours set, all at once: { hours: [{ startsAt "HH:mm", endsAt "HH:mm" }] } (none: the plant's shifts) */
+  @Post('machines/:id/hours')
+  @HttpCode(200)
+  @RequirePermission(PLAN)
+  async setHours(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const done = await runAs(this.db, who, async (ctx) => {
+      const uuid = await platformId(ctx.tx, machines, id, 'Machine not found');
+      await plantFor(ctx, who, PLAN, await this.planning.machinePlant(ctx, uuid));
+      return this.planning.setHours(ctx, uuid, { hours: Array.isArray(body?.hours) ? body.hours as { startsAt?: unknown; endsAt?: unknown }[] : [] });
+    });
+    return oldOk(done.hours.length ? `${done.name} works ${done.hours.map((h) => `${h.startsAt}–${h.endsAt}`).join(', ')}` : `${done.name} works the plant's shifts`, mongoIds(done));
   }
 }

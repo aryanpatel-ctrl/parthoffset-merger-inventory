@@ -10,12 +10,15 @@ const PATH = "/operation-cards";
 const TABS = [
   { key: "open", label: "Open", query: "status=open", count: (c) => c?.open },
   { key: "work_in_progress", label: "Work in progress", query: "status=work_in_progress", count: (c) => c?.work_in_progress },
+  { key: "on_hold", label: "On hold", query: "status=on_hold", count: (c) => c?.on_hold },
   { key: "completed", label: "Completed", query: "status=completed", count: (c) => c?.completed },
   { key: "all", label: "All", query: "", count: (c) => c?.all },
 ];
 const tabOf = (asked) => (TABS.some((t) => t.key === asked) ? asked : "all");
 const LIMIT = 25;
 const LINE = "border.default";
+/** A booking's time, short: 16 Nov, 08:00 */
+const when = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 
 /**
  * Operation Cards (backend/docs/manufacturing-erp-flow.md F4; ERPNext: the Job Card list view): every step of the jobs in
@@ -29,7 +32,7 @@ export default function OperationCards() {
   const total = paging?.total ?? report.list.length;
   const from = total ? (report.page - 1) * LIMIT + 1 : 0;
   const to = Math.min(total, report.page * LIMIT);
-  const head = ["Operation Card", "Status", "Operation", "Workstation", "For quantity", "Good", "Waste", ""];
+  const head = ["Operation Card", "Status", "Operation", "Workstation", "Booked", "For quantity", "Good", "Waste", ""];
 
   return (
     <Box bg="bg.subtle" minH="100%" data-testid="operation-cards-list">
@@ -73,6 +76,7 @@ export default function OperationCards() {
                     <Td borderColor={LINE}><IndicatorPill type="operationCard" doc={r} /></Td>
                     <Td borderColor={LINE} fontSize="sm">{r.label}</Td>
                     <Td borderColor={LINE} fontSize="sm">{r.machineName || <Text as="span" color="fg.subtle">—</Text>}</Td>
+                    <Td borderColor={LINE} fontSize="xs" color="fg.muted" whiteSpace="nowrap">{r.plannedStart ? `${when(r.plannedStart)} – ${when(r.plannedEnd)}` : <Text as="span" color="fg.subtle">Not booked</Text>}</Td>
                     <Td borderColor={LINE} fontSize="sm" isNumeric>{`${formatNumber(r.plannedIn)} ${r.unitIn}`}</Td>
                     <Td borderColor={LINE} fontSize="sm" isNumeric>{r.good ? formatNumber(r.good) : ""}</Td>
                     <Td borderColor={LINE} fontSize="sm" isNumeric>{r.waste ? formatNumber(r.waste) : ""}</Td>

@@ -88,6 +88,11 @@ export class MaterialIssueService {
     if (!input.mrId) throw new DomainError('Which MR is issued? (materialRequisition)', 422);
     const mr = await this.mrs.get(ctx, input.mrId);
     if (mr.status === 'fulfilled') throw new DomainError(`${mr.number} is fulfilled: everything approved on it is issued`, 409);
+    // A stopped job's MR is closed while it is stopped (its holds freed): said as the job's stop
+    if (mr.status === 'closed' && mr.jobDocId) {
+      const job = await this.docs.get(ctx, mr.jobDocId);
+      if (job.status === 'stopped') throw new DomainError(`${mr.number} can't be issued: ${job.label} is stopped: open it again first`, 409);
+    }
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
     if (!input.issuedTo) throw new DomainError('Who takes the goods? (issued to)', 422);
     const [person] = await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, input.issuedTo)).limit(1);

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, time, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants, users } from './core';
 import { documents } from './documents';
 import { items, suppliers } from './masters';
@@ -228,6 +228,8 @@ export const productionReceipts = pgTable('production_receipts', {
   scrapDocId: uuid('scrap_doc_id'),
   // What of the job's scrap value this receipt took off its goods' value (in the share it received, as its time)
   scrapCredit: numeric('scrap_credit', { precision: 18, scale: 4 }).notNull().default('0'),
+  // A final receipt's pieces short of what the job makes: its process loss (ERPNext: the Work Order's process loss)
+  processLoss: numeric('process_loss', { precision: 14, scale: 3 }).notNull().default('0'),
   floorValue: numeric('floor_value', { precision: 18, scale: 4 }).notNull().default('0'),
   operatingCost: numeric('operating_cost', { precision: 18, scale: 4 }).notNull().default('0'),
   consumptionDocId: uuid('consumption_doc_id'),
@@ -440,6 +442,22 @@ export const plantHolidays = pgTable('plant_holidays', {
   foreignKey({ name: 'plant_holidays_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
 ]);
 
+/** A machine's own working hours (ERPNext: the Workstation's working hours): none, it works its plant's shifts */
+export const machineWorkingHours = pgTable('machine_working_hours', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  machineId: uuid('machine_id').notNull(),
+  startsAt: time('starts_at').notNull(),
+  endsAt: time('ends_at').notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('machine_working_hours_tenant_id').on(t.tenantId, t.id),
+  index('machine_working_hours_machine').on(t.tenantId, t.machineId),
+  check('machine_working_hours_times', sql`${t.startsAt} <> ${t.endsAt}`),
+  foreignKey({ name: 'machine_working_hours_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }).onDelete('cascade'),
+]);
+
 /**
  * A run of an Operation Card on a machine (F13; ERPNext: the Job Card's time log): started on the machine screen, paused
  * or completed; one running per machine and per card. Its entry (rowId) is the card's entry its runs became
@@ -581,4 +599,40 @@ export const scrapSaleLines = pgTable('scrap_sale_lines', {
   check('scrap_sale_lines_quantity', sql`${t.quantity} > 0 and ${t.rate} >= 0`),
   foreignKey({ name: 'scrap_sale_lines_sale_fk', columns: [t.tenantId, t.saleId], foreignColumns: [scrapSales.tenantId, scrapSales.id] }).onDelete('cascade'),
   foreignKey({ name: 'scrap_sale_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+]);
+
+/**
+ * What a job's stop, completion or close freed of its MRs' holds (ERPNext: the Work Order's reservation released when it
+ * is Stopped, Completed or Closed): the MRs closed then, opened again (holding again) when it goes on
+ */
+export const jobHoldReleases = pgTable('job_hold_releases', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  cardId: uuid('card_id').notNull(),
+  cause: text('cause').notNull().$type<'stopped' | 'completed' | 'closed'>(),
+  mrIds: jsonb('mr_ids').notNull().$type<string[]>().default([]),
+  releasedBy: uuid('released_by'),
+  releasedAt: timestamp('released_at', { withTimezone: true }).notNull().defaultNow(),
+  restoredBy: uuid('restored_by'),
+  restoredAt: timestamp('restored_at', { withTimezone: true }),
+}, (t) => [
+  unique('job_hold_releases_tenant_id').on(t.tenantId, t.id),
+  index('job_hold_releases_card').on(t.tenantId, t.cardId),
+  check('job_hold_releases_cause', sql`${t.cause} in ('stopped', 'completed', 'closed')`),
+  foreignKey({ name: 'job_hold_releases_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
+]);
+
+/** What a receipt charged of each step's machine and labour time (ERPNext: the Manufacture entry's operating cost per operation) */
+export const productionReceiptOperations = pgTable('production_receipt_operations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  receiptId: uuid('receipt_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  pieces: numeric('pieces', { precision: 14, scale: 3 }).notNull().default('0'),
+  cost: numeric('cost', { precision: 14, scale: 4 }).notNull().default('0'),
+}, (t) => [
+  unique('production_receipt_operations_tenant_id').on(t.tenantId, t.id),
+  index('production_receipt_operations_opc').on(t.tenantId, t.opcId),
+  foreignKey({ name: 'production_receipt_operations_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'production_receipt_operations_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
 ]);

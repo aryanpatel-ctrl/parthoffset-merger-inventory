@@ -8,8 +8,10 @@ import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpHeadline, ErpPageHead, ErpSidebar, IndicatorPill } from "../../../shared/erp";
 import EntryDialog from "../components/EntryDialog";
+import StartDialog from "../components/StartDialog";
 
-const clock = (minutes) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(Math.floor(minutes % 60)).padStart(2, "0")}`;
+/** HH:MM:SS of minutes (ERPNext: the workstation's job timer) */
+const clock = (minutes) => [Math.floor(minutes / 60), Math.floor(minutes % 60), Math.floor((minutes * 60) % 60)].map((n) => String(n).padStart(2, "0")).join(":");
 const when = (at) => (at ? new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "");
 
 /** The running card's time: what its runs measured, and the run now up to this second */
@@ -39,6 +41,7 @@ export default function MachineScreen() {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const [completing, setCompleting] = useState(null);
+  const [starting, setStarting] = useState(null);
   const read = useCallback(() => {
     apiClient.get(`/machine-screen/${id}`).then((res) => {
       const readAt = Date.now();
@@ -55,7 +58,13 @@ export default function MachineScreen() {
   }, [read]);
   const elapsed = useElapsed(data?.running?.timer);
 
-  const go = async (cardId, path, done) => { if (await act(() => apiClient.post(`/operation-cards/${cardId}/${path}`, {}), done, "Not done")) read(); };
+  const go = async (cardId, path, done, body = {}) => { if (await act(() => apiClient.post(`/operation-cards/${cardId}/${path}`, body), done, "Not done")) read(); };
+  // Start asks who runs it (ERPNext: Start Job asks the employee), a resume offers the one before
+  const startIt = async (body) => {
+    const c = starting;
+    setStarting(null);
+    await go(c._id ?? c.id, "start", c.timer.runs > 0 ? "Resumed" : "Started", body);
+  };
   const openComplete = async (c) => {
     const card = await act(() => apiClient.get(`/operation-cards/${c._id ?? c.id}`));
     if (card) setCompleting({ card: card.data, minutes: Math.round(c.timer.minutes + (c.timer.running ? (Date.now() - c.timer.readAt) / 60000 : 0)) });
@@ -117,7 +126,7 @@ export default function MachineScreen() {
                 {mayRun && (
                   <Flex gap={2} justify="flex-end">
                     {paused && <Button size="md" variant="secondary" onClick={() => openComplete(c)} isLoading={busy}>Complete</Button>}
-                    <Button size="md" variant="primary" onClick={() => go(c._id ?? c.id, "start", paused ? "Resumed" : "Started")} isLoading={busy} isDisabled={!!r || !!data.down || !ready}
+                    <Button size="md" variant="primary" onClick={() => setStarting(c)} isLoading={busy} isDisabled={!!r || !!data.down || !ready}
                       title={!ready ? `${c.jobNumber} is ${String(c.jobStatus).replace(/_/g, " ")}` : undefined}>{paused ? "Resume" : "Start"}</Button>
                   </Flex>
                 )}
@@ -127,6 +136,7 @@ export default function MachineScreen() {
         </ErpCard>
       </Box>
       </Flex>
+      {starting && <StartDialog card={{ ...starting, machineName: data.machine.name }} resume={starting.timer.runs > 0} operatorId={starting.timer.operatorId ?? ""} onClose={() => setStarting(null)} onStart={startIt} busy={busy} />}
       {completing && (
         <EntryDialog isOpen onClose={() => setCompleting(null)} card={completing.card} onSave={complete} busy={busy}
           title={`Complete: ${completing.card.number} · ${completing.card.label}`} initial={{ runningMinutes: String(completing.minutes) }} />

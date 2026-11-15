@@ -36,6 +36,8 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
   const rows = form?.rows ?? [];
   const over = rows.some((r, i) => Number(qty[i] || 0) > r.max);
   const pieces = rows.reduce((t, r, i) => t + Number(qty[i] || 0), 0);
+  // What a last receipt leaves short of what it makes: its process loss (ERPNext: Consider Process Loss)
+  const short = rows.reduce((t, r, i) => (r.stopped ? t : t + Math.max(0, r.productionQty - r.received - Number(qty[i] || 0))), 0);
   const save = () => onSave({ receiptDate: date, final, scrapKg: scrapKg === "" ? null : Number(scrapKg), lines: rows.map((r, i) => ({ sobId: r.sobId, orderId: r.orderId, quantity: Number(qty[i] || 0) })).filter((l) => l.quantity > 0) });
 
   return (
@@ -72,6 +74,7 @@ export default function FinishDialog({ isOpen, onClose, job, onSave, busy }) {
                   <Text fontSize="xs" color="fg.subtle" mt={1}>{form.scrapWeighable ? `${formatNumber(form.scrapKg)} Kg from its steps' waste since the last receipt. Weigh the bin and type it if different.` : "Its paper has no size or GSM: weigh the scrap and type it."}</Text></FormControl>
               </Box>
               <Checkbox isChecked={final} onChange={(e) => setFinal(e.target.checked)} data-testid="finish-final">The last receipt: the job makes nothing more (it completes, its work in process all used)</Checkbox>
+              {final && short > 0 && <Text fontSize="xs" color="indicator.red.fg" mt={1} data-testid="finish-loss">{`${formatNumber(short)} pieces short of what it makes: booked as its process loss.`}</Text>}
               <Text fontSize="sm" color={over ? "indicator.red.fg" : "fg.subtle"}>{over ? "More than a product's last step gave" : `${formatNumber(pieces)} pieces received now; ${formatNumber(form.received)} of ${formatNumber(form.toMake)} before`}</Text>
             </Box>
           )}

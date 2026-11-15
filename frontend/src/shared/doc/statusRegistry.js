@@ -236,9 +236,9 @@ const REGISTRY = {
     field: "status",
     states: {
       open: { label: "Open", color: "gray" },
-      // ERPNext's Work Order colours: Not Started orange, In Process yellow, Stopped red, Completed green
-      not_started: { label: "Not started", color: "orange" },
-      in_process: { label: "In process", color: "yellow" },
+      // ERPNext's Work Order list colours (work_order_list.js): Not Started red, In Process orange, Stopped red, Completed green
+      not_started: { label: "Not started", color: "red" },
+      in_process: { label: "In process", color: "orange" },
       stopped: { label: "Stopped", color: "red" },
       completed: { label: "Completed", color: "green" },
       closed: { label: "Closed", color: "gray" },
@@ -261,8 +261,6 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
-  // An Operation Card (ERPNext: Job Card), one step of a submitted job: open, work in progress (its entries), completed
-  // (its final entry)
   // A Job Work Challan (GST Rule 55): at the job worker, partly back, all back, cancelled
   jobWork: {
     field: "status",
@@ -282,11 +280,14 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
+  // An Operation Card (ERPNext: Job Card), one step of a submitted job: open; work in progress once started or entered;
+  // on hold while paused; completed by its final entry. ERPNext's Job Card list colours (job_card_list.js)
   operationCard: {
     field: "status",
     states: {
-      open: { label: "Open", color: "gray" },
-      work_in_progress: { label: "Work in progress", color: "yellow" },
+      open: { label: "Open", color: "red" },
+      work_in_progress: { label: "Work in progress", color: "orange" },
+      on_hold: { label: "On hold", color: "blue" },
       completed: { label: "Completed", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },

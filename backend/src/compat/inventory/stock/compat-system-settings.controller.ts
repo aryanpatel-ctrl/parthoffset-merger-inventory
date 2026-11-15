@@ -9,10 +9,10 @@ import { categories, companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
-import { SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
+import { REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
 import { WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, REWORK_COST_IN_FG } from '../../../modules/manufacturing/production-receipt.service';
-import { PLAN_ON_SUBMIT, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
+import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
 import { SCRAP_ITEM } from '../../../modules/manufacturing/scrap.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
@@ -69,6 +69,13 @@ export const SHOWN: Record<string, Shown> = {
   [FG_QC_SKIP_CATEGORIES]: { group: PRODUCTION },
   [REWORK_COST_IN_FG]: { group: PRODUCTION },
   [PLAN_ON_SUBMIT]: { group: PRODUCTION },
+  // Acted on at a closed job's Re-open (backend/docs/erpnext-gap-review.md W3)
+  [REOPEN_CLOSED]: { group: PRODUCTION },
+  // Acted on when a job's steps are booked (Machine Planning; ERPNext: Manufacturing Settings' capacity planning)
+  [MINS_BETWEEN_OPERATIONS]: { group: PRODUCTION },
+  [ALLOW_OVERTIME]: { group: PRODUCTION },
+  [PRODUCTION_ON_HOLIDAYS]: { group: PRODUCTION },
+  [PLANNING_DAYS]: { group: PRODUCTION },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
   // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
   [JOB_DEMAND_REVIEW]: { group: PRODUCTION },

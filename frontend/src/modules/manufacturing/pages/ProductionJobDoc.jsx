@@ -19,9 +19,9 @@ import JobCostSheet from "../components/JobCostSheet";
 import FieldsDialog from "../components/FieldsDialog";
 
 /** One figure of the dashboard: its label small, its value large */
-function Figure({ label, value, tone }) {
+function Figure({ label, value, tone, testId }) {
   return (
-    <Box>
+    <Box data-testid={testId}>
       <Text fontSize="xs" color="fg.subtle">{label}</Text>
       <Text fontSize="lg" fontWeight="semibold" color={tone ?? "fg.heading"}>{value}</Text>
     </Box>
@@ -32,14 +32,15 @@ const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.or
 const ASKS = {
   submit: { title: "Submit it as it stands?", placeholder: "Why it goes as it stands (e.g. the die comes before printing ends)", confirm: "Submit to production", color: "blue" },
   withdraw: { title: "Take it back to open?", placeholder: "Why (e.g. press 1 is down this week)", confirm: "Back to open", color: "red", prompt: "Its Operation Cards are cancelled; it can be corrected and submitted again. Refused while material is out with it." },
-  stop: { title: "Stop this job?", placeholder: "Why (e.g. client payment pending)", confirm: "Stop", color: "red", prompt: "No material goes to it and none of its steps is entered until it is opened again." },
+  stop: { title: "Stop this job?", placeholder: "Why (e.g. client payment pending)", confirm: "Stop", color: "red", prompt: "No material goes to it and none of its steps is entered until it is opened again. What its MRs hold in the store is freed meanwhile, and held again when it is opened." },
   reopenClosed: { title: "Re-open this closed job?", placeholder: "Why (e.g. the client wants 2,000 more)", confirm: "Re-open", color: "blue", prompt: "Its MRs hold their stock again and its cancelled Operation Cards are open again. A job closed short comes back stopped: Re-open it from there." },
-  leftovers: { title: "Return its leftovers?", placeholder: "Why (e.g. job closed short, 40 sheets not needed)", confirm: "Return", color: "blue", prompt: "Everything still in its work in process goes back on the issue slip it came on; its MR asks for it again." },
+  leftovers: { title: "Return its leftovers?", placeholder: "Why (e.g. job closed short, 40 sheets not needed)", confirm: "Return", color: "blue", prompt: "Everything still in its work in process goes back to the store on the issue slip it came on. While the job goes on its MR asks for it again; a completed or closed job's asks for nothing more." },
 };
 /** A booking's time, short (F12) */
 const shortWhen = (at) => new Date(at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 /** The statuses a job closes from (ERPNext: Close) */
-const CLOSABLE = ["not_started", "in_process", "stopped", "completed"];
+// Close ends a job short (ERPNext: Close); a completed job is done and needs none
+const CLOSABLE = ["not_started", "in_process", "stopped"];
 
 /** The check, what stops it first, then what warns, then what passed; each line with its state */
 function CheckList({ items, testId }) {
@@ -115,7 +116,9 @@ export default function ProductionJobDoc() {
     if (await post("close", { reason }, `${job.number} closed`, "Not closed")) setClosing(false);
   };
   const hasLeftovers = (job.wip ?? []).length > 0;
-  const mayReturn = mayChange && hasLeftovers && ["in_process", "stopped", "completed"].includes(status);
+  // Return Components (ERPNext): while it is in process, and after it is completed or closed; never while stopped
+  const mayReturn = mayChange && hasLeftovers && ["in_process", "completed", "closed"].includes(status);
+  const mayReopenClosed = mayChange && status === "closed" && !!job.reopenClosedAllowed;
   const mayClose = mayChange && CLOSABLE.includes(status);
 
   // Start (ERPNext: the Work Order's Start): the store's Material Issue of the job's MR, into its work in process
@@ -131,8 +134,8 @@ export default function ProductionJobDoc() {
     : mayChange && status === "stopped" ? { label: "Re-open", onClick: () => post("reopen", {}, `${job.number} opened again`, "Not opened"), isLoading: busy }
       : mayFinish ? { label: "Finish", onClick: () => setFinishing(true) }
         : mayIssue ? { label: status === "not_started" ? "Start" : "Send more material", onClick: start }
-          : mayChange && status === "completed" ? { label: "Close", onClick: () => setClosing(true) }
-            : mayChange && status === "closed" ? { label: "Re-open", onClick: () => setAsking("reopenClosed") }
+          : mayReturn && ["completed", "closed"].includes(status) ? { label: "Return leftovers", onClick: () => setAsking("leftovers") }
+            : mayReopenClosed ? { label: "Re-open", onClick: () => setAsking("reopenClosed") }
               : undefined;
   const statusMenu = mayChange ? [
     { label: "Stop…", danger: true, hidden: !["not_started", "in_process"].includes(status), onClick: () => setAsking("stop") },
@@ -140,12 +143,16 @@ export default function ProductionJobDoc() {
     { label: "Reprint…", hidden: status !== "in_process", onClick: openReprint },
     { label: "Plan on machines", hidden: !["not_started", "in_process"].includes(status), onClick: () => post("plan", {}, "Its steps are booked on their machines", "Not booked") },
     { label: "Close…", danger: true, hidden: !mayClose, onClick: () => setClosing(true) },
+    { label: "Re-open…", hidden: !mayReopenClosed || !hasLeftovers, onClick: () => setAsking("reopenClosed") },
   ] : [];
   const createMenu = [
     { label: "Material Issue", hidden: !mayIssue, onClick: start }, { label: "Production Receipt", hidden: !mayFinish, onClick: () => setFinishing(true) },
     { label: "Return of leftovers", hidden: !mayReturn, onClick: () => setAsking("leftovers") },
   ];
 
+  // What its last receipt found short, and leftovers still in its work in process once it is done
+  const lossWords = job.processLoss > 0 ? ` (${formatNumber(job.processLoss)} short: its process loss)` : "";
+  const leftoverWords = hasLeftovers ? " Its work in process still holds leftovers: Return leftovers sends them back to the store." : "";
   // Pieces received and not inspected yet (a category that skips QC has none)
   const waitingQc = Math.max(0, (job.received ?? 0) - (job.qc?.accepted ?? 0) - (job.qc?.rejected ?? 0));
   const headline = status === "open"
@@ -154,9 +161,9 @@ export default function ProductionJobDoc() {
       : status === "not_started" ? { color: "blue", text: "Submitted to production. Next: Start sends its material from the store to the job." }
         : status === "in_process" ? { color: "yellow", text: `In production: ${formatNumber(job.received ?? 0)} of ${formatNumber(job.pieces)} pieces received. Enter each step on its Operation Card; Finish receives the pieces.` }
           : status === "completed" ? (waitingQc > 0
-            ? { color: "orange", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received, ${formatNumber(waitingQc)} waiting for their QC. Inspect them, then close the job.` }
-            : { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received, ${formatNumber(job.qc?.accepted ?? 0)} accepted${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}. Close the job once nothing is left open.` })
-            : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}. Its figures are frozen as they stood; Re-open it to change anything.` } : null;
+            ? { color: "orange", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received${lossWords}, ${formatNumber(waitingQc)} waiting for their QC. Inspect them (FG Quality Checks).${leftoverWords}` }
+            : { color: "green", text: `Completed: ${formatNumber(job.received ?? 0)} pieces received${lossWords}, ${formatNumber(job.qc?.accepted ?? 0)} accepted${job.qc?.rejected ? `, ${formatNumber(job.qc.rejected)} rejected` : ""}. They are dispatched from the order's finished goods.${leftoverWords}` })
+            : status === "closed" ? { color: "blue", text: `Closed${job.closure?.reason ? `: ${job.closure.reason}` : ""}. Its figures are frozen as they stood.${leftoverWords}${job.reopenClosedAllowed ? " Re-open it to change anything." : ""}` } : null;
 
   const byStatus = job.steps?.byStatus ?? {};
   const conn = job.connections ?? { mrs: [], issues: [], operationCards: 0 };
@@ -177,15 +184,18 @@ export default function ProductionJobDoc() {
       <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={6} mb={4}>
         <ProgressBar label="Pieces" unit="Pcs" total={job.pieces} testId="job-progress" parts={[
           { key: "received", label: "received", value: job.received ?? 0, color: "green" },
+          { key: "lost", label: "process loss", value: job.processLoss ?? 0, color: "red" },
         ]} />
         <ProgressBar label="Operation Cards" total={job.steps.total} testId="steps-progress" parts={[
           { key: "completed", label: "completed", value: byStatus.completed ?? 0, color: "green" },
-          { key: "running", label: "running", value: byStatus.work_in_progress ?? 0, color: "yellow" },
+          { key: "running", label: "in progress", value: byStatus.work_in_progress ?? 0, color: "orange" },
+          { key: "held", label: "on hold", value: byStatus.on_hold ?? 0, color: "yellow" },
         ]} />
       </Grid>
-      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={6} pt={4} borderTop="1px solid" borderColor="border.default" data-testid="job-figures">
+      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(5, 1fr)" }} gap={6} pt={4} borderTop="1px solid" borderColor="border.default" data-testid="job-figures">
         <Figure label="To make" value={`${formatNumber(job.pieces)} Pcs`} />
         <Figure label="Received" value={formatNumber(job.received ?? 0)} />
+        <Figure label="Process loss" value={formatNumber(job.processLoss ?? 0)} tone={job.processLoss ? "indicator.red.fg" : undefined} testId="job-loss" />
         <Figure label="Accepted by QC" value={formatNumber(job.qc?.accepted ?? 0)} />
         <Figure label="Rejected by QC" value={formatNumber(job.qc?.rejected ?? 0)} tone={job.qc?.rejected ? "indicator.red.fg" : undefined} />
       </Grid>
@@ -207,6 +217,9 @@ export default function ProductionJobDoc() {
             { label: "Good sheets", value: formatNumber(job.sheets) },
             { label: "Sheets from store", value: `${formatNumber(job.paperSheets)} (cut ${job.paperCut})` },
             { label: "Paper", value: job.paperName },
+            { label: "Actual start", value: job.actualStart ? shortWhen(job.actualStart) : "Not started", testId: "job-actual-start" },
+            { label: "Actual end", value: job.actualEnd ? shortWhen(job.actualEnd) : "" },
+            { label: "Lead time", value: job.leadMinutes ? (job.leadMinutes >= 1440 ? `${formatNumber(Math.round(job.leadMinutes / 144) / 10)} days` : `${formatNumber(Math.round(job.leadMinutes / 6) / 10)} hours`) : "" },
           ],
         ]} />
       </ErpSection>

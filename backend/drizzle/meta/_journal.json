@@ -981,6 +981,20 @@
       "when": 1794981906623,
       "tag": "0139_scrap",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1794981966623,
+      "tag": "0140_machine_hours",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1794982026623,
+      "tag": "0141_job_flow",
+      "breakpoints": true
     }
   ]
 }
