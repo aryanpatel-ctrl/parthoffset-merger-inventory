@@ -308,3 +308,39 @@ export const jobCardClosures = pgTable('job_card_closures', {
   foreignKey({ name: 'job_card_closures_closed_by_fk', columns: [t.tenantId, t.closedBy], foreignColumns: [users.tenantId, users.id] }),
   foreignKey({ name: 'job_card_closures_reopened_by_fk', columns: [t.tenantId, t.reopenedBy], foreignColumns: [users.tenantId, users.id] }),
 ]);
+
+/**
+ * A Downtime Entry (backend/docs/manufacturing-erp-flow.md F9; ERPNext: Downtime Entry): a machine stopped from–to,
+ * why (a reason of kind downtime), who ran it and on which shift, and the Operation Card it stopped, if any. Running while
+ * it has no end (the machine is down now), ended once it has one; cancelled with a reason. Never two of a machine at once
+ */
+export const downtimeEntries = pgTable('downtime_entries', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  machineId: uuid('machine_id').notNull(),
+  reasonId: uuid('reason_id').notNull(),
+  fromAt: timestamp('from_at', { withTimezone: true }).notNull(),
+  toAt: timestamp('to_at', { withTimezone: true }),
+  operatorId: uuid('operator_id'),
+  shiftId: uuid('shift_id'),
+  opcId: uuid('opc_id'),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('downtime_entries_tenant_id').on(t.tenantId, t.id),
+  index('downtime_entries_machine').on(t.tenantId, t.machineId, t.fromAt),
+  index('downtime_entries_plant').on(t.tenantId, t.plantId, t.fromAt),
+  index('downtime_entries_opc').on(t.tenantId, t.opcId),
+  check('downtime_entries_times', sql`${t.toAt} is null or ${t.toAt} > ${t.fromAt}`),
+  foreignKey({ name: 'downtime_entries_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'downtime_entries_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'downtime_entries_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+  foreignKey({ name: 'downtime_entries_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'downtime_entries_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'downtime_entries_shift_fk', columns: [t.tenantId, t.shiftId], foreignColumns: [shifts.tenantId, shifts.id] }),
+  foreignKey({ name: 'downtime_entries_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+]);

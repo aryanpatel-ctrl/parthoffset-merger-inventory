@@ -263,6 +263,15 @@ const REGISTRY = {
   },
   // An Operation Card (ERPNext: Job Card), one step of a submitted job: open, work in progress (its entries), completed
   // (its final entry)
+  // A Downtime Entry (F9; ERPNext: Downtime Entry): running while the machine is down, ended, cancelled
+  downtime: {
+    field: "status",
+    states: {
+      running: { label: "Down now", color: "orange" },
+      ended: { label: "Ended", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
   operationCard: {
     field: "status",
     states: {

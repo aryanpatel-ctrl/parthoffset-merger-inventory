@@ -22,3 +22,20 @@ export const addDays = (date: string, days: number): string => {
   const [y, m, d] = date.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 };
+
+/** A local date and time there ('YYYY-MM-DDTHH:mm', as a datetime-local field gives it) as its instant; null when it isn't one */
+export const fromLocalDateTime = (local: string, timeZone: string): Date | null => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(local.trim());
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x ?? 0));
+  const n = new Date(Date.UTC(y, mo - 1, d, h, mi, s || 0));
+  // A day or time that does not exist (30 February, 25:00) is none
+  if (n.getUTCFullYear() !== y || n.getUTCMonth() !== mo - 1 || n.getUTCDate() !== d || n.getUTCHours() !== h || n.getUTCMinutes() !== mi) return null;
+  return new Date(n.getTime() - offsetMinutes(timeZone, n) * 60000);
+};
+
+/** An instant as the local date and time there, 'YYYY-MM-DDTHH:mm' */
+export const toLocalDateTime = (at: Date, timeZone: string): string => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+};

@@ -102,6 +102,21 @@ export default function OperationCardDoc() {
     </Box>
   );
 
+  // Its downtime (F9): the machine stopped while it ran
+  const stops = card.downtime ?? [];
+  const downtime = (
+    <Box px={{ base: 3, md: 5 }} py={4} data-testid="opc-downtime">
+      <ErpGrid rows={stops} rowKey={(d) => d._id ?? d.id} onRowClick={(d) => navigate(`/admin/manufacturing/downtime/${d._id ?? d.id}`)} empty="No downtime entered against it." columns={[
+        { key: "number", label: "Downtime Entry", render: (d) => <Text as="span" fontWeight="medium">{d.number}</Text> },
+        { key: "machine", label: "Workstation", render: (d) => d.machineName },
+        { key: "reason", label: "Stop reason", render: (d) => d.reason },
+        { key: "from", label: "From", render: (d) => d.from.replace("T", " ") },
+        { key: "to", label: "To", render: (d) => (d.to ? d.to.replace("T", " ") : "still down") },
+        { key: "minutes", label: "Minutes", isNumeric: true, render: (d) => formatNumber(d.minutes) },
+      ]} />
+    </Box>
+  );
+
   const activity = (
     <Box px={{ base: 3, md: 5 }} py={4}>
       <ErpTimeline testId="opc-activity" when={(at) => timeAgo(at)} items={[...card.rows].reverse().flatMap((r) => [
@@ -119,7 +134,10 @@ export default function OperationCardDoc() {
         indicator={<span data-testid="opc-status"><IndicatorPill type="operationCard" doc={card} /></span>}
         subtitle={[card.label, card.job.number, card.machineName].filter(Boolean).join(" · ")}
         primary={primary}
-        menus={[{ label: "Status", items: [{ label: "Reverse the latest entry…", danger: true, hidden: !mayEnter || live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) }] }]}
+        menus={[
+          { label: "Status", items: [{ label: "Reverse the latest entry…", danger: true, hidden: !mayEnter || live.length === 0 || card.status === "cancelled", onClick: () => setReversing(true) }] },
+          { label: "Create", items: [{ label: "Downtime Entry", hidden: !mayEnter || card.status === "cancelled", onClick: () => navigate(`/admin/manufacturing/downtime/new?opcId=${id}`) }] },
+        ]}
         more={[{ label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }, { label: "Reload", onClick: reload }]}
         busy={busy}
       />
@@ -145,6 +163,7 @@ export default function OperationCardDoc() {
             <DocTabs stickyTop="64px" tabs={[
               { key: "details", label: "Details", content: details },
               { key: "entries", label: `Entries${live.length ? ` (${live.length})` : ""}`, content: entries },
+              { key: "downtime", label: `Downtime${stops.length ? ` (${stops.length})` : ""}`, content: downtime },
               { key: "activity", label: "Activity", content: activity },
             ]} />
           </ErpCard>

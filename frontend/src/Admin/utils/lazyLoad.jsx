@@ -226,6 +226,9 @@ export const ProductionJobs = lazyPage(() => import("../../modules/manufacturing
 export const ProductionJobDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionJobDoc"));
 export const FgQualityChecks = lazyPage(() => import("../../modules/manufacturing/pages/FgQualityChecks"));
 export const FgQualityCheckDoc = lazyPage(() => import("../../modules/manufacturing/pages/FgQualityCheckDoc"));
+export const DowntimeEntries = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeEntries"));
+export const DowntimeEntryDoc = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeEntryDoc"));
+export const DowntimeAnalysis = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeAnalysis"));
 export const ProductionReceiptDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionReceiptDoc"));
 export const OperationCards = lazyPage(() => import("../../modules/manufacturing/pages/OperationCards"));
 export const OperationCardDoc = lazyPage(() => import("../../modules/manufacturing/pages/OperationCardDoc"));

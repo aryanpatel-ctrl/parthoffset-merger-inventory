@@ -12,6 +12,7 @@ import { OPC, ProductionJobService, SUBMIT_NEEDS_STOCK_COMPLETE } from './produc
 import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService } from './production-receipt.service';
 import { FgQualityService, FQC } from './fg-quality.service';
 import { FinishedGoodsOpeningService } from './fg-opening.service';
+import { DowntimeService, DTE } from './downtime.service';
 
 /**
  * Manufacturing, rebuilt on ERPNext's flow (backend/docs/manufacturing-erp-flow.md): a Job Card as the Work Order once
@@ -19,8 +20,8 @@ import { FinishedGoodsOpeningService } from './fg-opening.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -55,6 +56,22 @@ export class ManufacturingModule implements OnModuleInit {
       readRights: ['jobcardgenerate_read'],
       numberPattern: 'PRD-{YYYY}-{####}',
       lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
+    // Downtime Entries (F9; ERPNext: Downtime Entry): running while the machine is down (no end yet), ended once it has
+    // one; cancelled with a reason
+    this.types.register({
+      type: DTE,
+      label: 'Downtime Entry',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'DTE-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'running',
+        closed: ['ended', 'cancelled'],
+        actions: {
+          end: { from: ['running'], to: 'ended', label: 'end' },
+          cancel: { from: ['running', 'ended'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
     });
     // FG Quality Checks (ERPNext: Quality Inspection; SAP: the usage decision): decided; cancelled while its stock is untouched
     this.types.register({

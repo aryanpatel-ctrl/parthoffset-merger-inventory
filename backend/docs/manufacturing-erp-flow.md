@@ -283,6 +283,13 @@ Until F2, a job is simply `open`. Material Issue needs only an approved MR.
 - **Re-open** after close needs a reason, and only before cost is settled.
 
 ### F9. Downtime Entry (ERPNext: Downtime Entry)
+**Status: built 2026-11-15, not committed.** Migration `0133_downtime_entries` adds `downtime_entries` (doc type DTE, DTE-{YYYY}-{####}). `downtime.service.ts`, compat `/downtime-entries` (list, counts, form, analysis, create, edit, end, cancel). Screens: Manufacturing → Downtime Entries (Down now / Ended / Cancelled, by workstation), the entry page (new or entered, in ERPNext's form layout), Downtime Analysis. On an Operation Card: Create ▾ Downtime Entry, and its Downtime tab.
+- **Fields:** workstation, operator (floor person), from–to as the plant's local time, shift, stop reason (kind downtime; one that needs a note asks for it), the Operation Card it stopped (it must run on that workstation), remarks.
+- **Running** while it has no end (the machine is down now; End now ends it), **ended** once it has one, **cancelled** with a reason. Edited, field by field in its history; an ended one's end changes but never comes off.
+- **Checks:** a machine is never down twice at once (refused, naming the other entry). Nothing begins or ends in the future (5 minutes of slack for the clock).
+- **Downtime Analysis** (ERPNext's report): the live entries' minutes between two dates at the plant (the last 7 days by default), by workstation (most down first, split by reason) and by reason. An entry across the edge counts only its part inside; a running one counts up to now.
+- **Rights:** read with jobcardgenerate_read, entered with jobcardgenerate_update.
+
 - Fields: machine, operator, from–to, reason (reasons of kind downtime), optional Operation Card, note.
 - Report: downtime by machine and reason.
 

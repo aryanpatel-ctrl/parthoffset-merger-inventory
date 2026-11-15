@@ -40,6 +40,7 @@ import { OperationCardService, WASTE_OVER_ALLOWANCE } from '../src/modules/manuf
 import { FG_QC_SKIP_CATEGORIES, ProductionReceiptService } from '../src/modules/manufacturing/production-receipt.service';
 import { FgQualityService } from '../src/modules/manufacturing/fg-quality.service';
 import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-opening.service';
+import { DowntimeService } from '../src/modules/manufacturing/downtime.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2525,5 +2526,75 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect((await http().get(`${P}?status=closed`).set(as('planner'))).body.data.data.map((r: { number: string }) => r.number)).toContain(j.card.number);
     const again = await http().post(`${P}/${id}/reopen-closed`).set(as('planner')).send({ reason: 'client wants it again' });
     expect([again.status, again.body.message]).toEqual([200, `${j.card.number} re-opened: stopped`]);
+  });
+
+  // ── F9: Downtime Entry (ERPNext: Downtime Entry and Downtime Analysis) ──
+  const downtime = () => app.get(DowntimeService);
+  const downReason = (code: string, label: string, needsNote = false) => inT((ctx) => app.get(ReasonsService).create(ctx, { kind: 'downtime', code, label, needsNote } as never));
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
+
+  test('F9: a downtime runs until it is ended; a machine is never down twice at once; nothing ends in the future; a reason may need a note', async () => {
+    const power = await downReason('POWER', 'Power cut');
+    const breakdown = await downReason('BREAKDOWN', 'Machine breakdown', true);
+    const enter = (input: Record<string, unknown>) => inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, ...input }));
+    expect(await refusal(enter({ machineId: undefined, from: ago(90) }))).toBe('Choose the machine that stopped');
+    expect(await refusal(enter({ from: ago(-30) }))).toMatch(/From is in the future/);
+    expect(await refusal(enter({ from: ago(90), to: ago(-30) }))).toMatch(/To is in the future: leave it empty while the machine is still down/);
+    expect(await refusal(enter({ from: ago(90), to: ago(95) }))).toBe('To is not after From');
+    expect(await refusal(enter({ reasonId: breakdown.id, from: ago(90) }))).toBe('"Machine breakdown" needs a note: say what happened');
+    const run = await enter({ from: ago(90) });
+    expect([run.number, run.status, run.to, run.minutes]).toEqual([expect.stringMatching(/^DTE-\d{4}-\d{4}$/), 'running', null, 90]);
+    expect(await refusal(enter({ from: ago(60), to: ago(30) }))).toBe(`Heidelberg CD 102 is already down then: ${run.number} (still running: end it first)`);
+    const ended = await inT((ctx) => downtime().end(ctx, run.id, { to: ago(30) }));
+    expect([ended.status, ended.minutes]).toEqual(['ended', 60]);
+    expect(await refusal(enter({ from: ago(40), to: ago(20) }))).toBe(`Heidelberg CD 102 is already down then: ${run.number}`);
+    const next = await enter({ reasonId: breakdown.id, from: ago(20), to: ago(10), note: 'gripper bar jammed' });
+    expect([next.status, next.minutes, next.reason]).toEqual(['ended', 10, 'Machine breakdown']);
+    expect(await refusal(inT((ctx) => downtime().update(ctx, run.id, { to: null })))).toMatch(/is ended: its end can be changed, not taken off/);
+    // Cancelled with a reason: its time is free again
+    await inT((ctx) => downtime().cancel(ctx, run.id, 'entered on the wrong machine'));
+    expect((await enter({ from: ago(40), to: ago(25) })).status).toBe('ended');
+  });
+
+  test('F9: Downtime Analysis: minutes by machine and reason; an entry across the edge counts only its part; a cancelled one none. An Operation Card\'s downtime is on its page', async () => {
+    const power = await downReason('POWER', 'Power cut');
+    const breakdown = await downReason('BREAKDOWN', 'Machine breakdown');
+    const cutter = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Guillotine', machineType: 'Cutting' } as never));
+    const enter = (input: Record<string, unknown>) => inT((ctx) => downtime().create(ctx, { plantId: t.ahd, machineId: t.machine, reasonId: power.id, ...input } as never));
+    await enter({ from: '2026-11-10T22:00', to: '2026-11-11T02:00' });
+    await enter({ reasonId: breakdown.id, from: '2026-11-11T10:00', to: '2026-11-11T10:45' });
+    await enter({ machineId: cutter.id, from: '2026-11-11T12:00', to: '2026-11-11T12:30' });
+    const gone = await enter({ machineId: cutter.id, from: '2026-11-11T14:00', to: '2026-11-11T16:00' });
+    await inT((ctx) => downtime().cancel(ctx, gone.id, 'never stopped'));
+    const day = await inT((ctx) => downtime().analysis(ctx, { plantIds: [t.ahd], from: '2026-11-11', to: '2026-11-11' }));
+    expect([day.minutes, day.entries]).toEqual([195, 3]);
+    expect(day.machines.map((m) => [m.machineName, m.minutes, m.reasons.map((r) => [r.reason, r.minutes])])).toEqual([
+      ['Heidelberg CD 102', 165, [['Power cut', 120], ['Machine breakdown', 45]]],
+      ['Guillotine', 30, [['Power cut', 30]]],
+    ]);
+    expect(day.reasons.map((r) => [r.reason, r.minutes, r.entries])).toEqual([['Power cut', 150, 2], ['Machine breakdown', 45, 1]]);
+    expect((await inT((ctx) => downtime().analysis(ctx, { plantIds: [t.ahd], from: '2026-11-10', to: '2026-11-10' }))).minutes).toBe(120);
+    // An Operation Card's machine: one on another machine is refused; its own shows on the card's page
+    const { ops: [sheeting] } = await runningJob(100);
+    expect(await refusal(enter({ from: '2026-11-12T09:00', to: '2026-11-12T09:20', opcId: sheeting.id }))).toBe(`${sheeting.number} runs on Cutter, not Heidelberg CD 102`);
+    const onCard = await enter({ machineId: sheeting.machineId, from: '2026-11-12T09:00', to: '2026-11-12T09:20', opcId: sheeting.id });
+    expect([onCard.opcNumber, onCard.minutes]).toEqual([sheeting.number, 20]);
+    expect((await inT((ctx) => downtime().ofOperationCard(ctx, sheeting.id))).map((d) => d.number)).toEqual([onCard.number]);
+  });
+
+  test('F9: over the screens\' API: the form, an entry with the plant\'s local times, its end, the list and the analysis; the rights', async () => {
+    const power = await downReason('POWER', 'Power cut');
+    const P = '/compat/admin/downtime-entries';
+    const form = (await http().get(`${P}/form`).set(as('planner'))).body.data;
+    expect([form.machines.map((m: { name: string }) => m.name), form.reasons.map((r: { label: string }) => r.label)]).toEqual([expect.arrayContaining(['Heidelberg CD 102']), ['Power cut']]);
+    expect((await http().post(P).set(as('store')).send({})).status).toBe(403);
+    const made = await http().post(P).set(as('planner')).send({ plantId: legacyId(t.ahd), machineId: legacyId(t.machine), reasonId: legacyId(power.id), from: '2026-11-12T08:00' });
+    expect([made.status, made.body.message, made.body.data.status, made.body.data.from]).toEqual([201, `${made.body.data.number} saved`, 'running', '2026-11-12T08:00']);
+    const ended = await http().post(`${P}/${made.body.data._id}/end`).set(as('planner')).send({ to: '2026-11-12T08:40' });
+    expect([ended.status, ended.body.message]).toEqual([200, `${made.body.data.number} ended: 40 minutes`]);
+    const list = (await http().get(`${P}?status=ended`).set(as('planner'))).body.data;
+    expect([list.data.map((r: { number: string }) => r.number), list.counts]).toEqual([[made.body.data.number], { running: 0, ended: 1, cancelled: 0, all: 1 }]);
+    const report = (await http().get(`${P}/analysis?from=2026-11-12&to=2026-11-12`).set(as('planner'))).body.data;
+    expect([report.minutes, report.machines[0].machineName]).toEqual([40, 'Heidelberg CD 102']);
   });
 });
