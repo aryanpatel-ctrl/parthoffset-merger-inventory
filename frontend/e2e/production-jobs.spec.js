@@ -272,3 +272,21 @@ test("A machine stopped: a Downtime Entry from its Operation Card, ended, in the
   await expect(page.getByTestId("dta-machine-Heidelberg E2E")).toContainText(reason, { timeout: 30_000 });
   await expect(page.getByTestId("dta-reasons")).toContainText(reason);
 });
+
+test("A job's cost sheet, planned at its submit, and the manufacturing reports it shows in", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
+  await page.goto(`/admin/manufacturing/jobs/${job.id}`);
+  await expect(page.getByTestId("job-status")).toHaveText("Not started", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Cost" }).click();
+  await expect(page.getByTestId("job-cost")).toContainText("Planned at its submit", { timeout: 30_000 });
+  await expect(page.getByTestId("cost-materials")).toContainText("Art Card");
+  await expect(page.getByTestId("cost-operations")).toContainText("Printing");
+
+  // Manufacturing Reports: the job in the Production Jobs summary, its steps in the Operation Card summary
+  await page.goto("/admin/manufacturing/reports/jobs");
+  await expect(page.getByTestId("report-jobs-rows")).toContainText(job.jobCardNo, { timeout: 30_000 });
+  await page.getByTestId("reports-sidebar").getByText("Operation Card summary").click();
+  await expect(page).toHaveURL(/\/manufacturing\/reports\/operations$/);
+  await expect(page.getByTestId("report-operations-rows")).toContainText(job.jobCardNo, { timeout: 30_000 });
+});

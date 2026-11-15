@@ -16,12 +16,23 @@ export interface SubmitCheckItem { key: string; label: string; state: 'ok' | 'wa
  * check as it stood, the reason a warning was accepted with, and its taking back to open (nothing sent to the job yet).
  * Submitted again: a new row, the history stays
  */
+/** What a job was planned to cost, frozen at its submit (manufacturing F10; ERPNext: the Work Order's planned cost) */
+export interface PlannedCost {
+  at: string;
+  pieces: number;
+  materials: { itemId: string; itemName: string; uom: string; quantity: number; rate: number; rateFrom: 'stock' | 'standard' | 'none'; value: number }[];
+  operations: { seq: number; label: string; machineId: string | null; machineName: string | null; minutes: number; ratePerHour: number; value: number }[];
+  material: number; operating: number; total: number; perPiece: number;
+}
+
 export const jobCardSubmissions = pgTable('job_card_submissions', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   cardId: uuid('card_id').notNull(),
   checks: jsonb('checks').$type<SubmitCheckItem[]>().notNull(),
   warningReason: text('warning_reason'),
+  // What it was planned to cost then (F10); none on a job submitted before costs were frozen
+  plannedCost: jsonb('planned_cost').$type<PlannedCost>(),
   submittedBy: uuid('submitted_by'),
   submittedAt: timestamp('submitted_at', { withTimezone: true }).notNull().defaultNow(),
   withdrawnBy: uuid('withdrawn_by'),
@@ -186,7 +197,9 @@ export const productionReceipts = pgTable('production_receipts', {
   receiptDate: date('receipt_date').notNull(),
   // The job's last receipt: nothing more is made (what is left in its work in process goes back with Return)
   final: boolean('final').notNull().default(false),
+  // The material it used: out of the work in process, and the floor stock used at the steps (floorValue, part of it)
   materialValue: numeric('material_value', { precision: 18, scale: 4 }).notNull().default('0'),
+  floorValue: numeric('floor_value', { precision: 18, scale: 4 }).notNull().default('0'),
   operatingCost: numeric('operating_cost', { precision: 18, scale: 4 }).notNull().default('0'),
   consumptionDocId: uuid('consumption_doc_id'),
   receiptDocId: uuid('receipt_doc_id'),

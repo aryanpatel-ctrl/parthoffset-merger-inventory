@@ -20,6 +20,7 @@ import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { PlanningPolicyService } from '../stock/planning-policy.service';
 import { SubmitFacts, submitCheckOf } from './domain/submit-check';
+import { JobCostService } from './job-cost.service';
 import { OperationCardService } from './operation-card.service';
 import { ProductionReceiptService } from './production-receipt.service';
 
@@ -61,6 +62,7 @@ export class ProductionJobService {
     private readonly opcs: OperationCardService,
     private readonly receipts: ProductionReceiptService,
     private readonly issues: MaterialIssueService,
+    private readonly costs: JobCostService,
   ) {}
 
   /** The plates, die and blocks its steps need, each made or reused */
@@ -157,6 +159,8 @@ export class ProductionJobService {
         toolSteps: o.toolSteps, estimates: o.estimates,
       });
     }
+    // What it is planned to cost, frozen now (F10): its cost sheet's planned side
+    await this.costs.freeze(ctx, id, submission.id);
     await this.docs.transition(ctx, { id, action: 'submit', ...(reason ? { reason } : {}) });
     return this.job(ctx, id);
   }

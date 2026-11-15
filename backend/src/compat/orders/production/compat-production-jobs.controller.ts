@@ -3,6 +3,7 @@ import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { JobCostService } from '../../../modules/manufacturing/job-cost.service';
 import { ProductionJobService } from '../../../modules/manufacturing/production-job.service';
 import { PRD, ProductionReceiptService } from '../../../modules/manufacturing/production-receipt.service';
 import { platformId } from '../../compat-ids';
@@ -23,7 +24,7 @@ const reasonOf = (b: Body) => (typeof b?.reason === 'string' ? b.reason : null);
  */
 @CompatController('production-jobs')
 export class CompatProductionJobsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly jobs: ProductionJobService, private readonly receipts: ProductionReceiptService, private readonly costs: JobCostService) {}
 
   /** The list: ?status= one of open, not_started, in_process, stopped, completed, closed (none: all of them), ?q=, ?plantId= (none: every plant the user may see) */
   @Get()
@@ -80,6 +81,13 @@ export class CompatProductionJobsController {
   async stop(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const done = await runAs(this.db, who, async (ctx) => this.jobs.stop(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_update`, NOT_FOUND), { reason: reasonOf(body) }));
     return oldOk(`${done.number} stopped`, mongoIds(done));
+  }
+
+  /** Its cost sheet (F10): planned at its submit against actual so far, per material and step, and the variance */
+  @Get(':id/cost')
+  @RequirePermission(`${CARD}_read`)
+  async cost(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Job cost', mongoIds(await readAs(this.db, who, async (ctx) => this.costs.sheet(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_CARD, `${CARD}_read`, NOT_FOUND)))));
   }
 
   /** What each product may be received now (Finish) */

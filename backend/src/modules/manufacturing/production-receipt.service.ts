@@ -93,6 +93,15 @@ export class ProductionReceiptService {
     return Number(r.cost);
   }
 
+  /** The floor stock its steps used so far (their live entries), at the value it left the floor with */
+  private async floorValueOf(ctx: Ctx, cardId: string) {
+    const [r] = (await ctx.tx.execute<{ v: string }>(sql`
+      select coalesce(sum((select -sum(sm.value) from stock_movements sm where sm.material_doc_id = rm.material_doc_id and sm.item_id = rm.item_id and sm.quantity < 0)), 0) as v
+      from operation_card_row_materials rm join operation_card_rows e on e.id = rm.row_id and e.reversed_at is null join operation_cards o on o.id = e.card_id
+      where o.card_id = ${cardId}`)).rows;
+    return Number(r.v);
+  }
+
   /** The job's lots in its work in process */
   private async wipLotsOf(ctx: Ctx, cardId: string) {
     return ctx.tx.select({ itemId: stockBalances.itemId, storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity, uom: items.stockUom })
@@ -143,6 +152,11 @@ export class ProductionReceiptService {
     // The steps' machine and labour time not charged yet, in the same share
     const charged = (await this.receiptsOf(ctx, cardId)).reduce((t, x) => t + Number(x.r.operatingCost), 0);
     const operatingCost = q4(Math.max(0, (await this.operatingCostOf(ctx, cardId)) - charged) * share);
+    // The floor stock used at its steps (ink, glue: D4) not charged yet, in the same share (owner 2026-11-15: the
+    // finished goods carry the job's whole cost)
+    const floorCharged = (await this.receiptsOf(ctx, cardId)).reduce((t, x) => t + Number(x.r.floorValue), 0);
+    const floorValue = q4(Math.max(0, (await this.floorValueOf(ctx, cardId)) - floorCharged) * share);
+    materialValue = q4(materialValue + floorValue);
     const value = materialValue + operatingCost;
 
     let receiptDocId: string | null = null;
@@ -168,7 +182,7 @@ export class ProductionReceiptService {
       receiptDocId = doc.id;
       await ctx.tx.insert(productionReceipts).values({
         id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: !!input.final,
-        materialValue: String(materialValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId,
+        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId, note: input.note?.trim() || null, createdBy: ctx.userId,
       });
       for (const [i, l] of lines.entries()) {
         await ctx.tx.insert(productionReceiptLines).values({ tenantId: ctx.tenantId, receiptId: prdId, lineNo: i + 1, sobId: l.sobId, orderId: l.orderId, itemId: fg[i], batch: job.number as string, quantity: String(l.quantity), value: String(values[i]) });
@@ -177,7 +191,7 @@ export class ProductionReceiptService {
       // A final receipt with nothing more to take in: the material and time left are the job's loss
       await ctx.tx.insert(productionReceipts).values({
         id: prdId, tenantId: ctx.tenantId, companyId: job.companyId, plantId: job.plantId, cardId, receiptDate, final: true,
-        materialValue: String(materialValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId,
+        materialValue: String(materialValue), floorValue: String(floorValue), operatingCost: String(operatingCost), consumptionDocId, receiptDocId: null, note: input.note?.trim() || null, createdBy: ctx.userId,
       });
     }
     const after = await this.finishForm(ctx, cardId);

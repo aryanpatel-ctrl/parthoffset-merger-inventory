@@ -229,6 +229,7 @@ export const FgQualityCheckDoc = lazyPage(() => import("../../modules/manufactur
 export const DowntimeEntries = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeEntries"));
 export const DowntimeEntryDoc = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeEntryDoc"));
 export const DowntimeAnalysis = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeAnalysis"));
+export const ManufacturingReports = lazyPage(() => import("../../modules/manufacturing/pages/ManufacturingReports"));
 export const ProductionReceiptDoc = lazyPage(() => import("../../modules/manufacturing/pages/ProductionReceiptDoc"));
 export const OperationCards = lazyPage(() => import("../../modules/manufacturing/pages/OperationCards"));
 export const OperationCardDoc = lazyPage(() => import("../../modules/manufacturing/pages/OperationCardDoc"));

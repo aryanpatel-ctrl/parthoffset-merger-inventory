@@ -269,6 +269,8 @@ export const ROUTES = [
   { path: "/manufacturing/downtime", component: P.DowntimeEntries, permission: "jobcardgenerate_read", title: "Downtime Entries", module: MANUFACTURING },
   { path: "/manufacturing/downtime/:id", component: P.DowntimeEntryDoc, permission: "jobcardgenerate_read", title: "Downtime Entry", module: MANUFACTURING, parent: "/manufacturing/downtime", docPage: true },
   { path: "/manufacturing/downtime-analysis", component: P.DowntimeAnalysis, permission: "jobcardgenerate_read", title: "Downtime Analysis", module: MANUFACTURING },
+  { path: "/manufacturing/reports", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING },
+  { path: "/manufacturing/reports/:report", component: P.ManufacturingReports, permission: "jobcardgenerate_read", title: "Manufacturing Reports", module: MANUFACTURING, parent: "/manufacturing/reports" },
   { path: "/manufacturing/receipts/:id", component: P.ProductionReceiptDoc, permission: "jobcardgenerate_read", title: "Production Receipt", module: MANUFACTURING, parent: "/manufacturing/jobs", docPage: true },
   { path: "/manufacturing/operation-cards", component: P.OperationCards, permission: "jobcardgenerate_read", title: "Operation Cards", module: MANUFACTURING },
   { path: "/manufacturing/operation-cards/:id", component: P.OperationCardDoc, permission: "jobcardgenerate_read", title: "Operation Card", module: MANUFACTURING, parent: "/manufacturing/operation-cards", docPage: true },
