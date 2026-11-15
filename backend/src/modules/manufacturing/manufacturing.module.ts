@@ -13,6 +13,8 @@ import { FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptServi
 import { FgQualityService, FQC } from './fg-quality.service';
 import { FinishedGoodsOpeningService } from './fg-opening.service';
 import { DowntimeService, DTE } from './downtime.service';
+import { JobCostService } from './job-cost.service';
+import { ManufacturingReportsService } from './manufacturing-reports.service';
 
 /**
  * Manufacturing, rebuilt on ERPNext's flow (backend/docs/manufacturing-erp-flow.md): a Job Card as the Work Order once
@@ -20,8 +22,8 @@ import { DowntimeService, DTE } from './downtime.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService],
-  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService],
+  providers: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService],
+  exports: [ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}

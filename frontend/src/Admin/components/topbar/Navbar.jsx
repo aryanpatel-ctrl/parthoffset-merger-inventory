@@ -523,7 +523,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
       icon: MdPrecisionManufacturing,
       link: "/admin",
       subComponents: [
-        ...(checkPerms("jobcardgenerate") ? [{ name: "Production Jobs", icon: FiActivity, link: "/manufacturing/jobs" }, { name: "Operation Cards", icon: FiClipboard, link: "/manufacturing/operation-cards" }, { name: "FG Quality Checks", icon: FiCheckSquare, link: "/manufacturing/quality" }, { name: "Downtime Entries", icon: FiSlash, link: "/manufacturing/downtime" }, { name: "Downtime Analysis", icon: FiBarChart2, link: "/manufacturing/downtime-analysis" }] : []),
+        ...(checkPerms("jobcardgenerate") ? [{ name: "Production Jobs", icon: FiActivity, link: "/manufacturing/jobs" }, { name: "Operation Cards", icon: FiClipboard, link: "/manufacturing/operation-cards" }, { name: "FG Quality Checks", icon: FiCheckSquare, link: "/manufacturing/quality" }, { name: "Downtime Entries", icon: FiSlash, link: "/manufacturing/downtime" }, { name: "Downtime Analysis", icon: FiBarChart2, link: "/manufacturing/downtime-analysis" }, { name: "Manufacturing Reports", icon: FiFileText, link: "/manufacturing/reports/jobs" }] : []),
       ],
     },
 

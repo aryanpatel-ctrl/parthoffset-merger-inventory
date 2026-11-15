@@ -41,6 +41,8 @@ import { FG_QC_SKIP_CATEGORIES, ProductionReceiptService } from '../src/modules/
 import { FgQualityService } from '../src/modules/manufacturing/fg-quality.service';
 import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-opening.service';
 import { DowntimeService } from '../src/modules/manufacturing/downtime.service';
+import { JobCostService } from '../src/modules/manufacturing/job-cost.service';
+import { ManufacturingReportsService } from '../src/modules/manufacturing/manufacturing-reports.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
@@ -2596,5 +2598,94 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect([list.data.map((r: { number: string }) => r.number), list.counts]).toEqual([[made.body.data.number], { running: 0, ended: 1, cancelled: 0, all: 1 }]);
     const report = (await http().get(`${P}/analysis?from=2026-11-12&to=2026-11-12`).set(as('planner'))).body.data;
     expect([report.minutes, report.machines[0].machineName]).toEqual([40, 'Heidelberg CD 102']);
+  });
+
+  // ── F10: Job cost and reports (ERPNext: costing; Work Order Summary, Job Card Summary, Process Loss, BOM Variance) ──
+  const costs = () => app.get(JobCostService);
+  const reports = () => app.get(ManufacturingReportsService);
+
+  test('F10: the cost sheet: planned frozen at submit (material at the stock rate, each step\'s minutes at its machine\'s rate); actual from what the job used and the time entered; the variance', async () => {
+    await owner.query('update machines set cost_per_hour = 600 where id = $1', [t.machine]);
+    const j = await runningJob(100);
+    const first = await inT((ctx) => costs().sheet(ctx, j.card.id));
+    expect(first.estimated).toBe(false);
+    const paper = first.materials.find((m) => m.itemId === t.paper) as (typeof first.materials)[number];
+    expect([paper.planned.rate, paper.planned.rateFrom, paper.planned.value]).toEqual([1, 'stock', Math.round(paper.planned.quantity * 100) / 100]);
+    const printing = first.operations.find((o) => /Printing/.test(o.label)) as (typeof first.operations)[number];
+    expect(printing.planned.value).toBeCloseTo((printing.planned.minutes / 60) * 600, 1);
+    expect(first.planned.total).toBeCloseTo(first.planned.material + first.planned.operating, 2);
+    // Frozen: a dearer press later does not change what was planned
+    await owner.query('update machines set cost_per_hour = 900 where id = $1', [t.machine]);
+    expect((await inT((ctx) => costs().sheet(ctx, j.card.id))).planned.operating).toBe(first.planned.operating);
+    await owner.query('update machines set cost_per_hour = 600 where id = $1', [t.machine]);
+    // Its steps run and its pieces come in: the actual is what it used and the time entered
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100, runningMinutes: 30 });
+    await enter(printingOp.id, { good: 200, runningMinutes: 60 });
+    await enter(packing.id, { good: 300 });
+    expect((await inT((ctx) => costs().sheet(ctx, j.card.id))).materials.find((m) => m.itemId === t.paper)).toMatchObject({ issued: 100, inWip: 100, actual: { quantity: 0, value: 0 } });
+    const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
+    await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    const done = await inT((ctx) => costs().sheet(ctx, j.card.id));
+    expect(done.materials.find((m) => m.itemId === t.paper)).toMatchObject({ issued: 100, inWip: 0, actual: { quantity: 100, value: 100 } });
+    expect(done.operations.find((o) => /Printing/.test(o.label))?.actual).toEqual({ minutes: 60, value: 600 });
+    expect([done.actual.pieces, done.actual.total, done.actual.perPiece]).toEqual([300, done.actual.material + done.actual.operating, Math.round(((done.actual.material + done.actual.operating) / 300) * 10000) / 10000]);
+    expect(done.variance.total).toBeCloseTo(done.actual.total - done.planned.total, 2);
+  });
+
+  test('F10: the reports: jobs, Operation Cards, waste against allowance, material planned against used, and WIP by job', async () => {
+    await owner.query('update machines set cost_per_hour = 600 where id = $1', [t.machine]);
+    const running = await runningJob(100);
+    const q = { plantIds: [t.ahd] };
+    // WIP by job: the running job's paper is in its work in process
+    const wip = await inT((ctx) => reports().wip(ctx, q));
+    expect(wip.data.filter((d) => d.jobId === running.card.id).map((d) => [d.itemName, d.quantity])).toEqual([[expect.stringMatching(/Art Card/), 100]]);
+    const [sheeting, printingOp, packing] = running.ops;
+    await enter(sheeting.id, { good: 100, runningMinutes: 30 });
+    await enter(printingOp.id, { good: 200, runningMinutes: 60 });
+    await enter(packing.id, { good: 300 });
+    const row = (await inT((ctx) => receipts().finishForm(ctx, running.card.id))).rows[0];
+    await inT((ctx) => receipts().finish(ctx, running.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    const sheet = await inT((ctx) => costs().sheet(ctx, running.card.id));
+    const jobs = await inT((ctx) => reports().jobs(ctx, q));
+    expect(jobs.data.find((d) => d.id === running.card.id)).toMatchObject({ status: 'completed', received: 300, actualTotal: sheet.actual.total, plannedTotal: sheet.planned.total });
+    const ops = await inT((ctx) => reports().operations(ctx, q));
+    expect(ops.data.filter((d) => d.jobNumber === running.card.number).map((d) => [d.seq, d.good, d.minutes])).toEqual([[1, 100, 30], [2, 200, 60], [3, 300, 0]]);
+    const waste = await inT((ctx) => reports().waste(ctx, q));
+    expect(waste.data.map((d) => d.operation)).toEqual(expect.arrayContaining(['Printing']));
+    const material = await inT((ctx) => reports().material(ctx, q));
+    const paperRow = material.data.find((d) => d.jobId === running.card.id && /Art Card/.test(d.itemName as string)) as (typeof material.data)[number];
+    expect([paperRow.usedQty, paperRow.varianceQty]).toEqual([100, Math.round((100 - paperRow.plannedQty) * 1000) / 1000]);
+    expect((await inT((ctx) => reports().wip(ctx, q))).data.filter((d) => d.jobId === running.card.id)).toEqual([]);
+    expect(await refusal(inT((ctx) => reports().jobs(ctx, { ...q, from: '2026-11-20', to: '2026-11-10' })))).toBe('From is after To');
+  });
+
+  test('F10: over the screens\' API: a job\'s cost sheet and each report; an unknown report is not found', async () => {
+    const j = await runningJob(100);
+    const cost = (await http().get(`/compat/admin/production-jobs/${legacyId(j.card.id)}/cost`).set(as('planner'))).body.data;
+    expect([cost.estimated, cost.materials.length > 0, cost.operations.length]).toEqual([false, true, 3]);
+    for (const r of ['jobs', 'operations', 'waste', 'material', 'wip']) expect((await http().get(`/compat/admin/manufacturing-reports/${r}`).set(as('planner'))).status).toBe(200);
+    expect((await http().get('/compat/admin/manufacturing-reports/nothing').set(as('planner'))).status).toBe(404);
+    expect((await http().get('/compat/admin/manufacturing-reports/jobs').set(as('store'))).status).toBe(403);
+  });
+
+  test('F10: a receipt\'s finished goods carry the floor stock its steps used (ink at 600 a Kg), as its cost sheet counts it (owner 2026-11-15)', async () => {
+    await owner.query(`update items set stock_section = 'floor' where id = $1`, [t.inks.c]);
+    const floor = await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'FLOOR', name: 'Production floor', kind: 'production' }));
+    await inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: t.inks.c, storageLocationId: floor.id, quantity: 3, rate: 600 }] }));
+    const j = await runningJob(100);
+    const [sheeting, printingOp, packing] = j.ops;
+    await enter(sheeting.id, { good: 100 });
+    const cyan = (await inT((ctx) => opcs().entryForm(ctx, printingOp.id))).floorStock.find((l) => l.itemId === t.inks.c) as { mrLineId: string; stillToUse: number };
+    const used = Math.min(0.5, cyan.stillToUse);
+    await enter(printingOp.id, { good: 200, materials: [{ mrLineId: cyan.mrLineId, quantity: used }] });
+    await enter(packing.id, { good: 300 });
+    const row = (await inT((ctx) => receipts().finishForm(ctx, j.card.id))).rows[0];
+    const prd = await inT((ctx) => receipts().finish(ctx, j.card.id, { lines: [{ sobId: row.sobId, orderId: row.orderId, quantity: 300 }], final: true }));
+    // 100 sheets of paper at 1, and the ink
+    expect(prd.cost.material).toBeCloseTo(100 + used * 600, 2);
+    const sheet = await inT((ctx) => costs().sheet(ctx, j.card.id));
+    expect(sheet.actual.material).toBeCloseTo(prd.cost.material, 2);
+    expect(sheet.materials.find((m) => m.itemId === t.inks.c)).toMatchObject({ atSteps: used, actual: { quantity: used, value: used * 600 } });
   });
 });

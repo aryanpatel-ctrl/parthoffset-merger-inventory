@@ -15,6 +15,7 @@ import { FLOW_STEPS, historyWords, metaOf, useDocTrail } from "../../order/compo
 import JobMaterials from "../../process_approval/components/JobMaterials";
 import CloseJobDialog, { ClosureFigures } from "../components/CloseJobDialog";
 import FinishDialog from "../components/FinishDialog";
+import JobCostSheet from "../components/JobCostSheet";
 
 const STATE = { block: ["✕", "indicator.red.fg", 0], warn: ["!", "indicator.orange.fg", 1], ok: ["✓", "indicator.green.fg", 2] };
 const ASKS = {
@@ -259,6 +260,7 @@ export default function ProductionJobDoc() {
               { key: "details", label: "Details", content: details },
               { key: "operations", label: `Operation Cards${job.operations.length ? ` (${job.operations.length})` : ""}`, content: operations },
               { key: "material", label: "Required Items", content: <Box px={{ base: 3, md: 5 }} py={4}><JobMaterials jobCardId={id} /></Box> },
+              { key: "cost", label: "Cost", content: <JobCostSheet jobId={id} /> },
               { key: "activity", label: "Activity", content: activity },
             ]} />
           </ErpCard>
