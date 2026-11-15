@@ -4,6 +4,7 @@ import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
 import { floorPeople, machines, mrLines, reasons, shifts } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { DowntimeService } from '../../../modules/manufacturing/downtime.service';
 import { OperationCardService } from '../../../modules/manufacturing/operation-card.service';
 import { OPC } from '../../../modules/manufacturing/production-job.service';
 import { platformId } from '../../compat-ids';
@@ -23,7 +24,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('operation-cards')
 export class CompatOperationCardsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly cards: OperationCardService, private readonly downtime: DowntimeService) {}
 
   private async plantIdsOf(ctx: Parameters<Parameters<typeof readAs>[2]>[0], who: Principal, query: Record<string, unknown>) {
     return query.plantId ? [await plantFor(ctx, who, READ, query.plantId)] : (await plantsFor(ctx, who, READ)).map((p) => p.id);
@@ -55,7 +56,11 @@ export class CompatOperationCardsController {
   @Get(':id')
   @RequirePermission(READ)
   async card(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Operation Card', mongoIds(await readAs(this.db, who, async (ctx) => this.cards.get(ctx, await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND)))));
+    return oldOk('Operation Card', mongoIds(await readAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, OPC, READ, NOT_FOUND);
+      // Its downtime (F9): the machine stopped while it ran
+      return { ...(await this.cards.get(ctx, uuid)), downtime: await this.downtime.ofOperationCard(ctx, uuid) };
+    })));
   }
 
   /** What the entry form offers: shifts, machines, people, waste reasons, the job's floor stock */

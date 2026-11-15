@@ -236,3 +236,39 @@ test("A job closed short: its leftovers returned, closed with its figures frozen
   await reopen.getByRole("button", { name: "Re-open" }).click();
   await expect(status(page)).toHaveText("Stopped", { timeout: 30_000 });
 });
+
+test("A machine stopped: a Downtime Entry from its Operation Card, ended, in the list and the Downtime Analysis", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  const reason = `Paper jam E2E ${Date.now() % 100000}`;
+  await api.post("/inventory/reasons", { kind: "downtime", code: `JAM${Date.now() % 100000}`, label: reason });
+  await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+
+  // From its Operation Card: Create ▾ Downtime Entry, its workstation and card filled in
+  await page.goto(`/admin/manufacturing/operation-cards/${printing._id}`);
+  await expect(page.getByTestId("opc-status")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "Downtime Entry" }).click();
+  await expect(page).toHaveURL(/\/manufacturing\/downtime\/new\?opcId=/);
+  await expect(page.getByLabel("Workstation")).toHaveValue(job.press, { timeout: 30_000 });
+  await expect(page.getByLabel("Operation Card")).toHaveValue(printing._id);
+  await page.getByLabel("Stop reason").selectOption({ label: reason });
+  await page.getByLabel("From").fill("2026-11-14T09:00");
+  await page.getByRole("button", { name: "Save" }).click();
+
+  // Saved with no end: the machine is down now; End now ends it
+  await expect(page).toHaveURL(/\/manufacturing\/downtime\/[0-9a-f]{24}$/, { timeout: 30_000 });
+  await expect(page.getByTestId("dte-status")).toHaveText("Down now");
+  await expect(page.getByTestId("dte-headline")).toContainText("is down since 2026-11-14 09:00");
+  await page.getByRole("button", { name: "End now" }).click();
+  await expect(page.getByTestId("dte-status")).toHaveText("Ended", { timeout: 30_000 });
+  const number = (await page.getByRole("heading", { level: 1 }).textContent()).trim();
+
+  // In the list, and in the analysis by workstation and reason
+  await page.goto("/admin/manufacturing/downtime");
+  await expect(page.getByTestId(`dte-row-${number}`)).toContainText(reason, { timeout: 30_000 });
+  await page.goto("/admin/manufacturing/downtime-analysis");
+  await page.getByLabel("From").fill("2026-11-14");
+  await expect(page.getByTestId("dta-machine-Heidelberg E2E")).toContainText(reason, { timeout: 30_000 });
+  await expect(page.getByTestId("dta-reasons")).toContainText(reason);
+});
