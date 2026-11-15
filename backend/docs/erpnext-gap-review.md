@@ -84,4 +84,18 @@ WIP, the order's own FG stock, connections in the left panel).
   - The job shows a received / process-loss bar, the Operation Cards bar (in progress, on hold), and actual start, end and lead time.
   - List colours: Not started red, In process orange.
 
-**Next:** item 4 (check lists, J5, Q1), item 5 (Q2), item 6 (Q3), then Q4 and the reports (Q5).
+**Item 4 built 2026-11-15** (migration `0142_qc_check_lists`):
+- **QC Check Lists** (Manufacturing › QC Check Lists; ERPNext: Quality Inspection Template). A list is for the final check of its categories (none: every category without one of its own) or for one step's in-process check. Its parameters are numbers (min / max, unit) or texts (an expected value, or judged by hand). One final list a category, one default.
+- **Readings** (`domain/qc-readings.ts`, as ERPNext's quality_inspection.py):
+  - A number passes when every reading (1–10) is within its min and max; a number with no reading fails.
+  - A text passes when it reads as expected.
+  - A row judged by hand keeps the result given (pass, fail or not applicable).
+  - Any failed row fails the check.
+- **The FG Quality Check:**
+  - Each product of a receipt is judged on its own category's list (gang receipts too); `fg_quality_check_lines` keeps its list and readings. Without a list, the default carton checks, judged by hand.
+  - A product that failed with nothing of it rejected needs a note.
+  - The sample is 1 to the lot (default 1).
+  - The check's page shows each product's readings, and ⋯ prints the QC report.
+- **In-process checks** (PQC; J5): on an Operation Card, Create ▾ In-process quality check takes its step's list for its product's category. It is accepted when every reading passes, else rejected; no stock moves. It is listed in the card's Quality group, and cancelled with a reason (API).
+
+**Next:** item 5 (Q2), item 6 (Q3), then Q4 and the reports (Q5).

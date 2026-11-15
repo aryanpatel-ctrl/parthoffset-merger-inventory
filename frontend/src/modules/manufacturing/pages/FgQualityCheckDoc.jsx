@@ -50,7 +50,7 @@ export default function FgQualityCheckDoc() {
         subtitle={`${fqc.receipt.number} · ${fqc.job.number} · ${formatDate(fqc.inspectionDate)}`}
         primary={mayRework ? { label: "Rework rejected", onClick: () => setReworking(true) } : undefined}
         menus={[{ label: "Status", items: [{ label: "Cancel…", danger: true, hidden: !hasPermission("jobcardgenerate_update") || fqc.status !== "decided", onClick: () => setCancelling(true) }] }]}
-        more={[{ label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
+        more={[{ label: "Print QC report", onClick: () => window.print() }, { label: "Open the receipt", onClick: () => navigate(`/admin/manufacturing/receipts/${receiptId}`) }, { label: "Open the job", onClick: () => navigate(`/admin/manufacturing/jobs/${jobId}`) }]} busy={busy} />
       <Flex gap={6} px={{ base: 3, md: 5 }} py={4} direction={{ base: "column", lg: "row" }} align="start">
         <ErpSidebar testId="fqc-sidebar" groups={[
           { label: "Inspected", items: [{ label: fqc.receipt.number, sub: "Production Receipt", to: `/admin/manufacturing/receipts/${receiptId}` }] },
@@ -84,13 +84,18 @@ export default function FgQualityCheckDoc() {
                 </ErpSection>
               ) },
               { key: "checks", label: "Checks", content: (
-                <ErpSection title="What was checked">
-                  <ErpGrid testId="fqc-checks" rows={fqc.checks} rowKey={(c) => c.parameter} columns={[
-                    { key: "parameter", label: "Check" },
-                    { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
-                    { key: "note", label: "Note", render: (c) => c.note || "" },
-                  ]} />
-                </ErpSection>
+                <Box data-testid="fqc-checks">
+                  {fqc.lines.map((l) => (
+                    <ErpSection key={l.lineNo} title={`${l.itemName} · ${l.checkListName ? `check list ${l.checkListName}` : "the default carton checks"}`}>
+                      <ErpGrid testId={`fqc-checks-${l.lineNo}`} rows={l.checks ?? []} rowKey={(c) => c.parameter} empty="No checks recorded" columns={[
+                        { key: "parameter", label: "Parameter", render: (c) => <><Text fontSize="sm">{c.parameter}</Text>{c.spec && c.spec !== "Judged by hand" && <Text fontSize="xs" color="fg.subtle">{c.spec}</Text>}</> },
+                        { key: "reading", label: "Reading", render: (c) => (c.numeric ? (c.readings ?? []).map((x) => formatNumber(x)).join(", ") : c.value || (c.manual ? "By hand" : "")) },
+                        { key: "result", label: "Result", render: (c) => <IndicatorPill label={RESULT[c.result]?.[0]} color={RESULT[c.result]?.[1]} /> },
+                        { key: "note", label: "Note", render: (c) => c.note || "" },
+                      ]} />
+                    </ErpSection>
+                  ))}
+                </Box>
               ) },
             ]} />
           </ErpCard>

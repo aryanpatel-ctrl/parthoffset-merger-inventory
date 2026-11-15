@@ -266,6 +266,11 @@ export const productionReceiptLines = pgTable('production_receipt_lines', {
 ]);
 
 /** One check of a finished goods inspection, as it stood */
+/** A QC parameter (backend modules/manufacturing/domain/qc-readings.ts): numeric within min and max, or a text */
+export interface QcParameter { parameter: string; numeric: boolean; min?: number | null; max?: number | null; expected?: string | null; unit?: string | null }
+export type QcResult = 'pass' | 'fail' | 'na';
+/** A parameter's readings and its result as judged */
+export interface QcReading extends QcParameter { readings?: (number | null)[] | null; value?: string | null; manual?: boolean; result: QcResult; note?: string | null }
 export interface FgCheckItem { parameter: string; result: 'pass' | 'fail' | 'na'; note?: string | null }
 
 /**
@@ -311,6 +316,9 @@ export const fgQualityCheckLines = pgTable('fg_quality_check_lines', {
   accepted: numeric('accepted', { precision: 14, scale: 3 }).notNull(),
   rejected: numeric('rejected', { precision: 14, scale: 3 }).notNull(),
   rejectReasonId: uuid('reject_reason_id'),
+  // Its product's own check list and readings (Q1): a gang receipt's products each on their category's list
+  checkListId: uuid('check_list_id'),
+  checks: jsonb('checks').$type<QcReading[]>(),
 }, (t) => [
   index('fg_quality_check_lines_check').on(t.tenantId, t.checkId),
   check('fg_quality_check_lines_split', sql`${t.accepted} >= 0 and ${t.rejected} >= 0 and ${t.accepted} + ${t.rejected} = ${t.quantity}`),
@@ -635,4 +643,75 @@ export const productionReceiptOperations = pgTable('production_receipt_operation
   index('production_receipt_operations_opc').on(t.tenantId, t.opcId),
   foreignKey({ name: 'production_receipt_operations_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [productionReceipts.tenantId, productionReceipts.id] }).onDelete('cascade'),
   foreignKey({ name: 'production_receipt_operations_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+]);
+
+/**
+ * A QC check list (backend/docs/erpnext-gap-review.md Q1, J5; ERPNext: Quality Inspection Template): its parameters,
+ * for the final check of its categories' finished goods (none: any category without a list of its own), or for an
+ * operation's in-process check
+ */
+export const qcCheckLists = pgTable('qc_check_lists', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  name: text('name').notNull(),
+  stage: text('stage').notNull().$type<'final' | 'in_process'>(),
+  operation: text('operation'),
+  categoryIds: jsonb('category_ids').notNull().$type<string[]>().default([]),
+  status: integer('status').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('qc_check_lists_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('qc_check_lists_name').on(t.tenantId, sql`lower(${t.name})`),
+  check('qc_check_lists_stage', sql`${t.stage} in ('final', 'in_process')`),
+  check('qc_check_lists_operation', sql`(${t.stage} = 'in_process') = (${t.operation} is not null)`),
+]);
+
+/** One parameter of a check list (ERPNext: Item Quality Inspection Parameter): numeric within min and max, or a text */
+export const qcCheckListParameters = pgTable('qc_check_list_parameters', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  listId: uuid('list_id').notNull(),
+  seq: integer('seq').notNull(),
+  parameter: text('parameter').notNull(),
+  numeric: boolean('numeric').notNull().default(false),
+  minValue: numeric('min_value', { precision: 14, scale: 4 }),
+  maxValue: numeric('max_value', { precision: 14, scale: 4 }),
+  expected: text('expected'),
+  unit: text('unit'),
+}, (t) => [
+  unique('qc_check_list_parameters_tenant_id').on(t.tenantId, t.id),
+  uniqueIndex('qc_check_list_parameters_seq').on(t.tenantId, t.listId, t.seq),
+  check('qc_check_list_parameters_range', sql`${t.minValue} is null or ${t.maxValue} is null or ${t.minValue} <= ${t.maxValue}`),
+  foreignKey({ name: 'qc_check_list_parameters_list_fk', columns: [t.tenantId, t.listId], foreignColumns: [qcCheckLists.tenantId, qcCheckLists.id] }).onDelete('cascade'),
+]);
+
+/**
+ * An in-process quality check of an Operation Card (doc type PQC; J5; ERPNext: Quality Inspection of type In Process
+ * against a Job Card): its readings on its operation's check list, accepted or rejected; no stock moves
+ */
+export const processQualityChecks = pgTable('process_quality_checks', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  companyId: uuid('company_id').notNull(),
+  plantId: uuid('plant_id').notNull(),
+  opcId: uuid('opc_id').notNull(),
+  cardId: uuid('card_id').notNull(),
+  checkListId: uuid('check_list_id'),
+  inspectionDate: date('inspection_date').notNull(),
+  inspectorId: uuid('inspector_id'),
+  sampleSize: integer('sample_size').notNull().default(1),
+  checks: jsonb('checks').notNull().$type<QcReading[]>(),
+  result: text('result').notNull().$type<'accepted' | 'rejected'>(),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('process_quality_checks_tenant_id').on(t.tenantId, t.id),
+  index('process_quality_checks_opc').on(t.tenantId, t.opcId),
+  check('process_quality_checks_result', sql`${t.result} in ('accepted', 'rejected')`),
+  foreignKey({ name: 'process_quality_checks_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'process_quality_checks_opc_fk', columns: [t.tenantId, t.opcId], foreignColumns: [operationCards.tenantId, operationCards.id] }),
+  foreignKey({ name: 'process_quality_checks_card_fk', columns: [t.tenantId, t.cardId], foreignColumns: [jobCards.tenantId, jobCards.id] }),
 ]);

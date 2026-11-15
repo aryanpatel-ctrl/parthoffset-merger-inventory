@@ -233,6 +233,7 @@ export const ManufacturingReports = lazyPage(() => import("../../modules/manufac
 export const MachinePlanning = lazyPage(() => import("../../modules/manufacturing/pages/MachinePlanning"));
 export const PlantFloor = lazyPage(() => import("../../modules/manufacturing/pages/PlantFloor"));
 export const ScrapYard = lazyPage(() => import("../../modules/manufacturing/pages/ScrapYard"));
+export const QcCheckLists = lazyPage(() => import("../../modules/manufacturing/pages/QcCheckLists"));
 export const JobWorkChallans = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkChallans"));
 export const JobWorkChallanDoc = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkChallanDoc"));
 export const MachineScreen = lazyPage(() => import("../../modules/manufacturing/pages/MachineScreen"));

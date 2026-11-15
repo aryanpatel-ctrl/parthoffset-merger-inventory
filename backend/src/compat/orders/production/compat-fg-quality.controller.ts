@@ -7,6 +7,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { FgQualityService, FQC } from '../../../modules/manufacturing/fg-quality.service';
 import { ReworkService } from '../../../modules/manufacturing/rework.service';
 import { PRD } from '../../../modules/manufacturing/production-receipt.service';
+import type { QcReading, QcResult } from '../../../modules/manufacturing/domain/qc-readings';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
@@ -21,6 +22,12 @@ type Body = Record<string, unknown> | undefined;
  * one, the checks made, a check's page, its usage decision and its cancel. Read with jobcardgenerate_read, decided and
  * cancelled with jobcardgenerate_update, at the plant
  */
+/** Readings as the body gives them: [{ parameter, readings: [n…], value, manual, result, note }] */
+export const readingsOf = (v: unknown): Partial<QcReading>[] | undefined => (Array.isArray(v) ? (v as Record<string, unknown>[]).map((c) => ({
+  parameter: textOf(c.parameter), readings: Array.isArray(c.readings) ? (c.readings as unknown[]).map((x) => (x === '' || x === null || x === undefined ? null : Number(x))) : undefined,
+  value: textOf(c.value) || null, manual: c.manual === true || c.manual === 'true', result: (['pass', 'fail', 'na'].includes(textOf(c.result)) ? textOf(c.result) : undefined) as QcResult | undefined, note: textOf(c.note) || null,
+})) : undefined);
+
 @CompatController('fg-quality-checks')
 export class CompatFgQualityController {
   constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly checks: FgQualityService, private readonly reworks: ReworkService) {}
@@ -42,7 +49,10 @@ export class CompatFgQualityController {
     return oldOk('Check form', mongoIds(await readAs(this.db, who, async (ctx) => this.checks.form(ctx, await ownedDoc(this.docs, ctx, who, receiptId, PRD, READ, 'Production Receipt not found')))));
   }
 
-  /** The inspection and its decision: { inspectionDate, sampleSize, checks: [{ parameter, result, note }], lines: [{ lineNo, accepted, rejected, rejectReasonId }], note } */
+  /**
+   * The inspection and its decision: { inspectionDate, sampleSize, checks?: readings for every product, lines: [{ lineNo,
+   * accepted, rejected, rejectReasonId, checks?: its product's readings [{ parameter, readings, value, manual, result, note }] }], note }
+   */
   @Post('receipt/:receiptId')
   @HttpCode(200)
   @RequirePermission(DECIDE)
@@ -53,10 +63,11 @@ export class CompatFgQualityController {
       return this.checks.decide(ctx, uuid, {
         inspectionDate: textOf(body?.inspectionDate) || null,
         sampleSize: body?.sampleSize === undefined || body?.sampleSize === '' ? null : Number(body?.sampleSize),
-        checks: Array.isArray(body?.checks) ? (body?.checks as Record<string, unknown>[]).map((c) => ({ parameter: textOf(c.parameter), result: textOf(c.result), note: textOf(c.note) || null })) : undefined,
+        checks: readingsOf(body?.checks),
         lines: await Promise.all(lines.map(async (l) => ({
           lineNo: Number(l.lineNo), accepted: l.accepted === undefined ? undefined : Number(l.accepted), rejected: l.rejected === undefined ? undefined : Number(l.rejected),
           rejectReasonId: textOf(l.rejectReasonId) ? await platformId(ctx.tx, reasons, l.rejectReasonId, 'Reason not found') : null,
+          checks: readingsOf(l.checks),
         }))),
         note: textOf(body?.note) || null,
       });

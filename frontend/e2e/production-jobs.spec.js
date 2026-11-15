@@ -158,7 +158,7 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 30_000 });
   // Each step entered, as the floor's supervisor types them
   const ops = (await api.get(`/production-jobs/${job.id}`)).operations;
-  for (const op of ops) await api.post(`/operation-cards/${op._id}/entries`, { good: 380 }); // eslint-disable-line no-await-in-loop
+  for (const op of ops) await api.post(`/operation-cards/${op._id}/entries`, { good: 380 });  
 
   await page.goto(`/admin/manufacturing/jobs/${job.id}`);
   await expect(page.getByTestId("job-status")).toHaveText("In process", { timeout: 30_000 });
@@ -182,7 +182,9 @@ test("Finish receives the job's pieces from its last step: a Production Receipt,
   // Its Quality Check (F6): every check passes, all 380 accepted
   await page.getByRole("button", { name: "Quality Check" }).click();
   const qc = page.getByTestId("qc-dialog");
-  await expect(qc.getByTestId("qc-lines")).toContainText("380");
+  // Its product on the default carton checks (no check list for its category), all 380 accepted
+  await expect(qc.getByTestId("qc-product-1")).toContainText("380 received");
+  await expect(qc.getByTestId("qc-readings-1")).toContainText("Print and colour against the OK sheet");
   await qc.getByRole("button", { name: "Save decision" }).click();
   await expect(page.getByTestId("prd-sidebar").getByRole("link", { name: /FQC-\d{4}-\d{4}/ })).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("prd-sidebar").getByRole("link", { name: /FQC-\d{4}-\d{4}/ }).click();
@@ -503,4 +505,38 @@ test("Job work: an outside step's challan sends the job's work to the job worker
   await expect(page.getByTestId("jwc-status")).toHaveText("Received", { timeout: 30_000 });
   await expect(page.getByTestId("jwc-inwards")).toContainText("JW/77");
   expect((await api.get(`/operation-cards/${guillotine._id}`)).totals.good).toBe(380);
+});
+
+test("QC check lists: an in-process list made on its page; the printing card's check takes its readings, rejected when one is out of range", async ({ page, seed, api }) => {
+  const job = await seed.seedFloorJob();
+  await api.post(`/production-jobs/${job.id}/submit`, { reason: "the client takes what comes" });
+  const printing = (await api.get(`/production-jobs/${job.id}`)).operations.find((o) => o.operation === "printing");
+  const name = `OK sheet E2E ${Date.now() % 100000}`;
+
+  // The list (ERPNext: Quality Inspection Template): for the printing step, a density between 1.35 and 1.55
+  await page.goto("/admin/manufacturing/qc-check-lists");
+  await page.getByRole("button", { name: "New check list" }).click();
+  const list = page.getByTestId("check-list-dialog");
+  await list.getByLabel("Check list name").fill(name);
+  await list.getByLabel("For").selectOption("in_process");
+  await list.getByLabel("Step").selectOption("printing");
+  await list.getByLabel("Parameter 1", { exact: true }).fill("Density cyan");
+  await list.getByLabel("Kind 1", { exact: true }).selectOption("number");
+  await list.getByLabel("Min 1", { exact: true }).fill("1.35");
+  await list.getByLabel("Max 1", { exact: true }).fill("1.55");
+  await list.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByTestId("qc-lists")).toContainText(name, { timeout: 30_000 });
+  await expect(page.getByTestId("qc-lists")).toContainText("1.35 to 1.55");
+
+  // The printing card's in-process check: 1.7 is out of range, saved as rejected with a note
+  await page.goto(`/admin/manufacturing/operation-cards/${printing._id}`);
+  await expect(page.getByTestId("opc-status")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("menuitem", { name: "In-process quality check" }).click();
+  const check = page.getByTestId("process-qc-dialog");
+  await check.getByLabel("Density cyan reading 1").fill("1.7");
+  await expect(check.getByTestId("reading-1")).toContainText("Fail");
+  await check.getByLabel("Note", { exact: true }).fill("cyan heavy: ink key 4 cut");
+  await check.getByRole("button", { name: "Save as rejected" }).click();
+  await expect(page.getByTestId("opc-sidebar-quality")).toContainText("Rejected", { timeout: 30_000 });
 });

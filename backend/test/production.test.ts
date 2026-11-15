@@ -44,6 +44,8 @@ import { DowntimeService } from '../src/modules/manufacturing/downtime.service';
 import { JobCostService } from '../src/modules/manufacturing/job-cost.service';
 import { ManufacturingReportsService } from '../src/modules/manufacturing/manufacturing-reports.service';
 import { ReworkService } from '../src/modules/manufacturing/rework.service';
+import { ProcessQualityService } from '../src/modules/manufacturing/process-quality.service';
+import { QcCheckListService } from '../src/modules/manufacturing/qc-check-list.service';
 import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, MachinePlanningService, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS } from '../src/modules/manufacturing/machine-planning.service';
 import { MachineScreenService } from '../src/modules/manufacturing/machine-screen.service';
 import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
@@ -2384,10 +2386,72 @@ describe('Submit to Production (manufacturing F2: ERPNext\'s Work Order submit, 
     expect(await fgByType(card.number as string)).toEqual([]);
   });
 
+  // ── QC check lists (ERPNext: Quality Inspection Template; backend/docs/erpnext-gap-review.md Q1, J5) ──
+  const lists = () => app.get(QcCheckListService);
+  const categoryOfProduct = async () => (await owner.query('select category_id from products where id = $1', [t.product])).rows[0].category_id as string;
+  const cartonList = (categoryIds: string[]) => inT((ctx) => lists().create(ctx, {
+    name: `Carton final ${categoryIds.length}`, stage: 'final', categoryIds,
+    parameters: [{ parameter: 'Board GSM', numeric: true, min: 290, max: 310, unit: 'g/m²' }, { parameter: 'Barcode grade', numeric: false, expected: 'A' }, { parameter: 'No mixed versions', numeric: false }],
+  }));
+
+  test('Q1: a check list is checked as it is saved: a name, its parameters (min not above max, none twice), one final list a category, one default', async () => {
+    const cat = await categoryOfProduct();
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: '', parameters: [] })))).toBe('Give the check list a name');
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'X', parameters: [] })))).toBe('Add at least one thing to check');
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'X', parameters: [{ parameter: 'GSM', numeric: true, min: 310, max: 290 }] })))).toBe('Row 1: the min (310) is above the max (290)');
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'X', parameters: [{ parameter: 'GSM' }, { parameter: 'gsm' }] })))).toBe('"gsm" is on the list twice');
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'X', stage: 'in_process', parameters: [{ parameter: 'GSM' }] })))).toBe('An in-process check list names its operation');
+    const made = await cartonList([cat]);
+    expect(made.parameters.map((p) => p.spec)).toEqual(['290 to 310 g/m²', 'Is "A"', 'Judged by hand']);
+    expect(await refusal(cartonList([cat]))).toMatch(/already called|already covers one of those categories/);
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'Another', categoryIds: [cat], parameters: [{ parameter: 'GSM' }] })))).toBe(`${made.name} already covers one of those categories`);
+    await inT((ctx) => lists().create(ctx, { name: 'Default final', parameters: [{ parameter: 'Count' }] }));
+    expect(await refusal(inT((ctx) => lists().create(ctx, { name: 'Default 2', parameters: [{ parameter: 'Count' }] })))).toBe('Default final already covers every category without a list of its own');
+  });
+
+  test('Q1: each product is checked on its category\'s list: numeric readings within min and max, a text as expected; a failed one is rejected or noted; the sample is 1 to the lot', async () => {
+    await cartonList([await categoryOfProduct()]);
+    const { prd } = await received();
+    const form = await inT((ctx) => qc().form(ctx, prd.id));
+    expect([form.lines[0].checkList?.name, form.lines[0].checks.map((c) => c.parameter)]).toEqual(['Carton final 1', ['Board GSM', 'Barcode grade', 'No mixed versions']]);
+    const good = [{ parameter: 'Board GSM', readings: [298, 302] }, { parameter: 'Barcode grade', value: 'a' }, { parameter: 'No mixed versions', result: 'pass' as const }];
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { sampleSize: 301, lines: [{ lineNo: 1, checks: good }] })))).toBe('The sample size (301) is more than the 300 pieces received');
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, checks: [{ parameter: 'Board GSM', readings: [298] }, { parameter: 'Barcode grade', value: 'A' }] }] })))).toMatch(/No mixed versions: pass, fail or not applicable/);
+    // GSM 315 fails: nothing rejected needs a note
+    const bad = [{ ...good[0], readings: [298, 315] }, good[1], good[2]];
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { lines: [{ lineNo: 1, checks: bad }] })))).toMatch(/Board GSM failed, and nothing is rejected: say why it is accepted/);
+    const done = await inT((ctx) => qc().decide(ctx, prd.id, { sampleSize: 20, lines: [{ lineNo: 1, checks: bad }], note: 'one sheet light, within the client\'s tolerance' }));
+    expect([done.sampleSize, done.lines[0].checkListName, done.lines[0].checks.map((c) => [c.parameter, c.result])]).toEqual([20, 'Carton final 1', [['Board GSM', 'fail'], ['Barcode grade', 'pass'], ['No mixed versions', 'pass']]]);
+    expect(done.lines[0].checks[0]).toMatchObject({ readings: [298, 315], spec: '290 to 310 g/m²' });
+  });
+
+  test('J5: an Operation Card\'s in-process check on its operation\'s list: accepted when every reading passes, rejected when one fails; none set up says where; cancelled with a reason; the rights', async () => {
+    const pqc = () => app.get(ProcessQualityService);
+    const j = await runningJob(100);
+    const printingOp = j.ops[1];
+    expect(await refusal(inT((ctx) => pqc().decide(ctx, printingOp.id, {})))).toBe('No in-process check list for Printing (front): set one up under Masters › QC Check Lists');
+    await inT((ctx) => lists().create(ctx, { name: 'OK sheet at printing', stage: 'in_process', operation: 'printing', parameters: [{ parameter: 'Density cyan', numeric: true, min: 1.35, max: 1.55 }, { parameter: 'Registration', numeric: false }] }));
+    const ok = await inT((ctx) => pqc().decide(ctx, printingOp.id, { checks: [{ parameter: 'Density cyan', readings: [1.42, 1.45] }, { parameter: 'Registration', result: 'pass' }] }));
+    expect([ok.number, ok.result, ok.sampleSize]).toEqual([expect.stringMatching(/^PQC-\d{4}-\d{4}$/), 'accepted', 1]);
+    const off = await inT((ctx) => pqc().decide(ctx, printingOp.id, { checks: [{ parameter: 'Density cyan', readings: [1.6] }, { parameter: 'Registration', result: 'pass' }], note: 'cyan heavy, ink key 4 cut' }));
+    expect(off.result).toBe('rejected');
+    expect((await inT((ctx) => pqc().ofCard(ctx, printingOp.id))).map((c) => c.result)).toEqual(['rejected', 'accepted']);
+    expect((await inT((ctx) => pqc().cancel(ctx, off.id, 'read on the wrong sheet'))).status).toBe('cancelled');
+    // Over the API: the card shows its checks; the store may not check
+    const form = await http().get(`/compat/admin/process-quality-checks/opc/${legacyId(printingOp.id)}/form`).set(as('planner'));
+    expect(form.body.data.checkList.name).toBe('OK sheet at printing');
+    expect((await http().post(`/compat/admin/process-quality-checks/opc/${legacyId(printingOp.id)}`).set(as('store')).send({})).status).toBe(403);
+    const card = await http().get(`/compat/admin/operation-cards/${legacyId(printingOp.id)}`).set(as('planner'));
+    expect(card.body.data.qualityChecks.map((c: { result: string }) => c.result)).toEqual(['rejected', 'accepted']);
+    const made = await http().post('/compat/admin/qc-check-lists').set(as('planner')).send({ name: 'Glue test', stage: 'in_process', operation: 'pasting', parameters: [{ parameter: 'Bond', numeric: false, expected: 'Fibre tear' }] });
+    expect([made.status, made.body.message]).toEqual([201, 'Glue test saved']);
+    expect((await http().post('/compat/admin/qc-check-lists').set(as('store')).send({ name: 'Nope', parameters: [{ parameter: 'x' }] })).status).toBe(403);
+  });
+
   test('F6: a failed check with nothing rejected needs a note; a category the plant lets skip QC comes in usable and waits for no check', async () => {
     const { prd } = await received();
-    const checks = (await inT((ctx) => qc().form(ctx, prd.id))).checks.map((c, i) => ({ ...c, result: i === 0 ? 'fail' : 'pass' }));
-    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { checks })))).toMatch(/A check failed and nothing is rejected: say why it is accepted/);
+    const checks = (await inT((ctx) => qc().form(ctx, prd.id))).checks.map((c, i) => ({ ...c, result: (i === 0 ? 'fail' : 'pass') as 'fail' | 'pass' }));
+    expect(await refusal(inT((ctx) => qc().decide(ctx, prd.id, { checks })))).toMatch(/Print and colour against the OK sheet failed, and nothing is rejected: say why it is accepted/);
     expect((await inT((ctx) => qc().decide(ctx, prd.id, { checks, note: 'colour within the customer\'s tolerance' }))).totals.accepted).toBe(300);
     // The product's category skips QC (D7)
     const [{ category_id: categoryId }] = (await owner.query('select category_id from products where id = $1', [t.product])).rows;

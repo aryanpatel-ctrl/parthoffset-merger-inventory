@@ -14,6 +14,8 @@ import { ReworkService } from './rework.service';
 import { ALLOW_OVERTIME, MINS_BETWEEN_OPERATIONS, MachinePlanningService, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from './machine-planning.service';
 import { MachineScreenService } from './machine-screen.service';
 import { JobHoldsService } from './job-holds.service';
+import { PQC, ProcessQualityService } from './process-quality.service';
+import { QcCheckListService } from './qc-check-list.service';
 import { JobWorkService, JWC } from './job-work.service';
 import { SCRAP_ITEM, ScrapService, SCS } from './scrap.service';
 import { FgQualityService, FQC } from './fg-quality.service';
@@ -28,8 +30,8 @@ import { ManufacturingReportsService } from './manufacturing-reports.service';
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
-  exports: [JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  providers: [QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
+  exports: [QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, JobWorkService, ScrapService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService) {}
@@ -113,6 +115,14 @@ export class ManufacturingModule implements OnModuleInit {
       label: 'FG Quality Check',
       readRights: ['jobcardgenerate_read'],
       numberPattern: 'FQC-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'decided', closed: ['cancelled'], actions: { cancel: { from: ['decided'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
+    // In-process quality checks (J5; ERPNext: Quality Inspection, In Process): decided (accepted or rejected); cancelled
+    this.types.register({
+      type: PQC,
+      label: 'In-process Quality Check',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'PQC-{YYYY}-{####}',
       lifecycle: defineLifecycle({ initial: 'decided', closed: ['cancelled'], actions: { cancel: { from: ['decided'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
     });
     // D7: every category's finished pieces are checked until the owner says which skip it
