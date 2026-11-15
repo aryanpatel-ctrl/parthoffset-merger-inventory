@@ -187,4 +187,32 @@ export class ManufacturingReportsService {
     const jobs = new Set(data.map((d) => d.jobId));
     return { data, totals: { jobs: jobs.size, lots: data.length, value: q2(data.reduce((t, d) => t + d.value, 0)) } };
   }
+
+  /**
+   * ITC-04 (GST: goods sent to and received back from job workers): the challans of the days (what went: the job
+   * worker's GSTIN, the challan, each item's HSN, its quantity and taxable value) and the inwards of the days (what came
+   * back against which challan, and what was used up at the job worker)
+   */
+  async itc04(ctx: Ctx, q: ReportQuery) {
+    const r = await this.range(ctx, q);
+    const sent = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
+      select d.number, c.challan_date, s.name as job_worker, s.gstin, s.state, i.name as item_name, i.hsn_code, i.stock_uom as uom, l.description, l.quantity, l.value
+      from job_work_challans c join documents d on d.id = c.id join suppliers s on s.id = c.supplier_id
+      join job_work_challan_lines l on l.challan_id = c.id join items i on i.id = l.item_id
+      where ${this.scope(q, 'c.plant_id')} and d.status <> 'cancelled' and c.challan_date >= ${r.from}::date and c.challan_date <= ${r.to}::date
+      order by c.challan_date, d.number, l.line_no`)).rows;
+    const received = (await ctx.tx.execute<Record<string, string | number | null>>(sql`
+      select d.number, c.challan_date, s.name as job_worker, s.gstin, w.inward_date, w.supplier_doc_no, i.name as item_name, i.stock_uom as uom, (x->>'back')::numeric as back, (x->>'used')::numeric as used
+      from job_work_inwards w join job_work_challans c on c.id = w.challan_id join documents d on d.id = c.id join suppliers s on s.id = c.supplier_id
+      cross join lateral jsonb_array_elements(w.lines) x
+      join job_work_challan_lines l on l.challan_id = c.id and l.line_no = (x->>'lineNo')::int join items i on i.id = l.item_id
+      where ${this.scope(q, 'c.plant_id')} and w.cancelled_at is null and w.inward_date >= ${r.from}::date and w.inward_date <= ${r.to}::date
+      order by w.inward_date, d.number`)).rows;
+    return {
+      ...r,
+      data: sent.map((x) => ({ challan: x.number, challanDate: x.challan_date, jobWorker: x.job_worker, gstin: x.gstin, state: x.state, item: x.description || x.item_name, hsn: x.hsn_code, uom: x.uom, quantity: q3(Number(x.quantity)), value: q2(Number(x.value)) })),
+      received: received.map((x) => ({ challan: x.number, challanDate: x.challan_date, jobWorker: x.job_worker, gstin: x.gstin, inwardDate: x.inward_date, supplierDocNo: x.supplier_doc_no, item: x.item_name, uom: x.uom, back: q3(Number(x.back)), used: q3(Number(x.used)) })),
+      totals: { challans: new Set(sent.map((x) => x.number)).size, value: q2(sent.reduce((t, x) => t + Number(x.value), 0)), inwards: received.length },
+    };
+  }
 }

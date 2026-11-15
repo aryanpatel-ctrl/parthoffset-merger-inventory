@@ -27,6 +27,7 @@ export const test = base.extend({
       return job;
     };
     session.jobCardStage = async (id, stage) => (await ctl.post(`${CONTROL}/job-card-stage`, { data: { id, stage } })).json();
+    session.makeOutside = async (opcId) => (await ctl.post(`${CONTROL}/make-outside`, { data: { opcId } })).json();
     session.setMachineStatus = async (name, status) => (await ctl.post(`${CONTROL}/set-machine-status`, { data: { name, status } })).json();
     session.createUser = async (body) => (await ctl.post(`${CONTROL}/create-user`, { data: body })).json();
     session.agePo = async (poId, days = 3) => (await ctl.post(`${CONTROL}/age-po`, { data: { poId, days } })).json();

@@ -84,6 +84,28 @@ const REPORTS = {
       { key: "usedValue", label: "Used value", isNumeric: true, render: (r) => money(r.usedValue) },
     ],
   },
+  itc04: {
+    label: "ITC-04 (job work)", hint: "Goods sent to job workers and received back in the days (GST ITC-04: the job worker's GSTIN, the challan, HSN, quantity, value)", dates: true,
+    figures: (d) => [["Challans", n(d.totals.challans)], ["Value sent", money(d.totals.value)], ["Inwards", n(d.totals.inwards)]],
+    columns: [
+      { key: "challan", label: "Challan", render: (r) => <><Text fontSize="sm" fontWeight="medium">{r.challan}</Text><Text fontSize="xs" color="fg.subtle">{formatDate(r.challanDate)}</Text></> },
+      { key: "jobWorker", label: "Job worker", render: (r) => <><Text fontSize="sm">{r.jobWorker}</Text><Text fontSize="xs" color="fg.subtle">{r.gstin || "unregistered"}{r.state ? ` · ${r.state}` : ""}</Text></> },
+      { key: "item", label: "Description" }, { key: "hsn", label: "HSN", render: (r) => r.hsn || "—" },
+      { key: "quantity", label: "Quantity", isNumeric: true, render: (r) => `${n(r.quantity)} ${r.uom}` },
+      { key: "value", label: "Taxable value", isNumeric: true, render: (r) => money(r.value) },
+    ],
+    second: {
+      title: "Received back", key: "received",
+      columns: [
+        { key: "challan", label: "Original challan", render: (r) => `${r.challan} · ${formatDate(r.challanDate)}` },
+        { key: "jobWorker", label: "Job worker", render: (r) => `${r.jobWorker}${r.gstin ? ` · ${r.gstin}` : ""}` },
+        { key: "inwardDate", label: "Received", render: (r) => `${formatDate(r.inwardDate)}${r.supplierDocNo ? ` · ${r.supplierDocNo}` : ""}` },
+        { key: "item", label: "Item" },
+        { key: "back", label: "Came back", isNumeric: true, render: (r) => `${n(r.back)} ${r.uom}` },
+        { key: "used", label: "Used up there", isNumeric: true, render: (r) => `${n(r.used)} ${r.uom}` },
+      ],
+    },
+  },
   wip: {
     label: "WIP by job", hint: "What each job's work in process holds now", dates: false,
     open: (r) => `/admin/manufacturing/jobs/${idOf(r.jobId)}`,
@@ -154,6 +176,12 @@ export default function ManufacturingReports() {
               <Box px={{ base: 3, md: 5 }} py={4}>
                 <ErpGrid testId={`report-${key}-rows`} rows={data.data} rowKey={(r, i) => `${idOf(r) ?? ""}-${i}`} onRowClick={def.open ? (r) => navigate(def.open(r)) : undefined}
                   empty={def.dates ? "Nothing in these days" : "Nothing in any job's work in process"} columns={def.columns} />
+                {def.second && (
+                  <Box mt={6}>
+                    <Text fontSize="sm" fontWeight="semibold" color="fg.heading" mb={2}>{def.second.title}</Text>
+                    <ErpGrid testId={`report-${key}-${def.second.key}`} rows={data[def.second.key] ?? []} rowKey={(r, i) => `${def.second.key}-${i}`} empty="Nothing in these days" columns={def.second.columns} />
+                  </Box>
+                )}
               </Box>
             )}
           </ErpCard>

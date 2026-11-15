@@ -165,6 +165,17 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
       return { ok: true };
     }),
+    // An Operation Card's step done outside (job work): a job worker and its outside work centre, the card put on it
+    'POST /make-outside': async ({ opcId }) => asAdmin(async (ctx) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const [{ id }] = (await ctx.tx.execute(sql`select id from operation_cards where replace(id::text, '-', '') like ${`${opcId}%`}`)).rows;
+      const [{ operation }] = (await ctx.tx.execute(sql`select operation from operation_cards where id = ${id}`)).rows;
+      const n = Date.now() % 100000;
+      const worker = await svc.suppliers.create(ctx, { name: `Shree Job Works E2E ${n}`, gstRegistrationType: 'unregistered', roles: ['job_work'] });
+      const centre = await svc.machines.create(ctx, { name: `Shree Job Works E2E ${n} (job work)`, machineType: 'Job work', supplierId: worker.id, operationKinds: [operation] });
+      await ctx.tx.execute(sql`update operation_cards set outside = true, supplier_id = ${worker.id}, machine_id = ${centre.id} where id = ${id}`);
+      return { supplierName: worker.name };
+    }),
     'POST /set-machine-status': async ({ name, status }) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');
       const [{ id }] = (await ctx.tx.execute(sql`select id from machines where name = ${name}`)).rows;

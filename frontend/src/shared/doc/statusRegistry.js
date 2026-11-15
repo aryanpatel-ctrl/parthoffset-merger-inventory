@@ -263,6 +263,16 @@ const REGISTRY = {
   },
   // An Operation Card (ERPNext: Job Card), one step of a submitted job: open, work in progress (its entries), completed
   // (its final entry)
+  // A Job Work Challan (GST Rule 55): at the job worker, partly back, all back, cancelled
+  jobWork: {
+    field: "status",
+    states: {
+      sent: { label: "At job worker", color: "orange" },
+      partly_received: { label: "Partly received", color: "yellow" },
+      received: { label: "Received", color: "green" },
+      cancelled: { label: "Cancelled", color: "red" },
+    },
+  },
   // A Downtime Entry (F9; ERPNext: Downtime Entry): running while the machine is down, ended, cancelled
   downtime: {
     field: "status",

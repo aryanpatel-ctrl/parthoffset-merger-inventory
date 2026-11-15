@@ -144,6 +144,11 @@ export class ProductionReceiptService {
       }
       lines.push({ ...row, quantity });
     }
+    if (input.final) {
+      // Its last receipt uses all its work in process: none of it may still be at a job worker
+      const out = (await ctx.tx.execute<{ number: string }>(sql`select d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${cardId} and d.status in ('sent', 'partly_received') order by d.number`)).rows.map((r) => r.number);
+      if (out.length) throw new DomainError(`${job.number}'s work is still at the job worker on ${out.join(', ')}: record its inward before the last receipt`, 409);
+    }
     const pieces = lines.reduce((t, l) => t + l.quantity, 0);
     const left = Math.max(1, form.toMake - form.received);
     const share = input.final ? 1 : Math.min(1, pieces / left);

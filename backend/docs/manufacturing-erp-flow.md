@@ -380,6 +380,22 @@ A page per machine showing its cards with Start / Pause / Complete and a timer, 
 ---
 
 ## 5. Job work (lamination, foil, die-cut outside)
+**Status: built 2026-11-15, not committed.** Migration `0138_job_work`: `job_work_challans` (doc type JWC), `job_work_challan_lines`, `job_work_inwards`. `job-work.service.ts`, compat `/job-work` (list, form, challan from an outside step, its page, inwards and their cancel, cancel), the report ITC-04. Screens: an outside step's Operation Card Create ▾ Job Work Challan (and its challans on the left), Manufacturing → Job Work Challans, the challan's page (Record inward, cancel, Print challan), Manufacturing Reports → ITC-04.
+- **The challan (Rule 55):**
+  - from an Operation Card of an outside step (its job worker: the supplier of its outside work centre), while the job is in process;
+  - lines from the job's lots in its WIP (item, batch, quantity, a description), posted `to_job_worker`: the job's still, at the job worker's place, at the value it left with;
+  - the challan date, a vehicle, and due back by within a year (section 143; refused beyond a year);
+  - statuses: at job worker → partly received → received; cancelled while nothing came back.
+- **The inward:**
+  - per line, what came back (`back_from_job_worker`, into the job's WIP) and what was used up there (`used_at_job_worker`), never more than is still there;
+  - it is also the outside step's entry (its good, final, what it did not account for);
+  - cancelled with a reason while that entry is the step's latest: its postings reversed, its entry reversed;
+  - the step's entry is not reversed on its own.
+- **Guards:** a job's last receipt (Finish) and its Close are refused while its work is at a job worker.
+- **Lists:** the challans at job workers, overdue first (past due back with something still there), received, cancelled.
+- **ITC-04:** the challans of the days (the job worker's GSTIN and state, the challan, the description, HSN, quantity, taxable value), and what was received back against which challan (and what was used up there).
+- **Not built:** material we supply to the job worker from the store (film, foil) beyond the job's WIP, the job worker's own charges (a purchase bill for the service), and the ITC-04 file in the portal's format.
+
 This is not in ERPNext's core flow. It comes after F5 and before any outside step runs:
 - the Operation Card of an outside step has a challan (Rule 55): `to_job_worker` (WIP → vendor);
 - the inward is that card's row: `back_from_job_worker`, and `used_at_job_worker` for material used up there;

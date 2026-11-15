@@ -246,6 +246,9 @@ export class ProductionJobService {
     if (running.length) blocks.push(`${running.map((o) => o.number).join(', ')} ${them(running.length, 'has entries and is', 'have entries and are')} not completed: finish ${them(running.length, 'it', 'them')} with a final entry, or reverse ${them(running.length, 'its', 'their')} entries`);
     const wip = await this.wipOf(ctx, id);
     if (wip.length) blocks.push(`Its work in process still holds ${wip.map((w) => `${w.quantity} ${w.uom} ${w.itemName}${w.batch ? ` (${w.batch})` : ''}`).join(', ')}: return ${them(wip.length, 'it', 'them')} first (Return leftovers)`);
+    const out = (await ctx.tx.execute<{ number: string }>(sql`
+      select d.number from job_work_challans c join documents d on d.id = c.id where c.card_id = ${id} and d.status in ('sent', 'partly_received') order by d.number`)).rows.map((r) => r.number);
+    if (out.length) blocks.push(`Its work is still at the job worker on ${out.join(', ')}: record ${them(out.length, 'its', 'their')} inward first`);
     const waiting = (await ctx.tx.execute<{ number: string }>(sql`
       select d.number from production_receipts r join documents d on d.id = r.id
       where r.card_id = ${id} and d.status = 'posted' and r.receipt_doc_id is not null
